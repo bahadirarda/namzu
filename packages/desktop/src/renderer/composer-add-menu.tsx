@@ -257,7 +257,11 @@ export function ComposerAddMenu({
 										<p className="composer-add-note">No plugins are loaded in this conversation.</p>
 									)}
 								{plugins.view?.live && plugins.view.plugins.length > 0 && (
-									<p className="composer-add-note">A switch is kept for new conversations.</p>
+									<p className="composer-add-note">
+										{plugins.view.saves
+											? 'A switch is kept for new conversations.'
+											: 'A switch changes this conversation only. Update Namzu to keep it.'}
+									</p>
 								)}
 								{plugins.view?.plugins.map((plugin) => {
 									const on =

@@ -47,7 +47,7 @@ import {
 	sourcePolicyOf,
 } from './installed-source.js'
 import { isReservedPluginDir, readInstalledPlugins, samePath } from './records.js'
-import { PluginSettingsStore } from './settings.js'
+import { PluginSettingsStore, pluginIdentity } from './settings.js'
 
 /**
  * How long a `session_end` hook may run when its entry sets no `timeoutMs`.
@@ -237,6 +237,11 @@ export async function createCliPluginRuntime(
 		 * records and its two settings files read. Absent: the trust list says.
 		 */
 		readonly projectTrusted?: boolean
+		/**
+		 * On or off as the person chose for this conversation only, by {@link pluginIdentity}.
+		 * Decides before anything is turned on, whatever the saved setting says.
+		 */
+		readonly choices?: ReadonlyMap<string, boolean>
 	},
 ): Promise<CliPluginRuntime | undefined> {
 	const pluginsEnabled = config?.enabled === true
@@ -568,13 +573,44 @@ export async function createCliPluginRuntime(
 				recordedOn: candidate.answer.on,
 			})
 			noteLayoutFindings(plugin)
-			if (candidate.answer.on) {
+			const chosen = host?.choices?.get(
+				pluginIdentity({ installId: candidate.id, installScope: candidate.record.scope }),
+			)
+			// What the person says for this conversation stands over what is recorded.
+			const info = installedInfo.get(plugin.id)
+			if (chosen !== undefined && info) info.recordedOn = false
+			if (chosen ?? candidate.answer.on) {
 				try {
 					await manager.enable(plugin.id)
 				} catch (error) {
 					skip(`it could not be turned on (${message(error)}).`)
+					if (chosen) choiceFailures.set(plugin.id, message(error))
 				}
 			}
+		}
+	}
+
+	/** Plugins this conversation had on that could not be turned on again, and why. */
+	const choiceFailures = new Map<string, string>()
+	/**
+	 * A folder's plugin as the person chose it for this conversation, or else as saved. One they
+	 * turned on for this conversation that fails now stays off and says so: the conversation has
+	 * to open for them to turn it off again.
+	 */
+	async function turnOnAsChosen(
+		plugin: (typeof installed)[number],
+		scope: PluginScope,
+		missing: boolean,
+	): Promise<void> {
+		const at = { rootDir: plugin.rootDir, name: plugin.manifest.name }
+		const chosen = host?.choices?.get(pluginIdentity({ ...at, scope }))
+		if (!(chosen ?? settings.read(at, missing))) return
+		try {
+			await manager.enable(plugin.id)
+		} catch (error) {
+			if (chosen === undefined) throw error
+			choiceFailures.set(plugin.id, message(error))
+			warningLines.push(`Plugin "${at.name}" could not be turned on again: ${message(error)}`)
 		}
 	}
 
@@ -598,11 +634,7 @@ export async function createCliPluginRuntime(
 				noteLayoutFindings(plugin)
 				// A project plugin the person never turned on stays off: the folder
 				// came with the repository, and enabling it would run its code.
-				const enabled = settings.read(
-					{ rootDir: plugin.rootDir, name: plugin.manifest.name },
-					scope !== 'project',
-				)
-				if (enabled) await manager.enable(plugin.id)
+				await turnOnAsChosen(plugin, scope, scope !== 'project')
 			}
 		}
 		if (pluginsEnabled) await loadInstalledPlugins()
@@ -613,11 +645,7 @@ export async function createCliPluginRuntime(
 			const plugin = await manager.install(dir, 'user', { authorityRoot: dir })
 			installed.push(plugin)
 			noteLayoutFindings(plugin)
-			const enabled = settings.read({
-				rootDir: plugin.rootDir,
-				name: plugin.manifest.name,
-			})
-			if (enabled) await manager.enable(plugin.id)
+			await turnOnAsChosen(plugin, 'user', true)
 		}
 	} catch (error) {
 		const cleanupErrors: unknown[] = []
@@ -731,6 +759,7 @@ export async function createCliPluginRuntime(
 					} catch (error) {
 						startupError = message(error)
 					}
+					if (plugin.status !== 'enabled') startupError ??= choiceFailures.get(plugin.id)
 					return {
 						name: plugin.manifest.name,
 						version: plugin.manifest.version,
@@ -793,6 +822,7 @@ export async function createCliPluginRuntime(
 			} finally {
 				mutation = undefined
 			}
+			choiceFailures.delete(plugin.id)
 			// What the person says for this conversation stands over what was recorded when it began.
 			const info = installedInfo.get(plugin.id)
 			if (info) info.recordedOn = false

@@ -160,6 +160,7 @@ import {
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
+import { pluginIdentity } from '../integrations/plugins/settings.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
 	type ComposerModelSettings,
@@ -716,6 +717,11 @@ interface AcpRuntimeRecord {
 	readonly settingsStamp: string
 	/** The saved API keys as they stood when it was built; see `savedKeysStamp`. */
 	readonly keysStamp: string
+	/**
+	 * Which sign-in it was built on. `changes` is `providerChanges` when that was last checked;
+	 * `unresolved` says a sign-in saved in Namzu could not be read, so a borrowed one stood in.
+	 */
+	readonly signIn: { changes: number; readonly identity: string; unresolved: boolean }
 	/** Holds the computer's live settings for the reply that is running, so it only sees them tighten. */
 	readonly turnPolicy?: { begin(): void; end(): void }
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
@@ -1073,7 +1079,8 @@ export interface CliAcpRuntime {
 	/** A cheap authenticated call; never a model turn. */
 	/**
 	 * Forget the cached provider list so the next read sees keys saved by another connection.
-	 * `signedIn`: someone signed in, so an open conversation is built again at its next message.
+	 * `signedIn`: someone may have signed in, so an open conversation is built again at its next
+	 * message.
 	 */
 	refreshProviders(signedIn?: boolean): Promise<{ refreshed: true }>
 	testProvider(provider: string): Promise<{
@@ -1134,11 +1141,16 @@ export interface CliAcpRuntime {
 	retryPluginMcpServer?(cwd: string, name: string): void
 	/** A tool server of the person's own configuration that failed at start: connect it again before the next turn. */
 	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec): void
+	/**
+	 * Turns a loaded plugin on or off in this conversation. `save` keeps the choice for later
+	 * conversations too; without it, as every app before this one asks, nothing is saved.
+	 */
 	setPluginEnabled(
 		sessionId: string,
 		name: string,
 		enabled: boolean,
 		cwd?: string,
+		save?: boolean,
 	): Promise<PluginInventoryView>
 	models(
 		provider: string,
@@ -1525,6 +1537,8 @@ export function createCliAcpRuntime(
 			.digest('hex')
 	/** The saved keys and sign-ins as of the last change this connection was told of. */
 	let savedKeys: string | undefined
+	/** How many times this connection was told to look at providers and sign-ins again. */
+	let providerChanges = 0
 	const screenVoiceCalls = new Map<string, AbortController>()
 	const CLAIMED_INPUT_MS = 1_000
 	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
@@ -1728,6 +1742,9 @@ export function createCliAcpRuntime(
 	) =>
 		autoAvailable(config, pal) &&
 		((sessionId ? autoChoices.get(sessionId) : undefined) ?? config.model === 'auto')
+	// A switch that was not asked to be saved stays with its conversation, also when the
+	// conversation is built again. Kept by installation, not by name (`pluginIdentity`).
+	const pluginOverrides = new Map<string, Map<string, boolean>>()
 	const selecting = new Set<string>()
 	/**
 	 * The approval settings of a paused turn, kept across a model change: choosing another model closes
@@ -1736,6 +1753,10 @@ export function createCliAcpRuntime(
 	/** The provider and model each paused turn was last retried on, for naming what stopped it again. */
 	const retriedOn = new Map<string, { provider: string; model: string }>()
 	const retryCarry = new Map<string, AcpRuntimeRecord['retrySettings']>()
+	/** Ends of workflows a conversation had not yet told the model when it was closed to be rebuilt. */
+	const newsCarry = new Map<string, Map<string, string>>()
+	/** The same for ends of background commands: the next message carries what they said. */
+	const jobNotesCarry = new Map<string, string>()
 	// Conversations an undo is writing into right now: no prompt may start under it.
 	const undoing = new Set<string>()
 	// What an undo changed, for the model's next turn in that conversation. Keyed
@@ -1975,6 +1996,7 @@ export function createCliAcpRuntime(
 		probePromise = undefined
 		catalogueRequests.clear()
 		savedKeys = savedKeysStamp()
+		providerChanges++
 	}
 	let closed = false
 	// The record whose event `toAcpSessionUpdate` is presenting RIGHT NOW —
@@ -2037,6 +2059,17 @@ export function createCliAcpRuntime(
 	}
 	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
 		probe.detected.some(({ entry }) => entry.id === provider)
+	/** Which credential discovery gives a provider: its source, and the account where one is named. */
+	const signInOf = (detected: readonly DetectedProvider[], provider: string): string => {
+		const found = detected.find(({ entry }) => entry.id === provider)
+		if (!found) return 'missing'
+		const file = found.source?.kind === 'codex-file' ? found.source.path : undefined
+		return JSON.stringify([
+			found.source?.kind,
+			found.codex ? [found.codex.origin, found.codex.accountId, file] : null,
+			found.oauth ? [found.oauth.origin, found.oauth.sourcePath] : null,
+		])
+	}
 	/** The saved default's provider, when discovery has other services but not that one. */
 	const savedProviderGone = (
 		probe: Awaited<ReturnType<typeof probeAgentSession>>,
@@ -2058,6 +2091,47 @@ export function createCliAcpRuntime(
 			: provider === 'codex'
 				? inspectStoredCodexCredential()
 				: 'absent'
+	/** A borrowed sign-in chosen while the one saved in Namzu is there but cannot be read. */
+	const standsIn = (
+		probe: Awaited<ReturnType<typeof probeAgentSession>>,
+		provider: string,
+	): boolean => {
+		const found = probe.detected.find(({ entry }) => entry.id === provider)
+		const borrowed =
+			found?.codex?.origin === 'codex-file' ||
+			found?.oauth?.origin === 'keychain' ||
+			found?.oauth?.origin === 'claude-file'
+		return borrowed && storedSignInState(provider) === 'unreadable'
+	}
+	/**
+	 * Whether a conversation's client holds another key or sign-in than would be used for it now.
+	 * Discovery is made again only after this connection was told something changed, or while a
+	 * saved sign-in stays unread; one that cannot be established counts as changed.
+	 */
+	const signInBehind = async (record: AcpRuntimeRecord): Promise<boolean> => {
+		if (savedKeys !== undefined && record.keysStamp !== savedKeys) return true
+		const at = record.signIn
+		const changes = providerChanges
+		if (at.changes === changes && !at.unresolved) return false
+		if (at.unresolved) probePromise = undefined
+		let probe: Awaited<ReturnType<typeof probeAgentSession>>
+		try {
+			probe = await sharedProbe()
+		} catch {
+			return true
+		}
+		if (signInOf(probe.detected, record.provider) !== at.identity) return true
+		at.changes = changes
+		at.unresolved &&= standsIn(probe, record.provider)
+		return false
+	}
+	const signInRefusal = (computerSession = false): Error =>
+		engineFailure(
+			'sign-in-changed',
+			computerSession
+				? 'You signed in again, and this computer session is still on the sign-in before it. Start a new one to go on.'
+				: 'You signed in again, and this conversation still has work running under the sign-in before it. Stop that work or let it finish, then send again.',
+		)
 	const probeFor = async (provider: string) => {
 		let probe = await sharedProbe()
 		if (hasProvider(probe, provider)) return probe
@@ -2221,7 +2295,16 @@ export function createCliAcpRuntime(
 					'This conversation is already open in another folder. Open it again from the sidebar.',
 				)
 			}
-			return existing
+			// A reply that is running keeps what it began with.
+			if (existing.route || !(await signInBehind(existing))) return existing
+			// Nothing new goes out on the old sign-in: built again, or refused while work runs.
+			if (records.get(sessionId) === existing) {
+				if (computer || hasRunningWork(existing)) throw signInRefusal(Boolean(computer))
+				if (selecting.has(sessionId) || undoing.has(sessionId))
+					throw new Error('Wait for the model change to finish.')
+				await retireToRebuild(sessionId, existing)
+			}
+			return ensureSession(sessionId, requestedCwd, signal, localTurn)
 		}
 		// The first command of a live screen session waits for the opening that session began, rather
 		// than failing; should that opening fail, the command opens the conversation itself.
@@ -2290,6 +2373,7 @@ export function createCliAcpRuntime(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
+				const changesSeen = providerChanges
 				let prefs = await preferencesFor(sessionId, probe, cwd)
 				let primary = prefs?.providers[0]
 				// The saved choice names a provider the first discovery did not find: look again
@@ -2305,6 +2389,25 @@ export function createCliAcpRuntime(
 						'no-provider',
 						'Namzu has no AI service set up on this computer yet. Add a key or sign in to one in Settings, then send again.',
 					)
+				}
+
+				// A sign-in saved here that cannot be read looks like none, and a borrowed one takes
+				// its place. Just after a sign-in that would send through the account before it.
+				let unresolved = !primary.account && standsIn(probe, primary.id)
+				if (unresolved && changesSeen > 0) {
+					for (const wait of deps.probeRetryDelaysMs ?? [250, 750]) {
+						if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+						probePromise = undefined
+						probe = await sharedProbe()
+						unresolved = standsIn(probe, primary.id)
+						if (!unresolved) break
+					}
+					signal.throwIfAborted()
+					if (unresolved)
+						throw engineFailure(
+							'sign-in-unreadable',
+							'The sign-in saved in Namzu could not be read just now, so nothing was sent with another one. Send again.',
+						)
 				}
 
 				const target = await deps.resolveSession(sessionId)
@@ -2592,6 +2695,10 @@ export function createCliAcpRuntime(
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
+					// Decided before any plugin is turned on, so one switched off here does not start.
+					...(pluginOverrides.get(sessionId)?.size
+						? { pluginChoices: new Map(pluginOverrides.get(sessionId)) }
+						: {}),
 					// ACP has no place to report a hand-back (no exit status, no outcome line), so the
 					// tool stays off here whatever the saved setting says.
 					handBack: undefined,
@@ -2736,6 +2843,12 @@ export function createCliAcpRuntime(
 					throw new Error(failure)
 				}
 				mcpFailures.delete(mcpKey(cwd))
+				// A choice about an installation that is gone goes with it.
+				const kept = pluginOverrides.get(sessionId)
+				if (kept && candidate.plugins) {
+					const loaded = new Set(candidate.plugins.list().map(pluginIdentity))
+					for (const identity of [...kept.keys()]) if (!loaded.has(identity)) kept.delete(identity)
+				}
 				const record: AcpRuntimeRecord = {
 					cwd,
 					workspace,
@@ -2760,6 +2873,11 @@ export function createCliAcpRuntime(
 						: {}),
 					settingsStamp: builtFrom(projectCtx.config),
 					keysStamp,
+					signIn: {
+						changes: changesSeen,
+						identity: signInOf(probe.detected, primary.id),
+						unresolved,
+					},
 					turnPolicy: {
 						begin: () => {
 							heldForeground?.begin()
@@ -2808,7 +2926,8 @@ export function createCliAcpRuntime(
 				// reads already says so and the model hears of them with the first message.
 				const recoverable = record.session.workflows
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)) {
-					const news = new Map<string, string>()
+					const news = new Map<string, string>(newsCarry.get(sessionId))
+					newsCarry.delete(sessionId)
 					record.workflowNews = news
 					// A run's end is told to the model once, with the turn that has it, and to the app at
 					// once so it can start one for an idle conversation.
@@ -2998,19 +3117,23 @@ export function createCliAcpRuntime(
 		}
 	}
 
-	/** What closing the conversation now would cut short or forget before it was said. */
-	const hasUnfinishedWork = (record: AcpRuntimeRecord): boolean => {
+	/** What closing the conversation now would cut short. */
+	const hasRunningWork = (record: AcpRuntimeRecord): boolean => {
 		const watched = record.session.monitors?.jobs()
 		return (
 			(record.session.jobs?.().some((job) => job.status === 'running') ?? false) ||
 			(watched !== undefined && watched.commands + watched.monitors > 0) ||
-			(record.session.monitors?.peek().ids.length ?? 0) > 0 ||
 			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
-			(record.workflowNews?.size ?? 0) > 0 ||
-			(record.orphanNotices?.length ?? 0) > 0 ||
 			workingAgentsOf(record.session)
 		)
 	}
+
+	/** What closing the conversation now would cut short or forget before it was said. */
+	const hasUnfinishedWork = (record: AcpRuntimeRecord): boolean =>
+		hasRunningWork(record) ||
+		(record.session.monitors?.peek().ids.length ?? 0) > 0 ||
+		(record.workflowNews?.size ?? 0) > 0 ||
+		(record.orphanNotices?.length ?? 0) > 0
 
 	/**
 	 * A saved setting reaches an open conversation at its next message: when what it was built from
@@ -3030,8 +3153,11 @@ export function createCliAcpRuntime(
 			undoing.has(sessionId)
 		)
 			return
-		// A replaced or removed key, or a new sign-in: this conversation's client still has the old one.
-		if (savedKeys === undefined || record.keysStamp === savedKeys) {
+		// A replaced or removed key, or another sign-in: this conversation's client still has the old
+		// one. That does not wait for work that only has something left to say.
+		const behind = await signInBehind(record)
+		if (records.get(sessionId) !== record || record.route || selecting.has(sessionId)) return
+		if (!behind) {
 			try {
 				const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 					bootstrapCtx,
@@ -3047,8 +3173,16 @@ export function createCliAcpRuntime(
 				// A config file that cannot be read just now leaves the conversation as it is.
 				return
 			}
+			if (hasUnfinishedWork(record)) return 'waiting'
+		} else if (hasRunningWork(record)) {
+			// `ensureSession` refuses what would be sent on the old sign-in meanwhile.
+			return
 		}
-		if (hasUnfinishedWork(record)) return 'waiting'
+		await retireToRebuild(sessionId, record)
+	}
+
+	/** Close a conversation that is to be built again, keeping the model it runs on. */
+	const retireToRebuild = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
 		selecting.add(sessionId)
 		try {
 			// The conversation keeps the model it runs on: rebuilding it is not a model change.
@@ -3072,6 +3206,13 @@ export function createCliAcpRuntime(
 						],
 					})
 			}
+			if (record.workflowNews?.size) newsCarry.set(sessionId, record.workflowNews)
+			const unsaid = record.session.monitors?.peek().text
+			if (unsaid)
+				jobNotesCarry.set(
+					sessionId,
+					[jobNotesCarry.get(sessionId), unsaid].filter(Boolean).join('\n\n'),
+				)
 			await retireRecord(sessionId, record)
 		} finally {
 			selecting.delete(sessionId)
@@ -3642,6 +3783,7 @@ export function createCliAcpRuntime(
 				const orphans = record.orphanNotices ?? []
 				const hostNotes = [
 					...(toolServerNote ? [toolServerNote] : []),
+					...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
 					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
@@ -3811,6 +3953,7 @@ export function createCliAcpRuntime(
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
+				if (stopReason === 'end_turn') jobNotesCarry.delete(sessionId)
 				if (stopReason === 'end_turn' && record.leadNews && toldMail.size > 0) {
 					for (let at = record.leadNews.length - 1; at >= 0; at--)
 						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
@@ -4813,8 +4956,9 @@ export function createCliAcpRuntime(
 			return true
 		},
 		suggestCommitMessage: async (sessionId, request, signal) => {
-			const side = records.get(sessionId)?.session.sideModel
-			if (!side) return undefined
+			const record = records.get(sessionId)
+			const side = record?.session.sideModel
+			if (!record || !side || (await signInBehind(record))) return undefined
 			return side.ask({
 				sessionId: sessionId as SessionId,
 				turnId: generateTurnId(),
@@ -4826,8 +4970,9 @@ export function createCliAcpRuntime(
 			})
 		},
 		suggestPrompt: async (sessionId, turns, signal) => {
-			const sideModel = records.get(sessionId)?.session.sideModel
-			if (!sideModel || signal.aborted) return undefined
+			const record = records.get(sessionId)
+			const sideModel = record?.session.sideModel
+			if (!record || !sideModel || signal.aborted || (await signInBehind(record))) return undefined
 			try {
 				return await generatePromptSuggestion({
 					sideModel,
@@ -4842,7 +4987,12 @@ export function createCliAcpRuntime(
 			}
 		},
 		askSideChat: async (sessionId, question, turns, history, signal) => {
-			const record = records.get(sessionId)
+			let record = records.get(sessionId)
+			// The question and what comes with it never go out on a sign-in that was replaced.
+			if (record && (await signInBehind(record))) {
+				if (record.route) throw signInRefusal()
+				record = await ensureSession(sessionId, record.cwd, signal)
+			}
 			const sideModel = record?.session.sideModel
 			if (!record || !sideModel || signal.aborted) return undefined
 			record.lastTurnId ??= generateTurnId()
@@ -5024,7 +5174,12 @@ export function createCliAcpRuntime(
 		},
 		abandonPausedTurn: async (sessionId, requestedCwd, turnId, options) => {
 			personActed(sessionId)
-			const record = await ensureSession(sessionId, requestedCwd, new AbortController().signal)
+			// Closing a reply asks no provider, so one already open here serves whatever its sign-in is.
+			const held = records.get(sessionId)
+			const record =
+				held?.cwd === requestedCwd
+					? held
+					: await ensureSession(sessionId, requestedCwd, new AbortController().signal)
 			// Closing a reply is one append to the conversation's own log; it needs no provider and no
 			// live-session method, so a session that does not carry one is closed through the log.
 			if (!record.conversations)
@@ -5282,7 +5437,7 @@ export function createCliAcpRuntime(
 				if (mcpKey(record.cwd) === key) record.session.syncPluginServers?.()
 			}
 		},
-		setPluginEnabled: async (sessionId, name, enabled, cwd) => {
+		setPluginEnabled: async (sessionId, name, enabled, cwd, save) => {
 			if (
 				!isEntityId(sessionId, 'session') ||
 				typeof name !== 'string' ||
@@ -5316,9 +5471,15 @@ export function createCliAcpRuntime(
 			try {
 				await plugins.setEnabled(name, enabled)
 				if (closed) throw new Error('The connection is closed.')
-				// The switch has one meaning, the saved one: what it shows is what the next conversation,
-				// this one after a restart and the Plugins page read.
-				if (loaded()?.startupEnabled !== enabled) {
+				let overrides = pluginOverrides.get(sessionId)
+				if (!overrides) {
+					overrides = new Map()
+					pluginOverrides.set(sessionId, overrides)
+				}
+				// A saved switch is what the next conversation, this one after a restart and the Plugins
+				// page read.
+				if (!save) overrides.set(pluginIdentity(before), enabled)
+				else if (loaded()?.startupEnabled !== enabled) {
 					try {
 						await plugins.rememberState(name)
 					} catch (error) {
@@ -5330,11 +5491,14 @@ export function createCliAcpRuntime(
 						)
 					}
 				}
+				// Saved: the saved value decides from here on.
+				if (save) overrides.delete(pluginIdentity(before))
 				if (enabled) {
 					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
 					const files = await readPluginFileSources({
 						config: config.plugins,
 						cwd: record.cwd,
+						choices: overrides,
 					}).catch(() => undefined)
 					if (files)
 						record.pluginFolders = {
@@ -5719,7 +5883,10 @@ export function createCliAcpRuntime(
 			return session?.stopSubagent?.(child.viewId) ?? false
 		},
 		messageAgent: async (sessionId, childSessionId, message) => {
-			const record = records.get(sessionId)
+			let record = records.get(sessionId)
+			// A message to an agent is a new request: not on a sign-in that was replaced.
+			if (record && (await signInBehind(record)))
+				record = await ensureSession(sessionId, record.cwd, new AbortController().signal)
 			const session = record?.session
 			const child = session?.subagents
 				?.getSnapshot()
@@ -5803,6 +5970,7 @@ export function createCliAcpRuntime(
 			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
+			pluginOverrides.clear()
 			catalogueController.abort(new Error('The connection is closed.'))
 			const owned = [...records.values()]
 			// A name chosen during a reply that never finished is written now, or stays in the file.

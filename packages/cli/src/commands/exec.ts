@@ -62,7 +62,12 @@ import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
 import { closeToolServersTurnedOff } from '../integrations/mcp/switch.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { PreferencesError } from '../integrations/providers/preferences.js'
-import { claimShellRecord, writeShellRecord } from '../integrations/sessions/pending-shell.js'
+import {
+	claimShellRecord,
+	settleShellRecord,
+	sortShellRecords,
+	writeShellRecord,
+} from '../integrations/sessions/pending-shell.js'
 import {
 	closeSessions,
 	conversationDir,
@@ -734,6 +739,7 @@ async function execPrint(
 					? ' · as a copy that is not kept'
 					: ` · carrying on in a copy, ${sessionId}`
 		ctx.formatter.info(`resuming ${resume.sessionId} · ${prior.length} messages${copied}`)
+		if (resume.shellNote) ctx.formatter.info(resume.shellNote)
 	} else if (ephemeral) {
 		ctx.formatter.info('this run is not kept')
 	}
@@ -949,11 +955,17 @@ async function execPrint(
 	const firstMessage: Message = { role: 'user', content: finalPrompt, timestamp: Date.now() }
 	// `!` output the conversation still holds goes ahead of this message, as in the terminal. A run
 	// on the conversation itself takes it, so it is sent once; a copy only reads it.
-	const waitingShell = resume.kind === 'resumed' ? (resume.shell ?? []) : []
 	const shellDir =
 		sessions && resume.kind === 'resumed' && sessionId === resume.sessionId
 			? conversationDir(sessions, sessionId)
 			: undefined
+	// Only the run that goes on with the conversation itself moves what it has gone on without.
+	const waitingShell =
+		resume.kind !== 'resumed'
+			? []
+			: shellDir && (resume.shell !== undefined || resume.shellNote !== undefined)
+				? sortShellRecords(shellDir, resume.messages, { move: true }).waiting
+				: (resume.shell ?? [])
 	const carriedShell = shellDir
 		? waitingShell.filter((record) => claimShellRecord(shellDir, record.id))
 		: waitingShell
@@ -962,8 +974,10 @@ async function execPrint(
 	)
 	let turnRecorded: boolean | undefined
 	keepUnsentShell = () => {
-		if (turnRecorded !== false || !shellDir) return
-		for (const record of carriedShell) writeShellRecord(shellDir, record)
+		if (!shellDir) return
+		for (const record of carriedShell)
+			if (turnRecorded === true) settleShellRecord(shellDir, record.id)
+			else writeShellRecord(shellDir, record)
 	}
 	// The settled conversation, for the turns that follow the first: a workflow
 	// the model started is reported on in a turn of its own.
@@ -1031,6 +1045,7 @@ async function execPrint(
 				...turnOptions,
 				onTurnRecord: (recorded: boolean) => {
 					turnRecorded = recorded
+					if (recorded) keepUnsentShell()
 				},
 				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
 			}),

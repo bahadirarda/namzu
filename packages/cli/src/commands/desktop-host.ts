@@ -1554,8 +1554,11 @@ export function createDesktopHostExtensions(
 				})),
 	})
 	/** A plugin list as the app draws it, after a read and after a switch alike. */
-	const shownPlugins = async (view: Awaited<ReturnType<typeof runtime.plugins>>) =>
-		pluginActions.enrichList(await pluginActions.withInstalled(view))
+	// `saves` tells the app that a switch can be kept: it asks with `save` on the switch.
+	const shownPlugins = async (view: Awaited<ReturnType<typeof runtime.plugins>>) => ({
+		...(await pluginActions.enrichList(await pluginActions.withInstalled(view))),
+		saves: true as const,
+	})
 	const skillActions = createDesktopSkillActions({
 		cwd,
 		pal: () => Boolean(pal()),
@@ -3985,6 +3988,7 @@ export function createDesktopHostExtensions(
 					text(params, 'name'),
 					params.enabled,
 					cwd,
+					params.save === true,
 				),
 			)
 		},
@@ -4052,8 +4056,10 @@ export function createDesktopHostExtensions(
 			writeSetting({ path: text(params, 'path'), value: params.value })
 			return hostSettings()
 		},
+		// An app that says nothing, as every app before this one, refreshes after a sign-in and for
+		// other reasons alike: what each open conversation would use now is compared instead.
 		'namzu/providers/refresh': (params: Record<string, unknown>) =>
-			runtime.refreshProviders(params?.signedIn === true),
+			runtime.refreshProviders(typeof params?.signedIn === 'boolean' ? params.signedIn : undefined),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>
 			runtime.removeProviderKey(text(params, 'provider')),
 		'namzu/providers/test': async (params: Record<string, unknown>) =>

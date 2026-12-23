@@ -28,6 +28,11 @@ export const KEYWORD_COMMANDS: readonly { readonly first: string; readonly secon
 	{ first: 'terminal', second: 'setup' },
 ]
 
+/** What follows a command's word, as written: repeated spaces and line breaks included. */
+export function argumentText(line: string): string {
+	return line.trim().replace(/^\S+\s*/u, '')
+}
+
 /**
  * Returns null when the line is not a slash command. A first word with a second
  * slash is a file path or the start of a comment, and `/*` opens one: no command

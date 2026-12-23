@@ -38,6 +38,8 @@ export interface ComposerPluginInventory {
 	readonly plugins: readonly ComposerPlugin[]
 	readonly live: boolean
 	readonly canChange: boolean
+	/** Absent from an engine that keeps a switch to the open conversation. */
+	readonly saves?: true
 	readonly notice?: string
 }
 

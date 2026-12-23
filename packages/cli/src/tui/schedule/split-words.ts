@@ -3,7 +3,8 @@
  *
  * A quote opens only where a word starts (or right after `=`) and closes only where a word ends,
  * so an apostrophe inside a sentence stays an apostrophe, and a Windows path keeps its
- * backslashes. Inside double quotes `\"` and `\\` stand for the character.
+ * backslashes. Inside double quotes `\"` stands for a quote, and `\\` right before a quote for one
+ * backslash; every other backslash stays, so a network path in quotes stays one.
  */
 export function splitWords(text: string): string[] {
 	const words: string[] = []
@@ -14,7 +15,12 @@ export function splitWords(text: string): string[] {
 	for (let i = 0; i < text.length; i++) {
 		const char = text[i] as string
 		if (quote) {
-			if (quote === '"' && char === '\\' && (text[i + 1] === '"' || text[i + 1] === '\\')) {
+			const next = text[i + 1]
+			if (
+				quote === '"' &&
+				char === '\\' &&
+				(next === '"' || (next === '\\' && text[i + 2] === '"'))
+			) {
 				word += text[++i]
 				continue
 			}

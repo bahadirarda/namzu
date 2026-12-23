@@ -9,19 +9,23 @@
  * one line each, and quoted so they read as data.
  *
  * Idempotent per run: a claim file is published exclusively before the send,
- * a done file after the receipt. A second attempt for the same run never
- * sends again; if the first one died between the two, the answer says the
- * outcome is unknown rather than guessing, because the inbox cannot tell a
- * resend from a new message.
+ * a done file after the receipt. An attempt that died between the two is
+ * finished only while the same terminal process is there to receive it: every
+ * attempt sends under the same names, so that process takes it once. For
+ * another process the answer says the outcome is unknown rather than guessing.
  */
 
 import { createHash } from 'node:crypto'
-import { readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PeerRecord, isPeerRecordLive, readPeerRecords } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { resolvePeerRuntime } from '../integrations/peers/runtime.js'
-import { type PeerSendReceipt, sendToTerminal } from '../integrations/peers/send-once.js'
+import {
+	type PeerSendIdentity,
+	type PeerSendReceipt,
+	sendToTerminal,
+} from '../integrations/peers/send-once.js'
 import { JobRequestError } from './build.js'
 import { runNote } from './delivery.js'
 import type { SchedulePaths } from './paths.js'
@@ -32,6 +36,8 @@ export type SessionDeliveryOutcome =
 	| { readonly kind: 'delivered'; readonly held?: true }
 	| { readonly kind: 'already-delivered' | 'quiet' }
 	| { readonly kind: 'rejected'; readonly reason: string }
+	/** Not settled now; the result stays pending and is looked at again. */
+	| { readonly kind: 'retry' }
 
 export interface SessionTargetOptions {
 	readonly home: string
@@ -58,6 +64,8 @@ export interface LiveTarget {
 	readonly acceptsMessages: boolean
 	/** The environment whose registry held this session, so the send looks in the same one. */
 	readonly env?: NodeJS.ProcessEnv
+	/** Which process of the terminal this is: another one has not seen what this one took. */
+	readonly instance?: string
 }
 
 function canonical(path: string): string | undefined {
@@ -75,6 +83,7 @@ function toTarget(peer: PeerRecord): LiveTarget {
 		cwd: peer.cwd,
 		mode: peer.permissionMode,
 		acceptsMessages: peer.acceptsMessages,
+		instance: `${peer.pid}:${peer.startedAt}`,
 	}
 }
 
@@ -150,6 +159,13 @@ export async function resolveSessionTarget(
 
 const CLAIM_KIND = 'schedule-session-delivery-claim'
 const DONE_KIND = 'schedule-session-delivery'
+const APART_KIND = 'schedule-session-delivery-apart'
+
+interface Apart {
+	readonly v: 1
+	readonly kind: typeof APART_KIND
+	readonly waiting: string
+}
 
 interface Marker {
 	readonly v: 1
@@ -158,6 +174,8 @@ interface Marker {
 	readonly runId: string
 	readonly ref: string
 	readonly receipt?: string
+	/** On a claim: the terminal process the message was for. */
+	readonly receiver?: string
 }
 
 const UUID =
@@ -208,7 +226,8 @@ function markerFile(
 
 /**
  * An earlier version recorded the word that a run waits under the name its result uses now. Called
- * for a run that still waits from such a version, so its result is not taken as told already.
+ * for a run found waiting from such a version. The move is noted first, so one that cannot be made
+ * now is made before the result is looked at, however the files are dated.
  */
 export function setWaitingWordApart(
 	paths: SchedulePaths,
@@ -216,16 +235,54 @@ export function setWaitingWordApart(
 	runId: string,
 	waiting: string,
 ): void {
-	for (const kind of [CLAIM_KIND, DONE_KIND]) {
-		try {
-			renameSync(
-				markerFile(paths, jobId, runId, kind),
-				markerFile(paths, jobId, runId, kind, waiting),
-			)
-		} catch {
-			// No word of that kind was recorded.
+	const recorded = [CLAIM_KIND, DONE_KIND].some((kind) =>
+		existsSync(markerFile(paths, jobId, runId, kind)),
+	)
+	if (!recorded) return
+	publishExclusive(apartFile(paths, jobId, runId), { v: 1, kind: APART_KIND, waiting })
+	moveWaitingWord(paths, jobId, runId)
+}
+
+function apartFile(paths: SchedulePaths, jobId: string, runId: string): string {
+	return join(sessionDeliveryDir(paths, jobId), `${runKey(jobId, runId)}.apart.json`)
+}
+
+/** Make a noted move. `false` while it cannot be made: nothing is recorded for the result then. */
+function moveWaitingWord(paths: SchedulePaths, jobId: string, runId: string): boolean {
+	const note = apartFile(paths, jobId, runId)
+	try {
+		const waiting = readVersioned<Apart>(note, APART_KIND, 1)?.waiting
+		if (waiting === undefined) return true
+		for (const kind of [CLAIM_KIND, DONE_KIND]) {
+			try {
+				renameSync(
+					markerFile(paths, jobId, runId, kind),
+					markerFile(paths, jobId, runId, kind, waiting),
+				)
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+			}
 		}
+		// Gone before the result's own markers are written, or they would be moved too.
+		rmSync(note, { force: true })
+		return true
+	} catch {
+		return false
 	}
+}
+
+/**
+ * The names one hand-over is sent under: the same for every attempt at the same word of the same
+ * run, so the receiving terminal, which keeps what it has taken, does not queue it twice.
+ */
+function sendIdentity(jobId: string, runId: string, waiting?: string): PeerSendIdentity {
+	const id = (part: string): string => {
+		const hex = createHash('sha256')
+			.update(JSON.stringify([jobId, runId, waiting ?? null, part]))
+			.digest('hex')
+		return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+	}
+	return { sessionId: id('sender'), id: id('message') }
 }
 
 /** The run's words as one block the receiving model reads as quoted data. */
@@ -259,18 +316,24 @@ export async function deliverRunToSession(
 		result.status === 'awaiting-approval' ? (result.endedAt ?? result.startedAt) : undefined
 	const claim = markerFile(paths, job.id, result.runId, CLAIM_KIND, waiting)
 	const done = markerFile(paths, job.id, result.runId, DONE_KIND, waiting)
+	if (waiting === undefined && !moveWaitingWord(paths, job.id, result.runId))
+		return { kind: 'retry' }
+	const unknown: SessionDeliveryOutcome = {
+		kind: 'rejected',
+		reason:
+			'an earlier attempt to hand this result to the session did not finish, so whether it arrived is unknown; it was not sent again',
+	}
+	let unfinished: Marker | undefined
 	try {
 		if (readVersioned<Marker>(done, DONE_KIND, 1)) return { kind: 'already-delivered' }
-		if (readVersioned<Marker>(claim, CLAIM_KIND, 1))
-			return {
-				kind: 'rejected',
-				reason:
-					'an earlier attempt to hand this result to the session did not finish, so whether it arrived is unknown; it was not sent again',
-			}
+		unfinished = readVersioned<Marker>(claim, CLAIM_KIND, 1)
 	} catch (error) {
 		return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
 	}
+	// A claim from an earlier version says nothing about who it was for.
+	if (unfinished && unfinished.receiver === undefined) return unknown
 	const target = await (deps.find ?? findLive)(options, binding.ref)
+	if (unfinished && target?.instance !== unfinished.receiver) return unknown
 	if (!target)
 		return { kind: 'rejected', reason: `the session "${binding.title}" is no longer open` }
 	if (
@@ -284,12 +347,14 @@ export async function deliverRunToSession(
 	if (!target.acceptsMessages)
 		return { kind: 'rejected', reason: `the session "${binding.title}" is not accepting messages` }
 	if (
+		!unfinished &&
 		!publishExclusive(claim, {
 			v: 1,
 			kind: CLAIM_KIND,
 			jobId: job.id,
 			runId: result.runId,
 			ref: binding.ref,
+			...(target.instance === undefined ? {} : { receiver: target.instance }),
 		})
 	)
 		return { kind: 'rejected', reason: 'another attempt is handing this result to the session' }
@@ -304,6 +369,7 @@ export async function deliverRunToSession(
 			message: sessionDeliveryText(note),
 			// The scheduler has no mode of its own; the text carries no authority whatever the mode.
 			mode: target.mode,
+			identity: sendIdentity(job.id, result.runId, waiting),
 		})
 	} catch (error) {
 		return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
@@ -312,7 +378,11 @@ export async function deliverRunToSession(
 		// A definite refusal (the terminal said no, or nothing was ever sent) leaves no unknown
 		// outcome, so the claim goes and a later attempt may try again. A receipt that never
 		// arrived after a send (it carries the message id) stays claimed: it may have landed.
-		if (receipt.status === 'refused' || (receipt.status === 'unreachable' && !receipt.id))
+		// After an unfinished attempt neither says anything about that one, so its claim stays.
+		if (
+			!unfinished &&
+			(receipt.status === 'refused' || (receipt.status === 'unreachable' && !receipt.id))
+		)
 			rmSync(claim, { force: true })
 		return { kind: 'rejected', reason: `${receipt.status}: ${sanitizeLine(receipt.reason, 200)}` }
 	}

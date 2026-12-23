@@ -392,6 +392,8 @@ export interface ComposerModelSettings {
 	notice?: string
 }
 export interface PluginInventoryView {
+	/** A switch is saved for new conversations. Absent from an engine that keeps it to this one. */
+	saves?: true
 	/** Catalogue entries are distinct from installation locations. Absent means unavailable. */
 	publicPlugins?: readonly {
 		name: string

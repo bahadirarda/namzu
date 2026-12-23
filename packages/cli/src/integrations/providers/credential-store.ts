@@ -66,12 +66,7 @@ import {
 import { hostname, platform, tmpdir } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
 
-import {
-	createAccountRegistry,
-	inspectFileLock,
-	renameResilientSync,
-	withAccountLockSync,
-} from '@namzu/sdk'
+import { createAccountRegistry, inspectFileLock, renameResilientSync } from '@namzu/sdk'
 
 import { cliLogger } from '../../logging.js'
 import { createAccountActivityStore } from '../accounts/activity.js'
@@ -1229,7 +1224,7 @@ export function withCredentialStoreLock<T>(
 		if (error.reason === 'not-a-directory') throw error
 		options.onFolderProofFailure(error)
 	}
-	const token = `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}:${THIS_MACHINE}`
+	const token = storeLockToken()
 	// Two locks when the work folder is not the file's own folder. A build before the private
 	// folder existed locks `<path>.lock` in the home and does not know the new lock; if this build
 	// took only the new one, an old and a new build could write the same file at once. So the old
@@ -1268,6 +1263,36 @@ export function withCredentialStoreLock<T>(
 	}
 }
 
+function storeLockToken(): string {
+	return `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}:${THIS_MACHINE}`
+}
+
+function releaseStoreLock(lockPath: string, token: string): void {
+	try {
+		if (readFileSync(lockPath, 'utf8') === token) rmSync(lockPath, { force: true })
+	} catch {
+		// The work already has its result. A missing or replaced lock is not its failure.
+	}
+}
+
+/**
+ * One try at a lock of work that outlasts a store write, such as renewing a sign-in: how to let it
+ * go, or `undefined` while another owner holds it. It is owned and recovered as a store lock is, so
+ * a holder on the other side of a shared home is never taken for gone.
+ */
+export function tryStoreLock(lockPath: string): (() => void) | undefined {
+	mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 })
+	const token = storeLockToken()
+	let published = publishLockAtomically(lockPath, token)
+	if (!published.acquired) {
+		if ((published.error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST')
+			throw published.error
+		if (recoverAbandonedLock(lockPath)) published = publishLockAtomically(lockPath, token)
+		if (!published.acquired) return undefined
+	}
+	return () => releaseStoreLock(lockPath, token)
+}
+
 /** The pauses between the tries to take a store lock: another writer holds it for milliseconds. */
 export const STORE_LOCK_WAIT_MS: readonly number[] = [20, 40, 80, 160, 200]
 
@@ -1280,6 +1305,13 @@ const THIS_MACHINE = createHash('sha256')
 	.update(`${platform()}\u0000${platform() === 'darwin' ? '' : hostname()}`)
 	.digest('hex')
 	.slice(0, 8)
+
+/** Windows and WSL open each other's files, and neither sees the other's process numbers. */
+function reachedByAnotherSystem(path: string): boolean {
+	if (platform() === 'win32') return true
+	if (platform() !== 'linux') return false
+	return Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP || path.startsWith('/mnt/'))
+}
 
 type LockPublication =
 	| { readonly acquired: true }
@@ -1299,11 +1331,12 @@ function acquireStoreLock(lockPath: string, token: string, mayRecover: boolean):
 /**
  * Remove a lock whose owner died, and say whether the name is free again.
  *
- * A dead owner cannot release its lock, so nobody but another recoverer can remove it between the
- * look and the removal, and recoverers are serialised: the removal is the SDK's own, which takes a
- * guard file and reads the lock again under it. A lock that names no process, or was made on another
+ * Only the very lock that passed the checks here is removed: another writer may have recovered it
+ * and a third taken the name meanwhile. Recoverers are serialised by the guard file the SDK's own
+ * recoverers use, and the lock is read again under it. A lock that names no process, or was made on another
  * machine, is left alone. So is one with this process's own number, unless it is older than the
- * process (the number was used before).
+ * process (the number was used before). And so is one that names no machine where Windows and WSL
+ * can reach the same file: an older Namzu writes such a lock, on either side.
  */
 function recoverAbandonedLock(lockPath: string): boolean {
 	let body: string
@@ -1313,18 +1346,48 @@ function recoverAbandonedLock(lockPath: string): boolean {
 		return (error as NodeJS.ErrnoException).code === 'ENOENT'
 	}
 	const [pid, takenAt, , machine] = body.split(':')
-	if (machine !== undefined && machine !== THIS_MACHINE) return false
+	if (machine === undefined ? reachedByAnotherSystem(lockPath) : machine !== THIS_MACHINE)
+		return false
 	const startedAt = Date.now() - process.uptime() * 1_000
 	if (Number(pid) === process.pid && !(Number(takenAt) < startedAt - 1_000)) return false
 	try {
 		const seen = inspectFileLock(lockPath)
 		if (seen.state !== 'stale' || seen.pid === undefined) return seen.state === 'free'
-		withAccountLockSync(lockPath, () => undefined)
+		if (!removeLockAsRead(lockPath, body)) return false
 	} catch {
 		return false
 	}
 	cliLogger().info('A credential store lock left by a process that ended was removed')
 	return true
+}
+
+/** A recoverer holds its guard for two file reads: one this old was left behind. */
+const ABANDONED_GUARD_MS = 30_000
+
+/** Remove `lockPath` only while it still holds `body`, under the recoverers' guard. */
+function removeLockAsRead(lockPath: string, body: string): boolean {
+	const guard = `${lockPath}.reclaim`
+	let fd: number
+	try {
+		fd = openSync(guard, 'wx', FILE_MODE)
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+		// Removed for the next try; this one leaves the lock alone.
+		if (Date.now() - statSync(guard).mtimeMs > ABANDONED_GUARD_MS) rmSync(guard, { force: true })
+		return false
+	}
+	try {
+		try {
+			writeSync(fd, `${process.pid}`)
+		} finally {
+			closeSync(fd)
+		}
+		if (readFileSync(lockPath, 'utf8') !== body) return false
+		rmSync(lockPath, { force: true })
+		return true
+	} finally {
+		rmSync(guard, { force: true })
+	}
 }
 
 const SECRETS_FOLDER = 'secrets'

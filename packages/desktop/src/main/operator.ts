@@ -3811,7 +3811,7 @@ export class Operator {
 	/** Every open project host and every window must see the new set of providers. */
 	private async providersChanged(
 		registry: RuntimeClient,
-		change: { signedIn?: boolean } = {},
+		change: { signedIn: boolean } = { signedIn: false },
 	): Promise<ProviderConnectionView[]> {
 		const clients = new Set<RuntimeClient>()
 		for (const project of this.projects.values()) {
@@ -11351,7 +11351,7 @@ export class Operator {
 				return answer
 			this.emptyProviderListSeen.add(project.client)
 			try {
-				await project.client.request('namzu/providers/refresh', {}, 10_000)
+				await project.client.request('namzu/providers/refresh', { signedIn: false }, 10_000)
 				return await project.client.request(method, params)
 			} catch {
 				return answer
@@ -11360,7 +11360,7 @@ export class Operator {
 			const text = error instanceof Error ? error.message : String(error)
 			if (!/provider.*not configured|sign-in could not be read right now/i.test(text)) throw error
 			try {
-				await project.client.request('namzu/providers/refresh', {}, 10_000)
+				await project.client.request('namzu/providers/refresh', { signedIn: false }, 10_000)
 			} catch {
 				throw error
 			}
@@ -11650,6 +11650,7 @@ export class Operator {
 					sessionId: session.runtimeSessionId,
 					name,
 					enabled,
+					save: true,
 				})) as PluginInventoryView,
 			)
 		} finally {

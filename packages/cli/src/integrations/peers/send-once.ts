@@ -62,6 +62,15 @@ export interface PeerListing {
 	readonly run?: boolean
 }
 
+/**
+ * The names a send goes under. A caller that may send the same message again passes the same pair,
+ * and the receiving terminal, while it is the same process, queues it once.
+ */
+export interface PeerSendIdentity {
+	readonly sessionId: string
+	readonly id: string
+}
+
 export interface PeerCommandOptions {
 	readonly home: string
 	readonly cwd: string
@@ -125,6 +134,7 @@ export async function sendToTerminal(
 		readonly mode: string
 		/** What to do after cleanup when a signal ends the send; by default the signal is re-raised. */
 		readonly exitOnSignal?: (signal: NodeJS.Signals) => void
+		readonly identity?: PeerSendIdentity
 	},
 ): Promise<PeerSendReceipt> {
 	const { message } = options
@@ -169,6 +179,7 @@ export async function sendToTerminal(
 		name: 'command line',
 		mode: options.mode,
 		...(options.exitOnSignal ? { exitOnSignal: options.exitOnSignal } : {}),
+		...(options.identity ? { identity: options.identity } : {}),
 	})
 	if (sent.kind === 'too-large')
 		return refused('Message is too large once encoded. Nothing was sent.', { ref: peer.ref })
@@ -208,6 +219,7 @@ export interface EphemeralSend<T = undefined> {
 	readonly kind: 'cli' | 'person'
 	readonly name: string
 	readonly mode: string
+	readonly identity?: PeerSendIdentity
 	/** The conversation the sender means; the receiver refuses if it is on another by now. */
 	readonly conversation?: string
 	/** What to do after cleanup when a signal ends the send; by default the signal is re-raised. */
@@ -240,9 +252,9 @@ export async function deliverAsEphemeralSender<T = undefined>(
 	options: EphemeralSend<T>,
 ): Promise<EphemeralOutcome<T>> {
 	const { runtime, peer, message } = options
-	const sessionId = generateSessionId()
+	const sessionId = options.identity?.sessionId ?? generateSessionId()
 	const ref = derivePeerRef(sessionId)
-	const id = generateSessionId()
+	const id = options.identity?.id ?? generateSessionId()
 	const address =
 		process.platform === 'win32'
 			? pipePeerAddress(
