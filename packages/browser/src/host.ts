@@ -193,6 +193,10 @@ interface Tab {
 	sent?: { count: number; list: { method: string; url: string }[] }
 	/** Every request since the main document was last asked for, for `read_network`. */
 	readonly log: Map<Request, BrowserRequestEntry>
+	/** How many times the log was started again for another document. */
+	documents: number
+	/** The document responses seen when a document last finished loading; undefined before one did. */
+	loadedResponses?: number
 	/** When a request of that kind last started or ended. */
 	lastNetworkAt: number
 	/** The whole-page tree the model was last shown for this tab, for `delta` and effects. */
@@ -306,17 +310,57 @@ function startsDocument(page: Page, request: Request): boolean {
 	}
 }
 
+function requestEntry(request: Request): BrowserRequestEntry {
+	const status = request.existingResponse()?.status()
+	const failure = request.failure()?.errorText
+	return {
+		method: request.method(),
+		url: request.url().slice(0, LOG_TEXT_MAX),
+		kind: request.resourceType(),
+		...(status !== undefined ? { status } : {}),
+		...(failure ? { failure } : {}),
+	}
+}
+
+/** What a full log gives up first: a success, then a request still unanswered, then a failure. */
+function worth(entry: BrowserRequestEntry): number {
+	if (entry.failure !== undefined || (entry.status ?? 0) >= 400) return 2
+	return entry.status === undefined ? 1 : 0
+}
+
 function logRequest(tab: Tab, request: Request, entry: BrowserRequestEntry): void {
 	tab.log.set(request, entry)
 	if (tab.log.size <= LOGGED_REQUESTS_MAX) return
+	let spare: Request | undefined
+	let least = Number.POSITIVE_INFINITY
 	for (const [old, seen] of tab.log) {
-		if (seen.failure === undefined && (seen.status ?? 0) < 400) {
-			tab.log.delete(old)
-			return
-		}
+		if (worth(seen) >= least) continue
+		spare = old
+		least = worth(seen)
+		if (least === 0) break
 	}
-	const oldest = tab.log.keys().next().value
-	if (oldest !== undefined) tab.log.delete(oldest)
+	if (spare !== undefined) tab.log.delete(spare)
+}
+
+function startLog(tab: Tab): void {
+	tab.log.clear()
+	tab.documents += 1
+}
+
+/**
+ * A popup asks for its document before the page is announced, so no listener hears of it: the engine
+ * kept those requests. Nothing is added once the tab has gone on to another document.
+ */
+async function seedLog(tab: Tab): Promise<void> {
+	const earlier = await tab.page.requests()
+	if (tab.documents > 0) return
+	const heard = new Map(tab.log)
+	tab.log.clear()
+	for (const request of earlier) {
+		if (startsDocument(tab.page, request)) tab.log.clear()
+		logRequest(tab, request, heard.get(request) ?? requestEntry(request))
+	}
+	for (const [request, entry] of heard) if (!tab.log.has(request)) logRequest(tab, request, entry)
 }
 
 /** What the page wrote since it loaded; uncaught errors first. The engine keeps the last 200 of each. */
@@ -558,7 +602,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			if (opened.policy !== 'external') throw error
 		}
 		for (const page of context.pages()) {
-			this.adopt(page, false)
+			const tab = this.adopt(page, false)
+			// A page that was open already has loaded its document.
+			if (page.url() !== 'about:blank') tab.loadedResponses ??= tab.mainDocumentResponses
 			void page.evaluate(installMutationClock).catch(() => undefined)
 		}
 		return context
@@ -668,6 +714,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			responsesByLoader: new Map(),
 			inflight: new Set(),
 			log: new Map(),
+			documents: 0,
 			lastNetworkAt: Date.now(),
 		}
 		this.tabs.set(tab.id, tab)
@@ -707,12 +754,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					tab.sent.list.push({ method: request.method(), url: request.url() })
 				}
 			}
-			if (startsDocument(page, request)) tab.log.clear()
-			logRequest(tab, request, {
-				method: request.method(),
-				url: request.url().slice(0, LOG_TEXT_MAX),
-				kind: request.resourceType(),
-			})
+			if (startsDocument(page, request)) startLog(tab)
+			logRequest(tab, request, requestEntry(request))
 			if (!kind(request)) return
 			tab.inflight.add(request)
 			tab.lastNetworkAt = Date.now()
@@ -727,6 +770,13 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			const failure = request.failure()?.errorText
 			if (logged && failure) tab.log.set(request, { ...logged, failure })
 		})
+		// A new document that no response was heard for was loaded where the requests are not passed
+		// on, as while a person holds the tab: what is in the log belongs to the page before it.
+		page.on('domcontentloaded', () => {
+			if (tab.loadedResponses === tab.mainDocumentResponses) startLog(tab)
+			tab.loadedResponses = tab.mainDocumentResponses
+		})
+		void seedLog(tab).catch(() => undefined)
 		page.on('dialog', (dialog) => this.onDialog(tab, dialog))
 		page.on('download', (download) => {
 			const name = download.suggestedFilename()
