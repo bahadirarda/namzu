@@ -5,7 +5,7 @@
 
 Hosts can opt into `requireFocusedWindow` to check a target window before each input step, including inside a batch. Hosts that omit the option keep their existing delivery behavior.
 
-Set a fresh `TurnConfig.computerCommandPrefix` for an action turn to accept one complete command line or a closed native call when only `computer_use` is offered. The step ends before the provider's final message and the call goes through normal validation and review. Missing token counts are estimated at this boundary.
+Set `TurnConfig.computerCommandPrefix` (new; a fresh `@cu-` prefix with 8 to 32 hex digits for each turn) on a turn that should act once: when only `computer_use` is offered, the step ends as soon as one complete command has arrived, without waiting for the rest of the model's reply. The call is validated and reviewed as usual, and token counts not yet reported are estimated.
 
 On hosts with window controls and window capture, `requireFocusedWindow` also offers `focus_window_by_title`. Pass the app name and document title to focus a uniquely matching window. Ambiguous and minimized targets are refused. With post-action screenshots enabled, use the returned window image for the next step.
 

@@ -5,8 +5,6 @@
 
 Waiting work in project conversations and scheduled tasks:
 
-- "Allow for this thread" covers only the thread it was given to. A later teammate that takes the same name is asked again.
-- A thread's file or command question no longer removes the Stop control of a computer task in the same conversation.
 - A half-written answer or note stays on its card while you look at another request.
 - A scheduled run you already answered no longer asks for you, one that waits is counted on the app icon, and its conversation opens up again once it finishes. A rerun of a finished task that waits shows under Needs attention.
 - Quitting on Windows, and restarting to update, check for scheduled tasks that are still running before they go on.
