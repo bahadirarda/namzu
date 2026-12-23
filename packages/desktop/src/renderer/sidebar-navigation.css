@@ -473,23 +473,16 @@
  *
  * On a row, ::before is the branch and ::after the trunk. The trunk starts in the gap above its row,
  * so rows join up; the row lets that much paint outside the box its `content-visibility` clips to.
- * Both stand above the row's fill, so the line runs through a hovered or selected row unbroken.
- * The light theme's hairline is an opaque pale grey, which would show as a white scratch on a dark
- * fill and vanish on a focus tint: there it is multiplied, so it stays a shade darker than what is
- * under it, as the dark theme's translucent one stays a shade lighter. The row and the project's row
- * are isolated, so off a fill the line keeps the token's own colour.
+ * Both stand above the row's fill, so the line runs through a hovered or selected row unbroken. Its
+ * colour is a share of the sidebar's own quiet text colour: a divider's hairline is too faint to be
+ * followed from row to row, and being translucent it stays a shade off any fill in either theme.
  */
 .sidebar-project-group {
-	--tree-line: 0.5px solid var(--sidebar-border);
+	--tree-line: 0.5px solid color-mix(in srgb, var(--sidebar-muted-foreground) 40%, transparent);
 	/* The middle of the project's icon, from the start of a row. */
 	--tree-middle: calc(var(--frame-row-padding) + var(--frame-icon-slot) / 2);
 	--tree-x: calc(var(--tree-middle) - 0.5px);
 	--tree-corner: var(--radius-chip);
-}
-@media (forced-colors: none) {
-	:root:not(.dark) .sidebar-project-group {
-		--tree-blend: multiply;
-	}
 }
 /* The plain folder glyph is drawn 2px before the slot's middle: the button it sits in gives every
    glyph that negative margin. A tile holds its glyph in the middle. */
@@ -510,7 +503,6 @@
 	position: absolute;
 	z-index: 1;
 	inset-inline-start: var(--tree-x);
-	mix-blend-mode: var(--tree-blend, normal);
 	pointer-events: none;
 }
 .sidebar-project-list > .sidebar-thread-item::before {
@@ -571,6 +563,11 @@
 	top: calc(50% + var(--frame-icon-slot) / 2 + var(--frame-thread-space));
 	bottom: 0;
 	border-inline-start: var(--tree-line);
+}
+/* Under a plain folder the glyph stands on the folder's middle, where the trunk runs. */
+.sidebar-project-group:has(> .sidebar-project-heading .sidebar-project-folder)
+	.conversation-row-mark.sidebar-terminal-mark {
+	inset-inline-start: calc(var(--frame-row-padding) - 2px);
 }
 /* While selecting, the checkboxes stand in this column. */
 .sidebar[data-selecting] .sidebar-project-list > .sidebar-thread-item::before,
