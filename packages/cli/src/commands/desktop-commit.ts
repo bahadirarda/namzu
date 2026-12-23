@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, lstat, readlink, rm } from 'node:fs/promises'
+import { access, copyFile, lstat, readlink, rm, stat, utimes } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { withSafeGitConfig } from '@namzu/sdk'
 import { looksSecret } from '../memory/anchors.js'
+import { parseRaw } from './desktop-host-stage.js'
 
 /**
  * Commit, narrowly. The desktop asks what has changed in the project folder, with one
@@ -24,7 +25,8 @@ import { looksSecret } from '../memory/anchors.js'
  * a literal path, never a pattern.
  *
  * A commit of files takes them as they are in the folder. A commit of what is staged takes the index
- * and nothing else, so a block left unstaged stays in the file.
+ * and nothing else, so a block left unstaged stays in the file. git commits a copy of the index that
+ * matches what was shown, so what is staged meanwhile is left for the person.
  */
 export const COMMIT_PREVIEW_METHOD = 'namzu/project/commit-preview'
 export const COMMIT_METHOD = 'namzu/project/commit'
@@ -344,9 +346,46 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			.digest('hex')
 	}
 
+	const names = (entry: StatusEntry): string[] =>
+		entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]
+
+	/** Names in groups short enough for one command line. */
+	const batches = (paths: readonly string[]): string[][] => {
+		const out: string[][] = []
+		for (let from = 0; from < paths.length; ) {
+			let to = from
+			for (let chars = 0; to < paths.length && chars < HASH_ARGS_CHARS; to++)
+				chars += (paths[to] as string).length + 1
+			out.push(paths.slice(from, to))
+			from = to
+		}
+		return out
+	}
+
+	/** What the index holds under each of these names, by name. */
+	const indexEntries = async (
+		cwd: string,
+		paths: readonly string[],
+		env?: Record<string, string>,
+	): Promise<Map<string, string>> => {
+		const out = new Map<string, string>()
+		for (const batch of batches(paths)) {
+			const listed = (await git(['ls-files', '-s', '-z', '--', ...batch.map(literal)], cwd, env))
+				.stdout
+			for (const record of listed.split('\0')) {
+				const tab = record.indexOf('\t')
+				if (tab < 0) continue
+				const path = record.slice(tab + 1)
+				out.set(path, `${out.get(path) ?? ''}${record.slice(0, tab)}\n`)
+			}
+		}
+		return out
+	}
+
 	/**
-	 * Each change as it is now: its kind, its old name and what the file holds, so a rename that
-	 * appears or goes counts as a change too. A file that cannot be read is not offered.
+	 * Each change as it is now: its kind, its old name, what the file holds and what is staged of it,
+	 * so a rename that appears or goes, or a part staged by another program, counts as a change too.
+	 * A file that cannot be read is not offered.
 	 */
 	const fingerprintsOf = async (
 		cwd: string,
@@ -384,25 +423,29 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				if (value) out.set(path, value)
 			}
 		}
-		for (let from = 0; from < plain.length; ) {
-			let to = from
-			for (let chars = 0; to < plain.length && chars < HASH_ARGS_CHARS; to++)
-				chars += (plain[to] as string).length + 1
-			const batch = plain.slice(from, to)
-			from = to
+		for (const batch of batches(plain)) {
 			try {
 				await hash(batch)
 			} catch {
 				for (const path of batch) await hash([path]).catch(() => undefined)
 			}
 		}
+		const staged = await indexEntries(cwd, entries.flatMap(names))
 		for (const { path, state, oldPath } of entries) {
 			const content = out.get(path)
 			if (content === undefined) continue
 			out.set(
 				path,
 				createHash('sha256')
-					.update(JSON.stringify([state, oldPath ?? '', content]))
+					.update(
+						JSON.stringify([
+							state,
+							oldPath ?? '',
+							content,
+							staged.get(path) ?? '',
+							oldPath ? (staged.get(oldPath) ?? '') : '',
+						]),
+					)
 					.digest('hex'),
 			)
 		}
@@ -435,9 +478,6 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			kept.has(entry.path) ? { ...entry, untracking: true as const } : entry,
 		)
 	}
-
-	const names = (entry: StatusEntry): string[] =>
-		entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]
 
 	const refuseProtected = (candidates: readonly string[]): void => {
 		if (candidates.some((path) => looksSecret(path)))
@@ -514,12 +554,72 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 		return { chosen, all }
 	}
 
+	/** The tree a commit of the index would record; its name stands for the whole of it. */
+	const indexTree = async (cwd: string, env?: Record<string, string>): Promise<string> =>
+		(await git(['write-tree'], cwd, env)).stdout.trim()
+
 	/** The index as it is, with the commit it stands on. */
-	const indexFingerprint = async (cwd: string): Promise<string> =>
+	const indexFingerprint = async (cwd: string, env?: Record<string, string>): Promise<string> =>
 		createHash('sha256')
-			.update(await text(['ls-files', '-s', '-z', '--', ':/'], cwd))
+			.update(await indexTree(cwd, env))
 			.update(await headOf(cwd))
 			.digest('hex')
+
+	/**
+	 * What a hook staged while the commit was made went into the commit's own copy of the index. The
+	 * real index is given the same, only for a path nothing else has staged anew since.
+	 */
+	const followHooks = async (cwd: string, tree: string): Promise<void> => {
+		const top = (await text(['rev-parse', '--show-toplevel'], cwd)).replace(/\r?\n$/u, '')
+		const changed = parseRaw(
+			Buffer.from(
+				await text(
+					['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', tree, 'HEAD'],
+					top,
+				),
+			),
+		)
+		if (changed.size === 0) return
+		const now = await indexEntries(top, [...changed.keys()])
+		for (const { path, oldMode, oldSha, newMode, newSha } of changed.values()) {
+			const before = oldMode === '000000' ? '' : `${oldMode} ${oldSha} 0\n`
+			if ((now.get(path) ?? '') !== before) continue
+			await git(
+				newMode === '000000'
+					? ['update-index', '--force-remove', '--', path]
+					: ['update-index', '--add', '--cacheinfo', `${newMode},${newSha},${path}`],
+				top,
+			)
+		}
+	}
+
+	/**
+	 * Commits a copy of the index that is checked against what was shown, so what another program
+	 * stages meanwhile stays staged and out of this commit.
+	 */
+	const commitIndex = async (cwd: string, shown: string, message: string): Promise<void> => {
+		const dir = (await text(['rev-parse', '--absolute-git-dir'], cwd)).trim()
+		const real = resolve(cwd, (await text(['rev-parse', '--git-path', 'index'], cwd)).trim())
+		const index = join(dir, `namzu-commit-index-${randomUUID()}`)
+		const env = { GIT_INDEX_FILE: index }
+		try {
+			const { atime, mtime } = await stat(real)
+			await copyFile(real, index)
+			// git reads the index's own time to tell which files it has to look at again.
+			await utimes(index, atime, mtime)
+			if ((await indexFingerprint(cwd, env)) !== shown)
+				throw new CommitRefused('What is staged changed since you looked. Check again.')
+			const tree = await indexTree(cwd, env)
+			try {
+				await git(['commit', '-m', message], cwd, env)
+			} catch (failure) {
+				throw refusedByGit(failure)
+			}
+			await followHooks(cwd, tree).catch(() => undefined)
+		} finally {
+			await rm(index, { force: true })
+		}
+	}
 
 	/** What a commit of the index would take, or undefined when nothing is staged. */
 	const stagedChanges = async (cwd: string): Promise<StagedPreview | undefined> => {
@@ -635,11 +735,7 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			)
 			await confirmStaged()
 		}
-		try {
-			await git(['commit', '-m', message], cwd)
-		} catch (failure) {
-			throw refusedByGit(failure)
-		}
+		await commitIndex(cwd, shown, message)
 		return readBack(cwd, message)
 	}
 
@@ -742,7 +838,12 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 						: 'None of the changed files can be committed from here.'
 					: undefined
 			const blocker = (await inProgress(cwd).catch(() => undefined)) ?? nothing
-			const staged = await stagedChanges(cwd).catch(() => undefined)
+			// A read that failed is not an empty index: whole files are then chosen by the person.
+			const staged = await stagedChanges(cwd).catch(() => ({
+				files: [],
+				fingerprint: 'unread',
+				blocker: 'Git could not read what is staged here. Check again, or choose whole files.',
+			}))
 			const partly = [...mine, ...theirs].flatMap((entry) => (entry.partly ? [entry.path] : []))
 			return {
 				...(staged ? { staged } : {}),

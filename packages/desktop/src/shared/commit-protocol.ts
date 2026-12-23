@@ -45,6 +45,8 @@ export interface CommitPreviewView {
 		/** Sent back with that commit, which refuses an index that is no longer this one. */
 		fingerprint: string
 		blocker?: string
+		/** Staged files left off the list above; a commit of what is staged takes them too. */
+		unlisted?: number
 	}
 	/** Listed files with a staged part and a further change: committing the file takes both. */
 	partly?: string[]
@@ -120,7 +122,13 @@ function stagedPreview(value: unknown): CommitPreviewView['staged'] {
 		files.push({ path, state, ...(oldPath ? { oldPath } : {}) })
 	}
 	const blocker = line(value.blocker, 300)
-	return { files, fingerprint, ...(blocker ? { blocker } : {}) }
+	const unlisted = value.files.length - files.length
+	return {
+		files,
+		fingerprint,
+		...(blocker ? { blocker } : {}),
+		...(unlisted > 0 ? { unlisted } : {}),
+	}
 }
 
 export function readCommitPreview(value: unknown): CommitPreviewView | undefined {

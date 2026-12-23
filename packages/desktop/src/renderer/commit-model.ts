@@ -51,6 +51,13 @@ export function commitDialogModel(
 		const staged = preview.staged
 		const blocker = staged ? staged.blocker : 'Nothing is staged.'
 		const lines = ['Changes that are not staged stay in your files.']
+		const unshown = staged?.unlisted ?? 0
+		if (unshown > 0)
+			lines.unshift(
+				unshown === 1
+					? 'The list is not complete: 1 more staged file is not shown and will be committed too.'
+					: `The list is not complete: ${unshown} more staged files are not shown and will be committed too.`,
+			)
 		if (preview.detached) lines.push('You are not on a branch.')
 		lines.push('Namzu will not push.')
 		const reason = blocker ?? written

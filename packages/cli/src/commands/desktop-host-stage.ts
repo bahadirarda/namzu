@@ -6,24 +6,26 @@
  * over all three versions (the last commit, the index, the working file), so a change made since,
  * here or by anything else, refuses the write. A block is applied by git itself from git's own diff,
  * with the person's whitespace settings held off so nothing is rewritten on the way. Nothing is
- * forced. A reverted file's bytes are first stored as a git object, which is what Undo writes back;
- * a new file git does not track is never deleted here but handed back to be moved to the trash.
+ * forced, and a write reaches the one path it names: never what lies under it or around it. A
+ * reverted file's bytes are first stored as a git object, which is what Undo writes back; a new file
+ * git does not track is never deleted here but handed back to be moved to the trash.
  */
-import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import {
 	chmod,
 	lstat,
 	mkdir,
 	open,
+	readFile,
 	readlink,
 	realpath,
+	rename,
 	symlink,
 	unlink,
-	writeFile,
 } from 'node:fs/promises'
-import { dirname, join, relative as relativePath, sep } from 'node:path'
+import { dirname, join } from 'node:path'
 import { hostGitEnv, withSafeGitConfig } from '@namzu/sdk'
 import {
 	CHANGES_MAX_FILES,
@@ -596,27 +598,32 @@ async function applyBlock(
 	)
 }
 
-/** The path inside the project, refused when a folder on the way leads outside it or into `.git`. */
+/**
+ * The path inside the project as it may be written: every folder on the way is a real folder, and
+ * the path itself is not one. A file or a link now standing where a folder was, or a folder where the
+ * file was, holds something of the person's that a write would remove, so it is refused.
+ */
 async function writable(cwd: string, path: unknown): Promise<string> {
 	const segments = projectPathSegments(path)
-	if (!segments) throw new Refused('That path is not inside this project.')
+	if (!segments || segments.some((part) => part.toLowerCase() === '.git'))
+		throw new Refused('That path is not inside this project.')
 	const root = await realpath(cwd)
-	const absolute = join(root, ...segments)
-	let parent = dirname(absolute)
-	// A folder the revert removed is made again by the write; the nearest one left is checked.
-	for (;;) {
-		try {
-			const real = await realpath(parent)
-			const rest = relativePath(root, real)
-			if (rest.startsWith('..') || rest.split(sep).some((part) => part.toLowerCase() === '.git'))
-				throw new Refused('That path is not inside this project.')
-			return absolute
-		} catch (error) {
-			if (error instanceof Refused || (error as NodeJS.ErrnoException).code !== 'ENOENT')
+	for (let count = 1; count <= segments.length; count += 1) {
+		const stats = await lstat(join(root, ...segments.slice(0, count))).catch(
+			(error: NodeJS.ErrnoException) => {
+				if (error.code === 'ENOENT') return undefined
 				throw error
-			parent = dirname(parent)
-		}
+			},
+		)
+		// The rest is not there yet, and the write makes it.
+		if (!stats) break
+		const last = count === segments.length
+		if (last ? stats.isDirectory() : !stats.isDirectory())
+			throw new Refused(
+				`${segments.slice(0, count).join('/')} is now a ${last ? 'folder' : stats.isSymbolicLink() ? 'link' : 'file'}. Move it away first.`,
+			)
 	}
+	return join(root, ...segments)
 }
 
 /** Keeps the working file's bytes as a git object before it is changed. */
@@ -639,6 +646,28 @@ async function keep(state: Snapshot, absolute: string): Promise<Pick<UndoToken, 
 	}
 }
 
+/** A stored object written whole into a new file: nothing of it is held in memory or cut short. */
+async function readBlobInto(top: string, blob: string, file: string): Promise<void> {
+	const handle = await open(file, 'wx')
+	try {
+		await new Promise<void>((resolveRead, reject) => {
+			const child = spawn('git', ['-c', 'core.fsmonitor=false', 'cat-file', 'blob', blob], {
+				cwd: top,
+				stdio: ['ignore', handle.fd, 'ignore'],
+				env: hostGitEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' }),
+				timeout: WRITE_TIMEOUT_MS,
+				windowsHide: true,
+			})
+			child.on('error', reject)
+			child.on('close', (code) =>
+				code === 0 ? resolveRead() : reject(new Refused('Git no longer has the reverted change.')),
+			)
+		})
+	} finally {
+		await handle.close()
+	}
+}
+
 async function undo(cwd: string, token: UndoToken): Promise<void> {
 	if (
 		!token ||
@@ -655,24 +684,61 @@ async function undo(cwd: string, token: UndoToken): Promise<void> {
 		return
 	}
 	const top = (await textOf(['rev-parse', '--show-toplevel'], cwd)).replace(/\r?\n$/u, '')
-	let bytes: Buffer
-	try {
-		bytes = (await git(['cat-file', 'blob', token.blob], top, { maxBytes: 256 * 1024 * 1024 })).data
-	} catch (failure) {
-		throw new Refused(reasonOf(failure, 'Git no longer has the reverted change.'))
-	}
-	const exists = await lstat(absolute).then(
-		(stats) => stats,
-		() => undefined,
-	)
-	if (exists && (exists.isSymbolicLink() || token.kind === 'link')) await unlink(absolute)
 	await mkdir(dirname(absolute), { recursive: true })
-	if (token.kind === 'link') await symlink(bytes.toString('utf8'), absolute)
-	else {
-		await writeFile(absolute, bytes)
-		if (process.platform !== 'win32')
-			await chmod(absolute, token.kind === 'executable' ? 0o755 : 0o644)
+	// Made beside the file and moved over it only when complete, so a failure leaves the file alone.
+	const made = `${absolute}.namzu-undo-${randomUUID()}`
+	const link = `${made}-link`
+	try {
+		await readBlobInto(top, token.blob, made)
+		if (token.kind === 'link') {
+			await symlink(await readFile(made, 'utf8'), link)
+			await rename(link, absolute)
+		} else {
+			if (process.platform !== 'win32')
+				await chmod(made, token.kind === 'executable' ? 0o755 : 0o644)
+			await rename(made, absolute)
+		}
+	} finally {
+		await unlink(made).catch(() => undefined)
+		await unlink(link).catch(() => undefined)
 	}
+}
+
+/** Sets one index entry exactly; mode 000000 takes it out. Entries under or around it are not moved. */
+async function setEntry(top: string, path: string, mode: string, sha: string): Promise<void> {
+	await git(
+		mode === '000000'
+			? ['update-index', '--force-remove', '--', path]
+			: ['update-index', '--add', '--cacheinfo', `${mode},${sha},${path}`],
+		top,
+		{ write: true },
+	)
+}
+
+/** Puts one staged change back as the last commit has it, a rename with both of its names. */
+async function unstageFile(state: Snapshot, target: string): Promise<void> {
+	const entry = state.staged.get(target)
+	const from = entry?.oldPath
+	if (from !== undefined && insideProject(state, from) === null)
+		throw new Refused(
+			`This file was renamed from ${from}, outside this folder. Open the repository’s own folder to unstage it.`,
+		)
+	const back = from ?? (entry && entry.oldMode !== '000000' ? target : undefined)
+	if (back !== undefined) {
+		// A folder staged where the file was, or a file where its folder was, would have to go.
+		const inTheWay = [...state.staged.values()].find(
+			(other) =>
+				other.path !== target &&
+				other.newMode !== '000000' &&
+				(other.path.startsWith(`${back}/`) || back.startsWith(`${other.path}/`)),
+		)
+		if (inTheWay)
+			throw new Refused(
+				`${inTheWay.path.slice(state.prefix.length)} is staged where ${back.slice(state.prefix.length)} was. Unstage it first.`,
+			)
+	}
+	if (back !== target) await setEntry(state.top, target, '000000', '')
+	if (back !== undefined && entry) await setEntry(state.top, back, entry.oldMode, entry.oldSha)
 }
 
 async function act(cwd: string, request: ChangeRequest): Promise<ChangeOutcome> {
@@ -711,28 +777,19 @@ async function act(cwd: string, request: ChangeRequest): Promise<ChangeOutcome> 
 		return { ok: true, undo: { path: name, ...kept, expect: await workingState(absolute) } }
 	}
 
-	const paths = [literal(target), ...(entry?.oldPath ? [literal(entry.oldPath)] : [])]
 	if (request.action === 'stage') {
-		await git(['add', '-A', '--', literal(target)], state.top, { write: true })
+		// A deletion takes out that entry alone: by name, git would also add a folder now standing there.
+		if (entry?.letter === 'D') await setEntry(state.top, target, '000000', '')
+		else await git(['add', '-A', '--', literal(target)], state.top, { write: true })
 		return { ok: true }
 	}
-	const born = await textOf(['rev-parse', '-q', '--verify', 'HEAD'], state.top).then(
-		() => true,
-		() => false,
-	)
-	const unstage = () =>
-		git(
-			born ? ['reset', '-q', '--', ...paths] : ['rm', '--cached', '-q', '-f', '--', ...paths],
-			state.top,
-			{ write: true },
-		)
 	if (request.action === 'unstage') {
-		await unstage()
+		await unstageFile(state, target)
 		return { ok: true }
 	}
 	// Revert. A file git does not track, or was only told to watch for, goes to the trash.
 	if (untracked || entry?.letter === 'A') {
-		if (entry) await unstage()
+		if (entry) await unstageFile(state, target)
 		return { ok: true, trash: true }
 	}
 	if (isSubmodule(entry))
