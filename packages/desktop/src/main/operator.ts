@@ -701,6 +701,8 @@ export interface LiveInputStatus {
 	available: boolean
 	scopeId?: string
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
+	/** The engine takes the ranges of pasted text with a live message; an older one refuses them. */
+	pasted?: true
 }
 export function readLiveInputStatus(value: unknown): LiveInputStatus {
 	if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -733,6 +735,7 @@ export function readLiveInputStatus(value: unknown): LiveInputStatus {
 		available: row.available,
 		...(typeof row.scopeId === 'string' ? { scopeId: row.scopeId } : {}),
 		inputs,
+		...(row.pasted === true ? { pasted: true as const } : {}),
 	}
 }
 /** A move refused because the conversation is still working; the notice says to wait. */
@@ -4603,7 +4606,7 @@ export class Operator {
 					draftRevision: receipt.draftRevision,
 					options: receipt.options,
 					...(receipt.route ? { route: receipt.route } : {}),
-					...(receipt.row?.pasted ? { pasted: receipt.row.pasted } : {}),
+					...(receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
 					uncertainLiveInput: true,
 				})),
 		])
@@ -12020,6 +12023,11 @@ export class Operator {
 				prompt = row.prompt
 			}
 			const scopeId = status.scopeId
+			// A waiting row holds its own ranges, moved with every edit of its words.
+			const pasted =
+				fixedInputId === undefined
+					? readPastedRanges(options?.pasted, prompt)
+					: (session.queue.find((item) => item.id === fixedInputId)?.pasted ?? [])
 			const inputId = session.turn.steerId(
 				{ client, runtimeId, executionRevision: revision, scopeId, draftRevision, prompt },
 				() => fixedInputId ?? randomUUID(),
@@ -12033,6 +12041,7 @@ export class Operator {
 				unknown: true,
 				predecessors,
 				draftRevision,
+				...(pasted.length ? { pasted } : {}),
 				...(options ? { options: resolveComposerSendOptions(options) } : {}),
 				...(route ? { route } : {}),
 			}
@@ -12056,7 +12065,13 @@ export class Operator {
 						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
 					const reply = (await client.request(
 						'namzu/conversations/input',
-						{ sessionId: runtimeId, scopeId, inputId, prompt },
+						{
+							sessionId: runtimeId,
+							scopeId,
+							inputId,
+							prompt,
+							...(status.pasted && receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
+						},
 						8_000,
 					)) as Record<string, unknown>
 					if (reply?.accepted !== true || reply.scopeId !== scopeId || reply.inputId !== inputId)

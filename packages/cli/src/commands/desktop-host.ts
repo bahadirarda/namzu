@@ -1431,6 +1431,29 @@ function workflowRunId(params: Record<string, unknown>): string {
 /** Folders of saved chats read side by side for one request. */
 const FOLDERS_AT_ONCE = 8
 
+/** The pasted ranges of a live message, held to the same rule as a sent message's. */
+function livePastedRanges(value: unknown, prompt: string) {
+	if (value === undefined) return undefined
+	if (!Array.isArray(value) || value.length > 64) throw new Error('Invalid pasted ranges.')
+	let floor = 0
+	const ranges = value.map((item) => {
+		const range = item as { start?: unknown; end?: unknown } | null
+		const start = range?.start
+		const end = range?.end
+		if (
+			!Number.isInteger(start) ||
+			!Number.isInteger(end) ||
+			(start as number) < floor ||
+			(end as number) <= (start as number) ||
+			(end as number) > prompt.length
+		)
+			throw new Error('Invalid pasted ranges.')
+		floor = end as number
+		return { start: start as number, end: end as number }
+	})
+	return ranges.length ? ranges : undefined
+}
+
 export function createDesktopHostExtensions(
 	runtime: CliAcpRuntime,
 	directory: string,
@@ -2362,14 +2385,19 @@ export function createDesktopHostExtensions(
 					'namzu/conversations/input': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt'].includes(key),
+								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt', 'pasted'].includes(key),
 							)
 						)
-							throw new Error('Live input accepts only sessionId, scopeId, inputId and prompt.')
+							throw new Error(
+								'Live input accepts only sessionId, scopeId, inputId, prompt and pasted.',
+							)
+						const prompt = text(params, 'prompt', 1_000_000)
+						const pasted = livePastedRanges(params.pasted, prompt)
 						const input = {
 							scopeId: text(params, 'scopeId'),
 							inputId: text(params, 'inputId'),
-							prompt: text(params, 'prompt', 1_000_000),
+							prompt,
+							...(pasted ? { pasted } : {}),
 						}
 						return withReadScope(async (state) =>
 							liveInput(await liveOwner(params, state), input, state),

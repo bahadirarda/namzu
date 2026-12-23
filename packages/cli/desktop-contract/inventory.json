@@ -451,6 +451,10 @@
       "optional": ["keepCommands"],
       "reason": "Send now ends the reply so a waiting message can go first. A newer host moves the running command to the background; an older one stops it."
     },
+    "namzu/conversations/input": {
+      "optional": ["pasted"],
+      "reason": "The ranges of the prompt that were pasted, framed for the model as a sent message's are. Sent only to a host whose input status says pasted; an older one refuses a field it does not know."
+    },
     "namzu/project/commit-preview": {
       "optional": ["others"],
       "reason": "Asks for the folder's other changed files too, listed apart and unticked. A host that does not know it lists the conversation's files only."
@@ -988,6 +992,7 @@
       "partly"
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
+    "namzu/conversations/input/status": ["pasted"],
     "namzu/project/pr": ["branch", "unread"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],

@@ -72,6 +72,8 @@ export interface LiveInputReceipt {
 	createdAt: number
 	id: string
 	prompt: string
+	/** Ranges of `prompt` that were pasted: sent with it, and kept if it has to wait after all. */
+	pasted?: { start: number; end: number }[]
 	scopeId: string
 	status: 'pending' | 'delivered'
 	unknown?: boolean
@@ -484,6 +486,7 @@ export class TurnLedger {
 				files: [],
 				draftRevision: receipt.draftRevision,
 				options: receipt.options,
+				...(receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
 			}),
 			...(written ? { route: written } : {}),
 			...(uncertain ? { uncertainLiveInput: true } : {}),
