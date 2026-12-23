@@ -576,6 +576,8 @@ export class ScreenVoice {
 	private shortcutSent: string | undefined
 	/** The command at hand was kept back for the person's own input, and that was waited out. */
 	private waitedOut = false
+	/** The key, hold, scroll or text just executed was held back only for the shortcut before it. */
+	private floorSkipped = false
 	/** When the last live click went out, in milliseconds of `performance.now`. */
 	private clickedAt = Number.NEGATIVE_INFINITY
 	/** Set from the moment a shortcut of the model's opened the system search, while what it types is meant
@@ -954,7 +956,7 @@ export class ScreenVoice {
 	/** The person's next request is under way: they began to speak, or their typed words were taken.
 	 * Where their last request got no reply, what was planned before this one is not run against it: it
 	 * is answered as stale, so the model looks again, and nothing is asked of the person. */
-	requestBegan() {
+	requestBegan(heard = false) {
 		const waited = this.typedAt !== undefined && Date.now() - this.typedAt >= UNANSWERED_MS
 		if (this.unanswered || waited) {
 			this.unanswered = false
@@ -966,7 +968,7 @@ export class ScreenVoice {
 			}
 		}
 		// From here on a command that says no picture time is for this request.
-		this.events?.requestUnderWay()
+		this.events?.requestUnderWay(heard)
 	}
 
 	/** Something planned since the typed request went out came back: that is its reply. */
@@ -1005,6 +1007,14 @@ export class ScreenVoice {
 		this.events.retirePictures(ownClick)
 		this.retirePoints()
 	}
+	/** A task did not do what it was to do, and sent nothing. What waits behind it was planned on it
+	 * having run, a key or words for a field it was to focus among them, so none of that is sent. */
+	taskMissed() {
+		if (this.closed) return
+		// An input already on its way to the engine is checked against this just before it goes.
+		this.sceneRevision++
+		this.events?.commandFailed()
+	}
 	/** A task's effect: unlike the model's own input, it leaves the pointer's last place meaningless. */
 	taskEffect() {
 		this.events?.sceneChanged()
@@ -1024,7 +1034,7 @@ export class ScreenVoice {
 		this.loseSearch()
 		// The command still arriving is dropped, and answered as interrupted when it ends.
 		this.events?.interrupt()
-		this.events?.stopped()
+		this.events?.stopped(true)
 		this.interrupted()
 		// A label still arriving stops being shown as it does.
 		this.events?.endPreview()
@@ -1033,7 +1043,7 @@ export class ScreenVoice {
 	/** The person pressed Stop on the bar: as for Escape, nothing from before runs. */
 	stopPressed() {
 		if (this.closed) return
-		this.events?.stopped()
+		this.events?.stopped(true)
 		if (this.question) {
 			this.dropQueued()
 			return this.endQuestion('voiceQuestionSkipped')
@@ -1775,6 +1785,7 @@ export class ScreenVoice {
 			// A failed placement must not turn into an unscoped desktop search.
 			if (!point || !selectionCurrent(point)) {
 				this.skipCommand(this.answering)
+				this.taskMissed()
 				this.host.issue?.('screenTaskBlocked')
 				this.reset()
 				this.host.refresh()
@@ -2086,7 +2097,7 @@ export class ScreenVoice {
 		this.selectionStart = undefined
 		this.settledStart = undefined
 		this.launchTurn = 0
-		this.events?.stopped()
+		this.events?.stopped(true)
 		// A label or ink still arriving stops being shown, as after Escape.
 		this.events?.endPreview()
 		this.dropQueued()
@@ -2119,7 +2130,10 @@ export class ScreenVoice {
 			if (accepted) return this.acted()
 			// Only an explicit refusal proves the host neither started nor queued
 			// the click. Missing or uncertain execution results are not refusals.
-			if (accepted === false) this.answerCommand(this.answeringCommand, 'failed')
+			if (accepted === false) {
+				this.answerCommand(this.answeringCommand, 'failed')
+				this.taskMissed()
+			}
 			this.host.issue?.('screenTaskBlocked')
 			return
 		}
@@ -3044,12 +3058,20 @@ export class ScreenVoice {
 			if (!run.broken && !covered) this.events?.commandFailed()
 			run.broken = true
 		}
+		// Ended, and a request of the person begun since: how one of these ended says nothing about what
+		// is planned for that one.
+		const asked = this.events?.requestCount
+		const superseded = () => epoch !== this.nativeEpoch && asked !== this.events?.requestCount
+		// A click or drag that is not made ends what was planned on it, whatever held it back.
+		const aims = commands.some(
+			({ command }) => command.type === 'computer.click' || command.type === 'computer.drag',
+		)
 		for (const [index, command] of commands.entries()) {
 			const { refused } = command
 			if (refused) {
 				// In its turn, so that what came before it still runs.
 				this.nativeChain = this.nativeChain.then(() => {
-					breakRun()
+					breakRun(superseded())
 					if (refused === 'stale_context') run.outdated = true
 				})
 				continue
@@ -3083,14 +3105,18 @@ export class ScreenVoice {
 					if (failedDrag) run.broken = true
 					this.shortcutSent = undefined
 					this.waitedOut = false
+					this.floorSkipped = false
 					this.nativeRunning++
 					const done = await this.executeNative(command, epoch, stop, packet, passing).finally(
 						() => this.nativeRunning--,
 					)
 					if (this.waitedOut) run.outdated = true
 					this.settleMove(command, done && epoch === this.nativeEpoch)
+					const over = before || superseded()
 					if (!done) {
-						breakRun(before)
+						// The shortcut already refuses all that was planned before it: what was planned on the
+						// screen after it is not dropped for this skip.
+						breakRun(over || (this.floorSkipped && !aims))
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held.
 						if (type === 'computer.hold' && !before && epoch === this.nativeEpoch) this.holdLost()
@@ -3098,7 +3124,7 @@ export class ScreenVoice {
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
 						this.refusedDrag = undefined
-						breakRun(before)
+						breakRun(over)
 					}
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
@@ -3109,7 +3135,7 @@ export class ScreenVoice {
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
-					breakRun()
+					breakRun(superseded())
 					this.settleMove(command, false)
 					// What went wrong may have come after its input: never said to be unrun.
 					const keep = this.sparesHold(command.id, epoch, command.command.type)
@@ -3323,6 +3349,7 @@ export class ScreenVoice {
 				parsed.type === 'drag')
 		) {
 			packet.run.outdated = true
+			this.floorSkipped = true
 			return unsent('skipped', 'stale_context')
 		}
 		const waiting = AbortSignal.any([signal, stop])
@@ -3515,6 +3542,7 @@ export class ScreenVoice {
 			this.events?.plannedBeforeShortcut(id) === true || this.events?.plannedBeforeEnd(id) === true
 		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
 			this.waitedOut = true
+			this.floorSkipped = this.events?.plannedBeforeEnd(id) !== true
 			note('Unsent')
 			return answer('skipped', 'stale_context')
 		}

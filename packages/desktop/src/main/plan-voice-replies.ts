@@ -27,11 +27,14 @@ export function ambiguousSpokenLaunch(text: string): string | undefined {
 	return undefined
 }
 
+/** No reply is this late: after this long with nothing heard, the next question pairs again. */
+const QUIET_MS = 9000
+
 /** One stream, no utterance IDs. Never associate a late response with a
  * newer question. If turns overlap or an answer is lost, retire this shortcut
  * for the stream. Only the regular user-dictation path can invoke a tool. */
 export class PlanVoiceReplies {
-	private phase: 'idle' | 'offered' | 'waiting' | 'draining' | 'retired' = 'idle'
+	private phase: 'idle' | 'offered' | 'waiting' | 'draining' | 'retired' | 'closed' = 'idle'
 	private deadline?: ReturnType<typeof setTimeout>
 	private display?: ControlBarState
 	private early?: string
@@ -46,7 +49,8 @@ export class PlanVoiceReplies {
 	}
 
 	observeUser(final: boolean) {
-		if (this.phase === 'retired') return
+		if (this.phase === 'closed') return
+		if (this.phase === 'retired') return this.rest()
 		if (this.phase !== 'idle') {
 			this.retire()
 			return
@@ -81,6 +85,7 @@ export class PlanVoiceReplies {
 	}
 
 	reply(text: string) {
+		if (this.phase === 'closed') return
 		// The host already handled the utterance. Drop its one final while
 		// it is still the only possible owner. Any overlap retires pairing
 		// in observeUser before another question can be claimed.
@@ -122,10 +127,20 @@ export class PlanVoiceReplies {
 		this.early = undefined
 		const waiting = this.phase === 'waiting'
 		this.phase = 'retired'
+		this.rest()
 		if (waiting) {
 			this.display = { running: false, error: 'No clear reply. Please ask again.' }
 			this.refresh()
 		}
+	}
+
+	/** Pairs again once the stream has been quiet. */
+	private rest() {
+		if (this.phase === 'closed') return
+		clearTimeout(this.deadline)
+		this.deadline = setTimeout(() => {
+			this.phase = 'idle'
+		}, QUIET_MS)
 	}
 
 	/** A question offered and not yet claimed is not going to be: the person muted over it. */
@@ -138,8 +153,14 @@ export class PlanVoiceReplies {
 	/** A locally handled offer can have an early or a pending assistant final. */
 	skip() {
 		clearTimeout(this.deadline)
-		if (this.phase === 'offered') this.phase = this.early ? 'idle' : 'draining'
-		else if (this.phase === 'waiting') this.phase = 'retired'
+		if (this.phase === 'offered') {
+			this.phase = this.early ? 'idle' : 'draining'
+			// Its reply may never come.
+			if (!this.early) this.rest()
+		} else if (this.phase === 'waiting') {
+			this.phase = 'retired'
+			this.rest()
+		}
 		this.early = undefined
 		this.display = undefined
 	}
@@ -147,7 +168,7 @@ export class PlanVoiceReplies {
 	close() {
 		clearTimeout(this.deadline)
 		this.early = undefined
-		this.phase = 'retired'
+		this.phase = 'closed'
 		this.display = undefined
 	}
 }

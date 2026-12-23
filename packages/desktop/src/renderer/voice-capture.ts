@@ -163,6 +163,8 @@ export class VoiceCapture {
 		private readonly environment: CaptureEnvironment,
 		private readonly onChunk: (samples: Float32Array) => void,
 		private readonly onFailure: (error: CaptureError) => void,
+		/** Whether nothing of the microphone is to be sent now, as while muted. */
+		private readonly quiet?: () => boolean,
 	) {}
 
 	async start(): Promise<void> {
@@ -177,10 +179,16 @@ export class VoiceCapture {
 			await context.audioWorklet.addModule(this.environment.workletUrl)
 			if (this.stopped) return this.release()
 			const worklet = this.environment.createWorkletNode(context)
+			// Silenced as it arrives, before it waits to fill a piece: a piece is judged when it leaves,
+			// which can be after a mute was lifted.
+			let wasQuiet = false
 			worklet.port.onmessage = (event) => {
 				if (this.stopped) return
-				for (const piece of chunker.push(resampler.process(event.data)))
-					this.onChunk(clampSamples(piece))
+				const quiet = this.quiet?.() === true
+				// The first block after it was lifted was filled while it still held.
+				const data = quiet || wasQuiet ? new Float32Array(event.data.length) : event.data
+				wasQuiet = quiet
+				for (const piece of chunker.push(resampler.process(data))) this.onChunk(clampSamples(piece))
 			}
 			const source = context.createMediaStreamSource(stream)
 			// The node must be pulled by the graph, but it writes no output, so nothing is played.

@@ -124,7 +124,7 @@ export class VoiceSession {
 
 	/** Takes back what was heard and is not yet a message. */
 	take(): string {
-		return this.endpointer.take()
+		return this.endpointer.take((this.samples * 1000) / VOICE_INPUT_SAMPLE_RATE)
 	}
 
 	/** The shared recognizer is working or idle. */

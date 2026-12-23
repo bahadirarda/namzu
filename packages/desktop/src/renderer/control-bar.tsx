@@ -376,6 +376,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			void send(text, { dictation })
 		},
 		microphone: state?.microphone,
+		onUnconfirmed: (words) => {
+			// Put back to be looked at, never sent again by itself. What is being written stays.
+			const free = !draft && !(queue.open && queue.draft)
+			if (free) setEditor({ text: words, typed: true })
+			setIssue({
+				message: free
+					? 'The connection was lost before your words were confirmed. Check them before you send them again.'
+					: `The connection was lost before this was confirmed: “${words}”`,
+			})
+		},
 		onError: (message, setup, muted) => {
 			if (!sharingFromOffer.current) return setIssue({ message, setup, voice: true })
 			// The screen could not be shared: the microphone that was on goes on without it.

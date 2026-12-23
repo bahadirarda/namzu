@@ -30,6 +30,8 @@ interface Dictation {
 	taskStart: number
 	/** Speech that began before this sample was muted by the person before it was heard out. */
 	discardBefore: number
+	/** Where the sentence collected and not yet reported began. Goes with its words. */
+	firstSample: number
 	rate: VoiceChunkRateLimit
 	abort: AbortController
 	finishing: boolean
@@ -71,6 +73,7 @@ export class ControlBarVoice {
 			busyThrough: 0,
 			taskStart: 0,
 			discardBefore: 0,
+			firstSample: Number.POSITIVE_INFINITY,
 			rate: new VoiceChunkRateLimit(),
 			abort: new AbortController(),
 			finishing: false,
@@ -123,7 +126,6 @@ export class ControlBarVoice {
 		// Each completed VAD segment is decoded once, in order. Keep only its source
 		// offset, so silent or filtered segments don't taint the next utterance.
 		const starts: number[] = []
-		let firstSample = Number.POSITIVE_INFINITY
 		return new VoiceSession({
 			detector: new LocalVoiceActivityDetector(service),
 			recognizer: new LocalSpeechRecognizer({
@@ -150,7 +152,7 @@ export class ControlBarVoice {
 							return ''
 						}
 						if (text.trim() && !isInventedTranscript(text))
-							firstSample = Math.min(firstSample, start)
+							run.firstSample = Math.min(run.firstSample, start)
 						return text
 					} finally {
 						run.session?.recognition(false)
@@ -163,10 +165,10 @@ export class ControlBarVoice {
 				if (this.current !== run) return
 				if (!this.options.accepted()) return this.fail(run, messages.consent)
 				if (text.length > MAX_SPOKEN_MESSAGE_CHARS) return this.fail(run, messages.limit)
-				const review = this.taskRunning || firstSample < run.busyThrough
-				const duringThisTask =
-					this.taskRunning && Number.isFinite(firstSample) && firstSample >= run.taskStart
-				firstSample = Number.POSITIVE_INFINITY
+				const first = run.firstSample
+				const review = this.taskRunning || first < run.busyThrough
+				const duringThisTask = this.taskRunning && Number.isFinite(first) && first >= run.taskStart
+				run.firstSample = Number.POSITIVE_INFINITY
 				if (this.options.stopTask && isControlStop(text)) {
 					if (duringThisTask) this.options.stopTask()
 					return
@@ -204,8 +206,11 @@ export class ControlBarVoice {
 		const run = this.current
 		if (!run) return
 		run.discardBefore = run.samples
+		const first = run.firstSample
+		run.firstSample = Number.POSITIVE_INFINITY
 		const heard = run.session?.take()
-		if (heard) this.muted(run, heard, run.samples)
+		// Judged by when it was said, not by when the mute fell.
+		if (heard) this.muted(run, heard, first)
 	}
 
 	/** Speech from before a mute: only a stop of the task it was said during counts. */

@@ -44,7 +44,8 @@ const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
 const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
-/** How long, at most, a command that says no picture time is doubted after what was planned was ended. */
+/** How long, at most, a command that says no picture time is doubted where nothing was stopped or
+ * failed and no command of the session has said a picture time. */
 const DOUBT_MS = 2000
 /** How long a move and click wait for a name to begin before they run as a click of their own. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
@@ -612,6 +613,8 @@ export class ScreenVoiceEvents {
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
 	private dated = false
+	/** How often a request of the person has been under way. */
+	requestCount = 0
 	/** Until when a command that says no picture time may be of what was stopped. */
 	private doubtUntil = 0
 	/** The commands that said none and came in that time. */
@@ -725,10 +728,12 @@ export class ScreenVoiceEvents {
 	}
 
 	/** The person's next request is under way, by their speech or their typed words: what comes from
-	 * here on is for it. */
-	requestUnderWay(): void {
+	 * here on is for it. `heard`: only the microphone's level says so, which any loud sound raises. Where
+	 * commands say their picture, such a level ends no doubt: a command of the request says a newer one. */
+	requestUnderWay(heard = false): void {
+		this.requestCount++
 		this.underWay = true
-		this.doubtUntil = 0
+		if (!(heard && this.dated)) this.doubtUntil = 0
 	}
 
 	/** Whether a later update could still date this command before what outdated the pictures: only in
@@ -755,28 +760,27 @@ export class ScreenVoiceEvents {
 	/**
 	 * A stop: Escape, Stop, a spoken stop, a NACK, the person's own input, a gap in the picture, a safety
 	 * check that does not allow, or a hold taken from the model. What was planned ends, and until the
-	 * person's next request is under way, or a command says a picture from after, and for DOUBT_MS at
-	 * most, a command that says no picture time may be of it. After that it runs.
+	 * person's next request is under way, or a command says a picture from after, a command that says no
+	 * picture time may be of it, however late it comes. `byPerson`: they said or pressed stop. Any other
+	 * of these, in a session that says no picture time, leaves that in doubt for DOUBT_MS only, since
+	 * nothing but a request of theirs could end it.
 	 */
-	stopped(): void {
+	stopped(byPerson = false): void {
 		const at = Date.now()
 		this.stoppedAt = at
 		this.underWay = false
 		this.endPlanned(at)
-		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtUntil =
+			byPerson || this.dated ? Number.POSITIVE_INFINITY : Math.max(this.doubtUntil, at + DOUBT_MS)
 	}
 
 	/** A command did not run. What was planned before now was planned on it having run, so it does not
-	 * run either, in whatever message it comes. Where commands say their picture, one that says none
-	 * stays in doubt however late it comes, until one says a picture from after or the person's next
-	 * request is under way; in a session that says none, only as after a stop. It is no stop: the
-	 * pointer stays where the last move left it. */
+	 * run either, in whatever message it comes. One that says no picture time stays in doubt however late
+	 * it comes, until one says a picture from after or the person's next request is under way. It is no
+	 * stop: the pointer stays where the last move left it. */
 	commandFailed(): void {
-		const at = Date.now()
-		this.ended = Math.max(this.ended, at)
-		this.doubtUntil = this.dated
-			? Number.POSITIVE_INFINITY
-			: Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.ended = Math.max(this.ended, Date.now())
+		this.doubtUntil = Number.POSITIVE_INFINITY
 	}
 
 	/** Whether this command is known to be of after what was last ended: its picture is from later, or,

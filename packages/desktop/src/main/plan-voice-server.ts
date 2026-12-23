@@ -70,6 +70,8 @@ interface Host {
 	failed(message: string, lost: boolean): void
 	event(method: string, params: Record<string, unknown>): void
 	reply?(text: string): void
+	/** A finished sentence of the person arrived and is held back for now. */
+	held?(): void
 	/** Told the sign-in this voice runs under. Answers what it is to be told of earlier sessions. */
 	recall?(account: string | undefined): string | undefined
 }
@@ -107,7 +109,7 @@ const WORKSPACE_FIELD = 'chatgptAccountId'
 /** Owns the private app-server connection. No project or caller options cross this boundary. */
 export class PlanVoiceServer {
 	private current?: Run
-	/** The sign-in the last start ran under, where one could be told. */
+	/** The sign-in the last start ran under, where one could be told: what a successor has to match. */
 	identity?: string
 
 	constructor(private readonly host: Host) {}
@@ -223,15 +225,16 @@ export class PlanVoiceServer {
 			const accountId = typeof routing === 'string' ? routing : ''
 			// The same name the engine knows the sign-in by. A workspace that is not named has none,
 			// since two under one address could not be told apart.
-			this.identity = email
+			const scope = email
 				? subscriptionAccountScope(email, account.planType, accountId || undefined)
 				: undefined
+			// The name of a person's own plan leaves the account id out; a successor compares that too.
+			this.identity = scope && JSON.stringify([scope, accountId])
 			// What was said under one sign-in is not handed to another, nor is the microphone.
 			if (from !== undefined) {
 				if (!from || !this.identity) throw new PlanVoiceError(messages.planUnidentified)
 				if (this.identity !== from) throw new PlanVoiceError(messages.planSwitched)
 			}
-			const recalled = this.host.recall?.(this.identity)
 			const started = object(
 				await this.request(run, 'thread/start', {
 					ephemeral: true,
@@ -249,6 +252,9 @@ export class PlanVoiceServer {
 			if (typeof thread !== 'string' || !thread || this.current !== run)
 				throw run.error ?? new PlanVoiceError(messages.plan)
 			run.thread = thread
+			// Asked for as it is sent: recall switched off, or history cleared, while the thread started
+			// is kept to.
+			const recalled = this.host.recall?.(scope)
 			const [answer] = await Promise.all([
 				new Promise<string>((resolve, reject) => {
 					run.answer = { resolve, reject }
@@ -469,7 +475,10 @@ export class PlanVoiceServer {
 		}
 		if (pending && field === 'text') {
 			if (pending.final !== undefined) this.fail(run, messages.planHandoff)
-			else pending.final = text
+			else {
+				pending.final = text
+				this.host.held?.()
+			}
 			return
 		}
 		this.host.event(method, { role: 'user', [field]: text })

@@ -43,6 +43,8 @@ interface VoiceCallbacks {
 	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
+	/** Typed words the connection was lost over before it was known that they arrived. */
+	onUnconfirmed?(words: string): void
 	/** Why nothing of the shared screen goes out, or that it does again. */
 	onScreenHidden?(hidden: ScreenHidden): void
 	onScreenShare?(active: boolean): void
@@ -210,6 +212,7 @@ const FINAL_REFUSALS: readonly string[] = [
 	messages.setup,
 	messages.screenAccess,
 	messages.planCodex,
+	messages.planRefused,
 ]
 
 /** Why the shared display can no longer serve a new connection. A microphone that went away is
@@ -269,7 +272,36 @@ export class ControlBarVoiceController {
 	}
 
 	/** Another microphone was chosen while a live session listens. */
-	followMicrophone = (): void => this.current?.peer?.followMicrophone()
+	followMicrophone = (): void => {
+		const run = this.current
+		if (run?.capture && run.continuous && run.listening) void this.reopenCapture(run)
+		else run?.peer?.followMicrophone()
+	}
+
+	/** Local listening opens the chosen microphone anew: the one in use would go on being heard. */
+	private async reopenCapture(run: CaptureRun): Promise<void> {
+		const before = run.capture
+		const next: VoiceCapture = new VoiceCapture(
+			this.environment(undefined, this.callbacks.microphone),
+			(samples) => {
+				if (run.capture === next) this.send(run, samples)
+			},
+			(error) => {
+				if (run.capture === next) this.fail(run, failureMessage(error))
+			},
+			() => this.held(run),
+		)
+		run.capture = next
+		before?.stop()
+		try {
+			await next.start()
+		} catch (error) {
+			if (run.capture === next) this.fail(run, failureMessage(error))
+			return
+		}
+		// Ended, or chosen again, while it opened.
+		if (this.current !== run || run.capture !== next || !run.listening) next.stop()
+	}
 
 	/** Milliseconds the end sound still needs, for a window that is about to close. */
 	cueLeft = (): number => Math.max(0, Math.ceil(this.soundEnds - performance.now()))
@@ -427,9 +459,11 @@ export class ControlBarVoiceController {
 	): void {
 		if (run !== this.current) return
 		const { muted } = run
+		const words = run.peer?.unconfirmed?.()
 		this.end(stage)
 		const needsSetup = message === messages.consent || message === messages.setup
 		this.callbacks.onError(message, needsSetup, ...(muted ? [true] : []))
+		if (words) this.callbacks.onUnconfirmed?.(words)
 	}
 
 	/** A typed question can use only the original, still-visible microphone and display peer. */
@@ -686,8 +720,10 @@ export class ControlBarVoiceController {
 		run.waiting = true
 		run.screenEvents?.abort()
 		run.feedback?.reset()
+		const words = run.peer?.unconfirmed?.()
 		run.peer?.close()
 		run.peer = undefined
+		if (words) this.callbacks.onUnconfirmed?.(words)
 		run.listening = false
 		run.established = false
 		run.screenReady = false
@@ -1312,15 +1348,19 @@ export class ControlBarVoiceController {
 			run.hostStarted = true
 			await this.api.voiceStart(run.continuous)
 			if (this.current !== run) return
+			const microphone = this.callbacks.microphone
 			run.capture = new VoiceCapture(
-				this.environment(undefined, this.callbacks.microphone),
+				this.environment(undefined, microphone),
 				(samples) => this.send(run, samples),
 				(error) => this.fail(run, failureMessage(error)),
+				() => this.held(run),
 			)
 			await run.capture.start()
 			if (this.current !== run) return
 			run.listening = true
 			this.listen(run)
+			// Chosen anew while it opened.
+			if (microphone !== this.callbacks.microphone) this.followMicrophone()
 		} catch (error) {
 			this.fail(
 				run,
@@ -1412,6 +1452,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				onScreenHidden: setHidden,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
 				onRepeat: () => latest.current.onRepeat?.(),
+				onUnconfirmed: (words) => latest.current.onUnconfirmed?.(words),
 				onError: (message, setup, muted) => latest.current.onError(message, setup, muted),
 			}),
 		[api],

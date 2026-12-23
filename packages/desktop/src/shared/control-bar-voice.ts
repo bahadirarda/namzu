@@ -452,6 +452,7 @@ export const BAR_VOICE_MESSAGES = {
 	planUnidentified:
 		'Namzu couldn’t confirm which ChatGPT workspace this is, so voice ended. Start voice input again.',
 	planTransport: 'The subscription voice connection was lost. Try again.',
+	planRefused: 'The voice service refused the request, so voice ended. Start voice input again.',
 	planAllowance: `${PLAN_LIMIT} Try voice again later.`,
 	reconnect: 'Couldn’t reconnect voice. Start voice input again.',
 	planHandoff:

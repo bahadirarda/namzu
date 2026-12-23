@@ -1,4 +1,5 @@
 import {
+	BAR_VOICE_MESSAGES,
 	SCREEN_ASK_MARK,
 	type ScreenClickResult,
 	type ScreenInput,
@@ -491,6 +492,8 @@ export class PlanVoicePeer {
 	private readonly refusing = new Set<string>()
 	/** The inputs this peer sent that the service answers by their id, newest last. */
 	private sentInputs?: Map<string, SentInput>
+	/** Typed words the service has not said it took, by their event. They outlive the connection. */
+	private readonly typed = new Map<string, string>()
 	private closed = false
 	private ready = false
 	/** The connection was lost in a way a new session may make good. */
@@ -517,6 +520,8 @@ export class PlanVoicePeer {
 	private replacement?: {
 		/** The devices changed while it waited, which it has not looked at. */
 		changed?: true
+		/** How often the chosen one opened and gave nothing. */
+		silent?: number
 		next?: ReturnType<typeof setTimeout>
 		deadline: ReturnType<typeof setTimeout>
 		/** Why it began: what voice says if no microphone can be used. */
@@ -727,23 +732,35 @@ export class PlanVoicePeer {
 			// The same microphone is not opened again and again: wait for it.
 			return again(MICROPHONE_CHECK_MS)
 		}
-		let stream: MediaStream
 		let fellBack = false
-		try {
-			// While the old one still works, the new default is opened by its own name: asking for
-			// the default again could hand back the capture that is already open.
-			stream = await navigator.mediaDevices.getUserMedia(
+		// While the old one still works, the new default is opened by its own name: asking for
+		// the default again could hand back the capture that is already open.
+		let stream: MediaStream | undefined = await navigator.mediaDevices
+			.getUserMedia(
 				current?.deviceId && (current.chosen || !ended)
 					? deviceConstraints(CAPTURE_CONSTRAINTS, current.deviceId)
 					: CAPTURE_CONSTRAINTS,
 			)
-		} catch {
+			.catch(() => undefined)
+		// A chosen one that opens and twice gives nothing counts as one that cannot be opened.
+		const opening = stream?.getAudioTracks()[0]
+		if (stream && current?.chosen && (opening?.readyState !== 'live' || opening.muted)) {
+			wait.silent = (wait.silent ?? 0) + 1
+			if (wait.silent > 1) {
+				release(stream)
+				stream = undefined
+			}
+		}
+		if (!stream) {
 			// A chosen microphone that is listed and cannot be opened does not end voice: the default
 			// takes its place, also from another one that works, which the person chose away from.
 			const system = current?.chosen ? await wantedMicrophone() : undefined
 			const fallback =
 				current?.chosen &&
-				(ended || track.muted || (!!system && before !== undefined && before !== system.key))
+				(ended ||
+					track.muted ||
+					// Where the default cannot be told apart it is opened too, once.
+					(system ? before !== undefined && before !== system.key : before !== ''))
 					? await navigator.mediaDevices
 							.getUserMedia(
 								system?.deviceId
@@ -1654,6 +1671,7 @@ export class PlanVoicePeer {
 					text: `${SCREEN_ASK_MARK}${request.text}`,
 				}),
 			)
+			this.typed.set(request.eventId, request.text)
 			this.remember(request.eventId, 'typedAsk', true)
 			return true
 		} catch {
@@ -1683,12 +1701,21 @@ export class PlanVoicePeer {
 					text: request.text,
 				}),
 			)
+			this.typed.set(request.eventId, request.text)
 			// Pending until the service takes it, so that an error about it is read as for speech.
 			this.remember(request.eventId, 'typedAsk', true)
 			return true
 		} catch {
 			return false
 		}
+	}
+
+	/** The typed words that may never have arrived, once: whoever ends this connection hands them
+	 * back to the person, who alone sends them again. */
+	unconfirmed(): string {
+		const words = [...this.typed.values()].join('\n')
+		this.typed.clear()
+		return words
 	}
 
 	/** The service no longer wants an answer to the one command it names. Nothing else is touched:
@@ -2219,6 +2246,7 @@ export class PlanVoicePeer {
 				) {
 					const input = this.sentInputs?.get(event.client_event_id)
 					if (input) input.pending = false
+					this.typed.delete(event.client_event_id)
 				}
 				if (event.type === 'tool.call') {
 					this.refuseToolCall('call_id' in event ? event.call_id : undefined)
@@ -2304,9 +2332,12 @@ export class PlanVoicePeer {
 					if (refusal?.code === 'rate_limit_exceeded') {
 						this.allowance = planAllowanceMessage(refusalReset(refusal))
 						this.stop(new Error(this.allowance))
-					} else if (refusal?.code === 'forbidden' || refusal?.code === 'input_too_large')
-						this.broken()
-					else this.lost()
+					} else if (refusal?.code === 'forbidden' || refusal?.code === 'input_too_large') {
+						// Said as what it is, also where it arrives while the connection still opens: no
+						// further attempt can change it.
+						this.refused = true
+						this.stop(new Error(BAR_VOICE_MESSAGES.planRefused))
+					} else this.lost()
 					return
 				}
 				// Background energy alone is not a speech signal. Wait for the service's
