@@ -1,22 +1,41 @@
-import { type ReactNode, memo, useCallback, useEffect, useRef, useState } from 'react'
+import {
+	type ReactNode,
+	memo,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from 'react'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { emptyThread } from '../shared/projection.js'
 import type { AgentTranscriptPage } from '../shared/protocol.js'
 import { CompactComposer } from './compact-composer.js'
-import { ChevronDownIcon, ChevronLeftIcon, Maximize2Icon, XIcon } from './icons.js'
-import { Message, MessageContent } from './message.js'
-import { PersonText } from './person-text.js'
 import {
+	ChevronDownIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
+	Maximize2Icon,
+	XIcon,
+} from './icons.js'
+import { Message, MessageContent } from './message.js'
+import type { PendingMessages } from './pending-messages.js'
+import type { PendingActions } from './pending-tail.js'
+import {
+	type PaneSend,
 	asWorking,
 	composerState,
 	footerText,
-	linesHolding,
+	paneSend,
 	steady,
 	stoppedLabel,
+	unresolvedSends,
+	workingSince,
 } from './subagent-pane-model.js'
 import { ThreadCopies } from './thread-copies.js'
 import { Transcript } from './transcript.js'
 import { Button } from './ui/button.js'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 
 /** What a thread of a project puts in the panel in place of an agent's own header and box. */
 export interface ThreadPaneParts {
@@ -47,6 +66,7 @@ export function SubagentPane({
 	activeChild,
 	onChoose,
 	thread,
+	ofThread,
 }: {
 	title: string
 	read: (cursor?: number) => Promise<AgentTranscriptPage>
@@ -62,17 +82,15 @@ export function SubagentPane({
 	activeChild?: string
 	onChoose?: (child: string) => void
 	thread?: ThreadPaneParts
+	/** The panel shows a thread of a project, whether or not it can be written to. */
+	ofThread?: boolean
 }) {
 	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
 	const [error, setError] = useState(false)
 	const [cursor, setCursor] = useState(0)
-	const [queued, setQueued] = useState<{ text: string; seen: number }[]>([])
-	const [sending, setSending] = useState<{ id: number; text: string }[]>([])
-	const sends = useRef(0)
+	const [sends, setSends] = useState<readonly PaneSend[]>([])
+	const sent = useRef(0)
 	const [refreshKey, setRefreshKey] = useState(0)
-	const first = pages.get(0)
-	const last = pages.get(cursor)
-
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a send asks for one more read at once.
 	useEffect(() => {
 		let closed = false
@@ -106,37 +124,22 @@ export function SubagentPane({
 		}
 	}, [cursor, read, refreshKey])
 
-	// A message is confirmed once the agent's own transcript has one more line that holds it than it
-	// had when the message was sent (the task and earlier lines may hold the same words).
-	useEffect(() => {
-		if (queued.length === 0) return
-		const written = [...pages.values()].flatMap((page) =>
-			page.messages.filter((message) => message.role === 'user').map((message) => message.text),
-		)
-		setQueued((old) => {
-			const rest = old.filter((entry) => linesHolding(written, entry.text) <= entry.seen)
-			return rest.length === old.length ? old : rest
-		})
-	}, [pages, queued.length])
-
 	const submit = useCallback(
 		async (text: string) => {
 			if (!send) return
-			const seen = linesHolding(
-				[...pages.values()].flatMap((page) =>
-					page.messages.filter((message) => message.role === 'user').map((message) => message.text),
-				),
-				text,
-			)
-			// It is shown at once, and called queued only once the engine has taken it.
-			const id = ++sends.current
-			setSending((old) => [...old, { id, text }])
+			// It is drawn at once, and called queued only once the engine has taken it.
+			const entry = paneSend(++sent.current, text, pages, Date.now())
+			setSends((old) => [...old, entry])
 			try {
 				await send(text)
-			} finally {
-				setSending((old) => old.filter((entry) => entry.id !== id))
+			} catch (failure) {
+				// The box takes its words back.
+				setSends((old) => old.filter((other) => other.id !== entry.id))
+				throw failure
 			}
-			setQueued((old) => [...old, { text, seen }])
+			setSends((old) =>
+				old.map((other) => (other.id === entry.id ? { ...other, state: 'queued' } : other)),
+			)
 			setRefreshKey((key) => key + 1)
 		},
 		[send, pages],
@@ -147,8 +150,7 @@ export function SubagentPane({
 			title={title}
 			pages={pages}
 			error={error}
-			queued={queued.map((entry) => entry.text)}
-			sending={sending.map((entry) => entry.text)}
+			sends={sends}
 			cursor={cursor}
 			setCursor={setCursor}
 			canSend={Boolean(send)}
@@ -162,41 +164,87 @@ export function SubagentPane({
 			activeChild={activeChild}
 			onChoose={onChoose}
 			thread={thread}
+			ofThread={ofThread}
 		/>
 	)
 }
 
+/** What is drawn of one page of the transcript. */
+interface PageReading {
+	page: AgentTranscriptPage
+	offset: number
+	working: boolean
+	/** The person's messages this page has no row for yet; the last page draws them. */
+	pending?: PendingMessages | undefined
+}
+
 /** The page's reading: two pages with the same held messages and work are drawn once. */
-function samePageReading(
-	a: { page: AgentTranscriptPage; offset: number; working: boolean },
-	b: { page: AgentTranscriptPage; offset: number; working: boolean },
-) {
+function samePageReading(a: PageReading, b: PageReading) {
+	const rows = a.pending?.rows ?? []
+	const others = b.pending?.rows ?? []
 	return (
 		a.offset === b.offset &&
 		a.working === b.working &&
 		a.page.messages === b.page.messages &&
 		a.page.work === b.page.work &&
 		a.page.task === b.page.task &&
-		a.page.threadTask === b.page.threadTask
+		a.page.threadTask === b.page.threadTask &&
+		workingSince(a.page) === workingSince(b.page) &&
+		rows.length === others.length &&
+		rows.every((row, at) => row.id === others[at]?.id && row.kind === others[at]?.kind)
 	)
+}
+
+/** A message on its way to an agent has nothing to press. */
+const NOTHING_TO_PRESS: PendingActions = {
+	onSendNow: () => {},
+	onSave: async () => {},
+	onRemove: () => {},
+	canSendNow: false,
+}
+
+/** The messages without a row, as the rows the transcript draws at its end. */
+function pendingRows(
+	queued: readonly string[],
+	sends: readonly PaneSend[],
+): PendingMessages | undefined {
+	const waiting = [
+		...queued.map((text, at) => ({ id: `held:${at}`, text, state: 'queued' as const })),
+		...sends.map((send) => ({ id: `pane:${send.id}`, text: send.text, state: send.state })),
+	]
+	if (waiting.length === 0) return undefined
+	return {
+		rows: waiting.map(({ id, text, state }) => ({
+			id,
+			text,
+			editable: false,
+			...(state === 'queued'
+				? { kind: 'queued' as const, note: 'Queued', shows: true as const }
+				: { kind: 'sending' as const, note: 'Sending' }),
+		})),
+	}
 }
 
 const PageTranscript = memo(function PageTranscript({
 	page,
 	offset,
 	working,
-}: {
-	page: AgentTranscriptPage
-	offset: number
-	/** The agent is still writing this page: its last turn has not ended, so it is not read as a stopped one. */
-	working: boolean
-}) {
+	pending,
+}: PageReading) {
 	const saved = restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)
-	return <Transcript thread={working ? asWorking(saved) : saved} dateSeparators={false} />
+	return (
+		<Transcript
+			thread={working ? asWorking(saved, workingSince(page)) : saved}
+			dateSeparators={false}
+			// The panel reads a saved page, not the agent's request: it cannot say a reply is slow.
+			requestObserved={false}
+			{...(pending ? { pending, pendingActions: NOTHING_TO_PRESS } : {})}
+		/>
+	)
 }, samePageReading)
 
 /**
- * The task is the bubble at the top, so the transcript's own copy of it is emptied (an empty message
+ * The task is drawn at the top, so the transcript's own copy of it is emptied (an empty message
  * is not drawn) while it stays in the list, because the agent's steps hang on it.
  */
 function withoutTaskText(page: AgentTranscriptPage, offset: number) {
@@ -210,46 +258,54 @@ function withoutTaskText(page: AgentTranscriptPage, offset: number) {
 }
 
 /**
- * The task at the top. A thread's first message holds Namzu's framing and team notes around what the
- * project chat wrote; only that task shows, named for what it is, and a small control shows the whole
- * brief. Any other agent's task is drawn as it is.
+ * The task at the top. A thread's is what the project chat wrote for it, not words of the person's:
+ * one closed line that opens to it. A thread started before the task was marked has only its whole
+ * first message, Namzu's framing included, and the line says so. Any other agent's task is a bubble.
  */
-function TaskBubble({ task, threadTask }: { task: string; threadTask?: string | undefined }) {
-	const [full, setFull] = useState(false)
-	const own = threadTask
-	if (own === undefined)
+function TaskBubble({
+	task,
+	threadTask,
+	ofThread,
+}: {
+	task: string
+	threadTask?: string | undefined
+	ofThread: boolean
+}) {
+	if (!ofThread)
 		return (
 			<Message from="user" className="subagent-pane-task">
 				<MessageContent text={task} />
 			</Message>
 		)
 	return (
-		<>
-			<p className="subagent-pane-task-label" data-thread-task-label>
-				Task from the project conversation
-			</p>
-			<Message from="user" className="subagent-pane-task" data-thread-task>
-				<MessageContent text={full ? task : own} />
-			</Message>
-			<button
-				type="button"
-				className="subagent-pane-brief-toggle"
-				aria-expanded={full}
-				onClick={() => setFull((value) => !value)}
-			>
-				{full ? 'Show the task only' : 'Show the full brief'}
-			</button>
-		</>
+		<Collapsible className="subagent-pane-brief" data-thread-task>
+			<CollapsibleTrigger className="subagent-pane-brief-trigger">
+				<span>
+					{threadTask === undefined
+						? 'Full instructions from the project chat'
+						: 'Instructions from the project chat'}
+				</span>
+				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+			</CollapsibleTrigger>
+			<CollapsiblePanel>
+				<div className="subagent-pane-brief-text">
+					<MessageContent text={threadTask ?? task} markdown settled />
+				</div>
+			</CollapsiblePanel>
+		</Collapsible>
 	)
 }
+
+/** A thread not read yet, so that a message written meanwhile has a transcript to stand in. */
+const UNREAD_PAGE: AgentTranscriptPage = { messages: [], running: false }
 
 /** What the panel draws from what was read; no reading and no timers, so it can be drawn on its own. */
 export function SubagentPaneView({
 	title,
 	pages,
 	error,
-	queued,
-	sending = [],
+	queued = [],
+	sends = [],
 	cursor,
 	setCursor,
 	canSend,
@@ -263,13 +319,15 @@ export function SubagentPaneView({
 	activeChild,
 	onChoose,
 	thread,
+	ofThread = false,
 }: {
 	title: string
 	pages: ReadonlyMap<number, AgentTranscriptPage>
 	error: boolean
-	queued: readonly string[]
-	/** Messages on their way, which the engine has not taken yet. */
-	sending?: readonly string[]
+	/** Words known to wait, drawn as they are. */
+	queued?: readonly string[]
+	/** The messages the person wrote here; those the pages have a row for are not drawn twice. */
+	sends?: readonly PaneSend[]
 	cursor: number
 	setCursor: (cursor: number) => void
 	canSend: boolean
@@ -283,6 +341,7 @@ export function SubagentPaneView({
 	activeChild?: string
 	onChoose?: (child: string) => void
 	thread?: ThreadPaneParts
+	ofThread?: boolean
 }) {
 	const [menu, setMenu] = useState(false)
 	const first = pages.get(0)
@@ -294,6 +353,28 @@ export function SubagentPaneView({
 	const shownStats = running ? undefined : stats
 	const stopped = first ? stoppedLabel(first) : undefined
 	const others = choices && choices.length > 1 ? choices : undefined
+	const held = [...pages].sort(([a], [b]) => a - b)
+	// Matched while drawing, so the row and its stand-in are never on screen together.
+	const pending = pendingRows(
+		queued,
+		unresolvedSends(
+			sends,
+			held.flatMap(([, page]) => page.messages),
+		),
+	)
+	const drawn = held.length === 0 && pending ? [[0, UNREAD_PAGE] as const] : held
+	const lastOffset = drawn.at(-1)?.[0]
+	// Enter brings the end into view, where the message stands.
+	const body = useRef<HTMLDivElement>(null)
+	const written = sends.at(-1)?.id ?? 0
+	const followed = useRef(0)
+	useLayoutEffect(() => {
+		// A refused message leaving the list moves nothing.
+		if (written <= followed.current) return
+		followed.current = written
+		const node = body.current
+		if (node) node.scrollTop = node.scrollHeight
+	}, [written])
 
 	return (
 		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
@@ -375,10 +456,16 @@ export function SubagentPaneView({
 					<XIcon aria-hidden="true" />
 				</Button>
 			</header>
-			<div className="subagent-pane-body">
+			<div className="subagent-pane-body" ref={body}>
 				{error && <p role="alert">Could not read this subagent’s work.</p>}
 				{pages.size === 0 && !error && <p>Loading…</p>}
-				{first?.task && <TaskBubble task={first.task} threadTask={first.threadTask} />}
+				{first?.task && (
+					<TaskBubble
+						task={first.task}
+						threadTask={first.threadTask}
+						ofThread={ofThread || thread !== undefined || first.threadTask !== undefined}
+					/>
+				)}
 				{first?.threadWords && (
 					<Message from="user">
 						<MessageContent text={first.threadWords} />
@@ -390,12 +477,13 @@ export function SubagentPaneView({
 					</p>
 				)}
 				{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
-				{[...pages].map(([offset, page]) => (
+				{drawn.map(([offset, page]) => (
 					<PageTranscript
 						key={offset}
 						page={page}
 						offset={offset}
-						working={running && offset === Math.max(...pages.keys())}
+						working={running && offset === lastOffset}
+						pending={offset === lastOffset ? pending : undefined}
 					/>
 				))}
 				{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
@@ -403,27 +491,6 @@ export function SubagentPaneView({
 						More messages
 					</button>
 				)}
-				{queued.map((text, index) => (
-					<Message key={`${index}:${text}`} from="user" className="subagent-pane-queued">
-						<MessageContent>
-							<PersonText text={text} />
-						</MessageContent>
-						<span className="subagent-pane-queued-mark">Queued</span>
-					</Message>
-				))}
-				{sending.map((text, index) => (
-					<Message
-						key={`sending:${index}:${text}`}
-						from="user"
-						className="subagent-pane-queued"
-						data-sending=""
-					>
-						<MessageContent>
-							<PersonText text={text} />
-						</MessageContent>
-						<span className="subagent-pane-queued-mark">Sending</span>
-					</Message>
-				))}
 				{shownStats && (
 					<p className="subagent-pane-footer">
 						{stopped && <strong>{stopped} · </strong>}

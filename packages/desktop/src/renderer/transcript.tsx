@@ -1485,10 +1485,13 @@ export function Transcript({
 	scheduledResultsProblem,
 	onOpenScheduledRun,
 	past = false,
+	requestObserved = true,
 }: {
 	thread: ThreadState
 	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
 	past?: boolean
+	/** False where the reply's request cannot be watched: no line then says it is still awaited. */
+	requestObserved?: boolean
 	delegation?: DelegationActions
 	sessionId?: string
 	animate?: boolean
@@ -1628,7 +1631,7 @@ export function Transcript({
 					!runs.answeredAfter(index),
 			)
 		})
-	const slow = useSlowReply(thread, !past)
+	const slow = useSlowReply(thread, !past && requestObserved)
 	const [now, setNow] = useState(Date.now)
 	const start = thread.turns[thread.turn]?.startedAt
 	const ticking = working || sendingSince(thread) !== undefined

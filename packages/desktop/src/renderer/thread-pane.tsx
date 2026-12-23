@@ -11,7 +11,7 @@ import { SubagentPane, type ThreadPaneParts } from './subagent-pane.js'
 import { threadNamed, useThreadRows } from './thread-rows-store.js'
 import { Button } from './ui/button.js'
 
-type PaneProps = Omit<ComponentProps<typeof SubagentPane>, 'read' | 'send' | 'thread'>
+type PaneProps = Omit<ComponentProps<typeof SubagentPane>, 'read' | 'send' | 'thread' | 'ofThread'>
 
 /** Where a thread stands for someone about to write to it: whether they can, and what to know. */
 export function threadComposer(row: ThreadRow): { open: boolean; note?: string } | undefined {
@@ -189,6 +189,7 @@ export function ThreadPane({
 			read={read}
 			{...(send ? { send } : {})}
 			{...(parts ? { thread: parts } : {})}
+			ofThread={row !== undefined || name !== undefined}
 		/>
 	)
 }

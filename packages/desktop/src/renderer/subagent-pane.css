@@ -101,10 +101,6 @@
 	margin-inline-end: 0.5rem;
 	font-weight: 500;
 }
-.subagent-pane-queued-mark {
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-}
 .subagent-pane-footer {
 	margin: 0.25rem 0 0.5rem;
 	color: var(--muted-foreground);
@@ -158,23 +154,39 @@
 	gap: 0.25rem;
 	padding-inline-start: 0.25rem;
 }
-.subagent-pane-task-label {
-	margin: 0 0 0.25rem;
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
+.subagent-pane-brief {
+	margin-block-end: 0.75rem;
 }
-.subagent-pane-brief-toggle {
-	margin: 0 0 0.75rem;
+.subagent-pane-brief-trigger {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	max-width: 100%;
 	padding: 0;
 	border: 0;
 	background: none;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	text-decoration: underline;
-	cursor: pointer;
+	font-size: var(--text-small);
+	text-align: start;
 }
-.subagent-pane-brief-toggle:hover {
+.subagent-pane-brief-trigger:hover,
+.subagent-pane-brief-trigger[data-panel-open] {
 	color: var(--foreground);
+}
+.subagent-pane-brief-trigger:focus-visible {
+	background-color: var(--focus-tint);
+}
+/* The brief is someone else's words, quoted: an edge marks it off from the thread's own work. */
+.subagent-pane-brief-text {
+	margin-block-start: 0.5rem;
+	padding-inline-start: 0.75rem;
+	border-inline-start: 2px solid var(--border);
+	color: var(--muted-foreground);
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .subagent-pane-brief .disclosure-chevron {
+		transition: none;
+	}
 }
 /* What a thread's panel says about where it stands, above the box or in its place. */
 .subagent-pane-note {
