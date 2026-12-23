@@ -14,6 +14,7 @@ import {
 	type BrowserDevice,
 	type BrowserPaneRequest,
 	type BrowserTabView,
+	tabTakesPageSize,
 	tabTakesViewSize,
 } from '../shared/browser-pane.js'
 import { BROWSER_PANE_FIND_EVENT, type BrowserFindCommand } from '../shared/pane-keys.js'
@@ -22,6 +23,14 @@ import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 
 type Act = (request: BrowserPaneRequest) => void
+
+/**
+ * Where the keyboard goes when a bar under the address closes: the menu it came from. It stays in
+ * the pane, so that Find asked for again is still the page's.
+ */
+function toPageOptions(from: Element | null) {
+	from?.closest('[data-browser-pane]')?.querySelector<HTMLElement>('[data-page-options]')?.focus()
+}
 
 /**
  * Find in the active page. The bar belongs to the tab it was opened on: another tab shows none, and
@@ -112,6 +121,10 @@ function FindBar({
 		input.current?.select()
 	}, [asked, wanted])
 	const count = found?.count ?? 0
+	const close = () => {
+		toPageOptions(input.current)
+		onClose()
+	}
 	return (
 		<search className="browser-find">
 			<input
@@ -126,7 +139,7 @@ function FindBar({
 					if (event.key === 'Escape') {
 						event.preventDefault()
 						event.stopPropagation()
-						onClose()
+						close()
 					} else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
 						event.preventDefault()
 						onStep(event.shiftKey)
@@ -164,7 +177,7 @@ function FindBar({
 				variant="ghost-muted"
 				aria-label="Close find"
 				title="Close find"
-				onClick={onClose}
+				onClick={close}
 			>
 				<XIcon aria-hidden="true" />
 			</Button>
@@ -240,7 +253,8 @@ export function BrowserPageOptions({
 }) {
 	const [open, setOpen] = useState(false)
 	const usable = Boolean(tab && act && !tab.dormant)
-	const sized = usable && tab !== undefined && tabTakesViewSize(tab)
+	const zoomable = usable && tab !== undefined && tabTakesViewSize(tab)
+	const sized = usable && tab !== undefined && tabTakesPageSize(tab)
 	const zoom = tab?.zoom ?? 100
 	const custom = Boolean(
 		tab?.device && !BROWSER_DEVICES.some((d) => sameSize(d, tab.device as BrowserDevice)),
@@ -259,6 +273,7 @@ export function BrowserPageOptions({
 						variant="ghost-muted"
 						aria-label="Page options"
 						title="Page options"
+						data-page-options
 						disabled={!usable}
 					/>
 				}
@@ -270,14 +285,14 @@ export function BrowserPageOptions({
 					<Row onSelect={then(onFind)}>Find in page</Row>
 					<div className="menu-separator" aria-hidden="true" />
 					<div className="menu-caption">Zoom · {zoom}%</div>
-					<Row disabled={!sized} onSelect={then(() => act?.({ kind: 'zoom', step: 'in' }))}>
+					<Row disabled={!zoomable} onSelect={then(() => act?.({ kind: 'zoom', step: 'in' }))}>
 						Zoom in
 					</Row>
-					<Row disabled={!sized} onSelect={then(() => act?.({ kind: 'zoom', step: 'out' }))}>
+					<Row disabled={!zoomable} onSelect={then(() => act?.({ kind: 'zoom', step: 'out' }))}>
 						Zoom out
 					</Row>
 					<Row
-						disabled={!sized || zoom === 100}
+						disabled={!zoomable || zoom === 100}
 						onSelect={then(() => act?.({ kind: 'zoom', step: 'reset' }))}
 					>
 						Actual size
@@ -304,8 +319,14 @@ export function BrowserPageOptions({
 					<Row disabled={!sized} checked={custom} onSelect={then(onCustom)}>
 						Custom size…
 					</Row>
-					{usable && !sized && (
-						<p className="browser-options-note">Zoom and page size work on tabs you open.</p>
+					{usable && !zoomable && (
+						<p className="browser-options-note">
+							{sized
+								? 'Zoom works on tabs you open. The page size goes back when you hand the tab back.'
+								: tab?.control === 'agent'
+									? 'Zoom works on tabs you open. Take over this tab to change its page size.'
+									: 'Zoom and page size work on tabs you open.'}
+						</p>
 					)}
 				</div>
 			</PopoverPopup>
@@ -330,6 +351,11 @@ export function CustomSizeBar({
 		return Number.isInteger(number) && number >= BROWSER_DEVICE_MIN && number <= BROWSER_DEVICE_MAX
 	}
 	const good = fits(width) && fits(height)
+	const form = useRef<HTMLFormElement>(null)
+	const close = () => {
+		toPageOptions(form.current)
+		onClose()
+	}
 	const side = (label: string, value: string, set: (value: string) => void, first = false) => (
 		<input
 			type="number"
@@ -346,19 +372,20 @@ export function CustomSizeBar({
 	)
 	return (
 		<form
+			ref={form}
 			className="browser-size"
 			noValidate
 			onSubmit={(event) => {
 				event.preventDefault()
 				if (!good) return
 				onApply({ width: Number(width), height: Number(height), mobile: false })
-				onClose()
+				close()
 			}}
 			onKeyDown={(event) => {
 				if (event.key !== 'Escape') return
 				event.preventDefault()
 				event.stopPropagation()
-				onClose()
+				close()
 			}}
 		>
 			{side('Page width', width, setWidth, true)}
@@ -367,7 +394,7 @@ export function CustomSizeBar({
 			<Button type="submit" size="xs" variant="outline" disabled={!good}>
 				Apply
 			</Button>
-			<Button type="button" size="xs" variant="ghost-muted" onClick={onClose}>
+			<Button type="button" size="xs" variant="ghost-muted" onClick={close}>
 				Cancel
 			</Button>
 			{!good && (

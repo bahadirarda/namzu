@@ -33,9 +33,21 @@ export const BROWSER_DEVICE_MAX = 4000
 /** The zoom steps, as the factors a browser offers. */
 export const BROWSER_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
-/** Whether zoom and page sizes apply to a tab: one the person opened, never one Namzu drives. */
+/**
+ * Whether zoom applies to a tab: one the person opened, never one of Namzu's. A zoom belongs to the
+ * page's address, so it would reach the other pages Namzu has open there, and would be kept.
+ */
 export function tabTakesViewSize(tab: { owner: BrowserTabOwner; agentRules?: boolean }): boolean {
 	return tab.owner === 'person' && !tab.agentRules
+}
+
+/** Whether a page size applies, which stays in its tab: also to one of Namzu's the person holds. */
+export function tabTakesPageSize(tab: {
+	owner: BrowserTabOwner
+	agentRules?: boolean
+	control?: BrowserTabControl
+}): boolean {
+	return tabTakesViewSize(tab) || tab.control === 'person'
 }
 
 export interface BrowserTabView {

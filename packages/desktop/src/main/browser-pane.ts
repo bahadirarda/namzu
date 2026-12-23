@@ -11,6 +11,7 @@ import {
 	type BrowserTabView,
 	MAX_AGENT_BROWSER_TABS,
 	MAX_BROWSER_TABS,
+	tabTakesPageSize,
 	tabTakesViewSize,
 } from '../shared/browser-pane.js'
 import {
@@ -755,6 +756,13 @@ export class BrowserPaneHost {
 		})
 	}
 
+	/** Lays the tab out as `device`, or at the pane's own size again. */
+	private size(tab: Tab, device: Tab['device']): void {
+		tab.device = device
+		if (device) this.emulate(tab)
+		else if (!tab.view.webContents.isDestroyed()) tab.view.webContents.disableDeviceEmulation()
+	}
+
 	private zoom(sessionId: string, tab: Tab, step: 'in' | 'out' | 'reset'): void {
 		const contents = tab.view.webContents
 		contents.setZoomFactor(zoomStep(contents.getZoomFactor(), step))
@@ -950,6 +958,8 @@ export class BrowserPaneHost {
 		if (!tab || tab.owner !== 'agent') return false
 		if (tab.control !== control) {
 			tab.control = control
+			// Namzu drives its page at its own size again before it is told it may.
+			if (control === 'agent' && tab.device) this.size(tab, undefined)
 			void this.tell({ kind: 'control', sessionId, tabId, control })
 			this.emit(sessionId)
 		}
@@ -1072,10 +1082,9 @@ export class BrowserPaneHost {
 			}
 			case 'device': {
 				const tab = this.activeTab(sessionId)
-				if (!tab || !tabTakesViewSize(sizedAs(tab))) break
-				tab.device = request.device ?? undefined
-				if (tab.device) this.emulate(tab)
-				else tab.view.webContents.disableDeviceEmulation()
+				const held = tab?.owner === 'agent' ? tab.control : undefined
+				if (tab && tabTakesPageSize({ ...sizedAs(tab), control: held }))
+					this.size(tab, request.device ?? undefined)
 				break
 			}
 			case 'place':
