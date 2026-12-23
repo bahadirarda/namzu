@@ -3901,10 +3901,10 @@ export function createDesktopHostExtensions(
 			writeSetting({ path: text(params, 'path'), value: params.value })
 			return hostSettings()
 		},
-		// Only an app that says nobody signed in is taken at that: one that says nothing, as every
-		// app before this one, refreshes after a sign-in too.
+		// An app that says nothing, as every app before this one, refreshes after a sign-in and for
+		// other reasons alike: what each open conversation would use now is compared instead.
 		'namzu/providers/refresh': (params: Record<string, unknown>) =>
-			runtime.refreshProviders(params?.signedIn !== false),
+			runtime.refreshProviders(typeof params?.signedIn === 'boolean' ? params.signedIn : undefined),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>
 			runtime.removeProviderKey(text(params, 'provider')),
 		'namzu/providers/test': async (params: Record<string, unknown>) =>
