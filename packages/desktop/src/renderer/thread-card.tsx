@@ -211,6 +211,7 @@ export function ThreadCard({
 						{projectLabel && (
 							<span
 								className="conversation-row-project"
+								dir="auto"
 								data-short={projectLabel.length <= SHORT_PROJECT_LABEL || undefined}
 								title={projectLabel}
 							>

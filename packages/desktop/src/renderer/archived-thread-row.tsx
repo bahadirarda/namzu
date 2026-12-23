@@ -50,6 +50,7 @@ export function ArchivedThreadRow({
 					</span>
 					<span
 						className="conversation-row-project"
+						dir="auto"
 						data-short={project.name.length <= 10 || undefined}
 						title={project.name}
 					>

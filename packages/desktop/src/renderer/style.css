@@ -842,7 +842,8 @@ pre {
 		.sidebar-project-name,
 		.conversation-bar-title,
 		.conversation-bar-title-text,
-		.thread-row-title
+		.thread-row-title,
+		.conversation-row-project
 	) {
 	text-align: start;
 }
