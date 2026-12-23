@@ -84,6 +84,8 @@ export interface ResolveCuaDriverOptions {
 	readonly fetch?: typeof fetch
 	/** For tests: another pin than the architecture's. */
 	readonly asset?: CuaDriverAssetPin
+	/** Ends a download that is no longer wanted. */
+	readonly signal?: AbortSignal
 }
 
 export interface ResolvedCuaDriver {
@@ -166,7 +168,12 @@ export async function resolveCuaDriver(
 	options.onDownload?.(
 		`Namzu is downloading the computer-use helper (cua-driver ${CUA_DRIVER_RELEASE.version}, about ${Math.max(1, Math.round(asset.archiveSize / 1_000_000))} MB) once. It is checked before it is used, so the first use takes a little longer.`,
 	)
-	const archive = await download(url, options.fetch ?? fetch, options.downloadTimeoutMs ?? 180_000)
+	const archive = await download(
+		url,
+		options.fetch ?? fetch,
+		options.downloadTimeoutMs ?? 180_000,
+		options.signal,
+	)
 	if (archive.length !== asset.archiveSize || sha256(archive) !== asset.archiveSha256) {
 		throw new CuaDriverUnavailableError(
 			`${url} did not match its pinned SHA-256 (${archive.length} bytes received); nothing was installed.`,
@@ -268,10 +275,17 @@ async function isPinnedExecutable(path: string, size: number, digest: string): P
 	return true
 }
 
-async function download(url: string, fetcher: typeof fetch, timeoutMs: number): Promise<Buffer> {
+async function download(
+	url: string,
+	fetcher: typeof fetch,
+	timeoutMs: number,
+	stop: AbortSignal | undefined,
+): Promise<Buffer> {
 	let response: Response
+	const timeout = AbortSignal.timeout(timeoutMs)
+	const signal = stop ? AbortSignal.any([stop, timeout]) : timeout
 	try {
-		response = await fetcher(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) })
+		response = await fetcher(url, { redirect: 'follow', signal })
 	} catch (error) {
 		throw new CuaDriverUnavailableError(
 			`Could not download ${url}: ${error instanceof Error ? error.message : String(error)}`,
