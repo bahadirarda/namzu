@@ -264,6 +264,7 @@ export function ListEditor({
 	itemText,
 	sentences,
 	inlineAdd,
+	ordered,
 	error,
 	onChange,
 	onPending,
@@ -279,6 +280,8 @@ export function ListEditor({
 	sentences?: boolean
 	/** The box stays in place instead of opening a dialog: for a list that is already inside one. */
 	inlineAdd?: boolean
+	/** The entries are a sequence, not a set: one may repeat, and Remove takes that one only. */
+	ordered?: boolean
 	/** Why the engine refused the last change, shown in the dialog. */
 	error?: string | undefined
 	onChange: (next: string[]) => Promise<boolean | undefined> | undefined
@@ -297,7 +300,7 @@ export function ListEditor({
 	const add = async (): Promise<boolean> => {
 		const word = draft.trim()
 		if (word === '') return false
-		if (items.includes(word)) {
+		if (!ordered && items.includes(word)) {
 			setDraft('')
 			return true
 		}
@@ -321,8 +324,9 @@ export function ListEditor({
 		<div className="settings-config-list">
 			{items.length > 0 && (
 				<ul className="settings-config-items" aria-label={label}>
-					{items.map((item) => (
-						<li key={item}>
+					{items.map((item, at) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: an ordered list may repeat an entry, and the rows hold no state.
+						<li key={ordered ? `${at}\n${item}` : item}>
 							<span
 								className={
 									sentences ? 'settings-config-item settings-config-name' : 'settings-config-item'
@@ -335,7 +339,11 @@ export function ListEditor({
 								size="xs"
 								disabled={disabled}
 								aria-label={`Remove ${itemText ? itemText(item) : item}`}
-								onClick={() => void onChange(items.filter((other) => other !== item))}
+								onClick={() =>
+									void onChange(
+										items.filter((other, index) => (ordered ? index !== at : other !== item)),
+									)
+								}
 							>
 								Remove
 							</Button>

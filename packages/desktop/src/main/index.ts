@@ -4001,8 +4001,8 @@ function register(): void {
 	handle('removeUserMcpServer', (name: unknown) => userMcpServers.remove(name))
 	handle(
 		'setMcpServerEnabled',
-		(projectId: unknown, name: unknown, origin: unknown, enabled: unknown) =>
-			operator.setMcpServerEnabled(projectId, name, origin, enabled),
+		(projectId: unknown, name: unknown, origin: unknown, enabled: unknown, own: unknown) =>
+			operator.setMcpServerEnabled(projectId, name, origin, enabled, own),
 	)
 	handle('desktopInfo', () => desktopInfo())
 	handle('openDataFolder', (kind: unknown) => openDataFolder(kind))

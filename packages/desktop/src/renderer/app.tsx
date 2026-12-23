@@ -12546,6 +12546,7 @@ export function App({
 							? {
 									onTest: (name: string) =>
 										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+									onRetried: () => missingRead.reload?.(),
 								}
 							: {})}
 						onManage={openConnectors}

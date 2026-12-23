@@ -274,8 +274,8 @@ const api: DesktopApi = {
 	userMcpServer: (name) => invoke('userMcpServer', name),
 	saveUserMcpServer: (change, token) => invoke('saveUserMcpServer', change, token),
 	removeUserMcpServer: (name) => invoke('removeUserMcpServer', name),
-	setMcpServerEnabled: (projectId, name, origin, enabled) =>
-		invoke('setMcpServerEnabled', projectId, name, origin, enabled),
+	setMcpServerEnabled: (projectId, name, origin, enabled, own) =>
+		invoke('setMcpServerEnabled', projectId, name, origin, enabled, own),
 	desktopInfo: () => invoke('desktopInfo'),
 	openDataFolder: (kind) => invoke('openDataFolder', kind),
 	openPalFolder: (id) => invoke('openPalFolder', id),

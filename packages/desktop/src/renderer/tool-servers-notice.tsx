@@ -31,6 +31,7 @@ export function ToolServersNotice({
 	missing,
 	view,
 	onTest,
+	onRetried,
 	signIn,
 	onManage,
 	onDismiss,
@@ -40,6 +41,8 @@ export function ToolServersNotice({
 	view: McpServersView | null | undefined
 	/** Tries one server; absent where the engine offers no such action. */
 	onTest?: (name: string) => Promise<McpServersView | null>
+	/** Reads `view` again after a retry: what a server answered may have changed what it asks for. */
+	onRetried?: () => unknown
 	/** Signs in to one server; absent where the engine offers no such action. */
 	signIn?: McpRowActions
 	/** Opens the connectors page, on the named one when only one is meant. */
@@ -73,6 +76,7 @@ export function ToolServersNotice({
 		setConnected((before) => [...before, ...found])
 		setTried(true)
 		setBusy(false)
+		onRetried?.()
 	}
 	return (
 		<div className="connection-error">

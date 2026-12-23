@@ -98,6 +98,7 @@ export function ServerFields({
 							placeholder="-y"
 							items={draft.args}
 							inlineAdd
+							ordered
 							onPending={onPending}
 							onChange={(args) => {
 								onChange({ ...draft, args })
@@ -312,9 +313,12 @@ function OwnActions({
 				</Button>
 			</span>
 		)
+	// An older engine hands an address over with the keys in it, so only a newer one edits addresses.
+	const editable =
+		server.kind === 'command' || (server.kind === 'address' && own.view?.switchSupported)
 	return (
 		<span className="settings-config-field">
-			{server.kind !== 'other' && (
+			{editable && (
 				<Button variant="ghost-muted" size="xs" aria-label={`Edit ${server.name}`} onClick={onEdit}>
 					Edit
 				</Button>
@@ -561,8 +565,11 @@ export function McpServersRows({
 	const reading = servers.loading && !servers.view
 	const mine = only === undefined || reading ? undefined : ownByName.get(only)
 	// Edit and Remove change the file's own entries, so they go with those rows only: a profile's
-	// server of the same name is another definition.
-	const fileEntry = (row: (typeof rows)[number]) => row.origin === 'your-config' && !row.profile
+	// server of the same name is another definition. An older engine (no switch) can call a
+	// project's server yours, so there the entry is shown apart.
+	const current = servers.view?.switchSupported === true
+	const fileEntry = (row: (typeof rows)[number]) =>
+		current && row.origin === 'your-config' && !row.profile
 	const replaced = mine && !rows.some(fileEntry) ? mine : undefined
 	// A profile's connectors replace the file's own, also the ones it does not name.
 	const profile = servers.view?.servers.find((server) => server.profile)?.profile
@@ -669,13 +676,15 @@ export function McpServersRows({
 					<p className="settings-note">
 						{unread
 							? `Your own “${replaced.name}”. Whether this project uses it can’t be read.`
-							: rows.length === 0
-								? profile
-									? `Not used: your ${profile} profile’s connectors replace yours.`
-									: 'Not used in this project: its own connectors replace yours here.'
-								: profile
-									? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
-									: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
+							: !current && rows.length > 0
+								? `Your own “${replaced.name}”. Update Namzu to see whether the one above is this one.`
+								: rows.length === 0
+									? profile
+										? `Not used: your ${profile} profile’s connectors replace yours.`
+										: 'Not used in this project: its own connectors replace yours here.'
+									: profile
+										? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
+										: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
 						{userServerDetail(replaced) ? ` Yours: ${userServerDetail(replaced)}` : ''}
 					</p>
 					<div className="settings-config-field">{actions(replaced.name)}</div>

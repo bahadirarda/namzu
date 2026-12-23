@@ -288,7 +288,9 @@ export function CustomizePage({
 			(servers.view ? servers.view.switchSupported : own?.view?.switchSupported),
 	)
 	/** The server behind a row, as the switch needs it: where it is defined, and whether it has one. */
-	const switchOf = (name: string): { origin: McpServerView['origin']; on: boolean } | undefined => {
+	const switchOf = (
+		name: string,
+	): { origin: McpServerView['origin']; on: boolean; own?: true } | undefined => {
 		if (!canSwitch) return undefined
 		const server = servers.view?.servers.find((item) => item.name === name)
 		// One of the person's own that the project's list leaves out has its switch too.
@@ -297,6 +299,8 @@ export function CustomizePage({
 		return {
 			origin: server?.origin ?? 'your-config',
 			on: switching?.name === name ? switching.on : !(server ?? mine)?.off,
+			// Also while the project's list is still being read: its row of this name may be a profile's.
+			...(server ? {} : { own: true as const }),
 		}
 	}
 	const switchConnector = (name: string, on: boolean) => {
@@ -313,7 +317,7 @@ export function CustomizePage({
 					: 'Conversations use it from their next message.'
 		setSwitching({ name, on })
 		void api
-			.setMcpServerEnabled(projectId, name, target.origin, on)
+			.setMcpServerEnabled(projectId, name, target.origin, on, target.own)
 			.then(() => {
 				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, { tone: 'success' })
 			})

@@ -2212,6 +2212,8 @@ export interface DesktopApi {
 		name: string,
 		origin: McpServerOrigin,
 		enabled: boolean,
+		/** The row switched was the person's own entry, not what the project uses under its name. */
+		own?: boolean,
 	): Promise<void>
 	desktopInfo?(): Promise<DesktopInfo>
 	/** Opens one of the app's own data folders in the file manager. */

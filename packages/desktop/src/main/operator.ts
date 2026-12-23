@@ -1055,15 +1055,14 @@ function readMcpServers(value: unknown): McpServersView | null {
 					.slice(0, 20)
 					.map((entry) => withoutControls(entry).slice(0, 64))
 			: []
-		// Only names of variables: what an approval says the connector will send.
+		// Only names of variables: what an approval says the connector will send. Every one of them,
+		// however many or long: what is approved is the whole definition.
 		const sends =
 			origin === 'plugin' && row.state === 'waiting' && Array.isArray(row.sends)
-				? row.sends
-						.filter(
-							(entry): entry is string =>
-								typeof entry === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entry),
-						)
-						.slice(0, 20)
+				? row.sends.filter(
+						(entry): entry is string =>
+							typeof entry === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(entry),
+					)
 				: []
 		rows.push({
 			name: row.name,
@@ -7211,6 +7210,7 @@ export class Operator {
 		name: unknown,
 		origin: unknown,
 		enabled: unknown,
+		own?: unknown,
 	): Promise<void> {
 		if (typeof enabled !== 'boolean' || !MCP_ORIGINS.includes(origin as string))
 			throw new ExpectedHostAnswer('Choose the connector to turn on or off.')
@@ -7220,7 +7220,12 @@ export class Operator {
 			project?.view.trusted && !project.view.palId ? project.client : await this.registry(false)
 		if (!client.supportsMcpSwitch())
 			throw new ExpectedHostAnswer('Update Namzu to a version that can turn connectors off.')
-		await client.request('namzu/mcp/set-enabled', { name: server, origin, enabled })
+		await client.request('namzu/mcp/set-enabled', {
+			name: server,
+			origin,
+			enabled,
+			...(own === true ? { own: true } : {}),
+		})
 	}
 
 	private mcpActionClient(projectId: string) {
