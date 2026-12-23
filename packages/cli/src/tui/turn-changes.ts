@@ -50,6 +50,26 @@ interface Comparer {
 	close(): Promise<unknown>
 }
 
+/** The same comparison on this thread, a step at a time, so keys are still read between steps. */
+function compareHere(
+	before: string,
+	after: string,
+	signal: AbortSignal | undefined,
+): Promise<Patch | undefined> {
+	return new Promise((resolve, reject) => {
+		const stop = () => reject(signal?.reason)
+		signal?.addEventListener('abort', stop, { once: true })
+		structuredPatch('', '', before, after, '', '', {
+			context: 3,
+			timeout: COMPARE_MS,
+			callback: (patch: Patch | undefined) => {
+				signal?.removeEventListener('abort', stop)
+				resolve(patch)
+			},
+		})
+	})
+}
+
 /** One comparing thread for the files of one reply, started at the first that needs it. */
 function comparer(signal: AbortSignal | undefined): Comparer {
 	const options = { context: 3, timeout: COMPARE_MS }
@@ -74,7 +94,7 @@ function comparer(signal: AbortSignal | undefined): Comparer {
 				// No thread to be had: compared here, within the same time.
 				void worker?.terminate()
 				worker = undefined
-				return structuredPatch('', '', before, after, '', '', options)
+				return compareHere(before, after, signal)
 			}
 		},
 		close: async () => worker?.terminate(),
