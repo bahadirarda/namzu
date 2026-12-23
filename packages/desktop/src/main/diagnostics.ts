@@ -886,9 +886,15 @@ export function desktopStderrDetails(
 		const pretty = body.match(
 			/^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[(DEBUG|INFO|WARN|ERROR)\]\s+\[[^\]]*\]\s+(.*)$/,
 		)
+		// The same sink renders the engine's start notes without a level word: the time since the
+		// line before, a label, then a mark only on a warning or an error. No mark is an ordinary note.
+		const note = body.match(/^\+-?\d+ms {2}\S+ +(?:([!✗]) )?/u)
 		if (pretty) {
 			severity = pretty[1].toLowerCase() as DesktopDiagnosticSeverity
 			body = pretty[2].split(' {')[0]
+		} else if (note) {
+			severity = note[1] === '!' ? 'warn' : note[1] === '✗' ? 'error' : 'info'
+			body = body.slice(note[0].length)
 		}
 	}
 	return {
