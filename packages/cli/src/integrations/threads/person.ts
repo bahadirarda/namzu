@@ -15,9 +15,33 @@ export const HAD_FINISHED = 'You had finished this piece of work.'
 export const WAS_CUT_OFF =
 	'You were cut off before you finished. Look at what is already done in the files before you redo anything.'
 
+/** Told to a thread that could not go on in its earlier conversation, and read back to say so on screen. */
+export const STARTED_AFRESH =
+	'Your earlier conversation could not be continued, so you are starting afresh.'
+
+/** The same, for the person who reads the thread. */
+export const AFRESH_NOTICE =
+	'This thread started afresh. Its earlier conversation could not be continued, so it does not remember what it read or ran there.'
+
+/**
+ * What a thread is told in a new conversation: the words it would have been given in its earlier
+ * one, with what it last reported, which that one already held.
+ */
+export function withReport(text: string, report: string): string {
+	const block = `Your last report was:\n${report}`
+	const at = text.indexOf(PERSON_WRITES)
+	return at < 0 ? `${block}\n\n${text}` : `${text.slice(0, at)}${block}\n\n${text.slice(at)}`
+}
+
 /** A typed message without its framing; any other text as it is. */
 export function typedWords(text: string): string {
-	return text.startsWith(PERSON_TYPED) ? text.slice(PERSON_TYPED.length) : text
+	const framing = [
+		PERSON_TYPED,
+		PERSON_WRITES,
+		`${HAD_FINISHED}\n\n${PERSON_WRITES}`,
+		`${WAS_CUT_OFF}\n\n${PERSON_WRITES}`,
+	].find((lead) => text.startsWith(lead))
+	return framing === undefined ? text : text.slice(framing.length)
 }
 
 /**

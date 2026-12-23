@@ -224,14 +224,13 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 	const newest = entry.copies?.at(-1)
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
-	// A thread in a checkout of its own cannot go on once its work there has ended.
+	// A thread whose checkout of its own is closed takes a message too: it starts afresh in a new one.
 	const takesMessages =
 		view.state === 'working' ||
 		view.state === 'needs-you' ||
-		((view.state === 'done' ||
-			view.state === 'interrupted' ||
-			(view.state === 'paused' && entry.launched === true)) &&
-			!entry.worktree)
+		view.state === 'done' ||
+		view.state === 'interrupted' ||
+		(view.state === 'paused' && entry.launched === true)
 	return {
 		thread: true,
 		threadName: entry.name,

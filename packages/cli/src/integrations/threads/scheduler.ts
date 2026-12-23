@@ -82,12 +82,21 @@ export interface ThreadStorePort {
 	save(entries: readonly ThreadEntry[]): void
 }
 
+export interface ThreadStart {
+	readonly worktree: boolean
+	/** The thread carries on: it keeps the conversation it had, when the host can continue it. */
+	readonly resume: boolean
+	/** What a thread that carries on is told. */
+	readonly text?: string
+	/** What it last reported, for a new conversation, which does not hold it. */
+	readonly report?: string
+	/** The thread begins again from its brief: its earlier conversation is not continued. */
+	readonly afresh?: boolean
+}
+
 export interface SchedulerPorts {
-	/** Start the thread's conversation; `resume` when an earlier one was cut short and must carry on. */
-	launch(
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<SchedulerDone>
+	/** Start the thread's conversation, or go on in the one it had. */
+	launch(entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone>
 	/** True while the thread's conversation exists in this process. */
 	isLive(name: string): boolean
 	/** True while a turn of the thread is starting or going. */
@@ -453,7 +462,7 @@ export class ThreadScheduler {
 		return this.limitUnknown
 	}
 
-	private readonly awaitingOverview = new Map<string, { resume: boolean; text?: string }>()
+	private readonly awaitingOverview = new Map<string, Omit<ThreadStart, 'worktree'>>()
 
 	/** An Overview turn is open now: threads that waited for one start. */
 	overviewOpened(): Promise<void> {
@@ -468,10 +477,7 @@ export class ThreadScheduler {
 		})
 	}
 
-	private async launch(
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<void> {
+	private async launch(entry: ThreadEntry, how: ThreadStart): Promise<void> {
 		entry.worktree = entry.worktree || how.worktree
 		entry.launched = true
 		entry.status = 'running'
@@ -482,11 +488,7 @@ export class ThreadScheduler {
 		this.persist()
 		let started: SchedulerDone
 		try {
-			started = await this.ports.launch(entry, {
-				worktree: entry.worktree,
-				resume: how.resume,
-				...(how.text !== undefined ? { text: how.text } : {}),
-			})
+			started = await this.ports.launch(entry, { ...how, worktree: entry.worktree })
 		} catch (error) {
 			started = { ok: false, error: error instanceof Error ? error.message : String(error) }
 		}
@@ -494,10 +496,8 @@ export class ThreadScheduler {
 			entry.status = 'queued'
 			entry.waitReason = 'overview'
 			entry.waitingOn = []
-			this.awaitingOverview.set(entry.name, {
-				resume: how.resume,
-				...(how.text !== undefined ? { text: how.text } : {}),
-			})
+			const { worktree: _worktree, ...waiting } = how
+			this.awaitingOverview.set(entry.name, waiting)
 			this.touch(entry)
 			this.persist()
 		} else if (!started.ok) {
@@ -651,7 +651,12 @@ export class ThreadScheduler {
 
 	// ─── what the person can do ──────────────────────────────────────────
 
-	private async carryOn(entry: ThreadEntry, text: string): Promise<void> {
+	private async carryOn(
+		entry: ThreadEntry,
+		text: string,
+		how: { readonly afresh?: boolean } = {},
+	): Promise<void> {
+		const report = !how.afresh && entry.status === 'done' ? entry.result?.trim() : undefined
 		entry.status = 'running'
 		entry.resumeAt = undefined
 		entry.waitReason = undefined
@@ -667,7 +672,13 @@ export class ThreadScheduler {
 			}
 			return
 		}
-		await this.launch(entry, { worktree: entry.worktree, resume: true, text })
+		await this.launch(entry, {
+			worktree: entry.worktree,
+			resume: true,
+			text,
+			...(report ? { report } : {}),
+			...how,
+		})
 	}
 
 	/**
@@ -754,25 +765,17 @@ export class ThreadScheduler {
 	}
 
 	/**
-	 * The person writes to a thread whose conversation is closed (a restart ended it): the thread
-	 * carries on with their words, and what it last reported.
+	 * The person writes to a thread whose conversation is closed (a restart ended it, or its own
+	 * copy of the folder is gone): the thread carries on with their words.
 	 */
 	personMessage(name: string, text: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
-			const refusal =
-				this.personRefusal(entry) ??
-				(entry.worktree && entry.status === 'done'
-					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.'
-					: undefined)
+			const refusal = this.personRefusal(entry)
 			if (refusal !== undefined) return { ok: false as const, error: refusal }
-			const report = entry.status === 'done' ? entry.result?.trim() : undefined
-			const words = [
-				entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF,
-				...(report ? [`Your last report was:\n${report}`] : []),
-				`${PERSON_WRITES}${text}`,
-			].join('\n\n')
+			const stood = entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF
+			const words = `${stood}\n\n${PERSON_WRITES}${text}`
 			await this.carryOn(entry, words)
 			this.persist()
 			return this.failed(entry)
@@ -927,7 +930,7 @@ export class ThreadScheduler {
 				}
 			const text = `The person asked to start this over. Begin again from the brief below. What you already changed is still in the files: look at it, keep what is right, and finish the piece of work.\n\n${entry.prompt}`
 			if (entry.status === 'running') this.cut(name)
-			await this.carryOn(entry, text)
+			await this.carryOn(entry, text, { afresh: true })
 			this.persist()
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'It could not be restarted.' }

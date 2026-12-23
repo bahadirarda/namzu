@@ -17,7 +17,7 @@ export type RestoreChildRefusal =
 	| 'not-resumable'
 	/** The child never recorded an end: its process died mid-turn. */
 	| 'unsettled'
-	/** The child was cancelled. */
+	/** The child was cancelled, and the host did not say that was only an interruption. */
 	| 'stopped'
 	/** This manager already holds a continuation for it that is still running. */
 	| 'running'
@@ -34,6 +34,14 @@ export interface RestoreChildOptions {
 	 * recorded at launch. Return `undefined` when the host cannot rebuild it.
 	 */
 	readonly agentFor: (profile: Readonly<Record<string, string>>) => string | undefined
+	/**
+	 * The host knows the child's work was only interrupted: it cut the turn itself to hold the
+	 * child, or the process running it ended. A cancelled turn is then not read as a stop, and a
+	 * turn that never ended is closed as abandoned, its messages kept, so the next one can begin.
+	 * Never set it for a child somebody stopped. A turn a live writer still holds refuses as
+	 * `running`.
+	 */
+	readonly interrupted?: boolean
 }
 
 export type RestoreChildResult =
