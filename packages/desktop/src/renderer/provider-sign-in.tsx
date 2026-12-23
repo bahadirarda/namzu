@@ -38,8 +38,8 @@ export const SIGN_IN_CODE_SENTENCES: Record<SignInCodeReason, string> = {
 	'no-browser': 'Namzu could not open your browser. Open the address yourself and use the code.',
 }
 
-/** Said beside ChatGPT's one-time code: many accounts have it switched off. */
-const CHATGPT_CODE_HINT =
+/** Said beside the one-time code: many accounts have code sign-in switched off. */
+const DEVICE_CODE_HINT =
 	'If ChatGPT refuses the code, switch on device code sign-in in your ChatGPT security settings.'
 
 type Bridge = Required<
@@ -333,7 +333,7 @@ export function ProviderSignIn({
 						</div>
 					)}
 					{attempt.kind === 'device-code' && provider === 'codex' && (
-						<p className="models-row-help">{CHATGPT_CODE_HINT}</p>
+						<p className="models-row-help">{DEVICE_CODE_HINT}</p>
 					)}
 					{attempt.kind === 'url' &&
 						!finishing &&
