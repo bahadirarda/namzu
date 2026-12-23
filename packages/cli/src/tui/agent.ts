@@ -9965,8 +9965,9 @@ export async function createAgentSession(
 					let launch: Awaited<ReturnType<typeof panelLaunch>>
 					let clarification: string | undefined
 					let screenTarget = false
+					// The switch as it reads now: a press that waited does not go out after it was turned off.
 					const allowsActivation = () =>
-						computerUseLive?.wanted() === true &&
+						computerUseLive?.allowed() === true &&
 						(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
 					if (!conversationOnly)
 						await computerUseLive?.refresh(
@@ -9988,7 +9989,7 @@ export async function createAgentSession(
 												return computerUseHost.pressApplicationIcon(
 													path,
 													activationSignal,
-													() => allowsActivation() && computerUseLive?.allowed() === true,
+													allowsActivation,
 												)
 											},
 											(message) => {
