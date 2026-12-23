@@ -46,6 +46,8 @@ export function gateScreen(
 	/** The newest frame not yet asked about, and when it arrived. */
 	let held: VideoFrame | undefined
 	let heldAt = 0
+	/** The newest frame that was held back. It goes out if the list is emptied. */
+	let kept: VideoFrame | undefined
 	let busy = false
 	let hiding = false
 	let over = false
@@ -82,6 +84,10 @@ export function gateScreen(
 		}
 		write(new VideoFrame(cover, { timestamp: Math.max(timestamp, sent + 1) }))
 	}
+	const keep = (frame?: VideoFrame) => {
+		kept?.close()
+		kept = frame
+	}
 	const again = (wait: number) => {
 		clearTimeout(later)
 		later = setTimeout(() => void pump(), wait)
@@ -112,20 +118,33 @@ export function gateScreen(
 			seenAt = now
 			hiding = true
 			say(answer.unknown ? { unknown: true } : { app: answer.app })
-			if (frame) black(frame.displayWidth, frame.displayHeight, frame.timestamp)
-			frame?.close()
+			if (frame) {
+				black(frame.displayWidth, frame.displayHeight, frame.timestamp)
+				keep(frame)
+			}
+		} else if (!answer.listed) {
+			// The list was emptied: nothing is left to keep out, so the screen as it stands goes out,
+			// which may be a frame held back before, since a still screen sends no other.
+			hiding = false
+			seenAt = Number.NEGATIVE_INFINITY
+			say(undefined)
+			const last = frame ?? kept
+			if (last === kept) kept = undefined
+			keep()
+			if (last) write(last)
 		} else if (now - seenAt >= GONE_MS) {
 			hiding = false
 			// Only a frame from after the window was gone for good goes out: a capturer may drop the
 			// last change of a screen, so an older frame proves nothing about the screen now.
 			if (frame && arrived >= seenAt + GONE_MS) {
 				say(undefined)
+				keep()
 				write(frame)
 			} else {
 				say({ still: true })
-				frame?.close()
+				if (frame) keep(frame)
 			}
-		} else frame?.close()
+		} else if (frame) keep(frame)
 		if (held) void pump()
 		else if (hiding) again(RECHECK_MS)
 	}
@@ -136,6 +155,7 @@ export function gateScreen(
 		clearTimeout(later)
 		held?.close()
 		held = undefined
+		keep()
 		void reader.cancel().catch(() => undefined)
 		void writer.close().catch(() => undefined)
 		say(undefined)

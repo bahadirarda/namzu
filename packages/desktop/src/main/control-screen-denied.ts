@@ -5,11 +5,12 @@
  * is on the shared display nothing of the screen is sent. Every answer reads the windows after it
  * was asked, so a frame taken before the question is covered by it.
  *
- * The list is read once for a share and again when a file it comes from changes. While no
- * application is known to be on it the screen is never held back, whatever becomes of the reading.
+ * The list is held and read again only when a file it comes from changes, so a share asks the
+ * engine for nothing while nothing changed. While no application is known to be on it the screen is
+ * never held back, whatever becomes of the reading.
  */
 
-import { type FSWatcher, watch } from 'node:fs'
+import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { type ScreenArea, deniedScreenAreas } from '@namzu/sdk'
 import { readConfigSettingsView } from '../shared/config-settings-protocol.js'
@@ -26,8 +27,11 @@ export interface DeniedList {
 	read(): Promise<readonly string[]>
 	/** Reading it now would wake an engine that sleeps. */
 	asleep(): boolean
-	/** Calls `changed` when a file it was read from changes. Returns how to stop. */
-	watch(changed: () => void): () => void
+	/**
+	 * Calls `changed` when a file it was read from changes, also for one written since `since`.
+	 * Returns how to stop, or undefined where the files cannot be watched.
+	 */
+	watch(changed: () => void, since: number): (() => void) | undefined
 }
 
 export interface ControlScreenDeniedOptions {
@@ -36,6 +40,8 @@ export interface ControlScreenDeniedOptions {
 	reader(): ScreenAreaReader | undefined
 	/** Whether an area lies on the display that is shared. */
 	shared(bounds: ScreenArea['bounds']): boolean
+	/** A display is selected for a share. Outside one nothing is read again. */
+	sharing(): boolean
 	/** A share that was told of no list now has one to keep to. */
 	listed(): void
 }
@@ -65,18 +71,30 @@ export class ControlScreenDenied {
 
 	constructor(private readonly options: ControlScreenDeniedOptions) {}
 
-	/** A new share: the list is read once for it. */
+	/**
+	 * A new share. The list held serves it; one never read, changed since or not watched is read
+	 * now, beside the display selection.
+	 */
 	begin(): void {
 		this.open = false
-		this.stale = true
 		this.retries = 0
 		clearTimeout(this.retry)
+		if (this.failed || !this.unwatch) this.stale = true
+		if (this.stale) void this.refresh()
 	}
 
 	async check(): Promise<ScreenDenied> {
 		clearTimeout(this.idle)
 		this.idle = setTimeout(() => this.release(), IDLE_MS)
-		if (this.stale || this.reading) await this.refresh()
+		if (this.stale || this.reading) {
+			const read = this.refresh()
+			// The first answer is waited for: no share has started, and it needs the same engine.
+			if (this.names || this.failed)
+				await within(read, READ_MS).catch(() => {
+					this.failed = true
+				})
+			else await read
+		}
 		const names = this.names
 		if (!names?.length) {
 			this.open = true
@@ -95,29 +113,33 @@ export class ControlScreenDenied {
 		}
 	}
 
+	/** One request is open at a time. A change told while it is open is read after it. */
 	private refresh(): Promise<void> {
-		if (this.reading) return this.reading
-		this.stale = false
-		const asked = this.options.list.read()
-		// The first answer is waited for: no share has started, and it needs the same engine.
-		this.reading = (this.names || this.failed ? within(asked, READ_MS) : asked)
-			.then(
-				(names) => this.took(names),
-				() => this.missed(),
-			)
-			.finally(() => {
-				this.reading = undefined
-			})
+		this.reading ??= this.readList().finally(() => {
+			this.reading = undefined
+		})
 		return this.reading
 	}
 
-	private took(names: readonly string[]): void {
+	private async readList(): Promise<void> {
+		do {
+			this.stale = false
+			const since = Date.now()
+			try {
+				this.took(await this.options.list.read(), since)
+			} catch {
+				this.missed()
+			}
+		} while (this.stale && !this.closed && this.options.sharing() && !this.options.list.asleep())
+	}
+
+	private took(names: readonly string[], since: number): void {
 		if (this.closed) return
 		this.names = names
 		this.failed = false
 		this.retries = 0
 		clearTimeout(this.retry)
-		this.unwatch ??= this.options.list.watch(() => this.changed())
+		this.unwatch ??= this.options.list.watch(() => this.changed(), since)
 		if (!names.length || !this.open) return
 		this.open = false
 		this.options.listed()
@@ -126,18 +148,26 @@ export class ControlScreenDenied {
 	private missed(): void {
 		if (this.closed) return
 		this.failed = true
+		this.later()
+	}
+
+	/** Tried again after a while, for as long as the share lasts. */
+	private later(): void {
 		clearTimeout(this.retry)
+		if (!this.options.sharing()) return
 		const wait = RETRY_MS[Math.min(this.retries++, RETRY_MS.length - 1)]
 		this.retry = setTimeout(() => this.changed(), wait)
 	}
 
-	/** Told that the list may be another one now. An engine that sleeps is not woken to hear it. */
+	/**
+	 * Told that the list may be another one now. Without a share it is read by the next one, and an
+	 * engine that sleeps is not woken to hear it.
+	 */
 	private changed(): void {
 		this.stale = true
-		if (this.closed || this.options.list.asleep()) return
-		void (this.reading ?? Promise.resolve()).then(() =>
-			this.stale && !this.closed ? this.refresh() : undefined,
-		)
+		if (this.closed || !this.options.sharing()) return
+		if (this.options.list.asleep()) this.later()
+		else void this.refresh()
 	}
 
 	private release(): void {
@@ -168,43 +198,91 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
 /** How long the files have to be quiet before the list is read again. */
 const SETTLED_MS = 150
 
-/** Calls `changed` when a settings file of the person or of `folder` changes. */
-function watchListFiles(userFile: string, folder: string, changed: () => void): () => void {
+/** Where the engine reads the settings an administrator wrote for this computer. */
+const MANAGED_FOLDER =
+	process.platform === 'win32'
+		? join(process.env.PROGRAMDATA ?? 'C:\\ProgramData', 'namzu')
+		: '/etc/namzu'
+
+/**
+ * Calls `changed` when a settings file of the person, of `folder` or of this computer changes, and
+ * at once for one written since `since`, before there was a watch. Undefined where the person's own
+ * file cannot be watched.
+ */
+function watchListFiles(
+	userFile: string,
+	folder: string,
+	changed: () => void,
+	since: number,
+): (() => void) | undefined {
 	const watchers = new Map<string, FSWatcher>()
 	let settled: ReturnType<typeof setTimeout> | undefined
+	let newer = false
 	const heard = () => {
 		clearTimeout(settled)
 		settled = setTimeout(changed, SETTLED_MS)
 	}
-	const look = (directory: string, seen: (name: string) => void) => {
-		if (watchers.has(directory)) return
+	const drop = (directory: string) => {
+		watchers.get(directory)?.close()
+		watchers.delete(directory)
+	}
+	const look = (
+		directory: string,
+		listed: (name: string) => boolean,
+		seen: (name: string) => void = heard,
+	) => {
+		if (watchers.has(directory)) return true
 		try {
-			const watcher = watch(directory, { persistent: false }, (_, name) => seen(String(name ?? '')))
-			watcher.on('error', () => watcher.close())
+			const watcher = watch(directory, { persistent: false }, (_, raw) => {
+				const name = String(raw ?? '')
+				if (!name || listed(name)) seen(name)
+			})
+			watcher.on('error', () => drop(directory))
 			watchers.set(directory, watcher)
+			for (const name of readdirSync(directory)) {
+				if (!listed(name)) continue
+				const written = statSync(join(directory, name), {
+					throwIfNoEntry: false,
+				})?.mtimeMs
+				if (written !== undefined && written >= since) newer = true
+			}
+			return true
 		} catch {
 			// Not there, or not watchable. A folder made later is seen by the watch on its parent.
+			return false
 		}
 	}
 	const own = join(folder, '.namzu')
-	const ownSettings = () =>
-		look(own, (name) => {
-			if (!name || name.startsWith('settings')) heard()
-		})
 	// The person's folder may be the folder's own settings directory as well: one watch hears both.
-	look(dirname(userFile), (name) => {
-		if (!name || name === basename(userFile) || name.startsWith('settings')) heard()
-	})
-	look(folder, (name) => {
-		if (name === '.namzu') ownSettings()
-		if (!name || name === '.namzu' || name.startsWith('namzu.config')) heard()
-	})
+	const person = () =>
+		look(dirname(userFile), (name) => name === basename(userFile) || name.startsWith('settings'))
+	const ownSettings = () =>
+		own === dirname(userFile) ? person() : look(own, (name) => name.startsWith('settings'))
+	const watched = person()
+	look(
+		folder,
+		(name) => name === '.namzu' || name.startsWith('namzu.config'),
+		(name) => {
+			if (name === '.namzu') {
+				// It may be another directory under the same name now.
+				drop(own)
+				ownSettings()
+			}
+			heard()
+		},
+	)
 	ownSettings()
-	return () => {
+	look(MANAGED_FOLDER, (name) => name === 'config.json')
+	const stop = () => {
 		clearTimeout(settled)
-		for (const watcher of watchers.values()) watcher.close()
-		watchers.clear()
+		for (const directory of [...watchers.keys()]) drop(directory)
 	}
+	if (!watched) {
+		stop()
+		return
+	}
+	if (newer) changed()
+	return stop
 }
 
 /**
@@ -217,10 +295,14 @@ export function projectDeniedApps(
 ): DeniedList {
 	let found: Awaited<ReturnType<Operator['terminalHost']>> | undefined
 	let userFile = ''
-	const ask = async () => {
-		// Asked for once: finding the engine also reads the folder's own settings for changes.
+	/** Finding the engine reads the folder's own settings for changes, so it is done once. */
+	const engine = async () => {
 		found ??= await host.terminalHost(projectId)
-		const view = readConfigSettingsView(await found.connection.request('namzu/config/get'))
+		return found
+	}
+	const ask = async () => {
+		const { connection } = await engine()
+		const view = readConfigSettingsView(await connection.request('namzu/config/get'))
 		userFile = view.file
 		return deniedAppsIn(view)
 	}
@@ -231,14 +313,20 @@ export function projectDeniedApps(
 				return await ask()
 			} catch (error) {
 				found = undefined
-				// The engine held from before may have been replaced.
 				if (!held) throw error
+				// The engine held from before may have been replaced: only another one is asked at once,
+				// and not one that sleeps.
+				const { connection } = await engine()
+				if (connection === held.connection || connection.isSleeping()) throw error
 				return ask()
 			}
 		},
 		asleep: () => found?.connection.isSleeping() === true,
-		watch: (changed) =>
-			found && userFile ? watchListFiles(userFile, found.project.path, changed) : () => {},
+		// The engine's own folder: a folderless chat's terminal opens elsewhere.
+		watch: (changed, since) =>
+			found && userFile
+				? watchListFiles(userFile, found.connection.cwd, changed, since)
+				: undefined,
 	}
 }
 

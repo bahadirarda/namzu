@@ -797,14 +797,11 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
 /** The settings list as this host answers it, with what an open conversation takes up saying so. */
-function hostSettings(): ReturnType<typeof readSettings> & {
-	readonly deniedComputerApps: readonly string[] | null
-} {
+function hostSettings(): ReturnType<typeof readSettings> {
 	const snapshot = readSettings()
 	return {
 		...snapshot,
 		descriptors: snapshot.descriptors.map(asTheDesktopReads),
-		deniedComputerApps: deniedComputerApps(),
 	}
 }
 
@@ -3733,7 +3730,8 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/config/get': () => {
 			if (pal()) throw new Error('Pals do not read the host settings.')
-			return hostSettings()
+			// Only a read carries the merged list: it loads the settings files again.
+			return { ...hostSettings(), deniedComputerApps: deniedComputerApps() }
 		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')

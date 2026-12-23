@@ -2716,6 +2716,7 @@ export class ControlBar {
 				list: projectDeniedApps(this.options.operator, projectId),
 				reader: () => createMacScreenAreaReader(),
 				shared: (bounds) => panel.display?.shows(bounds) ?? true,
+				sharing: () => panel.display?.id !== undefined,
 				listed: () => {
 					if (!win.isDestroyed()) win.webContents.send('control-bar:screen-denied-listed')
 				},
