@@ -184,7 +184,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 	}
 
 	async listWindows(
-		/** `surfaces`, which the Mac helper alone answers: every layer, not only the windows one works in. */
+		/** `surfaces`: floating tool windows too, and on macOS every layer. */
 		options: { readonly includeOwned?: boolean; readonly surfaces?: boolean } = {},
 		signal?: AbortSignal,
 	): Promise<readonly A11yWindow[]> {

@@ -178,10 +178,10 @@ public static class NzA {
  }
  static bool Cloaked(IntPtr h) { int v; return DwmGetInt(h, 14, out v, 4) == 0 && v != 0; }
  // The windows a person sees as windows: visible, not cloaked (other virtual desktops, suspended apps), not a tool window; without an owner unless asked.
- static bool Listable(IntPtr h, bool includeOwned) {
+ static bool Listable(IntPtr h, bool includeOwned, bool surfaces) {
   if (!IsWindowVisible(h)) return false;
   int ex = GetWindowLong(h, -20);
-  if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return false;
+  if (!surfaces && (ex & 0x80) != 0 && (ex & 0x40000) == 0) return false;
   if (!includeOwned && GetWindow(h, 4) != IntPtr.Zero) return false;
   if (Cloaked(h)) return false;
   return true;
@@ -197,8 +197,9 @@ public static class NzA {
 
  static string Windows(Dictionary<string, object> req) {
   bool includeOwned = GetB(req, "includeOwned", false);
+  bool surfaces = GetB(req, "surfaces", false);
   List<IntPtr> found = new List<IntPtr>(); int total = 0;
-  EnumWindows(delegate(IntPtr h, IntPtr lp) { total++; if (Listable(h, includeOwned)) found.Add(h); return true; }, IntPtr.Zero);
+  EnumWindows(delegate(IntPtr h, IntPtr lp) { total++; if (Listable(h, includeOwned, surfaces)) found.Add(h); return true; }, IntPtr.Zero);
   IntPtr fg = GetForegroundWindow(); if (fg != IntPtr.Zero) fg = RootOf(fg);
   StringBuilder sb = new StringBuilder("\"windows\":[");
   for (int i = 0; i < found.Count; i++) {
@@ -382,7 +383,7 @@ public static class NzA {
  static string ChangedBody(Waiter w, double now, bool settled) {
   StringBuilder sb = new StringBuilder("\"changed\":true,\"settled\":" + (settled ? "true" : "false") + ",\"firstEventMs\":" + D(w.FirstMs - w.StartMs) + ",\"settledMs\":" + D(now - w.StartMs) + ",\"events\":" + w.Count + ",\"newWindows\":[");
   bool first = true;
-  foreach (long id in w.NewWins) { IntPtr h = Hw(id); if (!IsWindow(h) || !Listable(h, true)) continue; if (!first) sb.Append(','); first = false; sb.Append(id); }
+  foreach (long id in w.NewWins) { IntPtr h = Hw(id); if (!IsWindow(h) || !Listable(h, true, false)) continue; if (!first) sb.Append(','); first = false; sb.Append(id); }
   return sb.Append(']').ToString();
  }
  static void StartWait(object id, Dictionary<string, object> req) {

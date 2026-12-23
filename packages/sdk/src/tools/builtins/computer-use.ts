@@ -495,6 +495,40 @@ export function deniedScreenAreas(
 }
 
 /**
+ * What is painted for two readings of the denied windows, one on each side of a capture. Where an
+ * application's windows changed in between, the box around everything it covered is painted: a
+ * window being dragged was also between its two places.
+ */
+function coveredRects(before: readonly ScreenArea[], after: readonly ScreenArea[]): Rect[] {
+	const byApp = new Map<string, [Rect[], Rect[]]>()
+	for (const [side, areas] of [before, after].entries())
+		for (const { app, bounds } of areas) {
+			const held = byApp.get(app) ?? [[], []]
+			held[side as 0 | 1].push(bounds)
+			byApp.set(app, held)
+		}
+	const spelled = (rects: readonly Rect[]) =>
+		rects
+			.map(({ x, y, width, height }) => `${x},${y},${width},${height}`)
+			.sort()
+			.join(' ')
+	return [...byApp.values()].flatMap(([first, last]) => {
+		if (spelled(first) === spelled(last)) return first
+		const all = [...first, ...last]
+		const x = Math.min(...all.map((rect) => rect.x))
+		const y = Math.min(...all.map((rect) => rect.y))
+		return [
+			{
+				x,
+				y,
+				width: Math.max(...all.map((rect) => rect.x + rect.width)) - x,
+				height: Math.max(...all.map((rect) => rect.y + rect.height)) - y,
+			},
+		]
+	})
+}
+
+/**
  * The size a picture of a display is told with. One placed on another display's pixel grid is
  * told by its capture's own size.
  */
@@ -2717,7 +2751,7 @@ export function createComputerUseTool(
 	 * Where the windows of denied applications are now. A picture is taken only where that can be
 	 * read: otherwise it could show what the person put off limits.
 	 */
-	const deniedAreas = async (): Promise<Rect[]> => {
+	const deniedAreas = async (): Promise<readonly ScreenArea[]> => {
 		const denied = [...deniedKeys()]
 		if (denied.length === 0) return []
 		try {
@@ -2726,7 +2760,7 @@ export function createComputerUseTool(
 			else if (host.listWindows)
 				areas = (await host.listWindows(callSignal)).filter((window) => !window.minimized)
 			else throw new Error('this computer does not list windows')
-			return deniedScreenAreas(areas, denied).map((area) => area.bounds)
+			return deniedScreenAreas(areas, denied)
 		} catch (error) {
 			if (callSignal?.aborted) throw error
 			const instead = windowCaptureAvailable(host, caps)
@@ -2740,15 +2774,15 @@ export function createComputerUseTool(
 
 	/**
 	 * A picture with the denied applications painted out. `area` is what it shows, in virtual-desktop
-	 * physical pixels, and `areas` is read before and after the capture, so that a window that
-	 * appears or moves meanwhile is covered in both places.
+	 * physical pixels, and the windows are read before and after the capture: see
+	 * {@link coveredRects}.
 	 */
 	const coverDenied = async (
 		picture: ScreenshotResult,
 		area: Rect,
-		before: readonly Rect[],
+		before: readonly ScreenArea[],
 	): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
-		const all = [...before, ...(await deniedAreas())]
+		const all = coveredRects(before, await deniedAreas())
 		if (all.length === 0) return { shot: picture, hidden: false }
 		const size = pngSize(picture.data)
 		const sx = size.width / area.width
@@ -2780,7 +2814,9 @@ export function createComputerUseTool(
 			{
 				type: 'screenshot',
 				...(which !== undefined ? { display: which } : {}),
-				...(before.length > 0 ? { record: false as const } : {}),
+				// A window of a listed application can appear after the look above, so while the list
+				// names one the record keeps no picture at all.
+				...(deniedKeys().size > 0 ? { record: false as const } : {}),
 			},
 			callSignal,
 		)
@@ -2790,6 +2826,29 @@ export function createComputerUseTool(
 		if (deniedKeys().size === 0) return { shot, hidden: false }
 		const display = shot.display ?? { x: 0, y: 0, ...pngSize(shot.data) }
 		return coverDenied(shot, display, before)
+	}
+
+	/**
+	 * Every picture of one window passes here: none is taken of a window that is not known to belong
+	 * to an application outside the denied list, however the window was chosen.
+	 */
+	const refuseDeniedWindow = async (windowId: string): Promise<void> => {
+		const denied = deniedKeys()
+		if (denied.size === 0) return
+		const key = windowKey(windowId)
+		const find = (windows: readonly WindowInfo[]) =>
+			windows.find((window) => windowKey(window.id) === key)
+		let window = find(knownWindows)
+		if (!window && host.listWindows)
+			window = find(rememberWindows(await host.listWindows(callSignal)))
+		if (!window)
+			throw new StepFailure(
+				'computer_use cannot tell which application that window belongs to, and some applications are off limits. No picture was taken.',
+			)
+		if (denied.has(deniedAppKey(window.app)))
+			throw new StepFailure(
+				`computer_use does not look at ${applicationName(window.app)}: the person put it off limits. No picture was taken.`,
+			)
 	}
 
 	/** Capture the display or one explicitly named window, fit it, and number it. */
@@ -2805,6 +2864,7 @@ export function createComputerUseTool(
 				throw new StepFailure(
 					'this host cannot capture a named window; no desktop screenshot was taken',
 				)
+			await refuseDeniedWindow(windowId)
 			const marks =
 				caps.ocrMarks === true && (wantMarks ?? (!highDetail && markedWindows.has(windowId)))
 			if (marks && wantMarks) markedWindows.add(windowId)
@@ -3105,6 +3165,7 @@ export function createComputerUseTool(
 		const window = frame.window
 		if (window) {
 			if (!windowCaptureAvailable(host, caps)) throw new StepFailure('window capture unavailable')
+			await refuseDeniedWindow(window.window.id)
 			const shot = await readForCheck(() =>
 				(host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
 					window.window.id,

@@ -70,7 +70,7 @@ export type NativeRequest =
 	| {
 			readonly op: 'windows'
 			readonly includeOwned?: boolean
-			/** Read by the Mac helper only: every window on screen, whatever its layer. */
+			/** Floating tool windows too, and in the Mac helper every layer. An older helper ignores it. */
 			readonly surfaces?: boolean
 	  }
 	| { readonly op: 'displays' }

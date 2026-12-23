@@ -931,6 +931,7 @@
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],
     "namzu/agents/read": ["copies"],
+    "namzu/config/get": ["deniedComputerApps"],
     "namzu/session/question": ["teammate"],
     "namzu/conversations/history.work": [
       "shortenings",

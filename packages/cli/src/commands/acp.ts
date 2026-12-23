@@ -2458,10 +2458,6 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
-					readDeniedComputerApps: () => {
-						deniedApps = [...new Set([...deniedApps, ...(savedDeniedApps() ?? [])])]
-						return [...deniedApps]
-					},
 					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
 					readCurrentRules: () => {
 						try {
@@ -2529,6 +2525,11 @@ export function createCliAcpRuntime(
 					...capabilityOptions,
 					...(heldForeground ? { readForegroundPolicy: heldForeground.read } : {}),
 					...(heldBrowserWindows ? { readBrowserWindows: heldBrowserWindows.read } : {}),
+					// After the capability options: a name taken off applies from the next message here.
+					readDeniedComputerApps: () => {
+						deniedApps = [...new Set([...deniedApps, ...(savedDeniedApps() ?? [])])]
+						return [...deniedApps]
+					},
 					...(computer
 						? {
 								ephemeral: true,

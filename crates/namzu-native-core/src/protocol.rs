@@ -366,6 +366,9 @@ pub struct HelloRequest {
 pub struct WindowsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_owned: Option<bool>,
+    /// Floating tool windows too: for leaving applications out of a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

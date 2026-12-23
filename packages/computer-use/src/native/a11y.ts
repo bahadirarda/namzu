@@ -119,11 +119,15 @@ export class NativeA11yBackend implements AccessibilityBackend {
 	}
 
 	async listWindows(
-		options: { readonly includeOwned?: boolean } = {},
+		options: { readonly includeOwned?: boolean; readonly surfaces?: boolean } = {},
 		signal?: AbortSignal,
 	): Promise<readonly A11yWindow[]> {
 		const reply = await this.process.request(
-			{ op: 'windows', ...(options.includeOwned ? { includeOwned: true } : {}) },
+			{
+				op: 'windows',
+				...(options.includeOwned ? { includeOwned: true } : {}),
+				...(options.surfaces ? { surfaces: true } : {}),
+			},
 			DEFAULT_REQUEST_MS,
 			signal,
 		)

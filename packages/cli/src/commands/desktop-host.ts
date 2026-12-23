@@ -797,9 +797,28 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
 /** The settings list as this host answers it, with what an open conversation takes up saying so. */
-function hostSettings(): ReturnType<typeof readSettings> {
+function hostSettings(): ReturnType<typeof readSettings> & {
+	readonly deniedComputerApps: readonly string[] | null
+} {
 	const snapshot = readSettings()
-	return { ...snapshot, descriptors: snapshot.descriptors.map(asTheDesktopReads) }
+	return {
+		...snapshot,
+		descriptors: snapshot.descriptors.map(asTheDesktopReads),
+		deniedComputerApps: deniedComputerApps(),
+	}
+}
+
+/**
+ * The Denied apps list as the loader merges it: a project's own files add to it, and no row of the
+ * snapshot shows those. Desktop keeps these applications out of a shared screen. Null where the
+ * files cannot be read.
+ */
+function deniedComputerApps(): readonly string[] | null {
+	try {
+		return loadConfig().computerUse?.deniedApps ?? []
+	} catch {
+		return null
+	}
 }
 
 export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {

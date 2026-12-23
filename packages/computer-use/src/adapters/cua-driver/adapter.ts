@@ -8,6 +8,7 @@ import type {
 	DisplayGeometry,
 	DisplayInfo,
 	FocusWindowResult,
+	ScreenArea,
 	ScreenshotResult,
 	UiActFailureCode,
 	UiActResult,
@@ -20,7 +21,7 @@ import type {
 	WindowInputResult,
 	WindowScreenshotResult,
 } from '@namzu/sdk'
-import { A11yError } from '../../a11y/interface.js'
+import { A11yError, screenAreasOf } from '../../a11y/interface.js'
 import type { A11ySeq, A11yWindow, AccessibilityBackend } from '../../a11y/interface.js'
 import { droppedInputNote, foregroundNote, interferenceNote } from '../../foreground/guard.js'
 import {
@@ -639,6 +640,28 @@ export class CuaDriverAdapter implements Adapter {
 			throw error
 		})
 		return this.other
+	}
+
+	/**
+	 * Every window on screen, for leaving applications out of a picture: the untitled and floating
+	 * ones that {@link listWindows} does not offer. The accessibility host has them all; without it
+	 * the driver's own records answer.
+	 */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		if (this.a11y) {
+			try {
+				return screenAreasOf(
+					await this.a11y.listWindows({ includeOwned: true, surfaces: true }, currentCallSignal()),
+				)
+			} catch {
+				// The driver answers below.
+			}
+		}
+		const listed = structured(
+			await this.callTool('list_windows', {}, LIST_TIMEOUT_MS),
+			'list_windows',
+		).windows
+		return screenAreasOf(driverWindows(listed))
 	}
 
 	async listDisplays(): Promise<readonly DisplayInfo[]> {
@@ -3665,6 +3688,28 @@ interface CuaWindow {
 	readonly minimized?: unknown
 	readonly is_on_screen?: unknown
 	readonly z_index?: unknown
+}
+
+/** cua-driver's `list_windows` records as they are, the untitled ones too. */
+function driverWindows(raw: unknown) {
+	if (!Array.isArray(raw)) return []
+	return (raw as CuaWindow[]).flatMap((entry) => {
+		const { x, y, width, height } = entry.bounds ?? {}
+		if (typeof width !== 'number' || typeof height !== 'number') return []
+		return [
+			{
+				processName: typeof entry.app_name === 'string' ? entry.app_name : '',
+				title: typeof entry.title === 'string' ? entry.title : '',
+				bounds: {
+					x: typeof x === 'number' ? x : 0,
+					y: typeof y === 'number' ? y : 0,
+					width,
+					height,
+				},
+				minimized: entry.minimized === true,
+			},
+		]
+	})
 }
 
 /**

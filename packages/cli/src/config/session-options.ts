@@ -454,6 +454,7 @@ export type HostCapabilityOptions = Pick<
 	| 'computerUseSwitch'
 	| 'computerUseUnattended'
 	| 'deniedComputerApps'
+	| 'readDeniedComputerApps'
 	| 'browserWindows'
 	| 'readBrowserWindows'
 	| 'readForegroundPolicy'
@@ -501,6 +502,17 @@ export function capabilityOptionsFromConfig(
 	// A Pal drives its own computer, never this one: nothing of the person's settings reaches it.
 	if (host.isPal) return {}
 	const read = readConfig ?? (() => config)
+	// The denied list as the files hold it now: a name added applies at the next action, one taken off
+	// from the next conversation. A list that cannot be read takes no name off.
+	const denied = new Set(config.computerUse?.deniedApps ?? [])
+	const readDenied = (): readonly string[] => {
+		try {
+			for (const app of read().computerUse?.deniedApps ?? []) denied.add(app)
+		} catch {
+			// The names already known stay.
+		}
+		return [...denied]
+	}
 	return {
 		enableComputerUse: true,
 		computerUseSwitch: () => computerUseEnabled(read()),
@@ -517,6 +529,7 @@ export function capabilityOptionsFromConfig(
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }
 			: {}),
+		...(readConfig ? { readDeniedComputerApps: readDenied } : {}),
 		// A host with nobody to ask never gets `allow`: it is held at `ask`, which refuses at once.
 		readForegroundPolicy: () =>
 			foregroundPolicyFor(read().computerUse?.foreground, host.canAsk && host.hasScreenOwner),

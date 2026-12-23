@@ -223,11 +223,14 @@ struct WindowEntry {
     let z: Int
 }
 
-/// Whether a window is in a picture of the screen for the purpose of leaving its application out: the windows
-/// people work in, and every menu, panel and floating window. A small item outside the work layer, as in the
-/// menu bar, is not: it stays on screen for as long as its program runs, and shows nothing of what is in it.
-func isScreenSurface(layer: Int, size: CGSize) -> Bool {
-    layer == 0 ? size.width >= 24 && size.height >= 24 : size.width >= 40 && size.height >= 40
+/// Whether a window is in a listing. The windows people work in have some size. A picture's listing
+/// (`surfaces`), for leaving applications out of it, holds every surface down to a one-line tooltip: left out
+/// are only a status item in the menu bar, which stays on screen for as long as its program runs, and a dot
+/// of a pixel.
+func isScreenSurface(layer: Int, size: CGSize, surfaces: Bool) -> Bool {
+    if !surfaces { return size.width >= 24 && size.height >= 24 }
+    if layer == Int(CGWindowLevelForKey(.statusWindow)), size.height < 40 { return false }
+    return size.width > 1 && size.height > 1
 }
 
 /// The windows on screen, front to back: those people work in, or with `surfaces` every one that takes up room.
@@ -246,7 +249,7 @@ func listWindowEntries(surfaces: Bool = false) -> [WindowEntry] {
               let bd = w[kCGWindowBounds as String] as? [String: Any] else { continue }
         let rect = CGRect(
             x: num(bd["X"]), y: num(bd["Y"]), width: num(bd["Width"]), height: num(bd["Height"]))
-        if !isScreenSurface(layer: layer, size: rect.size) { continue }
+        if !isScreenSurface(layer: layer, size: rect.size, surfaces: surfaces) { continue }
         out.append(WindowEntry(
             id: id, pid: pid_t(pid), owner: (w[kCGWindowOwnerName as String] as? String) ?? "",
             title: (w[kCGWindowName as String] as? String) ?? "", bounds: rect, layer: layer, z: z))

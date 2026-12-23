@@ -8519,6 +8519,9 @@ function AppBody({
 										...(activeCtx.readForegroundPolicy
 											? { foreground: activeCtx.readForegroundPolicy() }
 											: {}),
+										...(activeCtx.readDeniedComputerApps
+											? { deniedApps: activeCtx.readDeniedComputerApps() }
+											: {}),
 										...(activeCtx.readComputerScreenSignal
 											? { screenSignal: activeCtx.readComputerScreenSignal() }
 											: {}),

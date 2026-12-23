@@ -11,6 +11,8 @@
  *   any window's contents.
  */
 
+import type { ScreenArea } from '@namzu/sdk'
+
 export interface A11yRect {
 	readonly x: number
 	readonly y: number
@@ -31,6 +33,23 @@ export interface A11yWindow {
 	readonly focused: boolean
 	/** Position front to back among the listed windows; 0 is in front. */
 	readonly z: number
+}
+
+/**
+ * What a listing puts in a picture: every window on screen, the untitled and floating ones too. The
+ * Windows shell's desktop, which lies under all of them, and a driver's own cursor overlay are not
+ * an application's window.
+ */
+export function screenAreasOf(
+	windows: readonly Pick<A11yWindow, 'processName' | 'title' | 'bounds' | 'minimized'>[],
+): ScreenArea[] {
+	return windows
+		.filter((window) => {
+			const name = window.processName.toLowerCase()
+			if (window.minimized || name === 'cua-driver.exe') return false
+			return !(/^explorer(\.exe)?$/.test(name) && window.title === 'Program Manager')
+		})
+		.map((window) => ({ app: window.processName, bounds: window.bounds }))
 }
 
 export interface A11yDisplay {
@@ -199,7 +218,8 @@ export interface AccessibilityBackend {
 	ready(): Promise<boolean>
 	/** The visible, un-cloaked, non-tool top-level windows, front to back. */
 	listWindows(
-		options?: { readonly includeOwned?: boolean },
+		/** `surfaces`: floating tool windows too, and on macOS every layer. For pictures. */
+		options?: { readonly includeOwned?: boolean; readonly surfaces?: boolean },
 		signal?: AbortSignal,
 	): Promise<readonly A11yWindow[]>
 	listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]>

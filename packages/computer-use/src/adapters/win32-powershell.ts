@@ -6,8 +6,10 @@ import type {
 	DisplayInfo,
 	MouseButton,
 	Point,
+	ScreenArea,
 	ScrollDirection,
 } from '@namzu/sdk'
+import { screenAreasOf } from '../a11y/interface.js'
 import { hasExecutable, runCommandOrThrow } from '../util/spawn.js'
 import { type Adapter, AdapterUnavailableError } from './types.js'
 import { type WslProbes, isWsl, realWslProbes, wslChildEnv, wslPowerShellPath } from './wsl.js'
@@ -205,6 +207,77 @@ const MOUSE_DOWN_UP: Readonly<Record<MouseButton, readonly [number, number]>> = 
 	middle: [MOUSEEVENTF.middleDown, MOUSEEVENTF.middleUp],
 }
 
+/**
+ * Every window on screen, front to back. With `surfaces` the floating tool windows too: those are
+ * in a picture of the screen although nobody works in them.
+ */
+function windowsScript(surfaces: boolean): string {
+	return `
+${DESKTOP_TYPE}
+if (-not ([System.Management.Automation.PSTypeName]'Namzu.Windows').Type) {
+	Add-Type -TypeDefinition @"
+	using System;
+	using System.Collections.Generic;
+	using System.Runtime.InteropServices;
+	using System.Text;
+	namespace Namzu {
+		public class Window {
+			public string Id; public uint ProcessId; public string Title;
+			public int X; public int Y; public int Width; public int Height; public bool Minimized; public bool Focused;
+		}
+		public static class Windows {
+			[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+			public delegate bool Each(IntPtr h, IntPtr l);
+			[DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr l);
+			[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+			[DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+			[DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+			[DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+			[DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+			[DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+			[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+			[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder text, int max);
+			[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmValue(IntPtr h, int attribute, out int value, int size);
+			[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmRect(IntPtr h, int attribute, out RECT value, int size);
+			public static Window[] List(bool surfaces) {
+				List<Window> found = new List<Window>();
+				IntPtr front = GetForegroundWindow();
+				if (front != IntPtr.Zero) front = GetAncestor(front, 2);
+				EnumWindows(delegate(IntPtr h, IntPtr l) {
+					int cloaked;
+					if (!IsWindowVisible(h) || (DwmValue(h, 14, out cloaked, 4) == 0 && cloaked != 0)) return true;
+					int style = GetWindowLong(h, -20);
+					if (!surfaces && (style & 0x80) != 0 && (style & 0x40000) == 0) return true;
+					Window window = new Window();
+					window.Id = "0x" + h.ToInt64().ToString("x");
+					window.Focused = h == front;
+					window.Minimized = IsIconic(h);
+					RECT r;
+					if (DwmRect(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
+					window.X = r.Left; window.Y = r.Top; window.Width = r.Right - r.Left; window.Height = r.Bottom - r.Top;
+					uint pid; GetWindowThreadProcessId(h, out pid); window.ProcessId = pid;
+					StringBuilder title = new StringBuilder(512);
+					GetWindowText(h, title, title.Capacity);
+					window.Title = title.ToString();
+					found.Add(window);
+					return true;
+				}, IntPtr.Zero);
+				return found.ToArray();
+			}
+		}
+	}
+"@
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$names = @{}
+$rows = @([Namzu.Windows]::List($${surfaces}) | ForEach-Object {
+	if (-not $names.ContainsKey($_.ProcessId)) { $names[$_.ProcessId] = [string](Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).ProcessName }
+	@{ id = $_.Id; pid = $_.ProcessId; app = $names[$_.ProcessId]; title = $_.Title; x = $_.X; y = $_.Y; width = $_.Width; height = $_.Height; minimized = $_.Minimized; focused = $_.Focused }
+})
+[Console]::Out.Write((@{ windows = $rows } | ConvertTo-Json -Compress -Depth 4))
+`.trim()
+}
+
 /** The id of the primary display, whose origin is (0, 0) by definition. */
 const PRIMARY = 'primary'
 
@@ -378,6 +451,20 @@ async function findPowerShell(
 	return POWERSHELL_CANDIDATES.find((_name, index) => present[index]) ?? null
 }
 
+/** One row of {@link windowsScript}. */
+interface ListedWindow {
+	readonly id: string
+	readonly pid: number
+	readonly app: string
+	readonly title: string
+	readonly x: number
+	readonly y: number
+	readonly width: number
+	readonly height: number
+	readonly minimized: boolean
+	readonly focused: boolean
+}
+
 export class Win32PowerShellAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	private version: string | undefined
@@ -454,6 +541,24 @@ export class Win32PowerShellAdapter implements Adapter {
 
 	private remember(screens: readonly DisplayInfo[] | DisplayInfo | undefined): void {
 		if (screens) this.screens = [screens].flat()
+	}
+
+	private async windows(surfaces: boolean): Promise<readonly ListedWindow[]> {
+		const output = await this.run(windowsScript(surfaces))
+		const reply = JSON.parse(output.toString('utf8')) as { windows?: ListedWindow[] }
+		return [reply.windows ?? []].flat()
+	}
+
+	/** Where every window is, for leaving applications out of a picture. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return screenAreasOf(
+			(await this.windows(true)).map((window) => ({
+				processName: window.app,
+				title: window.title,
+				bounds: { x: window.x, y: window.y, width: window.width, height: window.height },
+				minimized: window.minimized,
+			})),
+		)
 	}
 
 	async listDisplays(): Promise<readonly DisplayInfo[]> {
@@ -559,5 +664,6 @@ export const _scripts = {
 	typeText: typeTextScript,
 	mouseDrag: mouseDragScript,
 	screenshot: screenshotScript(),
+	windows: windowsScript(true),
 	geometry: GEOMETRY_SCRIPT,
 }

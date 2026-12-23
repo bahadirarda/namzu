@@ -23,6 +23,7 @@ import {
 	type A11yRect,
 	type A11ySnapshotRequest,
 	type A11yWindow,
+	screenAreasOf,
 } from './interface.js'
 import {
 	type EnsureMacHelperOptions,
@@ -707,10 +708,7 @@ export class MacA11yHost extends WindowsA11yHost {
 	 * with the ordinary window list.
 	 */
 	async listScreenAreas(signal?: AbortSignal): Promise<readonly ScreenArea[]> {
-		const windows = await this.listWindows({ includeOwned: true, surfaces: true }, signal)
-		return windows
-			.filter((window) => !window.minimized)
-			.map((window) => ({ app: window.processName, bounds: window.bounds }))
+		return screenAreasOf(await this.listWindows({ includeOwned: true, surfaces: true }, signal))
 	}
 
 	/**
