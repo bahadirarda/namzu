@@ -158,6 +158,8 @@ export type SlashAction =
 	| { kind: 'workflows' }
 	/** Open the Background dialog: this session's commands, monitors and subagents. */
 	| { kind: 'tasks' }
+	/** `/usage`: ask the signed-in subscriptions how much of each limit is used, and say it. */
+	| { kind: 'usage-limits' }
 	/** `/doctor`: run the health checks and show the result in plain words. */
 	| { kind: 'doctor' }
 	/** `/keybindings`: create the keyboard shortcuts file if missing and open it in the editor. */
@@ -407,6 +409,8 @@ export interface CompactionSummary {
 
 export interface SlashContext {
 	readonly columns?: number
+	/** What `/status` says of the usage limits of the subscription in use. */
+	readonly limitRows?: readonly [string, string][]
 	/** The `coordinator.enabled` setting, read now. `/overview` is listed and runs only while it is on. */
 	readonly coordinatorOn?: () => boolean
 	/**
@@ -2081,6 +2085,24 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 	},
 	{
+		name: 'usage',
+		yields: true,
+		argumentSpec: {},
+		modelRun: 'run',
+		immediate: true,
+		help: {
+			usage: ['/usage'],
+			details: [
+				'Asks each signed-in Claude or ChatGPT subscription how much of its 5-hour and weekly limits is used and when they reset. No message is sent to measure it. /cost shows the tokens and spend of this conversation.',
+			],
+		},
+		description: 'Show how much of your usage limit is left.',
+		action: (_ctx, args) =>
+			args.length === 0
+				? { kind: 'usage-limits' }
+				: { kind: 'message', role: 'system', content: 'Usage: /usage' },
+	},
+	{
 		name: 'vim',
 		argumentSpec: onOff,
 		modelRun: 'confirm',
@@ -3553,6 +3575,7 @@ export function statusRows(ctx: SlashContext): [string, string][] {
 			: []),
 		['Instructions', ctx.instructionFiles.map((file) => homePath(file)).join(', ') || 'None'],
 	]
+	rows.push(...(ctx.limitRows ?? []))
 	const skipped = marketplacesWithoutUpdate(ctx.cwd)
 	if (skipped !== undefined) rows.push(['Marketplaces', skipped])
 	const folderFiles = [
@@ -3641,6 +3664,7 @@ export function renderStatus(ctx: SlashContext, details = false): string {
 		lines.push('/status config for setting sources; /status tools for available tools.')
 	}
 	if (ctx.usage) lines.push(`Spend (latest reply): ${costAmount(ctx.usage.cost)}`)
+	for (const [label, value] of ctx.limitRows ?? []) lines.push(`${label}: ${value}`)
 	if (!details) lines.push('/status details for rules and file details.')
 	return lines.join('\n')
 }

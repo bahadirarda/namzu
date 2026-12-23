@@ -84,6 +84,8 @@ export interface LimitsFeed {
 	refresh(options?: { readonly force?: boolean }): Promise<LimitsNotification>
 	/** After a turn: the readings that cost no request are re-read, and said if they changed. */
 	noteTurnEnd(): Promise<void>
+	/** What is known now, asking nobody: only the readings that cost no request are re-read. */
+	peek(): Promise<LimitsNotification>
 }
 
 const finite = (value: unknown): value is number =>
@@ -197,8 +199,11 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 				}
 				entries.push(entry)
 			}
-			if (account.windows && account.windows.length > 0) {
-				// What the vendor says now replaces what the last replies carried.
+			const newer =
+				(entry.notice.windows?.length ?? 0) > 0 && (entry.notice.asOf ?? 0) > account.asOf
+			if (account.windows && account.windows.length > 0 && !newer) {
+				// What the vendor says now replaces what the earlier replies carried; a reply that came
+				// after the question says more than the answer to it.
 				const { unavailable: _cleared, ...kept } = entry.notice
 				entry.notice = {
 					...kept,
@@ -245,6 +250,11 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 	}
 
 	return {
+		async peek() {
+			const sources = options.sources().filter((source) => PASSIVE.has(source.id))
+			await Promise.all(sources.map((source) => readOne(source, false)))
+			return build()
+		},
 		async refresh(request = {}) {
 			const sources = options.sources()
 			await Promise.all([

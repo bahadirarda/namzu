@@ -1220,6 +1220,12 @@ import {
 } from './turn-interruption.js'
 import type { TranscriptMessage, TuiContext } from './types.js'
 import { updaterEventAmbient } from './update-notice.js'
+import {
+	createTerminalLimits,
+	statusLineRateLimits,
+	usageReport,
+	usageRows,
+} from './usage-limits.js'
 import { useIdleCompaction } from './use-idle-compaction.js'
 import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
@@ -9939,6 +9945,8 @@ function AppBody({
 		const { height } = measureElement(node)
 		if (height > 0 && height !== composerBoxRows) setComposerBoxRows(height)
 	})
+	// What the providers say about the account's limits, for `/usage`, `/status` and the status line.
+	const terminalLimits = useMemo(() => createTerminalLimits(), [])
 	const statusLineText = useStatusLine({
 		config: ctx.statusLine,
 		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
@@ -9947,6 +9955,10 @@ function AppBody({
 		read: async () => {
 			const sessionId = scopeRef.current?.sessionId
 			const reading = sessionId ? await readSavedSpend(sessionId) : null
+			const provider = session?.providerId
+			const rateLimits = provider
+				? statusLineRateLimits(await terminalLimits.forStatusLine(provider, Boolean(usage)))
+				: undefined
 			const spend = sessionId === scopeRef.current?.sessionId ? reading : null
 			return {
 				sessionId,
@@ -9959,6 +9971,7 @@ function AppBody({
 				...(reasoningEffort ? { effort: reasoningEffort } : {}),
 				...(palDefinitionRef.current ? { agentName: palDefinitionRef.current.name } : {}),
 				pr: prStatus,
+				...(rateLimits ? { rateLimits } : {}),
 				...(spend
 					? {
 							...(spend.unpricedTokens === 0 && spend.includedTokens !== spend.tokens
@@ -10903,6 +10916,35 @@ function AppBody({
 			}
 		},
 		[pushMessage, pushSystem, terminal.columns],
+	)
+
+	/**
+	 * Ask the subscriptions and print what they say: every provider for `/usage`, only the
+	 * conversation's own after `/status`.
+	 */
+	const showUsageLimits = useCallback(
+		(providerId: string | undefined, which: 'all' | 'own' = 'own') => {
+			const generation = conversationGenRef.current
+			const progressId = pushMessage('system', 'Reading usage limits…')
+			const done = () => setMessages((rows) => rows.filter((row) => row.id !== progressId))
+			const settled = terminalLimits.refresh().then(
+				(view) => {
+					done()
+					if (generation !== conversationGenRef.current) return
+					const providers =
+						which === 'all'
+							? view.providers
+							: view.providers.filter((entry) => entry.provider === providerId)
+					pushMessage('system', usageReport({ providers }, providerId), false, '⎿')
+				},
+				(err) => {
+					done()
+					pushSystem('error', explainFailure(err, 'Could not read the usage limits.'))
+				},
+			)
+			if (commandCaptureRef.current) hostCommandSettledRef.current = settled
+		},
+		[pushMessage, pushSystem, terminalLimits],
 	)
 
 	/** `/keybindings`: make the file if it is missing, open it, and read it again when the editor closes. */
@@ -17878,6 +17920,19 @@ function AppBody({
 					slashWhileReplyRef.current = false
 				})
 			}
+			// `/status` says the limits of the subscription in use: at once when they were just
+			// read, else in a line that follows, so the panel itself never waits for a vendor.
+			const limitsProvider =
+				operatorText && /^\/status(?:\s+details)?\s*$/i.test(dispatch.trim())
+					? session?.providerId
+					: undefined
+			const limitsKnown = limitsProvider ? terminalLimits.recent(limitsProvider) : undefined
+			const limitsFollow = !limitsKnown && terminalLimits.signedIn(limitsProvider)
+			const limitRows: [string, string][] | undefined = limitsKnown
+				? usageRows(limitsKnown)
+				: limitsFollow
+					? [['Limits', 'Reading them; they follow below.']]
+					: undefined
 			if (operatorText && /^\/cost(?:\s+(?:details|all))?\s*$/i.test(dispatch.trim())) {
 				const generation = conversationGenRef.current
 				const id = scopeRef.current?.sessionId
@@ -17895,7 +17950,9 @@ function AppBody({
 				tipHistory?.recordUse('cost')
 				return
 			}
-			const slash = operatorText ? runSlash(dispatch, slashCtx, hostCommands) : null
+			const slash = operatorText
+				? runSlash(dispatch, limitRows ? { ...slashCtx, limitRows } : slashCtx, hostCommands)
+				: null
 			if (slash) {
 				const commandName = /^\/([\w-]+)/u.exec(dispatch.trim())?.[1]
 				// The second pass of a line whose expansion hooks have answered is
@@ -17927,6 +17984,7 @@ function AppBody({
 								},
 							])
 						} else pushMessage(slash.role, slash.content, false, '⎿')
+						if (limitsFollow) showUsageLimits(limitsProvider)
 						return
 					case 'command-picker': {
 						if (slash.commands.length === 0) {
@@ -18181,6 +18239,11 @@ function AppBody({
 							.catch((error) =>
 								pushSystem('error', explainFailure(error, 'Could not read the workflows.')),
 							)
+						return
+					}
+					case 'usage-limits': {
+						pushMessage('system', dispatch.trim(), false, '›', undefined, tokenColor('accent.user'))
+						showUsageLimits(session?.providerId, 'all')
 						return
 					}
 					case 'doctor': {
