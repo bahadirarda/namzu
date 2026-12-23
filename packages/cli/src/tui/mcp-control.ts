@@ -87,16 +87,20 @@ export function toolServerStatus(
 }
 
 async function rowsOf(host: McpControlHost): Promise<readonly McpServerRow[]> {
-	const listing = await listAllMcpServers({
-		cwd: host.cwd,
-		...(host.configOptions ? { configOptions: host.configOptions } : {}),
-		live: { connected: [], failed: [] },
-		plugins: pluginConfigFor(host.cwd),
-	})
-	if (listing.error) host.say(listing.error)
+	// A conversation limited to the command line's servers has no part in the saved ones: a saved
+	// name, `all` included, means nothing in it.
+	const listing = host.strict
+		? undefined
+		: await listAllMcpServers({
+				cwd: host.cwd,
+				...(host.configOptions ? { configOptions: host.configOptions } : {}),
+				live: { connected: [], failed: [] },
+				plugins: pluginConfigFor(host.cwd),
+			})
+	if (listing?.error) host.say(listing.error)
 	// One row a name: the one in use before a project's waiting one, the command line's before both.
 	const rows = new Map<string, McpServerRow>()
-	for (const row of listing.servers) {
+	for (const row of listing?.servers ?? []) {
 		if (!rows.has(row.name) || row.state !== 'waiting') rows.set(row.name, row)
 	}
 	// A plugin turned on or off for this conversation is acted on as the conversation has it.

@@ -7,7 +7,7 @@ export interface LimitsSource {
 	readonly id: string
 	readonly label: string
 	readonly kind: LimitsKind
-	/** Set for an account other than the usual sign-in. */
+	/** Which account: one other than the usual sign-in, or the vendor's own id where known. */
 	readonly account?: string
 }
 
@@ -19,6 +19,25 @@ interface Held extends LimitsSource {
 const MAX_PER_PROVIDER = 8
 
 const held = new Map<string, Held>()
+
+let signIns = 0
+
+/**
+ * A provider was signed in or out: what was built for the earlier sign-in is let go. For a vendor
+ * whose credential names no account, this count is what tells one sign-in from the next.
+ */
+export function noteLimitsSignIn(id: string): void {
+	held.delete(id)
+	signIns += 1
+}
+
+/** Changes whenever the accounts behind the readings may have changed. */
+export function limitsSignInKey(): string {
+	const accounts = [...held.values()].flatMap((source) =>
+		source.account ? [`${source.id}:${source.account}`] : [],
+	)
+	return [signIns, ...accounts.sort()].join(' ')
+}
 
 /**
  * Notes a provider the process built, so the limits feed can ask it what its vendor says about the

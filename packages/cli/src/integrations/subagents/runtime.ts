@@ -5446,33 +5446,38 @@ export async function createSubagentRuntime(
 		}
 		// The conversation it had goes on with only what is new. A checkout of its own is closed with
 		// its work, so a thread that had one cannot; neither can one whose saved log will not do.
-		if (how.resume && !how.afresh && !how.worktree) {
+		if (how.resume && !how.afresh) {
 			await linkSavedConversation(entry, context.turnId)
 			if (entry.sessionId !== undefined) {
-				const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
-				try {
-					const continued = await start(how.text ?? '', again)
-					if (!again.unavailable) return continued
-				} catch (error) {
-					if (!again.unavailable) throw error
-				}
-				// Beginning another now would leave what it remembers behind for good.
-				if (again.held)
-					return {
-						ok: false,
-						held: true,
-						error:
-							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+				if (!how.worktree) {
+					const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
+					try {
+						const continued = await start(how.text ?? '', again)
+						if (!again.unavailable) return continued
+					} catch (error) {
+						if (!again.unavailable) throw error
 					}
+					// Beginning another now would leave what it remembers behind for good.
+					if (again.held)
+						return {
+							ok: false,
+							held: true,
+							error:
+								'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+						}
+				}
 				// The person is sent to where it began; starting it over here stays their choice.
 				if (await keptUnderAnother(entry)) {
 					const title = await opts
 						.conversationTitle?.(entry.lead as SessionId)
 						.catch(() => undefined)
+					const where = title ? `the conversation “${title}”` : 'another conversation'
 					return {
 						ok: false,
 						held: true,
-						error: `Thread "${name}" was started in ${title ? `the conversation “${title}”` : 'another conversation'}, so nothing was sent. To keep what it remembers, open that conversation and try there, or start the thread over here. In the terminal: /resume in a new Namzu window, or /overview restart ${name} here.`,
+						error: how.worktree
+							? `Thread "${name}" was started in ${where} and worked in a copy of its own, which is closed, so it cannot go on from where it was. Nothing was sent, and what it said stays saved there. To start it over from its brief here, use /overview restart ${name} in the terminal.`
+							: `Thread "${name}" was started in ${where}, so nothing was sent. To keep what it remembers, open that conversation and try there, or start the thread over here. In the terminal: /resume in a new Namzu window, or /overview restart ${name} here.`,
 					}
 				}
 			}

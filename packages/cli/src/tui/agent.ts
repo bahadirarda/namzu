@@ -55,7 +55,11 @@ import {
 	prepareGeneratedImagesDirectory,
 } from '../integrations/images/generate-image.js'
 import { createImageAccess } from '../integrations/images/image-access.js'
-import { type LimitsKind, rememberLimitsSource } from '../integrations/limits/sources.js'
+import {
+	type LimitsKind,
+	noteLimitsSignIn,
+	rememberLimitsSource,
+} from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
 import {
@@ -610,6 +614,7 @@ import {
 } from '../integrations/sessions/store.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
+import { holdWhileJobsRun } from '../integrations/sessions/working.js'
 import { type SideModelTarget, parseSmallModel } from '../integrations/small-model/route.js'
 import {
 	type SideModel,
@@ -4512,6 +4517,8 @@ export async function createAgentSession(
 			sourcePath: credentialPath,
 		}
 		if (credential.accessToken !== currentToken) {
+			// The file may now hold another account's sign-in, which the token does not say.
+			noteLimitsSignIn('anthropic')
 			provider = constructProvider(
 				'anthropic',
 				{ ...(det as DetectedProvider), apiKey: credential.accessToken, oauth },
@@ -4815,6 +4822,8 @@ export async function createAgentSession(
 	// Withheld under a sandbox for the reason the kernel gives: the registry
 	// runs on the host and must not sit beside a sandbox in one tool context.
 	const jobRegistry = backgroundJobs ? new BackgroundJobRegistry() : undefined
+	// Another Namzu learns from this that a conversation is still in use here.
+	if (jobRegistry) holdWhileJobsRun(jobRegistry, resolveNamzuHome(), () => String(scope.sessionId))
 	/** Told when a job of this session or a workflow run ends; agents offer no such event. */
 	const workEndListeners = new Set<() => void>()
 	const notifyWorkEnd = () => {
@@ -11177,7 +11186,7 @@ export function constructProvider(
 	)
 	const kind = limitsKindOf(id, det)
 	if (kind) {
-		const account = det?.account
+		const account = det?.account ?? det?.codex?.accountId
 		rememberLimitsSource(
 			{ id, label: PROVIDER_REGISTRY[id]?.label ?? id, kind, ...(account ? { account } : {}) },
 			provider,

@@ -43,30 +43,30 @@ export interface SearchProgress {
 interface Held {
 	readonly updatedAt: string
 	readonly row: RecentConversation
+	/** The lines said, a very long one in several pieces. */
 	readonly lines: readonly string[]
+	/** Whether a piece goes on from the one before it, with nothing between them. */
+	readonly continues: readonly boolean[]
 	readonly folded: string
-	/** Where each line begins in {@link folded}. */
+	/** Where each piece begins in {@link folded}. */
 	readonly starts: readonly number[]
 	readonly partial: boolean
 }
 
 const keyboardTurn = () => new Promise((resolve) => setImmediate(resolve))
 
-/** Lines, a very long one cut at a space so that no word is cut with it. */
-function pieces(said: string): string[] {
-	return said.split('\n').flatMap((line) => {
-		if (line.length <= PIECE_CHARS) return [line]
-		const out: string[] = []
-		let from = 0
-		while (line.length - from > PIECE_CHARS) {
-			const space = line.lastIndexOf(' ', from + PIECE_CHARS)
-			const to = space > from ? space : from + PIECE_CHARS
-			out.push(line.slice(from, to))
-			from = to
-		}
-		out.push(line.slice(from))
-		return out
-	})
+/** One line in pieces that put together are the line again, cut at a space where there is one. */
+function pieces(line: string): string[] {
+	const out: string[] = []
+	let from = 0
+	while (line.length - from > PIECE_CHARS) {
+		const space = line.lastIndexOf(' ', from + PIECE_CHARS)
+		const to = space > from ? space : from + PIECE_CHARS
+		out.push(line.slice(from, to))
+		from = to
+	}
+	out.push(line.slice(from))
+	return out
 }
 
 /** The line holding `word`, cut to the part around it. */
@@ -80,8 +80,11 @@ function matchingLine(held: Held, word: string): string {
 		if ((held.starts[middle] ?? 0) <= at) low = middle
 		else high = middle - 1
 	}
-	const line = held.lines[low] ?? ''
-	const column = at - (held.starts[low] ?? 0)
+	// The part shown may run over the edge of a piece into the rest of its line.
+	const before = held.continues[low] ? (held.lines[low - 1] ?? '') : ''
+	const after = held.continues[low + 1] ? (held.lines[low + 1] ?? '') : ''
+	const line = `${before}${held.lines[low] ?? ''}${after}`
+	const column = before.length + at - (held.starts[low] ?? 0)
 	const from = Math.max(0, Math.min(column - LINE_LEAD, line.length - LINE_CHARS))
 	const part = line
 		.slice(from, from + LINE_CHARS)
@@ -111,28 +114,35 @@ export function createConversationSearch() {
 		forget(id)
 		const found = await readSaidInConversation(s, id, archived, signal)
 		if (!found) return null
-		const lines = pieces(found.said)
+		const lines: string[] = []
+		const continues: boolean[] = []
 		const folded: string[] = []
 		const starts: number[] = []
 		let at = 0
 		let since = 0
-		for (const line of lines) {
-			const part = foldForSearch(line)
-			starts.push(at)
-			folded.push(part)
-			at += part.length + 1
-			since += line.length
-			if (since >= FOLD_CHARS_AT_ONCE) {
-				since = 0
-				await keyboardTurn()
-				if (signal.aborted) return null
+		for (const line of found.said.split('\n')) {
+			for (const [index, piece] of pieces(line).entries()) {
+				const gap = index > 0 || lines.length === 0 ? '' : '\n'
+				const part = foldForSearch(piece)
+				lines.push(piece)
+				continues.push(index > 0)
+				starts.push(at + gap.length)
+				folded.push(gap, part)
+				at += gap.length + part.length
+				since += piece.length
+				if (since >= FOLD_CHARS_AT_ONCE) {
+					since = 0
+					await keyboardTurn()
+					if (signal.aborted) return null
+				}
 			}
 		}
 		const next: Held = {
 			updatedAt,
 			row: found.row,
 			lines,
-			folded: folded.join('\n'),
+			continues,
+			folded: folded.join(''),
 			starts,
 			partial: found.partial,
 		}

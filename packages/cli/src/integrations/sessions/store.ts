@@ -1167,6 +1167,8 @@ const SAID_MAX_CHARS = 2_000_000
 const SAID_RECORDS_AT_ONCE = 200
 /** Characters of a message past the search bound that a title and a preview still need. */
 const NAMING_CHARS = 600
+/** A body saved apart is read and parsed in one go, so a larger one is left unsearched. */
+const SAID_BODY_MAX_BYTES = 8 * 1024 * 1024
 
 export interface SaidInConversation {
 	readonly row: RecentConversation
@@ -1181,7 +1183,7 @@ export interface SaidInConversation {
  * message the log recorded, so what a compaction folded away is still found,
  * without what the person took back. Tool calls and their results are not what
  * was said, and are let go as they are read. Null for a log that is not this
- * folder's, that holds no message, or when the search was dropped.
+ * folder's, that was read whole and holds no message, or when the search was dropped.
  */
 export async function readSaidInConversation(
 	s: CliSessions,
@@ -1205,7 +1207,9 @@ export async function readSaidInConversation(
 			return preview
 		}
 		try {
-			return JSON.parse(await log.readSpill(ref)) as T
+			return JSON.parse(
+				await log.readSpill(ref, { maxBytes: SAID_BODY_MAX_BYTES, ...(signal ? { signal } : {}) }),
+			) as T
 		} catch {
 			partial = true
 			return preview
@@ -1260,6 +1264,8 @@ export async function readSaidInConversation(
 			if (signal?.aborted) return null
 		}
 	}
+	// Given up during the last read: what was read is not the whole, and is not to be kept.
+	if (signal?.aborted) return null
 
 	const found = facts.facts(id)
 	if (
@@ -1277,7 +1283,8 @@ export async function readSaidInConversation(
 			return [typeof now === 'string' ? now : text]
 		})
 		.join('\n')
-	if (!said) return null
+	// Nothing to search is not the same as nothing read: the second is counted, and its title found.
+	if (!said && !partial) return null
 	const row = recentRow(id, { ...found, records: kept }, recordedMessages(kept))
 	return { row, said, partial }
 }

@@ -277,6 +277,7 @@ import {
 	type QuestionGate,
 	createQuestionGate,
 } from '../integrations/learning/generator-trigger.js'
+import { noteLimitsSignIn } from '../integrations/limits/sources.js'
 import { entryId, watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { mcpPersonCommand } from '../integrations/mcp/person-commands.js'
 import {
@@ -404,7 +405,7 @@ import {
 	conversationMarkdown,
 	writeConversationExport,
 } from '../integrations/sessions/transcript-export.js'
-import { sayWorkingOn } from '../integrations/sessions/working.js'
+import { holdWorking, workingHere } from '../integrations/sessions/working.js'
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -2962,41 +2963,6 @@ function AppBody({
 	const composerTakesEscapeRef = useRef(false)
 	const [shellRunning, setShellRunning] = useState(false)
 	const [shellLive, setShellLive] = useState<ShellRunningView | null>(null)
-	/** Which conversation was open when each background job appeared. */
-	const jobConversationRef = useRef(new Map<string, string | undefined>())
-	const saidWorkingRef = useRef('')
-	// Another Namzu learns from this that a conversation is still in use here. A turn that starts a
-	// job ends before the person can leave its conversation, so its end is where it is noticed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `state` and the snapshot say when to look.
-	useEffect(() => {
-		const running = new Set<string>()
-		for (const job of session?.jobs?.() ?? []) {
-			if (!jobConversationRef.current.has(job.id))
-				jobConversationRef.current.set(job.id, scopeRef.current?.sessionId)
-			const conversation = jobConversationRef.current.get(job.id)
-			if (job.status === 'running' && conversation) running.add(conversation)
-		}
-		const said = [...running].sort().join()
-		if (said === saidWorkingRef.current) return
-		try {
-			sayWorkingOn(namzuHomePath(), [...running])
-			saidWorkingRef.current = said
-		} catch {
-			// A record that cannot be written does not stop the work; the next change tries again.
-		}
-	}, [session, state, jobSnapshot])
-	useEffect(
-		() => () => {
-			if (!saidWorkingRef.current) return
-			saidWorkingRef.current = ''
-			try {
-				sayWorkingOn(namzuHomePath(), [])
-			} catch {
-				// Left behind, it is ignored once this process is gone.
-			}
-		},
-		[],
-	)
 	// Leaving the app ends the command with it.
 	useEffect(() => () => shellRunRef.current?.abort(), [])
 	const drainOperatorShell = (): string | undefined => {
@@ -5283,6 +5249,9 @@ function AppBody({
 	const mcpCommandInFlightRef = useRef(false)
 	/** `/mcp` changes being saved and applied: no reply starts, and no later command, until then. */
 	const toolChangesRef = useRef(0)
+	/** Paused replies waiting for those changes, and how many: what was typed waits behind them. */
+	const toolChangeWaitersRef = useRef<(() => void)[]>([])
+	const resumeWaitingRef = useRef(0)
 	/**
 	 * Whether a conversation has been chosen and is still being read.
 	 *
@@ -9646,6 +9615,9 @@ function AppBody({
 			} = {},
 		) => {
 			const { signal, announce = false, signedIn: justSignedIn, signedOut } = options
+			// Usage read for the earlier sign-in is not this one's.
+			for (const provider of [justSignedIn, ...(signedOut ?? [])])
+				if (provider) noteLimitsSignIn(provider)
 			try {
 				if (signal?.aborted) return
 				// An exact shell resume owns conversation admission before provider
@@ -10100,6 +10072,8 @@ function AppBody({
 	// What the providers say about the account's limits, for `/usage`, `/status` and the status line.
 	const limitsAccountRef = useRef<AgentSession['account']>(undefined)
 	limitsAccountRef.current = session?.account
+	const limitsProviderRef = useRef<string | undefined>(undefined)
+	limitsProviderRef.current = session?.providerId
 	const [limitsReadings, setLimitsReadings] = useState(0)
 	const terminalLimits = useMemo(
 		() =>
@@ -10605,7 +10579,26 @@ function AppBody({
 					pushMessage('system', 'Nothing to continue here: this conversation has no reply yet.')
 				return false
 			}
+			// A tool server being changed is changed before the reply goes on, so it runs without what
+			// was turned off. The conversation and its pause are read again after the wait.
+			if (toolChangesRef.current > 0) {
+				const generation = conversationGenRef.current
+				const park = resume?.park ?? handoffParkRef.current
+				resumeWaitingRef.current += 1
+				try {
+					await new Promise<void>((resolve) => toolChangeWaitersRef.current.push(resolve))
+					if (generation !== conversationGenRef.current) return true
+					return await resumeActiveTurnRef.current({ ...resume, ...(park ? { park } : {}) })
+				} finally {
+					resumeWaitingRef.current -= 1
+					setQueueSettleVersion((version) => version + 1)
+				}
+			}
 			const resumedSessionId = scope.sessionId
+			// An approved plan may move the person to a new conversation while this reply is still
+			// settling: from then on the screen and the history are no longer its own.
+			const generation = conversationGenRef.current
+			const stillHere = (): boolean => conversationGenRef.current === generation
 			const active = await activeConversationTurn(sessions, resumedSessionId).catch(() => undefined)
 			if (!active) {
 				if (resume?.explain) pushMessage('system', 'Nothing to continue here: no reply is paused.')
@@ -10636,6 +10629,7 @@ function AppBody({
 				}
 				return true
 			}
+			if (!stillHere()) return true
 			const park = resume?.park ?? handoffParkRef.current
 			const cutReply = park?.turnId === active.turnId && park.cutReply === true
 			setHandoffPark(null)
@@ -10733,13 +10727,16 @@ function AppBody({
 							}),
 				})) {
 					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
-					applyEventRef.current?.(event, st)
+					if (stillHere()) applyEventRef.current?.(event, st)
 				}
-				flushStream(st)
-				if (st.assistantId) finalizeMessage(st.assistantId)
+				if (stillHere()) {
+					flushStream(st)
+					if (st.assistantId) finalizeMessage(st.assistantId)
+				}
 				// The resumed segment was appended to the log; the fold is the context
 				// the next prompt continues from.
-				modelHistoryRef.current = await loadConversation(sessions, resumedSessionId)
+				const history = await loadConversation(sessions, resumedSessionId)
+				if (stillHere()) modelHistoryRef.current = history
 				// A successfully completed checkpoint frees the conversation's active
 				// slot. Only then may prompts queued behind the paused turn start. A
 				// repeated pause, failed resume, unreadable log, or conversation switch
@@ -10755,10 +10752,12 @@ function AppBody({
 					advanceQueueContinuation()
 				}
 			} catch (err) {
-				pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
+				if (stillHere()) pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
 			} finally {
+				// A reply that started since owns the screen.
+				const replaced = abortRef.current !== null && abortRef.current !== ac
 				if (abortRef.current === ac) abortRef.current = null
-				setState('idle')
+				if (stillHere() && !replaced) setState('idle')
 				// A scheduled run answered here records its end in its job now —
 				// completed, failed or cancelled — not at a scheduler's next tick,
 				// which may never come. One that parked again stays waiting.
@@ -11085,6 +11084,8 @@ function AppBody({
 	const showUsageLimits = useCallback(
 		(providerId: string | undefined, which: 'all' | 'own' = 'own') => {
 			const generation = conversationGenRef.current
+			const owner = () => `${limitsProviderRef.current} ${terminalLimits.owner()}`
+			const askedFor = owner()
 			// An account report is for the person: a command the model runs meanwhile never gets it.
 			const show = (...row: Parameters<typeof pushMessage>) => {
 				const capture = commandCaptureRef.current
@@ -11101,6 +11102,10 @@ function AppBody({
 				(view) => {
 					done()
 					if (generation !== conversationGenRef.current) return
+					if (owner() !== askedFor) {
+						show('system', ACCOUNT_CHANGED_WHILE_READING)
+						return
+					}
 					const providers =
 						which === 'all'
 							? view.providers
@@ -11109,7 +11114,13 @@ function AppBody({
 				},
 				(err) => {
 					done()
-					show('system', explainFailure(err, 'Could not read the usage limits.'))
+					if (generation !== conversationGenRef.current) return
+					show(
+						'system',
+						owner() === askedFor
+							? explainFailure(err, 'Could not read the usage limits.')
+							: ACCOUNT_CHANGED_WHILE_READING,
+					)
 				},
 			)
 		},
@@ -11146,6 +11157,8 @@ function AppBody({
 						if (!held) return
 						held = false
 						toolChangesRef.current -= 1
+						if (toolChangesRef.current === 0)
+							for (const go of toolChangeWaitersRef.current.splice(0)) go()
 						// What waited behind the change starts now.
 						setQueueSettleVersion((version) => version + 1)
 					}
@@ -11266,13 +11279,9 @@ function AppBody({
 			setResumeNotice('Deleting…')
 			try {
 				await deleteConversationForGood(sessions, target.id, {
+					// A job, or a `!` command, started in that conversation and still running.
 					assertJobsIdle: (id) => {
-						const busy = (session?.jobs?.() ?? []).some(
-							(job) =>
-								job.status === 'running' &&
-								(jobConversationRef.current.get(job.id) ?? scopeRef.current?.sessionId) === id,
-						)
-						if (busy) {
+						if (workingHere(namzuHomePath(), id)) {
 							throw new Error('Stop this conversation’s background work first, then delete it.')
 						}
 					},
@@ -11294,7 +11303,7 @@ function AppBody({
 				resumeCommittedRef.current = false
 			}
 		},
-		[session, resumeSearch.changed, setSelectedResume],
+		[resumeSearch.changed, setSelectedResume],
 	)
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the list predates linting of .tsx files; changing it changes when this runs, so it is left as written.
@@ -18051,6 +18060,7 @@ function AppBody({
 				hasUnsettledTurn() ||
 				permissionResolveRef.current !== null ||
 				toolChangesRef.current > 0 ||
+				resumeWaitingRef.current > 0 ||
 				compactingRef.current ||
 				Boolean(pendingModelSwitchRef.current) ||
 				// Messages held by a pause are not ahead of it in any useful sense:
@@ -18092,6 +18102,8 @@ function AppBody({
 				const generation = conversationGenRef.current
 				const startedIn = scopeRef.current?.sessionId
 				shellRunRef.current = stopper
+				// Its output is owed to this conversation until it ends.
+				const stopSaying = startedIn ? holdWorking(namzuHomePath(), startedIn) : undefined
 				shellCommandRef.current = escaped
 				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
@@ -18115,6 +18127,7 @@ function AppBody({
 					},
 				})
 				void Promise.all([ran, published]).then(([result]) => {
+					stopSaying?.()
 					clearTimeout(paint)
 					if (shellRunRef.current === stopper) shellRunRef.current = null
 					setShellRunning(false)
@@ -20088,13 +20101,12 @@ function AppBody({
 								const { workspaceDiff } = await import('./workspace-diff.js')
 								return workspaceDiff(ctxRef.current.cwd)
 							}
-							const { latestTurnId, turnChanges } = await import('./turn-changes.js')
+							const { readLatestTurnId, turnChanges } = await import('./turn-changes.js')
 							return turnChanges(session?.checkpoints, async () => {
 								const sessions = sessionsRef.current
 								const id = scopeRef.current?.sessionId
 								if (!sessions || !id || !conversationMaterializedRef.current) return undefined
-								const read = await readConversationRecords(sessions, id, 'tolerant')
-								return read ? latestTurnId(read.records) : undefined
+								return readLatestTurnId(conversationLogPath(sessions, id), id)
 							})
 						}
 						// A command the model ran prints; the person's opens the screen.
@@ -21229,7 +21241,8 @@ function AppBody({
 		conversationMutation:
 			Boolean(conversationMutationRef.current) ||
 			resumeOpeningRef.current ||
-			toolChangesRef.current > 0,
+			toolChangesRef.current > 0 ||
+			resumeWaitingRef.current > 0,
 		exporting: Boolean(exportingRef.current),
 		compacting: Boolean(compactingRef.current),
 		textPrompt: Boolean(textPromptRef.current),
@@ -25047,6 +25060,9 @@ function AppBody({
  * system dot marks a note between turns, and this is not one.
  */
 const STARTUP_STOP_GLYPH = ' '
+const ACCOUNT_CHANGED_WHILE_READING =
+	'The account changed while the usage limits were being read. Run /usage again.'
+
 const ACCOUNT_REMOVED_NOTICE =
 	'The account this conversation used was removed. It continues on your usual sign-in.'
 

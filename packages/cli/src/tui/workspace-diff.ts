@@ -175,9 +175,12 @@ interface FileDiff {
 	removed: number
 	/** Patch lines that did not fit and were not kept. */
 	leftOut: number
-	/** Added and removed lines that ended in a carriage return. */
+	/** Added and removed lines that ended in a carriage return and a line break. */
 	addedReturns: number
 	removedReturns: number
+	/** Added and removed lines with no line break at all: they say nothing of how lines end. */
+	addedUnended: number
+	removedUnended: number
 	created?: true
 	deleted?: true
 	renamedFrom?: string
@@ -222,6 +225,8 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 	let file: FileDiff | undefined
 	let hunk: { header: ToolDiffHunk; lines: string[] } | undefined
 	let kept = 0
+	/** The patch line before, which a `\ No newline at end of file` speaks of. */
+	let before = ''
 	const close = () => {
 		if (file && hunk && hunk.lines.length > 0) {
 			file.hunks.push({ ...hunk.header, lines: hunk.lines })
@@ -246,6 +251,8 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 								leftOut: 0,
 								addedReturns: 0,
 								removedReturns: 0,
+								addedUnended: 0,
+								removedUnended: 0,
 							}
 				if (file) files.push(file)
 				return
@@ -281,6 +288,17 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 			// `\ No newline at end of file` is kept: it is all a change of the last newline shows.
 			if (marker !== '+' && marker !== '-' && marker !== ' ' && marker !== '\\') return
 			const returned = line.endsWith('\r')
+			if (marker === '\\') {
+				const carried = before.endsWith('\r') ? 1 : 0
+				if (before.startsWith('+')) {
+					file.addedUnended += 1
+					file.addedReturns -= carried
+				} else if (before.startsWith('-')) {
+					file.removedUnended += 1
+					file.removedReturns -= carried
+				}
+			}
+			before = line
 			if (marker === '+') {
 				file.added += 1
 				if (returned) file.addedReturns += 1
@@ -372,7 +390,9 @@ export function lineEndingsTag(toReturns: boolean): string {
 
 /** Set when every removed line ended one way and every added line the other. */
 function endingsOf(patch: FileDiff): string | undefined {
-	const { added, removed, addedReturns, removedReturns } = patch
+	const { addedReturns, removedReturns } = patch
+	const added = patch.added - patch.addedUnended
+	const removed = patch.removed - patch.removedUnended
 	if (added === 0 || removed === 0) return undefined
 	if (removedReturns === removed && addedReturns === 0) return lineEndingsTag(false)
 	if (addedReturns === added && removedReturns === 0) return lineEndingsTag(true)

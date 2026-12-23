@@ -1,6 +1,10 @@
 import type { ProviderLimits } from '@namzu/sdk'
 import type { LimitsKind, LimitsSource } from '../integrations/limits/sources.js'
-import type { ProbedAccounts, UsageUnavailableReason } from '../integrations/limits/usage-probe.js'
+import type {
+	ProbedAccount,
+	ProbedAccounts,
+	UsageUnavailableReason,
+} from '../integrations/limits/usage-probe.js'
 
 /**
  * The desktop's view of what each provider in use says about the account behind it: usage windows,
@@ -153,8 +157,12 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 		})
 	}
 
+	/** An answer as it is held: numbers kept through a failed ask also say when that ask was. */
+	type Held = ProbedAccount & { readonly failedAt?: number }
 	/** The last answer from asking the subscriptions, and when it was asked. */
-	let probed: { at: number; result: ProbedAccounts } | undefined
+	let probed:
+		| { at: number; result: ProbedAccounts & { subscriptions: readonly Held[] } }
+		| undefined
 	let probing: Promise<void> | undefined
 
 	const readProbe = async (force: boolean): Promise<void> => {
@@ -173,7 +181,7 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 						if (reason !== 'offline' && reason !== 'failed') return account
 						const old = before.find((item) => item.provider === account.provider)
 						return old?.windows && old.windows.length > 0
-							? { ...old, unavailable: { reason } }
+							? { ...old, unavailable: { reason }, failedAt: account.asOf }
 							: account
 					})
 					probed = { at: options.now(), result: { ...result, subscriptions } }
@@ -204,7 +212,13 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 			const newer =
 				(entry.notice.windows?.length ?? 0) > 0 && (entry.notice.asOf ?? 0) > account.asOf
 			// A reply that came after the question says more than the answer to it.
-			if (newer) continue
+			if (newer) {
+				// A later ask that failed is still said, until a reading newer than it arrives.
+				const { failedAt, unavailable } = account
+				if (failedAt !== undefined && unavailable && (entry.notice.asOf ?? 0) <= failedAt)
+					entry.notice = { ...entry.notice, unavailable }
+				continue
+			}
 			// What the vendor says now replaces what the earlier replies carried.
 			const { unavailable: _cleared, ...kept } = entry.notice
 			const windows = account.windows?.length ? account.windows : undefined

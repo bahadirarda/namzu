@@ -18,7 +18,7 @@ import {
 import { configuredTimeZone, promptSettings } from '../context/prompt-settings.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import { openCliAccounts } from '../integrations/accounts/open.js'
-import { limitsSources } from '../integrations/limits/sources.js'
+import { limitsSignInKey, limitsSources } from '../integrations/limits/sources.js'
 import {
 	type ProbedAccount,
 	type ProbedAccounts,
@@ -36,6 +36,8 @@ const FRESH_MS = 60_000
 const STATUS_LINE_ASK_MS = 5 * 60_000
 
 export interface TerminalLimits {
+	/** Whose readings these are: a different value means another account or sign-in. */
+	owner(): string
 	/** Reads again, asking the signed-in subscriptions. */
 	refresh(): Promise<LimitsNotification>
 	/** What is known now, asking nobody. */
@@ -132,7 +134,8 @@ export function createTerminalLimits(
 	const current = (): Held => {
 		const bound = options.account?.()
 		const account = bound && !isDefaultAccountId(bound.id) ? bound : undefined
-		const key = account?.id ?? ''
+		// The usual sign-in has no id of its own, and can be another account than a minute ago.
+		const key = `${account?.id ?? ''} ${limitsSignInKey()}`
 		if (held?.key !== key)
 			held = { key, feed: makeFeed(account), askedAt: Number.NEGATIVE_INFINITY }
 		return held
@@ -148,6 +151,7 @@ export function createTerminalLimits(
 	const signedIn = (providerId: string | undefined): boolean =>
 		limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
 	return {
+		owner: () => current().key,
 		refresh: () => refresh(),
 		peek: () => current().feed.peek(),
 		recent(providerId) {

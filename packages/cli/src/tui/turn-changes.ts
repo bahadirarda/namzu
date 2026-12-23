@@ -7,7 +7,9 @@
  * reply's.
  */
 
-import type { SessionRecord } from '@namzu/sdk'
+import { stat } from 'node:fs/promises'
+
+import { type Message, type SessionId, type SessionRecord, streamSessionLog } from '@namzu/sdk'
 import { structuredPatch } from 'diff'
 
 import type { FileCheckpointStore, LatestTurnFile } from '../checkpoints/store.js'
@@ -63,8 +65,13 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 		// Compared without carriage returns, so a change of line endings is named, not drawn.
 		const oldText = was.replace(/\r\n/g, '\n')
 		const newText = is.replace(/\r\n/g, '\n')
+		// A conversion takes ended lines of both kinds: losing the last line break is not one.
 		const endings =
-			before && after && was.includes('\r\n') !== is.includes('\r\n')
+			before &&
+			after &&
+			was.includes('\r\n') !== is.includes('\r\n') &&
+			was.includes('\n') &&
+			is.includes('\n')
 				? [lineEndingsTag(is.includes('\r\n'))]
 				: []
 		if (before && after && was !== is && oldText === newText) {
@@ -124,6 +131,32 @@ export function latestTurnId(records: readonly SessionRecord[]): string | undefi
 		if (record.type === 'turn_started' && !gone.has(record.turnId)) latest = record.turnId
 	}
 	return latest
+}
+
+/** The last answer, good for as long as that log is unchanged. */
+let found: { readonly of: string; readonly turnId: string | undefined } | undefined
+
+/** {@link latestTurnId} of a conversation's log, keeping none of what was said or run. */
+export async function readLatestTurnId(
+	file: string,
+	sessionId: SessionId,
+): Promise<string | undefined> {
+	const { size, mtimeMs } = await stat(file)
+	const of = `${file} ${size} ${mtimeMs}`
+	if (found?.of === of) return found.turnId
+	const kept: SessionRecord[] = []
+	let read = 0
+	for await (const { record } of streamSessionLog(file, { mode: 'tolerant', sessionId })) {
+		if (record.type === 'turn_started' || record.type === 'turn_failed') kept.push(record)
+		else if (record.type === 'message')
+			kept.push({ ...record, content: { role: record.content.role, content: '' } as Message })
+		else if (record.type === 'compaction') kept.push({ ...record, summary: [] })
+		read += 1
+		// A long log leaves the keyboard its turn.
+		if (read % 200 === 0) await new Promise((resolve) => setImmediate(resolve))
+	}
+	found = { of, turnId: latestTurnId(kept) }
+	return found.turnId
 }
 
 export async function turnChanges(
