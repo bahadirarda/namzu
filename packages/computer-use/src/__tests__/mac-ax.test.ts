@@ -238,7 +238,7 @@ describe('verified macOS helper connection', () => {
 			})
 			const controller = new AbortController()
 			const target = {
-				token: 'A76DA8CF-7C01-4BF8-95A9-CF5CEAE5075A',
+				token: '12345678-1234-1234-1234-123456789abc',
 				x: -20.25,
 				y: 57.5,
 				hwnd: 15,
@@ -525,7 +525,7 @@ describe('verified macOS helper connection', () => {
 	describe('live Terminal drafts', () => {
 		const request = { x: -100.5, y: 900.75, text: '  Selam dünya!  ' }
 		const target = {
-			token: 'A76DA8CF-7C01-4BF8-95A9-CF5CEAE5075A',
+			token: '12345678-1234-1234-1234-123456789abc',
 			hwnd: 15,
 			pid: 123,
 			x: -50.25,
