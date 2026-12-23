@@ -7,9 +7,11 @@
  * reply's.
  */
 
+import type { SessionRecord } from '@namzu/sdk'
 import { structuredPatch } from 'diff'
 
 import type { FileCheckpointStore, LatestTurnFile } from '../checkpoints/store.js'
+import { withdrawnTurns } from '../integrations/sessions/store.js'
 import {
 	BUDGET_NOTICE,
 	type ByteBudget,
@@ -19,6 +21,7 @@ import {
 	DIFF_TOTAL_BYTES,
 	fileTooLargeNotice,
 	isBinary,
+	lineEndingsTag,
 	printablePath,
 	renumbered,
 } from './workspace-diff.js'
@@ -55,15 +58,26 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 		const now = after ? await file.read(after.sha256) : Buffer.alloc(0)
 		if (isBinary(old) || isBinary(now)) return { ...base, tags: [...base.tags, 'binary'] }
 		budget.left -= need
-		const patch = structuredPatch(
-			'',
-			'',
-			old.toString('utf8').replace(/\r\n/g, '\n'),
-			now.toString('utf8').replace(/\r\n/g, '\n'),
-			'',
-			'',
-			{ context: 3, timeout: COMPARE_MS },
-		)
+		const was = old.toString('utf8')
+		const is = now.toString('utf8')
+		// Compared without carriage returns, so a change of line endings is named, not drawn.
+		const oldText = was.replace(/\r\n/g, '\n')
+		const newText = is.replace(/\r\n/g, '\n')
+		const endings =
+			before && after && was.includes('\r\n') !== is.includes('\r\n')
+				? [lineEndingsTag(is.includes('\r\n'))]
+				: []
+		if (before && after && was !== is && oldText === newText) {
+			return {
+				...base,
+				tags: [...base.tags, ...endings],
+				notice: 'Only the line endings differ.',
+			}
+		}
+		const patch = structuredPatch('', '', oldText, newText, '', '', {
+			context: 3,
+			timeout: COMPARE_MS,
+		})
 		if (!patch) {
 			return { ...base, notice: 'The two versions differ too much to compare line by line.' }
 		}
@@ -76,7 +90,8 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 			for (const line of hunk.lines) {
 				if (line.startsWith('+')) added += 1
 				else if (line.startsWith('-')) removed += 1
-				else if (!line.startsWith(' ')) continue
+				// `\ No newline at end of file` is kept with the line it is about.
+				else if (!line.startsWith(' ') && !line.startsWith('\\')) continue
 				if (leftOut > 0 || line.length + 1 > room) {
 					leftOut += 1
 					continue
@@ -88,6 +103,7 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 		})
 		return {
 			...base,
+			tags: [...base.tags, ...endings],
 			added,
 			removed,
 			hunks,
@@ -100,7 +116,21 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 	}
 }
 
-export async function turnChanges(store: FileCheckpointStore | undefined): Promise<ChangeSet> {
+/** The turn of the latest reply still in the conversation, as its log has it. */
+export function latestTurnId(records: readonly SessionRecord[]): string | undefined {
+	const gone = withdrawnTurns(records)
+	let latest: string | undefined
+	for (const record of records) {
+		if (record.type === 'turn_started' && !gone.has(record.turnId)) latest = record.turnId
+	}
+	return latest
+}
+
+export async function turnChanges(
+	store: FileCheckpointStore | undefined,
+	/** The latest reply's turn; without one the latest recorded change is shown. */
+	latestReply?: () => Promise<string | undefined>,
+): Promise<ChangeSet> {
 	if (!store) {
 		return {
 			kind: 'unavailable',
@@ -109,14 +139,18 @@ export async function turnChanges(store: FileCheckpointStore | undefined): Promi
 		}
 	}
 	try {
-		const turn = await store.latestTurn()
+		const asked = await latestReply?.()
+		const turn = await store.latestTurn(asked)
 		if (!turn) {
 			return {
 				kind: 'changes',
 				files: [],
 				problems: [],
 				notes: [],
-				empty: 'No reply in this conversation has changed a file yet.',
+				empty:
+					asked === undefined
+						? 'No reply in this conversation has changed a file yet.'
+						: 'The latest reply recorded no file changes. /diff shows the working tree.',
 			}
 		}
 		const of = turn.label ? `the reply to “${printablePath(turn.label)}”` : 'the latest change'
@@ -133,7 +167,6 @@ export async function turnChanges(store: FileCheckpointStore | undefined): Promi
 			)
 		}
 		const notes = [`Changes of ${of}.`]
-		if (turn.laterTurnChangedNothing) notes.push('The latest reply changed no files.')
 		if (turn.status === 'undone') notes.push('These changes were undone.')
 		if (turn.status === 'partially_undone') notes.push('Some of these changes were undone.')
 		const budget: ByteBudget = { left: DIFF_TOTAL_BYTES }

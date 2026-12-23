@@ -24,27 +24,46 @@ export type PagerBlock =
 			/** Set on the heading of a file: its place among the files. */
 			readonly file?: number
 	  }
-	| { readonly kind: 'hunk'; readonly hunk: ToolDiffHunk; readonly gutter: number }
+	| {
+			readonly kind: 'hunk'
+			readonly hunk: ToolDiffHunk
+			readonly gutter: number
+			readonly removedBefore: number
+	  }
 
 function pieces(hunk: ToolDiffHunk): PagerBlock[] {
 	const { lines } = hunk
 	const gutter = String(hunk.oldStart + lines.length).length + 1
 	const blocks: PagerBlock[] = []
 	let number = hunk.oldStart
+	// Removed lines of the run a piece starts in: they do not move `number`.
+	let removed = 0
 	for (let start = 0; start < lines.length; ) {
 		let end = Math.min(lines.length, start + CHUNK_LINES)
-		// Keep a run of removed lines in one piece: its numbering is wound back at its end.
-		while (end < lines.length && lines[end]?.startsWith('-') && lines[end - 1]?.startsWith('-')) {
-			end += 1
+		// A note about a line stays with it.
+		while (lines[end]?.startsWith('\\')) end += 1
+		const part = lines.slice(start, end)
+		blocks.push({
+			kind: 'hunk',
+			gutter,
+			removedBefore: removed,
+			hunk: { ...hunk, oldStart: number, lines: part },
+		})
+		for (const line of part) {
+			if (line.startsWith('-')) removed += 1
+			else if (!line.startsWith('\\')) {
+				number += 1
+				removed = 0
+			}
 		}
-		const part = lines
-			.slice(start, end)
-			.map((line) => `${line[0] ?? ' '}${terminalDisplayText(expandTabs(line.slice(1)))}`)
-		blocks.push({ kind: 'hunk', gutter, hunk: { ...hunk, oldStart: number, lines: part } })
-		for (const line of part) if (!line.startsWith('-')) number += 1
 		start = end
 	}
 	return blocks
+}
+
+/** A line as it is drawn, made only for the pieces the screen reaches. */
+function drawable(line: string): string {
+	return `${line[0] ?? ' '}${terminalDisplayText(expandTabs(line.slice(1)))}`
 }
 
 export function pagerBlocks(set: ChangeSet): PagerBlock[] {
@@ -87,10 +106,11 @@ export function createPager(blocks: readonly PagerBlock[], width: number) {
 		const rows: readonly PagerRow[] = !block
 			? []
 			: block.kind === 'hunk'
-				? diffViewRows([block.hunk], { width, gutter: block.gutter }).map((row) => ({
-						kind: 'diff' as const,
-						row,
-					}))
+				? diffViewRows([{ ...block.hunk, lines: block.hunk.lines.map(drawable) }], {
+						width,
+						gutter: block.gutter,
+						removedBefore: block.removedBefore,
+					}).map((row) => ({ kind: 'diff' as const, row }))
 				: wrapText(block.text, width).map((text) => ({
 						kind: 'text' as const,
 						text,

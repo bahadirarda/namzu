@@ -145,16 +145,21 @@ type Kind = 'add' | 'remove' | 'same'
 
 interface Entry {
 	readonly kind: Kind
-	readonly code: string
+	code: string
 	readonly cut: number
 	number: number
 	pair?: Entry
 }
 
-function entriesOf(hunk: ToolDiffHunk): Entry[] {
+function entriesOf(hunk: ToolDiffHunk, removedBefore = 0): Entry[] {
 	const entries: Entry[] = []
 	for (const row of hunk.lines) {
-		if (row.startsWith('\\')) continue
+		if (row.startsWith('\\')) {
+			// Said on the line it is about, or two versions differing only here read the same.
+			const last = entries.at(-1)
+			if (last) last.code += ' (no newline at end of file)'
+			continue
+		}
 		const kind: Kind = row.startsWith('+') ? 'add' : row.startsWith('-') ? 'remove' : 'same'
 		const { code, cut } = cutLine(expandTabs(row.slice(1)))
 		entries.push({ kind, code, cut, number: 0 })
@@ -187,16 +192,14 @@ function entriesOf(hunk: ToolDiffHunk): Entry[] {
 		const entry = entries[i]
 		if (!entry) continue
 		if (entry.kind === 'remove') {
-			entry.number = counter
-			let run = 0
+			let number = counter + (i === 0 ? removedBefore : 0)
+			entry.number = number
 			while (entries[i + 1]?.kind === 'remove') {
-				counter++
 				i++
-				run++
+				number++
 				const next = entries[i]
-				if (next) next.number = counter
+				if (next) next.number = number
 			}
-			counter -= run
 		} else {
 			entry.number = counter
 			counter++
@@ -223,6 +226,8 @@ export interface DiffViewOptions {
 	readonly text?: string
 	/** A gutter wider than these hunks need, so pieces of one long hunk line up. */
 	readonly gutter?: number
+	/** Removed lines of the run the first hunk starts in that came before it, for its numbers. */
+	readonly removedBefore?: number
 }
 
 /**
@@ -240,7 +245,7 @@ export function diffViewRows(
 	const rows: DiffViewRow[] = []
 	let first = true
 	for (const hunk of hunks) {
-		const entries = entriesOf(hunk)
+		const entries = entriesOf(hunk, first ? options.removedBefore : 0)
 		if (entries.length === 0) continue
 		if (!first) rows.push([{ text: HUNK_GAP, dim: true }])
 		first = false

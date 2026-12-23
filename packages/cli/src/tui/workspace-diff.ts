@@ -71,6 +71,8 @@ export interface ByteBudget {
 interface GitRead {
 	/** Undefined when git ran to a clean end. */
 	readonly failure?: string
+	/** What git complained of although it ran to the end: its read may be incomplete. */
+	readonly warning?: string
 }
 
 /** Splits a stream into records without ever holding more than one of them. */
@@ -150,11 +152,10 @@ function git(
 			splitter.end()
 			if (timedOut) {
 				resolve({ failure: `git did not finish within ${DIFF_TIMEOUT_MS / 1000} seconds.` })
-			} else if (code === 0) {
-				resolve({})
 			} else {
 				const first = stderr.trim().split('\n')[0]
-				resolve({ failure: first ? `git: ${first}` : `git ended with code ${code}.` })
+				if (code === 0) resolve(first ? { warning: `git: ${first}` } : {})
+				else resolve({ failure: first ? `git: ${first}` : `git ended with code ${code}.` })
 			}
 		})
 	})
@@ -174,6 +175,9 @@ interface FileDiff {
 	removed: number
 	/** Patch lines that did not fit and were not kept. */
 	leftOut: number
+	/** Added and removed lines that ended in a carriage return. */
+	addedReturns: number
+	removedReturns: number
 	created?: true
 	deleted?: true
 	renamedFrom?: string
@@ -233,7 +237,16 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 				file =
 					path === undefined
 						? undefined
-						: { path, hunks: [], binary: false, added: 0, removed: 0, leftOut: 0 }
+						: {
+								path,
+								hunks: [],
+								binary: false,
+								added: 0,
+								removed: 0,
+								leftOut: 0,
+								addedReturns: 0,
+								removedReturns: 0,
+							}
 				if (file) files.push(file)
 				return
 			}
@@ -265,10 +278,17 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 				return
 			}
 			const marker = line[0]
-			if (marker !== '+' && marker !== '-' && marker !== ' ') return
-			if (marker === '+') file.added += 1
-			else if (marker === '-') file.removed += 1
-			const text = line.endsWith('\r') ? line.slice(0, -1) : line
+			// `\ No newline at end of file` is kept: it is all a change of the last newline shows.
+			if (marker !== '+' && marker !== '-' && marker !== ' ' && marker !== '\\') return
+			const returned = line.endsWith('\r')
+			if (marker === '+') {
+				file.added += 1
+				if (returned) file.addedReturns += 1
+			} else if (marker === '-') {
+				file.removed += 1
+				if (returned) file.removedReturns += 1
+			}
+			const text = returned ? line.slice(0, -1) : line
 			const size = text.length + 1
 			if (file.leftOut > 0 || kept + size > fileBytes || size > budget.left) {
 				file.leftOut += 1
@@ -345,9 +365,25 @@ function numstatReader() {
 	}
 }
 
+/** The heading's words for lines that changed how they end. */
+export function lineEndingsTag(toReturns: boolean): string {
+	return toReturns ? 'line endings LF to CRLF' : 'line endings CRLF to LF'
+}
+
+/** Set when every removed line ended one way and every added line the other. */
+function endingsOf(patch: FileDiff): string | undefined {
+	const { added, removed, addedReturns, removedReturns } = patch
+	if (added === 0 || removed === 0) return undefined
+	if (removedReturns === removed && addedReturns === 0) return lineEndingsTag(false)
+	if (addedReturns === added && removedReturns === 0) return lineEndingsTag(true)
+	return undefined
+}
+
 function trackedFile(path: string, counts: Counts, patch: FileDiff | undefined): ChangedFile {
 	const binary = patch?.binary === true || counts.added === undefined
+	const endings = patch ? endingsOf(patch) : undefined
 	const tags = [
+		...(endings ? [endings] : []),
 		...(patch?.created ? ['new'] : []),
 		...(patch?.deleted ? ['deleted'] : []),
 		...(counts.from !== undefined ? [`renamed from ${printablePath(counts.from)}`] : []),
@@ -524,8 +560,10 @@ export async function workspaceDiff(
 		},
 		'\0',
 	)
-	if (others.failure !== undefined) {
-		problems.push(`New files could not be listed, so some may be missing. ${others.failure}`)
+	// A folder git cannot open is only a warning to it, and its new files are not in the list.
+	const unlisted = others.failure ?? others.warning
+	if (unlisted !== undefined) {
+		problems.push(`New files could not all be listed, so some may be missing. ${unlisted}`)
 	}
 	if (more > 0) {
 		problems.push(`${more.toLocaleString('en-US')} more new files are not listed here.`)

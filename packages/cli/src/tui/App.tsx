@@ -136,7 +136,7 @@ import { DetailedScreen } from './fullscreen/DetailedScreen.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
 import { type SetupWatch, openSetupConversation, watchSetup } from './setup-chat-watch.js'
 import { transcriptPlainText } from './transcript-screen.js'
-import { turnChanges } from './turn-changes.js'
+import { latestTurnId, turnChanges } from './turn-changes.js'
 
 import {
 	pinTrustedProjectPath,
@@ -20083,7 +20083,13 @@ function AppBody({
 						const { source } = slash
 						const load = (from: DiffSource) =>
 							from === 'turn'
-								? turnChanges(session?.checkpoints)
+								? turnChanges(session?.checkpoints, async () => {
+										const sessions = sessionsRef.current
+										const id = scopeRef.current?.sessionId
+										if (!sessions || !id || !conversationMaterializedRef.current) return undefined
+										const read = await readConversationRecords(sessions, id, 'tolerant')
+										return read ? latestTurnId(read.records) : undefined
+									})
 								: workspaceDiff(ctxRef.current.cwd)
 						// A command the model ran prints; the person's opens the screen.
 						const printed = commandCaptureRef.current !== null

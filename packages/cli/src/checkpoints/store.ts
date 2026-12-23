@@ -120,8 +120,6 @@ export interface LatestTurn {
 	readonly files: readonly LatestTurnFile[]
 	readonly skipped: readonly { readonly path: string; readonly reason: SkipReason }[]
 	readonly uncoveredShell: boolean
-	/** A later turn of this run recorded no change at all. */
-	readonly laterTurnChangedNothing: boolean
 }
 
 export interface SkippedPath {
@@ -271,8 +269,6 @@ export class FileCheckpointStore {
 	private readonly tooLarge = new Set<string>()
 	private readonly tails = new Map<string, Promise<unknown>>()
 	private current: Rec | undefined
-	/** Which history `current` was begun in, so a conversation switch does not carry it over. */
-	private currentBegunIn: string | undefined
 	private readonly now: () => number
 	private readonly maxBytes: number
 	private readonly maxAgeMs: number
@@ -359,7 +355,6 @@ export class FileCheckpointStore {
 	 */
 	beginTurn(label: string, turnId?: string, meta: { promptOrdinal?: number } = {}): string {
 		const known = turnId === undefined ? undefined : this.byId.get(turnId)
-		this.currentBegunIn = this.currentRoot()
 		if (known) {
 			this.current = known
 			return known.m.turnId
@@ -824,16 +819,19 @@ export class FileCheckpointStore {
 		})
 	}
 
-	/** The files the latest recorded turn changed, with their saved bodies. Never reads the disk. */
-	latestTurn(): Promise<LatestTurn | undefined> {
+	/**
+	 * The files one turn changed, with their saved bodies: the turn named, or the latest recorded
+	 * one. A named turn that recorded nothing gives nothing. Never reads the disk.
+	 */
+	latestTurn(turnId?: string): Promise<LatestTurn | undefined> {
 		const root = this.currentRoot()
 		return this.locked(root, async () => {
 			const history = await this.load(root)
-			const rec = history.recs.at(-1)
+			const rec =
+				turnId === undefined ? history.recs.at(-1) : history.recs.find((r) => r.m.turnId === turnId)
 			if (!rec) return undefined
 			const { m } = rec
 			const from = rec.root ?? history.root
-			const begun = this.currentBegunIn === root ? this.current : undefined
 			return {
 				label: m.label,
 				status: m.status,
@@ -849,7 +847,6 @@ export class FileCheckpointStore {
 						})),
 				skipped: m.skipped,
 				uncoveredShell: m.uncoveredShell,
-				laterTurnChangedNothing: begun !== undefined && !history.recs.includes(begun),
 			}
 		})
 	}
