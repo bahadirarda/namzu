@@ -644,7 +644,12 @@ import {
 	startApiKeyWizard,
 	wizardProvider,
 } from './account-flow.js'
-import { stopAllRow, stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
+import {
+	stopAllRow,
+	stopAllStep,
+	stoppableBackgroundAgents,
+	workStoppedByExit,
+} from './agent-stop-all.js'
 import {
 	type BackgroundRunningCounts,
 	childMessageNotice,
@@ -1545,6 +1550,15 @@ type ChoicePickerState = {
 			readonly values: readonly ('cancel' | 'change')[]
 			readonly options: readonly ChoicePickerOption[]
 			readonly change: { readonly key: string; readonly text?: string }
+	  }
+	| {
+			/** Asked before leaving while work runs: stop it and leave, or stay. */
+			readonly kind: 'leave'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly ('stop' | 'stay')[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly leave: () => void
 	  }
 	| {
 			readonly kind: 'archive-conversation'
@@ -4827,8 +4841,18 @@ function AppBody({
 		)
 		closeAndExit()
 	}, [closeAndExit, leaveWaitingMessages, onExitSummary])
+	/** What runs now and would end with this process. */
+	const stoppedByExit = useCallback(
+		() =>
+			workStoppedByExit({
+				jobs: session?.jobs?.() ?? [],
+				agents: subagentsRef.current,
+				workflows: workflowRunsRef.current,
+			}),
+		[session],
+	)
 	const exitAsking = useRef(false)
-	const exitWithSummary = useCallback(() => {
+	const leaveScreen = useCallback(() => {
 		if (!onConfirmExit) {
 			exitNow()
 			return
@@ -4842,6 +4866,41 @@ function AppBody({
 				if (leave) exitNow()
 			})
 	}, [exitNow, onConfirmExit])
+	/**
+	 * Every way the person leaves comes through here. With work still running, what would stop is
+	 * listed and they choose; with none, the screen leaves at once.
+	 */
+	const exitWithSummary = useCallback(() => {
+		if (stoppedByExit().lines.length === 0) {
+			leaveScreen()
+			return
+		}
+		// The question needs the screen: whatever covers the place it is drawn in is closed.
+		if (phaseRef.current === 'picker') setPhase('ready')
+		setJobSurface(null)
+		setAgentSurface(null)
+		setTranscriptScreen(false)
+		setSelectedChoice(0)
+		setChoicePicker({
+			kind: 'leave',
+			title: 'Still running. Exit and stop it?',
+			values: ['stop', 'stay'],
+			options: [
+				{ label: 'Exit and stop', description: 'Stop everything listed and leave Namzu' },
+				{ label: 'Stay', description: 'Go back and keep it running' },
+			],
+			leave: leaveScreen,
+		})
+		// It is a question, not a panel beside the reply: the reply's end must not close it.
+		retireAtTurnEndRef.current = null
+	}, [
+		leaveScreen,
+		setAgentSurface,
+		setChoicePicker,
+		setJobSurface,
+		setSelectedChoice,
+		stoppedByExit,
+	])
 	/**
 	 * The first Ctrl+C (with nothing to interrupt) or Ctrl+D (on an empty
 	 * composer) arms exit and says so in the footer for 800 ms; the same key
@@ -7733,6 +7792,12 @@ function AppBody({
 				if (run && !openWorkflowFromRail(run.groupId)) {
 					pushMessage('system', 'That workflow has nothing to show yet.')
 				}
+				return
+			}
+			if (picker.kind === 'leave') {
+				setSelectedChoice(0)
+				setChoicePicker(null)
+				if (value === 'stop') picker.leave()
 				return
 			}
 			if (picker.kind === 'archive-conversation') {
@@ -18550,7 +18615,10 @@ function AppBody({
 								},
 								{
 									label: 'Yes, archive and exit',
-									description: 'Make this conversation read-only and leave Namzu',
+									description:
+										stoppedByExit().lines.length > 0
+											? 'Make this conversation read-only, stop what is listed and leave Namzu'
+											: 'Make this conversation read-only and leave Namzu',
 								},
 							],
 						})
@@ -23160,14 +23228,10 @@ function AppBody({
 	const noticeIsImmediate = currentNotice?.priority === 'immediate'
 	// A notice that is urgent or an error holds the footer; the update line waits.
 	const noticeIsCritical = noticeHoldsFooter(currentNotice, boxOwnsKeys)
-	// Leaving ends the background agents still going: the reminder says how many.
-	const endingAgents = exitHint ? stoppableBackgroundAgents(subagents).length : 0
+	// Leaving stops what still runs: the reminder says how much, and the list comes next.
+	const stillRunning = exitHint ? stoppedByExit().summary : undefined
 	const statusHint = exitHint
-		? `Press ${exitHint} again to exit${
-				endingAgents > 0
-					? ` · ends ${endingAgents} background agent${endingAgents === 1 ? '' : 's'}`
-					: ''
-			}`
+		? `Press ${exitHint} again to exit${stillRunning ? ` · ${stillRunning} still running` : ''}`
 		: noticeIsImmediate
 			? undefined
 			: conversationMutation === 'fork'
@@ -23793,6 +23857,10 @@ function AppBody({
 											: {})}
 										{...(choicePicker.kind === 'peers-network' && choicePicker.body
 											? { body: choicePicker.body }
+											: {})}
+										{...(choicePicker.kind === 'leave' ||
+										choicePicker.kind === 'archive-conversation'
+											? { body: stoppedByExit().lines }
 											: {})}
 										{...(choicePicker.kind === 'account' ? { hints: ACCOUNT_PICKER_HINTS } : {})}
 										options={filterChoiceOptions(choicePicker.options, choiceQuery)}
