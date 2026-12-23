@@ -659,6 +659,10 @@ export class ScreenVoice {
 		return this.lastTurn
 	}
 
+	get begunAt(): number | undefined {
+		return this.events?.begunAt
+	}
+
 	get automaticActions() {
 		return !!this.host.direct && !this.reviewAfterTimeout && !this.closed
 	}

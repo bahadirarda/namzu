@@ -1527,6 +1527,7 @@ export class ControlBar {
 			effectObserved: () => shared.taskEffect(),
 			missed: (askedAt) => shared.taskMissed(askedAt),
 			turn: () => shared.takenTurn,
+			begunAt: () => shared.begunAt,
 			personAt: () => shared.personAt,
 			dropped: (task) => {
 				if (p.live !== live) return

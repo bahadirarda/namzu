@@ -20,6 +20,9 @@ interface LiveHost {
 	missed?(askedAt: number): void
 	/** The microphone turn of the request now being taken. Typed words are a turn of their own. */
 	turn?(): number
+	/** When the person last began a request, on `performance`'s clock. A task reaches here later than
+	 * it was asked for. */
+	begunAt?(): number | undefined
 	/** When the person last used the computer, on `performance`'s clock. */
 	personAt?(): number
 	/** A request that waited for the task at hand is not going to run. */
@@ -43,9 +46,11 @@ export type TextCommand = Pick<ScreenClickResult, 'sessionId' | 'commandId'> & {
 	readonly inputSent?: true
 }
 
-/** When a request was accepted, on `performance`'s clock, and on which microphone turn. */
+/** Of a request: when it was accepted and when the person had last begun one, both on `performance`'s
+ * clock, and its microphone turn. */
 interface Asked {
 	readonly at: number
+	readonly begunAt: number
 	readonly turn?: number
 }
 
@@ -169,7 +174,7 @@ export class LiveScreenSession {
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
 	private command?: TextCommand
 	/** Of the task at hand. */
-	private asked: Asked = { at: 0 }
+	private asked: Asked = { at: 0, begunAt: 0 }
 	private running = false
 	private closed = false
 	private revision = 0
@@ -299,7 +304,8 @@ export class LiveScreenSession {
 	}
 
 	private accepted(): Asked {
-		return { at: performance.now(), turn: this.host.turn?.() }
+		const at = performance.now()
+		return { at, begunAt: this.host.begunAt?.() ?? at, turn: this.host.turn?.() }
 	}
 
 	/** Keep the later labels here and return only the first step. */
@@ -470,7 +476,7 @@ export class LiveScreenSession {
 				outcome === 'delivered' ||
 				(!next.point &&
 					((outcome === 'refused' && next.asked.turn !== asked.turn) ||
-						(outcome === 'outdated' && next.asked.at > (this.host.personAt?.() ?? 0)) ||
+						(outcome === 'outdated' && next.asked.begunAt > (this.host.personAt?.() ?? 0)) ||
 						(outcome === 'activated' && !path && !located)))
 			// It never ran: what was planned on it having run, as words for a field it was to click, is
 			// not sent.

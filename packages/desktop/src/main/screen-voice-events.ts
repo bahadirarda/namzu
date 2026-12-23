@@ -767,6 +767,11 @@ export class ScreenVoiceEvents {
 		this.endDoubt()
 	}
 
+	/** When the person last began a request, by speech or typed words, on `performance`'s clock. */
+	get begunAt(): number {
+		return Math.max(this.heardOrder, this.requestOrder)
+	}
+
 	/** The microphone turn a message carries. A new one, heard after what put commands in doubt, is the
 	 * person's next request: what comes from here on is not doubted. */
 	turnHeard(turn: number): void {
