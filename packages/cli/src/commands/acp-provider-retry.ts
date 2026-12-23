@@ -74,6 +74,8 @@ export interface ProviderRetryStatus {
 		turnId: string
 		checkpointId: string
 		original?: { provider: string; model: string }
+		/** An outage outlasted the automatic resumes: the app may try again once it is over. */
+		awaitsNetwork?: true
 	}
 	notice?: string
 	/**

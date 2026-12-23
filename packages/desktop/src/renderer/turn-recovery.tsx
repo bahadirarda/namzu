@@ -117,6 +117,12 @@ export function TurnRecovery({
 					{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
 				</p>
 			))}
+			{canRetry && retry?.awaitsNetwork && (
+				<p className="turn-recovery-text" data-awaits-network>
+					Waiting for the network. Namzu continues this reply when the connection is back or this
+					computer wakes.
+				</p>
+			)}
 			{networkFailure && !canRetry && !(retrySavedMessage && !retryUnavailable) && (
 				<p className="turn-recovery-text">
 					{retry

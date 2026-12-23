@@ -86,6 +86,11 @@ export interface AutoResumeOptions<R extends AutoResumeRun> {
 	 * shown as a stop; returns the unsubscribe.
 	 */
 	readonly onPersonAction?: (wake: () => void) => () => void
+	/**
+	 * The last automatic resume ended on a connection that is still not there, so the turn waits
+	 * for it. Not called for a wait the person ended.
+	 */
+	readonly onOutage?: (turnId: string) => void
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -120,6 +125,8 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 			held = event
 			return
 		}
+		if (!signal.aborted && isAutoResumable(event) && event.providerError?.kind === 'network')
+			options.onOutage?.(event.turnId)
 		onEvent(withRefusalToRepeat(event))
 	}
 	let result = await options.run(sink)

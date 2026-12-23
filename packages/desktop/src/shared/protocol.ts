@@ -1235,6 +1235,8 @@ export interface DesktopTurnRetry {
 	checkpointId: string
 	/** The provider and model the turn stopped on; Try again runs on the model selected now. */
 	original?: { provider: string; model: string }
+	/** An outage stopped it: Namzu tries again by itself when the network is back. */
+	awaitsNetwork?: true
 }
 /**
  * A turn a tool paused because it needs the person (a sign-in, a check on a page, a second factor).

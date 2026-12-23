@@ -4008,8 +4008,16 @@ export function createCliAcpRuntime(
 			if (set.size === 0) personWatchers.delete(sessionId)
 		}
 	}
+	// The replies an outage stopped for good, by conversation: the app is told, and tries them again
+	// when the network is back. Anything the person does in the conversation takes it off the list.
+	const awaitingNetwork = new Map<string, string>()
 	const personActed = (sessionId: string): void => {
+		awaitingNetwork.delete(sessionId)
 		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
+	}
+	const onOutageOf = (sessionId: string) => (turnId: string) => {
+		if (runtimeOptions.projectContext?.().autoContinue !== false)
+			awaitingNetwork.set(sessionId, turnId)
 	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
@@ -4019,6 +4027,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
+				onOutage: onOutageOf(request.sessionId),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
@@ -4032,6 +4041,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
+				onOutage: onOutageOf(request.sessionId),
 				run: async (onEvent) => {
 					// Tried again by the person: a changed setting or key is taken up first.
 					await takeChangedSettings(request.sessionId)
@@ -4902,9 +4912,16 @@ export function createCliAcpRuntime(
 					)
 				// A turn already retried stopped again on the model it was retried on.
 				const lastRun = retriedOn.get(status.retry.turnId)
-				return lastRun && !status.retry.original
-					? { ...status, retry: { ...status.retry, original: lastRun } }
-					: status
+				return {
+					...status,
+					retry: {
+						...status.retry,
+						...(lastRun && !status.retry.original ? { original: lastRun } : {}),
+						...(awaitingNetwork.get(sessionId) === status.retry.turnId
+							? { awaitsNetwork: true as const }
+							: {}),
+					},
+				}
 			} finally {
 				reading.close()
 			}

@@ -9563,6 +9563,7 @@ export class Operator {
 			!session.liveInputCalls?.size &&
 			!session.queue.length &&
 			!session.permissions.size &&
+			!projection.retry?.awaitsNetwork &&
 			!turn.liveInputs.size &&
 			!projection.running &&
 			!projection.permissions.length &&
@@ -9983,6 +9984,38 @@ export class Operator {
 			lost.map((project) => this.reconnectAfterLoss(project.view.id).catch(() => undefined)),
 		)
 		if (!this.closing) this.emit({ kind: 'providers-changed' })
+		this.continueAfterOutage()
+	}
+
+	/**
+	 * A reply an outage stopped goes on, once, as its Try again button would send it. Which replies
+	 * those are is the engine's to say.
+	 */
+	private continueAfterOutage(): void {
+		if (this.closing) return
+		for (const session of this.conversations.values()) {
+			const retry = session.projection.retry
+			if (
+				!retry?.awaitsNetwork ||
+				session.running ||
+				session.admitting ||
+				this.projects.get(session.view.projectId)?.view.status !== 'ready'
+			)
+				continue
+			const mode = this.draftSettings(session.view.id).options?.permissionMode
+			void this.retryTurn(
+				session.view.id,
+				retry.turnId,
+				retry.checkpointId,
+				mode ? { permissionMode: mode } : undefined,
+			).catch((error: unknown) => {
+				try {
+					this.diagnostics?.record('cli_notice', { operation: 'continueAfterOutage', error })
+				} catch {
+					/* The card and its button are still there. */
+				}
+			})
+		}
 	}
 
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
@@ -10109,6 +10142,8 @@ export class Operator {
 		if (sessions.some((s) => s.computerSession && !s.needsLoad)) return 'computer'
 		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
 			return 'reply'
+		// The engine remembers which replies wait for the network.
+		if (sessions.some((s) => s.projection.retry?.awaitsNetwork)) return 'network'
 		if (this.threadsAtWork(id) > 0) return 'threads'
 		for (const s of sessions)
 			if (

@@ -938,6 +938,7 @@
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],
+    "namzu/sessions/retry-status": ["retry.awaitsNetwork"],
     "namzu/agents/read": ["copies"],
     "namzu/session/question": ["teammate"],
     "namzu/conversations/history.work": [
