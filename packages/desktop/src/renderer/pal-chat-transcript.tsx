@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
@@ -11,6 +11,7 @@ import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
 import { transcriptTurns, turnNotice } from './transcript-layout.js'
+import { transcriptEntryKey, useTranscriptEntryMotion } from './transcript-motion.js'
 import './pal-chat-transcript.css'
 
 export interface PalChatRow {
@@ -119,8 +120,23 @@ export function PalChatTranscript({
 	const status = palChatStatus(thread, { now, provider: providerName })
 	const sending = !past && thread.messages.at(-1)?.sending === true
 	const notice = !past && !thread.running && !sending ? turnNotice(thread) : undefined
+	const rows = palChatRows(thread)
+	const ref = useRef<HTMLDivElement>(null)
+	// Only what the chat draws can arrive in it: a reply appears once it is whole.
+	const drawn = new Set(rows.map((row) => row.index))
+	useTranscriptEntryMotion(
+		ref,
+		{
+			...thread,
+			timeline: thread.timeline.filter(
+				(entry) => entry.kind === 'message' && drawn.has(entry.index),
+			),
+		},
+		!past,
+	)
 	return (
 		<div
+			ref={ref}
 			className="pal-chat-transcript"
 			role="log"
 			aria-label={`${name} messages`}
@@ -136,7 +152,7 @@ export function PalChatTranscript({
 					<MessageContent className="pal-chat-bubble" text={intro.text} />
 				</Message>
 			)}
-			{interleavePalChat(palChatRows(thread), received).map((item) => {
+			{interleavePalChat(rows, received).map((item) => {
 				if (item.kind === 'operator')
 					return (
 						<Message
@@ -168,6 +184,7 @@ export function PalChatTranscript({
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
 						from={message.role}
 						className={`pal-chat-message ${message.role}${message.sending ? ' sending' : ''}`}
+						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
 						{message.role === 'user' ? (

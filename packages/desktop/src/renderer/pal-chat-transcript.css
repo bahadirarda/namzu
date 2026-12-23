@@ -7,7 +7,10 @@
 .pal-chat-message {
 	min-width: 0;
 	padding: 0;
-	animation: content-arrive 180ms var(--motion-ease) both;
+}
+/* Nothing here replays when the chat is opened: a waiting message moves only when it arrives. */
+.pal-chat-transcript .message {
+	animation: none;
 }
 .pal-chat-message.assistant {
 	display: flex;
@@ -102,7 +105,6 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .pal-chat-message,
 	:root:not([data-motion="full"]) .pal-chat-message.user.sending .pal-chat-bubble,
 	:root:not([data-motion="full"]) .pal-chat-typing > span {
 		animation: none;

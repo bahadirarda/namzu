@@ -3,6 +3,7 @@ import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/pro
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
 import { reducedMotion } from './motion-setting.js'
+import { type SendRecord, sentMessages } from './outgoing-message.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
@@ -23,11 +24,24 @@ export const transcriptMotion = {
 	pop: { duration: 450, easing: 'cubic-bezier(0.34, 1.3, 0.64, 1)' },
 } as const
 
-/** Where a sent message starts from: a little smaller and lower, anchored to its own edge. */
+/**
+ * Where a sent message starts from: a little smaller and lower, anchored to its own edge. It is
+ * solid from the first frame: it is already there, it only settles.
+ */
 export const sentMessageFrames: Keyframe[] = [
-	{ opacity: 0, transform: 'scale(0.94) translateY(6px)', transformOrigin: '100% 100%' },
-	{ opacity: 1, transform: 'none', transformOrigin: '100% 100%' },
+	{ transform: 'scale(0.92) translateY(6px)', transformOrigin: '100% 50%' },
+	{ transform: 'none', transformOrigin: '100% 50%' },
 ]
+
+/** A message that waits behind a reply eases in where it will wait. */
+const waitingMessageFrames: Keyframe[] = [
+	{ opacity: 0, transform: 'translateY(4px)' },
+	{ opacity: 1, transform: 'none' },
+]
+const waitingMessageTiming = { duration: 200, easing: 'cubic-bezier(0.165, 0.84, 0.44, 1)' }
+
+/** A sent message not drawn within this long after Enter arrives without a movement. */
+const LATE_FOR_POP_MS = 2_000
 
 export function transcriptEntryKey(entry: TimelineEntry): string {
 	return entry.kind === 'message' ? `message-${entry.index}` : `${entry.kind}-${entry.id}`
@@ -445,8 +459,11 @@ function motionOptions(node: HTMLElement, kind: keyof typeof transcriptMotion) {
 	return { duration, easing }
 }
 
-/** A mounted history is the baseline. Only an admitted live suffix can enter. */
-export function createTranscriptEntryMotion(node: HTMLElement) {
+/**
+ * A mounted history is the baseline. Only an admitted live suffix can enter, a message this window
+ * sent settles once wherever it is first drawn, and a waiting message eases in once.
+ */
+export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecord = sentMessages) {
 	const view = node.ownerDocument.defaultView
 	const media = reducedMotion(view)
 	let previous:
@@ -458,6 +475,9 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 				enabled: boolean
 		  }
 		| undefined
+	/** Sent messages this transcript has moved, and waiting ones it has seen, by message id. */
+	const settled = new Set<string>()
+	const waited = new Set<string>()
 	const effects = new Set<Animation>()
 	const cancel = () => {
 		for (const effect of effects) effect.cancel()
@@ -467,6 +487,18 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 		if (media?.matches) cancel()
 	}
 	media?.addEventListener('change', reduce)
+	const run = (
+		row: HTMLElement,
+		frames: Keyframe[],
+		options: KeyframeAnimationOptions,
+		id: string,
+	) => {
+		const effect = row.animate(frames, options)
+		effect.id = id
+		effects.add(effect)
+		effect.addEventListener('finish', () => effects.delete(effect), { once: true })
+		return effect
+	}
 	return {
 		update(thread: ThreadState, enabled = true) {
 			const entries = thread.timeline.filter((entry) =>
@@ -483,16 +515,25 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 			)
 			const keys = entries.map(transcriptEntryKey)
 			const history = historyState(node)
+			const shown = enabled && !pendingHistory(history)
 			const eligible =
 				previous?.enabled &&
-				enabled &&
+				shown &&
 				!pendingHistory(previous.history) &&
-				!pendingHistory(history) &&
 				(thread.running || previous.running) &&
 				thread.turn >= previous.turn &&
 				previous.keys.every((key, index) => keys[index] === key)
 			const added =
 				eligible && previous ? new Set(keys.slice(previous.keys.length)) : new Set<string>()
+			// Waiting messages are seen on every update, shown or not, so none enters twice.
+			const mounted = previous !== undefined && !pendingHistory(previous.history)
+			const arrived: HTMLElement[] = []
+			for (const row of node.querySelectorAll<HTMLElement>('[data-pending-message-id]')) {
+				const id = row.dataset.pendingMessageId ?? ''
+				if (waited.has(id)) continue
+				waited.add(id)
+				if (mounted && !record.has(`live:${id}`)) arrived.push(row)
+			}
 			previous = {
 				keys,
 				running: thread.running,
@@ -500,29 +541,55 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 				history,
 				enabled,
 			}
-			if (!enabled || pendingHistory(history)) cancel()
-			if (media?.matches || !added.size) return
-			// Only the person's own live message pops; replies, tools and restored history keep the plain fade.
-			const sentMessageKeys = new Set(
-				entries
-					.filter(
-						(entry) => entry.kind === 'message' && thread.messages[entry.index]?.role === 'user',
-					)
-					.map(transcriptEntryKey),
-			)
-			for (const row of node.querySelectorAll<HTMLElement>('[data-transcript-entry-key]')) {
-				if (!added.has(row.dataset.transcriptEntryKey ?? '') || !row.animate) continue
-				const key = row.dataset.transcriptEntryKey ?? ''
-				const sent = sentMessageKeys.has(key)
-				const effect = row.animate(
-					sent ? sentMessageFrames : [{ opacity: 0.65 }, { opacity: 1 }],
-					motionOptions(node, sent ? 'pop' : 'entry'),
+			if (!shown) cancel()
+			if (!shown || media?.matches) return
+			for (const row of arrived) {
+				if (!row.animate) continue
+				run(row, waitingMessageFrames, waitingMessageTiming, 'namzu-transcript-waiting')
+			}
+			// The person's own words never take the fade of the model's: they pop, or they are just there.
+			const own = new Set<string>()
+			const now = Date.now()
+			const sent: { key: string; id: string }[] = []
+			for (const entry of entries) {
+				if (entry.kind !== 'message') continue
+				const message = thread.messages[entry.index]
+				if (message?.role !== 'user') continue
+				const key = transcriptEntryKey(entry)
+				own.add(key)
+				const id = message.messageId
+				if (id && !settled.has(id) && record.has(id)) sent.push({ key, id })
+			}
+			for (const key of own) added.delete(key)
+			if (!added.size && !sent.length) return
+			const rows = new Map<string, HTMLElement>()
+			for (const row of node.querySelectorAll<HTMLElement>('[data-transcript-entry-key]'))
+				rows.set(row.dataset.transcriptEntryKey ?? '', row)
+			for (const { key, id } of sent) {
+				const row = rows.get(key)
+				const kept = record.get(id)
+				if (!row?.animate || !kept) continue
+				const timing = motionOptions(node, 'pop')
+				// The blank page that becomes the conversation takes the movement up where it was.
+				const elapsed = kept.started === undefined ? 0 : now - kept.started
+				if (
+					kept.started === undefined ? now - kept.at > LATE_FOR_POP_MS : elapsed >= timing.duration
 				)
-				effect.id = sent ? 'namzu-transcript-sent' : 'namzu-transcript-entry'
-				effects.add(effect)
-				effect.addEventListener('finish', () => effects.delete(effect), {
-					once: true,
-				})
+					continue
+				kept.started ??= now
+				settled.add(id)
+				const effect = run(row, sentMessageFrames, timing, 'namzu-transcript-sent')
+				effect.currentTime = elapsed
+			}
+			for (const key of added) {
+				const row = rows.get(key)
+				if (!row?.animate) continue
+				run(
+					row,
+					[{ opacity: 0.65 }, { opacity: 1 }],
+					motionOptions(node, 'entry'),
+					'namzu-transcript-entry',
+				)
 			}
 		},
 		dispose() {
@@ -532,7 +599,11 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 	}
 }
 
-/** A single readable label brightens gently; phase changes never overlap old text. */
+/**
+ * A single readable label brightens gently; phase changes never overlap old text. With `presence`
+ * the node is a row of its own: it is there while the label is defined (an empty one is a row
+ * without words), it appears at once, and leaving closes only the room it took.
+ */
 export function createTranscriptPhaseMotion(node: HTMLElement, presence = false) {
 	const view = node.ownerDocument.defaultView
 	const media = reducedMotion(view)
@@ -542,8 +613,8 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 	let previousEnabled = false
 	let generation = 0
 	const effects = new Set<Animation>()
-	const opacity = (target: HTMLElement | null | undefined) => {
-		const value = Number.parseFloat(target ? (view?.getComputedStyle(target).opacity ?? '1') : '0')
+	const opacity = (target: HTMLElement) => {
+		const value = Number.parseFloat(view?.getComputedStyle(target).opacity ?? '1')
 		return Number.isFinite(value) ? value : 1
 	}
 	const cancel = () => {
@@ -565,7 +636,7 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 	const settle = () => {
 		cancel()
 		clearFrame()
-		if (presence && !previous) node.style.display = 'none'
+		if (presence && previous === undefined) node.style.display = 'none'
 	}
 	const reduce = () => {
 		if (media?.matches) settle()
@@ -610,39 +681,25 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 			initialized = true
 			const text = node.querySelector<HTMLElement>('.transcript-phase-text')
 			const old = previous
-			const fromOpacity = opacity(text)
-			const wasAnimating = effects.size > 0
-			const fromHeight = node.getBoundingClientRect().height
-			const style = view?.getComputedStyle(node)
-			const from = {
-				opacity: opacity(node),
-				height: `${fromHeight}px`,
-				paddingTop: fromHeight > 0 ? (style?.paddingTop ?? '0px') : '0px',
-				paddingBottom: fromHeight > 0 ? (style?.paddingBottom ?? '0px') : '0px',
-			}
-			const interruptedFrame =
-				effects.size > 0 && (from.opacity < 1 || fromHeight < node.scrollHeight)
-			cancel()
-			clearFrame()
+			const fromOpacity = text && effects.size > 0 ? opacity(text) : 0.65
 			previous = label
-			if (!eligible || media?.matches || !node.animate || !text) {
-				if (presence && !label) node.style.display = 'none'
-				return
-			}
-			const visibilityChanged = Boolean(old) !== Boolean(label)
-			if (presence && (visibilityChanged || (label && interruptedFrame))) {
-				const height = label ? node.getBoundingClientRect().height : 0
-				const endStyle = view?.getComputedStyle(node)
-				const end = {
+			if (presence && label === undefined) {
+				const height = eligible && !media?.matches ? node.getBoundingClientRect().height : 0
+				const style = height > 0 ? view?.getComputedStyle(node) : undefined
+				const from = {
 					height: `${height}px`,
-					paddingTop: label ? (endStyle?.paddingTop ?? '0px') : '0px',
-					paddingBottom: label ? (endStyle?.paddingBottom ?? '0px') : '0px',
+					paddingTop: style?.paddingTop ?? '0px',
+					paddingBottom: style?.paddingBottom ?? '0px',
 				}
-				Object.assign(node.style, {
-					...end,
-					overflow: 'hidden',
-					opacity: label ? '1' : '0',
-				})
+				cancel()
+				clearFrame()
+				if (height <= 0 || !node.animate) {
+					node.style.display = 'none'
+					return
+				}
+				const end = { height: '0px', paddingTop: '0px', paddingBottom: '0px' }
+				// What it said is gone at once; only the room it held closes.
+				Object.assign(node.style, { ...end, overflow: 'hidden', opacity: '0' })
 				animate(
 					node,
 					[from, end],
@@ -650,18 +707,14 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 					'namzu-transcript-status-frame',
 					settle,
 				)
-				animate(
-					node,
-					[{ opacity: fromHeight > 0 ? from.opacity : 0 }, { opacity: label ? 1 : 0 }],
-					motionOptions(node, 'phase'),
-					'namzu-transcript-status-opacity',
-				)
-				if (visibilityChanged) return
+				return
 			}
-			if (!label || !old || !text.animate) return
+			cancel()
+			clearFrame()
+			if (!eligible || media?.matches || !label || !old || !text?.animate) return
 			animate(
 				text,
-				[{ opacity: Math.max(0.65, wasAnimating ? fromOpacity : 0.65) }, { opacity: 1 }],
+				[{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
 				motionOptions(node, 'phase'),
 				'namzu-transcript-phase-in',
 			)

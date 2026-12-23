@@ -334,6 +334,7 @@ import {
 	arrived,
 	delivered,
 	filesInBox,
+	recordSent,
 	withOutgoing,
 	withSent,
 } from './outgoing-message.js'
@@ -8719,6 +8720,7 @@ export function App({
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
+			recordSent(echo.id, echo.at)
 			changeOutgoing((all) => [...all, echo])
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
@@ -9496,11 +9498,15 @@ export function App({
 			throw new Error('No model is connected. Connect one, then press Start.')
 		follow.current = true
 		transcriptScroll.pinNow()
+		// Named here, so the sentence settles in the transcript like any message the person sends.
+		const submissionId = crypto.randomUUID()
+		recordSent(submissionId, Date.now())
 		await applyRoute(sessionId, { ...choice }, autoRouting.active)
 		await api.send(sessionId, message, {
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
+			submissionId,
 		})
 	}
 

@@ -46,14 +46,6 @@
 	background: none;
 	color: var(--foreground);
 }
-:root[data-motion="reduce"]
-	.normal-transcript
-	.message-part[data-streaming]
-	.message-text
-	> :last-child:is(p, ul, ol) {
-	background: none;
-	color: var(--foreground);
-}
 
 /* Virtualize off: every turn and every conversation row is drawn, not only the ones near the screen. */
 :root[data-virtualize="off"] .normal-transcript .transcript-turn[data-transcript-deferred],

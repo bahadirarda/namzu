@@ -149,7 +149,7 @@ function Entry({
 	thread: ThreadState
 	/** The reply's action row; shown once the reply has settled. */
 	action?: ReactNode
-	/** Narration still being written: its newest words shimmer until it completes. */
+	/** Narration still being written; the row carries it as `data-streaming`. */
 	streaming?: boolean
 	/** Inside a Worked block: no visible clock; the time stays in the row's tooltip. */
 	quiet?: boolean

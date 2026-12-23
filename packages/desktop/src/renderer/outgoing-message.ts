@@ -3,7 +3,7 @@
  * will keep, under an id of its own that the engine then uses for the message.
  */
 
-import { type ThreadState, withoutUnsent } from '../shared/projection.js'
+import { type ThreadState, type TurnState, withoutUnsent } from '../shared/projection.js'
 import type { AttachmentView, ChatMessage } from '../shared/protocol.js'
 import { type PasteRange, confirmedRanges } from './paste-ranges.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
@@ -34,6 +34,54 @@ export interface OutgoingMessage {
 	state: 'sending' | 'not-sent'
 	/** The window's own part is done: from here the app's main process decides what happened. */
 	handedOver?: true
+}
+
+/** What a send from this window left behind, so that its row settles once, wherever it is drawn. */
+export interface SentRecord {
+	/** When it was sent. */
+	at: number
+	/** When a transcript first drew its row and began the movement. */
+	started?: number
+}
+
+/** The newest sends of this window, by the id their message has: `live:<id>`. */
+export type SendRecord = Map<string, SentRecord>
+
+export const sentMessages: SendRecord = new Map()
+
+/** Only a send just made is recorded: a retry, a saved history and a redraw move nothing. */
+const SENT_KEPT = 8
+
+export function recordSent(id: string, at: number, record: SendRecord = sentMessages): void {
+	record.set(`live:${id}`, { at })
+	for (const key of record.keys()) {
+		if (record.size <= SENT_KEPT) break
+		record.delete(key)
+	}
+}
+
+/** One object per turn and time, so a redraw of an unchanged turn stays unchanged. */
+const counted = new WeakMap<TurnState, TurnState>()
+
+/** The current turn counted from the press that asked for it, not from when the app took it. */
+function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
+	const turn = thread.turns[thread.turn]
+	if (turn?.startedAt === undefined) return thread
+	let at: number | undefined
+	for (let index = thread.timeline.length - 1; index >= 0 && at === undefined; index--) {
+		const entry = thread.timeline[index]
+		if (!entry || entry.turn !== thread.turn) break
+		if (entry.kind !== 'message') continue
+		const message = thread.messages[entry.index]
+		if (message?.role === 'user' && message.messageId) at = record.get(message.messageId)?.at
+	}
+	if (at === undefined || at >= turn.startedAt) return thread
+	let shown = counted.get(turn)
+	if (shown?.startedAt !== at) {
+		shown = { ...turn, startedAt: at }
+		counted.set(turn, shown)
+	}
+	return { ...thread, turns: { ...thread.turns, [thread.turn]: shown } }
 }
 
 /** Whether the conversation itself shows this message now, sent or waiting. */
@@ -73,8 +121,9 @@ export function withSent(
 	thread: ThreadState,
 	outgoing: readonly OutgoingMessage[],
 	owner: string,
+	record: SendRecord = sentMessages,
 ): ThreadState {
-	let view = thread
+	let view = fromPress(thread, record)
 	for (const item of outgoing) {
 		if (item.owner !== owner || item.state !== 'sending' || delivered(item, thread)) continue
 		const named = `live:${item.id}`
