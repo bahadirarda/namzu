@@ -395,6 +395,9 @@ export function ToolTranscriptRow({
 			<>
 				{liveAgent?.status === 'cancelled' ? (
 					<span className="tool-label">Stopped</span>
+				) : liveAgent?.pausedCause !== undefined && presentation.subagent ? (
+					// Its work is kept: neither a failure nor a finished run.
+					<SubagentWords {...presentation.subagent} verb="Paused subagent" />
 				) : presentation.subagent ? (
 					<SubagentWords
 						{...(liveAgent &&
