@@ -159,6 +159,11 @@ export class VoiceHistory {
 		this.unsent.clear()
 	}
 
+	/** Nothing has been asked yet, or what was is cleared. False while the file cannot be read. */
+	unused(): boolean {
+		return !this.unread && !this.sessions.length
+	}
+
 	/** Voice of this kind is starting: what follows belongs to it. */
 	voice(mode: VoiceHistoryMode): void {
 		if (this.open?.voice !== mode && this.open?.entries.length) this.open = undefined

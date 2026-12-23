@@ -2407,6 +2407,7 @@ export class ControlBar {
 			// A live session also acts on its own, with no task that would count as running.
 			...(p.title && (state.running || p.shared) ? { title: p.title } : {}),
 			...(this.drafts.has(p.projectId) ? { draft: this.drafts.get(p.projectId) } : {}),
+			...(this.options.history?.unused?.() ? { firstTry: true as const } : {}),
 			...(p.helperNeeded ? { helperNeeded: p.helperNeeded } : {}),
 			...(this.options.stopKeys?.() ? { stopKeys: this.options.stopKeys() } : {}),
 			// Not before the page can be shown and focused: voice starts only from such a bar.

@@ -44,6 +44,8 @@ export interface ControlBarState {
 	paused?: boolean
 	/** The live model's name for the work it is on. */
 	title?: string
+	/** Nothing has been asked in the bar yet: it offers a few requests to try. */
+	firstTry?: true
 	/** Words typed in this project's bar and not sent. */
 	draft?: string
 	/** macOS refused the Mac helper this many times; the permissions are read again. */

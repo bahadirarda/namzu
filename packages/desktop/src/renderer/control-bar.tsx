@@ -133,6 +133,12 @@ const activityStatus: Record<ScreenVoiceActivity, string> = {
 }
 
 const emptyDraft = { text: '', typed: false }
+/** Offered while nothing has been asked yet. One is only put in the field, never sent. */
+const examples = [
+	'What is on my screen?',
+	'Open my Downloads folder',
+	'Work out 18 × 42 in the calculator',
+]
 
 /** A gap in the shared picture shorter than this is not spoken of. */
 const PICTURE_GAP_MS = 1_500
@@ -1187,6 +1193,35 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</p>
 					</div>
 				)}
+				{state?.firstTry &&
+					canType &&
+					!draft &&
+					!busy &&
+					!dictating &&
+					!chooseVoice &&
+					!askScreens &&
+					!queueVisible &&
+					!transientIssue &&
+					!state.result &&
+					!state.error && (
+						<section className="control-note" aria-label="Things to try">
+							<p>Try asking for one of these. Nothing is sent until you send it.</p>
+							<div className="control-choices control-examples">
+								{examples.map((example) => (
+									<button
+										key={example}
+										type="button"
+										onClick={() => {
+											setEditor({ text: example, typed: true })
+											input.current?.focus()
+										}}
+									>
+										{example}
+									</button>
+								))}
+							</div>
+						</section>
+					)}
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
 				)}
