@@ -213,6 +213,15 @@ export class UtteranceEndpointer {
 		this.options.onChange?.()
 		if (!active) this.check()
 	}
+	/** Lets go of what was collected and not yet reported, and answers it: what comes next is a
+	 * message of its own. */
+	take(): string {
+		const text = this.segments.join(' ')
+		this.segments = []
+		this.cancelTimer()
+		this.options.onChange?.()
+		return text
+	}
 	dispose(): void {
 		this.disposed = true
 		this.cancelTimer()

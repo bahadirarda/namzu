@@ -1346,8 +1346,9 @@ export class ControlBarVoiceController {
 		// A session that goes on is muted, not ended: the screen and running work stay.
 		if (run.continuous || run.shareScreen) {
 			run.muted = !run.muted
-			// On this computer the sentence under way is still to be written down: it goes too.
-			if (run.muted && !run.signal) void this.api.voiceDiscard?.().catch(() => {})
+			// The sentence under way is still to be written down: it goes too. A screen session's
+			// service is told by the hold itself.
+			if (!run.shareScreen) void this.api.voiceDiscard?.(run.muted).catch(() => {})
 			this.applyHold(run)
 			this.callbacks.onMuted?.(run.muted)
 			return

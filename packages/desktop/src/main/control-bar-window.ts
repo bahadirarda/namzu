@@ -840,7 +840,14 @@ export class ControlBar {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
 		})
 		call('voice-stop', (p) => p.voice.stop())
-		call('voice-discard', (p) => p.voice.discard())
+		// The person muted, or no longer does.
+		call('voice-discard', (p, muted) => {
+			if (muted !== false) p.voice.discard()
+			if (!p.plan) return
+			p.plan.input.mute(muted !== false)
+			// A question already offered is not claimed: its reply is let pass.
+			if (muted !== false && p.plan.replies.drop()) p.dictation.clear()
+		})
 		call('voice-cancel', (p) => this.cancelVoice(p))
 		const helper = options.helper
 		if (helper) {

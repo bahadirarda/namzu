@@ -144,6 +144,11 @@ export class ControlBarVoice {
 					run.session?.recognition(true)
 					try {
 						const text = await service.transcribe(samples, signal)
+						// Begun before a mute: it joins nothing said after it.
+						if (start < run.discardBefore) {
+							this.muted(run, text, start)
+							return ''
+						}
 						if (text.trim() && !isInventedTranscript(text))
 							firstSample = Math.min(firstSample, start)
 						return text
@@ -161,13 +166,12 @@ export class ControlBarVoice {
 				const review = this.taskRunning || firstSample < run.busyThrough
 				const duringThisTask =
 					this.taskRunning && Number.isFinite(firstSample) && firstSample >= run.taskStart
-				const muted = firstSample < run.discardBefore
 				firstSample = Number.POSITIVE_INFINITY
 				if (this.options.stopTask && isControlStop(text)) {
 					if (duringThisTask) this.options.stopTask()
 					return
 				}
-				if (!muted) this.options.transcript?.(text, review)
+				this.options.transcript?.(text, review)
 			},
 		})
 	}
@@ -197,7 +201,17 @@ export class ControlBarVoice {
 
 	/** The person muted: a sentence still being heard or written down is not sent. A stop is. */
 	discard(): void {
-		if (this.current) this.current.discardBefore = this.current.samples
+		const run = this.current
+		if (!run) return
+		run.discardBefore = run.samples
+		const heard = run.session?.take()
+		if (heard) this.muted(run, heard, run.samples)
+	}
+
+	/** Speech from before a mute: only a stop of the task it was said during counts. */
+	private muted(run: Dictation, text: string, start: number): void {
+		if (this.current !== run || !this.taskRunning || start < run.taskStart) return
+		if (isControlStop(text)) this.options.stopTask?.()
 	}
 
 	async stop(): Promise<string> {
