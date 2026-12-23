@@ -320,6 +320,7 @@ import {
 } from './schedule-launcher.js'
 import { PendingRunNotices, ScheduledRunNotices, groupNotices } from './scheduled-run-notices.js'
 import { folderIn, sweepScratchFolders } from './scratch-cleanup.js'
+import { remakeScratchWorkspace } from './scratch-workspace.js'
 import { ScreenReplies } from './screen-replies.js'
 import { showScreenReply } from './screen-reply-window.js'
 import { createSessionEndFlush } from './session-end.js'
@@ -1531,6 +1532,33 @@ const sleepLookEveryMs = Math.max(
 let terminalTabsOpen: (projectId: string) => boolean = () => false
 let terminalTabsInUse: (projectId?: string) => boolean = () => false
 
+/**
+ * A chat saved for the first time goes into `projects.json` too, where an older Namzu looks for it.
+ * It only adds: the whole list is written as projects change.
+ */
+function rememberChatFolders(): void {
+	try {
+		const file = join(app.getPath('userData'), 'projects.json')
+		let list: unknown = []
+		try {
+			list = JSON.parse(readFileSync(file, 'utf8'))
+		} catch (error) {
+			// A damaged list is left for the start-up read, which sets it aside.
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+		}
+		if (!Array.isArray(list)) return
+		const added = operator
+			.savedChatFolders()
+			.map((chat) => chat.path)
+			.filter((path) => !(list as unknown[]).includes(path))
+		if (!added.length) return
+		const temporary = temporaryPathFor(file)
+		writeFileSync(temporary, JSON.stringify([...list, ...added]), { mode: 0o600 })
+		renameResilientSync(temporary, file, { cleanup: true })
+	} catch (error) {
+		diagnostics.record('ipc_failed', { operation: 'saveDraft', error })
+	}
+}
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -1759,6 +1787,7 @@ const operator = new Operator(
 			relay: agentPaneRelay,
 			allowed: () => settingsStore.get().agentBrowser === 'pane',
 		},
+		savedChatsChanged: () => rememberChatFolders(),
 	},
 )
 // The drafts file was read as the operator was built; what did not come back is said with the rest.
@@ -3037,6 +3066,16 @@ function register(): void {
 		'deleteConversation',
 		'startPalInbox',
 	])
+	/** What is asked about rows nobody is looking at: none of it needs their engine. */
+	const listingActions: ReadonlySet<string> = new Set([
+		'conversations',
+		'olderConversations',
+		'archivedConversations',
+		'threadMarks',
+		'markThread',
+		'setConversationUnread',
+		'setPalUnread',
+	])
 	const registerHandler = (
 		name: string,
 		action: (context: WindowContext, args: unknown[]) => unknown,
@@ -3081,6 +3120,9 @@ function register(): void {
 							else if (readIndex !== undefined) workspace.assertReadable(context.id, owner)
 						}
 						if (name === 'moveAttachments') workspace.assertOwner(context.id, args[1])
+						// A chat listed without an engine gets one before anything is asked of it.
+						const asleep = listingActions.has(name) ? [] : operator.dormantAmong(args.flat())
+						if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
 						return action(context, args)
 					},
 					++sequence,
@@ -7003,21 +7045,51 @@ void app
 				...legacyPaths,
 			]),
 		]
+		const terminalProjects = terminals.list().map((tab) => tab.projectId)
 		const openPaths = operator.restoredProjectPaths(
 			[
 				...tabs,
 				...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
 			],
-			terminals.list().map((tab) => tab.projectId),
+			terminalProjects,
 		)
-		const restorePaths = [...new Set([...openPaths, ...priorPaths])]
-		// Only these are being looked at; the others are opened to be listed and then sleep.
-		const looking = new Set(openPaths)
+		// Only these are being looked at, and a closed tab is not; the others are listed and sleep.
+		const looking = new Set(operator.restoredProjectPaths(tabs, terminalProjects))
+		// Every chat the saved state holds, whatever `projects.json` still names. A chat's own folder
+		// is this app's: one that went is made again, so the chat opens.
+		const chats = operator.savedChatFolders()
+		for (const chat of chats)
+			try {
+				if (chat.own) remakeScratchWorkspace(chat.path, app.getPath('userData'))
+			} catch (error) {
+				diagnostics.record('project_restore_failed', { error })
+			}
+		// A chat nobody is looking at is listed from what was saved, with no engine of its own.
+		const dormant = new Set(
+			chats
+				.filter((chat) => chat.own && chat.named && !looking.has(chat.path))
+				.map((chat) => chat.path),
+		)
+		const restorePaths = [
+			...new Set([...openPaths, ...priorPaths, ...chats.map((chat) => chat.path)]),
+		].filter((path) => !dormant.has(path))
 		// Told before any window can ask, so no first read sees "no projects" for a folder that
 		// is only waiting its turn.
-		operator.expectProjects(restorePaths)
+		operator.expectProjects([...restorePaths, ...dormant])
 		// The list keeps projects.json's order; the restore below may take them in another.
 		operator.setProjectOrder([...priorPaths, ...restorePaths])
+		const listed = (async () => {
+			for (const path of dormant) {
+				if (quitting) return
+				try {
+					await operator.restoreChat(path)
+				} catch (error) {
+					diagnostics.record('project_restore_failed', { error })
+				} finally {
+					operator.settleExpectedProject(path)
+				}
+			}
+		})()
 		// The saved projects start their runtimes while the windows load their page, not after.
 		const restored = restoreProjects({
 			paths: restorePaths,
@@ -7032,6 +7104,8 @@ void app
 			settle: (path) => operator.settleExpectedProject(path),
 			failed: (error) => diagnostics.record('project_restore_failed', { error }),
 		})
+		// With every chat listed from disk there may be no engine to start.
+		if (!restorePaths.length) removeInstallLeftoversOnce()
 		canOpenMainWindow = true
 		operator.startEngineSleeper(sleepLookEveryMs)
 		operator.startThreadWatch()
@@ -7050,6 +7124,7 @@ void app
 		else await createWindow()
 		if (process.argv.includes(CONTINUE_SETUP_FLAG)) void palComputerSetup.continueAfterRestart()
 		void restored
+		void listed
 	})
 	.catch((error: unknown) => {
 		diagnostics.record('startup_failed', { error })

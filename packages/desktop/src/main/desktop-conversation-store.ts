@@ -85,6 +85,17 @@ const MAX_DRAFT_CHARACTERS = 1_000_000
 /** The longest saved next-message suggestion; the engine keeps them well under this. */
 const PROMPT_SUGGESTION_MAX = 400
 const METADATA_FILE = 'desktop-conversations.json'
+/**
+ * The projects the metadata file does not hold, with their chats. An older Namzu reads at most 256
+ * projects and refuses the whole file beyond that, so a longer list is split: it sees the newest
+ * ones, and leaves this file, which it does not know, as it is.
+ */
+const MORE_FILE = 'desktop-conversations-more.json'
+const MORE_VERSION = 1
+/** What an older Namzu reads at most, and what is put in its file, leaving it room to add chats. */
+const OLDER_MAX_PROJECTS = 256
+const MAIN_PROJECTS = 200
+const MAX_PROJECTS = 16_384
 const ATTACHMENT_FILE = /^desktop-draft-attachments\.[a-f0-9]{64}\.json$/
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 /** The newest metadata and attachment formats this build writes. A larger number is a newer Namzu's. */
@@ -141,7 +152,14 @@ export interface SavedStateProblem {
 	 */
 	kind: 'partial' | 'damaged' | 'newer' | 'unreadable' | 'uncopied'
 	/** Saved chats, unsent drafts, attached files (`all` when none could be listed) and the rest. */
-	lost: { chats: number; drafts: number; files: number | 'all'; other: number }
+	lost: {
+		chats: number
+		drafts: number
+		files: number | 'all'
+		other: number
+		/** Chats of which no number can be told: a whole file of them did not read. */
+		uncounted?: true
+	}
 }
 const nothingLost = (): SavedStateProblem['lost'] => ({ chats: 0, drafts: 0, files: 0, other: 0 })
 
@@ -380,7 +398,7 @@ function projectDraft(input: unknown, projectIds: ReadonlySet<string>): SavedDes
 function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachments'> {
 	const value = record(input, [...TOP_KEYS, 'attachments'])
 	if (value.version !== 1) throw new Error('Unsupported saved desktop conversation version.')
-	const projects = array(value.projects, 256).map(project)
+	const projects = array(value.projects, MAX_PROJECTS).map(project)
 	const projectIds = new Set(projects.map((item) => item.id))
 	if (
 		projectIds.size !== projects.length ||
@@ -572,7 +590,7 @@ function readable(
 	const value = known(saved, [...TOP_KEYS, 'attachmentFile'], lost) as Record<string, unknown>
 	const projects = new Map<string, { id: string; path: string }>()
 	const paths = new Set<string>()
-	for (const input of listed(value.projects, lost).slice(0, 256)) {
+	for (const input of listed(value.projects, lost).slice(0, MAX_PROJECTS)) {
 		const item = salvaged(known(input, PROJECT_KEYS, lost), project, lost)
 		if (!item || projects.has(item.id) || paths.has(item.path)) {
 			lost.other += 1
@@ -670,6 +688,115 @@ function readable(
 		archivedDrafts: version === 1 ? undefined : archived,
 		conversationTitles: version === 3 ? value.conversationTitles : undefined,
 	})
+}
+/** The two files' lists as one. What both hold is taken from the metadata file, which is newer. */
+function together(
+	main: Record<string, unknown>,
+	more: Record<string, unknown>,
+): Record<string, unknown> {
+	const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+	const field = (value: unknown, key: string): unknown => object(value)?.[key]
+	const merged = (key: string, identity: (item: unknown) => unknown, added: unknown[]) => {
+		const own = list(main[key])
+		const held = new Set(own.map(identity))
+		return [...own, ...added.filter((item) => !held.has(identity(item)))]
+	}
+	// A folder an older Namzu opened again has a new id there: its chats follow that one.
+	const byPath = new Map(
+		list(main.projects).map((item) => [field(item, 'path'), field(item, 'id')]),
+	)
+	const moved = new Map<unknown, unknown>()
+	for (const item of list(more.projects)) {
+		const id = byPath.get(field(item, 'path'))
+		if (id !== undefined) moved.set(field(item, 'id'), id)
+	}
+	const conversations = list(more.conversations).map((item) => {
+		const view = object(field(item, 'view'))
+		const projectId = moved.get(view?.projectId)
+		return projectId === undefined
+			? item
+			: { ...object(item), view: { ...view, projectId: projectId } }
+	})
+	const archivedDrafts = merged(
+		'archivedDrafts',
+		(item) => field(item, 'sessionId'),
+		list(more.archivedDrafts),
+	)
+	const version = typeof main.version === 'number' ? main.version : 1
+	return {
+		...main,
+		version: archivedDrafts.length ? Math.max(version, 2) : version,
+		projects: merged(
+			'projects',
+			(item) => field(item, 'id'),
+			list(more.projects).filter((item) => !moved.has(field(item, 'id'))),
+		),
+		conversations: merged(
+			'conversations',
+			(item) => field(field(item, 'view'), 'id'),
+			conversations,
+		),
+		projectDrafts: merged(
+			'projectDrafts',
+			(item) => field(item, 'ownerId'),
+			list(more.projectDrafts),
+		),
+		archivedDrafts,
+	}
+}
+/**
+ * Which projects the metadata file holds when not all fit: those with attached files, then those
+ * with unsent words, pins or a Pal, then those with no chat (the person's folders), then the most
+ * recently used.
+ */
+function mainProjects(snapshot: DesktopConversationSnapshot): ReadonlySet<string> {
+	const owners = new Set(snapshot.attachments.map((file) => file.ownerId))
+	const rank = new Map<string, { score: number; updatedAt: string }>()
+	const mark = (projectId: string, score: number, updatedAt = '') => {
+		const was = rank.get(projectId)
+		rank.set(projectId, {
+			score: Math.max(was?.score ?? 0, score),
+			updatedAt: was && was.updatedAt > updatedAt ? was.updatedAt : updatedAt,
+		})
+	}
+	for (const { view, draft } of snapshot.conversations)
+		mark(
+			view.projectId,
+			owners.has(view.id) ? 3 : draft || view.pinned || view.palId ? 2 : 0,
+			view.updatedAt,
+		)
+	for (const item of snapshot.archivedDrafts ?? []) mark(item.projectId, 2)
+	for (const item of snapshot.projectDrafts) {
+		const owner = projectDraftOwner(item.ownerId)
+		if (owner && item.draft) mark(owner.projectId, owners.has(item.ownerId) ? 3 : 2)
+	}
+	const ordered = snapshot.projects
+		.map(({ id }) => ({ id, ...(rank.get(id) ?? { score: 1, updatedAt: '' }) }))
+		.sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
+	return new Set(
+		ordered
+			.filter((item, at) => at < MAIN_PROJECTS || (item.score >= 2 && at < OLDER_MAX_PROJECTS))
+			.map((item) => item.id),
+	)
+}
+/** The lists of the projects named, as one of the two files holds them. */
+function part<T extends Omit<DesktopConversationSnapshot, 'attachments'>>(
+	snapshot: T,
+	projects: ReadonlySet<string>,
+): T {
+	return {
+		...snapshot,
+		projects: snapshot.projects.filter((item) => projects.has(item.id)),
+		conversations: snapshot.conversations.filter((item) => projects.has(item.view.projectId)),
+		projectDrafts: snapshot.projectDrafts.filter((item) =>
+			projects.has(projectDraftOwner(item.ownerId)?.projectId ?? ''),
+		),
+		...(snapshot.archivedDrafts
+			? {
+					archivedDrafts: snapshot.archivedDrafts.filter((item) => projects.has(item.projectId)),
+				}
+			: {}),
+	}
 }
 /** The attached files that read and still belong somewhere, within the limits a write checks. */
 function readableAttachments(
@@ -800,6 +927,9 @@ export class DesktopConversationStore {
 	private cachedAttachments: SavedDesktopAttachment[] = []
 	private cachedAttachmentFile?: string
 	private committedMetadata?: string
+	/** The second file as it is on disk, and the projects it holds. */
+	private committedMore?: string
+	private moreProjects = new Set<string>()
 	/** What the last read could not bring back. */
 	problem?: SavedStateProblem
 	/** The file on disk must not be replaced: nothing this build could write would hold what it does. */
@@ -809,36 +939,49 @@ export class DesktopConversationStore {
 		// Any explicit read retires the last commit assumption, even if the
 		// current file is missing or invalid and needs to be repaired.
 		this.committedMetadata = undefined
+		this.committedMore = undefined
+		this.moreProjects = new Set()
 		this.cachedAttachments = []
 		this.cachedAttachmentFile = undefined
 		this.problem = undefined
 		this.frozen = false
 		const path = join(this.directory, METADATA_FILE)
-		let bytes: Buffer
-		try {
-			bytes = readBytes(path)
-		} catch (error) {
-			if (missing(error)) return undefined
-			if (error instanceof DamagedFileError) return this.setAside(path)
-			return this.keepAsItIs('unreadable', nothingLost())
-		}
+		let bytes: Buffer | undefined
 		let value: Record<string, unknown> | undefined
 		try {
+			bytes = readBytes(path)
 			value = object(JSON.parse(bytes.toString('utf8')))
-		} catch {}
-		const version = value?.version
+		} catch (error) {
+			if (unopened(error)) return this.keepAsItIs('unreadable', nothingLost())
+		}
+		let version = value?.version
 		const newer = typeof version === 'number' && version > NEWEST_VERSION
 		if (
-			!value ||
-			!Number.isSafeInteger(version) ||
-			(version as number) < 1 ||
-			(!newer && !Array.isArray(value.projects) && !Array.isArray(value.conversations))
+			value &&
+			(!Number.isSafeInteger(version) ||
+				(version as number) < 1 ||
+				(!newer && !Array.isArray(value.projects) && !Array.isArray(value.conversations)))
 		)
-			return this.setAside(path)
+			value = undefined
+		// There is a file and nothing in it reads: it is moved aside before anything is written.
+		const gone = value === undefined && existsSync(path)
+		if (gone) {
+			this.setAside(path)
+			if (this.frozen) return undefined
+			bytes = undefined
+		}
 		const lost = nothingLost()
+		if (gone) lost.uncounted = true
+		const more = this.readMore(lost)
+		if (more === 'unopened') return this.keepAsItIs('unreadable', lost)
+		if (!value) {
+			if (!more.value) return undefined
+			value = { version: 1, projects: [], conversations: [], projectDrafts: [] }
+			version = 1
+		}
 		let stored: unknown[] = []
 		let attachmentFile: string | undefined
-		let newerFiles = false
+		let newerFiles = more.newer
 		if (value.attachmentFile !== undefined) {
 			const name = value.attachmentFile
 			if (typeof name !== 'string' || !ATTACHMENT_FILE.test(name)) lost.files = 'all'
@@ -858,7 +1001,7 @@ export class DesktopConversationStore {
 					lost.files = 'all'
 				}
 		}
-		const saved = readable(value, lost)
+		const saved = readable(more.value ? together(value, more.value) : value, lost)
 		const snapshot = {
 			...saved,
 			attachments: readableAttachments(stored, saved, version as number, lost),
@@ -867,16 +1010,22 @@ export class DesktopConversationStore {
 			this.keepAsItIs('newer', lost)
 			return snapshot
 		}
-		if (!lost.chats && !lost.drafts && !lost.files && !lost.other) {
+		if (!lost.chats && !lost.drafts && !lost.files && !lost.other && !lost.uncounted) {
 			this.cachedAttachments = cloneAttachments(stored.map(attachment))
 			this.cachedAttachmentFile = attachmentFile
 			return snapshot
 		}
-		// The original goes aside before anything replaces it. The attachment file stays where it is:
+		// The originals go aside before anything replaces them. The attachment file stays where it is:
 		// it is not remembered as this store's, so no later write removes it.
 		try {
-			const aside = asideName(path, bytes)
-			if (!existsSync(aside)) atomicWrite(aside, bytes)
+			for (const [file, content] of [
+				[path, bytes],
+				[join(this.directory, MORE_FILE), more.bytes],
+			] as const) {
+				if (!content) continue
+				const aside = asideName(file, content)
+				if (!existsSync(aside)) atomicWrite(aside, content)
+			}
 		} catch {
 			this.keepAsItIs('uncopied', lost)
 			return snapshot
@@ -887,6 +1036,38 @@ export class DesktopConversationStore {
 			this.write(snapshot)
 		} catch {}
 		return snapshot
+	}
+	/** The second file, remembered as it is on disk so that no write takes from it unseen. */
+	private readMore(
+		lost: SavedStateProblem['lost'],
+	): { value?: Record<string, unknown>; bytes?: Buffer; newer: boolean } | 'unopened' {
+		let bytes: Buffer | undefined
+		let value: Record<string, unknown> | undefined
+		try {
+			bytes = readBytes(join(this.directory, MORE_FILE))
+			value = object(JSON.parse(bytes.toString('utf8')))
+		} catch (error) {
+			if (missing(error)) return { newer: false }
+			if (unopened(error)) return 'unopened'
+		}
+		if (!value || !Array.isArray(value.projects) || !Array.isArray(value.conversations)) {
+			lost.uncounted = true
+			// Whatever it holds now is to be replaced, once a copy of it is kept.
+			this.committedMore = ''
+			return { bytes, newer: false }
+		}
+		this.committedMore = bytes?.toString('utf8')
+		this.moreProjects = new Set(
+			value.projects.flatMap((item) => {
+				const id = object(item)?.id
+				return typeof id === 'string' ? [id] : []
+			}),
+		)
+		return {
+			value,
+			bytes,
+			newer: typeof value.version === 'number' && value.version > MORE_VERSION,
+		}
 	}
 	private keepAsItIs(
 		kind: 'newer' | 'unreadable' | 'uncopied',
@@ -949,13 +1130,23 @@ export class DesktopConversationStore {
 				atomicWrite(join(this.directory, attachmentFile), data)
 			} else attachmentFile = undefined
 		}
-		const { attachments: _attachments, ...saved } = snapshot
+		const { attachments: _attachments, ...all } = snapshot
+		const main =
+			all.projects.length > MAIN_PROJECTS
+				? mainProjects(snapshot)
+				: new Set(all.projects.map((item) => item.id))
+		const rest = new Set(all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])))
+		// A project moving between the files is in both until the move is done, so a stop between two
+		// writes loses nothing: what both hold is read from the metadata file.
+		this.writeMore(all, new Set([...rest, ...this.moreProjects]))
+		const saved = rest.size ? part(all, main) : all
 		const content = `${JSON.stringify({ ...saved, version: saved.conversationTitles ? 3 : saved.archivedDrafts ? 2 : 1, ...(attachmentFile ? { attachmentFile } : {}) })}\n`
 		if (content !== this.committedMetadata) {
 			atomicWrite(join(this.directory, METADATA_FILE), content)
 			// Only a completed atomic commit can authorize skipping an identical write.
 			this.committedMetadata = content
 		}
+		this.writeMore(all, rest)
 		const previousFile = this.cachedAttachmentFile
 		this.cachedAttachments = cloneAttachments(attachments)
 		this.cachedAttachmentFile = attachmentFile
@@ -965,5 +1156,34 @@ export class DesktopConversationStore {
 				unlinkSync(join(this.directory, previousFile))
 			} catch {}
 		}
+	}
+	private writeMore(
+		all: Omit<DesktopConversationSnapshot, 'attachments'>,
+		projects: ReadonlySet<string>,
+	): void {
+		const held = part(all, projects)
+		const path = join(this.directory, MORE_FILE)
+		if (!held.projects.length) {
+			if (this.committedMore === undefined) return
+			try {
+				unlinkSync(path)
+			} catch (error) {
+				if (!missing(error)) throw error
+			}
+			this.committedMore = undefined
+			this.moreProjects = new Set()
+			return
+		}
+		const content = `${JSON.stringify({
+			version: MORE_VERSION,
+			projects: held.projects,
+			conversations: held.conversations,
+			projectDrafts: held.projectDrafts,
+			...(held.archivedDrafts?.length ? { archivedDrafts: held.archivedDrafts } : {}),
+		})}\n`
+		if (content === this.committedMore) return
+		atomicWrite(path, content)
+		this.committedMore = content
+		this.moreProjects = new Set(held.projects.map((item) => item.id))
 	}
 }

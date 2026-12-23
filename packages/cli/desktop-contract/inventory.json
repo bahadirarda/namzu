@@ -280,6 +280,10 @@
     "conversationSearch": [
       "namzu/conversations/search"
     ],
+    "savedFolders": [
+      "namzu/folders/search",
+      "namzu/folders/markdown"
+    ],
     "projectUntrust": [
       "namzu/project/untrust"
     ],

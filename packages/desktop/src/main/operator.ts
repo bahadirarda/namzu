@@ -433,6 +433,7 @@ import {
 	type DesktopConversationSnapshot,
 	DesktopConversationStore,
 	type SavedArchivedDraft,
+	type SavedDesktopConversation,
 	type SavedLastModel,
 	type SavedStateProblem,
 } from './desktop-conversation-store.js'
@@ -1456,6 +1457,8 @@ export class Operator {
 			terminalsInUse?: (projectId?: string) => boolean
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
+			/** A chat was saved for the first time, or one is no longer saved: the project list changed. */
+			savedChatsChanged?: () => void
 			/** Scheduled runs at work now; they run in their own processes, so no conversation has them. */
 			scheduledRunsWorking?: () => number
 			/** Where the lines about threads are kept; absent, they last as long as the app. */
@@ -1666,7 +1669,9 @@ export class Operator {
 	async releaseEngine(engine: 'codex-cli' | 'claude-code'): Promise<void> {
 		await Promise.all(
 			[...this.projects.values()].map(async (project) => {
+				// A sleeping engine holds no program of its own, and must not be woken to say so.
 				if (project.view.status !== 'ready' || project.view.palId) return
+				if (project.client.isSleeping?.()) return
 				try {
 					await project.client.request('namzu/harnesses/release', { engine })
 				} catch (error) {
@@ -1832,7 +1837,7 @@ export class Operator {
 		}
 		const snapshot: DesktopConversationSnapshot = {
 			version: 1,
-			projects: [...projects.values()],
+			projects: this.keptProjects(projects.values(), conversations.values()),
 			conversations: [...conversations.values()],
 			archivedDrafts: [...this.archivedDrafts.values()],
 			conversationTitles: Object.fromEntries(this.conversationTitles),
@@ -1857,6 +1862,7 @@ export class Operator {
 		try {
 			this.desktopStore.write(snapshot)
 			this.savedDesktop = snapshot
+			this.noteSavedChats(snapshot)
 			// Every draft is in what was just written.
 			clearTimeout(this.draftWrite?.timer)
 			this.draftWrite = undefined
@@ -1866,6 +1872,99 @@ export class Operator {
 			if (reportOnly) return
 			throw new Error('Namzu could not save desktop drafts. Check diagnostic storage and retry.')
 		}
+	}
+	/**
+	 * The projects worth saving. A chat's own folder is one only while something belongs to it: a
+	 * chat, words or files waiting in it, or a terminal. Kept beyond that, every "New chat" ever
+	 * opened would stay in the list.
+	 */
+	private keptProjects(
+		projects: Iterable<{ id: string; path: string }>,
+		conversations: Iterable<SavedDesktopConversation>,
+	): { id: string; path: string }[] {
+		const owners = new Set<string>()
+		for (const item of conversations) owners.add(item.view.projectId)
+		for (const item of this.archivedDrafts.values()) owners.add(item.projectId)
+		for (const ownerId of [
+			...this.projectDrafts.keys(),
+			...[...this.attachmentFiles.values()].map((file) => file.ownerId),
+		]) {
+			const owner = ownerId.startsWith('project:') ? projectDraftOwner(ownerId) : null
+			if (owner) owners.add(owner.projectId)
+		}
+		return [...projects].filter(
+			(project) =>
+				owners.has(project.id) ||
+				!isScratchPath(project.path, this.registryDirectory) ||
+				this.options.terminalsOpen?.(project.id),
+		)
+	}
+	private savedChatKey = ''
+	/** Tells the app when a chat was saved for the first time, or the last trace of one went. */
+	private noteSavedChats(snapshot: DesktopConversationSnapshot): void {
+		const owners = new Set(snapshot.conversations.map((item) => item.view.projectId))
+		const key = snapshot.projects
+			.filter((item) => owners.has(item.id) && isScratchPath(item.path, this.registryDirectory))
+			.map((item) => item.id)
+			.join()
+		if (key === this.savedChatKey) return
+		this.savedChatKey = key
+		this.options.savedChatsChanged?.()
+	}
+	/**
+	 * The folders of the chats this app holds something of, whatever `projects.json` says. A chat
+	 * the person removed has nothing here any more. `own` is true for a chat that has a folder of
+	 * its own, which needs no engine until somebody looks at it.
+	 */
+	savedChatFolders(): { path: string; own: boolean; named: boolean }[] {
+		const saved = this.savedDesktop
+		if (!saved || !this.registryDirectory) return []
+		const byProject = new Map<string, SavedDesktopConversation[]>()
+		for (const item of saved.conversations)
+			if (!item.view.palId)
+				byProject.set(item.view.projectId, [...(byProject.get(item.view.projectId) ?? []), item])
+		return saved.projects.flatMap((project) => {
+			const chats = byProject.get(project.id)
+			if (!chats) return []
+			const own = isScratchPath(project.path, this.registryDirectory)
+			if (!own && basename(project.path) !== 'chats') return []
+			return [
+				{
+					path: project.path,
+					own,
+					// One still waiting for its name takes it from the engine, which then has to start.
+					named: chats.every((item) => !item.hasPrompted || item.view.title !== 'New conversation'),
+				},
+			]
+		})
+	}
+	/** Lists a saved chat without starting its engine; the first thing that needs the engine does. */
+	async restoreChat(path: string): Promise<void> {
+		await this.openProjectDirectory(path, false, undefined, true)
+	}
+	/** The listed chats among these project or conversation ids whose engine never started. */
+	dormantAmong(ids: readonly unknown[]): string[] {
+		const found = new Set<string>()
+		for (const id of ids) {
+			if (typeof id !== 'string') continue
+			const projectId = this.conversations.get(id)?.view.projectId ?? id
+			if (this.projects.get(projectId)?.client.isDormant?.()) found.add(projectId)
+		}
+		return [...found]
+	}
+	/**
+	 * Starts the engines of these listed chats. What it can do is unknown before that, so this comes
+	 * before anything that asks. A failure is reported by the connection itself.
+	 */
+	async awaken(projectIds: readonly string[]): Promise<void> {
+		await Promise.all(
+			projectIds.map((id) =>
+				this.projects
+					.get(id)
+					?.client.ready()
+					.catch(() => undefined),
+			),
+		)
 	}
 	restoredProjectPaths(
 		tabIds: readonly string[],
@@ -4718,6 +4817,7 @@ export class Operator {
 		let target = [...this.projects.values()]
 			.map(({ view }) => view)
 			.find((view) => !view.palId && normalizeFolder(view.path) === same)
+		if (target) await this.awaken(this.dormantAmong([target.id]))
 		if (!target) {
 			if (!this.registryDirectory || !isScratchPath(path, this.registryDirectory)) {
 				const there = await stat(path).then(
@@ -4898,6 +4998,7 @@ export class Operator {
 		path: string,
 		ownedPalWorkspace = false,
 		created?: CreatedProjectStart,
+		dormant = false,
 	): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const canonical = await this.reachableFolder(() => realpath(path))
@@ -4936,7 +5037,12 @@ export class Operator {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const pending = this.projectStarting.get(cwd)
 		if (pending) return pending
-		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined, created)
+		const operation = this.connectProject(
+			cwd,
+			ownedPalWorkspace ? canonical : undefined,
+			created,
+			dormant,
+		)
 		this.projectStarting.set(cwd, operation)
 		try {
 			return await operation
@@ -4948,6 +5054,7 @@ export class Operator {
 		cwd: string,
 		ownedPalCanonical?: string,
 		created?: CreatedProjectStart,
+		dormant = false,
 	): Promise<ProjectView> {
 		const existing = [...this.projects.values()].find(
 			({ view }) =>
@@ -5012,7 +5119,7 @@ export class Operator {
 				return false
 			}
 		})
-		this.options.environment?.engineStarted(view.id)
+		if (!dormant) this.options.environment?.engineStarted(view.id)
 		const client = new RuntimeClient(
 			cwd,
 			folders.length > 0
@@ -5026,8 +5133,17 @@ export class Operator {
 		this.ownedClients.add(client)
 		const project = { view, client }
 		// A woken engine starts empty: what the engine keeps in memory for this project is told again.
+		let unread = dormant
 		client.onWake?.(async () => {
 			if (this.closing || this.projects.get(view.id) !== project) return
+			if (unread) {
+				// The first start of a chat listed without one: everything a connection reads is read now.
+				this.options.environment?.engineStarted(view.id)
+				await this.readProjectStatus(project)
+				unread = false
+				this.emit({ kind: 'connection', project: { ...view } })
+				return
+			}
 			if (view.trusted && !view.palId) {
 				await this.sendProjectFolders(client, cwd).catch(() => undefined)
 				await this.sendProjectContext(client, view.id).catch(() => undefined)
@@ -5130,51 +5246,26 @@ export class Operator {
 			this.emit({ kind: 'connection', project: { ...view } })
 			created.registered(view)
 		}
+		if (dormant) {
+			client.startAsleep()
+			// Listed from what was saved: a chat's own folder is trusted by the mark this app put in it.
+			view.trusted = true
+			view.status = 'ready'
+			Object.assign(project, {
+				conversationCatalogue: new Map(
+					(this.savedDesktop?.conversations ?? []).flatMap((item) =>
+						item.view.projectId === view.id ? [[item.view.id, { ...item.view }] as const] : [],
+					),
+				),
+			})
+			this.emit({ kind: 'connection', project: { ...view } })
+			return { ...view }
+		}
 		try {
 			if (created) await created.before.catch(() => undefined)
 			await client.start()
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			const status = (await client.request('namzu/project/status')) as {
-				trusted: boolean
-				pal?: PalView
-			}
-			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			view.trusted = status.trusted === true
-			// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
-			// created by the person's own click: either way the creation is the consent, and asking now,
-			// before the first event, keeps the window from reading it twice.
-			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
-				await client.request('namzu/project/trust', {
-					cwd,
-					confirmed: true,
-					...(created?.approve ? { approve: created.approve } : {}),
-				})
-				view.trusted = true
-				await this.recordTrustedSettings(cwd)
-				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			}
-			if (view.trusted && !status.pal) {
-				// The host says trusted, but the folder's automatic settings may have changed since
-				// this app trusted it: until the person confirms again it behaves as untrusted.
-				const changed = await this.settingsChangedSinceTrust(cwd)
-				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-				if (changed.length > 0) {
-					view.trusted = false
-					view.settingsChanged = changed
-				}
-			}
-			if (view.trusted && !status.pal) {
-				await this.sendProjectFolders(client, cwd).catch(() => undefined)
-				await this.sendProjectContext(client, view.id).catch(() => undefined)
-			}
-			if (status.pal) {
-				view.palId = status.pal.id
-				view.name = status.pal.name
-				this.palRecords.set(status.pal.id, status.pal)
-			}
-			// The review modes the engine lets this project use: the composer offers no others.
-			const permissionModes = client.promptPermissionModes?.()
-			if (permissionModes) view.permissionModes = [...permissionModes]
+			await this.readProjectStatus(project, created)
 			view.status = 'ready'
 		} catch (error) {
 			view.status = 'error'
@@ -5191,6 +5282,52 @@ export class Operator {
 		}
 		this.persistDesktop()
 		return { ...view }
+	}
+	/** What a started engine says of its project: trust, Pal and the review modes it offers. */
+	private async readProjectStatus(project: Project, created?: CreatedProjectStart): Promise<void> {
+		const { view, client } = project
+		const cwd = view.path
+		const status = (await client.request('namzu/project/status')) as {
+			trusted: boolean
+			pal?: PalView
+		}
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		view.trusted = status.trusted === true
+		// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
+		// created by the person's own click: either way the creation is the consent, and asking now,
+		// before the first event, keeps the window from reading it twice.
+		if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
+			await client.request('namzu/project/trust', {
+				cwd,
+				confirmed: true,
+				...(created?.approve ? { approve: created.approve } : {}),
+			})
+			view.trusted = true
+			await this.recordTrustedSettings(cwd)
+			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		}
+		if (view.trusted && !status.pal) {
+			// The host says trusted, but the folder's automatic settings may have changed since
+			// this app trusted it: until the person confirms again it behaves as untrusted.
+			const changed = await this.settingsChangedSinceTrust(cwd)
+			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+			if (changed.length > 0) {
+				view.trusted = false
+				view.settingsChanged = changed
+			}
+		}
+		if (view.trusted && !status.pal) {
+			await this.sendProjectFolders(client, cwd).catch(() => undefined)
+			await this.sendProjectContext(client, view.id).catch(() => undefined)
+		}
+		if (status.pal) {
+			view.palId = status.pal.id
+			view.name = status.pal.name
+			this.palRecords.set(status.pal.id, status.pal)
+		}
+		// The review modes the engine lets this project use: the composer offers no others.
+		const permissionModes = client.promptPermissionModes?.()
+		if (permissionModes) view.permissionModes = [...permissionModes]
 	}
 	private project(id: unknown): Project {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
@@ -5696,10 +5833,21 @@ export class Operator {
 				views.unshift({ ...session.view })
 		}
 		project.conversationCatalogue = new Map(views.map((view) => [view.id, { ...view }]))
+		let renamed = false
 		for (const view of views) {
 			const session = this.conversations.get(view.id)
-			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
+			if (!session) continue
+			if (view.harness && view.harness !== 'namzu') session.view.title = view.title
+			// The name and date a chat is listed by are saved with it, so it can be listed next time
+			// without its engine.
+			const title = session.view.title === 'New conversation' && view.title !== session.view.title
+			if (title) session.view.title = view.title
+			if (title || session.view.updatedAt !== view.updatedAt) {
+				session.view.updatedAt = view.updatedAt
+				renamed = true
+			}
 		}
+		if (renamed) this.persistDesktopSoon()
 		return views.map((view) => this.displayConversation(view))
 	}
 	/**
@@ -7047,10 +7195,19 @@ export class Operator {
 	async conversationMarkdown(sessionId: string): Promise<{ markdown: string; truncated: boolean }> {
 		const session = this.namzuConversation(sessionId, 'be exported')
 		const project = this.project(session.view.projectId)
-		const client = this.conversationActionsClient(project)
-		const result = (await client.request('namzu/conversations/markdown', {
-			sessionId: session.runtimeSessionId,
-		})) as { markdown?: unknown; truncated?: unknown }
+		const reader = project.client.isDormant?.() ? await this.folderReader() : undefined
+		if (!reader) await this.awaken(this.dormantAmong([project.view.id]))
+		const result = (
+			reader
+				? await reader.request(
+						'namzu/folders/markdown',
+						{ folder: project.view.path, sessionId: session.runtimeSessionId },
+						60_000,
+					)
+				: await this.conversationActionsClient(project).request('namzu/conversations/markdown', {
+						sessionId: session.runtimeSessionId,
+					})
+		) as { markdown?: unknown; truncated?: unknown }
 		if (
 			typeof result?.markdown !== 'string' ||
 			typeof result.truncated !== 'boolean' ||
@@ -7695,8 +7852,16 @@ export class Operator {
 		const searchable = [...this.projects.values()].filter(
 			(project) => project.view.trusted && !project.view.palId,
 		)
+		// Chats whose engine never started are read from disk by one engine that is up.
+		const elsewhere = await this.searchFolders(
+			searchable.filter((project) => project.client.isDormant?.()),
+			text,
+		)
 		const searched = searchable.filter(
-			(project) => project.view.status === 'ready' && project.client.supportsConversationSearch(),
+			(project) =>
+				!elsewhere.asked.has(project.view.id) &&
+				project.view.status === 'ready' &&
+				project.client.supportsConversationSearch(),
 		)
 		const found = await Promise.allSettled(
 			searched.map(async (project) => {
@@ -7714,6 +7879,7 @@ export class Operator {
 		)
 		const hits = found
 			.flatMap((outcome) => (outcome.status === 'fulfilled' ? outcome.value : []))
+			.concat(elsewhere.hits)
 			.filter((hit) => this.removedConversations.get(hit.conversationId) !== false)
 			.slice(0, CONVERSATION_SEARCH_LIMIT * 2)
 		for (const hit of hits) {
@@ -7733,6 +7899,7 @@ export class Operator {
 		// A project whose search failed is named, so the box does not claim there is no match.
 		const failed = searchable
 			.filter((project) => {
+				if (elsewhere.asked.has(project.view.id)) return elsewhere.failed.has(project.view.id)
 				const index = searched.indexOf(project)
 				return index < 0 ? project.view.status !== 'ready' : found[index]?.status === 'rejected'
 			})
@@ -7745,6 +7912,49 @@ export class Operator {
 				}),
 			)
 		return [...hits, ...failed]
+	}
+	/** An engine that is up and reads any folder's saved chats; the app-wide one when none is awake. */
+	private async folderReader(): Promise<RuntimeClient | undefined> {
+		for (const { view, client } of this.projects.values())
+			if (view.status === 'ready' && !client.isSleeping?.() && client.supportsSavedFolders?.())
+				return client
+		const host = await this.startRegistry().catch(() => undefined)
+		return host?.supportsSavedFolders?.() ? host : undefined
+	}
+	/**
+	 * Searches the chats listed without an engine. `asked` names those answered for here; an engine
+	 * too old to read other folders starts theirs instead, and they are searched like the rest.
+	 */
+	private async searchFolders(
+		projects: Project[],
+		query: string,
+	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
+		const nothing = { asked: new Set<string>(), failed: new Set<string>(), hits: [] }
+		if (!projects.length) return nothing
+		const reader = await this.folderReader()
+		if (!reader) {
+			await this.awaken(projects.map((project) => project.view.id))
+			return nothing
+		}
+		const byPath = new Map(projects.map((project) => [project.view.path, project.view.id]))
+		const asked = new Set(byPath.values())
+		try {
+			const result = (await reader.request(
+				'namzu/folders/search',
+				{ query, limit: CONVERSATION_SEARCH_LIMIT, archived: 'both', folders: [...byPath.keys()] },
+				60_000,
+			)) as { folders?: { folder?: unknown; hits?: unknown }[]; failed?: unknown[] } | null
+			return {
+				asked,
+				failed: new Set((result?.failed ?? []).flatMap((path) => byPath.get(String(path)) ?? [])),
+				hits: (result?.folders ?? []).flatMap((group) => {
+					const projectId = byPath.get(String(group?.folder))
+					return projectId ? readSearchHits(group, projectId) : []
+				}),
+			}
+		} catch {
+			return { asked, failed: asked, hits: [] }
+		}
 	}
 	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)
@@ -13311,6 +13521,7 @@ export class Operator {
 			(!session.view.palId ||
 				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
+		if (!wake) session.view.updatedAt = new Date().toISOString()
 		if (!wake && session.view.title === 'New conversation') {
 			session.view.title = (
 				withShortFileNames(prompt).trim() || files.map((file) => file.view.name).join(', ')

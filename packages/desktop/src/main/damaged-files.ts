@@ -129,6 +129,7 @@ export function savedStateSentence({ kind, lost }: SavedStateProblem): string {
 		lost.files === 'all'
 			? 'the attached files'
 			: counted(lost.files, 'attached file', 'attached files'),
+		lost.uncounted ? 'some chats' : undefined,
 		lost.other ? 'some settings' : undefined,
 	].filter((part): part is string => part !== undefined)
 	return `Namzu could not read ${joined(parts)} from ${what}. Everything else is here, and the original was kept.`
