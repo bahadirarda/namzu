@@ -644,6 +644,8 @@ async function resolveOne(roots: readonly string[], ref: unknown): Promise<Proje
 		return {
 			ref,
 			path,
+			// The last spelling of the folder is the person's own.
+			root: roots.at(-1),
 			...(number >= 1 && number <= LINE_MAX ? { line: number } : {}),
 		}
 	}

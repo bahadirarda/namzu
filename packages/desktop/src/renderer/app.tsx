@@ -216,7 +216,11 @@ import { createFailingPoll } from './failing-poll.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
-import { type FileLinkAction, fileLinkActions } from './file-panel/file-link-actions.js'
+import {
+	type FileLinkAction,
+	fileLinkActions,
+	pathOnComputer,
+} from './file-panel/file-link-actions.js'
 import { FilePanelBody } from './file-panel/file-panel.js'
 import {
 	type PanelTabsState,
@@ -2261,10 +2265,12 @@ export function App({
 	)
 	// A link in a reply opens like the file chip: an absolute path is a file the conversation made.
 	const openLinkedFile = useCallback(
-		(path: string, line?: number, system?: boolean) => {
+		(path: string, line?: number, system?: boolean, root?: string) => {
 			const absolute = isAbsoluteOutputPath(tidyOutputPath(path, 'posix'))
 			if (system) {
-				const whole = absolute ? path : `${project?.path ?? ''}/${path}`
+				// A conversation with no project has a folder of its own, which the host names.
+				const folder = (conversationFiles ? root : project?.path) ?? ''
+				const whole = absolute ? path : pathOnComputer(folder, path)
 				if (sessionId)
 					api.openSessionOutput?.(sessionId, whole, 'system').catch((failure: unknown) => {
 						announce(plainErrorText(failure, 'open the file'))
@@ -2274,7 +2280,7 @@ export function App({
 			if (absolute) openOutputBeside(path)
 			else openProjectFile(path, line)
 		},
-		[api, sessionId, project?.path, announce, openOutputBeside, openProjectFile],
+		[api, sessionId, project?.path, conversationFiles, announce, openOutputBeside, openProjectFile],
 	)
 	const editors = useEditors(api, filesEnabled)
 	const linkCache = useMemo(
@@ -2287,17 +2293,17 @@ export function App({
 	// Keyed on the id: any other change to the project must not make every reply look its links up again.
 	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
 	// Read when a file link's menu opens: handing these to the links would look every reply up again.
-	const fileMenu = useRef<(path: string, line?: number) => FileLinkAction[]>(() => [])
-	fileMenu.current = (path, line) =>
+	const fileMenu = useRef<(path: string, line?: number, root?: string) => FileLinkAction[]>(
+		() => [],
+	)
+	fileMenu.current = (path, line, root) =>
 		filesProjectId
 			? fileLinkActions(
 					{
 						path,
 						line,
 						absolute: isAbsoluteOutputPath(tidyOutputPath(path, 'posix')),
-						root: conversationFiles
-							? outputs.map((file) => splitScratchPath(file.path)?.folder).find(Boolean)
-							: project?.path,
+						root: conversationFiles ? root : project?.path,
 						projectId: filesProjectId,
 						sessionId,
 						editors,
@@ -2307,7 +2313,7 @@ export function App({
 				)
 			: []
 	const fileLinkMenu = useCallback(
-		(path: string, line?: number) => fileMenu.current(path, line),
+		(path: string, line?: number, root?: string) => fileMenu.current(path, line, root),
 		[],
 	)
 	const projectFiles = useMemo(

@@ -19,11 +19,14 @@ import { type ResolvedRefs, pathCandidates } from './project-refs.js'
 /** What a reply's file links need: one batched lookup, and a way to show a file in the panel. */
 export interface ProjectFiles {
 	resolve(refs: readonly string[]): Promise<ResolvedRefs>
-	/** `system` is set by Ctrl or Cmd with the press: open the file in its default app. */
-	open(path: string, line?: number, system?: boolean): void
+	/**
+	 * `system` is set by Ctrl or Cmd with the press: open the file in its default app. `root` is
+	 * the folder the host found it in.
+	 */
+	open(path: string, line?: number, system?: boolean, root?: string): void
 	openInBrowser?: (path: string) => void
 	/** What a right-click on a file link offers, asked when the menu opens. */
-	actions?: (path: string, line?: number) => FileLinkAction[]
+	actions?: (path: string, line?: number, root?: string) => FileLinkAction[]
 }
 
 /** Absent in a chat without a project and in a Pal conversation, so nothing there becomes a link. */
@@ -65,7 +68,7 @@ const InsideFileLinkContext = createContext(false)
 export function ProjectFileLink({
 	hit,
 	children,
-}: { hit: { path: string; line?: number }; children?: ReactNode }) {
+}: { hit: { path: string; line?: number; root?: string }; children?: ReactNode }) {
 	const files = useContext(ProjectFilesContext)
 	const inside = useContext(InsideFileLinkContext)
 	if (inside) return <>{children}</>
@@ -74,7 +77,7 @@ export function ProjectFileLink({
 			type="button"
 			className="message-file-link"
 			title={hit.line ? `${hit.path}:${hit.line}` : hit.path}
-			onClick={(event) => files?.open(hit.path, hit.line, event.ctrlKey || event.metaKey)}
+			onClick={(event) => files?.open(hit.path, hit.line, event.ctrlKey || event.metaKey, hit.root)}
 		>
 			<FileTypeIcon path={hit.path} />
 			<span>
@@ -123,9 +126,9 @@ const ACTION_ICON = {
 } as const
 
 /** Rendered inside the open menu only, so a reply's links cost nothing until one is asked. */
-function FileActionItems({ hit }: { hit: { path: string; line?: number } }) {
+function FileActionItems({ hit }: { hit: { path: string; line?: number; root?: string } }) {
 	const files = useContext(ProjectFilesContext)
-	return files?.actions?.(hit.path, hit.line).map((action) => {
+	return files?.actions?.(hit.path, hit.line, hit.root).map((action) => {
 		const Icon = ACTION_ICON[action.id]
 		return (
 			<ContextMenu.Item key={action.id} className="conversation-actions-item" onClick={action.run}>

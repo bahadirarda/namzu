@@ -111,7 +111,11 @@ export function htmlToPlain(html: string): string {
 	const links: { href: string; start: number }[] = []
 	let liDepth = 0
 	let preDepth = 0
-	let firstCell = true
+	// A table is written from its own cells and set aside: an empty cell or row is a tab or a line
+	// with nothing on it, which the tidying of the text around it would take off.
+	const tables: string[] = []
+	let table: { start: number; rows: string[][] } | undefined
+	let cellStart = 0
 	// The text is built as parts that are only ever appended to or trimmed at the end. A string
 	// read with `charCodeAt` or `replace(/x+$/)` on every step is flattened or rescanned each time,
 	// which is quadratic on a long reply and froze the window.
@@ -160,8 +164,7 @@ export function htmlToPlain(html: string): string {
 				continue
 			}
 			const text = decode(found[4]).replace(/\s+/g, ' ')
-			const last = endCode(1)
-			add(parts.length === 0 || last === 10 || last === 9 ? text.replace(/^ /, '') : text)
+			add(parts.length === 0 || endCode(1) === 10 ? text.replace(/^ /, '') : text)
 			continue
 		}
 		const closing = found[1] === '/'
@@ -204,15 +207,29 @@ export function htmlToPlain(html: string): string {
 			if (liDepth > 0 && tag === 'p') lineBreak()
 			else blockBreak()
 		} else if (tag === 'table') {
-			blockBreak()
-		} else if (tag === 'tr') {
-			lineBreak()
-			firstCell = true
-		} else if (tag === 'th' || tag === 'td') {
 			if (!closing) {
-				if (!firstCell) add('\t')
-				firstCell = false
+				blockBreak()
+				table = { start: parts.length, rows: [] }
+			} else if (table) {
+				parts.length = table.start
+				tables.push(table.rows.map((row) => row.join('\t')).join('\n'))
+				// No text holds this character: the Markdown reader and `decode` both refuse it.
+				add('\0')
+				table = undefined
+				blockBreak()
 			}
+		} else if (tag === 'tr') {
+			if (!closing) table?.rows.push([])
+		} else if (tag === 'th' || tag === 'td') {
+			if (!closing) cellStart = parts.length
+			else
+				table?.rows.at(-1)?.push(
+					parts
+						.splice(cellStart)
+						.join('')
+						.replace(/[\t\n]+/g, ' ')
+						.trim(),
+				)
 		} else if (tag === 'br') {
 			trimBlanks()
 			add('\n')
@@ -233,13 +250,14 @@ export function htmlToPlain(html: string): string {
 			}
 		}
 	}
-	// A table's empty first cell is a leading tab: taken off, its first row would move one column left.
-	return parts
+	const [first = '', ...rest] = parts
 		.join('')
 		.replace(/[ \t]+\n/g, '\n')
 		.replace(/\n{3,}/g, '\n\n')
 		.replace(/^\n+/, '')
 		.trimEnd()
+		.split('\0')
+	return rest.reduce((text, piece, at) => `${text}${tables[at] ?? ''}${piece}`, first)
 }
 
 /** Both spellings of a reply's Markdown, ready for one clipboard write. */

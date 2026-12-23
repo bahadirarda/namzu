@@ -1667,6 +1667,8 @@ export interface ProjectLinkResolution {
 	ref: string
 	path?: string
 	line?: number
+	/** The folder `path` stands in, as the host read it. */
+	root?: string
 }
 /**
  * What main knows before the page paints, read once through a synchronous preload call. It is
