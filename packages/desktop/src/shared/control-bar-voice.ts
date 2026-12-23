@@ -423,7 +423,8 @@ export interface ControlBarVoiceApi {
 	onScreenInputNotice?(listener: (notice: ScreenInputNotice) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
-	onScreenQuestionEnded?(listener: (success: boolean) => void): () => void
+	/** `result`: whether an answer is shown, or what to say instead where the reason is known. */
+	onScreenQuestionEnded?(listener: (result: boolean | string) => void): () => void
 	planVoiceStart?(offer: string, confirmed: true, language?: string): Promise<string>
 	onPlanProgress?(listener: (final?: boolean | 'handled') => void): () => void
 	voiceStart(continuous?: boolean): Promise<void>

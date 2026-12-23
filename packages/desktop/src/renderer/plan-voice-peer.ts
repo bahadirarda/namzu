@@ -4,6 +4,8 @@ import {
 	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenInspection,
+	planAllowanceMessage,
+	refusalReset,
 } from '../shared/control-bar-voice.js'
 import { screenCaptureTime, sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
@@ -536,6 +538,9 @@ export class PlanVoicePeer {
 		this.screen = options.screen
 		this.screenOnly = options.screenOnly === true
 	}
+
+	/** What to say where the service ended this peer for a used-up allowance. */
+	allowance?: string
 
 	/** Whether this peer stopped because its connection was lost, so that a new one may take over. */
 	get recoverable(): boolean {
@@ -2279,7 +2284,12 @@ export class PlanVoicePeer {
 					event.type === 'error' ||
 					event.type === 'conversation.item.input_audio_transcription.failed'
 				) {
-					this.lost()
+					// A used-up allowance is the service's answer, not a lost connection.
+					const refusal = (event as { error?: { code?: unknown } | null }).error
+					if (refusal?.code === 'rate_limit_exceeded') {
+						this.allowance = planAllowanceMessage(refusalReset(refusal))
+						this.stop(new Error(this.allowance))
+					} else this.lost()
 					return
 				}
 				// Background energy alone is not a speech signal. Wait for the service's

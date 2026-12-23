@@ -1085,6 +1085,7 @@ export class ControlBarVoiceController {
 				},
 			},
 			failed: (reason) => {
+				if (run.peer?.allowance) return this.fail(run, run.peer.allowance)
 				if (!reason && run.peer?.recoverable && (run.established || run.attempts))
 					return this.lose(run)
 				this.fail(

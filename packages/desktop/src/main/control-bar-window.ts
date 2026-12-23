@@ -414,7 +414,12 @@ interface Panel {
 	escapes?: EscapeStop
 	/** That watch has read the keyboard's count. */
 	escapeWatched?: true
-	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
+	question?: {
+		events?: ScreenVoiceEvents
+		/** `refused`: why there is no answer, where that is known. */
+		finish(text?: string, refused?: string): void
+		current(): boolean
+	}
 	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
 	/** The live screen session whose renderer was told it is listening. Only that one is replaced
@@ -1322,7 +1327,7 @@ export class ControlBar {
 				display === p.display &&
 				display.taskContext() === context &&
 				!p.session.state.running,
-			finish: (answer) => {
+			finish: (answer, refused) => {
 				if (p.question !== query) return
 				clearTimeout(timer)
 				const valid = answer && query.current() ? screenReply(answer) : undefined
@@ -1331,7 +1336,7 @@ export class ControlBar {
 				query.events?.close()
 				display.clear()
 				if (p.window.isDestroyed()) return
-				p.window.webContents.send('control-bar:screen-question-ended', !!reply)
+				p.window.webContents.send('control-bar:screen-question-ended', refused ?? !!reply)
 				if (reply) void p.session.showReply(async () => reply).catch(() => {})
 				else this.showState(p, p.session.state)
 			},
@@ -1351,7 +1356,11 @@ export class ControlBar {
 						p.window.webContents.send('control-bar:screen-inspect', detailRequest)
 				},
 				issue: this.options.screenIssue,
-				failed: () => query.finish(),
+				failed: (_reason, resetsAt) =>
+					query.finish(
+						undefined,
+						resetsAt === undefined ? undefined : planAllowanceMessage(resetsAt),
+					),
 				unrecognized: () => query.finish(),
 				result: (result) =>
 					query.finish(
@@ -1363,9 +1372,15 @@ export class ControlBar {
 					),
 			})
 			return answer.sdp
-		} catch {
-			query.finish()
-			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+		} catch (error) {
+			// A refused sign-in or a used-up allowance is its own answer.
+			const refused =
+				error instanceof ExpectedHostAnswer &&
+				(error.message === BAR_VOICE_MESSAGES.planAccount || isPlanAllowance(error.message))
+					? error.message
+					: undefined
+			query.finish(undefined, refused)
+			throw new ExpectedHostAnswer(refused ?? BAR_VOICE_MESSAGES.screenUnavailable)
 		}
 	}
 

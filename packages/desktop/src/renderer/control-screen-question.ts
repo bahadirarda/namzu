@@ -139,11 +139,12 @@ export class ScreenQuestionController {
 				screenOnly: true,
 				signal: (sdp) => {
 					if (!this.active(run)) throw new DOMException('Cancelled', 'AbortError')
-					run.unsubscribe = onScreenQuestionEnded((success) => {
+					run.unsubscribe = onScreenQuestionEnded((result) => {
 						if (this.current !== run) return
 						// The host has already settled. Cancelling here would clear the reply.
-						this.finish(run, false, success ? undefined : retry)
-						if (success) this.callbacks.onAnswer(question)
+						const problem = typeof result === 'string' ? result : result ? undefined : retry
+						this.finish(run, false, problem)
+						if (!problem) this.callbacks.onAnswer(question)
 					})
 					return screenQuestionStart(sdp, question)
 				},
