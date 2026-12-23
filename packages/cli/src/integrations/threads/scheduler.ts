@@ -95,6 +95,8 @@ export type SchedulerDone<T = unknown> =
 export interface ThreadStorePort {
 	load(): readonly ThreadEntry[]
 	save(entries: readonly ThreadEntry[]): void
+	/** Runs `step` while no other run can write the records, so what it reads stands until it saves. */
+	exclusive?<T>(step: () => T): T
 	/** A record just loaded was taken as it stands, so it is not this run's change to write. */
 	seen?(entry: ThreadEntry): void
 	/** Let go of the records that still name this run, changing nothing else in them. */
@@ -416,8 +418,12 @@ export class ThreadScheduler {
 	 * again. A Git folder is no exception: a thread that carries on stays in the folder it was in.
 	 */
 	private sharedHolder(entry: ThreadEntry): ThreadEntry | undefined {
-		if (entry.worktree) return undefined
-		return this.all().find(
+		return entry.worktree ? undefined : this.holdersOf(entry)[0]
+	}
+
+	/** The other threads that may change, in the project folder itself, files this one would. */
+	private holdersOf(entry: ThreadEntry): ThreadEntry[] {
+		return this.all().filter(
 			(other) =>
 				other.name !== entry.name &&
 				HOLDING.has(other.status) &&
@@ -585,19 +591,12 @@ export class ThreadScheduler {
 				continue
 			}
 			// The same-files rule.
-			const holders = this.all().filter(
-				(other) =>
-					other.name !== entry.name &&
-					HOLDING.has(other.status) &&
-					!other.worktree &&
-					pathsOverlap(entry.paths, other.paths),
-			)
+			const holders = this.holdersOf(entry)
 			let worktree = false
 			if (holders.length > 0) {
 				if (await this.ports.isGit()) worktree = true
 				else {
-					entry.waitingOn = holders.map((holder) => holder.name)
-					entry.waitReason = 'files'
+					this.waitForFiles(entry, holders)
 					continue
 				}
 			}
@@ -612,10 +611,46 @@ export class ThreadScheduler {
 				entry.waitReason = undefined
 				continue
 			}
+			if (!worktree && !entry.worktree) {
+				const taken = this.takeFiles(entry)
+				// Another run changed this thread meanwhile: what it saved stands.
+				if (taken === 'changed') continue
+				if (taken !== 'taken') {
+					if (await this.ports.isGit()) worktree = true
+					else {
+						this.waitForFiles(entry, taken)
+						continue
+					}
+				}
+			}
 			await this.launch(entry, { worktree, resume: false })
 		}
 		this.persist()
 		this.armLimitTimer()
+	}
+
+	private waitForFiles(entry: ThreadEntry, holders: readonly ThreadEntry[]): void {
+		entry.waitingOn = holders.map((holder) => holder.name)
+		entry.waitReason = 'files'
+	}
+
+	/**
+	 * Marks a queued thread as working in the project folder, unless a thread another run started
+	 * meanwhile has its files: one step under the records' lock, so two runs cannot both have them.
+	 */
+	private takeFiles(entry: ThreadEntry): 'taken' | 'changed' | readonly ThreadEntry[] {
+		const take = () => {
+			this.sync()
+			if (this.entries.get(entry.name) !== entry) return 'changed'
+			const holders = this.holdersOf(entry)
+			if (holders.length > 0) return holders
+			entry.status = 'running'
+			this.claim(entry)
+			this.touch(entry)
+			this.persist()
+			return 'taken'
+		}
+		return this.ports.store.exclusive ? this.ports.store.exclusive(take) : take()
 	}
 
 	/** A limit with no known end is still a limit: nothing new starts until the person continues. */
@@ -951,6 +986,8 @@ export class ThreadScheduler {
 	 */
 	admitPerson(name: string): Promise<SchedulerDone<{ readonly restore: () => void }>> {
 		return this.serial(async () => {
+			// Another window may have given this thread's files to a later one.
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
 			const refusal = this.personRefusal(entry)
