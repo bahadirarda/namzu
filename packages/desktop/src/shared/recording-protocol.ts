@@ -83,6 +83,7 @@ export type RecordingPauseReason =
 	| 'secure-field'
 	| 'protected-screen'
 	| 'denied-app'
+	| 'denied-unread'
 	| 'lock'
 	| 'sleep'
 
@@ -226,6 +227,7 @@ export type PillNote =
 	| 'screenshots-failing'
 	| 'secure-field'
 	| 'denied-app'
+	| 'denied-unread'
 	| 'no-microphone'
 	| 'limit'
 
@@ -299,6 +301,7 @@ export const RECORDING_WORDS = {
 	typingNotRecorded: "Typing in this window isn't recorded.",
 	screenshotsFailing: 'Screenshots are failing.',
 	deniedApp: 'A denied app is showing: not recorded.',
+	deniedUnread: 'Namzu cannot read your Denied apps list: not recorded.',
 	listeningMissing: 'Download listening in Settings to use your voice.',
 	warning:
 		"Don't type passwords or secrets, and don't show private conversations or sensitive information while recording.",

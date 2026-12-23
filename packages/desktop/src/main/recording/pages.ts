@@ -148,7 +148,7 @@ button.note{background:none;border:0;padding:0;text-align:left;text-decoration:u
 <script>
 const $=(id)=>document.getElementById(id);
 const clock=(ms)=>{const s=Math.max(0,Math.floor(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
-const NOTES={'narration-disconnected':${JSON.stringify(RECORDING_WORDS.narrationDisconnected)},'typing-not-recorded':${JSON.stringify(RECORDING_WORDS.typingNotRecorded)},'screenshots-failing':${JSON.stringify(RECORDING_WORDS.screenshotsFailing)},'secure-field':'Paused while a password field is in use.','denied-app':${JSON.stringify(RECORDING_WORDS.deniedApp)},'no-microphone':'No microphone: recording without voice.','limit':${JSON.stringify(RECORDING_WORDS.limitReached)}};
+const NOTES={'narration-disconnected':${JSON.stringify(RECORDING_WORDS.narrationDisconnected)},'typing-not-recorded':${JSON.stringify(RECORDING_WORDS.typingNotRecorded)},'screenshots-failing':${JSON.stringify(RECORDING_WORDS.screenshotsFailing)},'secure-field':'Paused while a password field is in use.','denied-app':${JSON.stringify(RECORDING_WORDS.deniedApp)},'denied-unread':${JSON.stringify(RECORDING_WORDS.deniedUnread)},'no-microphone':'No microphone: recording without voice.','limit':${JSON.stringify(RECORDING_WORDS.limitReached)}};
 let view=null;
 function draw(v){
   view=v;const s=v.state;

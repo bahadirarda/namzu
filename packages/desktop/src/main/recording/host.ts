@@ -170,9 +170,11 @@ export class RecordingHost {
 		return {
 			hidden: async () => {
 				const answer = await kept.check()
+				// A list that was never read is no empty list: nothing is kept until it is.
+				if (kept.unreadable) return 'unread'
 				return answer.app !== undefined || answer.unknown === true
 			},
-			lists: (program) => kept.lists(program),
+			lists: (program) => (kept.unreadable ? 'unread' : kept.lists(program)),
 			close: () => kept.close(),
 		}
 	}

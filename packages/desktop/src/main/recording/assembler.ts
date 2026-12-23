@@ -59,6 +59,8 @@ export interface CapturedFrame {
 	black: boolean
 	/** Not taken or not kept for the Denied apps list; `black` is true with it. */
 	listed?: true
+	/** Not taken or not kept because that list could not be read; `black` is true with it. */
+	unread?: true
 }
 
 export interface FrameSource {
@@ -71,6 +73,7 @@ export type AssemblerNote =
 	| 'screenshots-failing'
 	| 'secure-field'
 	| 'denied-app'
+	| 'denied-unread'
 
 export interface AssemblerOptions {
 	/** Monotonic milliseconds. */
@@ -83,7 +86,7 @@ export interface AssemblerOptions {
 	/** Told when the pill should say something once. */
 	note?: (note: AssemblerNote) => void
 	/** Whether this program is on the Denied apps list: nothing done in it is recorded. */
-	listed?: (program: string) => boolean
+	listed?: (program: string) => boolean | 'unread'
 }
 
 interface PendingText {
@@ -221,11 +224,18 @@ export class RecordingAssembler {
 
 	private hearOne(event: WatchedEvent): void {
 		const now = this.options.clock()
-		const listed = event.process !== undefined && this.options.listed?.(event.process) === true
+		const answer = event.process !== undefined ? this.options.listed?.(event.process) : undefined
+		const listed = answer === true || answer === 'unread'
 		const denied = listed || isDeniedWindow(event)
+		const why = answer === 'unread' ? 'denied-unread' : listed ? 'denied-app' : 'secure-field'
 		if (this.paused) {
 			// Only a way out of a secure pause is read while paused.
-			if (this.pauseReason !== 'secure-field' && this.pauseReason !== 'denied-app') return
+			if (
+				this.pauseReason !== 'secure-field' &&
+				this.pauseReason !== 'denied-app' &&
+				this.pauseReason !== 'denied-unread'
+			)
+				return
 			const leaves =
 				(event.kind === 'app' && !denied) || (event.kind === 'focus' && !event.secure && !denied)
 			if (!leaves) return
@@ -234,9 +244,9 @@ export class RecordingAssembler {
 		}
 		if (event.secure || denied) {
 			this.pendingText.clear()
-			this.pause(listed ? 'denied-app' : 'secure-field')
+			this.pause(why)
 			this.deniedUntilApp = denied
-			this.options.note?.(listed ? 'denied-app' : 'secure-field')
+			this.options.note?.(why)
 			return
 		}
 		if (event.kind !== 'app') this.controlsSeen = true
@@ -364,8 +374,7 @@ export class RecordingAssembler {
 		this.pauseReason = reason
 		this.pendingFrameAt = undefined
 		this.forced = undefined
-		if (reason === 'secure-field' || reason === 'protected-screen' || reason === 'denied-app')
-			this.cutCounts.paused++
+		if (reason !== 'user' && reason !== 'lock' && reason !== 'sleep') this.cutCounts.paused++
 		this.events.push({ t: this.elapsed(), type: 'paused', reason })
 	}
 
@@ -454,9 +463,13 @@ export class RecordingAssembler {
 				if (!this.blackRun) {
 					this.blackRun = true
 					this.cutCounts.paused++
-					const reason = frame.listed ? 'denied-app' : 'protected-screen'
-					this.events.push({ t: this.elapsed(), type: 'paused', reason })
-					if (frame.listed) this.options.note?.('denied-app')
+					const why = frame.listed ? 'denied-app' : frame.unread ? 'denied-unread' : undefined
+					this.events.push({
+						t: this.elapsed(),
+						type: 'paused',
+						reason: why ?? 'protected-screen',
+					})
+					if (why) this.options.note?.(why)
 				}
 				return
 			}

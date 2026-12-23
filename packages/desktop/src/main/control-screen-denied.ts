@@ -131,6 +131,11 @@ export class ControlScreenDenied {
 		}
 	}
 
+	/** The latest read of the list failed: what is on it now cannot be told. */
+	get unreadable(): boolean {
+		return this.failed
+	}
+
 	/** Whether an application is on the list as last read. */
 	lists(app: string): boolean {
 		const window = { app, bounds: { x: 0, y: 0, width: 0, height: 0 } }

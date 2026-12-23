@@ -170,7 +170,7 @@ export class RecordingSession {
 			voice: this.voice,
 			id: deps.nextId(),
 			note: (note) => this.onAssemblerNote(note),
-			...(deps.denied ? { listed: (program) => deps.denied?.lists(program) === true } : {}),
+			...(deps.denied ? { listed: (program) => deps.denied?.lists(program) ?? false } : {}),
 		})
 		this.startedWall = deps.wall()
 		try {

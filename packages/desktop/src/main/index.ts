@@ -2859,10 +2859,18 @@ const recording = new RecordingHost({
 			windows.entries().find(([, window]) => window.webContents.id === contents) ?? []
 		const shown = workspace.snapshot().windows.find((window) => window.id === windowId)
 		const projects = operator.listProjects().filter((project) => project.trusted && !project.palId)
+		// The pane the recording was started from: what its window says a new conversation there
+		// would be in, a draft included, or else its focused group. Another group's project only
+		// where neither names one that can be read.
+		const groups = workspaceGroups(shown?.root ?? null)
+		const focused = groups.find((group) => group.id === shown?.focusedGroupId)
 		const projectId =
-			workspaceGroups(shown?.root ?? null)
-				.map((group) => operator.projectOfConversation(group.activeTabId))
-				.find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
+			[
+				quickDestinations.get(windowId ?? ''),
+				...[...(focused ? [focused] : []), ...groups].map((group) =>
+					operator.projectOfConversation(group.activeTabId),
+				),
+			].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
 		return projectId ? projectDeniedApps(operator, projectId) : undefined
 	},
 })
