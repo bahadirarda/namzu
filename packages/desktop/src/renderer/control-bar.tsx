@@ -1132,9 +1132,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					<section className="control-note" aria-label="Other screens">
 						<h2>Share your other screens too?</h2>
 						<p>
-							You have {state?.screens} screens. With all of them shared, the one you are working on
-							is sent large and the others as small pictures, so your other screens are sent to
-							ChatGPT too.
+							{`You have ${state?.screens} screens. With all of them shared, the one you are working on is sent large and the others as small pictures, so your other screens are sent to ChatGPT too.`}
 						</p>
 						<div className="control-choices">
 							<button type="button" onClick={() => setAskScreens(undefined)}>

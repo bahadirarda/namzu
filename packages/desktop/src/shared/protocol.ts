@@ -815,7 +815,7 @@ export interface ProviderView {
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
 	canSignIn?: boolean
-	/** Claude and ChatGPT rows: whether Namzu holds a sign-in of its own that can be removed here. */
+	/** Subscription rows: whether Namzu holds a sign-in of its own that can be removed here. */
 	ownSignIn?: boolean
 	id: string
 	label: string
