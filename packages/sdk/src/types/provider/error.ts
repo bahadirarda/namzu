@@ -46,6 +46,11 @@ export interface ProviderErrorInfo {
 	 * anew. Absent: nothing of the attempt is known to outlast it.
 	 */
 	readonly replayRisk?: 'hosted_tool' | 'shown_text'
+	/**
+	 * Part of the reply had arrived when the attempt was cut, so the service was reached. Said apart
+	 * from `replayRisk`, which names only the gravest thing a second request would repeat.
+	 */
+	readonly textShown?: true
 }
 
 export interface ProviderRequestErrorInit extends ProviderErrorInfo {

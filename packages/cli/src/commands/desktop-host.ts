@@ -1007,6 +1007,8 @@ function historyWork(
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
 				turn.failure = undefined
+				// A new attempt: a refusal in the one before says nothing about who answers this one.
+				turn.refusals = undefined
 			} else if (record.type === 'turn_failed') {
 				// Only a turn that paused can be left behind by choice. One closed before it paused or
 				// ended lost the process that ran it.

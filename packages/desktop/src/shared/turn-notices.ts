@@ -60,6 +60,8 @@ export function readRefusalStep(value: unknown): RefusalStep | undefined {
 
 export type TurnNotice =
 	| { sessionId: string; kind: 'refusal'; turnId?: string; step: RefusalStep }
+	/** A turn is being asked again. */
+	| { sessionId: string; kind: 'attempt'; turnId?: string }
 	| { sessionId: string; kind: 'saving'; saving: SavingState }
 
 export function readEngineTurnNotice(value: unknown): TurnNotice | undefined {
@@ -67,6 +69,10 @@ export function readEngineTurnNotice(value: unknown): TurnNotice | undefined {
 	const source = value as Record<string, unknown>
 	const sessionId = name(source.sessionId)
 	if (!sessionId) return undefined
+	if (source.kind === 'attempt') {
+		const turnId = name(source.turnId)
+		return { sessionId, kind: 'attempt', ...(turnId ? { turnId } : {}) }
+	}
 	if (source.kind === 'refusal') {
 		const step = readRefusalStep(source)
 		const turnId = name(source.turnId)

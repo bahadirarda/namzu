@@ -1,6 +1,6 @@
 /**
  * What happened to a reply that no session update says: the model declined and what was done about
- * it, and whether the conversation is being saved. Sent beside the updates, because an app that
+ * it, that the turn is being asked again, and whether the conversation is being saved. Sent beside the updates, because an app that
  * does not know a notification ignores it, while an update of a kind it does not know would not be.
  * The desktop half is `packages/desktop/src/shared/turn-notices.ts`.
  */
@@ -17,6 +17,8 @@ export function turnNoticeOf(event: SessionEvent): Record<string, unknown> | und
 			model: event.model,
 			...(event.fallbackModel === undefined ? {} : { fallbackModel: event.fallbackModel }),
 		}
+	// A new attempt at a turn: what the models declined in the one before says nothing about it.
+	if (event.type === 'turn_resuming') return { kind: 'attempt', turnId: event.turnId }
 	if (event.type === 'session_log_degraded')
 		return {
 			kind: 'saving',

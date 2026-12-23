@@ -425,7 +425,7 @@ export function toAcpTurnFailure(source: {
 		...(typeof providerId === 'string' ? { providerId } : {}),
 		...(typeof status === 'number' ? { status } : {}),
 		// The service was reached and had begun to answer: what broke is the line, part way.
-		...(provider?.kind === 'network' && provider.replayRisk === 'shown_text'
+		...(provider?.kind === 'network' && (provider.textShown || provider.replayRisk === 'shown_text')
 			? { cutOff: true as const }
 			: {}),
 		retryable: source.failure?.retryable === true,

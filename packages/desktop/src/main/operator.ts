@@ -15457,7 +15457,7 @@ export class Operator {
 					: {
 							kind: 'model-refusal',
 							sessionId,
-							step: notice.step,
+							...(notice.kind === 'refusal' ? { step: notice.step } : {}),
 							...(notice.turnId ? { turnId: notice.turnId } : {}),
 						},
 			)

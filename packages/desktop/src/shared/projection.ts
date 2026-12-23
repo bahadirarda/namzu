@@ -1193,7 +1193,10 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			...thread,
 			turns: {
 				...thread.turns,
-				[turn]: { ...state, refusal: foldRefusal(state?.refusal, event.step) },
+				[turn]: {
+					...state,
+					refusal: event.step && foldRefusal(state?.refusal, event.step),
+				},
 			},
 		}
 	}
@@ -1246,6 +1249,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
+					refusal: undefined,
 					// A new attempt: its clock starts here, with none of the earlier waits in it.
 					...(at === undefined
 						? {}

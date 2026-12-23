@@ -297,7 +297,7 @@ function copyFor(
 				}
 			}
 			// Part of the reply arrived, so the service was reached: the line broke under it.
-			if (event.providerError?.replayRisk === 'shown_text') {
+			if (event.providerError?.textShown || event.providerError?.replayRisk === 'shown_text') {
 				return {
 					what: `The connection to ${name} was lost, so the reply did not finish.`,
 					next: localAt

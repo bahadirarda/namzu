@@ -1422,7 +1422,8 @@ export type DesktopEvent = (
 			kind: 'model-refusal'
 			sessionId: string
 			turnId?: string
-			step: import('./turn-notices.js').RefusalStep
+			/** Absent when the turn is asked again: the refusals of the attempt before are dropped. */
+			step?: import('./turn-notices.js').RefusalStep
 	  }
 	| { kind: 'saving'; sessionId: string; saving: import('./turn-notices.js').SavingState }
 	/** What the model saw after a computer action, small, with where a click landed. */

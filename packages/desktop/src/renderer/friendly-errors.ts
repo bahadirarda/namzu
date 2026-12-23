@@ -494,7 +494,9 @@ export function describeFailure(
 				return withDetails(
 					{
 						kind: 'timeout',
-						text: `No data arrived from ${name} in time, so the reply did not finish. Try again.`,
+						text: cause.failure?.cutOff
+							? `No data arrived from ${name} in time. Try again.`
+							: `No data arrived from ${name} in time, so the reply did not finish. Try again.`,
 						actions: ['try-again'],
 					},
 					message,
@@ -504,7 +506,8 @@ export function describeFailure(
 				return withDetails(
 					{
 						kind: 'connection',
-						text: `The connection to ${name} was lost, so the reply did not finish. Try again.`,
+						// That the reply stopped short is said under the reply itself.
+						text: `The connection to ${name} was lost. Try again.`,
 						actions: ['try-again'],
 					},
 					message,
