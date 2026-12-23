@@ -2,13 +2,14 @@
  * A conversation whose reply belongs to another window.
  *
  * A turn holds its conversation under a lease that names the process running
- * it. When that process is gone the lease is not given back; it lapses on its
- * own after a few minutes. Until then a message sent from here is refused as
- * "a reply is still running", and the advice that fits a reply of this window
- * (stop it with Esc) does nothing, because the reply is not this window's.
+ * it. A message sent from here meanwhile is refused as "a reply is still
+ * running", and the advice that fits a reply of this window (stop it with Esc)
+ * does nothing, because the reply is not this window's. A holder of this machine
+ * whose process is gone holds nothing; one that cannot be checked from here (a
+ * container, another machine) lapses on its own after a few minutes.
  */
 
-import { type SessionLease, currentPlace, parseTurnHolder } from '@namzu/sdk'
+import { type SessionLease, currentPlace, isLeaseLive, parseTurnHolder } from '@namzu/sdk'
 
 /**
  * Whether a turn's lease holder (`namzu:<pid>:<turn>@<place>`) names this very process: the same
@@ -23,7 +24,7 @@ function isOwnHolder(holder: string, ownProcess: number, place: string): boolean
 
 /**
  * Whole minutes (at least one, rounded up) until the lease of another process
- * lapses, or `undefined` when the lease is gone, lapsed, or this process's own.
+ * lapses, or `undefined` when nothing holds it or this process does.
  */
 export function minutesUntilFree(
 	lease: Pick<SessionLease, 'holder' | 'expiresAt'> | null | undefined,
@@ -31,7 +32,7 @@ export function minutesUntilFree(
 	ownProcess: number = process.pid,
 	place: string = currentPlace(),
 ): number | undefined {
-	if (!lease || lease.expiresAt <= now) return undefined
+	if (!lease || !isLeaseLive(lease, now)) return undefined
 	if (isOwnHolder(lease.holder, ownProcess, place)) return undefined
 	return Math.max(1, Math.ceil((lease.expiresAt - now) / 60_000))
 }

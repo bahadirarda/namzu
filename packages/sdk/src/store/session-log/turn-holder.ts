@@ -7,8 +7,8 @@ import { hostname } from 'node:os'
  *
  * A process id is valid only where it was issued. The place says where: a short token for the
  * machine's host name and, on Linux, the process-id namespace and the machine's own identity. A reader may take a dead process
- * id as proof that the holder is gone only when its own place is the same. A holder written
- * before the place existed ends at the turn id and carries no place.
+ * id as proof that the holder is gone only when its own place is the same ({@link holderProcessIsGone}).
+ * A holder written before the place existed ends at the turn id and carries no place.
  */
 
 /** The lengths and shape of the place token: the first 12 hex characters of a SHA-256. */
@@ -92,4 +92,32 @@ export function parseTurnHolder(holder: string): ParsedTurnHolder | null {
 	}
 	if (turnId === '') return null
 	return place === undefined ? { pid, turnId } : { pid, turnId, place }
+}
+
+/**
+ * Whether the process a holder names is provably not running: a turn-shaped name, issued in this
+ * place, whose process id no process here has. Nothing else is proof. A holder with no place
+ * (written by an older version), one from another place (another machine, a container, a second
+ * system sharing the folder), another writer's kind of name, this process's own id, an id some
+ * process has again, and one this process may not signal all read as still there, and only the
+ * lease's own expiry frees them.
+ */
+export function holderProcessIsGone(
+	holder: string,
+	processExists: (pid: number) => boolean = hasProcess,
+): boolean {
+	const parsed = parseTurnHolder(holder)
+	if (!parsed || parsed.place === undefined || parsed.place !== currentPlace()) return false
+	if (parsed.pid <= 0 || parsed.pid === process.pid) return false
+	return !processExists(parsed.pid)
+}
+
+function hasProcess(pid: number): boolean {
+	try {
+		process.kill(pid, 0)
+		return true
+	} catch (error) {
+		// Only "no such process" is proof. EPERM means it exists and is not ours.
+		return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+	}
 }
