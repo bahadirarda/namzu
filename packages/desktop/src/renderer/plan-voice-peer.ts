@@ -739,10 +739,18 @@ export class PlanVoicePeer {
 			)
 		} catch {
 			// A chosen microphone that is listed and cannot be opened does not end voice: the default
-			// takes the place of one that no longer works. One that works is not interrupted.
+			// takes its place, also from another one that works, which the person chose away from.
+			const system = current?.chosen ? await wantedMicrophone() : undefined
 			const fallback =
-				current?.chosen && (ended || track.muted)
-					? await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS).catch(() => undefined)
+				current?.chosen &&
+				(ended || track.muted || (!!system && before !== undefined && before !== system.key))
+					? await navigator.mediaDevices
+							.getUserMedia(
+								system?.deviceId
+									? deviceConstraints(CAPTURE_CONSTRAINTS, system.deviceId)
+									: CAPTURE_CONSTRAINTS,
+							)
+							.catch(() => undefined)
 					: undefined
 			if (!fallback) return again(MICROPHONE_RETRY_MS)
 			stream = fallback

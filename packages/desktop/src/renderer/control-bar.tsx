@@ -1026,7 +1026,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								{state?.fullAccess && ' Full access is on. Spoken tasks can run immediately.'}
 							</p>
 							<div className="control-choices">
-								<button type="button" onClick={() => setOfferShare(false)}>
+								<button
+									type="button"
+									onClick={() => {
+										setOfferShare(false)
+										api.voiceShareDeclined?.()
+									}}
+								>
 									Not now
 								</button>
 								<button

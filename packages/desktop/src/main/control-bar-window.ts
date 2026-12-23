@@ -220,7 +220,7 @@ interface ControlOptions {
 	/** Whether the person last chose subscription voice with the screen, and where a share keeps it.
 	 * A start of the microphone alone says nothing about it. */
 	voiceShares?(): boolean
-	rememberVoiceShares?(): void
+	rememberVoiceShares?(shares: boolean): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
 	voiceHealth?(
@@ -662,7 +662,7 @@ export class ControlBar {
 				p.sharedTaskTarget?.current()
 			)
 			if (ready) {
-				options.rememberVoiceShares?.()
+				options.rememberVoiceShares?.(true)
 				p.sharedReady = shared
 				p.reconnect = undefined
 				p.recap?.resumed()
@@ -836,6 +836,7 @@ export class ControlBar {
 			})
 		})
 		call('voice-audio', (p, data) => p.voice.push(data))
+		on('voice-share-declined', () => options.rememberVoiceShares?.(false))
 		on('voice-ask-taken', (_p, id) => {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
 		})

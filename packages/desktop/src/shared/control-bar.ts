@@ -98,6 +98,8 @@ export interface ControlBarApi
 	history?(): void
 	/** The `voiceAsked` request is being acted on. */
 	voiceAskTaken?(id: number): void
+	/** The person turned down the screen share voice offered: the next start does not share. */
+	voiceShareDeclined?(): void
 }
 
 declare global {

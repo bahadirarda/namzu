@@ -50,6 +50,7 @@ const panel: ControlBarApi = {
 	settings: () => ipcRenderer.send('control-bar:settings'),
 	history: () => ipcRenderer.send('control-bar:history'),
 	voiceAskTaken: (id) => ipcRenderer.send('control-bar:voice-ask-taken', id),
+	voiceShareDeclined: () => ipcRenderer.send('control-bar:voice-share-declined'),
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),
 	onPlanProgress: (listener) => listen('control-bar:plan-progress', listener),

@@ -3716,12 +3716,12 @@ function register(): void {
 			}
 		},
 		voiceShares: () => settingsStore.get().screenTaskVoiceShares === true,
-		rememberVoiceShares: () => {
-			if (settingsStore.get().screenTaskVoiceShares === true) return
+		rememberVoiceShares: (shares) => {
+			if ((settingsStore.get().screenTaskVoiceShares === true) === shares) return
 			try {
-				settingsStore.set({ screenTaskVoiceShares: true })
+				settingsStore.set({ screenTaskVoiceShares: shares })
 			} catch (error) {
-				// Unsaved, the next start is the microphone alone and offers no more than that.
+				// Unsaved, the next start goes by the choice before.
 				diagnostics.record('ipc_failed', { operation: 'voiceShares', error })
 			}
 		},
