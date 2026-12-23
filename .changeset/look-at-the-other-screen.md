@@ -9,4 +9,4 @@ Screen control can use a second display on macOS and Windows. A screenshot names
 
 For host authors (`@namzu/sdk`, all additive): `ComputerUseCapabilities.displays`, `ComputerUseHost.listDisplays()`, `DisplayInfo.name`, an optional `display` on screenshot and pointer actions, and a third `display` argument on `captureRegion`.
 
-On Windows with the default driver backend the choice is offered only where the native helper is named (`NAMZU_NATIVE_HELPER`, as the desktop app sets it). On macOS the helper has to be rebuilt to give displays their own names; an older one lists them as "Display 1", "Display 2".
+On Windows the default driver shows the primary display only, so the others are shown and clicked by the native helper, or by PowerShell without one. A terminal user who has no helper yet gets it downloaded once at the first screenshot, as when the driver is unavailable. On macOS, making another display the primary one during a session no longer leaves clicks on the old display's scale. On macOS the helper has to be rebuilt to give displays their own names; an older one lists them as "Display 1", "Display 2".

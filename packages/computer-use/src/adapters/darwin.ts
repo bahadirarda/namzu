@@ -362,7 +362,6 @@ export class DarwinAdapter implements Adapter {
 		note?: string,
 		private readonly onPointer?: (point: MacPointer) => void,
 		private readonly verifyPointerOwner = false,
-		private readonly liveAx?: MacA11yHandle,
 	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
@@ -499,7 +498,6 @@ export class DarwinAdapter implements Adapter {
 			note,
 			options.onPointer,
 			options.verifyPointerOwner,
-			options.verifyPointerOwner && surface ? options.ax : undefined,
 		)
 		if (surface) adapter.displayHost = options.ax?.host
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
@@ -586,8 +584,11 @@ export class DarwinAdapter implements Adapter {
 
 	/** The main display in physical pixels (the capture's), with pixels per point. */
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const { logical } = await this.readGeometry()
-		const scaleFactor = await this.scale()
+		const main = await this.readGeometry()
+		const { logical } = main
+		const scaleFactor = this.displayHost
+			? main.scaleFactor
+			: (this.pixelsPerPoint ?? main.scaleFactor)
 		return {
 			width: Math.round(logical.width * scaleFactor),
 			height: Math.round(logical.height * scaleFactor),
@@ -603,7 +604,7 @@ export class DarwinAdapter implements Adapter {
 		const listed = (await this.displayHost?.listDisplays()) ?? []
 		const scale = listed.find((display) => display.primary)?.scale
 		if (!scale) throw new Error('DarwinAdapter: the helper lists no primary display')
-		this.pixelsPerPoint ??= scale
+		this.pixelsPerPoint = scale
 		return listed.map((display) => ({
 			id: display.primary ? MAIN_DISPLAY : display.id,
 			...display.bounds,
@@ -625,10 +626,25 @@ export class DarwinAdapter implements Adapter {
 		return id === undefined || id === MAIN_DISPLAY ? { x: 0, y: 0 } : this.displayNamed(id)
 	}
 
-	/** The main display in pixels and in points, read once; a failed read is retried next time. */
-	private readGeometry(): Promise<MainDisplay> {
+	/**
+	 * The main display as the helper has it now, or undefined without one. It answers at once and
+	 * follows a change of the main display, so what it says is never kept.
+	 */
+	private async mainNow(): Promise<MainDisplay | undefined> {
+		return this.displayHost
+			? primaryBackingDisplay(this.displayHost).catch(() => undefined)
+			: undefined
+	}
+
+	/**
+	 * The main display in pixels and in points. Without the helper the system's report is slow, so it
+	 * is read once; a failed read is retried next time.
+	 */
+	private async readGeometry(): Promise<MainDisplay> {
+		const now = await this.mainNow()
+		if (now) return now
 		if (!this.geometry) {
-			this.geometry = readMainDisplay(this.liveAx).catch((error: unknown) => {
+			this.geometry = readMainDisplay().catch((error: unknown) => {
 				this.geometry = undefined
 				throw error
 			})
@@ -637,8 +653,9 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	private async scale(): Promise<number> {
-		if (this.pixelsPerPoint !== undefined) return this.pixelsPerPoint
-		return (await this.readGeometry()).scaleFactor
+		const now = await this.mainNow()
+		if (now) return now.scaleFactor
+		return this.pixelsPerPoint ?? (await this.readGeometry()).scaleFactor
 	}
 
 	private async toPoints(pixels: Point): Promise<Point> {
@@ -900,8 +917,10 @@ interface MainDisplay {
 
 /** The helper uses primary backing pixels for all AX bounds. A second
  * display's own scale must never enter that conversion. */
-async function primaryBackingDisplay(ax: MacA11yHandle): Promise<MainDisplay | undefined> {
-	const primary = (await ax.host.listDisplays()).filter((d) => d.primary)
+async function primaryBackingDisplay(
+	host: MacA11yHandle['host'],
+): Promise<MainDisplay | undefined> {
+	const primary = (await host.listDisplays()).filter((d) => d.primary)
 	if (primary.length !== 1 || !primary[0]) return
 	const { scale, bounds } = primary[0]
 	const { width, height } = bounds
@@ -920,11 +939,7 @@ async function primaryBackingDisplay(ax: MacA11yHandle): Promise<MainDisplay | u
 	}
 }
 
-async function readMainDisplay(liveAx?: MacA11yHandle): Promise<MainDisplay> {
-	if (liveAx) {
-		const display = await primaryBackingDisplay(liveAx).catch(() => undefined)
-		if (display) return display
-	}
+async function readMainDisplay(): Promise<MainDisplay> {
 	const result = await runCommandOrThrow('system_profiler', ['-json', 'SPDisplaysDataType'])
 	const parsed = JSON.parse(result.stdout.toString('utf8')) as {
 		SPDisplaysDataType?: readonly {

@@ -152,7 +152,8 @@ export class Win32Adapter {
 		let helper = named
 		let managed = false
 		let managedReason: string | undefined
-		const perAction = async (fallbackReason?: string) => {
+		/** The native helper, else PowerShell: what pictures and acts without the driver. */
+		const perActionAdapter = async (fallbackReason?: string): Promise<Adapter> => {
 			if (!helper && options.helper === undefined && !nativeHelperDisabled(env)) {
 				if (platform === 'win32' && !isWsl(env, platform, probes)) {
 					const managedOptions: ResolveNativeHelperOptions = {
@@ -172,16 +173,14 @@ export class Win32Adapter {
 			if (helper) {
 				const wsl = isWsl(env, platform, probes)
 				try {
-					return guard(
-						await NativeWin32Adapter.create({
-							executable: helper,
-							fallbackReason,
-							env: nativeHelperEnvironment(env, wsl, probes),
-							...(options.captureDir ? { captureDir: options.captureDir } : {}),
-							...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
-							...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
-						}),
-					)
+					return await NativeWin32Adapter.create({
+						executable: helper,
+						fallbackReason,
+						env: nativeHelperEnvironment(env, wsl, probes),
+						...(options.captureDir ? { captureDir: options.captureDir } : {}),
+						...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
+						...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
+					})
 				} catch (error) {
 					// A helper a person named that does not start is an error. The one Namzu fetched
 					// itself is not worth a failed run: PowerShell is the fallback, with the reason.
@@ -189,15 +188,15 @@ export class Win32Adapter {
 					managedReason = error instanceof Error ? error.message : String(error)
 				}
 			}
-			return guard(
-				await Win32PowerShellAdapter.create({
-					env,
-					platform,
-					wslProbes: probes,
-					fallbackReason: [fallbackReason, managedReason].filter(Boolean).join('; ') || undefined,
-				}),
-			)
+			return Win32PowerShellAdapter.create({
+				env,
+				platform,
+				wslProbes: probes,
+				fallbackReason: [fallbackReason, managedReason].filter(Boolean).join('; ') || undefined,
+			})
 		}
+		const perAction = async (fallbackReason?: string) =>
+			guard(await perActionAdapter(fallbackReason))
 		if (backend === 'powershell')
 			return perAction(
 				configured.off
@@ -227,20 +226,9 @@ export class Win32Adapter {
 				...(ladder ? { foreground: ladder } : {}),
 				...(options.presence ? { presence: options.presence } : {}),
 				...(options.a11y ? { a11y: options.a11y } : {}),
-				// The driver pictures the primary display only; the native helper, where one is
-				// named, shows and clicks the others.
-				...(named
-					? {
-							otherDisplays: () =>
-								NativeWin32Adapter.create({
-									executable: named,
-									env: nativeHelperEnvironment(env, wsl, probes),
-									...(options.captureDir ? { captureDir: options.captureDir } : {}),
-									...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
-									...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
-								}),
-						}
-					: {}),
+				// The driver pictures the primary display only; another one is shown and clicked without
+				// it, by what would do everything where there is no driver, started when first asked.
+				otherDisplays: () => perActionAdapter(),
 			}
 			adapter = options.createCuaDriverAdapter
 				? options.createCuaDriverAdapter(adapterOptions)

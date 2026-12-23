@@ -3336,7 +3336,7 @@ export function createComputerUseTool(
 							: 'mouse_move cannot move the OS pointer in window scope; use a click or a display screenshot',
 					)
 				const to = mapPoint(frame, item.to, 'to')
-				return step(() => runHost({ type: 'mouse_move', to }))
+				return step(() => runHost({ type: 'mouse_move', to }, frame))
 			}
 			case 'mouse_click': {
 				if (item.delivery_mode)
