@@ -8440,38 +8440,35 @@ export function App({
 		} else notify('What is in the box stays. Sending it adds a new message.')
 		requestAnimationFrame(() => input.current?.focus())
 	}
-	// One that waits in the list is sent from its row, not as a second copy from here.
-	const renderUnsentAction = (message: ChatMessage) =>
-		thread.queuedItems.some((item) => `live:${item.id}` === message.messageId) ? null : (
-			<MessageActionButton
-				label="Send again"
-				description="Sends this message again."
-				reason={
-					message.attachments?.length
-						? 'Attach the files again from the message box, then send.'
-						: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
-							? 'Wait for this conversation’s active work to finish.'
-							: undefined
-				}
-				onClick={() =>
-					void act(() =>
-						retryReply(message.text, {
-							command: message.command,
-							pasted: pastedWithin(message),
-							// The same message once more, so it keeps its row and its place.
-							id: message.messageId?.startsWith('live:') ? message.messageId.slice(5) : undefined,
-							// The failed words are back in the box of an edit: they still replace.
-							replaces:
-								sessionId && draftsRef.current[sessionId] === message.text
-									? editActive?.messageId
-									: undefined,
-						}),
-					)
-				}
-			>
-				<RefreshIcon aria-hidden="true" />
-			</MessageActionButton>
-		)
+	const renderUnsentAction = (message: ChatMessage) => (
+		<MessageActionButton
+			label="Send again"
+			description="Sends this message again."
+			reason={
+				message.attachments?.length
+					? 'Attach the files again from the message box, then send.'
+					: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
+						? 'Wait for this conversation’s active work to finish.'
+						: undefined
+			}
+			onClick={() =>
+				void act(() =>
+					retryReply(message.text, {
+						command: message.command,
+						pasted: pastedWithin(message),
+						again: true,
+						// The failed words are back in the box of an edit: they still replace.
+						replaces:
+							sessionId && draftsRef.current[sessionId] === message.text
+								? editActive?.messageId
+								: undefined,
+					}),
+				)
+			}
+		>
+			<RefreshIcon aria-hidden="true" />
+		</MessageActionButton>
+	)
 	const renderPromptAction = canForkHere
 		? (message: ChatMessage, userOrdinal: number) => {
 				const { messageId } = message
@@ -8958,6 +8955,15 @@ export function App({
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message || message.state !== 'sending') return
 		const box = message.owner
+		// Its unsent copy is still in the conversation: only the box is put back as it was.
+		if (message.again) {
+			if (message.again.box && !draftsRef.current[box]) {
+				draftsRef.current[box] = message.text
+				setDrafts((all) => ({ ...all, [box]: message.text }))
+			}
+			dropOutgoing(id)
+			return
+		}
 		// The app's main process may already have written these words back.
 		if (
 			(!draftsRef.current[box] || draftsRef.current[box] === message.text) &&
@@ -9476,8 +9482,8 @@ export function App({
 	const retryable = retryableReply(thread)
 	/**
 	 * `command` says the message ran one; transcript text is never read as a new command. `pasted`
-	 * is what of it was pasted. `replaces` names the message an edited one takes the place of, and
-	 * `id` the unsent row that is sent once more.
+	 * is what of it was pasted. `replaces` names the message an edited one takes the place of.
+	 * `again` sends an unsent message once more: from the press it is drawn where it will stand.
 	 */
 	const retryReply = async (
 		prompt: string,
@@ -9485,12 +9491,12 @@ export function App({
 			command,
 			pasted,
 			replaces,
-			id,
+			again,
 		}: {
 			command?: boolean
 			pasted?: { start: number; end: number }[]
 			replaces?: string
-			id?: string | undefined
+			again?: boolean
 		} = {},
 	) => {
 		if (
@@ -9521,10 +9527,46 @@ export function App({
 		setSending((all) => ({ ...all, [target]: true }))
 		follow.current = true
 		transcriptScroll.pinNow()
-		if (id) recordSent(id, Date.now(), { replaces, drawn: true })
+		const echo: OutgoingMessage | undefined = again
+			? {
+					id: crypto.randomUUID(),
+					owner: target,
+					text: prompt,
+					at: Date.now(),
+					attachments: [],
+					...(pasted?.length
+						? {
+								pasted: pasted.map((range) => ({
+									...range,
+									text: prompt.slice(range.start, range.end),
+								})),
+							}
+						: {}),
+					...(command ? { command: true as const } : {}),
+					...(replaces ? { replaces } : {}),
+					state: 'sending',
+					again: { box: draftsRef.current[target] === prompt },
+				}
+			: undefined
+		if (echo) {
+			// Its row is on screen already: it changes place without a second entrance.
+			recordSent(echo.id, echo.at, { replaces, drawn: true })
+			changeOutgoing((all) => [...all, echo])
+			if (echo.again?.box) {
+				// Only what is shown: the saved draft keeps the words until the engine has them.
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		}
 		try {
 			await applyRoute(target, route, autoRouting.active)
+			// Stopped meanwhile: the Stop has already given the message back.
+			if (echo && stoppedSends.current.has(echo.id)) return
 			draftAdmissions.current.set(target, admission)
+			if (echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
+				)
 			await api.send(target, prompt, {
 				...settings,
 				effort: effortToSend(capabilities, settings.effort),
@@ -9532,9 +9574,10 @@ export function App({
 				...(command ? { command: true } : {}),
 				...(pasted?.length ? { pasted } : {}),
 				...(replaces ? { replaces } : {}),
-				...(id ? { submissionId: id } : {}),
+				...(echo ? { submissionId: echo.id } : {}),
 			})
 			submitted = true
+			if (echo) window.setTimeout(() => dropOutgoing(echo.id), 5_000)
 			if (
 				draftsRef.current[target] === prompt &&
 				!admission.restored &&
@@ -9543,6 +9586,10 @@ export function App({
 				draftsRef.current[target] = ''
 				setDrafts((all) => ({ ...all, [target]: '' }))
 			}
+		} catch (failure) {
+			if (!echo) throw failure
+			giveBack(echo.id)
+			if (!stoppedSends.current.has(echo.id)) throw failure
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
 			sendingRef.current.delete(target)
