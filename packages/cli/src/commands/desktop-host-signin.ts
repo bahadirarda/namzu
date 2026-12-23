@@ -214,6 +214,9 @@ export function createProviderSignInMethods(
 					'unsupported-provider-signout',
 					'This provider has no sign-in to remove here.',
 				)
+			// A sign-in still waiting for the browser would store a credential after this one is gone.
+			const waiting = attempts.get(provider)
+			if (waiting) settle(waiting, { state: 'cancelled', reason: 'Sign-in was cancelled.' })
 			try {
 				signOut()
 			} catch {

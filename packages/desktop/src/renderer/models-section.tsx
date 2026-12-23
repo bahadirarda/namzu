@@ -97,6 +97,8 @@ function ProviderRow({
 	const [rejected, setRejected] = useState(false)
 	// Counts replaced sign-ins: what a check said about the one before is dropped.
 	const replaced = useRef(0)
+	// Counts sign-outs: the sign-in control starts over, also after one that finished here.
+	const [signOuts, setSignOuts] = useState(0)
 	const item = useRef<HTMLLIElement>(null)
 	const busy = connections.busy === row.id
 	const anyBusy = connections.busy !== undefined
@@ -192,6 +194,7 @@ function ProviderRow({
 						api.cancelProviderSignIn &&
 						api.completeProviderSignIn && (
 							<ProviderSignIn
+								key={signOuts}
 								api={{
 									startProviderSignIn: api.startProviderSignIn,
 									providerSignInStatus: api.providerSignInStatus,
@@ -206,17 +209,13 @@ function ProviderRow({
 								// again is also how to change accounts. Microsoft's row has Sign out instead.
 								connected={microsoft}
 								{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
-								{...(signedIn && !proxy
-									? {
-											again: true,
-											onStart: () => setOutcome(undefined),
-											onConnected: () => {
-												replaced.current++
-												setRejected(false)
-												setOutcome({ text: 'Signed in.', tone: 'good' })
-											},
-										}
-									: {})}
+								again={signedIn && !proxy}
+								onStart={() => setOutcome(undefined)}
+								onConnected={() => {
+									replaced.current++
+									setRejected(false)
+									setOutcome(proxy ? undefined : { text: 'Signed in.', tone: 'good' })
+								}}
 							/>
 						)}
 					{proxy && (
@@ -267,6 +266,7 @@ function ProviderRow({
 								void connections.signOut(row.id).then((done) => {
 									if (!done) return
 									replaced.current++
+									setSignOuts((count) => count + 1)
 									setRejected(false)
 									setOutcome({ signedOut: true, tone: 'quiet' })
 								})
@@ -351,7 +351,10 @@ function ProviderRow({
 				</SettingsDialog>
 			)}
 			<output className="models-row-result" data-tone={outcome?.tone} aria-live="polite">
-				{outcome?.signedOut ? signedOutWords(row.label, row) : outcome?.text}
+				{/* Said only while Namzu holds no sign-in here: one made since, here or elsewhere, ends it. */}
+				{outcome?.signedOut && !row.ownSignIn && !microsoft
+					? signedOutWords(row.label, row)
+					: outcome?.text}
 			</output>
 		</li>
 	)
