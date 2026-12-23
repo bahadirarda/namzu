@@ -17,6 +17,8 @@ export interface FoundFiles {
  */
 const changed = new Set<(target: string, by: object) => void>()
 
+const NOT_CHANGED = 'The files in your message weren’t changed. Open the conversation again.'
+
 /** Draft ownership is captured before a chooser or file read yields. */
 export function useAttachments(
 	owner: string,
@@ -36,6 +38,8 @@ export function useAttachments(
 			values: {} as Record<string, AttachmentView[]>,
 			revisions: {} as Record<string, number>,
 			reads: new Map<string, { revision: number; promise: Promise<void> }>(),
+			// The read asked for last, also after it ended: an older one never replaces its answer.
+			latest: new Map<string, object>(),
 			pending: new Set<string>(),
 			// Changes to one draft run one after another; a later one waits for the earlier.
 			queued: new Map<string, number>(),
@@ -80,40 +84,49 @@ export function useAttachments(
 			busy: { ...(current.scope === scope ? current.busy : {}), [target]: busy },
 		}))
 	}
+	/**
+	 * Settles once the list shows what main holds, and fails only when main could not be asked. A
+	 * read that was overtaken, by a later read or by a change to the files, follows the newer state;
+	 * one whose hook is gone ends without a word, since nothing shows its answer.
+	 */
 	const reload = useCallback(
 		(target: string): Promise<void> => {
+			if (activeOwner.current?.scope !== scope) return Promise.resolve()
 			const revision = scope.revisions[target] ?? 0
-			if (activeOwner.current?.scope !== scope)
-				return Promise.reject(
-					new Error('This conversation’s attachments changed while loading. Try again.'),
-				)
 			const current = scope.reads.get(target)
 			if (current?.revision === revision) return current.promise
+			const overtaken = () =>
+				scope.latest.get(target) !== read || revision !== (scope.revisions[target] ?? 0)
 			const read: { revision: number; promise: Promise<void> } = {
 				revision,
 				promise: Promise.resolve()
 					.then(() => scope.api.attachments(target))
-					.then((files) => {
-						if (
-							activeOwner.current?.scope !== scope ||
-							scope.reads.get(target) !== read ||
-							revision !== (scope.revisions[target] ?? 0)
-						)
-							throw new Error('This conversation’s attachments changed while loading. Try again.')
-						put(target, files)
-					})
+					.then(
+						(files) => {
+							if (activeOwner.current?.scope !== scope) return
+							if (overtaken()) return reload(target)
+							put(target, files)
+						},
+						(error: unknown) => {
+							if (activeOwner.current?.scope !== scope) return
+							if (overtaken()) return reload(target)
+							throw error
+						},
+					)
 					.finally(() => {
 						if (scope.reads.get(target) === read) scope.reads.delete(target)
 					}),
 			}
 			scope.reads.set(target, read)
+			scope.latest.set(target, read)
 			return read.promise
 		},
 		[put, scope],
 	)
 	useEffect(() => {
 		const heard = (target: string, by: object) => {
-			if (by === scope || scope.values[target] === undefined) return
+			// A read still on its way may have been asked before the change, so it counts too.
+			if (by === scope || (scope.values[target] === undefined && !scope.reads.has(target))) return
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			// A pane that cannot read now reads when it next shows the draft.
 			void reload(target).catch(() => undefined)
@@ -127,7 +140,6 @@ export function useAttachments(
 		if (!connected || !owner) return
 		const lifetime = activeOwner.current
 		let active = true
-		const revision = scope.revisions[owner] ?? 0
 		// Progressive conversation opening starts its explicit reload before this
 		// owner's effect. Share that read so awaiting it confirms admitted files.
 		if (scope.values[owner] === undefined || scope.reads.has(owner))
@@ -137,7 +149,8 @@ export function useAttachments(
 					activeOwner.current === lifetime &&
 					lifetime?.owner === owner &&
 					lifetime.scope === scope &&
-					revision === (scope.revisions[owner] ?? 0)
+					// With a list on screen, a failed second look takes nothing from it.
+					scope.values[owner] === undefined
 				)
 					report.current(error)
 			})
@@ -171,8 +184,7 @@ export function useAttachments(
 		return files
 	}
 	const change = async (target: string, operation: () => Promise<AttachmentView[]>) => {
-		if (activeOwner.current?.scope !== scope)
-			throw new Error('This conversation’s attachments changed. Try again.')
+		if (activeOwner.current?.scope !== scope) throw new Error(NOT_CHANGED)
 		// A drop that arrives while an earlier one is still being prepared waits its turn
 		// instead of being ignored, so every file the person gave is considered.
 		const earlier = scope.tails.get(target)
@@ -181,8 +193,7 @@ export function useAttachments(
 		setBusy(target, true)
 		const run = async () => {
 			if (earlier) await earlier.catch(() => undefined)
-			if (activeOwner.current?.scope !== scope)
-				throw new Error('This conversation’s attachments changed. Try again.')
+			if (activeOwner.current?.scope !== scope) throw new Error(NOT_CHANGED)
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			const files = await operation()
 			// A read can begin while the native chooser is open. Its older result must
@@ -271,10 +282,13 @@ export function useAttachments(
 		},
 		consume: (target: string, ids: string[]) => {
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
-			put(
-				target,
-				(scope.values[target] ?? []).filter((file) => !ids.includes(file.id)),
-			)
+			// A list not read yet stays unread: an empty one here would hide files main still holds.
+			const files = scope.values[target]
+			if (files)
+				put(
+					target,
+					files.filter((file) => !ids.includes(file.id)),
+				)
 		},
 	}
 }

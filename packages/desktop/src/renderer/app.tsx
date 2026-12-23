@@ -4226,7 +4226,7 @@ export function App({
 						activeSession.current === event.sessionId &&
 						navigation.current === generation
 					)
-						showError(failure, 'update the conversation')
+						showError(failure, 'load the attached files')
 				})
 			}
 			if (event.kind === 'prompt' && !event.wake)
@@ -8912,12 +8912,14 @@ export function App({
 			// A fast failure may settle before this admission reply arrives. Read main's
 			// draft after consumption as well as on settlement, so retry files stay visible.
 			void attached.reload(target).catch((failure) => {
+				// A message without files has none that could be missing from the box.
 				if (
+					attachmentIds.length > 0 &&
 					mounted.current &&
 					activeSession.current === target &&
 					navigation.current === generation
 				)
-					showError(failure, 'open the conversation')
+					showError(failure, 'load the attached files')
 			})
 			if (
 				!echo &&
