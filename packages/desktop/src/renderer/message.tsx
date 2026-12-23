@@ -38,6 +38,7 @@ import { useThrottledText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
 import { Button } from './ui/button.js'
 import './message-footer.css'
+import { TurnHeadingContext } from './turn-heading.js'
 import {
 	PreviewCard,
 	PreviewCardCreateHandle,
@@ -338,11 +339,17 @@ export function MessageFooter({
 	focusable?: boolean
 	direction?: MessageTimeRole
 }) {
+	const heading = useContext(TurnHeadingContext)
 	if (!knownMessageTime(time) && !children) return null
 	// A reply's time closes its row, after the buttons; the person's own time leads, before them.
 	const clock = <MessageTime time={time} focusable={focusable} direction={direction} relative />
 	return (
-		<div className="message-footer" data-footer-side={direction === 'sent' ? 'end' : 'start'}>
+		<div
+			className="message-footer"
+			data-footer-side={direction === 'sent' ? 'end' : 'start'}
+			role={heading ? 'group' : undefined}
+			aria-labelledby={heading}
+		>
 			{direction === 'sent' && clock}
 			{children}
 			{direction !== 'sent' && clock}

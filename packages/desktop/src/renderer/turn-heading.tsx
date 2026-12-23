@@ -1,0 +1,38 @@
+import { createContext } from 'react'
+
+/**
+ * The heading of the message being drawn. Its actions are grouped under that name, so a row of
+ * buttons reached by itself still says which message it acts on.
+ */
+export const TurnHeadingContext = createContext<string | undefined>(undefined)
+
+const EXCERPT = 80
+
+/** The first words of a message, short enough to be read as a heading. */
+export function headingExcerpt(text: string): string {
+	const line = text
+		.slice(0, EXCERPT * 4)
+		// The marks a line or a word is dressed in are not words of the message.
+		.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/(\*{1,3})(?=\S)(.*?\S)\1|`+/g, '$2')
+		.replace(/\s+/g, ' ')
+		.trim()
+	if (line.length <= EXCERPT) return line
+	const cut = line.slice(0, EXCERPT)
+	const space = cut.lastIndexOf(' ')
+	return `${cut.slice(0, space > EXCERPT / 2 ? space : EXCERPT)}…`
+}
+
+/**
+ * A heading only a screen reader meets, at the start of each message: who said it and how it
+ * begins, so a conversation can be read and jumped through message by message.
+ */
+export function TurnHeading({ id, who, text = '' }: { id: string; who: string; text?: string }) {
+	const excerpt = headingExcerpt(text)
+	return (
+		<h2 id={id} data-turn-heading="" className="sr-only select-none">
+			{excerpt ? `${who}: ${excerpt}` : who}
+		</h2>
+	)
+}

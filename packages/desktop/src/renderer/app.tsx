@@ -13186,8 +13186,9 @@ export function App({
 											? 'saved'
 											: 'authoritative'
 								}
-								role={pal ? 'region' : undefined}
-								aria-label={pal ? `${pal.name} conversation` : undefined}
+								// biome-ignore lint/a11y/useSemanticElements: the scrolling box is a named region as it stands.
+								role="region"
+								aria-label={pal ? `${pal.name} conversation` : 'Conversation'}
 								tabIndex={pal ? 0 : undefined}
 								ref={transcriptScroll.ref}
 							>

@@ -319,7 +319,8 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.transcript-date-separator:first-child {
+.transcript-date-separator:first-child,
+[data-turn-heading] + .transcript-date-separator:nth-child(2) {
 	margin-top: 24px;
 }
 /* Where the conversation was shortened: a quiet line that stays where it happened. */

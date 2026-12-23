@@ -5,6 +5,7 @@ import {
 	memo,
 	useContext,
 	useEffect,
+	useId,
 	useMemo,
 	useRef,
 	useState,
@@ -45,6 +46,7 @@ import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
+import { ReplyAnnouncement } from './reply-announcement.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { ScheduledResultRow } from './scheduled-results.js'
 import { ThreadCards, startedThreads } from './thread-cards.js'
@@ -88,6 +90,7 @@ import {
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
+import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
@@ -1030,6 +1033,7 @@ const TurnGroupView = memo(function TurnGroupView({
 				: [],
 		)
 	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
+	const headings = useId()
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
 	const footerBelow =
 		!live && (outputs.cards.length > 0 || outputs.chips.loose.length > 0) && clock !== undefined
@@ -1072,18 +1076,24 @@ const TurnGroupView = memo(function TurnGroupView({
 					data-transcript-deferred={deferred && !live ? '' : undefined}
 				>
 					{firstTurn?.wakeRunId && <WorkflowEndLine runId={firstTurn.wakeRunId} />}
-					{columns.map((column) =>
+					{columns.map((column, at) =>
 						column.side === 'user' ? (
-							<Fragment key={column.key}>{column.pieces.map((piece) => piece.node)}</Fragment>
+							<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
+								<PersonHeading id={`${headings}${at}`} column={column} thread={thread} />
+								{column.pieces.map((piece) => piece.node)}
+							</TurnHeadingContext.Provider>
 						) : (
-							<ReplyColumn
-								key={column.key}
-								column={column}
-								thread={thread}
-								actions={actions}
-								clock={clock}
-								footerBelow={footerBelow}
-							/>
+							<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
+								<ReplyColumn
+									column={column}
+									thread={thread}
+									actions={actions}
+									clock={clock}
+									footerBelow={footerBelow}
+									headingId={`${headings}${at}`}
+									replying={live && at === columns.length - 1}
+								/>
+							</TurnHeadingContext.Provider>
 						),
 					)}
 					<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} loose={outputs.chips.loose} />
@@ -1099,15 +1109,19 @@ const TurnGroupView = memo(function TurnGroupView({
 						)}
 					{footerBelow && clockEntry?.kind === 'message' && clockMessage && (
 						<Message from="assistant" className="message assistant turn-clock reply-footer-below">
-							<MessageFooter
-								time={clockMessage.time}
-								direction={timeRoleOf(clockMessage.role)}
-								focusable
+							<TurnHeadingContext.Provider
+								value={`${headings}${columns.reduce((found, column, at) => (column.side === 'assistant' ? at : found), 0)}`}
 							>
-								{clockMessage.text.trim() && replySettled(thread, clockEntry, clockMessage)
-									? actions[entryKey(clockEntry)]
-									: null}
-							</MessageFooter>
+								<MessageFooter
+									time={clockMessage.time}
+									direction={timeRoleOf(clockMessage.role)}
+									focusable
+								>
+									{clockMessage.text.trim() && replySettled(thread, clockEntry, clockMessage)
+										? actions[entryKey(clockEntry)]
+										: null}
+								</MessageFooter>
+							</TurnHeadingContext.Provider>
 						</Message>
 					)}
 					{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.lastTurn)} />}
@@ -1136,7 +1150,7 @@ const TurnGroupView = memo(function TurnGroupView({
 interface ColumnPiece {
 	key: string
 	node: ReactNode
-	/** The reply text this piece draws, when it is one. */
+	/** The message this piece draws, when it is the person's or the reply's own text. */
 	text?: Extract<TimelineEntry, { kind: 'message' }>
 }
 type TranscriptColumn =
@@ -1271,6 +1285,7 @@ function replyColumns({
 		for (const entry of segment.user)
 			push('user', {
 				key: entryKey(entry),
+				...(entry.kind === 'message' ? { text: entry } : {}),
 				node: (
 					<Fragment key={entryKey(entry)}>
 						{entryKey(entry) in separators && (
@@ -1396,6 +1411,23 @@ function replyColumns({
 	return columns
 }
 
+/** The heading over what the person sent: its first words, or that it was files alone. */
+function PersonHeading({
+	id,
+	column,
+	thread,
+}: { id: string; column: TranscriptColumn; thread: ThreadState }) {
+	const messages = column.pieces.flatMap((piece) => {
+		const message = piece.text ? thread.messages[piece.text.index] : undefined
+		return message ? [message] : []
+	})
+	const text = messages.find((message) => message.text.trim())?.text
+	const unsent = messages.some((message) => message.unsent)
+	const files = messages.some((message) => message.attachments?.length)
+	const who = unsent ? 'Not sent' : text ? 'You said' : files ? 'You sent files' : 'You said'
+	return <TurnHeading id={id} who={who} text={text} />
+}
+
 /** One continuous assistant message: the pieces of a reply, with one footer after the last text. */
 function ReplyColumn({
 	column,
@@ -1403,12 +1435,17 @@ function ReplyColumn({
 	actions,
 	clock,
 	footerBelow,
+	headingId,
+	replying,
 }: {
 	column: Extract<TranscriptColumn, { side: 'assistant' }>
 	thread: ThreadState
 	actions: Record<string, ReactNode>
 	clock: ReturnType<typeof replyClock>
 	footerBelow: boolean
+	headingId: string
+	/** The reply is still being written here. */
+	replying: boolean
 }) {
 	const last = [...column.pieces].reverse().find((piece) => {
 		const entry = piece.text
@@ -1419,8 +1456,17 @@ function ReplyColumn({
 	const message = entry ? thread.messages[entry.index] : undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const shown = entry && message && !(footerBelow && clockEntry === entry)
+	// The heading quotes the answer from its start, not the latest part of it.
+	const said = column.pieces.find(
+		(piece) => piece.text && thread.messages[piece.text.index]?.text.trim(),
+	)?.text
 	return (
 		<Message from="assistant" className="message assistant reply-column" data-reply-column="">
+			<TurnHeading
+				id={headingId}
+				who={replying ? 'Namzu is replying' : 'Namzu replied'}
+				text={replying || !said ? undefined : thread.messages[said.index]?.text}
+			/>
 			{column.pieces.map((piece) => piece.node)}
 			{shown && (
 				<MessageFooter
@@ -1827,6 +1873,7 @@ export function Transcript({
 									headerEntries={headerEntries}
 								/>
 								<FailureAnnouncement thread={thread} />
+								{requestObserved && <ReplyAnnouncement thread={thread} />}
 							</>
 						)}
 						{thread.saving && (

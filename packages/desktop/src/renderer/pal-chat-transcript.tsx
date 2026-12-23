@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
@@ -20,6 +20,7 @@ import {
 	useSlowReply,
 	useTranscriptEntryMotion,
 } from './transcript-motion.js'
+import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import './pal-chat-transcript.css'
 
@@ -152,6 +153,7 @@ export function PalChatTranscript({
 	const turnOf = (index: number) =>
 		thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn ?? 0
 	const ref = useRef<HTMLDivElement>(null)
+	const headings = useId()
 	// The conversation as far as the chat draws it: a reply appears once it is whole.
 	const drawn = new Set(rows.map((row) => row.index))
 	const visible: ThreadState = {
@@ -204,6 +206,7 @@ export function PalChatTranscript({
 						</Message>
 					)
 				const { message, index } = item.row
+				const headingId = `${headings}${index}`
 				return (
 					<Message
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
@@ -212,6 +215,11 @@ export function PalChatTranscript({
 						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
+						{/* No words of the message here: the log reads each one out as it arrives. */}
+						<TurnHeading
+							id={headingId}
+							who={message.role === 'user' ? 'You said' : `${name} replied`}
+						/>
 						{message.role === 'user' ? (
 							<MessageContent className="pal-chat-bubble">
 								<PersonText text={message.text} />
@@ -230,21 +238,23 @@ export function PalChatTranscript({
 								<AttachmentList attachments={message.attachments} delivering={message.sending} />
 							</div>
 						)}
-						<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
-							{message.role === 'assistant' &&
-								(!thread.running ||
-									thread.timeline.some(
-										(entry) =>
-											entry.kind === 'message' &&
-											entry.index === index &&
-											(entry.turn !== thread.turn ||
-												thread.turns[entry.turn]?.stopReason !== undefined),
-									)) &&
-								renderMessageAction?.(
-									message,
-									`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
-								)}
-						</MessageFooter>
+						<TurnHeadingContext.Provider value={headingId}>
+							<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
+								{message.role === 'assistant' &&
+									(!thread.running ||
+										thread.timeline.some(
+											(entry) =>
+												entry.kind === 'message' &&
+												entry.index === index &&
+												(entry.turn !== thread.turn ||
+													thread.turns[entry.turn]?.stopReason !== undefined),
+										)) &&
+									renderMessageAction?.(
+										message,
+										`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
+									)}
+							</MessageFooter>
+						</TurnHeadingContext.Provider>
 					</Message>
 				)
 			})}
