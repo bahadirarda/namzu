@@ -645,8 +645,15 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 		timeline: [...thread.timeline, { kind: 'message', index: thread.messages.length, turn }],
 	}
 }
-/** Drops the unsent copies of this text; what the engine never received is not history. */
-export function withoutUnsent(thread: ThreadState, text: string, messageId?: string): ThreadState {
+/**
+ * Drops the unsent copies of this text or this message; what the engine never received is not
+ * history.
+ */
+export function withoutUnsent(
+	thread: ThreadState,
+	text: string | undefined,
+	messageId?: string,
+): ThreadState {
 	const removed = thread.messages.flatMap((message, index) =>
 		message.unsent &&
 		message.role === 'user' &&

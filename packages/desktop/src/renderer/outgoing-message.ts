@@ -39,6 +39,11 @@ export interface OutgoingMessage {
 	state: 'sending' | 'not-sent'
 	/** The window's own part is done: from here the app's main process decides what happened. */
 	handedOver?: true
+	/**
+	 * An unsent message sent once more: its copy stays in the conversation until this one is taken.
+	 * `box` when the message box held its words.
+	 */
+	again?: { box: boolean }
 }
 
 /**
@@ -143,7 +148,8 @@ function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
  * An edited message stands where it will: the exchange it replaces is left out from Enter until the
  * app says it is gone, and is back should the message not be taken. One rule, whatever way the
  * message went: only the one that opens the newest reply stands in for anything, and only for the
- * message right before it. One read into a running reply, or sent after others, only follows.
+ * message right before it. One read into a running reply, or sent after others, only follows; a
+ * reply Namzu began by itself has no opening message, so nothing read into it stands in either.
  */
 function inPlaceOfReplaced(
 	view: ThreadState,
@@ -163,11 +169,17 @@ function inPlaceOfReplaced(
 		else if (!message.unsent && !message.hidden) before = message
 	}
 	if (!own?.messageId || own.unsent || !before) return view
+	if (view.liveInputs.some((input) => `live:${input.id}` === own.messageId)) return view
 	const replaces = record.get(own.messageId)?.replaces
 	if (!replaces || before.messageId !== replaces) return view
 	// Still on its way, or the reply to it is being written.
 	const written = thread.running && newest === thread.turn && !thread.turns[thread.turn]?.retried
-	return own.sending || written ? replaceExchange(view, replaces, own.messageId) : view
+	if (!own.sending && !written) return view
+	const replaced = replaceExchange(view, replaces, own.messageId)
+	// What failed or stopped left with the exchange; the reply before it says nothing of it.
+	return own.sending
+		? { ...replaced, error: undefined, reason: undefined, stopReason: undefined }
+		: replaced
 }
 
 /** Whether the conversation itself shows this message now, sent or waiting. */
@@ -210,6 +222,8 @@ export function withSent(
 	record: SendRecord = sentMessages,
 ): ThreadState {
 	let view = fromPress(thread, record)
+	// A message that waits is drawn in the waiting list alone, where its actions are.
+	for (const item of thread.queuedItems) view = withoutUnsent(view, undefined, `live:${item.id}`)
 	for (const item of outgoing) {
 		if (item.owner !== owner || item.state !== 'sending' || delivered(item, thread)) continue
 		const named = `live:${item.id}`

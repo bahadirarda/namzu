@@ -114,15 +114,16 @@ export function paneSend(
  * that is new since its Enter, is exactly its words and is not another's, so an older page or a
  * longer line of someone else's clears nothing, and the same words sent twice need two rows. A
  * closed thread carries the words on in its new brief, where they have no row: that stands for one
- * message, and only when the brief is new since its Enter (other words than were read then, or a run
- * that began later), never for one an earlier brief merely happens to repeat.
+ * message, and only when the brief is new since its Enter (other words than were read then, or a
+ * conversation that began later), never for one an earlier brief merely happens to repeat.
  */
 export function unresolvedSends(
 	sends: readonly PaneSend[],
 	rows: readonly ChatMessage[],
-	brief?: Pick<AgentTranscriptPage, 'threadWords' | 'startedAt' | 'runStartedAt'>,
+	brief?: Pick<AgentTranscriptPage, 'threadWords' | 'startedAt'>,
 ): PaneSend[] {
-	const began = brief?.runStartedAt ?? brief?.startedAt
+	// A conversation that carries on keeps its brief, so a later run of it says nothing new.
+	const began = brief?.startedAt
 	const inBrief = (send: PaneSend) =>
 		send.text === brief?.threadWords &&
 		((send.carried !== undefined && send.carried !== send.text) ||

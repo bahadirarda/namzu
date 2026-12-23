@@ -826,7 +826,13 @@ function LiveStatus({
 			: undefined
 	const stage = hidden ? liveStatus(thread).stage?.text : undefined
 	const indicator = liveIndicator(thread, { step, stage, slow, now, provider })
-	const words = useStepDwell(indicator.words, indicator.step === true, `${thread.turn}`)
+	// A new work header starts with its own step, so this row does not hold the one before.
+	const first = headerEntries?.[0]
+	const words = useStepDwell(
+		indicator.words,
+		indicator.step === true,
+		`${thread.turn}:${first ? entryKey(first) : ''}`,
+	)
 	const total =
 		sentAt !== undefined ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
 	const elapsed =
