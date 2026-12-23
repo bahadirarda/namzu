@@ -192,6 +192,8 @@ export interface ThreadState {
 	 * A later message clears the notice, never this.
 	 */
 	unsavedSince?: number
+	/** How many parts of this conversation the disk never got. */
+	lostParts?: number
 	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
 	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
@@ -1173,10 +1175,19 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return { ...thread, undo }
 	}
 	if (event.kind === 'saving') {
-		const whole = event.saving.state === 'restored' && !event.saving.dropped
+		const restored = event.saving.state === 'restored'
+		// What was dropped once stays lost, however often saving works again afterwards.
+		const lost =
+			(thread.lostParts ?? 0) +
+			(event.saving.state === 'restored' ? (event.saving.dropped ?? 0) : 0)
+		const whole = restored && !lost
 		return {
 			...thread,
-			saving: event.saving,
+			saving:
+				event.saving.state === 'restored' && lost
+					? { ...event.saving, dropped: lost }
+					: event.saving,
+			...(lost ? { lostParts: lost } : {}),
 			// Only the turn that began to fail can be confirmed whole by this.
 			unsavedSince: !whole
 				? (thread.unsavedSince ?? thread.turn)
