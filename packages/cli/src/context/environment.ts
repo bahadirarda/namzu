@@ -422,10 +422,32 @@ export interface EnvironmentPromptOptions {
 	 * `reminders/environment.ts` and `reminders/mode.ts`).
 	 */
 	readonly stable?: boolean
+	/**
+	 * Leave out what the person can change while a session runs (added folders,
+	 * reply language, why computer use could not start): reminders say those (see
+	 * `reminders/settings.ts`).
+	 */
+	readonly settingsInReminders?: boolean
+}
+
+/** The added folders, in the words the model acts on. */
+export function additionalDirectoriesFact(
+	directories: readonly string[],
+	filesOffered: boolean,
+): string {
+	return `Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${directories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory; do not \`cd\` to reach them.`
+}
+
+export function replyLanguageFact(language: string): string {
+	return `Write your replies, explanations and questions to the person in ${language}. Code, commands, file names and quoted tool output stay as they are.`
+}
+
+export function computerUseFailureFact(failure: string, desktop: boolean): string {
+	return `Computer use is switched on, so it is not off, but it could not start: ${failure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktop ? 'Settings, Tools' : '/config'}.`
 }
 
 const FILE_WRITERS = ['edit', 'write']
-const FILE_TOOLS = ['read', 'grep', 'glob', ...FILE_WRITERS]
+export const FILE_TOOLS: readonly string[] = ['read', 'grep', 'glob', ...FILE_WRITERS]
 
 function hasFileWriter(tools: EnvironmentFacts['tools']): boolean {
 	return FILE_WRITERS.some((name) => toolOnOffer(tools, name))
@@ -547,10 +569,9 @@ export function composeEnvironmentPrompt(
 	const fileWriter = hasFileWriter(facts.tools)
 	// The framing line leads the block, so the facts below are read as facts.
 	const lines = stable ? [] : [FACTS_FRAMING, ...environmentFactLines(facts)]
-	if ((filesOffered || shellOffered) && facts.additionalDirectories?.length) {
-		lines.push(
-			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory; do not \`cd\` to reach them.`,
-		)
+	const settingsHere = options.settingsInReminders !== true
+	if (settingsHere && (filesOffered || shellOffered) && facts.additionalDirectories?.length) {
+		lines.push(additionalDirectoriesFact(facts.additionalDirectories, filesOffered))
 	}
 	if (facts.scratchpadDirectory && !facts.boundary?.sandbox && (shellOffered || fileWriter)) {
 		lines.push(
@@ -558,11 +579,7 @@ export function composeEnvironmentPrompt(
 			`This session has a private scratch folder, named in the environment facts${shellOffered ? ' and available to shell commands as `$NAMZU_SCRATCH`' : ''}${fileWriter ? ', which the file tools can write to without asking' : ''}. Keep temporary files there rather than in the shared temporary folder.`,
 		)
 	}
-	if (facts.language) {
-		lines.push(
-			`Write your replies, explanations and questions to the person in ${facts.language}. Code, commands, file names and quoted tool output stay as they are.`,
-		)
-	}
+	if (settingsHere && facts.language) lines.push(replyLanguageFact(facts.language))
 	if (facts.osVersion && facts.tools?.length !== 0)
 		lines.push(`Host OS version: ${facts.osVersion}.`)
 	if (shellOffered && facts.executionShell) {
@@ -609,10 +626,8 @@ export function composeEnvironmentPrompt(
 	const desktopHost = facts.host === 'desktop'
 	if (computerUseOffer)
 		lines.push(desktopHost ? COMPUTER_USE_OFFER_FACT_DESKTOP : COMPUTER_USE_OFFER_FACT)
-	if (computerUseOffer && facts.computerUseFailure)
-		lines.push(
-			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktopHost ? 'Settings, Tools' : '/config'}.`,
-		)
+	if (settingsHere && computerUseOffer && facts.computerUseFailure)
+		lines.push(computerUseFailureFact(facts.computerUseFailure, desktopHost))
 	if (stable && lines.length > 0) lines.unshift(STABLE_FACTS_FRAMING)
 	return `## Environment\n\n${lines.join('\n')}`
 }

@@ -153,6 +153,8 @@ export interface SessionPromptInput {
 	readonly toolsDeferred: boolean
 	/** See {@link SessionPromptTurn.planInReminders}. */
 	readonly planInReminders?: boolean
+	/** See {@link SessionPromptTurn.settingsInReminders}. */
+	readonly settingsInReminders?: boolean
 	readonly permissionMode?: string | undefined
 	/** The plan file path when the session has a plan mode. */
 	readonly planPath?: string | undefined
@@ -217,6 +219,8 @@ export interface SessionPromptTurn {
 	 * not change when the mode does).
 	 */
 	readonly planInReminders?: boolean
+	/** Reminders say the reply style, so the prefix does not. */
+	readonly settingsInReminders?: boolean
 	readonly permissionMode?: string | undefined
 	readonly extraSystem?: string | undefined
 	readonly systemNote?: string | undefined
@@ -268,6 +272,7 @@ export function sessionPromptInput(
 			: undefined,
 		toolsDeferred,
 		planInReminders: turn.planInReminders,
+		settingsInReminders: turn.settingsInReminders,
 		permissionMode: turn.permissionMode,
 		planPath: facts.planPath,
 		extraSystem: turn.extraSystem,
@@ -329,7 +334,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
 		PLAIN_REPLY_GUIDANCE,
 		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,
-		replyStyleNote(input.outputStyle),
+		input.settingsInReminders ? undefined : replyStyleNote(input.outputStyle),
 		attributionNote(input.attribution),
 		input.browserDesktopRouting,
 		input.browserWebTask,

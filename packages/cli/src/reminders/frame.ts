@@ -24,6 +24,7 @@ export type ReminderKind =
 	| 'mcp-instructions'
 	| 'changed-file'
 	| 'memory-index'
+	| 'session-settings'
 	| 'mode-auto'
 	| 'mode-unattended'
 	| 'mode-strict'
@@ -47,6 +48,7 @@ const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
 	'mcp-instructions',
 	'changed-file',
 	'memory-index',
+	'session-settings',
 	'mode-auto',
 	'mode-unattended',
 	'mode-strict',

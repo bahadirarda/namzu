@@ -14,6 +14,7 @@ import { modeReminders } from './mode.js'
 import { type ModelReminderFacts, modelReminders } from './model.js'
 import { planModeReminders } from './plan-mode.js'
 import type { QuietStretch } from './quiet-stretch.js'
+import { type SessionSettingsFacts, sessionSettingsReminders } from './settings.js'
 import { type SkillListingInput, skillListingReminders } from './skills.js'
 import { taskNudge } from './task-nudge.js'
 
@@ -59,6 +60,12 @@ export interface CliReminderOptions {
 	 * system prompt carries them and no environment reminder is sent.
 	 */
 	readonly environment?: () => EnvironmentReminderFacts
+	/**
+	 * The added folders, reply language and style and the computer's start failure
+	 * as of this request; absent means the system prompt carries them, or that
+	 * this turn is not told of them at all.
+	 */
+	readonly settings?: () => SessionSettingsFacts
 	/**
 	 * The skills the model may use and the instructions its tool servers supplied,
 	 * as of this request; absent means the system prompt carries them. Each is
@@ -108,6 +115,9 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		if (options.model) out.push(...modelReminders(messages, options.model()))
 		if (options.environment) {
 			out.push(...environmentReminders({ messages, facts: options.environment() }))
+		}
+		if (options.settings) {
+			out.push(...sessionSettingsReminders({ messages, facts: options.settings() }))
 		}
 		if (options.memory) out.push(...memoryIndexReminders({ messages, sections: options.memory() }))
 		if (options.changedFiles && !standingOnly)

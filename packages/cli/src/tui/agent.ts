@@ -402,6 +402,7 @@ import {
 } from '../context/directories.js'
 import {
 	type ExecutionBoundary,
+	FILE_TOOLS,
 	composeEnvironmentPrompt,
 	detectWsl,
 	readEnvironmentFacts,
@@ -409,7 +410,7 @@ import {
 import { composeFilePlacementGuidance } from '../context/file-placement.js'
 import { AGENT_LAUNCH_TOOL, FOREGROUND_BASH_DESCRIPTION } from '../context/identity.js'
 import { ProjectInstructionTracker } from '../context/project-tracker.js'
-import { applyPromptSettingsFromOptions } from '../context/prompt-settings.js'
+import { applyPromptSettingsFromOptions, promptSettings } from '../context/prompt-settings.js'
 import { isFileAttachmentMessage, isOperatorShellMessage } from '../context/runtime-message.js'
 import {
 	type ResolvedSandbox,
@@ -776,6 +777,7 @@ import {
 	QuietStretch,
 	createCliReminderSource,
 } from '../reminders/index.js'
+import type { SessionSettingsFacts } from '../reminders/settings.js'
 import { goalJudgeWiring } from '../rounds/goal-judge.js'
 import { createSessionSkillCatalog } from '../skills/catalog.js'
 import { createSkillDirectoryResolver } from '../skills/directory.js'
@@ -7551,6 +7553,20 @@ export async function createAgentSession(
 	const hasSaveSkillTool = (options.extraTools ?? []).some(
 		(tool) => tool.name === SAVE_SKILL_TOOL_NAME,
 	)
+	/** What the person set up for the session, as the reply running now is told it. */
+	const sessionSettings = (
+		folders: readonly string[],
+		computerUseFailure: string | undefined,
+	): SessionSettingsFacts => ({
+		directories: folders,
+		filesOffered: FILE_TOOLS.some((name) => toolOnOffer(environmentTools, name)),
+		language: promptSettings().language,
+		outputStyle: options.outputStyle,
+		computerUseFailure,
+		desktop: options.desktop === true,
+	})
+	const computerUseStartFailure = (): string | undefined =>
+		computerUseOffered() ? computerUseFailureFact().computerUseFailure : undefined
 	const skillEnvironmentFacts = (skillOffered: boolean) =>
 		options.onlyTools === undefined || skillOffered
 			? {
@@ -8342,21 +8358,29 @@ export async function createAgentSession(
 			const storedMemory = await storedMemoryPrompt()
 			if (storedMemory.notice) cliLogger().warn(storedMemory.notice)
 			const curatedMemoryPrompt = composeMemoryPrompt(curatedMemory)
-			const environmentPrompt = composeEnvironmentPrompt({
-				...(await readEnvironmentFacts(cwd)),
-				tools: environmentTools,
-				additionalDirectories: [...directories],
-				...scratchpadFact(paths, entry.sessionId),
-				boundary: boundaryFor(false),
-				...(wsl ? { wsl } : {}),
-				...(options.desktop ? { host: 'desktop' as const } : {}),
-				...skillEnvironmentFacts(skillOffered),
-				monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
-				waitedAtEnd: options.waitsForJobsAtEnd === true,
-				singleShot:
-					waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
-				...(computerUseOffered() ? { computerUseOffer: true, ...computerUseFailureFact() } : {}),
-			})
+			const environmentFacts = await readEnvironmentFacts(cwd)
+			const environmentPrompt = composeEnvironmentPrompt(
+				{
+					...environmentFacts,
+					tools: environmentTools,
+					additionalDirectories: [...directories],
+					...scratchpadFact(paths, entry.sessionId),
+					boundary: boundaryFor(onPermission !== undefined),
+					...(wsl ? { wsl } : {}),
+					...(options.desktop ? { host: 'desktop' as const } : {}),
+					...skillEnvironmentFacts(skillOffered),
+					monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+					waitedAtEnd: options.waitsForJobsAtEnd === true,
+					singleShot:
+						waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
+					...(computerUseOffered() ? { computerUseOffer: true } : {}),
+				},
+				// The same head the turn began with: what changes is said by the reminders.
+				{ stable: true, settingsInReminders: true },
+			)
+			const resumeFailure = computerUseStartFailure()
+			// A sandbox binds its folders when the turn starts: one added later waits.
+			const resumeFolders = [...directories]
 			const resumePlanPath =
 				options.planApproval && !options.ephemeral
 					? paths.planFile({ sessionId: entry.sessionId })
@@ -8389,6 +8413,7 @@ export async function createAgentSession(
 					},
 					{
 						planInReminders: true,
+						settingsInReminders: true,
 						extraSystem,
 						...(([systemNote, ...skillHooksNotAttached].filter(Boolean).join('\n') || undefined) !==
 						undefined
@@ -8581,6 +8606,24 @@ export async function createAgentSession(
 					reminders: createCliReminderSource({
 						mode: () => modeControl.current(),
 						interactive: onPermission !== undefined,
+						environment: () => ({
+							...environmentFacts,
+							tools: environmentTools,
+							...(sandbox.provider && sandbox.environment
+								? {}
+								: scratchpadFact(paths, entry.sessionId)),
+						}),
+						...(options.replaceSystem === undefined
+							? {
+									settings: () =>
+										sessionSettings(
+											sandbox.provider
+												? resumeFolders.filter((path) => directories.includes(path))
+												: [...directories],
+											resumeFailure,
+										),
+								}
+							: {}),
 						...(resumePlanPath
 							? { planPath: () => resumePlanPath, canAsk: questionToolMounted }
 							: {}),
@@ -10390,11 +10433,9 @@ export async function createAgentSession(
 								waitedAtEnd: options.waitsForJobsAtEnd === true,
 								singleShot:
 									waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
-								...(computerUseOffered()
-									? { computerUseOffer: true, ...computerUseFailureFact() }
-									: {}),
+								...(computerUseOffered() ? { computerUseOffer: true } : {}),
 							},
-							{ stable: true },
+							{ stable: true, settingsInReminders: true },
 						)
 						// The repository is recorded in the conversation (see
 						// `createRepositorySnapshotStep`), read once per send: the whole
@@ -10524,6 +10565,7 @@ export async function createAgentSession(
 								},
 								{
 									planInReminders: true,
+									settingsInReminders: true,
 									permissionMode: opts?.permissionMode,
 									extraSystem: opts?.extraSystem,
 									systemNote: opts?.systemNote,
@@ -10634,6 +10676,9 @@ export async function createAgentSession(
 								},
 								server.text,
 							)
+						// Set once the turn's own folder list exists; until then the session's.
+						const turnFolders: { list?: readonly string[] } = {}
+						const turnFailure = computerUseStartFailure()
 						const reminderSource = createCliReminderSource({
 							mode: () => modeControl.current(),
 							memoryTools: memoryGuidance !== undefined,
@@ -10652,6 +10697,19 @@ export async function createAgentSession(
 									model: autoRoute?.model ?? model,
 								}),
 								interactive: opts?.onPermission !== undefined,
+								// Not under `--system-prompt` or the computer overlay, whose
+								// person's own text stands where these would.
+								...(!panel && options.replaceSystem === undefined
+									? {
+											settings: () =>
+												sessionSettings(
+													(turnFolders.list ?? [...directories]).filter((path) =>
+														directories.includes(path),
+													),
+													turnFailure,
+												),
+										}
+									: {}),
 								...(skillOffered
 									? {
 											skills: () => ({
@@ -10777,6 +10835,7 @@ export async function createAgentSession(
 						}
 						const roots = [...directories]
 						turnRoots.add(roots)
+						turnFolders.list = roots
 						try {
 							if (generatedImagesAvailable()) {
 								const sessionId = String(turnScope.sessionId)
