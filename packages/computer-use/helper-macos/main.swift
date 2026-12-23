@@ -2378,9 +2378,9 @@ private func inPopover(_ element: AXUIElement, deadline: TimeInterval) -> Bool {
     return false
 }
 
-/// Ask the app itself, so that an overlay above its window is not the answer. A spoken click also takes a control
-/// reported disabled, which does nothing with a press. Where the app answers it with an element that is not the
-/// window's own, the system is asked once more, and its answer counts only if all of it is the window's own.
+/// Ask the app itself, so that an overlay above its window is not the answer. Where the app answers a spoken click
+/// with an element that is not the window's own, the system is asked once more, and its answer counts only if all of
+/// it is the window's own.
 private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
                          deadline: TimeInterval, spoken: Bool = false) throws -> PointTarget {
     // Set on the system-wide element, the limit covers every element that this process reads.
@@ -2409,8 +2409,7 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         var element = start, chain: [(element: AXUIElement, node: PointNode)] = []
         for _ in 0..<128 {
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
-            var (node, parent) = try readPointNode(element, in: entry)
-            if spoken { node.enabled = nil }
+            let (node, parent) = try readPointNode(element, in: entry)
             chain.append((element, node))
             guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
             element = parent
@@ -3012,8 +3011,8 @@ struct LiveInputRequest: Equatable {
     /// The person's actions as of when the host chose the window of a key or text, where it did so from an earlier
     /// click: once they act, nothing of it is done.
     var chosen: UInt64? = nil
-    /// For a click on an ordinary window without a name: its process. The click may then go to what that process
-    /// now has at the point, where the window moved or another one of its windows came up.
+    /// For a click on an ordinary window without a name: its process. The window is then looked at again where it
+    /// moved before anything was posted.
     var owner: pid_t? = nil
 }
 
@@ -3872,22 +3871,23 @@ private func liveClickReply(_ req: Json) throws -> Json {
             throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
         }
         let inputs = try liveInputGuard(request)
-        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
-        // A window that moved, or was joined by another of its process, before anything was posted is looked at
-        // again. Only for a click that names the window's process.
+        // As long as `inputs` allows.
+        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+        // A window that moved before anything was posted is looked at again. Only for a click that names the
+        // window's process.
         var looks = request.owner == nil ? 1 : 3
         while true {
             // The person comes first: what they did may be what moved the window.
             try inputs()
-            // The window the host named, or an ordinary one of the same process, must take a press at the point.
+            // The window the host named must take a press at the point: another one, of the same app too, is not
+            // what was looked at. Where its process is named, it is still that process's ordinary window.
             guard let entry = pressWindow(at: point, passing: request.exclude) else {
                 throw visualFailure("visual_owner").because("no_window")
             }
-            guard entry.id == id || (entry.pid == request.owner && entry.layer == 0) else {
+            guard entry.id == id, request.owner.map({ entry.pid == $0 && entry.layer == 0 }) ?? true else {
                 throw visualFailure("visual_owner").because("window_differs")
             }
             func check() throws {
-                try inputs()
                 guard entry.pid != getpid(), !request.exclude.contains(entry.pid) else {
                     throw visualFailure("visual_owner").because("own_process")
                 }
@@ -3899,6 +3899,8 @@ private func liveClickReply(_ req: Json) throws -> Json {
                 guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else {
                     throw visualFailure("visual_surface").because("app_protected")
                 }
+                // Last: the lookups above can wait, past the request's time too.
+                try inputs()
             }
             do {
                 try check()
