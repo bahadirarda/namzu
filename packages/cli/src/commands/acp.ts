@@ -160,6 +160,7 @@ import {
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
+import { pluginIdentity } from '../integrations/plugins/settings.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
 	type ComposerModelSettings,
@@ -1701,7 +1702,7 @@ export function createCliAcpRuntime(
 		autoAvailable(config, pal) &&
 		((sessionId ? autoChoices.get(sessionId) : undefined) ?? config.model === 'auto')
 	// A switch that was not asked to be saved stays with its conversation, also when the
-	// conversation is built again.
+	// conversation is built again. Kept by installation, not by name (`pluginIdentity`).
 	const pluginOverrides = new Map<string, Map<string, boolean>>()
 	const selecting = new Set<string>()
 	/**
@@ -2567,6 +2568,10 @@ export function createCliAcpRuntime(
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
+					// Decided before any plugin is turned on, so one switched off here does not start.
+					...(pluginOverrides.get(sessionId)?.size
+						? { pluginChoices: new Map(pluginOverrides.get(sessionId)) }
+						: {}),
 					// ACP has no place to report a hand-back (no exit status, no outcome line), so the
 					// tool stays off here whatever the saved setting says.
 					handBack: undefined,
@@ -2711,12 +2716,11 @@ export function createCliAcpRuntime(
 					throw new Error(failure)
 				}
 				mcpFailures.delete(mcpKey(cwd))
-				for (const [name, enabled] of pluginOverrides.get(sessionId) ?? []) {
-					// One no longer installed has nothing left to turn on or off.
-					if (!candidate.plugins?.list().some((plugin) => plugin.name === name)) continue
-					await candidate.plugins.setEnabled(name, enabled)
-					signal.throwIfAborted()
-					if (closed) throw new Error('The connection closed while restoring plugin choices.')
+				// A choice about an installation that is gone goes with it.
+				const kept = pluginOverrides.get(sessionId)
+				if (kept && candidate.plugins) {
+					const loaded = new Set(candidate.plugins.list().map(pluginIdentity))
+					for (const identity of [...kept.keys()]) if (!loaded.has(identity)) kept.delete(identity)
 				}
 				const record: AcpRuntimeRecord = {
 					cwd,
@@ -5305,7 +5309,7 @@ export function createCliAcpRuntime(
 				}
 				// A saved switch is what the next conversation, this one after a restart and the Plugins
 				// page read.
-				if (!save) overrides.set(name, enabled)
+				if (!save) overrides.set(pluginIdentity(before), enabled)
 				else if (loaded()?.startupEnabled !== enabled) {
 					try {
 						await plugins.rememberState(name)
@@ -5319,12 +5323,13 @@ export function createCliAcpRuntime(
 					}
 				}
 				// Saved: the saved value decides from here on.
-				if (save) overrides.delete(name)
+				if (save) overrides.delete(pluginIdentity(before))
 				if (enabled) {
 					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
 					const files = await readPluginFileSources({
 						config: config.plugins,
 						cwd: record.cwd,
+						choices: overrides,
 					}).catch(() => undefined)
 					if (files)
 						record.pluginFolders = {

@@ -23,6 +23,22 @@ interface PluginLocation {
 
 const MAX_RECORD_BYTES = 64 * 1024
 
+/**
+ * Which installation a choice made about a plugin belongs to: an installed one by its id and
+ * scope, a folder by its scope, path and name. Another plugin that takes the same name is not it.
+ */
+export function pluginIdentity(plugin: {
+	readonly name?: string
+	readonly rootDir?: string
+	readonly scope?: string
+	readonly installId?: string
+	readonly installScope?: string
+}): string {
+	return plugin.installId !== undefined
+		? JSON.stringify(['installed', plugin.installScope, plugin.installId])
+		: JSON.stringify(['folder', plugin.scope, plugin.rootDir, plugin.name])
+}
+
 /** One atomic setting per admitted physical plugin, independent of other projects. */
 export class PluginSettingsStore {
 	readonly directory: string

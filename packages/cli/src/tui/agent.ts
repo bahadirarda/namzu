@@ -3595,6 +3595,8 @@ export interface AgentSessionOptions {
 	readonly toolServers?: 'wait' | 'background'
 	/** Executable extension runtime. Absent or disabled performs no discovery. */
 	readonly plugins?: PluginConfig
+	/** Plugins this conversation turned on or off without saving it, by `pluginIdentity`. */
+	readonly pluginChoices?: ReadonlyMap<string, boolean>
 	/**
 	 * Which `SKILL.md` skills the model is offered (`skills.builtin`,
 	 * `skills.disabled`). Absent offers every tier.
@@ -6327,7 +6329,11 @@ export async function createAgentSession(
 	// What enabled plugins contribute as markdown files, read before the agent
 	// types are fixed and again by the composer for its slash commands.
 	const pluginFiles = await startupTime('session_build.plugin_files', () =>
-		readPluginFileSources({ config: options.plugins, cwd }),
+		readPluginFileSources({
+			config: options.plugins,
+			cwd,
+			...(options.pluginChoices ? { choices: options.pluginChoices } : {}),
+		}),
 	)
 	for (const problem of pluginFiles.problems) cliLogger().warn(problem)
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
@@ -7641,6 +7647,7 @@ export async function createAgentSession(
 			{
 				// The same switch plugin entries obey; none of the hooks attach under it.
 				...(options.hooksSwitch ? { hooksSwitch: options.hooksSwitch } : {}),
+				...(options.pluginChoices ? { choices: options.pluginChoices } : {}),
 				// A skill that carries hooks attaches them to this manager when it is used.
 				keepForSkills:
 					options.hooksSwitch === undefined &&
