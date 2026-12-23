@@ -1160,7 +1160,13 @@ const NOT_SENT_UNSAVED =
 const NOT_QUEUED_UNSAVED =
 	'Namzu couldn’t save your message to disk, so it wasn’t queued. It’s still in the box; check that the disk has free space.'
 const WAITING_LIST_READ_ONLY =
-	'Namzu can’t change the file that holds waiting messages (a newer Namzu wrote it, or it is damaged and couldn’t be copied), so your message wasn’t queued. It’s still in the box: send it when this reply ends.'
+	'Namzu can’t change the file that holds waiting messages (a newer Namzu wrote it, or it can’t be read or copied), so your message wasn’t queued. It’s still in the box: send it when this reply ends.'
+const WAITING_FILE_NOTICES = {
+	damaged:
+		'Namzu couldn’t read some of your saved waiting messages. The file as it was is kept beside them, ending in “.bad”.',
+	unread:
+		'Namzu couldn’t open your saved waiting messages, so it isn’t writing over them. Restart Namzu to see them.',
+}
 const STOPPED_BY_ITSELF_TEXT =
 	'Namzu stopped this reply by itself; nothing you did caused it. Your conversation is saved. Try sending it again.'
 
@@ -1622,16 +1628,20 @@ export class Operator {
 			this.desktopStore = new DesktopConversationStore(registryDirectory, this.writes)
 			this.waitingMessages = new WaitingMessageStore(
 				registryDirectory,
-				(error) => {
+				(error, trouble) => {
 					this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
-					if (this.waitingWriteFailed) return
-					this.waitingWriteFailed = true
+					if (!trouble) {
+						if (this.waitingWriteFailed) return
+						this.waitingWriteFailed = true
+					}
 					// Said after start-up too: the window may not be listening yet.
 					setTimeout(() => {
 						if (!this.closing)
 							this.emit({
 								kind: 'home-notice',
-								text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
+								text: trouble
+									? WAITING_FILE_NOTICES[trouble]
+									: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
 							})
 					}, 0).unref?.()
 				},
