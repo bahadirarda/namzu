@@ -132,7 +132,9 @@ export function SidebarResizeHandle() {
 									: undefined
 				if (next === undefined) return
 				event.preventDefault()
-				keep(sidebarWidth(next, limit()))
+				// At the edge of a narrow window nothing moves, and the wider width stays kept.
+				const width = sidebarWidth(next, limit())
+				if (width !== shown()) keep(width)
 			}}
 		/>
 	)

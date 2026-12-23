@@ -89,6 +89,7 @@ import {
 import { ComposerSkillSave } from './composer-skill-save.js'
 import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
+import { listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
@@ -692,23 +693,29 @@ export function Composer({
 		of: string
 		/** The folder the list was read from, as the host names it. */
 		root?: string
+		age: number
 		value: MentionIndex
 	} | null>(null)
-	const mentioning = mention !== null
+	// Which "@" is being written: moving on to another one reads again.
+	const mentionStart = mention?.start
 	// Only the answer to the latest read counts.
 	const fileReads = useRef(0)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the reader is a new function each render; an "@" starting is what reads.
 	useEffect(() => {
-		if (!mentioning || !loadProjectFiles) return
+		if (mentionStart === undefined || !loadProjectFiles) return
 		const read = ++fileReads.current
+		const age = listingAge()
+		const mine = (current: typeof files) => current?.of === mentionOf && current.age === age
 		const held = (current: typeof files) =>
-			current?.of === mentionOf && current.value.state === 'ready' ? current : null
-		setFiles((current) => held(current) ?? { of: mentionOf, value: { state: 'loading' } })
+			mine(current) && current?.value.state === 'ready' ? current : null
+		setFiles((current) => held(current) ?? { of: mentionOf, age, value: { state: 'loading' } })
 		loadProjectFiles(mentionOf).then(
 			(found) => {
-				if (fileReads.current !== read) return
-				const paths = mentionPaths(found.paths, found.folders)
 				setFiles((current) => {
+					// An older read only fills a list that has nothing yet; the newer one still replaces it.
+					if (fileReads.current !== read && !(mine(current) && current?.value.state === 'loading'))
+						return current
+					const paths = mentionPaths(found.paths, found.folders)
 					const before = held(current)?.value
 					// Preparing a large list again costs a pause, so an unchanged one is kept.
 					if (
@@ -720,6 +727,7 @@ export function Composer({
 						return current
 					return {
 						of: mentionOf,
+						age,
 						root: found.root,
 						value: { state: 'ready', index: prepareIndex(paths), truncated: found.truncated },
 					}
@@ -727,10 +735,10 @@ export function Composer({
 			},
 			() => {
 				if (fileReads.current !== read) return
-				setFiles((current) => held(current) ?? { of: mentionOf, value: { state: 'failed' } })
+				setFiles((current) => held(current) ?? { of: mentionOf, age, value: { state: 'failed' } })
 			},
 		)
-	}, [mentioning, mentionOf])
+	}, [mentionStart, mentionOf])
 	const mentionView = useMemo(
 		() =>
 			mention && files?.of === mentionOf

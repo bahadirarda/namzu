@@ -1,25 +1,40 @@
 import { useEffect, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
+import type { ChatMessage } from '../shared/protocol.js'
 import { transcriptOutcome } from './transcript-layout.js'
 
 /** A reply that finished, by its last words: one that ends on a question waits for the person. */
 export function finishedSentence(words: string | undefined, name = 'Namzu'): string {
-	return words && /[?？]\s*$/.test(words)
+	// The marks that close a formatted question are not the last thing it says.
+	return words && /[?？؟][\s*_~`]*$/.test(words)
 		? `${name} finished with a question.`
 		: `${name} finished replying.`
 }
 
 /** What the reply of `turn` said last; a note on the way is not it. */
 function lastWords(thread: ThreadState, turn: number): string | undefined {
+	// The turn's own result is the answer, whatever parts were recorded beside it.
+	const result = thread.turns[turn]?.result
+	if (result?.trim()) return result
+	// Newest first.
+	const said: ChatMessage[] = []
 	for (let at = thread.timeline.length - 1; at >= 0; at -= 1) {
 		const entry = thread.timeline[at]
 		if (!entry || entry.turn < turn) break
 		if (entry.turn !== turn || entry.kind !== 'message') continue
 		const message = thread.messages[entry.index]
 		if (message?.role === 'assistant' && message.phase !== 'commentary' && message.text.trim())
-			return message.text
+			said.push(message)
 	}
-	return undefined
+	// A reply that has a final answer shows that, not the draft beside it.
+	return said.find(
+		(message) =>
+			message.phase === 'final_answer' ||
+			!message.messageId ||
+			!said.some(
+				(other) => other.phase === 'final_answer' && other.messageId === message.messageId,
+			),
+	)?.text
 }
 
 /** How the reply of one turn ended, in one sentence. Nothing is said that the record does not. */

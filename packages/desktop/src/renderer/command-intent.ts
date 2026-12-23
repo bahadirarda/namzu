@@ -6,8 +6,13 @@
 import { useRef } from 'react'
 import { commandHead } from '../shared/composed-message.js'
 
-/** How a box changed: picked from the "/" list, or edited from `start` on. */
-export type DraftEdit = 'picked' | { kind: 'typed' | 'removed' | 'other'; start: number }
+/**
+ * How a box changed: picked from the "/" list, or edited from `start` on. `unplaced` says the change
+ * may have begun before `start`.
+ */
+export type DraftEdit =
+	| 'picked'
+	| { kind: 'typed' | 'removed' | 'other'; start: number; unplaced?: true }
 
 /** A whole new text put in the box by the app: a recalled message, a suggestion, a starter. */
 export const REPLACED: DraftEdit = { kind: 'other', start: 0 }
@@ -56,6 +61,8 @@ export function useDraftEdits() {
 					? 'removed'
 					: 'typed',
 			start,
+			// An undo or a drop can change text away from where the caret was.
+			...(/^(history|insertFromDrop)/.test(type) ? { unplaced: true as const } : {}),
 		}
 	}
 	return { mark, read }

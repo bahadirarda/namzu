@@ -213,7 +213,7 @@ import { type ExternalEngine, signInHelpForConversation } from './engine-setup.j
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
-import { readListing } from './file-listing.js'
+import { forgetListing, readListing } from './file-listing.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
@@ -4134,8 +4134,8 @@ export function App({
 			}
 			// The unread store listens for its own event; nothing here belongs to a conversation.
 			if (event.kind === 'unread') return
-			// Settings listens for this one itself.
-			if (event.kind === 'config-file-changed') return
+			// Settings listens for this one itself. Which files may be listed is one of the settings.
+			if (event.kind === 'config-file-changed') return forgetListing()
 			// What the providers say about the account: held in memory for the popover and the ring.
 			if (event.kind === 'limits') {
 				setLimitsView(event.limits)
@@ -8049,7 +8049,7 @@ export function App({
 				readReferenceDraft(before).text,
 				readReferenceDraft(value).text,
 				// A whole new text has no place where it began to differ.
-				typeof edit === 'object' && edit !== REPLACED ? edit.start : undefined,
+				typeof edit === 'object' && edit !== REPLACED && !edit.unplaced ? edit.start : undefined,
 			)
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
