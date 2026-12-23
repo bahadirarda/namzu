@@ -1,103 +1,183 @@
-import { execFile } from 'node:child_process'
+/**
+ * What `/diff` shows, read from git.
+ *
+ * Every changed file is listed, and every new file git does not track yet has
+ * its contents read. The patch is read as a stream and each file keeps a
+ * bounded part of it, so one huge file costs what a bounded one does and never
+ * hides the others. A read that failed or was cut is said, by name: nothing
+ * here turns "could not tell" into "nothing changed".
+ */
+
+import { spawn } from 'node:child_process'
+import { constants } from 'node:fs'
+import { lstat, open, readlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { hostGitEnv } from '@namzu/sdk'
 
 import type { ToolDiffHunk } from '@namzu/sdk'
 
 import { type DiffInfo, WORKSPACE_PREVIEW_ROWS, plainDiffRows } from './diff-view.js'
+import { terminalDisplayText } from './terminal-display.js'
 
 /** Long enough for a large repository, short enough not to hang a keystroke. */
 const DIFF_TIMEOUT_MS = 10_000
+/** Bytes of one file's change that are kept. The rest is counted, not held. */
+export const DIFF_FILE_BYTES = 4 * 1024 * 1024
+/** Bytes of change kept over all files of one `/diff`. */
+export const DIFF_TOTAL_BYTES = 32 * 1024 * 1024
+/** New files named before the list itself is cut. */
+const UNTRACKED_MAX = 20_000
+/** A single line past this is cut while it is read. */
+const LINE_MAX_CHARS = 1024 * 1024
+/** Bytes of the patch printed where there is no screen to scroll: a command the model ran. */
+const PRINTED_PATCH_BYTES = 24_000
+/** Files named in such a printed answer. */
+const PRINTED_FILES = 200
 
-/**
- * Bytes of patch body to show before saying how much was left out.
- *
- * A transcript is not a pager. A diff that scrolls the session away answers
- * "what changed" by making the answer unreadable, and the operator's next move
- * is `git diff` in another terminal anyway — so the cap is generous enough for
- * an ordinary change and honest about the rest.
- */
-const DIFF_MAX_BYTES = 24_000
-
-export interface WorkspaceDiff {
-	/** `git diff --stat`, one line per file. Empty when nothing changed. */
-	readonly stat: string
-	/** The patch body, possibly truncated — see `truncated`. */
-	readonly patch: string
-	readonly truncated: boolean
-	/** Paths git knows nothing about yet, which no diff would show. */
-	readonly untracked: readonly string[]
+export interface ChangedFile {
+	/** Relative to the top of the repository or the project folder, safe to print. */
+	readonly path: string
+	/** A file git does not track yet. */
+	readonly untracked?: true
+	/** Absent when the lines were not counted. */
+	readonly added?: number
+	readonly removed?: number
+	/** What is special about the change: `new`, `deleted`, `renamed from …`, `binary`. */
+	readonly tags: readonly string[]
+	readonly hunks: readonly ToolDiffHunk[]
+	/** Said under the heading when the lines are not, or not all, here. */
+	readonly notice?: string
 }
 
-/**
- * What is uncommitted in this working tree.
- *
- * **Not "what this session changed", and the command says so.** The CLI cannot
- * tell the agent's edits from the operator's: the tool events carry a
- * human-readable summary rather than a path, and parsing a path back out of
- * prose would be a guess dressed as attribution. Reporting the working tree and
- * naming it accurately is the answer that is true.
- *
- * `null` means "I cannot tell" — not a repository, no git, a timeout — and a
- * caller must say that rather than render an empty diff, which reads as
- * "nothing changed" and is a different claim entirely. The same contract
- * `fingerprintWorkspace` holds, for the same reason.
- *
- * Untracked files are listed separately because `git diff` does not show them
- * at all: a session whose entire output is new files would otherwise report
- * that it changed nothing.
- */
-export async function workspaceDiff(cwd: string): Promise<WorkspaceDiff | null> {
-	const git = (args: readonly string[]): Promise<string | null> =>
-		new Promise((resolve) => {
-			const command = execFile(
-				'git',
-				['-c', 'core.quotepath=false', ...args],
-				{ cwd, timeout: DIFF_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: hostGitEnv() },
-				(error, stdout) => resolve(error ? null : stdout),
-			)
-			command.stdin?.end()
+export type ChangeSet =
+	| {
+			readonly kind: 'changes'
+			readonly files: readonly ChangedFile[]
+			/** Reads that failed or were cut. While there is one, nothing is "clean". */
+			readonly problems: readonly string[]
+			/** What the set covers and what it cannot. */
+			readonly notes: readonly string[]
+			/** What to say when there is no file and no problem. */
+			readonly empty: string
+	  }
+	| { readonly kind: 'unavailable'; readonly reason: string }
+
+/** The room one `/diff` has left for bodies; shared by everything it reads. */
+export interface ByteBudget {
+	left: number
+}
+
+interface GitRead {
+	/** Undefined when git ran to a clean end. */
+	readonly failure?: string
+}
+
+/** Splits a stream into records without ever holding more than one of them. */
+function records(
+	delimiter: string,
+	onRecord: (record: string) => void,
+): { push(chunk: Buffer): void; end(): void } {
+	const decoder = new StringDecoder('utf8')
+	let pending = ''
+	let dropping = false
+	const take = (text: string) => {
+		let start = 0
+		for (;;) {
+			const at = text.indexOf(delimiter, start)
+			const piece = text.slice(start, at < 0 ? undefined : at)
+			if (!dropping) {
+				pending += piece
+				if (pending.length > LINE_MAX_CHARS) {
+					pending = pending.slice(0, LINE_MAX_CHARS)
+					dropping = true
+				}
+			}
+			if (at < 0) return
+			onRecord(pending)
+			pending = ''
+			dropping = false
+			start = at + delimiter.length
+		}
+	}
+	return {
+		push: (chunk) => take(decoder.write(chunk)),
+		end: () => {
+			take(decoder.end())
+			if (pending.length > 0) onRecord(pending)
+			pending = ''
+		},
+	}
+}
+
+function git(
+	cwd: string,
+	args: readonly string[],
+	onRecord: (record: string) => void,
+	delimiter = '\n',
+): Promise<GitRead> {
+	return new Promise((resolve) => {
+		const splitter = records(delimiter, onRecord)
+		let stderr = ''
+		let timedOut = false
+		const child = spawn('git', ['-c', 'core.quotepath=false', ...args], {
+			cwd,
+			env: hostGitEnv(),
+			stdio: ['pipe', 'pipe', 'pipe'],
+			windowsHide: true,
 		})
+		const timer = setTimeout(() => {
+			timedOut = true
+			child.kill()
+		}, DIFF_TIMEOUT_MS)
+		child.stdout.on('data', (chunk: Buffer) => splitter.push(chunk))
+		child.stderr.on('data', (chunk: Buffer) => {
+			if (stderr.length < 2000) stderr += chunk.toString('utf8')
+		})
+		child.stdin.on('error', () => undefined)
+		child.stdin.end()
+		child.on('error', (error: NodeJS.ErrnoException) => {
+			clearTimeout(timer)
+			resolve({
+				failure:
+					error.code === 'ENOENT'
+						? 'git was not found on this computer.'
+						: `git could not be started (${error.code ?? error.message}).`,
+			})
+		})
+		child.on('close', (code) => {
+			clearTimeout(timer)
+			splitter.end()
+			if (timedOut) {
+				resolve({ failure: `git did not finish within ${DIFF_TIMEOUT_MS / 1000} seconds.` })
+			} else if (code === 0) {
+				resolve({})
+			} else {
+				const first = stderr.trim().split('\n')[0]
+				resolve({ failure: first ? `git: ${first}` : `git ended with code ${code}.` })
+			}
+		})
+	})
+}
 
-	const inside = await git(['rev-parse', '--is-inside-work-tree'])
-	if (inside?.trim() !== 'true') return null
-
-	// An unborn branch still has an index and working tree. Ask Git for the
-	// empty tree ID so the comparison works with either object format.
-	const base =
-		(await git(['rev-parse', '--verify', '--quiet', 'HEAD'])) ??
-		(await git(['hash-object', '-t', 'tree', '--stdin']))
-	if (base === null) return null
-
-	const diffArgs = [
-		'diff',
-		'--no-relative',
-		'--no-color',
-		'--no-ext-diff',
-		'--no-textconv',
-		'--src-prefix=a/',
-		'--dst-prefix=b/',
-	]
-	const stat = await git([...diffArgs, '--stat', base.trim(), '--'])
-	if (stat === null) return null
-
-	const patchRaw = (await git([...diffArgs, '--patch', base.trim(), '--'])) ?? ''
-	const truncated = Buffer.byteLength(patchRaw, 'utf8') > DIFF_MAX_BYTES
-	const patch = truncated ? patchRaw.slice(0, DIFF_MAX_BYTES) : patchRaw
-
-	const untrackedRaw =
-		(await git(['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ':/'])) ??
-		''
-	const untracked = untrackedRaw.split('\0').filter(Boolean)
-
-	return { stat: stat.trimEnd(), patch, truncated, untracked }
+async function gitText(cwd: string, args: readonly string[]): Promise<GitRead & { text: string }> {
+	const lines: string[] = []
+	const read = await git(cwd, args, (line) => lines.push(line))
+	return { ...read, text: lines.join('\n').trim() }
 }
 
 interface FileDiff {
-	readonly path: string
+	path: string
 	readonly hunks: ToolDiffHunk[]
-	readonly binary: boolean
+	binary: boolean
 	added: number
 	removed: number
+	/** Patch lines that did not fit and were not kept. */
+	leftOut: number
+	created?: true
+	deleted?: true
+	renamedFrom?: string
+	mode?: true
 }
 
 const GIT_PATH_ESCAPES: Readonly<Record<string, string>> = {
@@ -132,6 +212,79 @@ function patchPath(header: string): string | undefined {
 	})
 }
 
+/** A patch taken one line at a time, keeping at most what the two bounds allow. */
+function patchReader(fileBytes: number, budget: ByteBudget) {
+	const files: FileDiff[] = []
+	let file: FileDiff | undefined
+	let hunk: { header: ToolDiffHunk; lines: string[] } | undefined
+	let kept = 0
+	const close = () => {
+		if (file && hunk && hunk.lines.length > 0) {
+			file.hunks.push({ ...hunk.header, lines: hunk.lines })
+		}
+		hunk = undefined
+	}
+	return {
+		line(line: string): void {
+			if (line.startsWith('diff --git ')) {
+				close()
+				kept = 0
+				const path = patchPath(line.slice('diff --git '.length))
+				file =
+					path === undefined
+						? undefined
+						: { path, hunks: [], binary: false, added: 0, removed: 0, leftOut: 0 }
+				if (file) files.push(file)
+				return
+			}
+			if (!file) return
+			const at = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+			if (at) {
+				close()
+				hunk = {
+					header: {
+						oldStart: Number(at[1]),
+						oldLines: at[2] === undefined ? 1 : Number(at[2]),
+						newStart: Number(at[3]),
+						newLines: at[4] === undefined ? 1 : Number(at[4]),
+						lines: [],
+					},
+					lines: [],
+				}
+				return
+			}
+			if (!hunk) {
+				if (/^Binary files .* differ$/.test(line) || line.startsWith('GIT binary patch')) {
+					file.binary = true
+				} else if (line.startsWith('new file mode')) file.created = true
+				else if (line.startsWith('deleted file mode')) file.deleted = true
+				else if (line.startsWith('new mode')) file.mode = true
+				else if (line.startsWith('rename from ')) {
+					file.renamedFrom = line.slice('rename from '.length)
+				}
+				return
+			}
+			const marker = line[0]
+			if (marker !== '+' && marker !== '-' && marker !== ' ') return
+			if (marker === '+') file.added += 1
+			else if (marker === '-') file.removed += 1
+			const text = line.endsWith('\r') ? line.slice(0, -1) : line
+			const size = text.length + 1
+			if (file.leftOut > 0 || kept + size > fileBytes || size > budget.left) {
+				file.leftOut += 1
+				return
+			}
+			kept += size
+			budget.left -= size
+			hunk.lines.push(text)
+		},
+		end(): FileDiff[] {
+			close()
+			return files
+		},
+	}
+}
+
 /**
  * A unified patch as one entry per file with its hunks, so the body can be
  * drawn the way an edit is (a line-number gutter, context, a gap between
@@ -139,54 +292,262 @@ function patchPath(header: string): string | undefined {
  * as far as it goes; counts are taken from the rows that are there.
  */
 export function parsePatch(patch: string): FileDiff[] {
-	const files: FileDiff[] = []
-	let file: FileDiff | undefined
-	let hunk: { header: ToolDiffHunk; lines: string[] } | undefined
-	const close = () => {
-		if (file && hunk) {
-			file.hunks.push({ ...hunk.header, lines: hunk.lines })
-		}
-		hunk = undefined
-	}
-	for (const line of patch.split('\n')) {
-		if (line.startsWith('diff --git ')) {
-			close()
-			const path = patchPath(line.slice('diff --git '.length))
-			file =
-				path === undefined ? undefined : { path, hunks: [], binary: false, added: 0, removed: 0 }
-			if (file) files.push(file)
-			continue
-		}
-		if (!file) continue
-		const at = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
-		if (at) {
-			close()
-			hunk = {
-				header: {
-					oldStart: Number(at[1]),
-					oldLines: at[2] === undefined ? 1 : Number(at[2]),
-					newStart: Number(at[3]),
-					newLines: at[4] === undefined ? 1 : Number(at[4]),
-					lines: [],
-				},
-				lines: [],
+	const reader = patchReader(Number.POSITIVE_INFINITY, { left: Number.POSITIVE_INFINITY })
+	for (const line of patch.split('\n')) reader.line(line)
+	return reader.end()
+}
+
+/** A path as one printable line. */
+export function printablePath(path: string): string {
+	return terminalDisplayText(path).replace(/\n/g, '\\n')
+}
+
+/** The lines of a change are numbered as the file reads now; a removal keeps its old numbers. */
+export function renumbered(hunk: ToolDiffHunk): ToolDiffHunk {
+	return { ...hunk, oldStart: hunk.newLines === 0 ? hunk.oldStart : hunk.newStart }
+}
+
+export function fileTooLargeNotice(leftOut: number, command: string): string {
+	return `${leftOut.toLocaleString('en-US')} more lines of this file are not shown here. ${command}`
+}
+
+export const BUDGET_NOTICE = 'Not read: one /diff had already read as much as it can hold.'
+
+interface Counts {
+	readonly added?: number
+	readonly removed?: number
+	readonly from?: string
+}
+
+/** `git diff --numstat -z`: every changed path, whatever becomes of its patch. */
+function numstatReader() {
+	const files = new Map<string, Counts>()
+	let renamed: { added: string; removed: string; from?: string } | undefined
+	const counts = (added: string, removed: string): Counts =>
+		added === '-' ? {} : { added: Number(added), removed: Number(removed) }
+	return {
+		record(record: string): void {
+			if (renamed) {
+				if (renamed.from === undefined) renamed.from = record
+				else {
+					files.set(record, { ...counts(renamed.added, renamed.removed), from: renamed.from })
+					renamed = undefined
+				}
+				return
 			}
-			continue
-		}
-		if (/^Binary files .* differ$/.test(line) || line.startsWith('GIT binary patch')) {
-			file = { ...file, binary: true }
-			files[files.length - 1] = file
-			continue
-		}
-		if (!hunk) continue
-		const marker = line[0]
-		if (marker === '+') file.added += 1
-		else if (marker === '-') file.removed += 1
-		else if (marker !== ' ') continue
-		hunk.lines.push(line)
+			const [added, removed, ...rest] = record.split('\t')
+			if (added === undefined || removed === undefined || rest.length === 0) return
+			const path = rest.join('\t')
+			if (path === '') renamed = { added, removed }
+			else files.set(path, counts(added, removed))
+		},
+		files,
 	}
-	close()
-	return files
+}
+
+function trackedFile(path: string, counts: Counts, patch: FileDiff | undefined): ChangedFile {
+	const binary = patch?.binary === true || counts.added === undefined
+	const tags = [
+		...(patch?.created ? ['new'] : []),
+		...(patch?.deleted ? ['deleted'] : []),
+		...(counts.from !== undefined ? [`renamed from ${printablePath(counts.from)}`] : []),
+		...(binary ? ['binary'] : []),
+		...(patch?.mode ? ['file mode changed'] : []),
+	]
+	const notice = !patch
+		? 'Its lines were not read.'
+		: patch.leftOut > 0
+			? fileTooLargeNotice(patch.leftOut, 'Run git diff on it to read them.')
+			: undefined
+	return {
+		path: printablePath(path),
+		...(binary ? {} : { added: counts.added, removed: counts.removed }),
+		tags,
+		hunks: binary ? [] : (patch?.hunks ?? []).map(renumbered),
+		...(notice ? { notice } : {}),
+	}
+}
+
+/** Whether a body is text: a NUL byte near the start says it is not, as git decides it. */
+export function isBinary(body: Uint8Array): boolean {
+	return body.subarray(0, 8000).includes(0)
+}
+
+function newFile(name: string): ChangedFile {
+	return { path: printablePath(name), untracked: true, tags: ['new, not tracked'], hunks: [] }
+}
+
+/** The lines of a new file, as one hunk that adds them all. */
+async function untrackedFile(top: string, name: string, budget: ByteBudget): Promise<ChangedFile> {
+	const base = newFile(name)
+	if (name.endsWith('/')) {
+		return { ...base, notice: 'A folder with its own git repository; its files are not listed.' }
+	}
+	const full = join(top, name)
+	try {
+		const info = await lstat(full)
+		if (info.isSymbolicLink()) {
+			return { ...base, notice: `A link to ${printablePath(await readlink(full))}.` }
+		}
+		if (!info.isFile()) return { ...base, notice: 'Not a regular file; it was not opened.' }
+		if (budget.left <= 0) return { ...base, notice: BUDGET_NOTICE }
+		const want = Math.min(info.size, DIFF_FILE_BYTES, budget.left)
+		const body = Buffer.alloc(want)
+		const handle = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+		let read = 0
+		try {
+			while (read < want) {
+				const { bytesRead } = await handle.read(body, read, want - read, read)
+				if (bytesRead === 0) break
+				read += bytesRead
+			}
+		} finally {
+			await handle.close()
+		}
+		const held = body.subarray(0, read)
+		if (isBinary(held)) {
+			return {
+				...base,
+				tags: [...base.tags, 'binary'],
+				notice: `${info.size.toLocaleString('en-US')} bytes.`,
+			}
+		}
+		budget.left -= read
+		const cut = info.size > want
+		const lines = held.toString('utf8').split('\n')
+		// The last piece is the empty text after a final newline, or half a line when cut.
+		if (lines[lines.length - 1] === '' || (cut && lines.length > 1)) lines.pop()
+		const hunk = lines.map((line) => `+${line.endsWith('\r') ? line.slice(0, -1) : line}`)
+		return {
+			...base,
+			...(cut ? {} : { added: hunk.length, removed: 0 }),
+			hunks:
+				hunk.length === 0
+					? []
+					: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: hunk.length, lines: hunk }],
+			...(cut
+				? {
+						notice: `Only the first ${want.toLocaleString('en-US')} of ${info.size.toLocaleString('en-US')} bytes are shown. Open the file to read the rest.`,
+					}
+				: {}),
+		}
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code
+		return { ...base, notice: `Could not be read (${code ?? 'unknown error'}).` }
+	}
+}
+
+/**
+ * What is uncommitted in this working tree.
+ *
+ * **Not "what this session changed", and the command says so.** The tool events
+ * carry a human-readable summary rather than a path, so the tree alone cannot
+ * tell the agent's edits from the operator's. `/diff turn` answers that from
+ * the saved file history instead.
+ *
+ * With `bodies: false` only the files are listed, for a caller that reads them
+ * itself.
+ */
+export async function workspaceDiff(
+	cwd: string,
+	{ bodies = true }: { readonly bodies?: boolean } = {},
+): Promise<ChangeSet> {
+	const inside = await gitText(cwd, ['rev-parse', '--is-inside-work-tree'])
+	if (inside.failure !== undefined || inside.text !== 'true') {
+		return {
+			kind: 'unavailable',
+			reason: `Cannot read a diff here. ${inside.failure ?? 'This folder is not inside a git working tree.'}`,
+		}
+	}
+
+	// An unborn branch still has an index and working tree. Ask Git for the
+	// empty tree ID so the comparison works with either object format.
+	let base = await gitText(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+	if (base.failure !== undefined || base.text === '') {
+		base = await gitText(cwd, ['hash-object', '-t', 'tree', '--stdin'])
+	}
+	const top = await gitText(cwd, ['rev-parse', '--show-toplevel'])
+	const unread = base.failure ?? top.failure
+	if (unread !== undefined)
+		return { kind: 'unavailable', reason: `Cannot read a diff here. ${unread}` }
+
+	const diffArgs = [
+		'diff',
+		'--no-relative',
+		'--no-color',
+		'--no-ext-diff',
+		'--no-textconv',
+		'--src-prefix=a/',
+		'--dst-prefix=b/',
+	]
+	const problems: string[] = []
+	const budget: ByteBudget = { left: DIFF_TOTAL_BYTES }
+
+	const numstat = numstatReader()
+	const listed = await git(
+		cwd,
+		[...diffArgs, '--numstat', '-z', base.text, '--'],
+		numstat.record,
+		'\0',
+	)
+	if (listed.failure !== undefined) {
+		problems.push(`Changes to tracked files could not be listed. ${listed.failure}`)
+	}
+
+	const reader = patchReader(DIFF_FILE_BYTES, budget)
+	const patched: GitRead = bodies
+		? await git(cwd, [...diffArgs, '--patch', base.text, '--'], reader.line)
+		: {}
+	if (patched.failure !== undefined) {
+		problems.push(`The changed lines of tracked files were not all read. ${patched.failure}`)
+	}
+	const patches = new Map(reader.end().map((file) => [file.path, file]))
+	// A list that failed still leaves the files whose patch did arrive.
+	for (const file of patches.values()) {
+		if (!numstat.files.has(file.path)) {
+			numstat.files.set(file.path, { added: file.added, removed: file.removed })
+		}
+	}
+	const files = [...numstat.files].map(([path, counts]) =>
+		trackedFile(path, counts, patches.get(path)),
+	)
+
+	const names: string[] = []
+	let more = 0
+	const others = await git(
+		cwd,
+		['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ':/'],
+		(name) => {
+			if (name === '') return
+			if (names.length < UNTRACKED_MAX) names.push(name)
+			else more += 1
+		},
+		'\0',
+	)
+	if (others.failure !== undefined) {
+		problems.push(`New files could not be listed, so some may be missing. ${others.failure}`)
+	}
+	if (more > 0) {
+		problems.push(`${more.toLocaleString('en-US')} more new files are not listed here.`)
+	}
+	const deadline = Date.now() + DIFF_TIMEOUT_MS
+	for (const name of names) {
+		files.push(
+			!bodies
+				? newFile(name)
+				: Date.now() > deadline
+					? { ...newFile(name), notice: 'Not read: reading the new files took too long.' }
+					: await untrackedFile(top.text, name, budget),
+		)
+	}
+
+	return {
+		kind: 'changes',
+		files,
+		problems,
+		notes: ['This is the whole working tree, not only what the agent changed.'],
+		empty: 'Working tree clean — nothing uncommitted.',
+	}
 }
 
 /** `+2 −1`; a side with nothing is left out. */
@@ -199,78 +560,78 @@ function counts(added: number, removed: number): string {
 		.join(' ')
 }
 
-/** One heading per file with its counts, and the file's hunks. */
-function patchFiles(patch: string): NonNullable<DiffInfo['files']> {
-	return parsePatch(patch).map((file) => {
-		const stats = counts(file.added, file.removed)
-		return {
-			heading: file.binary
-				? `${file.path} · binary file`
-				: stats
-					? `${file.path} ${stats}`
-					: file.path,
-			hunks: file.binary ? [] : file.hunks,
-		}
-	})
+/** `src/a.ts +2 −1 · new`. */
+export function fileHeading(file: ChangedFile): string {
+	const stats = counts(file.added ?? 0, file.removed ?? 0)
+	return [stats ? `${file.path} ${stats}` : file.path, ...file.tags].join(' · ')
+}
+
+/** `3 files changed +10 −2`. */
+export function changeTotals(files: readonly ChangedFile[]): string {
+	const sum = (pick: (file: ChangedFile) => number | undefined) =>
+		files.reduce((total, file) => total + (pick(file) ?? 0), 0)
+	const stats = counts(
+		sum((f) => f.added),
+		sum((f) => f.removed),
+	)
+	const noun = files.length === 1 ? 'file' : 'files'
+	return `${files.length.toLocaleString('en-US')} ${noun} changed${stats ? ` ${stats}` : ''}`
 }
 
 /**
- * The diff as transcript lines: a short answer, with the patch underneath.
- *
- * Returned as `{ summary, detail }` rather than one blob so the caller can put
- * the body in a collapsed block — the same treatment a tool's output gets, and
- * for the same reason.
+ * The change as transcript lines, for a command the model ran: what it printed
+ * is all the model reads, so the files are named in the summary and the patch
+ * sits underneath as a bounded, collapsed body.
  */
-export function renderWorkspaceDiff(diff: WorkspaceDiff | null): {
+export function renderChanges(set: ChangeSet): {
 	summary: string
 	detail: readonly string[]
 	/** `detail` is the patch, drawn as an edit is (see `diff-view.ts`). */
 	diff?: DiffInfo
 } {
-	if (diff === null) {
-		return {
-			summary: 'Cannot read a diff here — this is not a git repository, or git is unavailable.',
-			detail: [],
+	if (set.kind === 'unavailable') return { summary: set.reason, detail: [] }
+	if (set.files.length === 0 && set.problems.length === 0) {
+		return { summary: set.empty, detail: [] }
+	}
+
+	const parts = [...set.problems]
+	if (set.files.length > 0) {
+		parts.push(changeTotals(set.files))
+		for (const file of set.files.slice(0, PRINTED_FILES)) parts.push(`  ${fileHeading(file)}`)
+		if (set.files.length > PRINTED_FILES) {
+			parts.push(`  … and ${(set.files.length - PRINTED_FILES).toLocaleString('en-US')} more`)
 		}
 	}
+	parts.push('', ...set.notes)
 
-	const nothingTracked = diff.stat.length === 0
-	if (nothingTracked && diff.patch.length === 0 && diff.untracked.length === 0) {
-		return { summary: 'Working tree clean — nothing uncommitted.', detail: [] }
-	}
-
-	const parts: string[] = []
-	if (!nothingTracked) parts.push(diff.stat)
-	if (diff.untracked.length > 0) {
-		parts.push('')
-		parts.push(`Untracked (${diff.untracked.length}), which no diff shows:`)
-		for (const path of diff.untracked) parts.push(`  ${path}`)
-	}
-
-	const files = patchFiles(diff.patch)
-	const footer = diff.truncated ? ['', '… truncated. Run `git diff` for the rest.'] : []
-	const info: DiffInfo | undefined =
-		files.length > 0
-			? {
-					mode: 'hunks',
-					hunks: [],
-					preview: WORKSPACE_PREVIEW_ROWS,
-					files,
-					footer,
+	let room = PRINTED_PATCH_BYTES
+	let cut = false
+	const bodies: { heading: string; hunks: ToolDiffHunk[] }[] = []
+	for (const file of set.files.slice(0, PRINTED_FILES)) {
+		const hunks: ToolDiffHunk[] = []
+		for (const hunk of file.hunks) {
+			const lines: string[] = []
+			for (const line of hunk.lines) {
+				if (line.length + 1 > room) {
+					cut = true
+					break
 				}
+				room -= line.length + 1
+				lines.push(line)
+			}
+			if (lines.length > 0) hunks.push({ ...hunk, lines })
+		}
+		if (file.notice) cut = true
+		if (hunks.length > 0) bodies.push({ heading: fileHeading(file), hunks })
+	}
+	const footer = cut ? ['', '… not all of the change is printed here.'] : []
+	const info: DiffInfo | undefined =
+		bodies.length > 0
+			? { mode: 'hunks', hunks: [], preview: WORKSPACE_PREVIEW_ROWS, files: bodies, footer }
 			: undefined
-	const detail = info
-		? plainDiffRows(info)
-		: [...(diff.patch ? diff.patch.replace(/\n$/, '').split('\n') : []), ...footer]
-
-	// Stated on every non-empty answer, because the alternative is an operator
-	// reading their own uncommitted work as the agent's.
-	parts.push('')
-	parts.push('This is the whole working tree, not only what the agent changed.')
-
 	return {
 		summary: parts.join('\n'),
-		detail,
-		...(info && detail.length > 0 ? { diff: info } : {}),
+		detail: info ? plainDiffRows(info) : [],
+		...(info ? { diff: info } : {}),
 	}
 }

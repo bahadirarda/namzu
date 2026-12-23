@@ -134,6 +134,13 @@ function wrapRuns(runs: readonly Run[], width: number): Run[][] {
 	return rows
 }
 
+/** Plain text as rows of at most `width` cells. */
+export function wrapText(text: string, width: number): string[] {
+	return wrapRuns([{ text, mark: false }], Math.max(1, width)).map((runs) =>
+		runs.map((run) => run.text).join(''),
+	)
+}
+
 type Kind = 'add' | 'remove' | 'same'
 
 interface Entry {
@@ -214,6 +221,8 @@ export interface DiffViewOptions {
 	readonly colors?: DiffColors
 	/** The colour of the code on a coloured row. */
 	readonly text?: string
+	/** A gutter wider than these hunks need, so pieces of one long hunk line up. */
+	readonly gutter?: number
 }
 
 /**
@@ -235,7 +244,7 @@ export function diffViewRows(
 		if (entries.length === 0) continue
 		if (!first) rows.push([{ text: HUNK_GAP, dim: true }])
 		first = false
-		const m = gutterWidth(entries)
+		const m = Math.max(gutterWidth(entries), options.gutter ?? 0)
 		for (const entry of entries) rows.push(...entryRows(entry, m, width, dim, colors, text))
 	}
 	return rows

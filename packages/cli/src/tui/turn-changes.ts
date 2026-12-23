@@ -1,0 +1,156 @@
+/**
+ * What `/diff turn` shows: the files the latest reply changed, compared as
+ * they were before it with what it left.
+ *
+ * Read from the saved file history alone, never from the disk or git, so an
+ * edit made since, by the person or a later command, is not counted as the
+ * reply's.
+ */
+
+import { structuredPatch } from 'diff'
+
+import type { FileCheckpointStore, LatestTurnFile } from '../checkpoints/store.js'
+import {
+	BUDGET_NOTICE,
+	type ByteBudget,
+	type ChangeSet,
+	type ChangedFile,
+	DIFF_FILE_BYTES,
+	DIFF_TOTAL_BYTES,
+	fileTooLargeNotice,
+	isBinary,
+	printablePath,
+	renumbered,
+} from './workspace-diff.js'
+
+/** Past this one file's comparison is given up, so the screen still opens. */
+const COMPARE_MS = 1000
+
+const SKIPPED: Readonly<Record<string, string>> = {
+	'too-large': 'too large to keep',
+	'outside-cwd': 'outside the project folder',
+	sandbox: 'changed inside the sandbox',
+	'snapshot-failed': 'could not be saved',
+}
+
+async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<ChangedFile> {
+	const { before, after } = file
+	const base = {
+		path: printablePath(file.rel),
+		tags: before === null ? ['new'] : after === null && !file.pending ? ['deleted'] : [],
+		hunks: [],
+	}
+	if (file.pending) return { ...base, tags: [], notice: 'Still being written; open /diff again.' }
+	const size = Math.max(before?.size ?? 0, after?.size ?? 0)
+	if (before?.stored === false || after?.stored === false || size > DIFF_FILE_BYTES) {
+		return {
+			...base,
+			notice: `Too large to show here (${size.toLocaleString('en-US')} bytes).`,
+		}
+	}
+	const need = (before?.size ?? 0) + (after?.size ?? 0)
+	if (need > budget.left) return { ...base, notice: BUDGET_NOTICE }
+	try {
+		const old = before ? await file.read(before.sha256) : Buffer.alloc(0)
+		const now = after ? await file.read(after.sha256) : Buffer.alloc(0)
+		if (isBinary(old) || isBinary(now)) return { ...base, tags: [...base.tags, 'binary'] }
+		budget.left -= need
+		const patch = structuredPatch(
+			'',
+			'',
+			old.toString('utf8').replace(/\r\n/g, '\n'),
+			now.toString('utf8').replace(/\r\n/g, '\n'),
+			'',
+			'',
+			{ context: 3, timeout: COMPARE_MS },
+		)
+		if (!patch) {
+			return { ...base, notice: 'The two versions differ too much to compare line by line.' }
+		}
+		let added = 0
+		let removed = 0
+		let leftOut = 0
+		let room = DIFF_FILE_BYTES
+		const hunks = patch.hunks.flatMap((hunk) => {
+			const lines: string[] = []
+			for (const line of hunk.lines) {
+				if (line.startsWith('+')) added += 1
+				else if (line.startsWith('-')) removed += 1
+				else if (!line.startsWith(' ')) continue
+				if (leftOut > 0 || line.length + 1 > room) {
+					leftOut += 1
+					continue
+				}
+				room -= line.length + 1
+				lines.push(line)
+			}
+			return lines.length > 0 ? [renumbered({ ...hunk, lines })] : []
+		})
+		return {
+			...base,
+			added,
+			removed,
+			hunks,
+			...(leftOut > 0
+				? { notice: fileTooLargeNotice(leftOut, 'Open the file to read them.') }
+				: {}),
+		}
+	} catch {
+		return { ...base, notice: 'The saved copy of this file could not be read.' }
+	}
+}
+
+export async function turnChanges(store: FileCheckpointStore | undefined): Promise<ChangeSet> {
+	if (!store) {
+		return {
+			kind: 'unavailable',
+			reason:
+				'File changes are not being saved in this conversation, so what a reply changed cannot be shown. /diff shows the working tree.',
+		}
+	}
+	try {
+		const turn = await store.latestTurn()
+		if (!turn) {
+			return {
+				kind: 'changes',
+				files: [],
+				problems: [],
+				notes: [],
+				empty: 'No reply in this conversation has changed a file yet.',
+			}
+		}
+		const of = turn.label ? `the reply to “${printablePath(turn.label)}”` : 'the latest change'
+		const problems: string[] = []
+		if (turn.expired) problems.push('The saved file history of that reply has expired.')
+		for (const skip of turn.skipped) {
+			problems.push(
+				`Not shown: ${printablePath(skip.path)} (${SKIPPED[skip.reason] ?? skip.reason}).`,
+			)
+		}
+		if (turn.uncoveredShell) {
+			problems.push(
+				'Some command or delegated work could not be tracked; its changes are not here.',
+			)
+		}
+		const notes = [`Changes of ${of}.`]
+		if (turn.laterTurnChangedNothing) notes.push('The latest reply changed no files.')
+		if (turn.status === 'undone') notes.push('These changes were undone.')
+		if (turn.status === 'partially_undone') notes.push('Some of these changes were undone.')
+		const budget: ByteBudget = { left: DIFF_TOTAL_BYTES }
+		const files: ChangedFile[] = []
+		for (const file of turn.files) files.push(await turnFile(file, budget))
+		return {
+			kind: 'changes',
+			files,
+			problems,
+			notes,
+			empty: `No file differs after ${of}.`,
+		}
+	} catch (error) {
+		return {
+			kind: 'unavailable',
+			reason:
+				`The saved file history could not be read. ${error instanceof Error ? error.message : ''}`.trim(),
+		}
+	}
+}

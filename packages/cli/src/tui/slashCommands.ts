@@ -332,7 +332,7 @@ export type SlashAction =
 	 * Async for the same reason `compact` is: it shells out to git, and this
 	 * union is synchronous by design.
 	 */
-	| { kind: 'diff' }
+	| { kind: 'diff'; source: 'tree' | 'turn' }
 	/**
 	 * Read the working tree and report on it as a turn.
 	 *
@@ -2362,8 +2362,12 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'diff',
 		modelRun: 'run',
 		immediate: true,
-		description: 'Show what is uncommitted in this working tree.',
-		action: () => ({ kind: 'diff' }),
+		description: 'Show what is uncommitted here, or what the last reply changed (/diff turn).',
+		argumentSpec: { choices: ['turn'] },
+		action: (_ctx, args) =>
+			args.length === 0 || (args.length === 1 && args[0] === 'turn')
+				? { kind: 'diff', source: args.length === 0 ? 'tree' : 'turn' }
+				: { kind: 'message', role: 'system', content: 'Usage: /diff [turn]' },
 	},
 	{
 		name: 'compact',

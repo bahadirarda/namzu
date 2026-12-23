@@ -119,6 +119,7 @@ import {
 	backgroundJobsPageSize,
 	maxBackgroundJobTailOffset,
 } from './BackgroundJobsPanel.js'
+import { DiffScreen, type DiffSource } from './DiffScreen.js'
 import { ProviderSetup } from './ProviderSetup.js'
 import { TranscriptScreen } from './TranscriptScreen.js'
 import {
@@ -135,6 +136,7 @@ import { DetailedScreen } from './fullscreen/DetailedScreen.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
 import { type SetupWatch, openSetupConversation, watchSetup } from './setup-chat-watch.js'
 import { transcriptPlainText } from './transcript-screen.js'
+import { turnChanges } from './turn-changes.js'
 
 import {
 	pinTrustedProjectPath,
@@ -1234,7 +1236,7 @@ import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
 import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
-import { renderWorkspaceDiff, workspaceDiff } from './workspace-diff.js'
+import { type ChangeSet, fileHeading, renderChanges, workspaceDiff } from './workspace-diff.js'
 import {
 	type ReviewCommit,
 	listReviewBranches,
@@ -2430,6 +2432,14 @@ function AppBody({
 	const [rawOutput, setRawOutput] = useState(false)
 	/** The detailed transcript screen (Ctrl+O) is up in place of the composer. */
 	const [transcriptScreen, setTranscriptScreen] = useState(false)
+	/** The `/diff` screen, up in place of the composer like the detailed transcript. */
+	const [diffScreen, setDiffScreen] = useState<{
+		readonly source: DiffSource
+		readonly set: ChangeSet
+		readonly load: (source: DiffSource) => Promise<ChangeSet>
+	} | null>(null)
+	/** A screen the person is reading stands where the composer was. */
+	const readingScreen = transcriptScreen || diffScreen !== null
 	/** The scrollable transcript, opened by paging up from the composer. */
 	const [scrollOpen, setScrollOpen] = useState(false)
 	/**
@@ -4469,7 +4479,7 @@ function AppBody({
 	// transcript, the rewind and resume pickers) was not seen while it waited:
 	// the settle window starts again when that surface closes.
 	const promptHiddenNow =
-		transcriptScreen || phase === 'edit' || phase === 'resume' || phase === 'unarchive'
+		readingScreen || phase === 'edit' || phase === 'resume' || phase === 'unarchive'
 	const promptWasHiddenRef = useRef(false)
 	useEffect(() => {
 		if (promptWasHiddenRef.current && !promptHiddenNow && permissionOpenedAtRef.current !== null)
@@ -4951,6 +4961,7 @@ function AppBody({
 		setJobSurface(null)
 		setAgentSurface(null)
 		setTranscriptScreen(false)
+		setDiffScreen(null)
 		setSelectedChoice(0)
 		setChoicePicker({
 			kind: 'leave',
@@ -5218,7 +5229,10 @@ function AppBody({
 			// Fullscreen has no scrollback to clear and Ink's line diff must keep
 			// matching the screen, so the view repaints itself instead.
 			if (stdout.isTTY && !fullscreenOn) writeStdout('\x1b[2J\x1b[3J\x1b[H')
-			if (!options.preserveTranscriptScreen) setTranscriptScreen(false)
+			if (!options.preserveTranscriptScreen) {
+				setTranscriptScreen(false)
+				setDiffScreen(null)
+			}
 			// The scrollback floor goes with the log it counted. <Static> is remounted
 			// by the key below and has emitted nothing again; a floor that survived
 			// would keep the next conversation's rows out of the live window.
@@ -5268,10 +5282,10 @@ function AppBody({
 	const scrollWasOpenRef = useRef(false)
 	useEffect(() => {
 		const wasOpen = scrollWasOpenRef.current
-		const open = scrollOpen || transcriptScreen
+		const open = scrollOpen || readingScreen
 		scrollWasOpenRef.current = open
 		if (wasOpen !== open) resetTranscript({ preserveTranscriptScreen: true })
-	}, [scrollOpen, transcriptScreen, resetTranscript])
+	}, [scrollOpen, readingScreen, resetTranscript])
 
 	// With the default screen's own writer on the terminal a resize needs no rebuild: it erases
 	// and redraws the live region at the new width, and printed rows stay as the terminal
@@ -5286,7 +5300,7 @@ function AppBody({
 			!(paintsLiveRegion && !fullscreenOn) &&
 			(terminal.columns !== previous.columns ||
 				terminal.rows < previous.rows ||
-				((scrollOpen || transcriptScreen) && terminal.rows !== previous.rows))
+				((scrollOpen || readingScreen) && terminal.rows !== previous.rows))
 		) {
 			// A contraction can move live rows into native scrollback before Ink
 			// receives resize; expansion leaves already-printed Static rows wrapped
@@ -5298,7 +5312,7 @@ function AppBody({
 			// frames remain incremental.
 			resetTranscript({ preserveTranscriptScreen: true })
 		}
-	}, [terminal, resetTranscript, scrollOpen, transcriptScreen, paintsLiveRegion, fullscreenOn])
+	}, [terminal, resetTranscript, scrollOpen, readingScreen, paintsLiveRegion, fullscreenOn])
 
 	const requestExternalEditor = useCallback(
 		(seed: string, pressed?: string, file?: string): Promise<string> => {
@@ -7728,30 +7742,38 @@ function AppBody({
 							return
 						}
 
-						const diff = await workspaceDiff(ctx.cwd)
+						// The names only: the reviewer reads what it needs itself.
+						const set = await workspaceDiff(ctx.cwd, { bodies: false })
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
 							choicePickerRef.current !== picker
 						)
 							return
-						if (diff === null) {
+						if (set.kind === 'unavailable') {
+							setChoicePicker(null)
+							pushMessage('system', `Cannot review here. ${set.reason}`)
+							return
+						}
+						if (set.files.length === 0) {
 							setChoicePicker(null)
 							pushMessage(
 								'system',
-								'Cannot review here — this is not a git repository, or git is unavailable.',
+								set.problems.length > 0
+									? `Cannot review here. ${set.problems.join(' ')}`
+									: 'Nothing to review — the working tree is clean.',
 							)
-							return
-						}
-						if (diff.stat.length === 0 && diff.untracked.length === 0) {
-							setChoicePicker(null)
-							pushMessage('system', 'Nothing to review — the working tree is clean.')
 							return
 						}
 						advanceQueueContinuation()
 						enqueueQueued({
 							kind: 'human',
-							text: reviewPrompt(diff.stat, diff.untracked),
+							text: reviewPrompt(
+								[...set.problems, ...set.files.filter((f) => !f.untracked).map(fileHeading)].join(
+									'\n',
+								),
+								set.files.filter((f) => f.untracked).map((f) => f.path),
+							),
 						})
 						setChoicePicker(null)
 					} finally {
@@ -10070,7 +10092,7 @@ function AppBody({
 	const pendingInputVisible =
 		phase === 'ready' &&
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		permission === null &&
@@ -10228,7 +10250,7 @@ function AppBody({
 	)
 	if (
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		scheduleReviewPrompt === null
@@ -10236,7 +10258,7 @@ function AppBody({
 		settledRef.current = nextSettled
 	const renderedSettled =
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		scheduleReviewPrompt === null
@@ -19799,10 +19821,26 @@ function AppBody({
 						return
 					}
 					case 'diff': {
-						// Fire-and-forget, like its neighbours: a git invocation is not
-						// something to block a keystroke on.
-						void (async () => {
-							const { summary, detail, diff } = renderWorkspaceDiff(await workspaceDiff(ctx.cwd))
+						const { source } = slash
+						const load = (from: DiffSource) =>
+							from === 'turn'
+								? turnChanges(session?.checkpoints)
+								: workspaceDiff(ctxRef.current.cwd)
+						// A command the model ran prints; the person's opens the screen.
+						const printed = commandCaptureRef.current !== null
+						const generation = conversationGenRef.current
+						// Not awaited by the key press: a git invocation is not something to block it on.
+						const shown = (async () => {
+							const set = await load(source)
+							if (generation !== conversationGenRef.current) return
+							const nothing =
+								set.kind === 'unavailable' || (set.files.length === 0 && set.problems.length === 0)
+							// Nothing to scroll, so one line says it; a pending question keeps the screen.
+							if (!printed && !nothing) {
+								setDiffScreen({ source, set, load })
+								return
+							}
+							const { summary, detail, diff } = renderChanges(set)
 							// Through the one row writer, so a long diff is numbered and Ctrl+O opens it.
 							pushMessage(
 								'system',
@@ -19818,6 +19856,7 @@ function AppBody({
 								diff,
 							)
 						})()
+						if (printed) hostCommandSettledRef.current = shown
 						return
 					}
 					case 'compact': {
@@ -20425,7 +20464,7 @@ function AppBody({
 			textPrompt !== null ||
 			choicePicker !== null ||
 			phase !== 'ready' ||
-			transcriptScreen,
+			readingScreen,
 		session,
 		sendNotification: sendTerminalNotification,
 	}
@@ -21754,7 +21793,7 @@ function AppBody({
 	const sideChatActive =
 		sideChat !== null &&
 		phase === 'ready' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!fullscreenSearching &&
 		!scrollOpen &&
 		jobSurface === null &&
@@ -21774,7 +21813,7 @@ function AppBody({
 			lastKeyAtRef.current = Date.now()
 			terminalFocus.noteInput()
 			if (sideChatActive) return
-			if (transcriptScreen || (scrollOpen && permission === null)) return
+			if (readingScreen || (scrollOpen && permission === null)) return
 			// The fullscreen search line owns typed keys; only Esc (closes it) and
 			// Ctrl+C (interrupt) stay the App's.
 			if (fullscreenSearching && !key.escape && !isAction('app:interrupt', input, key)) return
@@ -23410,7 +23449,7 @@ function AppBody({
 	const viewingAgent = childComposerAvailable ? selectedSubagent : undefined
 	viewingAgentRef.current = viewingAgent?.viewId ?? null
 	const lifecycleOwnsViewport =
-		transcriptScreen ||
+		readingScreen ||
 		scrollOpen ||
 		jobSurface !== null ||
 		scheduleReviewPrompt !== null ||
@@ -23427,7 +23466,7 @@ function AppBody({
 	const conversationStaysUnderPane =
 		fullscreenOn &&
 		phase === 'ready' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		scheduleReviewPrompt === null &&
 		(jobSurface !== null || (agentSurface !== null && agentSurface.kind === 'cockpit'))
@@ -23586,7 +23625,7 @@ function AppBody({
 		phase !== 'edit' &&
 		phase !== 'picker'
 	const childSurfaceOpen =
-		(agentSurface !== null && viewingAgent === undefined) || transcriptScreen || jobSurface !== null
+		(agentSurface !== null && viewingAgent === undefined) || readingScreen || jobSurface !== null
 	const replyRunningNow =
 		(!compacting &&
 			(state === 'thinking' || state === 'tool' || pendingModelSwitchRef.current !== null)) ||
@@ -23605,7 +23644,7 @@ function AppBody({
 		choicePicker === null &&
 		copyPicker === null &&
 		agentSurface?.kind === 'cockpit' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		jobSurface === null
 	// The conversation keeps its top rows; the detail is the rest of the screen (less the extension row).
 	const detailRows = workflowDetailHeight(terminal.rows - (extensionMarks.length > 0 ? 1 : 0))
@@ -23721,8 +23760,8 @@ function AppBody({
 							columns={Math.max(4, terminal.columns - SCREEN_MARGIN)}
 							maxRows={Math.max(3, terminal.rows - 1)}
 							hidden={lifecycleOwnsViewport && !conversationStaysUnderPane}
-							inert={transcriptScreen}
-							yielded={transcriptScreen}
+							inert={readingScreen}
+							yielded={readingScreen}
 							keysActive={
 								phase === 'ready' &&
 								permission === null &&
@@ -23889,7 +23928,7 @@ function AppBody({
 						    depend on an estimate of rows Ink has already rendered. */}
 							{shellShown &&
 							agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							scheduleReviewPrompt === null ? (
@@ -23908,7 +23947,7 @@ function AppBody({
 								/>
 							) : null}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							scheduleReviewPrompt === null ? (
@@ -23953,7 +23992,7 @@ function AppBody({
 								/>
 							) : null}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							permission === null &&
@@ -23968,7 +24007,7 @@ function AppBody({
 						    A sibling of the activity rows, not a mode: the composer
 						    below stays mounted and usable while it is up. */}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							permission === null &&
@@ -23982,7 +24021,7 @@ function AppBody({
 						    trigger. The composer now stays mounted and draws
 						    nothing while the prompt is up, so its state survives a
 						    decision it had nothing to do with. */}
-							{permission && !transcriptScreen ? (
+							{permission && !readingScreen ? (
 								<PermissionOverlay
 									toolCalls={permission.toolCalls}
 									review={permission.review}
@@ -24021,7 +24060,7 @@ function AppBody({
 							{saveSkillPrompt &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<SaveSkillOverlay
 									key={saveSkillPrompt.request.markdown}
 									request={saveSkillPrompt.request}
@@ -24034,7 +24073,7 @@ function AppBody({
 							{planPrompt &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<PlanApprovalOverlay
 									key={planPrompt.request.plan}
 									request={planPrompt.request}
@@ -24047,7 +24086,7 @@ function AppBody({
 							{questionDialog &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<QuestionDialog
 									key={questionDialog.token}
 									question={questionDialog.question}
@@ -24055,7 +24094,7 @@ function AppBody({
 									onAnswer={finishQuestionDialog}
 								/>
 							) : null}
-							{scheduleReviewPrompt && permission === null && !transcriptScreen ? (
+							{scheduleReviewPrompt && permission === null && !readingScreen ? (
 								<ScheduleReviewOverlay
 									key={scheduleReviewPrompt.token}
 									request={scheduleReviewPrompt.request}
@@ -24296,7 +24335,7 @@ function AppBody({
 										reasoningEffortLevels={session?.reasoningEffortLevels}
 										onCycleMode={cyclePermissionMode}
 										disabled={
-											transcriptScreen ||
+											readingScreen ||
 											fullscreenSearching ||
 											scrollOpen ||
 											jobSurface !== null ||
@@ -24436,7 +24475,7 @@ function AppBody({
 				    does nothing before the folder is trusted. */}
 					{phase === 'trust' ||
 					phase === 'review' ||
-					transcriptScreen ||
+					readingScreen ||
 					workflowDetailOpen ||
 					!showComposerSurface ||
 					statusLineText === undefined ? null : (
@@ -24451,7 +24490,7 @@ function AppBody({
 				    its box was a stale row from the composer it replaced. */}
 					{phase === 'trust' ||
 					phase === 'review' ||
-					transcriptScreen ||
+					readingScreen ||
 					workflowDetailOpen ||
 					(dialogShowing && !exitHint && !noticeIsImmediate) ? null : (
 						<StatusBar
@@ -24517,7 +24556,7 @@ function AppBody({
 					{showComposerSurface &&
 					permission === null &&
 					agentSurface === null &&
-					!transcriptScreen &&
+					!readingScreen &&
 					!scrollOpen &&
 					jobSurface === null &&
 					scheduleReviewPrompt === null ? (
@@ -24525,7 +24564,7 @@ function AppBody({
 					) : null}
 					{showComposerSurface &&
 					(agentSurface === null || viewingAgent !== undefined) &&
-					!transcriptScreen &&
+					!readingScreen &&
 					!scrollOpen &&
 					jobSurface === null &&
 					scheduleReviewPrompt === null &&
@@ -24642,6 +24681,23 @@ function AppBody({
 								scheduleReviewPrompt !== null
 							}
 							onClose={() => setTranscriptScreen(false)}
+						/>
+					) : null}
+					{diffScreen && !transcriptScreen ? (
+						<DiffScreen
+							initial={diffScreen.source}
+							initialSet={diffScreen.set}
+							load={diffScreen.load}
+							rows={terminal.rows}
+							columns={Math.max(10, terminal.columns - SCREEN_MARGIN)}
+							dialogWaiting={
+								permission !== null ||
+								saveSkillPrompt !== null ||
+								planPrompt !== null ||
+								questionDialog !== null ||
+								scheduleReviewPrompt !== null
+							}
+							onClose={() => setDiffScreen(null)}
 						/>
 					) : null}
 					{jobSurface && permission === null && scheduleReviewPrompt === null ? (

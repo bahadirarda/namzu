@@ -100,6 +100,30 @@ export interface CheckpointTurn {
 	readonly skipped?: readonly { readonly path: string; readonly reason: SkipReason }[]
 }
 
+export interface LatestTurnFile {
+	/** Relative to the project folder. */
+	readonly rel: string
+	/** Null for a file that did not exist. */
+	readonly before: BlobRef | null
+	readonly after: BlobRef | null
+	/** The tool call has not settled, so `after` says nothing yet. */
+	readonly pending: boolean
+	read(sha256: string): Promise<Buffer>
+}
+
+/** The latest turn that left a trace in the history, for showing what it changed. */
+export interface LatestTurn {
+	readonly label: string
+	readonly status: TurnStatus
+	/** Retention removed the saved bodies. */
+	readonly expired: boolean
+	readonly files: readonly LatestTurnFile[]
+	readonly skipped: readonly { readonly path: string; readonly reason: SkipReason }[]
+	readonly uncoveredShell: boolean
+	/** A later turn of this run recorded no change at all. */
+	readonly laterTurnChangedNothing: boolean
+}
+
 export interface SkippedPath {
 	readonly path: string
 	readonly reason: SkipReason
@@ -247,6 +271,8 @@ export class FileCheckpointStore {
 	private readonly tooLarge = new Set<string>()
 	private readonly tails = new Map<string, Promise<unknown>>()
 	private current: Rec | undefined
+	/** Which history `current` was begun in, so a conversation switch does not carry it over. */
+	private currentBegunIn: string | undefined
 	private readonly now: () => number
 	private readonly maxBytes: number
 	private readonly maxAgeMs: number
@@ -333,6 +359,7 @@ export class FileCheckpointStore {
 	 */
 	beginTurn(label: string, turnId?: string, meta: { promptOrdinal?: number } = {}): string {
 		const known = turnId === undefined ? undefined : this.byId.get(turnId)
+		this.currentBegunIn = this.currentRoot()
 		if (known) {
 			this.current = known
 			return known.m.turnId
@@ -794,6 +821,36 @@ export class FileCheckpointStore {
 					...(skipped ? { skipped } : {}),
 				},
 			]
+		})
+	}
+
+	/** The files the latest recorded turn changed, with their saved bodies. Never reads the disk. */
+	latestTurn(): Promise<LatestTurn | undefined> {
+		const root = this.currentRoot()
+		return this.locked(root, async () => {
+			const history = await this.load(root)
+			const rec = history.recs.at(-1)
+			if (!rec) return undefined
+			const { m } = rec
+			const from = rec.root ?? history.root
+			const begun = this.currentBegunIn === root ? this.current : undefined
+			return {
+				label: m.label,
+				status: m.status,
+				expired: m.pruned === true,
+				files: m.pruned
+					? []
+					: changedEntries(m).map((entry) => ({
+							rel: entry.rel,
+							before: entry.before,
+							after: entry.after,
+							pending: entry.state === 'pending',
+							read: (sha256: string) => readBlob(from, sha256),
+						})),
+				skipped: m.skipped,
+				uncoveredShell: m.uncoveredShell,
+				laterTurnChangedNothing: begun !== undefined && !history.recs.includes(begun),
+			}
 		})
 	}
 
