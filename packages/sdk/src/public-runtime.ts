@@ -1112,7 +1112,10 @@ export {
 	isProviderRequestError,
 	providerHttpError,
 	providerVendorError,
+	redactSecrets,
 } from './provider/errors.js'
+
+export { chatGptAccountScope } from './utils/account-scope.js'
 
 export { InMemoryCredentialVault } from './vault/index.js'
 

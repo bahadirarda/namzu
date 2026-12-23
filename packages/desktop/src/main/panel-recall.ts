@@ -6,9 +6,13 @@ import { screenReply } from './screen-replies.js'
 export class PanelRecall {
 	private answers: string[] = []
 
+	/** `kept` is told each answer as it is shown. */
+	constructor(private readonly kept?: (answer: string) => void) {}
+
 	add(text: string | undefined) {
 		const answer = screenReply(text)
 		if (!answer) return
+		this.kept?.(answer)
 		this.answers.unshift(answer)
 		if (this.answers.length > 12) this.answers.pop()
 	}

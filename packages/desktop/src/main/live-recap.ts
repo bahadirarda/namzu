@@ -1,4 +1,5 @@
 import type { LiveInputReply, LiveInputRequest, ScreenResume } from '../shared/control-bar-voice.js'
+import type { VoiceHistoryKind } from '../shared/voice-history.js'
 import type { TaskOutcome } from './control-session.js'
 
 const KEPT_STEPS = 12
@@ -77,7 +78,11 @@ export class LiveRecap {
 	private resumedAt?: number
 	private unfinished = false
 
-	constructor(private readonly now: () => number = () => performance.now()) {}
+	/** `kept` is told what is worth reading afterwards, as it happens. */
+	constructor(
+		private readonly now: () => number = () => performance.now(),
+		private readonly kept?: (kind: VoiceHistoryKind, text: string) => void,
+	) {}
 
 	/** The title the live model gave the work it is on. */
 	titled(title: unknown): void {
@@ -87,11 +92,13 @@ export class LiveRecap {
 	/** A typed question the session has not answered yet. */
 	asked(question: string): void {
 		this.question = line(question, MAX_TYPED)
+		if (this.question) this.kept?.('typed', this.question)
 	}
 
 	/** Words the person typed for the live work. */
 	requested(text: string): void {
 		this.request = line(text, MAX_TYPED)
+		if (this.request) this.kept?.('typed', this.request)
 		this.touch()
 	}
 
@@ -118,6 +125,7 @@ export class LiveRecap {
 	taskStarted(task: string): void {
 		this.task = line(task)
 		this.lastTask = this.task ?? this.lastTask
+		if (this.task) this.kept?.('task', this.task)
 		this.touch()
 	}
 
@@ -128,7 +136,10 @@ export class LiveRecap {
 		const step = { what: `task: ${task}` }
 		if (outcome === 'reported' || outcome === 'activated' || outcome === 'delivered')
 			this.keep(this.done, step)
-		else if (outcome !== 'refused' && outcome !== 'outdated') this.keep(this.unsure, step)
+		else if (outcome !== 'refused' && outcome !== 'outdated') {
+			this.keep(this.unsure, step)
+			this.kept?.('unsure', task)
+		}
 	}
 
 	/** An input is about to be handed on. Returns where to say how it went. */
@@ -144,6 +155,11 @@ export class LiveRecap {
 			// Already settled as unsure when the session was lost.
 			if (!this.pending.delete(step) || status === 'refused') return
 			this.keep(status === 'sent' ? this.done : this.unsure, step)
+			// What was typed for them stays out of what is kept: it can be anything a field takes.
+			this.kept?.(
+				status === 'sent' ? 'done' : 'unsure',
+				input.kind === 'text' ? 'typed text' : step.what,
+			)
 		}
 	}
 

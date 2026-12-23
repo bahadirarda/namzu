@@ -34,6 +34,7 @@ import {
 	abandonTurn,
 	asSessionId,
 	asTurnId,
+	chatGptAccountScope,
 	createUserMessage,
 	generateSessionId,
 	generateTurnId,
@@ -55,6 +56,7 @@ import {
 	panelSearchTarget,
 } from '../integrations/computer-use/panel-launch.js'
 import {
+	type EarlierSessions,
 	type ScreenResume,
 	isScreenVoiceOffer,
 	liveVoiceInstructions,
@@ -75,7 +77,7 @@ import {
 	CodexSignInExpiredError,
 	readCurrentCodexCredential,
 } from '../integrations/providers/codex-current.js'
-import { codexPlanType } from '../integrations/providers/harness-credentials.js'
+import { codexAccountEmail, codexPlanType } from '../integrations/providers/harness-credentials.js'
 import {
 	CredentialRefreshRejectedError,
 	CredentialWithdrawnError,
@@ -406,7 +408,8 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 /** The function keys a live screen session's native commands press on macOS. */
 /** A live screen session, or why no attempt to open one can succeed now. */
 export type ScreenVoiceConnection =
-	| { id: string; sdp: string; terminalDraft?: true; refused?: never }
+	/** `account`: the sign-in the session runs under, as a name that holds no address. */
+	| { id: string; sdp: string; terminalDraft?: true; account?: string; refused?: never }
 	/** `resetsAt`: when a used-up allowance comes back, in ms, where the refusal said so. */
 	| {
 			id?: never
@@ -1037,6 +1040,8 @@ export interface CliAcpRuntime {
 		resume?: ScreenResume,
 		/** What the app says it can draw. Only that is offered to the service. */
 		draws?: { readonly ink?: true },
+		/** Records of earlier voice sessions, offered where the person allows it. */
+		earlier?: readonly EarlierSessions[],
 	): Promise<ScreenVoiceConnection | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
@@ -4549,7 +4554,7 @@ export function createCliAcpRuntime(
 					: read(deadline, undefined, undefined, true)
 			).catch(() => undefined)
 		},
-		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws) {
+		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws, earlier) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -4609,6 +4614,9 @@ export function createCliAcpRuntime(
 					return noSignIn
 				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
+				const email = codexAccountEmail(credential.accessToken)
+				const account = email ? chatGptAccountScope(email, plan) : undefined
+				const recalled = earlier?.find((record) => record.account === account)?.text
 				let standing: string | undefined
 				try {
 					standing = screenStandingInstructions(readStandingInstructions().text)
@@ -4628,6 +4636,7 @@ export function createCliAcpRuntime(
 										draws?.ink,
 									),
 									...(standing ? [standing] : []),
+									...(recalled ? [recalled] : []),
 									...(resume
 										? [screenResumeInstructions(resume, computerSessions.get(sessionId) === 'full')]
 										: []),
@@ -4684,7 +4693,12 @@ export function createCliAcpRuntime(
 								})
 						}
 					}
-					return terminalDraft && result ? { ...result, terminalDraft: true as const } : result
+					if (!result || question !== undefined) return result
+					return {
+						...result,
+						...(terminalDraft ? { terminalDraft: true as const } : {}),
+						...(account ? { account } : {}),
+					}
 				}
 			} catch (error) {
 				// Only what another attempt cannot change is named; anything else may pass.

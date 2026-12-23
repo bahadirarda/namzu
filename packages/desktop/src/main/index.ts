@@ -425,6 +425,8 @@ import {
 import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
 import { answerViewerRequest } from './viewer-scheme.js'
+import { VoiceHistoryWindow } from './voice-history-window.js'
+import { VoiceHistory } from './voice-history.js'
 import { VoiceInputManager } from './voice-input.js'
 import { createWakeRecheck } from './wake.js'
 import {
@@ -1228,7 +1230,12 @@ const bringBack = new BringBack(() =>
 	})),
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
-const working: { pill?: WorkingPill; replies?: ScreenReplies; bar?: ControlBar } = {}
+const working: {
+	pill?: WorkingPill
+	replies?: ScreenReplies
+	bar?: ControlBar
+	history?: { store: VoiceHistory; window: VoiceHistoryWindow }
+} = {}
 /** A notification was clicked: bring a window forward and show that conversation or task. */
 function showConversationFromNotice(sessionId: string, task?: string): void {
 	const open = new Map(windows.entries())
@@ -2125,6 +2132,8 @@ const settingsStore = new DesktopSettingsStore({
 			if (item) item.checked = settings.showConversationTabs
 		}
 		if (!settings.screenTaskReplies) working.replies?.close()
+		if (settings.voiceHistoryRecall !== previous.voiceHistoryRecall)
+			working.history?.window.changed()
 		// Drop any pending approval, voice stream and private grants on a scope change.
 		if (settings.screenTaskFullAccess !== previous.screenTaskFullAccess) working.bar?.close()
 		if (
@@ -3627,7 +3636,29 @@ function register(): void {
 		)
 	}
 	if (!working.pill) throw new Error('The screen task indicator is unavailable.')
+	const voiceHistory = new VoiceHistory({
+		file: join(app.getPath('userData'), 'voice-history.json'),
+		onError: (error, operation) =>
+			diagnostics.record('ipc_failed', { operation: `voiceHistory.${operation}`, error }),
+	})
+	const historyRecall = () => settingsStore.get().voiceHistoryRecall === true
+	const historyWindow = new VoiceHistoryWindow({
+		page,
+		history: voiceHistory,
+		recall: historyRecall,
+		settings: () => {
+			showMainWindow()?.webContents.send('namzu:event', {
+				kind: 'open-settings',
+				section: 'computer-use',
+				focusId: 'voice-history-recall',
+			} satisfies DesktopEvent)
+		},
+	})
+	working.history = { store: voiceHistory, window: historyWindow }
 	const control = new ControlBar({
+		history: voiceHistory,
+		historyRecall,
+		openHistory: () => historyWindow.open(),
 		page,
 		operator,
 		pill: working.pill,
@@ -6629,6 +6660,8 @@ function shutdown(forUpdate = false): Promise<void> {
 	shortcuts.dispose()
 	working.replies?.close()
 	working.bar?.close()
+	working.history?.store.flush()
+	working.history?.window.close()
 	working.pill?.close()
 	computerGlow.close()
 	sidebarSnapshot.flush()

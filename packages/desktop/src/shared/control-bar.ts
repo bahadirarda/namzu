@@ -90,6 +90,8 @@ export interface ControlBarApi
 	position?: ControlBarPositionApi
 	answer(id: string, choice: 'allow' | 'once' | 'deny'): Promise<void>
 	settings(): void
+	/** Opens the window with what was asked, answered and done here. */
+	history?(): void
 	/** The `voiceAsked` request is being acted on. */
 	voiceAskTaken?(id: number): void
 }

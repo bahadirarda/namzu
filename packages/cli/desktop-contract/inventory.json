@@ -418,6 +418,10 @@
       "reason": "The line the person submitted to run one of their own commands, which the prompt starts with. Sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text."
     },
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
+    "namzu/computer/screen_voice": {
+      "optional": ["recall"],
+      "reason": "Records of earlier voice sessions, each under the sign-in it was kept with, sent only where the person turned that on. The host passes on the one kept under the sign-in the session uses and answers that sign-in's name as account. An older host ignores both and sends nothing on."
+    },
     "namzu/providers/refresh": {
       "optional": ["signedIn"],
       "reason": "Someone signed in: an open conversation is built again at its next message, so it answers under the new sign-in. An older host ignores it."

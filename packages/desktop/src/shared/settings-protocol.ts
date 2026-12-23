@@ -147,6 +147,8 @@ export interface DesktopSettings {
 	controlVoiceShortcut?: string
 	/** The name of the microphone voice listens with; empty is the system default. */
 	microphone?: string
+	/** Send a short summary of recent voice sessions when subscription voice starts. Off when absent. */
+	voiceHistoryRecall?: boolean
 	/** Open a page or picture a turn writes in the built-in browser, and a document in Files, as it is written. */
 	autoOpenFiles: boolean
 	/**

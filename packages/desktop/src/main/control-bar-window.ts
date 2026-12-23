@@ -79,6 +79,7 @@ import {
 	type VoiceTurnIssue,
 } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
+import type { VoiceHistory } from './voice-history.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 // Recheck every local label form at acceptance, including the app-first and
@@ -227,6 +228,12 @@ interface ControlOptions {
 	helperPermissions?(): Promise<MacHelperStatus>
 	/** The person has computer use open here: the bar came on screen, or its check found the helper ready. */
 	opened?(): void
+	/** Where what is asked, answered and done in the bar is kept, to be read afterwards. */
+	history?: VoiceHistory
+	/** The person turned on sending a summary of recent sessions when subscription voice starts. */
+	historyRecall?(): boolean
+	/** Opens the window the kept history is read in. */
+	openHistory?(): void
 	/** The app window, brought forward, for a bar that has none of its own. */
 	mainWindow?(): BrowserWindow | undefined
 	/** Whether the bar has work or a voice session under way, told when that changes. */
@@ -524,96 +531,18 @@ export class ControlBar {
 			})
 		}
 		call('state', (p) => this.snapshot(p, p.session.state))
-		call('send', (p, text, dictation) => {
-			if (p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			// Outside a live screen session, typed words that stop or correct the work under way stop it,
-			// as before. In one they are an ordinary message to it.
-			if (
-				dictation === undefined &&
-				!p.shared &&
-				typeof text === 'string' &&
-				(p.session.state.running || p.plan?.replies.view?.running) &&
-				(isControlStop(text) || isControlCorrection(text))
-			) {
-				p.dictation.clear()
-				this.stop()
-				return 'stopped'
+		call('send', async (p, text, dictation) => {
+			// Speech is kept as it is heard; what is typed is kept here, and taken back if it went nowhere.
+			const undo =
+				dictation === undefined && typeof text === 'string' && !p.question
+					? this.options.history?.add('typed', text)
+					: undefined
+			try {
+				return await this.sendFromBar(p, text, dictation)
+			} catch (error) {
+				undo?.()
+				throw error
 			}
-			if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			if (dictation === undefined) p.shared?.skip()
-			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			if (dictation !== undefined) {
-				if (
-					!p.dictation.claim(dictation, text) ||
-					!p.visible ||
-					(!p.voice.continuous && !p.plan?.connected) ||
-					!options.continuous() ||
-					p.session.state.running ||
-					p.session.state.approval
-				)
-					throw new ExpectedHostAnswer('Voice input stopped. Try again.')
-			}
-			if (!p.window.isVisible() || (p.voice.active && !p.voice.continuous))
-				throw new ExpectedHostAnswer('Finish speaking before sending your task.')
-			if (
-				typeof text === 'string' &&
-				text.trim() &&
-				text.length <= 4000 &&
-				!p.session.state.running
-			) {
-				const recalled = p.session.answers.lookup(text)
-				if (recalled !== undefined) {
-					p.plan?.replies.skip()
-					this.clearPresentation(p)
-					this.ink.clear()
-					return p.session.showReply(async () => recalled, false)
-				}
-				const marks = controlDrawing(text)
-				this.clearPresentation(p)
-				this.ink.clear()
-				const clarification = dictation !== undefined && ambiguousSpokenLaunch(text)
-				if (clarification) {
-					p.plan?.replies.skip()
-					return p.session.showReply(async () => clarification, false)
-				}
-				if (!marks && dictation !== undefined && p.plan?.connected && quickQuestion(text)) {
-					if (p.plan.replies.claim(text)) return
-					// The private operator session may use a different provider.
-					return p.session.showReply(
-						async () => 'Voice replies paused. Restart the microphone and repeat your question.',
-						false,
-					)
-				}
-				p.plan?.replies.skip()
-				if (marks) {
-					const state = p.session.state
-					this.showState(p, state)
-					if (marks.length) {
-						const drawing = {}
-						const target = screen.getDisplayMatching(p.window.getBounds())
-						const sharedView = p.shared?.view
-						const planView = p.plan?.replies.view
-						p.drawing = drawing
-						const current = () =>
-							this.panel === p &&
-							p.drawing === drawing &&
-							p.visible &&
-							!p.window.isDestroyed() &&
-							p.window.isVisible() &&
-							p.session.state === state &&
-							p.shared?.view === sharedView &&
-							p.plan?.replies.view === planView &&
-							!state.approval
-						return this.ink.show(target, marks, current).then((shown) => {
-							if (!shown && current())
-								this.showState(p, { running: false, error: 'I couldn’t show the drawing.' })
-							if (p.drawing === drawing) p.drawing = undefined
-						})
-					}
-					return
-				}
-			}
-			return p.session.send(text)
 		})
 		call('answer', async (p, id, choice) => {
 			if (typeof id !== 'string' || !id.startsWith('voice-proposal:'))
@@ -888,6 +817,7 @@ export class ControlBar {
 			// Only where the person had the two to pick from.
 			if (continuous === true) options.rememberVoiceSource?.('local')
 			p.dictation.clear()
+			if (continuous === true) options.history?.voice('local')
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
 			return p.voice.start(continuous === true).then(() => {
 				if (p.voice.active && this.panel === p && p.visible) p.session.prepare()
@@ -936,6 +866,7 @@ export class ControlBar {
 		on('resize', (p, height) => {
 			if (typeof height === 'number' && Number.isFinite(height)) p.position.place(height)
 		})
+		on('history', () => this.options.openHistory?.())
 		on('settings', (p) => {
 			// A bar reopened from the Dock after its app window was closed has none to go back to.
 			const owner = p.owner && !p.owner.isDestroyed() ? p.owner : options.mainWindow?.()
@@ -1056,6 +987,8 @@ export class ControlBar {
 
 	private cancelVoice(p: Panel) {
 		this.voiceEnds++
+		// Read before anything is let go of: this voice's part of the history is over.
+		const voiced = !!(p.plan || p.shared || p.reconnect || p.voice.continuous)
 		p.escapes?.stop()
 		p.escapes = undefined
 		p.escapeWatched = undefined
@@ -1069,6 +1002,7 @@ export class ControlBar {
 		p.session.discardPreparation()
 		const plan = p.plan
 		p.plan = undefined
+		if (voiced) this.options.history?.end()
 		const hadReply = !!plan?.replies.view || !!p.shared?.view
 		p.voiceDiagnostics = undefined
 		p.live?.close()
@@ -1227,6 +1161,99 @@ export class ControlBar {
 		else this.showState(p, p.session.state)
 	}
 
+	/** A request typed into the bar, or speech the bar offers as one. */
+	private sendFromBar(p: Panel, text: unknown, dictation: unknown) {
+		if (p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		// Outside a live screen session, typed words that stop or correct the work under way stop it,
+		// as before. In one they are an ordinary message to it.
+		if (
+			dictation === undefined &&
+			!p.shared &&
+			typeof text === 'string' &&
+			(p.session.state.running || p.plan?.replies.view?.running) &&
+			(isControlStop(text) || isControlCorrection(text))
+		) {
+			p.dictation.clear()
+			this.stop()
+			return 'stopped'
+		}
+		if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		if (dictation === undefined) p.shared?.skip()
+		if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		if (dictation !== undefined) {
+			if (
+				!p.dictation.claim(dictation, text) ||
+				!p.visible ||
+				(!p.voice.continuous && !p.plan?.connected) ||
+				!this.options.continuous() ||
+				p.session.state.running ||
+				p.session.state.approval
+			)
+				throw new ExpectedHostAnswer('Voice input stopped. Try again.')
+		}
+		if (!p.window.isVisible() || (p.voice.active && !p.voice.continuous))
+			throw new ExpectedHostAnswer('Finish speaking before sending your task.')
+		if (
+			typeof text === 'string' &&
+			text.trim() &&
+			text.length <= 4000 &&
+			!p.session.state.running
+		) {
+			const recalled = p.session.answers.lookup(text)
+			if (recalled !== undefined) {
+				p.plan?.replies.skip()
+				this.clearPresentation(p)
+				this.ink.clear()
+				return p.session.showReply(async () => recalled, false)
+			}
+			const marks = controlDrawing(text)
+			this.clearPresentation(p)
+			this.ink.clear()
+			const clarification = dictation !== undefined && ambiguousSpokenLaunch(text)
+			if (clarification) {
+				p.plan?.replies.skip()
+				return p.session.showReply(async () => clarification, false)
+			}
+			if (!marks && dictation !== undefined && p.plan?.connected && quickQuestion(text)) {
+				if (p.plan.replies.claim(text)) return
+				// The private operator session may use a different provider.
+				return p.session.showReply(
+					async () => 'Voice replies paused. Restart the microphone and repeat your question.',
+					false,
+				)
+			}
+			p.plan?.replies.skip()
+			if (marks) {
+				const state = p.session.state
+				this.showState(p, state)
+				if (marks.length) {
+					const drawing = {}
+					const target = screen.getDisplayMatching(p.window.getBounds())
+					const sharedView = p.shared?.view
+					const planView = p.plan?.replies.view
+					p.drawing = drawing
+					const current = () =>
+						this.panel === p &&
+						p.drawing === drawing &&
+						p.visible &&
+						!p.window.isDestroyed() &&
+						p.window.isVisible() &&
+						p.session.state === state &&
+						p.shared?.view === sharedView &&
+						p.plan?.replies.view === planView &&
+						!state.approval
+					return this.ink.show(target, marks, current).then((shown) => {
+						if (!shown && current())
+							this.showState(p, { running: false, error: 'I couldn’t show the drawing.' })
+						if (p.drawing === drawing) p.drawing = undefined
+					})
+				}
+				return
+			}
+		}
+		return p.session.send(text)
+	}
+
 	private transcript(p: Panel, text: string, review: boolean) {
 		if (
 			this.panel !== p ||
@@ -1236,6 +1263,7 @@ export class ControlBar {
 			!this.options.continuous()
 		)
 			return
+		this.options.history?.add('said', text)
 		const correction = p.session.state.running && isControlCorrection(text)
 		if (correction) p.session.stop()
 		const dictation = correction
@@ -1281,6 +1309,7 @@ export class ControlBar {
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		this.clearPresentation(p)
 		this.ink.clear()
+		this.options.history?.add('typed', request.trim())
 		const query: NonNullable<Panel['question']> = {
 			current: () =>
 				this.panel === p &&
@@ -1365,7 +1394,11 @@ export class ControlBar {
 		const taskSession = p.session
 		// A session the person starts anew leaves what an earlier one warned of behind.
 		if (!p.reconnect) p.warning = undefined
-		const recap = (p.reconnect && p.recap) || new LiveRecap()
+		const history = this.options.history
+		if (!p.reconnect) history?.voice('shared')
+		const recap =
+			(p.reconnect && p.recap) ||
+			new LiveRecap(undefined, (kind, text) => void history?.add(kind, text))
 		p.recap = recap
 		const resume = p.reconnect ? recap.brief() : undefined
 		let effectVerified = false
@@ -2042,9 +2075,12 @@ export class ControlBar {
 		try {
 			const id = await p.session.preparedId()
 			if (!id || !visible() || p.shared !== shared) throw new Error()
-			const answer = resume
-				? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume)
-				: await this.options.operator.computerScreenVoice(id, sdp)
+			const earlier = this.options.historyRecall?.() === true ? history?.recall() : undefined
+			const answer = earlier?.length
+				? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume, earlier)
+				: resume
+					? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume)
+					: await this.options.operator.computerScreenVoice(id, sdp)
 			const held = answer ? { sessionId: id, screenId: answer.id } : undefined
 			if (!answer || !visible() || p.shared !== shared || p.session.state.running) {
 				// The engine already holds the screen of an answer that came too late.
@@ -2052,6 +2088,7 @@ export class ControlBar {
 				throw new Error()
 			}
 			p.liveScreen = held
+			history?.account(answer.account)
 			p.sharedTaskTarget = {
 				sessionId: id,
 				current: () =>
@@ -2102,6 +2139,8 @@ export class ControlBar {
 		)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
 		if (!lost) this.cancelVoice(p)
+		const history = this.options.history
+		if (!lost) history?.voice('plan')
 		p.session.prepare()
 		const said = lost?.said ?? []
 		const note = (who: string, text: string) => {
@@ -2155,6 +2194,11 @@ export class ControlBar {
 				if (this.panel !== p || p.plan?.server !== server || !p.plan.connected || !p.visible) return
 				note('Assistant', text)
 				replies.reply(text)
+			},
+			recall: (account) => {
+				history?.account(account)
+				if (this.options.historyRecall?.() !== true) return
+				return history?.recall().find((item) => item.account === account)?.text
 			},
 		})
 		p.plan = { input, server, replies, connected: false, said }
@@ -2723,6 +2767,7 @@ export class ControlBar {
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
 			fullAccess: () => this.options.fullAccess?.() === true,
+			kept: (kind, text) => void this.options.history?.add(kind, text),
 			finished: (outcome, app) => panel.live?.settled(outcome, app),
 			stopped: () => panel.live?.engineStopped(),
 			unverified: (cause) => {
@@ -2945,6 +2990,7 @@ export class ControlBar {
 		this.cancelVoice(p)
 		p.screenDenied?.close()
 		p.session.close()
+		this.options.history?.end()
 		if (!p.window.isDestroyed()) p.window.destroy()
 		this.noteRun()
 	}

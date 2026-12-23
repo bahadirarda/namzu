@@ -2,6 +2,7 @@ import { panelActionWarning } from '@namzu/sdk'
 import { type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
+import type { VoiceHistoryKind } from '../shared/voice-history.js'
 import { liveSelectionRefusal } from './diagnostics.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
@@ -145,6 +146,8 @@ export function liveSelectionFeedback(error: unknown, draft: boolean): string | 
 	return targetAgain(nothing)
 }
 interface TaskHost {
+	/** Told what is worth reading afterwards: an answer shown, or a step taken on the screen. */
+	kept?(kind: VoiceHistoryKind, text: string): void
 	finished?(outcome: TaskOutcome, appName?: string): void
 	/** The engine cancelled the turn under way itself. Told before the turn's `finished`. */
 	stopped?(): void
@@ -188,7 +191,7 @@ const activitySteps = {
 
 /** One panel owns a single private session. Opening the panel does not start a model. */
 export class ControlSession {
-	readonly answers = new PanelRecall()
+	readonly answers = new PanelRecall((answer) => this.host.kept?.('answer', answer))
 	private awaitingTurn = false
 	private hostIdle = false
 	private continuation?: {
@@ -351,6 +354,16 @@ export class ControlSession {
 	observe(event: DesktopEvent) {
 		const id = this.session
 		if (!id || this.closed) return
+		if (event.kind === 'computer-step') {
+			const { action, app, control, verdict } = event.step
+			// A look changes nothing and is no step of the work.
+			if (event.sessionId === id && verdict !== 'looked')
+				this.host.kept?.(
+					verdict === 'confirmed' || verdict === 'sent' ? 'done' : 'unsure',
+					`${action}${control ? ` “${control}”` : ''}${app ? ` in ${app}` : ''}${verdict === 'not_sent' || verdict === 'failed' ? ' (did not happen)' : ''}`,
+				)
+			return
+		}
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
 			this.session = undefined
 			this.endedTurns.clear()

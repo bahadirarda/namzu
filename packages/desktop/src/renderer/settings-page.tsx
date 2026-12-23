@@ -1073,6 +1073,7 @@ export function ScreenTaskRows({
 		['screen-task-full-access', 'screenTaskFullAccess'],
 		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
 		['screen-task-voice-sounds', 'screenTaskVoiceSounds'],
+		['voice-history-recall', 'voiceHistoryRecall'],
 	] as const
 	return (
 		<>

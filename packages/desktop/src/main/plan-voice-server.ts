@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
+import { chatGptAccountScope } from '@namzu/sdk'
 import {
 	BAR_VOICE_MESSAGES as messages,
 	planAllowanceMessage,
@@ -69,6 +70,8 @@ interface Host {
 	failed(message: string, lost: boolean): void
 	event(method: string, params: Record<string, unknown>): void
 	reply?(text: string): void
+	/** Told the sign-in this voice runs under. Answers what it is to be told of earlier sessions. */
+	recall?(account: string | undefined): string | undefined
 }
 
 interface Pending<T> {
@@ -205,6 +208,11 @@ export class PlanVoiceServer {
 				!PAID_PLANS.has(account.planType)
 			)
 				throw run.error ?? new PlanVoiceError(messages.planAccount)
+			const recalled = this.host.recall?.(
+				typeof account.email === 'string' && account.email
+					? chatGptAccountScope(account.email, account.planType)
+					: undefined,
+			)
 			const started = object(
 				await this.request(run, 'thread/start', {
 					ephemeral: true,
@@ -234,9 +242,15 @@ export class PlanVoiceServer {
 					includeStartupContext: false,
 					clientManagedHandoffs: true,
 					flushTranscriptTailOnSessionEnd: false,
-					prompt: earlier.length
-						? `${transcriptionPrompt(language, this.host.reply !== undefined)} The connection was lost and this session goes on from it. What was said before, for context only; do not answer or act on it again: ${JSON.stringify(earlier)}`
-						: transcriptionPrompt(language, this.host.reply !== undefined),
+					prompt: [
+						transcriptionPrompt(language, this.host.reply !== undefined),
+						...(recalled ? [recalled] : []),
+						...(earlier.length
+							? [
+									`The connection was lost and this session goes on from it. What was said before, for context only; do not answer or act on it again: ${JSON.stringify(earlier)}`,
+								]
+							: []),
+					].join(' '),
 				}),
 			])
 			if (this.current !== run) throw run.error ?? new PlanVoiceError(messages.plan)

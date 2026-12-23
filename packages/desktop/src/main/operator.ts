@@ -9083,7 +9083,9 @@ export class Operator {
 		sdp: string,
 		question?: string,
 		resume?: ScreenResume,
-	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined> {
+		/** Records of earlier voice sessions, where the person allows sending them. */
+		recall?: readonly { account: string; text: string }[],
+	): Promise<{ id: string; sdp: string; terminalDraft?: true; account?: string } | undefined> {
 		const session = this.conversations.get(id)
 		if (
 			!session?.computerSession ||
@@ -9102,6 +9104,7 @@ export class Operator {
 				// What this app draws beyond shapes and labels, so that the engine offers it to the service.
 				...(question !== undefined ? { question } : { draws: ['ink'] }),
 				...(resume ? { resume } : {}),
+				...(recall?.length && question === undefined ? { recall } : {}),
 			},
 			14000,
 		)
@@ -9134,6 +9137,9 @@ export class Operator {
 			sdp: answer.sdp,
 			...(question === undefined && 'terminalDraft' in answer && answer.terminalDraft === true
 				? { terminalDraft: true as const }
+				: {}),
+			...('account' in answer && typeof answer.account === 'string' && answer.account.length <= 128
+				? { account: answer.account }
 				: {}),
 		}
 	}

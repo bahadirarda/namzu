@@ -214,6 +214,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'screen-task-continuous-voice',
 				'screen-task-voice-sounds',
 				'screen-task-voice-source',
+				'voice-history-recall',
 			],
 		},
 		{

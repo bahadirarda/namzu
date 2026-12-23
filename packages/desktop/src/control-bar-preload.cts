@@ -48,6 +48,7 @@ const panel: ControlBarApi = {
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),
 	settings: () => ipcRenderer.send('control-bar:settings'),
+	history: () => ipcRenderer.send('control-bar:history'),
 	voiceAskTaken: (id) => ipcRenderer.send('control-bar:voice-ask-taken', id),
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),

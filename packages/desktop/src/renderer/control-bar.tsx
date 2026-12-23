@@ -1,4 +1,4 @@
-import { AudioLines, MicOff, PhoneOff, ScreenShare } from 'lucide-react'
+import { AudioLines, History, MicOff, PhoneOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -905,6 +905,17 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						>
 							<ScreenShare size={14} aria-hidden="true" />
 						</span>
+					)}
+					{api.history && !busy && !dictating && !asking && !reconnecting && !draft && (
+						<button
+							type="button"
+							aria-label="History"
+							title="History of requests, answers and steps"
+							className="control-action"
+							onClick={() => api.history?.()}
+						>
+							<History size={16} aria-hidden="true" />
+						</button>
 					)}
 					{!asking &&
 						!reconnecting &&

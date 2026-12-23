@@ -711,6 +711,18 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['voice', 'mic', 'headset', 'input device', 'audio', 'dictation'],
 	},
 	{
+		id: 'voice-history-recall',
+		key: 'voiceHistoryRecall',
+		owner: 'desktop',
+		label: 'Remember recent voice sessions',
+		description:
+			'When subscription voice starts, send ChatGPT a short summary of your recent voice sessions under the same sign-in: what you typed or said, tasks, answers and steps. Off, nothing from earlier sessions is sent. The history itself stays on this computer.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['voice', 'history', 'memory', 'remember', 'earlier sessions', 'computer use'],
+	},
+	{
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',
