@@ -12,7 +12,8 @@ export interface DiffScreenProps {
 	readonly initial: DiffSource
 	/** What was already read for `initial`, so opening does not read twice. */
 	readonly initialSet?: ChangeSet
-	readonly load: (source: DiffSource) => Promise<ChangeSet>
+	/** `signal` aborts when the screen closes before the read is done. */
+	readonly load: (source: DiffSource, signal?: AbortSignal) => Promise<ChangeSet>
 	/** Terminal rows; the screen never grows past them. */
 	readonly rows: number
 	readonly columns: number
@@ -47,6 +48,8 @@ export function DiffScreen({
 	)
 	const [places, setPlaces] = useState<Partial<Record<DiffSource, PagerPosition>>>({})
 	const asked = useRef(new Set<DiffSource>(initialSet ? [initial] : []))
+	const [closing] = useState(() => new AbortController())
+	useEffect(() => () => closing.abort(), [closing])
 	const set = sets[source]
 	const width = Math.max(10, columns - 2)
 	const height = Math.max(3, rows - CHROME_ROWS - SCREEN_SLACK)
@@ -59,7 +62,7 @@ export function DiffScreen({
 	useEffect(() => {
 		if (asked.current.has(source)) return
 		asked.current.add(source)
-		void load(source)
+		void load(source, closing.signal)
 			.catch(
 				(error: unknown): ChangeSet => ({
 					kind: 'unavailable',
@@ -67,7 +70,7 @@ export function DiffScreen({
 				}),
 			)
 			.then((next) => setSets((previous) => ({ ...previous, [source]: next })))
-	}, [source, load])
+	}, [source, load, closing])
 
 	// Held keys arrive faster than renders; each move starts from where the last one ended.
 	const latest = useRef(at)

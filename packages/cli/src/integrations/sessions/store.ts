@@ -81,6 +81,7 @@ import {
 import { titleFromMessages } from './display-title.js'
 import { rememberJournal } from './journal-trail.js'
 import { type StoredShellRecord, readShellRecords } from './pending-shell.js'
+import { wordsOf } from './person-words.js'
 
 /**
  * The part of the kernel's `SessionStore` contract the CLI still reads: one
@@ -1220,12 +1221,15 @@ export async function readSaidInConversation(
 		if (message.role === 'tool' || typeof content !== 'string')
 			return { ...message, content: '' } as Message
 		const past = left <= 0
-		if (
-			(message.role === 'assistant' || (message.role === 'user' && message.source === undefined)) &&
-			content.trim().length > 0
-		) {
-			const text = content.slice(0, Math.max(0, left))
-			if (text.length < content.length) partial = true
+		// A message with a source is theirs only as far as it carries their words: what they sent to
+		// a running reply or from another terminal, and a goal they set.
+		const words =
+			message.role === 'assistant' || (message.role === 'user' && message.source === undefined)
+				? content
+				: wordsOf(message)
+		if (words !== undefined && words.trim().length > 0) {
+			const text = words.slice(0, Math.max(0, left))
+			if (text.length < words.length) partial = true
 			left -= text.length
 			if (text) spoken.push({ turnId, messageId, text })
 		}

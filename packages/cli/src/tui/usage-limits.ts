@@ -20,6 +20,7 @@ import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import { openCliAccounts } from '../integrations/accounts/open.js'
 import { limitsSignInKey, limitsSources } from '../integrations/limits/sources.js'
 import {
+	type ProbeAsk,
 	type ProbedAccount,
 	type ProbedAccounts,
 	type UsageUnavailableReason,
@@ -38,8 +39,8 @@ const STATUS_LINE_ASK_MS = 5 * 60_000
 export interface TerminalLimits {
 	/** Whose readings these are: a different value means another account or sign-in. */
 	owner(): string
-	/** Reads again, asking the signed-in subscriptions. */
-	refresh(): Promise<LimitsNotification>
+	/** Reads again, asking the signed-in subscriptions: every one, or only the named provider's. */
+	refresh(providerId?: string): Promise<LimitsNotification>
 	/** What is known now, asking nobody. */
 	peek(): Promise<LimitsNotification>
 	/** The last answer about one provider, when it was asked less than a minute ago. */
@@ -84,23 +85,44 @@ async function probeOwn(account: LimitsAccount): Promise<ProbedAccount | undefin
 /**
  * Every signed-in subscription. For a bound account the provider's entry is that account's, and the
  * usual sign-in of the same provider is listed apart under a name of its own.
+ *
+ * Asked about one provider, only the account the conversation runs on is asked for it.
  */
-async function probeFor(account: LimitsAccount | undefined): Promise<ProbedAccounts> {
-	if (!account) return probeAccounts()
-	const [usual, own] = await Promise.all([probeAccounts(), probeOwn(account)])
+async function probeFor(
+	account: LimitsAccount | undefined,
+	provider?: string,
+	ask: ProbeAsk = {},
+): Promise<ProbedAccounts> {
+	if (provider !== undefined) {
+		if (account?.provider !== provider) return probeAccounts({ ...ask, provider })
+		const own = await probeOwn(account)
+		return { subscriptions: own ? [own] : [], keys: [] }
+	}
+	if (!account) return probeAccounts(ask)
+	const listedApart = (entry: ProbedAccount): ProbedAccount =>
+		entry.provider === account.provider
+			? {
+					...entry,
+					provider: `${entry.provider}:default`,
+					label: `${entry.label} · default sign-in`,
+				}
+			: entry
+	// Under the provider's own name the answer is the bound account's, so that is the one left out.
+	const skipped = ask.skip?.includes(account.provider) === true
+	const [usual, own] = await Promise.all([
+		probeAccounts({
+			skip: (ask.skip ?? []).filter((id) => id !== account.provider),
+			onAccount: (entry) => ask.onAccount?.(listedApart(entry)),
+		}),
+		skipped
+			? undefined
+			: probeOwn(account).then((read) => {
+					if (read) ask.onAccount?.(read)
+					return read
+				}),
+	])
 	return {
-		subscriptions: [
-			...usual.subscriptions.map((entry) =>
-				entry.provider === account.provider
-					? {
-							...entry,
-							provider: `${entry.provider}:default`,
-							label: `${entry.label} · default sign-in`,
-						}
-					: entry,
-			),
-			...(own ? [own] : []),
-		],
+		subscriptions: [...usual.subscriptions.map(listedApart), ...(own ? [own] : [])],
 		keys: usual.keys.filter((key) => key.provider !== account.provider),
 	}
 }
@@ -119,15 +141,16 @@ export function createTerminalLimits(
 		((account: LimitsAccount | undefined) =>
 			createLimitsFeed({
 				sources: limitsSources,
-				probe: () => probeFor(account),
+				probe: (provider, ask) => probeFor(account, provider, ask),
 				notify: () => {},
 				now: () => Date.now(),
 			}))
 	interface Held {
 		readonly key: string
 		readonly feed: Pick<LimitsFeed, 'refresh' | 'peek'>
-		asked?: { readonly at: number; readonly view: LimitsNotification }
-		askedAt: number
+		/** The last answer, and when a question was last put, per provider; `''` is all of them. */
+		readonly asked: Map<string, { readonly at: number; readonly view: LimitsNotification }>
+		readonly askedAt: Map<string, number>
 	}
 	let held: Held | undefined
 	/** The readings of the account in use; another account starts with none. */
@@ -137,26 +160,40 @@ export function createTerminalLimits(
 		// The usual sign-in has no id of its own, and can be another account than a minute ago.
 		const key = `${account?.id ?? ''} ${limitsSignInKey()}`
 		if (held?.key !== key)
-			held = { key, feed: makeFeed(account), askedAt: Number.NEGATIVE_INFINITY }
+			held = {
+				key,
+				feed: makeFeed(account),
+				asked: new Map(),
+				askedAt: new Map(),
+			}
 		return held
 	}
 	const find = (view: LimitsNotification, providerId: string) =>
 		view.providers.find((entry) => entry.provider === providerId)
-	const refresh = async (of: Held = current()): Promise<LimitsNotification> => {
-		of.askedAt = Date.now()
-		const view = await of.feed.refresh({ force: true })
-		of.asked = { at: Date.now(), view }
+	const refresh = async (
+		of: Held = current(),
+		providerId?: string,
+	): Promise<LimitsNotification> => {
+		of.askedAt.set(providerId ?? '', Date.now())
+		const view = await of.feed.refresh({
+			force: true,
+			...(providerId ? { provider: providerId } : {}),
+		})
+		of.asked.set(providerId ?? '', { at: Date.now(), view })
 		return view
 	}
 	const signedIn = (providerId: string | undefined): boolean =>
 		limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
 	return {
 		owner: () => current().key,
-		refresh: () => refresh(),
+		refresh: (providerId) => refresh(current(), providerId),
 		peek: () => current().feed.peek(),
 		recent(providerId) {
 			const { asked } = current()
-			return asked && Date.now() - asked.at < FRESH_MS ? find(asked.view, providerId) : undefined
+			const [newest] = [asked.get(providerId), asked.get('')]
+				.filter((entry) => entry !== undefined)
+				.sort((a, b) => b.at - a.at)
+			return newest && Date.now() - newest.at < FRESH_MS ? find(newest.view, providerId) : undefined
 		},
 		signedIn,
 		async forStatusLine(providerId, replied) {
@@ -166,10 +203,15 @@ export function createTerminalLimits(
 				replied &&
 				(!known?.windows || Date.now() - (known.asOf ?? 0) >= STATUS_LINE_ASK_MS) &&
 				signedIn(providerId) &&
-				Date.now() - of.askedAt >= STATUS_LINE_ASK_MS
+				Date.now() -
+					Math.max(
+						of.askedAt.get(providerId) ?? Number.NEGATIVE_INFINITY,
+						of.askedAt.get('') ?? Number.NEGATIVE_INFINITY,
+					) >=
+					STATUS_LINE_ASK_MS
 			) {
 				// The line is drawn now with what is known, and again when the answer is in.
-				void refresh(of).then(
+				void refresh(of, providerId).then(
 					() => options.onRead?.(),
 					() => {},
 				)

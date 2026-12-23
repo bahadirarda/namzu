@@ -70,7 +70,10 @@ export interface Win32AdapterOptions {
 	readonly presence?: Presence
 	/** The resident accessibility host the driver backend serves its window list from. Absent, the driver does. */
 	readonly a11y?: AccessibilityBackend
-	/** Gives the start up: the download ends, no program is started, and no other backend is tried. */
+	/**
+	 * Gives the start up: a download is stopped, no program is started, no other backend is tried,
+	 * and `create` rejects. It has no say over the adapter once `create` has returned.
+	 */
 	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly wslProbes?: WslProbes
@@ -158,26 +161,29 @@ export class Win32Adapter {
 		let managed = false
 		let managedReason: string | undefined
 		/** The native helper, else PowerShell: what pictures and acts without the driver. */
-		const perActionAdapter = async (fallbackReason?: string): Promise<Adapter> => {
-			options.signal?.throwIfAborted()
+		const perActionAdapter = async (
+			fallbackReason?: string,
+			signal?: AbortSignal,
+		): Promise<Adapter> => {
+			signal?.throwIfAborted()
 			if (!helper && options.helper === undefined && !nativeHelperDisabled(env)) {
 				if (platform === 'win32' && !isWsl(env, platform, probes)) {
 					const managedOptions: ResolveNativeHelperOptions = {
 						env,
 						...(progress ? { onDownload: progress } : {}),
 						...(options.download === false ? { download: false } : {}),
-						...(options.signal ? { signal: options.signal } : {}),
+						...(signal ? { signal } : {}),
 					}
 					const found = await (options.resolveManagedHelper ?? resolveManagedNativeHelper)(
 						managedOptions,
 					)
-					options.signal?.throwIfAborted()
 					if (found.kind === 'ready') {
 						helper = found.path
 						managed = true
 					} else managedReason = found.reason
 				}
 			}
+			signal?.throwIfAborted()
 			if (helper) {
 				const wsl = isWsl(env, platform, probes)
 				try {
@@ -192,7 +198,7 @@ export class Win32Adapter {
 				} catch (error) {
 					// A helper a person named that does not start is an error. The one Namzu fetched
 					// itself is not worth a failed run: PowerShell is the fallback, with the reason.
-					options.signal?.throwIfAborted()
+					signal?.throwIfAborted()
 					if (!managed) throw error
 					managedReason = error instanceof Error ? error.message : String(error)
 				}
@@ -205,7 +211,7 @@ export class Win32Adapter {
 			})
 		}
 		const perAction = async (fallbackReason?: string) =>
-			guard(await perActionAdapter(fallbackReason))
+			guard(await perActionAdapter(fallbackReason, options.signal))
 		if (backend === 'powershell')
 			return perAction(
 				configured.off
@@ -253,6 +259,7 @@ export class Win32Adapter {
 			return guard(adapter)
 		} catch (error) {
 			await adapter?.dispose?.().catch(() => undefined)
+			// Given up, not broken: no fallback is started for a start nobody waits for.
 			options.signal?.throwIfAborted()
 			const reason = error instanceof Error ? error.message : String(error)
 			if (backend === 'cua-driver') {

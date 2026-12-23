@@ -914,12 +914,17 @@ export class IterationOrchestrator {
 						yield* this.ctx.drainPending()
 					}
 
-					if (!forceFinalize) await this.deliverReminders(iterationNum)
+					// The closing request still needs what stands (the mode, the person's
+					// settings), so it asks for that alone and leaves out the nudges.
+					await this.deliverReminders(iterationNum, forceFinalize)
 
 					// Re-pin the working-memory block from ground truth at the primacy
 					// edge BEFORE compaction runs (so the refreshed slot is what
 					// compaction preserves). No-op when no provider is configured.
 					await refreshWorkingMemory(this.ctx)
+					// What the reminders were just read against, to see below whether a
+					// compaction took any of it out again.
+					const reminded = this.ctx.reminders?.restate ? [...recorder.messages] : undefined
 					// A turn that starts after the prompt cache lapsed installs a summary
 					// written earlier, when one is ready and still valid, before the old
 					// tool results are trimmed.
@@ -1005,6 +1010,13 @@ export class IterationOrchestrator {
 					// Publish context edits before entering a possibly slow provider.
 					yield* this.ctx.drainPending()
 					if (this.stopForCompactionBreaker()) break
+					// After the last compaction check of this step: a standing notice it
+					// cut goes into this request, not only the next one.
+					if (reminded) {
+						const kept = new Set(recorder.messages)
+						if (!reminded.every((message) => kept.has(message)))
+							await this.deliverReminders(iterationNum, true)
+					}
 
 					const stepAllowedTools = step.allowedTools ?? this.ctx.allowedTools
 					const deferredMcpContext = deferredMcpHints?.forNames(stepAllowedTools) ?? ''
@@ -1025,7 +1037,6 @@ export class IterationOrchestrator {
 					// presentational — the model was shown fewer tools and could
 					// still call any of them by name.
 					this.ctx.toolExecutor.setStepAllowedTools(stepAllowedTools)
-					const enforceToolInputSchema = enforcedModelInputToolNames(this.ctx.tools, llmTools)
 					stepModel = this.refusalPinnedModel ?? step.model ?? model
 
 					// The closing directive is appended LAST, after every piece of
@@ -1344,6 +1355,13 @@ export class IterationOrchestrator {
 						(forcedAction && (forcedChoiceAnswer !== true || thinkingOn)) ||
 						(!forcedAction && stepChoiceForced && forcedChoiceAnswer === false)
 					const operatorInputAtDispatch = this.latestUserMessage
+					const onRequest = this.ctx.tools.declareOnRequest?.(messages, stepAllowedTools)
+					const sent = onRequest?.messages ?? messages
+					const enforceToolInputSchema = enforcedModelInputToolNames(
+						this.ctx.tools,
+						llmTools,
+						onRequest?.tools,
+					)
 					const latestReviewUserMessage =
 						(this.ctx.reviewAnswer || this.ctx.structuredOutput?.review) && operatorInputAtDispatch
 							? structuredClone(operatorInputAtDispatch)
@@ -1371,9 +1389,10 @@ export class IterationOrchestrator {
 								: {}),
 							providerRoute: requestedRoute,
 							messages: forcedChoiceRefused
-								? [...messages, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
-								: messages,
+								? [...sent, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
+								: sent,
 							tools: llmTools.length > 0 ? llmTools : undefined,
+							...(onRequest ? { deferredTools: onRequest.tools } : {}),
 							...(enforceToolInputSchema ? { enforceToolInputSchema } : {}),
 							// The forced-final turn wins: a step that asked to force a
 							// tool cannot override the loop's own decision to stop
@@ -2863,8 +2882,8 @@ export class IterationOrchestrator {
 	 * the history ends in the operator's message or in a finished tool batch.
 	 * A source that throws has nothing to say; it never fails the turn.
 	 */
-	private async deliverReminders(iteration: number): Promise<void> {
-		const source = this.ctx.reminders
+	private async deliverReminders(iteration: number, restating = false): Promise<void> {
+		const source = restating ? this.ctx.reminders?.restate : this.ctx.reminders
 		if (!source) return
 		const { recorder } = this.ctx
 		let texts: readonly string[] | undefined
@@ -4006,7 +4025,12 @@ export class IterationOrchestrator {
 			// tools param identical to prior iterations (cache prefix intact,
 			// no 400 on tool blocks in history) and forbid use via tool_choice.
 			const finalTools = this.ctx.tools.toLLMTools(this.ctx.allowedTools)
-			const finalEnforced = enforcedModelInputToolNames(this.ctx.tools, finalTools)
+			const finalOnRequest = this.ctx.tools.declareOnRequest?.(finalMessages, this.ctx.allowedTools)
+			const finalEnforced = enforcedModelInputToolNames(
+				this.ctx.tools,
+				finalTools,
+				finalOnRequest?.tools,
+			)
 			const requestedMember = this.ctx.servingMember?.() ?? {
 				index: 0,
 				providerId: this.ctx.provider.id,
@@ -4019,8 +4043,9 @@ export class IterationOrchestrator {
 			const finalParams = {
 				model,
 				providerRoute: requestedRoute,
-				messages: finalMessages,
+				messages: finalOnRequest?.messages ?? finalMessages,
 				tools: finalTools.length > 0 ? finalTools : undefined,
+				...(finalOnRequest ? { deferredTools: finalOnRequest.tools } : {}),
 				...(finalEnforced ? { enforceToolInputSchema: finalEnforced } : {}),
 				toolChoice: finalTools.length > 0 ? 'none' : undefined,
 				temperature: this.ctx.turnConfig.temperature,
@@ -4194,12 +4219,24 @@ function round6(n: number): number {
 function enforcedModelInputToolNames(
 	registry: ToolManager,
 	tools: readonly LLMToolSchema[],
+	deferred: readonly LLMToolSchema[] = [],
 ): readonly string[] | undefined {
+	// What the model can call now takes the budget first; a tool not loaded yet
+	// takes only what is left, so it never costs a loaded one its strictness on a
+	// wire that does not send it. The loaded on-request tools keep the order they
+	// are declared in: while everything fits, a load changes nothing.
+	const onRequest = new Set(deferred.map((tool) => tool.function.name))
+	const loaded = new Set(tools.map((tool) => tool.function.name))
+	const ranked = [
+		...tools.filter((tool) => !onRequest.has(tool.function.name)),
+		...deferred.filter((tool) => loaded.has(tool.function.name)),
+		...deferred.filter((tool) => !loaded.has(tool.function.name)),
+	]
 	// The strict tools of one request share a size budget on the wire; the set
 	// that does not fit is trimmed here rather than rejected there ("Schema is
 	// too complex" fails the whole turn, not the one tool).
 	const names = fitStrictBudget(
-		tools
+		ranked
 			.filter((tool) => registry.get(tool.function.name)?.enforceModelInput === true)
 			.map((tool) => ({ name: tool.function.name, schema: tool.function.parameters })),
 	)

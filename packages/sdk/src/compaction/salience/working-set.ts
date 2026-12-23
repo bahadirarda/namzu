@@ -242,7 +242,7 @@ export function planWorkingSet(
 			const stub = `${firstSentence(text)} ${STUB_MARK}; ${(text.length - firstSentence(text).length).toLocaleString('en-US')} characters of narration)`
 			const reclaimed = text.length - stub.length
 			if (reclaimed <= 0) continue
-			const stubbed = { ...(m as AssistantMessage), content: stub }
+			const stubbed = { ...(m as AssistantMessage), content: stub, contentShed: true as const }
 			next[candidate.index] = stubbed
 			charsReclaimed += reclaimed
 			reclaimedTokens += estimateMessageTokens(m) - estimateMessageTokens(stubbed)

@@ -19,9 +19,12 @@ function label(text: string): string {
 	return text.replace(/\s+/g, ' ').trim().slice(0, 100)
 }
 
+/** How the note left in place of a picture a compaction took out begins. */
+export const COMPACTED_IMAGE_MARKER = '[image omitted by compaction:'
+
 export function compactedImageMarker(block: RichBlock, source: string): string {
 	const name = 'name' in block && block.name ? ` "${label(block.name)}"` : ''
-	return `[image omitted by compaction: ${label(source)}${name} (${label(block.mediaType)})]`
+	return `${COMPACTED_IMAGE_MARKER} ${label(source)}${name} (${label(block.mediaType)})]`
 }
 
 /**
@@ -109,6 +112,7 @@ export function fitRetainedImages(
 		if (message.role === 'tool' && typeof message.content !== 'string') {
 			return {
 				...message,
+				contentShed: true,
 				content: message.content.map((block, itemIndex): ToolResultBlock => {
 					const marker = blocks.get(itemIndex)
 					return marker ? { type: 'text', text: marker } : block
@@ -121,6 +125,7 @@ export function fitRetainedImages(
 			const markers = attachments?.flatMap((_, itemIndex) => blocks.get(itemIndex) ?? []) ?? []
 			return {
 				...rest,
+				contentShed: true,
 				content: [message.content, ...markers].filter(Boolean).join('\n'),
 				...(kept.length > 0 ? { attachments: kept } : {}),
 			}

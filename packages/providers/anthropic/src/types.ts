@@ -47,6 +47,16 @@ export interface AnthropicConfig {
 	 */
 	eagerToolInputStreaming?: boolean
 	/**
+	 * Declare the tools that load on request up front, held back from the model
+	 * (`defer_loading`), and load one by referring to it in its result, so a
+	 * load leaves the tools, system text and history already cached as they
+	 * were. Sent only to the vendor's own endpoint and only to Claude 4.5 and
+	 * newer; if the service answers 400 naming the feature, the request is sent
+	 * once more in the ordinary form and that form is kept for the rest of this
+	 * instance. Off by default.
+	 */
+	deferredToolLoading?: boolean
+	/**
 	 * Bearer-style OAuth access token (mutually exclusive with `apiKey`).
 	 * Use when the credential is an Anthropic OAuth or Claude Code OAuth
 	 * token rather than an `sk-ant-api-*` console key. The underlying SDK

@@ -30,6 +30,13 @@ export interface OpenAIConfig {
 	 */
 	maxRetries?: number
 	/**
+	 * Whether a Chat Completions request carries the call's cache key as
+	 * `prompt_cache_key`. Unset sends it on OpenAI's own endpoint only; set
+	 * `true` for a compatible endpoint that takes the field, `false` to leave it
+	 * off everywhere.
+	 */
+	promptCacheKey?: boolean
+	/**
 	 * Request fields that switch reasoning off on a compatible endpoint, sent
 	 * only on a call that asked for `effort: 'none'` or disabled thinking. Many
 	 * compatible endpoints ignore `reasoning_effort` and have a switch of their

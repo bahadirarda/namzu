@@ -71,7 +71,7 @@ import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
-import { readMcpSwitches } from '../integrations/mcp/switch.js'
+import { closeToolServersTurnedOff, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import {
 	CodexSignInExpiredError,
@@ -146,6 +146,7 @@ import {
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
+import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
 import { activeProductName } from '../integrations/brand/active.js'
@@ -542,6 +543,7 @@ type AcpLiveSession = Pick<
 	| 'retryPluginMcpServer'
 	| 'retryMcpServer'
 	| 'toolServerDefinitions'
+	| 'applyToolServerSwitches'
 	| 'pluginRemoteStatus'
 	| 'send'
 	| 'close'
@@ -2377,8 +2379,14 @@ export function createCliAcpRuntime(
 					runtimeOptions.clientOffers?.(THREADS_APART_CAPABILITY) &&
 						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY),
 				)
+				// The whole set as the files have it now, absent keys included: a language or a time
+				// zone the person cleared stops being asked for. A session keeps what it is given only
+				// when that names something.
+				applyPromptSettings(promptSettingsFromOptions(projectCtx.config))
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
+					// Said as a chat: what to suggest for reaching another folder has no project page.
+					...(!palBinding && (chatScope || isDesktopChatFolder(cwd)) ? { desktopChat: true } : {}),
 					// What the project's settings in the app say: the brief every request carries and
 					// the model of the agents this conversation starts. A Pal and a chat have no project.
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
@@ -2910,6 +2918,20 @@ export function createCliAcpRuntime(
 		)
 	}
 
+	/**
+	 * A conversation kept open past a change (a reply taken up again, or work still going) stops
+	 * using the tool servers turned off or removed since, before the model works again.
+	 */
+	const holdToToolServers = (record: AcpRuntimeRecord): void => {
+		if (record.ownedPal) return
+		try {
+			const refresh = deps.refreshProjectContext ?? deps.resolveProjectContext
+			closeToolServersTurnedOff(record.session, refresh(bootstrapCtx, record.cwd).config.mcpServers)
+		} catch {
+			// A config file that cannot be read just now leaves the conversation as it is.
+		}
+	}
+
 	/** The finished background commands of conversations closed to be built again, and what each
 	 * printed: the session built next never held them. */
 	const retiredJobs = new Map<
@@ -3325,6 +3347,7 @@ export function createCliAcpRuntime(
 			record.route = routedEvent
 			record.turnPolicy?.begin()
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
 				// A plugin's server may still be answering: the reply says what is missing only once it has.
@@ -3882,6 +3905,7 @@ export function createCliAcpRuntime(
 					model: record.model,
 				})
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
 				// As on a message: what is missing is said once a plugin's server has had its say.
@@ -5968,7 +5992,7 @@ export async function runAcpCommand(
 				sources: limitsSources,
 				spend: localSpendEstimate,
 				// Opening Settings, Usage asks each signed-in subscription for its current usage.
-				probe: () => probeAccounts(),
+				probe: (provider, ask) => probeAccounts({ ...ask, ...(provider ? { provider } : {}) }),
 				notify: announce,
 				now: () => Date.now(),
 			})

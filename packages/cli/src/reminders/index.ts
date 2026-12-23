@@ -6,6 +6,7 @@ import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type ChangedFilesInput, changedFileReminders } from './changed-files.js'
 import { environmentReminders } from './environment.js'
+import { historyRulesReminders } from './history.js'
 import { hypermodeReminders } from './hypermode.js'
 import { type McpInstructionsInput, mcpInstructionsReminders } from './mcp-instructions.js'
 import { type MemoryIndexInput, memoryIndexReminders } from './memory-index.js'
@@ -14,6 +15,7 @@ import { modeReminders } from './mode.js'
 import { type ModelReminderFacts, modelReminders } from './model.js'
 import { planModeReminders } from './plan-mode.js'
 import type { QuietStretch } from './quiet-stretch.js'
+import { type SessionSettingsFacts, sessionSettingsReminders } from './settings.js'
 import { type SkillListingInput, skillListingReminders } from './skills.js'
 import { taskNudge } from './task-nudge.js'
 
@@ -60,6 +62,17 @@ export interface CliReminderOptions {
 	 */
 	readonly environment?: () => EnvironmentReminderFacts
 	/**
+	 * The added folders, reply language and style and the computer's start failure
+	 * as of this request; absent means the system prompt carries them, or that
+	 * this turn is not told of them at all.
+	 */
+	readonly settings?: () => SessionSettingsFacts
+	/**
+	 * The rules of the history tools, for a session that has them; said once the
+	 * conversation has lost content. Absent says nothing.
+	 */
+	readonly historyRules?: string | undefined
+	/**
 	 * The skills the model may use and the instructions its tool servers supplied,
 	 * as of this request; absent means the system prompt carries them. Each is
 	 * said when the conversation has not heard it, and again only for what changed.
@@ -94,16 +107,29 @@ export interface CliReminderOptions {
  * The reminders this terminal feeds a turn: the date and mode notices, plan mode's, hypermode's, then the task nudge.
  * Both read the conversation they are handed, so there is nothing to carry
  * between requests.
+ *
+ * `restate` is the part that stands: what is on, and what holds, said again
+ * when a compaction cut it out of the request being built. A nudge and a
+ * changed-file notice are events, not standing facts, and are not repeated.
  */
 export function createCliReminderSource(options: CliReminderOptions): ReminderSource {
-	return async ({ messages, iteration }) => {
+	const remind = async (
+		{ messages, iteration }: Parameters<ReminderSource>[0],
+		standingOnly: boolean,
+	): Promise<string[]> => {
 		const out: string[] = []
 		if (options.model) out.push(...modelReminders(messages, options.model()))
 		if (options.environment) {
 			out.push(...environmentReminders({ messages, facts: options.environment() }))
 		}
+		if (options.settings) {
+			out.push(...sessionSettingsReminders({ messages, facts: options.settings() }))
+		}
 		if (options.memory) out.push(...memoryIndexReminders({ messages, sections: options.memory() }))
-		if (options.changedFiles)
+		if (options.historyRules) {
+			out.push(...historyRulesReminders({ messages, rules: options.historyRules }))
+		}
+		if (options.changedFiles && !standingOnly)
 			out.push(
 				...(await changedFileReminders({
 					...(await options.changedFiles()),
@@ -134,7 +160,13 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		out.push(...planEnd)
 		if (options.interactive !== undefined) {
 			out.push(
-				...modeReminders({ messages, mode: options.mode(), interactive: options.interactive }),
+				...modeReminders({
+					messages,
+					mode: options.mode(),
+					interactive: options.interactive,
+					// With no plan file there are no plan reminders: the mode notice says it.
+					announcePlan: options.planPath === undefined,
+				}),
 			)
 		}
 		out.push(...plan.filter((text) => !planEnd.includes(text)))
@@ -142,6 +174,7 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 			const hypermode = options.hypermode()
 			out.push(...hypermodeReminders({ messages, ...hypermode }))
 		}
+		if (standingOnly) return out
 		if (options.tasks) {
 			// Counted before the read: no list is fetched on the many requests that owe no nudge.
 			const nudge = taskNudge(messages, [])
@@ -152,4 +185,7 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		if (options.quietStretch) out.push(...options.quietStretch.remind(messages))
 		return out
 	}
+	return Object.assign((context: Parameters<ReminderSource>[0]) => remind(context, false), {
+		restate: (context: Parameters<ReminderSource>[0]) => remind(context, true),
+	})
 }

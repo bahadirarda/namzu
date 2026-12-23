@@ -138,7 +138,9 @@ import {
 import {
 	NAMZU_CHILD_WORKING_DOCTRINE,
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	unansweredRules,
 } from '../../context/doctrine.js'
+import { askUserQuestionDescription } from '../../context/system-prompt.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
 import { questionClosedByMessage } from '../../tui/message-closes-ask.js'
@@ -245,10 +247,15 @@ export const GENERAL_PURPOSE_SUBAGENT = 'general-purpose'
  */
 export const EXPLORE_SUBAGENT = EXPLORE_AGENT_ID
 
+/** Why nobody answers a sub-agent, said above what it does instead of asking. */
+const CHILD_HAS_NO_ONE = 'You have no one to ask, and your parent cannot answer while you work.'
+
 export const EXPLORE_PROMPT = [
 	EXPLORE_AGENT_PROMPT,
 	'',
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
 ].join('\n')
 
 /**
@@ -257,9 +264,13 @@ export const EXPLORE_PROMPT = [
  */
 export const PLAN_SUBAGENT = PLAN_AGENT_ID
 
-export const PLAN_PROMPT = [PLAN_AGENT_PROMPT, '', NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE].join(
-	'\n',
-)
+export const PLAN_PROMPT = [
+	PLAN_AGENT_PROMPT,
+	'',
+	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
+].join('\n')
 
 /** The built-in types that carry the read-only roster, with the prompt each one starts from. */
 const READ_ONLY_PROMPTS: ReadonlyMap<string, string> = new Map([
@@ -323,30 +334,28 @@ function fileAgentTools(
 /** The SDK's question tool, by the name the model calls it. */
 const QUESTION_TOOL_NAME = 'ask_user_question'
 
-const NOBODY_TO_ASK_LINE =
-	'You have no one to ask, and your parent cannot answer while you work. Finish whatever is safe, leave a risky step undone, and name the blocker or the assumption in your final summary, so your parent can decide.'
+/** A sub-agent with `whenStuck` last: what it does where the working rules say to ask. */
+const subagentPrompt = (whenStuck: string) =>
+	[
+		'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
+		'You cannot see the parent conversation — work only from the prompt you were given.',
+		'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
+		'',
+		'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
+		'',
+		// The same working rules the parent sessions under. A delegated task edits the
+		// same repository, and a child that reads a file before editing it while
+		// the parent does not is the same defect in the other direction.
+		NAMZU_CHILD_WORKING_DOCTRINE,
+		'',
+		whenStuck,
+	].join('\n')
 
-export const SUBAGENT_PROMPT = [
-	'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
-	'You cannot see the parent conversation — work only from the prompt you were given.',
-	'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
-	'',
-	'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
-	'',
-	// The same working rules the parent sessions under. A delegated task edits the
-	// same repository, and a child that reads a file before editing it while
-	// the parent does not is the same defect in the other direction.
-	NAMZU_CHILD_WORKING_DOCTRINE,
-	'',
-	// Last: this agent has no one to ask, and the parent reads its summary, which
-	// is where a blocker goes. The working rules above already say it per rule.
-	NOBODY_TO_ASK_LINE,
-].join('\n')
+export const SUBAGENT_PROMPT = subagentPrompt(unansweredRules(CHILD_HAS_NO_ONE))
 
 /** The same for a thread that holds the question tool: its parent cannot answer, the person can. */
-const THREAD_ASKS_PROMPT = SUBAGENT_PROMPT.replace(
-	NOBODY_TO_ASK_LINE,
-	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
+const THREAD_ASKS_PROMPT = subagentPrompt(
+	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Where a rule above says to ask, confirm or wait for a yes, ask that way: before a purchase give the item and the total, and with no yes leave it undone. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
 )
 
 export interface SubagentParent {
@@ -2717,12 +2726,12 @@ export async function createSubagentRuntime(
 		presentCall: ({ description }) => ({ kind: 'generic', label: description.slice(0, 240) }),
 		description: [
 			opts.backgroundByDefault === true
-				? 'Delegate a self-contained task to a sub-agent. Agents run in the background by default: you get the task ID at once and are notified automatically when one ends, so continue with other work or answer the user instead of sleeping or polling in a loop; one agent_task_list read is fine when the person asks how it is going. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.'
-				: 'Delegate a self-contained task to a sub-agent. Set run_in_background: true to receive its task ID immediately and continue independent work; completion arrives as a task notification. Otherwise wait for its result. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.',
+				? 'Delegate a self-contained task to a sub-agent. Agents run in the background by default: you get the task ID at once and are notified automatically when one ends, so continue with other work or answer the user instead of sleeping or polling in a loop; one agent_task_list read is fine when the person asks how it is going. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence, naming it by the title the person sees, never as the first or second. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.'
+				: 'Delegate a self-contained task to a sub-agent. Set run_in_background: true to receive its task ID immediately and continue independent work; completion arrives as a task notification. Otherwise wait for its result. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence, naming it by the title the person sees, never as the first or second. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.',
 			opts.backgroundByDefault === true
 				? 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response. A blocking Agent call (run_in_background: false) followed by another call runs them sequentially.'
 				: 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response, or set run_in_background: true on each launch before waiting. A single blocking Agent call followed by another call runs them sequentially.',
-			'Do small work or work with a known target yourself. Pick `subagent_type: "explore"` to look something up — where is X defined, which files reference Y, which version of a tool is installed. It can search, read files and run commands that only read (a --version check, git log); it changes nothing, refuses anything else, and never asks the user for permission. It is not for reviewing or auditing whole files.',
+			'Do small work or work with a known target yourself. Delegate work that is independent of your next step, large, or whose output would flood your context, and before a large fan-out on a request that is ambiguous or contradicts itself, ask one question first. Pick `subagent_type: "explore"` to look something up — where is X defined, which files reference Y, which version of a tool is installed. It can search, read files and run commands that only read (a --version check, git log); it changes nothing, refuses anything else, and never asks the user for permission. It is not for reviewing or auditing whole files.',
 			'Pick `subagent_type: "plan"` when you need a design before changing code — it reads the code the same way and returns a step plan with the files to change and the risks, and cannot edit anything.',
 			'Use the default "general-purpose" whenever the task must create or change files, install, build, commit, start programs or run tests. If unsure, choose general-purpose: explore and plan return an error for anything beyond reading.',
 			'Pick `subagent_type: "fork"` for a side task whose intermediate output you will not need again, such as an open-ended survey or a long search. A fork starts from this conversation, runs on your model with your instructions and the sub-agent tools, and returns one report like any other child, so its `prompt` is only the directive: what to do and where its scope ends. Do not re-explain the background, do not pass model, provider, effort or role, and never write or guess what a fork will find before its report arrives. A fork cannot start forks of its own.',
@@ -2731,7 +2740,7 @@ export async function createSubagentRuntime(
 			'"You are a security auditor; flag vulnerabilities and rate severity"); with `subagent_type: "explore"` or `"plan"` the role keeps the read-only roster.',
 			'Omit `role` for the plain sub-agent.',
 			'This is also how you run work in a separate, nested conversation, for example a role, a request or a customer that should have its own thread: its result comes back here.',
-			'The sub-agent runs in its own context with its own tools and cannot see this conversation — put everything it needs in `prompt`. Agents that write in parallel need a separate worktree each (`workspace: "worktree"`, in a git checkout) or files that do not overlap, or the later write replaces the earlier. Read any record line shown beside a report before relying on it.',
+			'Agents that write in parallel need a separate worktree each (`workspace: "worktree"`, in a git checkout) or files that do not overlap, or the later write replaces the earlier. A report is a claim: read any record line shown beside it, check one claim you will build on, and tell the person what each agent found, since its report reaches only you.',
 			"Call this multiple times in one response to run specialists in parallel. Tasks beyond the project's live-agent capacity wait in a queue and start as slots become available. Queued tasks have not started execution and start by themselves, so launch each once.",
 			'When coordinating several specialists, give them the same `workflow` label and an explicit `phase` plus `phase_order` so the operator can follow the work in the agent cockpit. For work with several phases or many agents, use the `workflow` tool instead when it is in your tool list, and keep these labels for a small fan-out.',
 			'These fields are display annotations only; they do not create dependencies, barriers, or serial execution.',
@@ -2757,7 +2766,7 @@ export async function createSubagentRuntime(
 				prompt: {
 					type: 'string',
 					description:
-						'The whole brief, because the sub-agent starts with none of your context: the objective; what is out of bounds; which tools and sources to use; and the shape of the reply you want, such as a short summary with a file path for anything long. A fork already has this conversation, so for a fork write only the directive.',
+						'The whole brief, because the sub-agent starts with none of your context and cannot see this conversation: the objective; what is out of bounds; which tools and sources to use; the paths and what is already ruled out, never a conclusion to confirm; and the shape of the reply you want, such as a short summary with a file path for anything long. A fork already has this conversation, so for a fork write only the directive.',
 				},
 				name: {
 					type: 'string',
@@ -5129,7 +5138,9 @@ export async function createSubagentRuntime(
 	 */
 	const threadQuestionTool = (team: string, name: string): ToolDefinition =>
 		buildAskUserQuestionTool({
-			...(opts.unattendedTeams ? {} : { planApprovalTool: EXIT_PLAN_MODE_TOOL_NAME }),
+			description: askUserQuestionDescription(
+				opts.unattendedTeams ? undefined : EXIT_PLAN_MODE_TOOL_NAME,
+			),
 			resumeHandler: async (request, context) => {
 				const ask = opts.askThreadQuestion
 				if (request.type !== 'user_question' || !ask) return { action: 'continue' }

@@ -155,12 +155,15 @@ export function clearToolResult(
 					: block,
 		)
 		return {
-			message: { ...tool, content },
+			message: { ...tool, content, contentShed: true },
 			charsReclaimed: Math.max(0, size - measureContent(content)),
 		}
 	}
 	const content = clearedPlaceholder(tool.content, toolName, size)
-	return { message: { ...tool, content }, charsReclaimed: Math.max(0, size - content.length) }
+	return {
+		message: { ...tool, content, contentShed: true },
+		charsReclaimed: Math.max(0, size - content.length),
+	}
 }
 
 export function isClearedToolResult(content: unknown): boolean {

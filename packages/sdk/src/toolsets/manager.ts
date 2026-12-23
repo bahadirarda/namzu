@@ -754,6 +754,53 @@ export class ToolManager {
 		return this.renderTools(this.getByAvailability(['deferred'], names))
 	}
 
+	/**
+	 * What a request needs to declare the load-on-request tools up front (see
+	 * `ChatCompletionParams.deferredTools`), or undefined when none of the
+	 * permitted tools loads on request.
+	 *
+	 * The declarations follow what each toolset declared and not what is loaded,
+	 * so a load leaves them as they were. `messages` comes back with each load
+	 * naming the tools it loaded, only those this request declares under the
+	 * source that was loaded: a server that went away, or another one that took
+	 * the name, gets no reference.
+	 */
+	declareOnRequest(
+		messages: readonly Message[],
+		names?: readonly string[],
+	): { readonly tools: LLMToolSchema[]; readonly messages: Message[] } | undefined {
+		const permitted = names === undefined ? undefined : new Set(names)
+		const declared = [...this.toolsByName.values()].filter(
+			(tool) =>
+				this.defaultAvailabilityByName.get(tool.name) === 'deferred' &&
+				(permitted?.has(tool.name) ?? true) &&
+				this.availability(tool.name) !== 'suspended',
+		)
+		if (declared.length === 0) return undefined
+		const declaredNames = new Set(declared.map((tool) => tool.name))
+		const { window } = postCompactionWindow(messages)
+		const current = new Set(window)
+		return {
+			tools: this.renderTools(declared),
+			messages: messages.map((message) => {
+				if (message.role !== 'tool' || message.isError || message.revealNote === undefined)
+					return message
+				if (!current.has(message)) return message
+				const references = (message.revealedTools ?? [])
+					.filter((receipt) => {
+						const owner = this.ownerToolsetByName.get(receipt.name)
+						return (
+							declaredNames.has(receipt.name) &&
+							receipt.sourceId === owner?.source.id &&
+							receipt.sourceKind === owner.source.kind
+						)
+					})
+					.map((receipt) => receipt.name)
+				return references.length > 0 ? { ...message, toolReferences: references } : message
+			}),
+		}
+	}
+
 	private renderTools(tools: readonly ToolDefinition[]): LLMToolSchema[] {
 		return tools.map((tool) => {
 			let description = tool.description

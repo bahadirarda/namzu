@@ -113,6 +113,14 @@ export interface EvidenceRecallOptions {
 	 */
 	readonly record?: boolean
 	/**
+	 * Search only once the conversation has lost content (`historyContentShed`):
+	 * a summary, a cleared or cut result, a shortened reply, dropped messages.
+	 * Before that everything is in view, so nothing is planned, read or added,
+	 * and no request waits for it. A turn that loses content part-way searches
+	 * from the next request on. Default false: every turn searches.
+	 */
+	readonly onlyAfterLoss?: boolean
+	/**
 	 * With `record`: the most characters of passages the conversation holds,
 	 * counted from the entries still in the history. Past it an entry only
 	 * lists the addresses of further relevant records, which the model opens
@@ -1152,6 +1160,9 @@ export function createScopedEvidenceRecallStep(
 			: { context: [prepared.context, evidenceContext].filter(Boolean).join('\n\n') }
 	}
 	return async (context) => {
+		// Asked before the turn's result is looked up or stored: a skip kept under
+		// the turn would still be its answer after content is lost part-way.
+		if (options.onlyAfterLoss && !historyContentShed(context.messages)) return undefined
 		// A new input from the person inside the turn (steering) is a new question.
 		// Messages the runtime injects (updated instructions, notices, reminders)
 		// are not, and must not re-run retrieval or change the evidence block.

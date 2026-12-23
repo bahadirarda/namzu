@@ -28,8 +28,13 @@ export const DIFF_FILE_BYTES = 4 * 1024 * 1024
 export const DIFF_TOTAL_BYTES = 32 * 1024 * 1024
 /** New files named before the list itself is cut. */
 const UNTRACKED_MAX = 20_000
-/** A single line past this is cut while it is read. */
-const LINE_MAX_CHARS = 1024 * 1024
+/** A single line past this is cut while it is read, and the cut is said on it. */
+const LINE_MAX_CHARS = DIFF_FILE_BYTES
+/**
+ * A line this long that does not fit is cut to the room left; a shorter one ends the part of the
+ * file that is kept.
+ */
+const LONG_LINE_BYTES = 64 * 1024
 /** Bytes of the patch printed where there is no screen to scroll: a command the model ran. */
 const PRINTED_PATCH_BYTES = 24_000
 /** Files named in such a printed answer. */
@@ -75,30 +80,29 @@ interface GitRead {
 	readonly warning?: string
 }
 
+/** Takes one record, and how many characters past the line bound were let go of it. */
+type OnRecord = (record: string, dropped: number) => void
+
 /** Splits a stream into records without ever holding more than one of them. */
 function records(
 	delimiter: string,
-	onRecord: (record: string) => void,
+	onRecord: OnRecord,
 ): { push(chunk: Buffer): void; end(): void } {
 	const decoder = new StringDecoder('utf8')
 	let pending = ''
-	let dropping = false
+	let dropped = 0
 	const take = (text: string) => {
 		let start = 0
 		for (;;) {
 			const at = text.indexOf(delimiter, start)
 			const piece = text.slice(start, at < 0 ? undefined : at)
-			if (!dropping) {
-				pending += piece
-				if (pending.length > LINE_MAX_CHARS) {
-					pending = pending.slice(0, LINE_MAX_CHARS)
-					dropping = true
-				}
-			}
+			const room = LINE_MAX_CHARS - pending.length
+			pending += piece.slice(0, room)
+			dropped += Math.max(0, piece.length - room)
 			if (at < 0) return
-			onRecord(pending)
+			onRecord(pending, dropped)
 			pending = ''
-			dropping = false
+			dropped = 0
 			start = at + delimiter.length
 		}
 	}
@@ -106,8 +110,9 @@ function records(
 		push: (chunk) => take(decoder.write(chunk)),
 		end: () => {
 			take(decoder.end())
-			if (pending.length > 0) onRecord(pending)
+			if (pending.length > 0) onRecord(pending, dropped)
 			pending = ''
+			dropped = 0
 		},
 	}
 }
@@ -115,7 +120,7 @@ function records(
 function git(
 	cwd: string,
 	args: readonly string[],
-	onRecord: (record: string) => void,
+	onRecord: OnRecord,
 	delimiter = '\n',
 ): Promise<GitRead> {
 	return new Promise((resolve) => {
@@ -219,12 +224,24 @@ function patchPath(header: string): string | undefined {
 	})
 }
 
+/** A kept line, and how many of its characters are not in it. */
+const cutNote = (text: string, dropped: number): string =>
+	dropped > 0 ? `${text} … [+${dropped.toLocaleString('en-US')} chars not read]` : text
+
+/** The start of a line in at most `bytes` bytes, never part of a character. */
+const headOf = (text: string, bytes: number): string =>
+	new StringDecoder('utf8').write(Buffer.from(text).subarray(0, Math.max(0, bytes)))
+
 /** A patch taken one line at a time, keeping at most what the two bounds allow. */
 function patchReader(fileBytes: number, budget: ByteBudget) {
 	const files: FileDiff[] = []
 	let file: FileDiff | undefined
 	let hunk: { header: ToolDiffHunk; lines: string[] } | undefined
 	let kept = 0
+	/** The long line kept last of this file, which gives up room to what follows it. */
+	let long:
+		| { lines: string[]; at: number; text: string; bytes: number; dropped: number; least: number }
+		| undefined
 	/** The patch line before, which a `\ No newline at end of file` speaks of. */
 	let before = ''
 	const close = () => {
@@ -234,10 +251,11 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 		hunk = undefined
 	}
 	return {
-		line(line: string): void {
+		line(line: string, dropped = 0): void {
 			if (line.startsWith('diff --git ')) {
 				close()
 				kept = 0
+				long = undefined
 				const path = patchPath(line.slice('diff --git '.length))
 				file =
 					path === undefined
@@ -306,15 +324,49 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 				file.removed += 1
 				if (returned) file.removedReturns += 1
 			}
-			const text = returned ? line.slice(0, -1) : line
-			const size = text.length + 1
-			if (file.leftOut > 0 || kept + size > fileBytes || size > budget.left) {
+			let text = returned ? line.slice(0, -1) : line
+			// Bytes, with the line ending.
+			let size = Buffer.byteLength(text) + 1
+			let lost = dropped
+			let room = Math.min(fileBytes - kept, budget.left)
+			if (file.leftOut === 0 && size > room && long) {
+				// The old and the new form of a long line both show: the one kept goes down as far
+				// as the next needs, to no less than an even share and never under half of itself.
+				const to = Math.max(
+					long.least,
+					long.bytes + room - size,
+					Math.floor((long.bytes + room) / 2),
+				)
+				if (to < long.bytes) {
+					const head = headOf(long.text, to - 1)
+					const freed = long.bytes - Buffer.byteLength(head) - 1
+					long.dropped += long.text.length - head.length
+					long.lines[long.at] = cutNote(head, long.dropped)
+					long.text = head
+					long.bytes -= freed
+					kept -= freed
+					budget.left += freed
+					room += freed
+				}
+			}
+			if (file.leftOut === 0 && size > room && size > LONG_LINE_BYTES) {
+				const head = headOf(text, room - 1)
+				lost += text.length - head.length
+				text = head
+				size = Buffer.byteLength(text) + 1
+			}
+			if (file.leftOut > 0 || size > room || text === '') {
 				file.leftOut += 1
 				return
 			}
 			kept += size
 			budget.left -= size
-			hunk.lines.push(text)
+			if (size > LONG_LINE_BYTES) {
+				const at = hunk.lines.length
+				const least = Math.floor(size / 2)
+				long = { lines: hunk.lines, at, text, bytes: size, dropped: lost, least }
+			}
+			hunk.lines.push(cutNote(text, lost))
 		},
 		end(): FileDiff[] {
 			close()
