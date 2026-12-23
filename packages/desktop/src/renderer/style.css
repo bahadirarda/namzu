@@ -454,6 +454,7 @@ pre {
 	background-color: var(--focus-tint);
 }
 .conversation-row {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--frame-row-gap);
@@ -461,7 +462,8 @@ pre {
 	padding: 0 var(--frame-row-padding);
 	height: var(--frame-row-height);
 }
-/* The icon slot of a conversation row: the state mark sits centred in it, and an idle row leaves it empty. */
+/* A conversation's state mark, or a terminal's glyph. An idle conversation has none, and no room is kept
+   for one: where the mark stands is each list's own (sidebar-navigation.css). */
 .conversation-row-mark {
 	display: grid;
 	place-items: center;

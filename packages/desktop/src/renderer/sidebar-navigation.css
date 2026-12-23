@@ -279,29 +279,6 @@
 .sidebar-project-list {
 	padding-top: var(--frame-thread-space);
 }
-/*
- * A project's conversations (and terminals) are its children: a thin guide line runs down from the
- * centre of the project's folder, and the rows sit inside it, so their titles start a step right of
- * the project's name. Recents is a flat list and keeps the full width.
- */
-.sidebar-project-list {
-	margin-left: calc(var(--frame-row-padding) + var(--frame-icon-slot) / 2);
-	padding-left: var(--sidebar-nest-inset);
-	border-left: 1px solid var(--sidebar-nest-line);
-}
-/* Inside the guide line a row's leading edge is tighter, so the title (and "Show more") start one
-   step right of the project's name rather than two. */
-.sidebar-project-list .conversation-row {
-	padding-left: var(--sidebar-nest-row-padding);
-}
-.sidebar-project-list .sidebar-list-disclosure > button {
-	padding-left: calc(
-		var(--sidebar-nest-row-padding) +
-		var(--frame-icon-slot) +
-		var(--frame-row-gap)
-	);
-}
-
 .sidebar-project-list .sidebar-conversation-button,
 .sidebar-recent-list .sidebar-conversation-button {
 	border-radius: var(--frame-row-radius);
@@ -318,6 +295,28 @@
 	height: var(--frame-thread-height);
 	padding: 0 var(--frame-row-padding);
 	gap: var(--frame-row-gap);
+}
+
+/*
+ * A row under a project starts its title where the project's name starts. Its mark hangs before the
+ * title, out of the flow, centred under the project's icon, so the title stays still when a mark
+ * comes or goes. The fill is the project row's own width.
+ */
+.sidebar-project-list .conversation-row {
+	padding-inline-start: calc(var(--frame-label-start) - var(--frame-row-inset));
+}
+.sidebar-project-list .conversation-row-mark {
+	position: absolute;
+	inset-inline-start: var(--frame-row-padding);
+	top: calc(50% - var(--frame-icon-slot) / 2);
+}
+/*
+ * Recents is a flat list: its titles start at the row's padding, under the heading, and the mark
+ * stands at the row's end, on the line of the hover button that replaces it (8 + half the 16px slot).
+ */
+.sidebar-recent-list .conversation-row-mark {
+	order: 1;
+	margin-inline-end: -2px;
 }
 
 .sidebar-project-list .conversation-row-title,
@@ -421,7 +420,7 @@
 	gap: 4px;
 }
 .sidebar-archive-failure .sidebar-empty-note {
-	padding: 4px 8px;
+	padding-block: 4px;
 }
 .sidebar-list-disclosure > button {
 	width: 100%;
@@ -531,16 +530,18 @@
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
+/* A note under a heading starts where the heading and the flat list's titles do. */
 .sidebar-empty-note {
 	margin: 0;
-	padding: 4px 16px 8px;
+	padding: 4px var(--frame-row-padding) 8px;
 	color: var(--sidebar-muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-/* A note under the Recents heading starts where the row titles do: the row's padding, icon slot and gap. */
-.sidebar-recents-body .sidebar-empty-note {
-	padding-inline: calc(var(--frame-label-start) - var(--frame-row-inset)) var(--frame-row-padding);
+/* "Show more" starts with the titles above it: under the project's name, or at the flat list's edge. */
+.sidebar-recents-body .sidebar-list-disclosure > button,
+.sidebar-recents-body > button {
+	padding-inline-start: var(--frame-row-padding);
 }
 /*
  * The project a Recents row belongs to, so the same title in two projects is two rows. It gives way
@@ -612,15 +613,25 @@
 .sidebar-attention-button .sidebar-section-attention {
 	margin: 0;
 }
-.sidebar[data-selecting] [data-session-id] > .sidebar-conversation-button {
-	padding-inline-start: 24px;
+/*
+ * While selecting, the checkbox takes the place before the title, centred where a project's icon is,
+ * in both lists; a row's mark moves to its end.
+ */
+.sidebar[data-selecting] [data-session-id] .conversation-row {
+	padding-inline-start: calc(var(--frame-label-start) - var(--frame-row-inset));
+}
+.sidebar[data-selecting] [data-session-id] .conversation-row-mark {
+	position: static;
+	order: 1;
+	margin-inline-end: -2px;
 }
 .sidebar-selection-checkbox {
 	position: absolute;
 	z-index: 1;
-	inset-inline-start: 6px;
+	margin: 0;
+	inset-inline-start: calc(var(--frame-row-padding) + var(--frame-icon-slot) / 2);
 	top: 50%;
-	transform: translateY(-50%);
+	transform: translate(-50%, -50%);
 	accent-color: var(--primary);
 }
 .sidebar-selection-bar {
