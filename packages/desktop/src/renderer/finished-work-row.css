@@ -8,7 +8,7 @@
 }
 /* The first fold of the column is under the person's message (or under the plan box): that part's gap
    is the only one, not the fold's own 14 on top of it. */
-.normal-transcript .reply-column > .turn-activity:first-child {
+.normal-transcript .reply-column > [data-turn-heading] + .turn-activity {
 	margin-top: 0;
 }
 .normal-transcript .reply-column > .tool-list + .message-part,

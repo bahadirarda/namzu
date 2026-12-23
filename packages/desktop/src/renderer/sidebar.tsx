@@ -80,6 +80,7 @@ import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
+import { SidebarResizeHandle } from './sidebar-width.js'
 import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
 import { ThreadCard, type ThreadRowActions } from './thread-card.js'
@@ -593,7 +594,9 @@ export function Sidebar({
 									onProject(project.id)
 								}}
 							>
-								<span className="sidebar-project-name">{project.name}</span>
+								<span className="sidebar-project-name" dir="auto">
+									{project.name}
+								</span>
 								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
 								<ProjectThreadMark
 									projectId={project.id}
@@ -966,6 +969,7 @@ export function Sidebar({
 				)}
 				{foot}
 			</aside>
+			<SidebarResizeHandle />
 		</>
 	)
 }
@@ -992,7 +996,9 @@ function MissingProjectRow({
 		>
 			<div className="sidebar-project-missing-name" title={project.path}>
 				<FolderIcon aria-hidden="true" />
-				<span className="sidebar-project-name">{project.name}</span>
+				<span className="sidebar-project-name" dir="auto">
+					{project.name}
+				</span>
 			</div>
 			<p className="sidebar-project-missing-note">Folder not found</p>
 			<div className="sidebar-project-missing-actions">
@@ -1251,7 +1257,9 @@ function TerminalList({
 							<span className="sidebar-terminal-mark conversation-row-mark" aria-hidden="true">
 								<TerminalMark tab={tab} />
 							</span>
-							<span className="conversation-row-title">{tab.title}</span>
+							<span className="conversation-row-title" dir="auto">
+								{tab.title}
+							</span>
 							<span className="conversation-row-state">
 								<TerminalBadge tab={tab} />
 							</span>

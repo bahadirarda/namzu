@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
@@ -10,6 +10,7 @@ import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messa
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
+import { ReplyAnnouncement } from './reply-announcement.js'
 import { cutOffNote, elapsedLabel, transcriptTurns, turnNotice } from './transcript-layout.js'
 import {
 	SHOWN_ELAPSED_MS,
@@ -20,6 +21,7 @@ import {
 	useSlowReply,
 	useTranscriptEntryMotion,
 } from './transcript-motion.js'
+import { TurnHeading, TurnHeadingContext, sentWho } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import './pal-chat-transcript.css'
 
@@ -152,6 +154,7 @@ export function PalChatTranscript({
 	const turnOf = (index: number) =>
 		thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn ?? 0
 	const ref = useRef<HTMLDivElement>(null)
+	const headings = useId()
 	// The conversation as far as the chat draws it: a reply appears once it is whole.
 	const drawn = new Set(rows.map((row) => row.index))
 	const visible: ThreadState = {
@@ -160,12 +163,14 @@ export function PalChatTranscript({
 	}
 	useTranscriptEntryMotion(ref, visible, !past)
 	return (
+		// As in every conversation, a reply is not read out as it arrives: its heading says how it
+		// begins, and one sentence says it ended.
 		<div
 			ref={ref}
 			className="pal-chat-transcript"
 			role="log"
 			aria-label={`${name} messages`}
-			aria-relevant="additions"
+			aria-live="off"
 		>
 			{intro && (
 				<Message
@@ -174,6 +179,7 @@ export function PalChatTranscript({
 					className="pal-chat-message assistant"
 					data-pal-chat-intro={intro.id}
 				>
+					<TurnHeading id={`${headings}intro`} who={`${name} said`} text={intro.text} />
 					<MessageContent className="pal-chat-bubble" text={intro.text} />
 				</Message>
 			)}
@@ -187,6 +193,11 @@ export function PalChatTranscript({
 							data-pal-incoming={item.message.id}
 							data-delivery-status={item.message.status}
 						>
+							<TurnHeading
+								id={`${headings}${item.message.id}`}
+								who="You said"
+								text={item.message.text}
+							/>
 							<blockquote className="pal-chat-bubble pal-chat-quote">
 								<PersonText text={item.message.text} />
 							</blockquote>
@@ -204,6 +215,7 @@ export function PalChatTranscript({
 						</Message>
 					)
 				const { message, index } = item.row
+				const headingId = `${headings}${index}`
 				return (
 					<Message
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
@@ -212,6 +224,11 @@ export function PalChatTranscript({
 						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
+						<TurnHeading
+							id={headingId}
+							who={message.role === 'user' ? sentWho(message) : `${name} replied`}
+							text={message.text}
+						/>
 						{message.role === 'user' ? (
 							<MessageContent className="pal-chat-bubble">
 								<PersonText text={message.text} />
@@ -230,21 +247,23 @@ export function PalChatTranscript({
 								<AttachmentList attachments={message.attachments} delivering={message.sending} />
 							</div>
 						)}
-						<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
-							{message.role === 'assistant' &&
-								(!thread.running ||
-									thread.timeline.some(
-										(entry) =>
-											entry.kind === 'message' &&
-											entry.index === index &&
-											(entry.turn !== thread.turn ||
-												thread.turns[entry.turn]?.stopReason !== undefined),
-									)) &&
-								renderMessageAction?.(
-									message,
-									`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
-								)}
-						</MessageFooter>
+						<TurnHeadingContext.Provider value={headingId}>
+							<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
+								{message.role === 'assistant' &&
+									(!thread.running ||
+										thread.timeline.some(
+											(entry) =>
+												entry.kind === 'message' &&
+												entry.index === index &&
+												(entry.turn !== thread.turn ||
+													thread.turns[entry.turn]?.stopReason !== undefined),
+										)) &&
+									renderMessageAction?.(
+										message,
+										`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
+									)}
+							</MessageFooter>
+						</TurnHeadingContext.Provider>
 					</Message>
 				)
 			})}
@@ -294,6 +313,7 @@ export function PalChatTranscript({
 					)}
 				</output>
 			)}
+			{!past && <ReplyAnnouncement thread={thread} name={name} />}
 			{refusal && <p className="pal-chat-notice">{refusal}</p>}
 			{thread.saving && <output className="pal-chat-notice">{savingNote(thread.saving)}</output>}
 			{notice && <p className="pal-chat-notice">{notice}</p>}

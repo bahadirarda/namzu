@@ -30,16 +30,20 @@ export function isMaterialPaste(text: string): boolean {
  * `ranges` after the box went from `previous` to `next`: stretches before the
  * change stay, stretches after it move by the change's length, and a stretch
  * the change touches is dropped, since part of it is no longer what was pasted.
+ * `from` is where the change is known to begin. Without it, words put in front
+ * of a paste that starts the same way read as a change inside the paste.
  */
 export function trackEdit(
 	ranges: readonly PasteRange[],
 	previous: string,
 	next: string,
+	from?: number,
 ): readonly PasteRange[] {
 	if (ranges.length === 0 || previous === next) return ranges
 	const shortest = Math.min(previous.length, next.length)
+	const same = Math.min(shortest, from ?? shortest)
 	let prefix = 0
-	while (prefix < shortest && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix += 1
+	while (prefix < same && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix += 1
 	let suffix = 0
 	while (
 		suffix < shortest - prefix &&

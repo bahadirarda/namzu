@@ -14,6 +14,9 @@ const COPIED = [
 	'paddingBottom',
 	'paddingLeft',
 	'boxSizing',
+	// A line written right to left stands where it stands in the box.
+	'direction',
+	'unicodeBidi',
 ] as const
 
 /** Gives a layer behind the box the box's own type and padding, so the same letters land in the same places. */

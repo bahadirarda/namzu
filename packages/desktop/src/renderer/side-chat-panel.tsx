@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 
 import type { ChatMessage, DesktopApi, SideChatRequest } from '../shared/protocol.js'
 import { ComposerSurface } from './composer-surface.js'
@@ -6,9 +6,11 @@ import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
 import { PersonText } from './person-text.js'
+import { finishedSentence } from './reply-announcement.js'
 import { elapsedLabel } from './transcript-layout.js'
 import { SHOWN_ELAPSED_MS, SLOW_REPLY, useStillSame } from './transcript-motion.js'
 import { WorkMark } from './transcript.js'
+import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
 import { Button } from './ui/button.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -46,6 +48,7 @@ export function SideChatPanel({
 	const request = useRef<string | null>(null)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const transcript = useRef<HTMLDivElement>(null)
+	const headings = useId()
 
 	const send = async (value: string) => {
 		const text = value.trim()
@@ -143,7 +146,7 @@ export function SideChatPanel({
 			</header>
 			<p className="temporary-side-chat-note">Not saved. Closing it discards the messages.</p>
 			<div className="temporary-side-chat-scroll" ref={transcript}>
-				<div className="normal-transcript temporary-side-chat-column" role="log" aria-live="polite">
+				<div className="normal-transcript temporary-side-chat-column" role="log" aria-live="off">
 					{messages.length === 0 && !pending && (
 						<p className="temporary-side-chat-empty">Ask something without leaving this work.</p>
 					)}
@@ -154,6 +157,11 @@ export function SideChatPanel({
 							from={role}
 							className={`message ${role}`}
 						>
+							<TurnHeading
+								id={`${headings}${index}`}
+								who={role === 'user' ? 'You said' : 'Namzu replied'}
+								text={text}
+							/>
 							{role === 'user' ? (
 								<MessageContent className="message-bubble">
 									<PersonText text={text} />
@@ -162,9 +170,11 @@ export function SideChatPanel({
 								<MessageContent className="message-body" text={text} markdown settled />
 							)}
 							{role === 'assistant' && (
-								<MessageFooter direction="received" focusable>
-									<MessageActions text={text} />
-								</MessageFooter>
+								<TurnHeadingContext.Provider value={`${headings}${index}`}>
+									<MessageFooter direction="received" focusable>
+										<MessageActions text={text} />
+									</MessageFooter>
+								</TurnHeadingContext.Provider>
 							)}
 						</Message>
 					))}
@@ -184,6 +194,12 @@ export function SideChatPanel({
 							)}
 						</output>
 					)}
+					{/* A failure is an alert of its own. */}
+					<output className="sr-only" aria-live="polite" data-reply-announcement="">
+						{!pending && messages.at(-1)?.role === 'assistant'
+							? finishedSentence(messages.at(-1)?.text)
+							: ''}
+					</output>
 					{failure && (
 						<p role="alert" className="temporary-side-chat-failure">
 							{failure}

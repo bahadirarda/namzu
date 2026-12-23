@@ -93,7 +93,7 @@ function EditableTitle({
 	}, [editing])
 	if (!onRename || disabled)
 		return (
-			<h2 className="conversation-bar-title" title={title} data-conversation-title>
+			<h2 className="conversation-bar-title" dir="auto" title={title} data-conversation-title>
 				{title}
 			</h2>
 		)
@@ -133,6 +133,7 @@ function EditableTitle({
 			<button
 				type="button"
 				className="conversation-bar-title-text"
+				dir="auto"
 				title={title}
 				onClick={() => {
 					ended.current = false

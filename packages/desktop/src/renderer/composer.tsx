@@ -55,7 +55,7 @@ import {
 } from './composer-input.js'
 import { decideComposerKey, isComposing } from './composer-keys.js'
 import { placeListMenu } from './composer-list-menu.js'
-import { type MentionIndex, mentionList } from './composer-mention-list.js'
+import { type MentionIndex, mentionList, mentionPaths } from './composer-mention-list.js'
 import { ComposerMentionMenu, MENTION_MENU_ID } from './composer-mention-menu.js'
 import {
 	activeMention,
@@ -109,6 +109,8 @@ import {
 	QUOTE_LIMIT,
 	QUOTE_SHORTENED,
 	formatReferenceDraft,
+	inProjectPath,
+	liveReference,
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
@@ -268,6 +270,7 @@ export function Composer({
 	onAttachCopy,
 	onCommandsWanted,
 	loadProjectFiles,
+	filesId,
 	toolServers,
 	modelMenuRequest = 0,
 }: {
@@ -281,8 +284,12 @@ export function Composer({
 	onCommandsWanted?: () => void
 	/** Attaches a copy of a file the draft names by path, in place of the name. */
 	onAttachCopy?: (path: string) => void
-	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
-	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
+	/** Reads a folder's file list for the "@" list; absent where files cannot be named. */
+	loadProjectFiles?: (
+		filesId: string,
+	) => Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
+	/** What the "@" list reads when that is not the project: a conversation's own folder. */
+	filesId?: string
 	/** The plus menu's tool server list; absent where the project has none to show. */
 	toolServers?: AddMenuToolServers
 	speechControl?: ReactNode
@@ -678,34 +685,58 @@ export function Composer({
 			? activeMention(draft, caret)
 			: null
 	const mentionKey = mention ? `m:${mention.start}:${mention.query}` : ''
-	// The file list is read the first time "@" is typed, then kept for this project.
-	const [files, setFiles] = useState<{ projectId: string; value: MentionIndex } | null>(null)
-	const wantFiles = mention !== null && files?.projectId !== projectId
-	// The project whose list was asked for last; an answer for another project is dropped.
-	const askedFiles = useRef<string | null>(null)
+	// The list is read each time an "@" is started, so what was made since the last one is found and
+	// a read that failed is tried again. The list already held stays on screen meanwhile.
+	const mentionOf = filesId ?? projectId
+	const [files, setFiles] = useState<{
+		of: string
+		/** The folder the list was read from, as the host names it. */
+		root?: string
+		value: MentionIndex
+	} | null>(null)
+	const mentioning = mention !== null
+	// Only the answer to the latest read counts.
+	const fileReads = useRef(0)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the reader is a new function each render; an "@" starting is what reads.
 	useEffect(() => {
-		if (!wantFiles || !loadProjectFiles) return
-		askedFiles.current = projectId
-		setFiles({ projectId, value: { state: 'loading' } })
-		loadProjectFiles(projectId).then(
+		if (!mentioning || !loadProjectFiles) return
+		const read = ++fileReads.current
+		const held = (current: typeof files) =>
+			current?.of === mentionOf && current.value.state === 'ready' ? current : null
+		setFiles((current) => held(current) ?? { of: mentionOf, value: { state: 'loading' } })
+		loadProjectFiles(mentionOf).then(
 			(found) => {
-				if (askedFiles.current !== projectId) return
-				setFiles({
-					projectId,
-					value: { state: 'ready', index: prepareIndex(found.paths), truncated: found.truncated },
+				if (fileReads.current !== read) return
+				const paths = mentionPaths(found.paths, found.folders)
+				setFiles((current) => {
+					const before = held(current)?.value
+					// Preparing a large list again costs a pause, so an unchanged one is kept.
+					if (
+						before?.state === 'ready' &&
+						before.truncated === found.truncated &&
+						before.index.paths.length === paths.length &&
+						before.index.paths.every((path, at) => path === paths[at])
+					)
+						return current
+					return {
+						of: mentionOf,
+						root: found.root,
+						value: { state: 'ready', index: prepareIndex(paths), truncated: found.truncated },
+					}
 				})
 			},
 			() => {
-				if (askedFiles.current === projectId) setFiles({ projectId, value: { state: 'failed' } })
+				if (fileReads.current !== read) return
+				setFiles((current) => held(current) ?? { of: mentionOf, value: { state: 'failed' } })
 			},
 		)
-	}, [wantFiles, loadProjectFiles, projectId])
+	}, [mentioning, mentionOf])
 	const mentionView = useMemo(
 		() =>
-			mention && files?.projectId === projectId
+			mention && files?.of === mentionOf
 				? mentionList(files.value, mention.query)
 				: ({ kind: 'closed' } as const),
-		[mention, files, projectId],
+		[mention, files, mentionOf],
 	)
 	const shownMention =
 		mention !== null && mentionView.kind !== 'closed' && dismissed !== mentionKey
@@ -859,7 +890,15 @@ export function Composer({
 		setPickedMentions((list) => (list.includes(token) ? list : [...list, token]))
 		caretAfterRecall.current = next.caret
 		setWalk(null)
-		onDraftChange(next.value)
+		// A folder is also named the way a dropped one is, so the message says where it is.
+		const root = mentionOf === projectId ? projectPath : files?.root
+		const folder = path.endsWith('/') && root ? inProjectPath(root, path) : undefined
+		const named =
+			folder && !references.some((reference) => reference.live && reference.path === folder)
+				? [...references, liveReference(folder, 'folder')]
+				: references
+		// One write, said to change the words from the "@" on: what was pasted after it moves along.
+		saveDraft(formatReferenceDraft(next.value, named), { kind: 'other', start: mention.start })
 		setCaret(next.caret)
 	}
 	const takeLongText = (text: string) => {

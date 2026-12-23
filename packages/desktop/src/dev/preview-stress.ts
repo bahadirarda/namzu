@@ -77,6 +77,12 @@ export function createStressStream(
 					if (at < reply.length) return
 					clearInterval(timer)
 					saved.push({ role: 'user', text: prompt }, { role: 'assistant', text: reply })
+					emit({
+						kind: 'update',
+						projectId: view.projectId,
+						sessionId: view.id,
+						update: { kind: 'turn_ended', turnId: 'stress', stopReason: 'end_turn' },
+					})
 					emit({ kind: 'state', sessionId: view.id, running: false, queued: [] })
 					resolve()
 				}, intervalMs)

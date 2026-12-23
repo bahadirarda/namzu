@@ -210,6 +210,8 @@ export function FileEditor({
 			<textarea
 				ref={input}
 				aria-label={`Edit ${baseNameOf(path)}`}
+				// Code is read left to right, whatever language its comments are in.
+				dir="ltr"
 				spellCheck={false}
 				value={draft?.text ?? baseline ?? ''}
 				disabled={edits.saving === key || (!draft && !revision)}

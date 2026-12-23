@@ -23,7 +23,6 @@ export const LIST_MAX_ENTRIES = 5_000
 export const INDEX_MAX_PATHS = 50_000
 export const INDEX_MAX_DEPTH = 24
 export const INDEX_BUDGET_MS = 3_000
-export const INDEX_CACHE_MS = 30_000
 export const TEXT_MAX_BYTES = 2 * 1024 * 1024
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024
 export const LINK_MAX_REFS = 200
@@ -242,12 +241,16 @@ export interface ProjectFilesOptions {
 	respectGitignore?: () => boolean | Promise<boolean>
 }
 
-interface CachedIndex {
-	at: number
-	value: { paths: string[]; truncated: boolean }
+/** Every file of a folder and every folder in it, as paths from it, nearer ones first. */
+interface FileIndex {
+	/** The folder that was read. */
+	root: string
+	paths: string[]
+	folders: string[]
+	truncated: boolean
 }
 
-const cacheKey = (root: string, respect: boolean) => `${respect ? 'ignore' : 'all'}:${root}`
+const walkKey = (root: string, respect: boolean) => `${respect ? 'ignore' : 'all'}:${root}`
 
 export class ProjectFiles {
 	private readonly now: () => number
@@ -255,17 +258,18 @@ export class ProjectFiles {
 	private readonly maxPaths: number
 	private readonly maxDepth: number
 	private readonly respectGitignore: () => boolean | Promise<boolean>
-	private readonly cache = new Map<string, CachedIndex>()
-	/** Forget a project's cached index, for after the agent has written files. */
+	/** A walk begun before files were written is not waited for by whoever asks afterwards. */
 	invalidate(root?: string): void {
-		if (root === undefined) this.cache.clear()
+		if (root === undefined) this.walking.clear()
 		else {
-			this.cache.delete(cacheKey(root, true))
-			this.cache.delete(cacheKey(root, false))
+			this.walking.delete(walkKey(root, true))
+			this.walking.delete(walkKey(root, false))
 		}
 	}
 
-	private readonly walking = new Map<string, Promise<CachedIndex['value']>>()
+	private readonly walking = new Map<string, Promise<FileIndex>>()
+	/** The walk that follows the running one, for those who asked while it ran. */
+	private readonly following = new Map<string, Promise<FileIndex>>()
 
 	constructor(options: ProjectFilesOptions = {}) {
 		this.now = options.now ?? Date.now
@@ -296,37 +300,39 @@ export class ProjectFiles {
 		return [...folders, ...plain].slice(0, LIST_MAX_ENTRIES)
 	}
 
-	async index(root: string): Promise<{ paths: string[]; truncated: boolean }> {
-		// The setting is part of the key: a listing made under the other choice is never reused.
+	/**
+	 * Read by a walk that begins after the ask, so what was just made is in it. Asks that arrive
+	 * while a walk runs share the one that follows it.
+	 */
+	async index(root: string): Promise<FileIndex> {
+		// The setting is part of the key: a walk made under the other choice is never shared.
 		const respect = await this.respectGitignore()
-		const key = cacheKey(root, respect)
-		const cached = this.cache.get(key)
-		if (cached && this.now() - cached.at < INDEX_CACHE_MS) return cached.value
+		const key = walkKey(root, respect)
+		const waiting = this.following.get(key)
+		if (waiting) return waiting
 		const running = this.walking.get(key)
-		if (running) return running
-		const walk = this.walk(root, respect).then(
-			(value) => {
-				this.cache.set(key, { at: this.now(), value })
-				// Projects are few; this only stops a long session from collecting stale roots.
-				if (this.cache.size > 16) this.cache.delete(this.cache.keys().next().value as string)
-				this.walking.delete(key)
-				return value
-			},
-			(error) => {
-				this.walking.delete(key)
-				throw error
-			},
-		)
+		if (!running) return this.begin(key, root, respect)
+		const follow = () => {
+			this.following.delete(key)
+			return this.begin(key, root, respect)
+		}
+		const next = running.then(follow, follow)
+		this.following.set(key, next)
+		return next
+	}
+
+	private begin(key: string, root: string, respect: boolean): Promise<FileIndex> {
+		const walk: Promise<FileIndex> = this.walk(root, respect).finally(() => {
+			if (this.walking.get(key) === walk) this.walking.delete(key)
+		})
 		this.walking.set(key, walk)
 		return walk
 	}
 
-	private async walk(
-		root: string,
-		respect: boolean,
-	): Promise<{ paths: string[]; truncated: boolean }> {
+	private async walk(root: string, respect: boolean): Promise<FileIndex> {
 		const started = this.now()
 		const paths: string[] = []
+		const folders: string[] = []
 		let truncated = false
 		const queue: { base: string; depth: number; rules: IgnoreRule[] }[] = [
 			{ base: '', depth: 0, rules: await rootRules(root, respect) },
@@ -353,6 +359,8 @@ export class ProjectFiles {
 			for (const entry of found) {
 				const path = base ? `${base}/${entry.name}` : entry.name
 				if (entry.directory) {
+					if (folders.length < this.maxPaths) folders.push(path)
+					else truncated = true
 					// A linked folder may loop back; the real tree is reached by its own path.
 					if (entry.symlink) continue
 					if (depth + 1 > this.maxDepth) {
@@ -370,7 +378,7 @@ export class ProjectFiles {
 				paths.push(path)
 			}
 		}
-		return { paths, truncated }
+		return { root, paths, folders, truncated }
 	}
 
 	// Serialize saves from all windows so two requests cannot both replace the same revision.
@@ -650,6 +658,8 @@ async function resolveOne(roots: readonly string[], ref: unknown): Promise<Proje
 		return {
 			ref,
 			path,
+			// The last spelling of the folder is the person's own.
+			root: roots.at(-1),
 			...(number >= 1 && number <= LINE_MAX ? { line: number } : {}),
 		}
 	}

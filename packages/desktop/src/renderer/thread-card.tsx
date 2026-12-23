@@ -207,12 +207,13 @@ export function ThreadCard({
 								)}
 							</span>
 						)}
-						<span className="conversation-row-title" title={conversation.title}>
+						<span className="conversation-row-title" dir="auto" title={conversation.title}>
 							{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 						</span>
 						{projectLabel && (
 							<span
 								className="conversation-row-project"
+								dir="auto"
 								data-short={projectLabel.length <= SHORT_PROJECT_LABEL || undefined}
 								title={projectLabel}
 							>
