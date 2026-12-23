@@ -1800,8 +1800,8 @@ export interface SessionWorkflows {
  * What the model reads when `permissions.outsideRoot` is `refuse` and a file
  * tool names a path outside the working directory and the added directories.
  */
-const OUTSIDE_ROOT_REFUSAL =
-	'Your settings (permissions.outsideRoot: refuse) do not allow files outside the working directory and its added directories, so Namzu does not ask. Work inside those folders, or tell the user the folder has to be added (--add-dir or /add dir) or the setting changed.'
+const outsideRootRefusal = (way: string): string =>
+	`Your settings (permissions.outsideRoot: refuse) do not allow files outside the working directory and its added directories, so Namzu does not ask. Work inside those folders, or tell the user ${way} or the setting changed.`
 
 /** Most bytes of a page `web_fetch` reads (ten mebibytes). */
 const WEB_FETCH_MAX_BYTES = 10 * 1024 * 1024
@@ -4817,7 +4817,13 @@ export async function createAgentSession(
 			return outsideRootRefused() ? 'refuse' : 'review'
 		},
 		// Said only where a path is refused.
-		outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
+		outsideRootRefusal: outsideRootRefusal(
+			options.desktopChat
+				? 'the files have to be attached to this chat, that folder opened as a project'
+				: options.desktop
+					? 'the project has to be given access to the folder on its Environment page'
+					: 'the folder has to be added (--add-dir or /add dir)',
+		),
 		outsideRootRefused,
 		sandboxEscape,
 		...excludedCommands,
