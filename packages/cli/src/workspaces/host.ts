@@ -824,6 +824,24 @@ export class WorkspacesHost {
 		}
 	}
 
+	/**
+	 * Gives the terminal to the shell while the whole process is stopped. Returns what takes it
+	 * back and draws the screen again; `null` when the workspaces screen is not on the terminal.
+	 */
+	suspendScreen(): (() => void) | null {
+		if (this.closed || this.hidden) return null
+		this.hidden = true
+		this.options.output.write(LEAVE_SCREEN)
+		this.pasteOn = false
+		return () => {
+			if (this.closed) return
+			this.hidden = false
+			this.options.output.write(enterScreen(this.mouseMode))
+			this.writer.invalidate()
+			this.requestRender()
+		}
+	}
+
 	/** Moves the keyboard from a pane to the sidebar of the workspaces screen. */
 	focusSidebar(): void {
 		if (this.closed || this.hidden || this.view === 'full') return

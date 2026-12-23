@@ -196,6 +196,8 @@ export async function launchTui(
 	} = {
 		current: null,
 	}
+	/** The loaded workspaces screen, for Ctrl+Z, which cannot wait for a promise. */
+	let loadedWorkspaces: import('./zoom/entry.js').WorkspacesEntry | undefined
 	const workspacesEntry = (): Promise<import('./zoom/entry.js').WorkspacesEntry> => {
 		workspaces.current ??= import('./zoom/entry.js').then((m) =>
 			m.createWorkspacesEntry({
@@ -223,6 +225,9 @@ export async function launchTui(
 					: {}),
 			}),
 		)
+		void workspaces.current.then((entry) => {
+			loadedWorkspaces = entry
+		})
 		return workspaces.current
 	}
 	const onOpenWorkspaces: ((focus?: AgentsFocus) => Promise<boolean>) | undefined = hosted
@@ -403,6 +408,8 @@ export async function launchTui(
 	// Ctrl+Z (see `suspend.ts`). Where there is a proxy there is a shell's terminal to hand back: not
 	// on Windows, and not in a session the workspaces host runs, which has no shell to return to.
 	let rawBeforeSuspend = false
+	// What takes the workspaces screen back, while Ctrl+Z was pressed with it up.
+	let takeScreenBack: (() => void) | null = null
 	const setRaw = (mode: boolean): void => {
 		try {
 			rawInput.setRawMode(mode)
@@ -417,21 +424,41 @@ export async function launchTui(
 					inputStream,
 					createSuspend({
 						leave: () => {
+							rawBeforeSuspend = rawInput.isRaw
+							// The keyboard flags belong to the screen Ink pushed them on: the alternate one
+							// in fullscreen, the main one otherwise.
+							const popKeys = proxy.keyboardFlags === null ? '' : '\u001b[<u'
+							if (proxy.mode === 'zoomed' && loadedWorkspaces) {
+								if (fullscreen) process.stdout.write(popKeys)
+								takeScreenBack = loadedWorkspaces.suspendScreen()
+								if (!fullscreen) process.stdout.write(popKeys)
+								if (rawBeforeSuspend) setRaw(false)
+								return
+							}
 							paint?.suspend()
 							process.stdout.write(
 								`${fullscreen && mouseMode !== 'off' ? MOUSE_OFF : ''}${
 									proxy.bracketedPaste ? '\u001b[?2004l' : ''
-								}${proxy.keyboardFlags === null ? '' : '\u001b[<u'}${
-									fullscreen ? '\u001b[?1049l' : ''
-								}\u001b[?25h`,
+								}${popKeys}${fullscreen ? '\u001b[?1049l' : ''}\u001b[?25h`,
 							)
-							rawBeforeSuspend = rawInput.isRaw
 							if (rawBeforeSuspend) setRaw(false)
 						},
 						say: (line) => process.stdout.write(`${line}\n`),
 						enter: () => {
 							// Continued in the background, this stops the process again until `fg`.
 							if (rawBeforeSuspend) setRaw(true)
+							if (takeScreenBack) {
+								process.stdout.write(
+									`${fullscreen ? '\u001b[?1049h' : ''}${
+										proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
+									}`,
+								)
+								// The window may have been resized while away.
+								process.kill(process.pid, 'SIGWINCH')
+								takeScreenBack()
+								takeScreenBack = null
+								return
+							}
 							process.stdout.write(
 								`${fullscreen ? '\u001b[?1049h\u001b[2J\u001b[H' : ''}${
 									proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
@@ -449,7 +476,6 @@ export async function launchTui(
 							redraw.current?.()
 						},
 					}),
-					() => proxy.mode === 'zoomed',
 				)
 	const panicReset = fullscreen ? () => process.stdout.write(FULLSCREEN_PANIC_RESET) : undefined
 	if (panicReset) process.on('exit', panicReset)
