@@ -6,6 +6,12 @@ import { createContext } from 'react'
  */
 export const TurnHeadingContext = createContext<string | undefined>(undefined)
 
+/**
+ * What a message that was sent is headed, where the person is not the only one who sends: an
+ * agent's transcript holds Namzu's messages to it beside the person's.
+ */
+export const SentHeadingContext = createContext<string | undefined>(undefined)
+
 const EXCERPT = 80
 
 /** The first words of a message, short enough to be read as a heading. */

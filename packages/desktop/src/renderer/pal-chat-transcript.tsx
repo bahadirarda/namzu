@@ -10,6 +10,7 @@ import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messa
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
+import { ReplyAnnouncement } from './reply-announcement.js'
 import { cutOffNote, elapsedLabel, transcriptTurns, turnNotice } from './transcript-layout.js'
 import {
 	SHOWN_ELAPSED_MS,
@@ -162,12 +163,14 @@ export function PalChatTranscript({
 	}
 	useTranscriptEntryMotion(ref, visible, !past)
 	return (
+		// As in every conversation, a reply is not read out as it arrives: its heading says how it
+		// begins, and one sentence says it ended.
 		<div
 			ref={ref}
 			className="pal-chat-transcript"
 			role="log"
 			aria-label={`${name} messages`}
-			aria-relevant="additions"
+			aria-live="off"
 		>
 			{intro && (
 				<Message
@@ -176,6 +179,7 @@ export function PalChatTranscript({
 					className="pal-chat-message assistant"
 					data-pal-chat-intro={intro.id}
 				>
+					<TurnHeading id={`${headings}intro`} who={`${name} said`} text={intro.text} />
 					<MessageContent className="pal-chat-bubble" text={intro.text} />
 				</Message>
 			)}
@@ -189,6 +193,11 @@ export function PalChatTranscript({
 							data-pal-incoming={item.message.id}
 							data-delivery-status={item.message.status}
 						>
+							<TurnHeading
+								id={`${headings}${item.message.id}`}
+								who="You said"
+								text={item.message.text}
+							/>
 							<blockquote className="pal-chat-bubble pal-chat-quote">
 								<PersonText text={item.message.text} />
 							</blockquote>
@@ -215,10 +224,16 @@ export function PalChatTranscript({
 						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
-						{/* No words of the message here: the log reads each one out as it arrives. */}
 						<TurnHeading
 							id={headingId}
-							who={message.role === 'user' ? 'You said' : `${name} replied`}
+							who={
+								message.role !== 'user'
+									? `${name} replied`
+									: message.text.trim()
+										? 'You said'
+										: 'You sent files'
+							}
+							text={message.text}
 						/>
 						{message.role === 'user' ? (
 							<MessageContent className="pal-chat-bubble">
@@ -304,6 +319,7 @@ export function PalChatTranscript({
 					)}
 				</output>
 			)}
+			{!past && <ReplyAnnouncement thread={thread} name={name} />}
 			{refusal && <p className="pal-chat-notice">{refusal}</p>}
 			{thread.saving && <output className="pal-chat-notice">{savingNote(thread.saving)}</output>}
 			{notice && <p className="pal-chat-notice">{notice}</p>}

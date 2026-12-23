@@ -90,7 +90,7 @@ import {
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
-import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
+import { SentHeadingContext, TurnHeading, TurnHeadingContext } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
@@ -1263,7 +1263,8 @@ function replyColumns({
 	const columns: TranscriptColumn[] = []
 	const push = (side: 'user' | 'assistant', piece: ColumnPiece) => {
 		const last = columns.at(-1)
-		if (last && last.side === side) last.pieces.push(piece)
+		// A reply is one message however many parts it has; what was sent is a message each.
+		if (side === 'assistant' && last?.side === side) last.pieces.push(piece)
 		else columns.push({ side, key: piece.key, pieces: [piece] })
 	}
 	const { works, folded, turnOf, summarises, answeredAfter } = turnRuns(group, thread, threadCards)
@@ -1411,20 +1412,19 @@ function replyColumns({
 	return columns
 }
 
-/** The heading over what the person sent: its first words, or that it was files alone. */
+/** The heading over one sent message: its first words, or that it was files alone. */
 function PersonHeading({
 	id,
 	column,
 	thread,
 }: { id: string; column: TranscriptColumn; thread: ThreadState }) {
-	const messages = column.pieces.flatMap((piece) => {
-		const message = piece.text ? thread.messages[piece.text.index] : undefined
-		return message ? [message] : []
-	})
-	const text = messages.find((message) => message.text.trim())?.text
-	const unsent = messages.some((message) => message.unsent)
-	const files = messages.some((message) => message.attachments?.length)
-	const who = unsent ? 'Not sent' : text ? 'You said' : files ? 'You sent files' : 'You said'
+	const said = useContext(SentHeadingContext)
+	const entry = column.pieces[0]?.text
+	const message = entry ? thread.messages[entry.index] : undefined
+	const text = message?.text.trim() ? message.text : undefined
+	// A message that draws nothing, as an agent's task shown above its transcript, has no heading.
+	if (!message || (!text && !message.attachments?.length)) return null
+	const who = message.unsent ? 'Not sent' : (said ?? (text ? 'You said' : 'You sent files'))
 	return <TurnHeading id={id} who={who} text={text} />
 }
 

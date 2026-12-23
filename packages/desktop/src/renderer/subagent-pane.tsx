@@ -34,6 +34,7 @@ import {
 } from './subagent-pane-model.js'
 import { ThreadCopies } from './thread-copies.js'
 import { Transcript } from './transcript.js'
+import { SentHeadingContext } from './turn-heading.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 
@@ -516,15 +517,19 @@ export function SubagentPaneView({
 						</p>
 					)}
 					{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
-					{drawn.map(([offset, page]) => (
-						<PageTranscript
-							key={offset}
-							page={page}
-							offset={offset}
-							working={running && offset === lastOffset}
-							pending={offset === lastOffset ? pending : undefined}
-						/>
-					))}
+					<SentHeadingContext.Provider
+						value={thread ? 'Message to the thread' : 'Message to the agent'}
+					>
+						{drawn.map(([offset, page]) => (
+							<PageTranscript
+								key={offset}
+								page={page}
+								offset={offset}
+								working={running && offset === lastOffset}
+								pending={offset === lastOffset ? pending : undefined}
+							/>
+						))}
+					</SentHeadingContext.Provider>
 					{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
 						<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
 							More messages
