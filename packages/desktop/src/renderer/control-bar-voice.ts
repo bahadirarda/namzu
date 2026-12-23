@@ -428,11 +428,8 @@ export class ControlBarVoiceController {
 		if (run !== this.current) return
 		const { muted } = run
 		this.end(stage)
-		this.callbacks.onError(
-			message,
-			message === messages.consent || message === messages.setup,
-			muted,
-		)
+		const needsSetup = message === messages.consent || message === messages.setup
+		this.callbacks.onError(message, needsSetup, ...(muted ? [true] : []))
 	}
 
 	/** A typed question can use only the original, still-visible microphone and display peer. */
