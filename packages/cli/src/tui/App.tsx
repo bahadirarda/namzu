@@ -5280,6 +5280,8 @@ function AppBody({
 	/** A goal mutation is ordered before any later conversation command. */
 	const goalCommandInFlightRef = useRef(false)
 	const mcpCommandInFlightRef = useRef(false)
+	/** `/mcp` changes being saved and applied: no reply starts, and no later command, until then. */
+	const toolChangesRef = useRef(0)
 	/**
 	 * Whether a conversation has been chosen and is still being read.
 	 *
@@ -10368,15 +10370,15 @@ function AppBody({
 	 * Between replies only.
 	 */
 	const takeToolServerSwitches = useCallback(
-		(owner: AgentSession | null, quiet = false): void => {
+		(owner: AgentSession | null, quiet = false): readonly string[] => {
 			const now = ctxRef.current
-			if (!owner?.applyToolServerSwitches) return
+			if (!owner?.applyToolServerSwitches) return []
 			const current = currentToolServers(now)
 			// Settings that cannot be read just now leave the conversation as it is.
-			if (!current) return
+			if (!current) return []
 			const { closed, started } = owner.applyToolServerSwitches({ servers: current.servers })
 			// `/mcp` says its own outcome.
-			if (quiet) return
+			if (quiet) return started
 			if (closed.length > 0) {
 				// A damaged list closes them too, and then nobody turned them off.
 				const { problem } = readMcpSwitches(resolveNamzuHome())
@@ -10395,6 +10397,7 @@ function AppBody({
 					)
 			}
 			if (started.length > 0) pushMessage('system', `Now connecting: ${started.join(', ')}.`)
+			return started
 		},
 		[pushMessage],
 	)
@@ -11134,6 +11137,17 @@ function AppBody({
 				},
 				say: (text) => pushMessage('system', text, false, '⎿'),
 				applySettings: () => takeToolServerSwitches(owner(), true),
+				hold: () => {
+					toolChangesRef.current += 1
+					let held = true
+					return () => {
+						if (!held) return
+						held = false
+						toolChangesRef.current -= 1
+						// What waited behind the change starts now.
+						setQueueSettleVersion((version) => version + 1)
+					}
+				},
 				busy: () => stateRef.current !== 'idle' || abortRef.current !== null,
 				later: (line) => enqueueQueued({ kind: 'human', text: line, command: true }),
 				openBrowser: (url) => openInBrowser(url),
@@ -18034,6 +18048,7 @@ function AppBody({
 				abortRef.current !== null ||
 				hasUnsettledTurn() ||
 				permissionResolveRef.current !== null ||
+				toolChangesRef.current > 0 ||
 				compactingRef.current ||
 				Boolean(pendingModelSwitchRef.current) ||
 				// Messages held by a pause are not ahead of it in any useful sense:
@@ -21196,7 +21211,10 @@ function AppBody({
 		turnRunning: Boolean(abortRef.current),
 		unsettledTurn: hasUnsettledTurn(),
 		pendingModelSwitch: Boolean(pendingModelSwitchRef.current),
-		conversationMutation: Boolean(conversationMutationRef.current) || resumeOpeningRef.current,
+		conversationMutation:
+			Boolean(conversationMutationRef.current) ||
+			resumeOpeningRef.current ||
+			toolChangesRef.current > 0,
 		exporting: Boolean(exportingRef.current),
 		compacting: Boolean(compactingRef.current),
 		textPrompt: Boolean(textPromptRef.current),

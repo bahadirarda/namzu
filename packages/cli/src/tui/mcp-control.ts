@@ -13,7 +13,9 @@ import {
 import type { McpServerRow } from '../integrations/mcp/server-listing.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
+import { pluginSwitchOf, readMcpSwitches, setMcpServerSwitch } from '../integrations/mcp/switch.js'
 import { shellWord } from '../integrations/shell-word.js'
+import { resolveNamzuHome } from '../integrations/state/home.js'
 import type { AgentSession } from './agent.js'
 import { plural } from './person-terms.js'
 import {
@@ -36,6 +38,7 @@ export interface McpControlHost {
 	readonly session: Pick<
 		AgentSession,
 		| 'toolServerDefinitions'
+		| 'pluginToolServers'
 		| 'retryMcpServer'
 		| 'retryPluginMcpServer'
 		| 'pluginsSettled'
@@ -46,8 +49,13 @@ export interface McpControlHost {
 		| 'mcpFailed'
 	>
 	say(text: string): void
-	/** Takes the switches and settings as they are now into this conversation, saying nothing. */
-	applySettings(): void
+	/**
+	 * Takes the switches and settings as they are now into this conversation, saying nothing.
+	 * Returns the names of the servers this started.
+	 */
+	applySettings(): readonly string[]
+	/** No reply starts until the returned function is called: the tools are being changed. */
+	hold(): () => void
 	/** Whether a reply is being written; the roster of tools changes only between replies. */
 	busy(): boolean
 	/** Runs a command line after the reply. */
@@ -91,6 +99,18 @@ async function rowsOf(host: McpControlHost): Promise<readonly McpServerRow[]> {
 	for (const row of listing.servers) {
 		if (!rows.has(row.name) || row.state !== 'waiting') rows.set(row.name, row)
 	}
+	// A plugin turned on or off for this conversation is acted on as the conversation has it.
+	const switches = readMcpSwitches(resolveNamzuHome())
+	for (const { server, approved } of host.session.pluginToolServers?.() ?? []) {
+		rows.set(server.runtimeName, {
+			name: server.runtimeName,
+			origin: 'plugin',
+			state: server.needsSetup !== undefined ? 'needs-setup' : approved ? 'idle' : 'waiting',
+			...(server.needsSetup !== undefined ? { reason: server.needsSetup } : {}),
+			...(switches.isOff(...pluginSwitchOf(server)) ? { off: true as const } : {}),
+			...(server.folder ? {} : { everywhere: true as const }),
+		})
+	}
 	for (const name of Object.keys(host.launched))
 		rows.set(name, { name, origin: 'this-project', state: 'idle', fixed: true })
 	return [...rows.values()]
@@ -114,10 +134,29 @@ async function switchServers(host: McpControlHost, target: string, on: boolean):
 		)
 		return
 	}
+	let connecting: readonly string[] = []
+	const release = host.hold()
+	try {
+		connecting = await switchRows(host, target, on)
+	} finally {
+		release()
+	}
+	// The next reply may start; the connections are reported as they answer.
+	if (connecting.length === 0) return
+	await settled(host, connecting)
+	report(host, connecting)
+}
+
+/** Saves and applies the switch. Returns the names of the servers now being connected. */
+async function switchRows(
+	host: McpControlHost,
+	target: string,
+	on: boolean,
+): Promise<readonly string[]> {
 	const rows = targeted(await rowsOf(host), target)
 	if (rows.length === 0) {
 		host.say(target === 'all' ? 'No tool server is set up.' : unknown(target))
-		return
+		return []
 	}
 	const changed: McpServerRow[] = []
 	const lines: string[] = []
@@ -133,13 +172,21 @@ async function switchServers(host: McpControlHost, target: string, on: boolean):
 			continue
 		}
 		try {
-			await switchListedMcpServer({
-				cwd: host.cwd,
-				name: row.name,
-				origin: row.origin,
-				on,
-				...(host.configOptions ? { configOptions: host.configOptions } : {}),
-			})
+			// A plugin's server this conversation runs is switched where it declares, also when the
+			// saved settings have the plugin off.
+			const live = host.session
+				.pluginToolServers?.()
+				.find((entry) => entry.server.runtimeName === row.name)
+			if (live && row.origin === 'plugin')
+				setMcpServerSwitch(resolveNamzuHome(), ...pluginSwitchOf(live.server), on)
+			else
+				await switchListedMcpServer({
+					cwd: host.cwd,
+					name: row.name,
+					origin: row.origin,
+					on,
+					...(host.configOptions ? { configOptions: host.configOptions } : {}),
+				})
 			changed.push(row)
 			if (!on) host.signIns.get(row.name)?.abort()
 		} catch (error) {
@@ -167,11 +214,7 @@ async function switchServers(host: McpControlHost, target: string, on: boolean):
 		lines.join('\n') ||
 			(on ? 'Every tool server is already on.' : 'Every tool server is already off.'),
 	)
-	if (on && changed.length > 0) {
-		const names = changed.filter((row) => row.state !== 'waiting').map((row) => row.name)
-		await settled(host, names)
-		report(host, names)
-	}
+	return on ? changed.filter((row) => row.state !== 'waiting').map((row) => row.name) : []
 }
 
 /** Resolves once none of these is still being reached; each connection has its own deadline. */
@@ -209,8 +252,26 @@ function report(host: McpControlHost, names: readonly string[]): void {
 }
 
 async function reconnectServers(host: McpControlHost, target: string): Promise<void> {
-	// A server added, changed or switched since it was started is taken as it is now first.
-	host.applySettings()
+	const release = host.hold()
+	let started: { tried: string[]; tries: Promise<void>[] } | undefined
+	try {
+		started = await startReconnects(host, target)
+	} finally {
+		release()
+	}
+	if (!started) return
+	await Promise.all(started.tries)
+	await settled(host, started.tried)
+	report(host, started.tried)
+}
+
+async function startReconnects(
+	host: McpControlHost,
+	target: string,
+): Promise<{ tried: string[]; tries: Promise<void>[] } | undefined> {
+	// A server added, changed or switched since it was started is taken as it is now first. One
+	// that this starts is already starting the program it should; starting it again runs it twice.
+	const current = new Set(host.applySettings())
 	const rows = await rowsOf(host)
 	const held = () => host.session.toolServerDefinitions?.() ?? {}
 	const rowFor = (name: string) => rows.find((row) => row.name === name)
@@ -233,7 +294,8 @@ async function reconnectServers(host: McpControlHost, target: string): Promise<v
 	for (const name of names) {
 		const spec = held()[name]
 		const row = rowFor(name)
-		if (spec && host.session.retryMcpServer) {
+		if (current.has(name)) tried.push(name)
+		else if (spec && host.session.retryMcpServer) {
 			tried.push(name)
 			tries.push(host.session.retryMcpServer(name, spec, true))
 		} else if (fromPlugin(row) && host.session.retryPluginMcpServer) {
@@ -247,39 +309,78 @@ async function reconnectServers(host: McpControlHost, target: string): Promise<v
 	}
 	if (tried.length === 0) return
 	host.say(`Reconnecting ${tried.join(', ')}…`)
-	await Promise.all(tries)
-	await settled(host, tried)
-	report(host, tried)
+	return { tried, tries }
 }
 
 async function signIn(host: McpControlHost, target: string | undefined): Promise<void> {
-	const failed = toolServerStatus(host.session).failed.filter((server) =>
-		mcpNeedsSignIn(server.reason),
-	)
-	const name = target ?? (failed.length === 1 ? failed[0]?.name : undefined)
+	const asking = toolServerStatus(host.session)
+		.failed.filter((server) => mcpNeedsSignIn(server.reason))
+		.map((server) => server.name)
+	if (target === 'all' && !(await rowsOf(host)).some((row) => row.name === target)) {
+		if (asking.length === 0) host.say('No tool server is asking you to sign in.')
+		// One browser sign-in at a time.
+		for (const name of asking) {
+			if (host.signal.aborted) return
+			await signInTo(host, name)
+		}
+		return
+	}
+	const name = target ?? (asking.length === 1 ? asking[0] : undefined)
 	if (!name) {
 		host.say(
-			failed.length > 0
-				? `${mcpControlUsage('login')}. Asking to sign in: ${failed.map((server) => server.name).join(', ')}.`
+			asking.length > 0
+				? `${mcpControlUsage('login')}. Asking to sign in: ${asking.join(', ')}.`
 				: mcpControlUsage('login'),
 		)
 		return
 	}
-	const [{ resolveMcpActionServer, mcpLoginTransport }, { loginMcpServer }, plugin] =
-		await Promise.all([
-			import('../commands/mcp.js'),
-			import('../commands/mcp-oauth-login.js'),
-			import('../integrations/mcp/plugin-remote.js'),
-		])
+	await signInTo(host, name)
+}
+
+/**
+ * The definition a sign-in goes to, as this conversation has it: the command line's first, a
+ * plugin's next, then the settings, which a conversation limited to the command line never reads.
+ */
+async function loginDefinition(
+	host: McpControlHost,
+	name: string,
+): Promise<
+	{ readonly spec: McpServerSpec; readonly off: boolean; readonly unapproved: boolean } | undefined
+> {
+	const launched = host.launched[name]
+	if (launched) return { spec: launched, off: false, unapproved: false }
+	const live = host.session.pluginToolServers?.().find((entry) => entry.server.runtimeName === name)
+	if (live?.server.spec) {
+		return {
+			spec: live.server.spec,
+			off: readMcpSwitches(resolveNamzuHome()).isOff(...pluginSwitchOf(live.server)),
+			unapproved: !live.approved,
+		}
+	}
+	if (host.strict) return undefined
+	const [{ resolveMcpActionServer }, { pluginServerApproved }] = await Promise.all([
+		import('../commands/mcp.js'),
+		import('../integrations/mcp/plugin-remote.js'),
+	])
 	const found = await resolveMcpActionServer(name, host.cwd, host.configOptions)
-	const spec = host.launched[name] ?? found.spec
-	if (!spec) {
+	if (!found.spec) return undefined
+	return {
+		spec: found.spec,
+		off: found.off,
+		unapproved:
+			found.fromPlugin !== undefined && !pluginServerApproved(resolveNamzuHome(), found.fromPlugin),
+	}
+}
+
+async function signInTo(host: McpControlHost, name: string): Promise<void> {
+	const found = await loginDefinition(host, name)
+	if (!found) {
 		const row = (await rowsOf(host)).find((entry) => entry.name === name)
 		host.say(row?.state === 'waiting' ? approveWords(name) : unknown(name))
 		return
 	}
-	const { resolveNamzuHome } = await import('../integrations/state/home.js')
-	if (found.fromPlugin && !plugin.pluginServerApproved(resolveNamzuHome(), found.fromPlugin)) {
+	const { spec } = found
+	if (found.unapproved) {
 		host.say(approveWords(name))
 		return
 	}
@@ -291,6 +392,10 @@ async function signIn(host: McpControlHost, target: string | undefined): Promise
 		host.say(`${name} is a program on this computer, so there is no sign-in for it.`)
 		return
 	}
+	const [{ mcpLoginTransport }, { loginMcpServer }] = await Promise.all([
+		import('../commands/mcp.js'),
+		import('../commands/mcp-oauth-login.js'),
+	])
 	const transport = mcpLoginTransport(name, spec, host.cwd)
 	if (typeof transport === 'string') {
 		host.say(transport)

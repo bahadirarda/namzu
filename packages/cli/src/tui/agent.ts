@@ -467,7 +467,11 @@ import {
 	mcpPersonActions,
 	readMentionedMcpResource,
 } from '../integrations/mcp/person-session.js'
-import { type PluginRemoteLive, createPluginRemoteHost } from '../integrations/mcp/plugin-remote.js'
+import {
+	type PluginRemoteLive,
+	type PluginSessionServer,
+	createPluginRemoteHost,
+} from '../integrations/mcp/plugin-remote.js'
 import {
 	type ConnectedMcpServer,
 	type FailedMcpServer,
@@ -2261,6 +2265,8 @@ export interface AgentSession {
 	readonly toolServerDefinitions?: () => McpServersConfig
 	/** The names of plugins' tool servers that are switched off; absent without plugins. */
 	readonly pluginServersOff?: () => readonly string[]
+	/** The servers of the plugins on in this conversation, for acting on them as it has them. */
+	readonly pluginToolServers?: () => readonly PluginSessionServer[]
 	readonly mcpStatus?: () => {
 		readonly connected: readonly ConnectedMcpServer[]
 		readonly failed: readonly FailedMcpServer[]
@@ -9476,6 +9482,7 @@ export async function createAgentSession(
 		},
 		...(pluginRemote
 			? {
+					pluginToolServers: () => pluginRemote.definitions(),
 					pluginRemoteStatus: () => pluginRemote.status(),
 					pluginsSettled: pluginRemote.settled,
 					syncPluginServers: () => pluginRemote.sync(),

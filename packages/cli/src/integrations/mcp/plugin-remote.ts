@@ -373,9 +373,17 @@ export function fingerprintOf(server: PluginRemoteServer): string {
 // One session's live connections
 // ---------------------------------------------------------------------------
 
+/** A server of a plugin that is on in this conversation, whatever the saved settings say. */
+export interface PluginSessionServer {
+	readonly server: PluginRemoteServer
+	readonly approved: boolean
+}
+
 export interface PluginRemoteHost {
 	/** One pair of live entries per remote server; they carry tools only while connected. */
 	readonly toolsets: readonly Toolset[]
+	/** The servers of the plugins on in this conversation, running or not. */
+	definitions(): readonly PluginSessionServer[]
 	/**
 	 * Start the servers that are on, approved and not yet started, and close the
 	 * ones that are no longer. Call it after a plugin is turned on or off and after
@@ -529,6 +537,10 @@ export function createPluginRemoteHost(options: {
 			await slot.connection?.ready
 		},
 		servers: () => options.servers,
+		definitions: () =>
+			options.servers
+				.filter((server) => options.isOn(server.pluginId))
+				.map((server) => ({ server, approved: pluginServerApproved(options.home, server) })),
 		sync: () => reconcile(false),
 		applySwitches() {
 			const closing: string[] = []

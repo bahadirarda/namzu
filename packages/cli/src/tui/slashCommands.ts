@@ -1057,7 +1057,6 @@ const themeArguments = { choices: ['auto', ...THEME_NAMES] } satisfies SlashArgu
 const permissionEffects = { choices: ['allow', 'ask', 'deny'] } satisfies SlashArgumentSpec
 const mcpServerArguments: SlashArgumentSpec = { choices: ({ servers }) => servers ?? [] }
 /** Every server of the conversation, connected or not; `all` where it means something. */
-const mcpAnyServer: SlashArgumentSpec = { choices: ({ toolServers }) => toolServers ?? [] }
 const mcpAnyServerOrAll: SlashArgumentSpec = {
 	choices: ({ toolServers }) => ['all', ...(toolServers ?? [])],
 }
@@ -2306,7 +2305,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 			],
 			after: {
 				reconnect: mcpAnyServerOrAll,
-				login: mcpAnyServer,
+				login: mcpAnyServerOrAll,
 				enable: mcpAnyServerOrAll,
 				disable: mcpAnyServerOrAll,
 				prompts: mcpServerArguments,
@@ -2332,7 +2331,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 			usage: [
 				'/mcp [tools|details]',
 				'/mcp reconnect <server|all>',
-				'/mcp login <server>',
+				'/mcp login <server|all>',
 				'/mcp enable|disable <server|all>',
 				'/mcp prompts [server]',
 				'/mcp prompt <server> <name> [argument=value ...]',

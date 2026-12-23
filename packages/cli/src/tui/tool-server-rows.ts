@@ -21,7 +21,7 @@ export function mcpControlVerb(word: string | undefined): McpControlVerb | undef
 }
 
 export function mcpControlUsage(verb: McpControlVerb): string {
-	return `Usage: /mcp ${verb} ${verb === 'login' ? '<server>' : '<server|all>'}`
+	return `Usage: /mcp ${verb} <server|all>`
 }
 
 /** What to do about one failed server, in one sentence. */
