@@ -15,8 +15,9 @@ interface LiveHost {
 	clickResult?(result: ScreenClickResult): void
 	/** Invalidate pre-effect images without interrupting the completed command. */
 	effectObserved?(): void
-	/** A task sent nothing of what it was to do: what was planned on it having run is not sent. */
-	missed?(): void
+	/** A task sent nothing of what it was to do: what was planned on it having run is not sent.
+	 * `askedAt`: when it was taken. */
+	missed?(askedAt: number): void
 	/** A request that waited for the task at hand is not going to run. */
 	dropped?(task: string): void
 	current(): boolean
@@ -157,6 +158,7 @@ export class LiveScreenSession {
 	private located = false
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
 	private command?: TextCommand
+	private askedAt = 0
 	private running = false
 	private closed = false
 	private revision = 0
@@ -295,6 +297,7 @@ export class LiveScreenSession {
 		this.running = true
 		this.located = !!point
 		this.command = command
+		this.askedAt = Date.now()
 		this.click =
 			point?.clickId && !point.following
 				? { sessionId: point.screenId, commandId: point.clickId }
@@ -306,7 +309,7 @@ export class LiveScreenSession {
 			await (point ? this.host.run(task, point) : this.host.run(task))
 		} catch (error) {
 			if (this.revision === token) {
-				this.host.missed?.()
+				this.host.missed?.(this.askedAt)
 				this.reset()
 			}
 			throw error
@@ -334,7 +337,7 @@ export class LiveScreenSession {
 				? { at: performance.now(), commandIds: this.unanswered(click, command) }
 				: undefined
 		// Said before whoever waits for this task is woken.
-		if (outcome === 'refused' || outcome === 'outdated') this.host.missed?.()
+		if (outcome === 'refused' || outcome === 'outdated') this.host.missed?.(this.askedAt)
 		// The click's receipt goes out below, before anything waiting for idle runs.
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next

@@ -1476,7 +1476,7 @@ export class ControlBar {
 			},
 			clickResult,
 			effectObserved: () => shared.taskEffect(),
-			missed: () => shared.taskMissed(),
+			missed: (askedAt) => shared.taskMissed(askedAt),
 			dropped: (task) => {
 				if (p.live !== live) return
 				const words = [...task]
