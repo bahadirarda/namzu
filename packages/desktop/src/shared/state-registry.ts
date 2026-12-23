@@ -182,6 +182,24 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		ownerOf: after('namzu.changes.position.'),
 	},
 	{
+		// The reverts of a project that can still be taken back from Changes.
+		id: 'changes.undo',
+		scope: 'project',
+		match: { prefix: 'namzu.changes.undo.' },
+		maxBytes: 64 * KIB,
+		maxEntries: 200,
+		restore: 'always',
+	},
+	{
+		// What each review asked from the app compared against, so its links open in Changes.
+		id: 'changes.reviews',
+		scope: 'project',
+		match: { prefix: 'namzu.review.' },
+		maxBytes: 16 * KIB,
+		maxEntries: 200,
+		restore: 'always',
+	},
+	{
 		id: 'browser.tabs',
 		scope: 'conversation',
 		match: { prefix: BROWSER_TABS_PREFIX },

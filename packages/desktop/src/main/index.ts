@@ -43,6 +43,7 @@ import {
 import type { MenuItemConstructorOptions } from 'electron'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
+import type { ChangeScope } from '../shared/change-protocol.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { COMPUTER_ICON_PREVIEW } from '../shared/computer-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
@@ -1561,6 +1562,7 @@ const sleepLookEveryMs = Math.max(
 /** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
 let terminalTabsOpen: (projectId: string) => boolean = () => false
 let terminalTabsInUse: (projectId?: string) => boolean = () => false
+let terminalProjectsWorking: () => string[] = () => []
 
 /** Counts the writes of `projects.json`, so one made off the thread never replaces a later one. */
 let projectListWrites = 0
@@ -1709,6 +1711,7 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
+		terminalsWorking: (): string[] => terminalProjectsWorking(),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
@@ -2951,6 +2954,7 @@ const terminals = new TerminalHub({
 })
 terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
 terminalTabsInUse = (projectId) => terminals.inUse(projectId)
+terminalProjectsWorking = () => terminals.working()
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
@@ -4745,9 +4749,24 @@ function register(): void {
 		operator.searchConversations(query, id),
 	)
 	handle('projectPr', (id: string) => operator.projectPr(id))
+	handle('projectPrReview', (id: string) => operator.projectPrReview(id))
+	handle('projectBranches', (id: string) => operator.projectBranches(id))
+	handle('projectSwitchBranch', (id: string, request: unknown) =>
+		operator.projectSwitchBranch(id, request),
+	)
+	handle('projectReview', (id: string, target: unknown) => operator.projectReview(id, target))
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))
+	handle('projectIndexChanges', (id: string, scope: ChangeScope) =>
+		operator.projectIndexChanges(id, scope),
+	)
+	handle('projectIndexDiff', (id: string, scope: ChangeScope, path: string) =>
+		operator.projectIndexDiff(id, scope, path),
+	)
+	handle('projectChange', (id: string, request: unknown) =>
+		operator.projectChange(id, request, (file) => shell.trashItem(file)),
+	)
 	handleWindow('watchProjectFiles', ({ id, window }, projectId?: unknown, folders?: unknown) => {
 		if (projectId !== undefined && (typeof projectId !== 'string' || !Array.isArray(folders)))
 			return

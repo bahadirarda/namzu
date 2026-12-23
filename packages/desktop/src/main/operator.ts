@@ -34,6 +34,27 @@ import {
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import {
+	BRANCHES_METHOD,
+	type BranchSwitchOutcomeView,
+	type ProjectBranchesView,
+	SWITCH_BRANCH_METHOD,
+	readBranchSwitch,
+	readProjectBranches,
+} from '../shared/branch-protocol.js'
+import {
+	CHANGE_METHOD,
+	type ChangeOutcomeView,
+	type ChangeScope,
+	INDEX_CHANGES_METHOD,
+	INDEX_DIFF_METHOD,
+	type IndexChangesView,
+	type IndexDiffView,
+	readChangeOutcome,
+	readChangeUndo,
+	readIndexChanges,
+	readIndexDiff,
+} from '../shared/change-protocol.js'
+import {
 	COMMIT_METHOD,
 	COMMIT_PREVIEW_METHOD,
 	type CommitOutcomeView,
@@ -42,7 +63,7 @@ import {
 	readCommitOutcome,
 	readCommitPreview,
 } from '../shared/commit-protocol.js'
-import { authoredText } from '../shared/composed-message.js'
+import { authoredText, joinComposed, materialRanges } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	ACTIVITY_NOTIFICATION,
@@ -223,6 +244,12 @@ import {
 	pausedLineText,
 	wasNotSent,
 } from '../shared/plain-error.js'
+import {
+	PR_REVIEW_METHOD,
+	PR_REVIEW_TIMEOUT_MS,
+	type PrReviewView,
+	readPrReview,
+} from '../shared/pr-review-protocol.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
@@ -323,6 +350,12 @@ import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
 import { lastReplyText } from '../shared/reply.js'
 import { currentReviewMode, isReviewModeId } from '../shared/review-modes.js'
+import {
+	REVIEW_METHOD,
+	type ReviewReplyView,
+	readReviewReply,
+	readReviewTarget,
+} from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
@@ -474,7 +507,7 @@ import {
 import { withPlainProgress } from './plain-progress.js'
 import type { ProjectEnvironmentHooks } from './project-access.js'
 import { archiveProjectChats } from './project-archive-chats.js'
-import { createProjectCompare } from './project-compare.js'
+import { createProjectCompare, runGitBytes } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
 	ProjectFiles,
@@ -688,6 +721,8 @@ export interface LiveInputStatus {
 	available: boolean
 	scopeId?: string
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
+	/** The engine takes the ranges of pasted text with a live message; an older one refuses them. */
+	pasted?: true
 }
 export function readLiveInputStatus(value: unknown): LiveInputStatus {
 	if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -720,6 +755,7 @@ export function readLiveInputStatus(value: unknown): LiveInputStatus {
 		available: row.available,
 		...(typeof row.scopeId === 'string' ? { scopeId: row.scopeId } : {}),
 		inputs,
+		...(row.pasted === true ? { pasted: true as const } : {}),
 	}
 }
 /** A move refused because the conversation is still working; the notice says to wait. */
@@ -877,6 +913,19 @@ interface ModelRead {
 const CHANGE_STATUSES = new Set(['modified', 'added', 'deleted', 'renamed', 'untracked', 'binary'])
 
 /** The host's changes answer, checked field by field; null when any part is malformed. */
+/** A project-relative path as a place the trash may take: never outside the folder or into `.git`. */
+async function trashable(root: string, path: string): Promise<string> {
+	const parts = path.split('/')
+	if (parts.some((part) => part === '' || part === '..' || part.toLowerCase() === '.git'))
+		throw new Error('That path is not inside this project.')
+	const real = await realpath(root)
+	const target = join(real, ...parts)
+	const parent = await realpath(dirname(target))
+	if (parent !== real && !parent.startsWith(real + sep))
+		throw new Error('That path is not inside this project.')
+	return join(parent, basename(target))
+}
+
 export function checkedProjectChanges(value: unknown): ProjectChangesView | null {
 	const raw = value as { files?: unknown; truncated?: unknown } | null
 	if (
@@ -922,14 +971,21 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 /** A provider status answer that lists no provider at all. */
 /** The host's branch and pull request, with nothing in it the window cannot vouch for. */
 function readBranchPr(value: unknown): ProjectBranchView | null {
-	const answer = (value ?? {}) as { pr?: unknown; branch?: unknown; unread?: unknown }
+	const answer = (value ?? {}) as {
+		pr?: unknown
+		branch?: unknown
+		unread?: unknown
+		detached?: unknown
+	}
 	const branch =
 		typeof answer.branch === 'string' && answer.branch.length <= 255
 			? withoutControls(answer.branch)
 			: ''
 	const pr = readPr(answer.pr)
-	if (!branch && !pr) return null
+	const detached = !branch && answer.detached === true
+	if (!branch && !pr && !detached) return null
 	return {
+		...(detached ? { detached: true as const } : {}),
 		...(branch ? { branch } : {}),
 		...(pr ? { pr } : {}),
 		...(answer.unread === true ? { unread: true as const } : {}),
@@ -968,6 +1024,9 @@ function isEmptyProviderList(value: unknown): boolean {
 }
 
 /** Where the engine's history cuts a message. */
+/** Why a write on the folder's files or branch is refused while a reply is being written there. */
+const BUSY_FOLDER =
+	'A reply is being written in this folder, here or in a terminal. Wait for it to finish, or stop it.'
 const HISTORY_TEXT_LIMIT = 32_000
 
 /**
@@ -1488,6 +1547,8 @@ export class Operator {
 			terminalsOpen?: (projectId: string) => boolean
 			/** Whether a used terminal is running, in one project or anywhere: its engine is not restarted. */
 			terminalsInUse?: (projectId?: string) => boolean
+			/** The projects where an engine's own command line is writing just now. */
+			terminalsWorking?: () => readonly string[]
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
 			/** A chat was saved for the first time, or one is no longer saved: the project list changed. */
@@ -4577,7 +4638,7 @@ export class Operator {
 					draftRevision: receipt.draftRevision,
 					options: receipt.options,
 					...(receipt.route ? { route: receipt.route } : {}),
-					...(receipt.row?.pasted ? { pasted: receipt.row.pasted } : {}),
+					...(receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
 					uncertainLiveInput: true,
 				})),
 		])
@@ -5546,6 +5607,8 @@ export class Operator {
 		// The review modes the engine lets this project use: the composer offers no others.
 		const permissionModes = client.promptPermissionModes?.()
 		if (permissionModes) view.permissionModes = [...permissionModes]
+		if (client.noHostFiles) view.noHostFiles = true
+		else delete view.noHostFiles
 	}
 	private project(id: unknown): Project {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
@@ -7542,9 +7605,15 @@ export class Operator {
 			request.paths.length > 200 ||
 			request.paths.some((path) => typeof path !== 'string') ||
 			typeof request.fingerprints !== 'object' ||
-			request.fingerprints === null
+			request.fingerprints === null ||
+			(request.staged !== undefined && typeof request.staged !== 'string')
 		)
 			throw new Error('Invalid commit request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: BUSY_FOLDER,
+			}
 		this.commits += 1
 		const result = await project.client
 			.request(
@@ -7554,6 +7623,7 @@ export class Operator {
 					message: request.message,
 					fingerprints: request.fingerprints,
 					...(typeof request.head === 'string' ? { head: request.head } : {}),
+					...(request.staged === undefined ? {} : { staged: request.staged }),
 					sessionId: session.runtimeSessionId,
 				},
 				120_000,
@@ -8310,8 +8380,81 @@ export class Operator {
 		else this.branchAnswers.delete(client)
 		return found
 	}
+	/** The failing checks and unresolved review comments of the branch's pull request. */
+	async projectPrReview(projectId: string): Promise<PrReviewView> {
+		const project = this.project(projectId)
+		if (!project.view.trusted || project.view.palId)
+			throw new ExpectedHostAnswer('Trust this folder first.')
+		if (!project.client.supportsProjectPrReview())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can read the pull request.')
+		const view = readPrReview(
+			await project.client.request(PR_REVIEW_METHOD, {}, PR_REVIEW_TIMEOUT_MS),
+		)
+		if (!view) throw new Error('Namzu returned an unreadable pull request.')
+		return view
+	}
 	/** What each engine last said of its project's branch and pull request. */
 	private readonly branchAnswers = new WeakMap<object, ProjectBranchView>()
+	private branchProject(projectId: string): Project {
+		const project = this.project(projectId)
+		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
+		if (project.view.isChat || project.view.palId)
+			throw new ExpectedHostAnswer('Branches are only available in a project folder.')
+		if (!project.client.supportsProjectBranches())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can switch branches.')
+		return project
+	}
+	/** The local branches; null where the folder is not a repository. */
+	async projectBranches(projectId: string): Promise<ProjectBranchesView | null> {
+		const project = this.branchProject(projectId)
+		const result = await project.client.request(BRANCHES_METHOD, {})
+		if (result === null) return null
+		const view = readProjectBranches(result)
+		if (!view) throw new Error('Namzu returned an invalid list of branches.')
+		return view
+	}
+	/** Switches or creates a branch, from the state the person was shown and never under a reply. */
+	async projectSwitchBranch(projectId: string, request: unknown): Promise<BranchSwitchOutcomeView> {
+		const project = this.branchProject(projectId)
+		const { branch, create, from } = (request ?? {}) as Record<string, unknown>
+		if (typeof branch !== 'string' || typeof create !== 'boolean' || !from)
+			throw new Error('Invalid switch request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: BUSY_FOLDER,
+			}
+		// A checkout hook may take as long as a commit's: the engine is not ended meanwhile.
+		this.commits += 1
+		const outcome = readBranchSwitch(
+			await project.client
+				.request(SWITCH_BRANCH_METHOD, { branch, create, from }, 120_000)
+				.finally(() => {
+					this.commits -= 1
+				}),
+		)
+		if (!outcome) throw new Error('Namzu returned an unreadable answer to the switch.')
+		if (outcome.ok) {
+			this.branchAnswers.delete(project.client)
+			// Said to every window: the files and the branch under each of them have moved.
+			this.emit({ kind: 'project-committed', projectId })
+		}
+		return outcome
+	}
+	/** What a review of the target sends, composed by the engine; a refusal is an answer. */
+	async projectReview(projectId: string, request: unknown): Promise<ReviewReplyView> {
+		const project = this.project(projectId)
+		const target = readReviewTarget(request)
+		if (!target) throw new Error('Invalid review request.')
+		if (!project.view.trusted) return { reason: 'Trust this folder first.' }
+		if (project.view.isChat || project.view.palId)
+			return { reason: 'Reviews are only available in a project folder.' }
+		if (!project.client.supportsProjectReview())
+			return { reason: 'Update Namzu to a version that can review from the app.' }
+		const reply = readReviewReply(await project.client.request(REVIEW_METHOD, { target }, 60_000))
+		if (!reply) throw new Error('Namzu returned an unreadable answer to the review request.')
+		return reply
+	}
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {
 		const project = this.project(projectId)
@@ -8372,6 +8515,132 @@ export class Operator {
 			binary: result.binary,
 			truncated: result.truncated,
 		}
+	}
+	/** The folder of the work tree around `folder`, or the folder itself outside a repository. */
+	private async workTreeOf(folder: string): Promise<string> {
+		const top = await runGitBytes(['rev-parse', '--show-toplevel'], folder, {
+			maxBytes: 8 * 1024,
+			timeoutMs: 5_000,
+		}).then(
+			({ data }) => data.toString('utf8').replace(/\r?\n$/u, ''),
+			() => '',
+		)
+		const found = top || folder
+		return realpath(found).catch(() => found)
+	}
+	/**
+	 * A reply is being written somewhere in the same work tree as `folder`, here or by an engine in
+	 * a terminal: its files and its branch are not to be changed under it. Each linked work tree is
+	 * its own.
+	 */
+	private async replyRunningIn(folder: string): Promise<boolean> {
+		const running = new Set<string>()
+		for (const session of this.conversations.values()) {
+			if (!session.running && !session.admitting) continue
+			const project = this.projects.get(session.view.projectId)
+			if (project) running.add(this.conversationWorkFolder(session, project))
+		}
+		for (const projectId of this.options.terminalsWorking?.() ?? []) {
+			const project = this.projects.get(projectId)
+			if (project) running.add(project.view.path)
+		}
+		if (running.size === 0) return false
+		const target = await this.workTreeOf(folder)
+		const within = (inner: string, outer: string) =>
+			inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+		for (const busy of running) {
+			const tree = await this.workTreeOf(busy)
+			if (within(tree, target) || within(target, tree)) return true
+		}
+		return false
+	}
+	private stagingProject(projectId: string): Project {
+		const project = this.project(projectId)
+		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
+		if (project.view.isChat || project.view.palId)
+			throw new ExpectedHostAnswer('Changes are only available in a project folder.')
+		if (!project.client.supportsProjectStage())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can stage from here.')
+		return project
+	}
+	/**
+	 * The staged or the unstaged changes; null where the folder is not a repository. An engine that
+	 * cannot tell them apart says so, so that its silence is never read as nothing staged.
+	 */
+	async projectIndexChanges(
+		projectId: string,
+		scope: ChangeScope,
+	): Promise<IndexChangesView | null> {
+		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
+		const project = this.stagingProject(projectId)
+		const client = project.client
+		const result = await client.request(INDEX_CHANGES_METHOD, { scope })
+		if (this.projects.get(projectId) !== project || project.client !== client) return null
+		if (result === null) return null
+		const view = readIndexChanges(result)
+		if (!view) throw new Error('Namzu returned invalid changes.')
+		return view
+	}
+	async projectIndexDiff(
+		projectId: string,
+		scope: ChangeScope,
+		path: string,
+	): Promise<IndexDiffView> {
+		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
+		if (typeof path !== 'string' || path.length === 0 || path.length > 1_024)
+			throw new Error('That path is not inside this project.')
+		const project = this.stagingProject(projectId)
+		const view = readIndexDiff(await project.client.request(INDEX_DIFF_METHOD, { scope, path }))
+		if (!view) throw new Error('Namzu returned an invalid file comparison.')
+		return view
+	}
+	/**
+	 * Stage, unstage, revert or take a revert back. The engine checks the file is still as shown;
+	 * a new file git does not track is moved to the system trash here, by `trash`.
+	 */
+	async projectChange(
+		projectId: string,
+		request: unknown,
+		trash: (path: string) => Promise<void>,
+	): Promise<ChangeOutcomeView> {
+		const project = this.stagingProject(projectId)
+		const { action, path, fingerprint, hunk, undo } = (request ?? {}) as Record<string, unknown>
+		if (action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo')
+			throw new Error('Invalid change request.')
+		const token = action === 'undo' ? readChangeUndo(undo) : undefined
+		if (
+			action === 'undo'
+				? !token
+				: typeof path !== 'string' ||
+					path.length === 0 ||
+					path.length > 1_024 ||
+					typeof fingerprint !== 'string' ||
+					(hunk !== undefined && !Number.isSafeInteger(hunk))
+		)
+			throw new Error('Invalid change request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: BUSY_FOLDER,
+			}
+		const outcome = readChangeOutcome(
+			await project.client.request(
+				CHANGE_METHOD,
+				token
+					? { action, undo: token }
+					: { action, path, fingerprint, ...(hunk === undefined ? {} : { hunk }) },
+				60_000,
+			),
+		)
+		if (!outcome) throw new Error('Namzu returned an unreadable answer to the change.')
+		if (outcome.ok && outcome.trash) {
+			try {
+				await trash(await trashable(project.view.path, path as string))
+			} catch {
+				return { ok: false, reason: `${path} could not be moved to the trash. It is still there.` }
+			}
+		}
+		return outcome
 	}
 	/**
 	 * The folder every file call is confined to. It comes from the operator's own record of a
@@ -11860,6 +12129,11 @@ export class Operator {
 				prompt = row.prompt
 			}
 			const scopeId = status.scopeId
+			// A waiting row holds its own ranges, moved with every edit of its words.
+			const pasted =
+				fixedInputId === undefined
+					? readPastedRanges(options?.pasted, prompt)
+					: (session.queue.find((item) => item.id === fixedInputId)?.pasted ?? [])
 			const inputId = session.turn.steerId(
 				{ client, runtimeId, executionRevision: revision, scopeId, draftRevision, prompt },
 				() => fixedInputId ?? randomUUID(),
@@ -11873,6 +12147,7 @@ export class Operator {
 				unknown: true,
 				predecessors,
 				draftRevision,
+				...(pasted.length ? { pasted } : {}),
 				...(options ? { options: resolveComposerSendOptions(options) } : {}),
 				...(route ? { route } : {}),
 			}
@@ -11894,9 +12169,16 @@ export class Operator {
 					// nor offers it as one that was not sent.
 					if (!(await this.keepAdmitted(session, prompt)))
 						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
+					const material = materialRanges(prompt, prompt.length, receipt.pasted)
 					const reply = (await client.request(
 						'namzu/conversations/input',
-						{ sessionId: runtimeId, scopeId, inputId, prompt },
+						{
+							sessionId: runtimeId,
+							scopeId,
+							inputId,
+							prompt,
+							...(status.pasted && material.length ? { pasted: material } : {}),
+						},
 						8_000,
 					)) as Record<string, unknown>
 					if (reply?.accepted !== true || reply.scopeId !== scopeId || reply.inputId !== inputId)
@@ -14204,13 +14486,7 @@ export class Operator {
 			// a workflow's budget are never read from a quote, an excerpt or a file's name.
 			const authored = authoredText(prompt)
 			// Attached files and their names follow the prompt in `content`: material as well.
-			const material =
-				authored.length === content.length
-					? (pasted ?? [])
-					: [
-							...(pasted ?? []).filter((range) => range.end <= authored.length),
-							{ start: authored.length ? authored.length + 2 : 0, end: content.length },
-						].slice(-64)
+			const material = materialRanges(prompt, content.length, pasted)
 			if (!repeatFailed && !point) this.assertLiveFiles(session, prompt)
 			if (
 				point &&
@@ -15230,7 +15506,7 @@ export class Operator {
 		files: OwnedAttachment[],
 	): { text: string; attachments: AttachmentView[] } {
 		const session = this.session(sessionId)
-		const text = session.draft.trim() ? `${last.text}\n\n${session.draft}` : last.text
+		const text = session.draft.trim() ? joinComposed(last.text, session.draft) : last.text
 		this.saveDraft(sessionId, text)
 		for (const file of files) file.draft = true
 		this.persistDesktop()

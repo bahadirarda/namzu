@@ -57,6 +57,8 @@ export const GH_SIGNED_OUT_NOTICE = 'gh auth login for PR status'
 export interface RunOptions {
 	readonly cwd: string
 	readonly timeoutMs: number
+	/** The most output taken; 1 MiB when not said. */
+	readonly maxBytes?: number
 }
 
 /** Runs a program and resolves with its stdout; rejects with the spawn error (`code`, `stderr`). */
@@ -77,7 +79,7 @@ export const runCommand: RunCommand = (file, args, options) =>
 				cwd: options.cwd,
 				timeout: options.timeoutMs,
 				windowsHide: true,
-				maxBuffer: 1024 * 1024,
+				maxBuffer: options.maxBytes ?? 1024 * 1024,
 				// Never let a credential prompt wait on a terminal that is not ours.
 				env: hostGitEnv({ ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }),
 			},
@@ -126,7 +128,24 @@ const REVIEW_BY_DECISION: Readonly<Record<string, PrReview>> = {
 const PR_FIELDS = 'number,url,state,isDraft,reviewDecision'
 const PR_CHECK_FIELDS = `${PR_FIELDS},headRefOid,mergeable,statusCheckRollup`
 /** `gh pr view` hands over this many checks at most; a full list may have left a failure out. */
-const ROLLUP_PAGE = 100
+export const ROLLUP_PAGE = 100
+
+export type CheckVerdict = 'passing' | 'failing' | 'pending' | 'skipped' | 'unsure'
+
+/** What one entry of `statusCheckRollup` came to. */
+export function checkVerdict(check: Record<string, unknown>): CheckVerdict {
+	// A check run has a status and then a conclusion; a commit status has a state only.
+	const word = String(
+		check.state ?? (check.status === 'COMPLETED' ? check.conclusion : check.status) ?? '',
+	).toUpperCase()
+	if (word === 'SUCCESS') return 'passing'
+	if (word === 'NEUTRAL' || word === 'SKIPPED') return 'skipped'
+	if (['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(word))
+		return 'failing'
+	if (['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED', 'EXPECTED'].includes(word))
+		return 'pending'
+	return 'unsure'
+}
 
 /**
  * One word for `statusCheckRollup`: failing beats running, and passing is said only when nothing else
@@ -139,23 +158,7 @@ export function rollupChecks(
 ): 'none' | 'pending' | 'passing' | 'failing' | undefined {
 	if (!Array.isArray(rollup)) return undefined
 	if (rollup.some((item) => typeof item !== 'object' || item === null)) return undefined
-	const checks = rollup as readonly Record<string, unknown>[]
-	const verdicts = new Set<'passing' | 'failing' | 'pending' | 'skipped' | 'unsure'>()
-	for (const check of checks) {
-		// A check run has a status and then a conclusion; a commit status has a state only.
-		const word = String(
-			check.state ?? (check.status === 'COMPLETED' ? check.conclusion : check.status) ?? '',
-		).toUpperCase()
-		if (word === 'SUCCESS') verdicts.add('passing')
-		else if (word === 'NEUTRAL' || word === 'SKIPPED') verdicts.add('skipped')
-		else if (['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(word))
-			verdicts.add('failing')
-		else if (
-			['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED', 'EXPECTED'].includes(word)
-		)
-			verdicts.add('pending')
-		else verdicts.add('unsure')
-	}
+	const verdicts = new Set((rollup as readonly Record<string, unknown>[]).map(checkVerdict))
 	if (verdicts.has('failing')) return 'failing'
 	if (verdicts.has('pending')) return 'pending'
 	if (verdicts.has('unsure') || rollup.length >= ROLLUP_PAGE) return undefined
@@ -202,7 +205,7 @@ type Failure = 'missing' | 'signed-out' | 'no-pr' | 'other'
 /** An older `gh`, or a sign-in that may not read a field, says so; a network failure does not. */
 const FIELDS_REFUSED = /unknown json field|graphql:|not accessible|permission|forbidden|scope/iu
 
-function classifyFailure(error: unknown): Failure {
+export function classifyFailure(error: unknown): Failure {
 	const err = error as { code?: unknown; stderr?: unknown; message?: unknown }
 	if (err?.code === 'ENOENT') return 'missing'
 	const text = `${String(err?.stderr ?? '')} ${String(err?.message ?? '')}`.toLowerCase()

@@ -31,6 +31,7 @@ import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
+import type { BranchControl } from './composer-branch-menu.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
@@ -77,6 +78,7 @@ import {
 	type ComposerPluginInventory,
 	ComposerPlugins,
 } from './composer-plugins.js'
+import type { PrPanelControl } from './composer-pr-panel.js'
 import { ComposerProjectPicker } from './composer-project-picker.js'
 import { ComposerPullRequest } from './composer-pull-request.js'
 import { ComposerQuestion } from './composer-question.js'
@@ -112,6 +114,7 @@ import {
 	formatReferenceDraft,
 	inProjectPath,
 	liveReference,
+	prReference,
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
@@ -360,7 +363,11 @@ export function Composer({
 	/** Lets the ring open the context panel; absent when the engine cannot say where the window goes. */
 	contextPanel?: ContextPanelSource
 	/** The project's branch and its pull request; absent when there is neither to show. */
-	pullRequest?: ProjectBranchView & { onOpen: () => void }
+	pullRequest?: ProjectBranchView & {
+		onOpen: () => void
+		branches?: BranchControl
+		review?: PrPanelControl
+	}
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
@@ -505,8 +512,10 @@ export function Composer({
 		saveDraft(formatReferenceDraft(text, references), edit)
 	const draftEdits = useDraftEdits()
 	const cliMode = !compact && surface?.value === 'cli'
-	// A terminal takes only words: with a file in the box the button sends here, and says so.
-	const terminalSend = cliMode && attachments.length === 0
+	// A terminal takes only words of the person's own: with a file or another's words in the box the
+	// button sends here, and says so.
+	const terminalSend =
+		cliMode && attachments.length === 0 && !references.some((reference) => reference.pr)
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
@@ -917,12 +926,35 @@ export function Composer({
 		setPasteNotice(PASTE_FILED_NOTICE)
 		onAddFiles([pasteAsFile(text)])
 	}
+	/** A command whose own words are the message: its name leaves the box. False for anything else. */
+	const takeCommandName = (): boolean => {
+		if (!commandsEnabled) return false
+		const line = slashLine(rows, draft)
+		const row = line && rows.find((item) => item.name === line.entry.name)
+		if (!row || !line?.argument || !('sends' in row && row.sends) || onlyText(row.name))
+			return false
+		setWalk(null)
+		// Only the name and the space after it: what is named or pasted under the words goes with them,
+		// an indented paste with its indentation.
+		const rest = draft.replace(/^\s*\/\S+\s/, '')
+		onDraftChange(rest, { kind: 'other', start: 0 })
+		setCaret(rest.length)
+		return true
+	}
+	const queueDraft = () => {
+		takeCommandName()
+		onQueue?.()
+	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
 		if (commandsEnabled) {
 			const renamed = renamedSlash(draft)
 			if (renamed) {
 				setPasteNotice(renamed)
+				return
+			}
+			if (takeCommandName()) {
+				onSend()
 				return
 			}
 			const line = slashLine(rows, draft)
@@ -1400,7 +1432,9 @@ export function Composer({
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
 												label={
-													references.some((reference) => reference.live || reference.quote)
+													references.some(
+														(reference) => reference.live || reference.quote || reference.pr,
+													)
 														? 'Referenced files and quotes'
 														: undefined
 												}
@@ -1414,6 +1448,19 @@ export function Composer({
 															title: reference.excerpt,
 															words: true,
 															openable: false,
+														}
+													if (reference?.pr)
+														return {
+															note: 'From the pull request, not your words',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
+													if (reference?.note !== undefined)
+														return {
+															note: `Comment: ${reference.note}`,
+															title: reference.note,
+															openable: true,
 														}
 													if (!reference?.live) return undefined
 													const { live, path } = reference
@@ -1730,7 +1777,7 @@ export function Composer({
 													}
 													case 'queue':
 														event.preventDefault()
-														onQueue?.()
+														queueDraft()
 														return
 													case 'send':
 														event.preventDefault()
@@ -1800,7 +1847,7 @@ export function Composer({
 															disabled={
 																sending || draftDisabled || attachmentsStranded || !hasContent
 															}
-															onClick={onQueue}
+															onClick={queueDraft}
 														/>
 													}
 												>
@@ -1970,14 +2017,30 @@ export function Composer({
 									{!waiting && pullRequest && (
 										<ComposerPullRequest
 											found={pullRequest}
+											branches={pullRequest.branches}
+											review={pullRequest.review}
 											running={running}
 											fixDisabled={sending || draftDisabled}
 											onOpen={pullRequest.onOpen}
-											onFix={(request) => {
+											onFix={(request, material) => {
 												// Added under what is written; nothing of the person's is replaced.
-												if (!draft.includes(request))
-													onDraftChange(draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request)
+												const words =
+													draft.includes(request) || !request
+														? draft
+														: draft.trim()
+															? `${draft.trimEnd()}\n\n${request}`
+															: request
+												// Other people's words go in as their own block, never as the person's.
+												const written = material ? prReference(material) : undefined
+												const key = written && referenceKey(written)
+												const next = formatReferenceDraft(words, [
+													...references.filter((item) => referenceKey(item) !== key),
+													...(written ? [written] : []),
+												])
+												if (next.length > DRAFT_LIMIT) return false
+												if (next !== storedDraft) saveDraft(next)
 												requestAnimationFrame(() => inputRef.current?.focus())
+												return true
 											}}
 										/>
 									)}

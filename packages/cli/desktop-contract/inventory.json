@@ -140,6 +140,16 @@
     "projectPr": [
       "namzu/project/pr"
     ],
+    "projectPrReview": [
+      "namzu/project/pr-review"
+    ],
+    "projectBranches": [
+      "namzu/project/branches",
+      "namzu/project/switch-branch"
+    ],
+    "projectReview": [
+      "namzu/project/review"
+    ],
     "mcpActions": [
       "namzu/mcp/login",
       "namzu/mcp/login/status",
@@ -292,6 +302,11 @@
     "projectChanges": [
       "namzu/project/changes",
       "namzu/project/diff"
+    ],
+    "projectStage": [
+      "namzu/project/index-changes",
+      "namzu/project/index-diff",
+      "namzu/project/change"
     ],
     "retryLastTurn": ["namzu/sessions/retry-last-turn"],
     "turnRetry": [
@@ -446,13 +461,21 @@
       "optional": ["keepCommands"],
       "reason": "Send now ends the reply so a waiting message can go first. A newer host moves the running command to the background; an older one stops it."
     },
+    "namzu/conversations/input": {
+      "optional": ["pasted"],
+      "reason": "The ranges of the prompt that were pasted, framed for the model as a sent message's are. Sent only to a host whose input status says pasted; an older one refuses a field it does not know."
+    },
     "namzu/project/commit-preview": {
       "optional": ["others"],
       "reason": "Asks for the folder's other changed files too, listed apart and unticked. A host that does not know it lists the conversation's files only."
     },
+    "namzu/project/switch-branch": {
+      "optional": ["from.changes"],
+      "reason": "Which files were changed when the branches were listed, sent back so a host can refuse a switch that would carry a change made since. A host that sent none is sent none, and one that does not know it ignores it."
+    },
     "namzu/project/commit": {
-      "optional": ["sessionId", "head"],
-      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it."
+      "optional": ["sessionId", "head", "staged"],
+      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it. staged commits the index as it is; it is sent only after a preview that listed what is staged."
     }
   },
   "otherMethods": {
@@ -978,10 +1001,27 @@
       "unlisted",
       "writesMessage",
       "head",
-      "keptUntracked"
+      "keptUntracked",
+      "staged",
+      "partly"
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
-    "namzu/project/pr": ["branch", "unread"],
+    "namzu/project/commit": ["note"],
+    "namzu/conversations/input/status": ["pasted"],
+    "namzu/project/pr": ["branch", "unread", "detached"],
+    "namzu/project/pr-review": [
+      "reason",
+      "conflicting",
+      "outdated",
+      "truncated",
+      "commentsUnread"
+    ],
+    "namzu/project/pr-review.failing[]": ["workflow", "url"],
+    "namzu/project/pr-review.threads[]": ["path", "line", "outdated", "url"],
+    "namzu/project/branches": ["unreferenced", "blocked", "changes"],
+    "namzu/project/branches.branches[]": ["elsewhere"],
+    "namzu/project/switch-branch": ["note", "reason"],
+    "namzu/project/review": ["prompt", "comparison", "reason"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],
     "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere", "profile"],

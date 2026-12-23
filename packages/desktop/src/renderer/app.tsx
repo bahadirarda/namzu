@@ -7,6 +7,7 @@ import {
 	freshBackgroundWorkStatus,
 } from '../shared/background-work-protocol.js'
 import { MAX_BROWSER_TABS } from '../shared/browser-pane.js'
+import type { ChangeRequestView, ChangeScope } from '../shared/change-protocol.js'
 import {
 	COMMANDS,
 	type CommandId,
@@ -14,7 +15,7 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
-import { commandHead } from '../shared/composed-message.js'
+import { commandHead, joinComposed } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	CONVERSATION_FILES_HEADING,
@@ -93,6 +94,7 @@ import type {
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
+import type { ReviewComparisonView, ReviewTargetView } from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
@@ -237,8 +239,12 @@ import {
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
 import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
-import { ProjectFilesContext } from './file-panel/project-files.js'
-import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
+import {
+	type ProjectFiles,
+	ProjectFilesContext,
+	ReviewLinksContext,
+} from './file-panel/project-files.js'
+import { citedPlace, createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
 import { FolderTrustDialog } from './folder-trust-dialog.js'
 import {
@@ -277,7 +283,8 @@ import {
 	useWindowCover,
 } from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
-import { LineFeedback, type ReferenceJump } from './line-feedback.js'
+import { useLineComments } from './line-comments.js'
+import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
 import {
 	type LineReference,
 	formatReferenceDraft,
@@ -466,6 +473,8 @@ import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
 import { pastedWithin, retryableReply } from './retry-reply.js'
+import { ReviewDialog } from './review-dialog.js'
+import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
@@ -562,13 +571,18 @@ import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
-import { noteProjectCommit, usePullRequest } from './use-pull-request.js'
+import {
+	noteProjectCommit,
+	noteProjectSwitch,
+	useProjectMoves,
+	usePullRequest,
+} from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
 import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
-import { viewState } from './view-state.js'
+import { useStateKey, viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
 import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
@@ -1466,7 +1480,11 @@ export function App({
 		if (limitsView) writeStoredLimits(viewState, limitsView)
 	}, [limitsView])
 	// The conversation and files the dialog was opened for: what it shows does not move under the person.
-	const [commitFor, setCommitFor] = useState<{ sessionId: string; paths: string[] }>()
+	const [commitFor, setCommitFor] = useState<{
+		sessionId: string
+		paths: string[]
+		staged?: true
+	}>()
 	const commitTrigger = useRef<HTMLElement | null>(null)
 	const [budgets, setBudgets] = useState(() => readBudgets(viewState))
 	const sessionPanelOpen = paneLayout.sessionWanted
@@ -2372,6 +2390,19 @@ export function App({
 										unlessSlow,
 									)
 							: undefined,
+						index:
+							api.projectIndexChanges && api.projectIndexDiff && api.projectChange
+								? {
+										changes: (scope: ChangeScope) =>
+											api.projectIndexChanges?.(filesProjectId, scope) ?? Promise.resolve(null),
+										diff: (scope: ChangeScope, path: string) =>
+											api.projectIndexDiff?.(filesProjectId, scope, path) ??
+											Promise.reject(new Error('Unavailable.')),
+										change: (request: ChangeRequestView) =>
+											api.projectChange?.(filesProjectId, request) ??
+											Promise.reject(new Error('Unavailable.')),
+									}
+								: undefined,
 					}
 				: undefined,
 		[filesEnabled, filesProjectId, api, project?.isChat],
@@ -2996,9 +3027,12 @@ export function App({
 		if (wasRunning.current && !turnRunning) setFilesRefresh(refreshAllFiles)
 		wasRunning.current = turnRunning
 	}, [turnRunning])
-	// Read when the popover opens, and again if a turn ends while it is open. The host caches briefly.
+	const gitMoves = useProjectMoves(gitProjectId)
+	// Read when the popover opens, and again if a turn ends or the repository is moved from the app
+	// while it is open. The host caches briefly.
 	useEffect(() => {
 		void turnRunning
+		void gitMoves
 		if (!sessionPanelOpen || !gitProjectId || !api.projectGit) return
 		let current = true
 		void api.projectGit(gitProjectId).then(
@@ -3012,7 +3046,7 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [sessionPanelOpen, gitProjectId, turnRunning, api])
+	}, [sessionPanelOpen, gitProjectId, turnRunning, gitMoves, api])
 	const normalTabs = group.tabs.map(
 		(id): ConversationView =>
 			conversations.find((item) => item.id === id) ??
@@ -3047,6 +3081,35 @@ export function App({
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
 	}
+	const [reviewAsk, setReviewAsk] = useState<{
+		owner: string
+		target?: ReviewTargetView
+		from: HTMLElement | null
+	}>()
+	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${project?.id ?? ''}`)
+	const reviews = useMemo(() => readReviews(storedReviews), [storedReviews])
+	const lineComments = useLineComments({
+		owner: draftOwner,
+		draft,
+		// The same moments at which "Add to message" adds nothing.
+		write: (next) => {
+			if (
+				!draftReadable ||
+				cliSurface ||
+				sendingRef.current.has(draftOwner) ||
+				editingQueue.current.has(draftOwner)
+			) {
+				announce('The message box can’t take a change right now.')
+				return false
+			}
+			const value = next(draftsRef.current[draftOwner] ?? '')
+			if (value === undefined) return false
+			changeDraft(draftOwner, value)
+			return true
+		},
+		open: openReference,
+		refuse: announce,
+	})
 	// Main answers a draft only for a project it has registered. A project the window is told about
 	// before main has reached it (the start opens them one at a time) is still `connecting`, and the
 	// pane shows the connecting stage instead of a composer: the draft is read once it has connected,
@@ -3835,6 +3898,8 @@ export function App({
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			if (event.kind === 'project-committed') {
 				noteProjectCommit(event.projectId)
+				// A switch of branch changes the files the panes are showing.
+				setFilesRefresh(refreshAllFiles)
 				return
 			}
 			if (event.kind === 'pending-entry') {
@@ -8657,12 +8722,12 @@ export function App({
 	// The conversation whose held send was dropped, until it is sent or held again.
 	const [droppedHold, setDroppedHold] = useState<string>()
 	/** Everything a send would take with it, as one string. */
-	const heldSignature = () =>
+	const heldSignature = (words = draft) =>
 		JSON.stringify([
-			draft,
+			words,
 			filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).map((file) => file.id),
 			// Whether the line runs a command, and where it goes.
-			commandDrafts.current.get(draftOwner)?.draft === draft,
+			commandDrafts.current.get(draftOwner)?.draft === words,
 			cliSurface,
 			choice.provider,
 			choice.model,
@@ -8673,11 +8738,17 @@ export function App({
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
-	const send = async (delivery: 'current' | 'queue' = 'current') => {
+	/** Sends what is in the box, or `given` words, which leave the box and its files as they are. */
+	const send = async (delivery: 'current' | 'queue' = 'current', given?: string) => {
 		if (context.current.frozen) return
+		const ownWords = given === undefined
+		// The latest words, also when they were put in the box by the press that sends them.
+		const words = given ?? draftsRef.current[draftOwner] ?? draft
 		// A terminal takes only words: a message with files goes from here, so none is left behind.
-		const insteadOfTerminal = cliSurface && attached.get(draftOwner).length > 0
-		if (cliSurface && !insteadOfTerminal) {
+		const othersWords = readReferenceDraft(words).references.some((reference) => reference.pr)
+		const insteadOfTerminal =
+			ownWords && cliSurface && (attached.get(draftOwner).length > 0 || othersWords)
+		if (ownWords && cliSurface && !insteadOfTerminal) {
 			// The same lock as a message sent from here: a second Enter starts no second terminal. A file
 			// still on its way is waited for, or the words would go without it.
 			const owner = draftOwner
@@ -8685,7 +8756,7 @@ export function App({
 				? 'Your last message is still being sent. Press Enter again in a moment.'
 				: attached.isBusy(owner)
 					? 'Files are still being added. Press Enter again in a moment.'
-					: draft.trim() && !attached.loaded
+					: words.trim() && !attached.loaded
 						? 'Still getting ready. Press Enter again in a moment.'
 						: undefined
 			if (wait) {
@@ -8695,7 +8766,7 @@ export function App({
 			sendingRef.current.add(owner)
 			setSending((all) => ({ ...all, [owner]: true }))
 			try {
-				await openEngineTerminal(draft, draftEditRevisions.current.get(owner) ?? 0)
+				await openEngineTerminal(words, draftEditRevisions.current.get(owner) ?? 0)
 			} finally {
 				sendingRef.current.delete(owner)
 				setSending((all) => ({ ...all, [owner]: false }))
@@ -8708,10 +8779,12 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
-		const boxFiles = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		const boxFiles = ownWords
+			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+			: []
 		// An Enter that cannot send says why; an empty box has nothing to say.
 		const refusal =
-			!draft.trim() && boxFiles.length === 0
+			!words.trim() && boxFiles.length === 0
 				? undefined
 				: sendingRef.current.has(draftOwner)
 					? 'Your last message is still being sent. Press Enter again in a moment.'
@@ -8731,7 +8804,7 @@ export function App({
 		if (
 			loading ||
 			restoringTabs ||
-			(!draft.trim() && boxFiles.length === 0) ||
+			(!words.trim() && boxFiles.length === 0) ||
 			!project?.trusted ||
 			!palCanChat ||
 			project.status !== 'ready' ||
@@ -8747,12 +8820,19 @@ export function App({
 		) {
 			if (insteadOfTerminal)
 				notify(
-					'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
+					othersWords
+						? 'Not sent: a terminal can’t mark pull request text as another’s, and it can’t be sent from here yet. Your message is kept.'
+						: 'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
 					{ tone: 'warning' },
 				)
 			return
 		}
-		if (insteadOfTerminal) notify('A terminal can’t take files, so this message is sent here.')
+		if (insteadOfTerminal)
+			notify(
+				othersWords
+					? 'A terminal can’t mark pull request text as another’s, so this message is sent here.'
+					: 'A terminal can’t take files, so this message is sent here.',
+			)
 		// No connection: the message stays in the box and goes out by itself when it is back.
 		if (
 			holdsSend({
@@ -8763,7 +8843,8 @@ export function App({
 			setDroppedHold(undefined)
 			setHeldSend({
 				owner: draftOwner,
-				signature: heldSignature(),
+				// The words this press read, which the box of this render may not show yet.
+				signature: heldSignature(ownWords ? words : draft),
 				delivery,
 				running: thread.running,
 			})
@@ -8776,12 +8857,12 @@ export function App({
 			return
 		}
 		const owner = draftOwner
-		const prompt = draft
-		const replaces = editActive?.messageId
+		const prompt = words
+		const replaces = ownWords ? editActive?.messageId : undefined
 		const attachmentIds = boxFiles.map((file) => file.id)
 		const intent = commandDrafts.current.get(owner)
 		const typed = intent?.draft === prompt ? intent : undefined
-		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
+		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
 		if (
 			settings.speed &&
@@ -8817,7 +8898,9 @@ export function App({
 					text: prompt,
 					at: Date.now(),
 					attachments: boxFiles,
-					...(pasteRanges.current.has(owner) ? { pasted: pasteRanges.current.get(owner) } : {}),
+					...(ownWords && pasteRanges.current.has(owner)
+						? { pasted: pasteRanges.current.get(owner) }
+						: {}),
 					...(typed ? { typed } : {}),
 					...(replaces ? { replaces } : {}),
 					state: 'sending',
@@ -8834,6 +8917,8 @@ export function App({
 		if (echo) {
 			recordSent(echo.id, echo.at, { replaces: echo.replaces })
 			changeOutgoing((all) => [...all, echo])
+		}
+		if (echo && ownWords) {
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
 			draftsRef.current[owner] = ''
@@ -8856,8 +8941,8 @@ export function App({
 				// With the message drawn, the box holds only what was typed since Enter.
 				const latest =
 					generation === navigation.current
-						? (draftsRef.current[owner] ?? (echo ? '' : prompt))
-						: echo
+						? (draftsRef.current[owner] ?? (echo || !ownWords ? '' : prompt))
+						: echo || !ownWords
 							? ''
 							: prompt
 				if (echo)
@@ -8890,7 +8975,9 @@ export function App({
 				}
 				// Admit both saves before yielding to newer typing in the promoted editor.
 				// With nothing newer typed, the words stay saved until the message is taken.
-				draftWrites.push(api.saveDraft(target, latest || (echo ? prompt : '')))
+				draftWrites.push(api.saveDraft(target, latest || (echo && ownWords ? prompt : '')))
+				const pastedBefore = pasteRanges.current.get(owner)
+				if (!ownWords && pastedBefore) pasteRanges.current.set(created, pastedBefore)
 				await Promise.all(draftWrites)
 				await attached.promote(owner, target)
 				await promotedSettings
@@ -8969,7 +9056,7 @@ export function App({
 				})
 			submitted = true
 			if (!echo) {
-				if (!left) pasteRanges.current.delete(owner)
+				if (!left && ownWords) pasteRanges.current.delete(owner)
 			}
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
@@ -8997,7 +9084,7 @@ export function App({
 				// Not taken: back into the box, ahead of anything typed since.
 				const box = target
 				const since = draftsRef.current[box] ?? ''
-				const back = !since || since === prompt ? prompt : `${prompt}\n\n${since}`
+				const back = !since || since === prompt ? prompt : joinComposed(prompt, since)
 				draftsRef.current[box] = back
 				setDrafts((all) => ({ ...all, [box]: back }))
 				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
@@ -9092,7 +9179,7 @@ export function App({
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message) return
 		const now = draftsRef.current[message.owner] ?? ''
-		const value = now.trim() ? `${now}\n\n${message.text}` : message.text
+		const value = now.trim() ? joinComposed(now, message.text) : message.text
 		if (value.length > DRAFT_LIMIT) {
 			notify('The box is too full for this message. Make room, then try again.', {
 				tone: 'warning',
@@ -9678,6 +9765,118 @@ export function App({
 		}
 	}
 
+	/** Reviews run where the project's repository is read. */
+	const canReview = Boolean(
+		api.projectReview &&
+			!palConversation &&
+			!project?.isChat &&
+			project?.trusted &&
+			project.status === 'ready',
+	)
+	/** Why words cannot be sent from here just now; nothing when they can. */
+	const sendRefusal = () =>
+		!choice.provider || !providerReady
+			? 'No model is connected. Connect one first.'
+			: context.current.frozen ||
+					loading ||
+					restoringTabs ||
+					!attached.loaded ||
+					savedSettings.loading ||
+					harnessBusy ||
+					sendingRef.current.has(draftOwner)
+				? 'This conversation is not ready yet. Try again in a moment.'
+				: holdsSend({
+							online,
+							providerVia: activeProviders.available.find((item) => item.id === choice.provider)
+								?.via,
+						})
+					? 'There is no connection. Try again when it is back.'
+					: undefined
+	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
+	const sendWords = async (words: string) => {
+		if (!thread.running) return retryReply(words, { again: true })
+		await api.send(sessionId, words, {
+			...settings,
+			effort: effortToSend(capabilities, settings.effort),
+			attachmentIds: [],
+		})
+	}
+	const startReview = async (target: ReviewTargetView): Promise<string | undefined> => {
+		if (!canReview || !project) return 'This project is not ready for a review.'
+		const refused = sendRefusal()
+		if (refused) return refused
+		const reply = await api.projectReview?.(project.id, target)
+		if (!reply) return 'This version of Namzu cannot review from the app.'
+		if ('reason' in reply) return reply.reason
+		if (reply.comparison) storeReviews(writeReviews(reviews, reply.prompt, reply.comparison))
+		if (sessionId) return void (await sendWords(reply.prompt))
+		// From the new conversation screen: the review is its first message.
+		setReviewAsk(undefined)
+		void act(() => send('current', reply.prompt))
+	}
+	const openReview = (target?: ReviewTargetView) =>
+		setReviewAsk({
+			owner: sessionId,
+			target,
+			from: document.activeElement as HTMLElement | null,
+		})
+	/** The files the reviewed comparison lists, removed and renamed ones among them. */
+	const reviewedFiles = async (comparison: ReviewComparisonView) => {
+		const view =
+			comparison.kind === 'uncommitted'
+				? await workingTree?.changes()
+				: await workingTree?.compare?.({ op: 'changes', base: comparison })
+		return view && 'files' in view ? view.files : []
+	}
+	/** A finding's place, in Changes on what was reviewed; a file that did not change opens itself. */
+	const openFinding = async (comparison: ReviewComparisonView, path: string, line?: number) => {
+		const files = await reviewedFiles(comparison)
+		const renamed = files.find((item) => item.oldPath === path)
+		const file = files.find((item) => item.path === path) ?? renamed
+		if (!file) return openLinkedFile(path, line)
+		openReference({
+			path: file.path,
+			start: line ?? 1,
+			end: line ?? 1,
+			excerpt: '',
+			// A removed line, and a line under the old name, are on the old side.
+			side: file.status === 'deleted' || file.path !== path ? 'old' : 'new',
+			comparison: comparisonOf(comparison),
+		})
+	}
+	const reviewRef = useRef({ openFinding, reviewedFiles })
+	reviewRef.current = { openFinding, reviewedFiles }
+	const reviewLinks = useCallback(
+		(asked: string, files: ProjectFiles): ProjectFiles | undefined => {
+			const record = reviews.find((item) => item.message === messageKey(asked))
+			if (!record) return undefined
+			return {
+				...files,
+				// A finding may cite a file the change removed or renamed, which the folder no longer has.
+				resolve: async (refs) => {
+					const found = await files.resolve(refs)
+					const missing = refs.filter((ref) => !found.has(ref))
+					if (!missing.length) return found
+					const changed = await reviewRef.current.reviewedFiles(record.comparison).catch(() => [])
+					const all = new Map(found)
+					for (const ref of missing) {
+						const place = citedPlace(ref)
+						// A commit reviewed earlier may name a file the folder has lost since.
+						if (changed.some((file) => file.path === place.path || file.oldPath === place.path))
+							all.set(ref, { ref, ...place })
+					}
+					return all
+				},
+				open: (path, line, system, root) => {
+					if (system) return openLinkedFile(path, line, system, root)
+					reviewRef.current
+						.openFinding(record.comparison, path, line)
+						.catch(() => openLinkedFile(path, line, system, root))
+				},
+			}
+		},
+		[reviews, openLinkedFile],
+	)
 	startThreadsRef.current = async (message, one) => {
 		// Every way this can not be sent is said: a press must not do nothing.
 		if (thread.running) throw new Error('Wait for the reply to finish.')
@@ -10479,6 +10678,11 @@ export function App({
 			return
 		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
 		const key = referenceKey(lineSelection.reference)
+		// Lines that already carry a comment are in the message, comment and all.
+		if (references.some((item) => referenceKey(item) === key && item.note !== undefined)) {
+			selectLine(lineSelection.id)
+			return
+		}
 		const value = formatReferenceDraft(text, [
 			...references.filter((reference) => referenceKey(reference) !== key),
 			lineSelection.reference,
@@ -10513,6 +10717,7 @@ export function App({
 					selection: lineSelection,
 					select: selectLine,
 					add: addLineReference,
+					comments: lineComments,
 					jump: referenceJump?.owner === sessionId ? referenceJump : undefined,
 				}
 			: null
@@ -10986,6 +11191,8 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		// Instructions after the name are sent by the box itself, as any message is.
+		if (canReview) slashHandlers.review = () => openReview()
 		if (listedCommands?.compact && conversation && api.compactConversation) {
 			const target = conversation.id
 			slashHandlers.compact = (argument) => {
@@ -11247,6 +11454,27 @@ export function App({
 								void copyToClipboard(text, done).catch(() =>
 									notify('Copy is unavailable.', { tone: 'error' }),
 								)
+							}
+							onReview={
+								canReview
+									? (base) =>
+											openReview(
+												base.kind === 'branch'
+													? { kind: 'branch', branch: base.ref }
+													: base.kind === 'commit'
+														? { kind: 'commit', sha: base.sha }
+														: { kind: 'uncommitted' },
+											)
+									: undefined
+							}
+							onCommit={
+								sessionId && api.commitPreview && api.commit && !externalHarness
+									? () => {
+											commitTrigger.current = document.activeElement as HTMLButtonElement | null
+											// Changes offers this beside what is staged.
+											setCommitFor({ sessionId, paths: commitPaths, staged: true })
+										}
+									: undefined
 							}
 							dark={darkTheme}
 							top={
@@ -13274,180 +13502,185 @@ export function App({
 											<ProviderNameContext.Provider
 												value={providerName(choice.provider, chosenProviderLabel)}
 											>
-												<ProjectFilesContext.Provider value={projectFiles}>
-													<ThreadCardsContext.Provider value={threadCards}>
-														<OpenMemoryContext.Provider
-															value={
-																projectIdForEdits
-																	? () => openProjectSettings(projectIdForEdits, 'memory')
-																	: null
-															}
-														>
-															<BackgroundWorkContext.Provider value={openBackgroundWork}>
-																<BackgroundJobsContext.Provider value={backgroundJobs}>
-																	<WorkflowActionsContext.Provider value={workflowActions}>
-																		<PalStartContext.Provider value={palStartControls}>
-																			<OutputCardsContext.Provider value={outputCardsValue}>
-																				<WholeMessageContext.Provider
-																					value={api.wholeMessage ? earlier.showWhole : null}
-																				>
-																					<EarlierMessages
-																						key={`earlier:${sessionId}`}
-																						earlier={earlier}
-																						onMove={stopFollowing}
-																						page={(past) => (
-																							<Transcript
-																								past
-																								thread={past}
-																								sessionId={sessionId || undefined}
-																								projectRoot={project?.path}
-																								renderPromptAction={(message) => (
-																									<CopyButton
-																										text={message.text}
-																										label="Copy message"
-																									/>
-																								)}
-																								renderMessageAction={(message, key, text) => (
-																									<MessageActions
-																										text={text}
-																										citations={message.citations}
-																									>
-																										<LocalSpeechReadAloud
-																											speech={speech}
-																											messageId={key}
-																											text={text}
+												<ReviewLinksContext.Provider value={reviewLinks}>
+													<ProjectFilesContext.Provider value={projectFiles}>
+														<ThreadCardsContext.Provider value={threadCards}>
+															<OpenMemoryContext.Provider
+																value={
+																	projectIdForEdits
+																		? () => openProjectSettings(projectIdForEdits, 'memory')
+																		: null
+																}
+															>
+																<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																	<BackgroundJobsContext.Provider value={backgroundJobs}>
+																		<WorkflowActionsContext.Provider value={workflowActions}>
+																			<PalStartContext.Provider value={palStartControls}>
+																				<OutputCardsContext.Provider value={outputCardsValue}>
+																					<WholeMessageContext.Provider
+																						value={api.wholeMessage ? earlier.showWhole : null}
+																					>
+																						<EarlierMessages
+																							key={`earlier:${sessionId}`}
+																							earlier={earlier}
+																							onMove={stopFollowing}
+																							page={(past) => (
+																								<Transcript
+																									past
+																									thread={past}
+																									sessionId={sessionId || undefined}
+																									projectRoot={project?.path}
+																									renderPromptAction={(message) => (
+																										<CopyButton
+																											text={message.text}
+																											label="Copy message"
 																										/>
-																									</MessageActions>
-																								)}
-																							/>
-																						)}
-																					/>
-																					<Transcript
-																						key={sessionId || 'blank'}
-																						thread={sentThread}
-																						stopping={isStopping(stopRequests, sessionId, thread)}
-																						scheduledResults={scheduledRows}
-																						scheduledResultsProblem={postedResults?.problem}
-																						onOpenScheduledRun={
-																							api.openScheduledRun
-																								? (result) => void openResultRun(result)
-																								: undefined
-																						}
-																						delegation={delegationActions}
-																						sessionId={sessionId || undefined}
-																						pending={withOutgoing(
-																							pendingMessages(thread),
-																							outgoing,
-																							draftOwner,
-																							thread,
-																						)}
-																						pendingActions={pendingActions}
-																						pendingEditing={
-																							pendingEditing?.sessionId === sessionId
-																								? pendingEditing.id
-																								: null
-																						}
-																						onPendingEditingChange={onPendingEditingChange}
-																						animate={!historyPending && !restoringTabs}
-																						workDisclosures={
-																							workDisclosureView.sessionId === sessionId
-																								? workDisclosureView.choices
-																								: undefined
-																						}
-																						onWorkDisclosureChange={(key, open) =>
-																							onWorkDisclosureChange(sessionId, key, open)
-																						}
-																						onOpenTurnChanges={(path, turn) => {
-																							focusChangesFile(path, turn)
-																							openPane('changes')
-																						}}
-																						onOpenChangedFile={
-																							projectFiles ? openChangedFile : undefined
-																						}
-																						onOpenPalInbox={openPalInbox}
-																						onCopySummary={(text) =>
-																							void copyToClipboard(text, 'Summary copied.').catch(
-																								() =>
-																									notify('Copy is unavailable.', { tone: 'error' }),
-																							)
-																						}
-																						onOpenTasks={() => {
-																							openSessionPane()
-																						}}
-																						onUndoTurn={
-																							api.undoPreview && api.undoTurn
-																								? (turnId) => setUndoingTurn({ sessionId, turnId })
-																								: undefined
-																						}
-																						onRedoTurn={
-																							canRedo && api.undoPreview && api.undoTurn
-																								? (turnId) =>
-																										setUndoingTurn({
-																											sessionId,
-																											turnId,
-																											redo: true,
-																										})
-																								: undefined
-																						}
-																						undoKept={undoKept}
-																						projectRoot={project?.path}
-																						closedWhileRunning={
-																							conversation?.closedWhileRunning === true
-																						}
-																						threadNews={conversation?.threadNews}
-																						threadNewsNoun={
-																							conversation?.overview ? 'Thread' : 'Agent'
-																						}
-																						onContinueStopped={
-																							conversation?.closedWhileRunning === true &&
-																							!thread.running &&
-																							!loading &&
-																							!restoringTabs &&
-																							!frozen &&
-																							project?.trusted &&
-																							project.status === 'ready' &&
-																							choice.provider &&
-																							providerReady
-																								? () =>
-																										void act(() =>
-																											retryReply(CONTINUE_STOPPED_PROMPT),
-																										)
-																								: undefined
-																						}
-																						stopShownBelow={stopShownBelow && !sendingHere}
-																						renderPromptAction={renderPromptAction}
-																						renderUnsentAction={renderUnsentAction}
-																						renderMessageAction={(message, key, text) => (
-																							<MessageActions
-																								text={text}
-																								citations={message.citations}
-																								onRetry={
-																									retryable && retryable.reply === message
-																										? () =>
-																												void act(() =>
-																													retryReply(retryable.prompt, retryable),
-																												)
-																										: undefined
-																								}
-																							>
-																								{renderReplyBranch?.(message)}
-																								<LocalSpeechReadAloud
-																									speech={speech}
-																									messageId={key}
-																									text={text}
+																									)}
+																									renderMessageAction={(message, key, text) => (
+																										<MessageActions
+																											text={text}
+																											citations={message.citations}
+																										>
+																											<LocalSpeechReadAloud
+																												speech={speech}
+																												messageId={key}
+																												text={text}
+																											/>
+																										</MessageActions>
+																									)}
 																								/>
-																							</MessageActions>
-																						)}
-																					/>
-																				</WholeMessageContext.Provider>
-																			</OutputCardsContext.Provider>
-																		</PalStartContext.Provider>
-																	</WorkflowActionsContext.Provider>
-																</BackgroundJobsContext.Provider>
-															</BackgroundWorkContext.Provider>
-														</OpenMemoryContext.Provider>
-													</ThreadCardsContext.Provider>
-												</ProjectFilesContext.Provider>
+																							)}
+																						/>
+																						<Transcript
+																							key={sessionId || 'blank'}
+																							thread={sentThread}
+																							stopping={isStopping(stopRequests, sessionId, thread)}
+																							scheduledResults={scheduledRows}
+																							scheduledResultsProblem={postedResults?.problem}
+																							onOpenScheduledRun={
+																								api.openScheduledRun
+																									? (result) => void openResultRun(result)
+																									: undefined
+																							}
+																							delegation={delegationActions}
+																							sessionId={sessionId || undefined}
+																							pending={withOutgoing(
+																								pendingMessages(thread),
+																								outgoing,
+																								draftOwner,
+																								thread,
+																							)}
+																							pendingActions={pendingActions}
+																							pendingEditing={
+																								pendingEditing?.sessionId === sessionId
+																									? pendingEditing.id
+																									: null
+																							}
+																							onPendingEditingChange={onPendingEditingChange}
+																							animate={!historyPending && !restoringTabs}
+																							workDisclosures={
+																								workDisclosureView.sessionId === sessionId
+																									? workDisclosureView.choices
+																									: undefined
+																							}
+																							onWorkDisclosureChange={(key, open) =>
+																								onWorkDisclosureChange(sessionId, key, open)
+																							}
+																							onOpenTurnChanges={(path, turn) => {
+																								focusChangesFile(path, turn)
+																								openPane('changes')
+																							}}
+																							onOpenChangedFile={
+																								projectFiles ? openChangedFile : undefined
+																							}
+																							onOpenPalInbox={openPalInbox}
+																							onCopySummary={(text) =>
+																								void copyToClipboard(text, 'Summary copied.').catch(
+																									() =>
+																										notify('Copy is unavailable.', {
+																											tone: 'error',
+																										}),
+																								)
+																							}
+																							onOpenTasks={() => {
+																								openSessionPane()
+																							}}
+																							onUndoTurn={
+																								api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({ sessionId, turnId })
+																									: undefined
+																							}
+																							onRedoTurn={
+																								canRedo && api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({
+																												sessionId,
+																												turnId,
+																												redo: true,
+																											})
+																									: undefined
+																							}
+																							undoKept={undoKept}
+																							projectRoot={project?.path}
+																							closedWhileRunning={
+																								conversation?.closedWhileRunning === true
+																							}
+																							threadNews={conversation?.threadNews}
+																							threadNewsNoun={
+																								conversation?.overview ? 'Thread' : 'Agent'
+																							}
+																							onContinueStopped={
+																								conversation?.closedWhileRunning === true &&
+																								!thread.running &&
+																								!loading &&
+																								!restoringTabs &&
+																								!frozen &&
+																								project?.trusted &&
+																								project.status === 'ready' &&
+																								choice.provider &&
+																								providerReady
+																									? () =>
+																											void act(() =>
+																												retryReply(CONTINUE_STOPPED_PROMPT),
+																											)
+																									: undefined
+																							}
+																							stopShownBelow={stopShownBelow && !sendingHere}
+																							renderPromptAction={renderPromptAction}
+																							renderUnsentAction={renderUnsentAction}
+																							renderMessageAction={(message, key, text) => (
+																								<MessageActions
+																									text={text}
+																									citations={message.citations}
+																									onRetry={
+																										retryable && retryable.reply === message
+																											? () =>
+																													void act(() =>
+																														retryReply(retryable.prompt, retryable),
+																													)
+																											: undefined
+																									}
+																								>
+																									{renderReplyBranch?.(message)}
+																									<LocalSpeechReadAloud
+																										speech={speech}
+																										messageId={key}
+																										text={text}
+																									/>
+																								</MessageActions>
+																							)}
+																						/>
+																					</WholeMessageContext.Provider>
+																				</OutputCardsContext.Provider>
+																			</PalStartContext.Provider>
+																		</WorkflowActionsContext.Provider>
+																	</BackgroundJobsContext.Provider>
+																</BackgroundWorkContext.Provider>
+															</OpenMemoryContext.Provider>
+														</ThreadCardsContext.Provider>
+													</ProjectFilesContext.Provider>
+												</ReviewLinksContext.Provider>
 											</ProviderNameContext.Provider>
 										</>
 									)}
@@ -13540,6 +13773,10 @@ export function App({
 												readListing(
 													id,
 													api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list')),
+												).then((found) =>
+													// A folder is named by its place on this computer, which a sandbox
+													// with no host files does not have.
+													project?.noHostFiles ? { ...found, folders: [] } : found,
 												)
 										: undefined
 								}
@@ -13841,6 +14078,35 @@ export function App({
 									pullRequest
 										? {
 												...pullRequest,
+												branches:
+													branchProject && api.projectBranches && api.projectSwitchBranch
+														? {
+																list: () =>
+																	api.projectBranches?.(branchProject) ?? Promise.resolve(null),
+																switchTo: async (request) => {
+																	const outcome = await api.projectSwitchBranch?.(
+																		branchProject,
+																		request,
+																	)
+																	if (!outcome)
+																		throw new Error('Namzu cannot switch branches here.')
+																	if (outcome.ok) noteProjectSwitch(branchProject, outcome.branch)
+																	return outcome
+																},
+																onReview: () => openPane('changes'),
+															}
+														: undefined,
+												review:
+													branchProject && api.projectPrReview
+														? {
+																read: () =>
+																	api.projectPrReview?.(branchProject) ??
+																	Promise.reject(new Error('Namzu cannot read it here.')),
+																openLink: (url) =>
+																	void act(() => api.openExternal?.(url) ?? Promise.resolve()),
+																stale: () => noteProjectCommit(branchProject),
+															}
+														: undefined,
 												onOpen: () => {
 													const url = pullRequest.pr?.url
 													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())
@@ -13876,6 +14142,7 @@ export function App({
 				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
+						staged={commitFor.staged}
 						load={() =>
 							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
 						}
@@ -13885,6 +14152,15 @@ export function App({
 						}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
+					/>
+				)}
+				{reviewAsk && reviewAsk.owner === sessionId && canReview && (
+					<ReviewDialog
+						initial={reviewAsk.target}
+						compare={workingTree?.compare}
+						onStart={startReview}
+						onClose={() => setReviewAsk(undefined)}
+						returnFocus={() => reviewAsk.from}
 					/>
 				)}
 				{headerActionsVisible && (

@@ -1,18 +1,23 @@
 /**
  * `tui.terminalProgressBar`: the terminal's own progress indicator (OSC 9;4,
  * understood by Windows Terminal, ConEmu, iTerm2 and others) shows an
- * indeterminate bar while a turn runs and clears when it settles. On by
+ * indeterminate bar while a turn runs, a paused one while it waits for an
+ * answer, and clears when it settles. Namzu Desktop reads the same marks from
+ * the terminals it opens. On by
  * default in every interactive terminal except under tmux or screen and on a
  * dumb terminal; nothing is written to a stream that is not a terminal.
  */
 
 /** Indeterminate progress. */
 export const PROGRESS_RUNNING_SEQUENCE = '\u001b]9;4;3;\u0007'
+/** Paused: the turn is under way and waits for the person's answer. */
+export const PROGRESS_WAITING_SEQUENCE = '\u001b]9;4;4;\u0007'
 /** Removes the indicator. */
 export const PROGRESS_CLEAR_SEQUENCE = '\u001b]9;4;0;\u0007'
 
-export function terminalProgressSequence(working: boolean): string {
-	return working ? PROGRESS_RUNNING_SEQUENCE : PROGRESS_CLEAR_SEQUENCE
+export function terminalProgressSequence(working: boolean, waiting = false): string {
+	if (working) return PROGRESS_RUNNING_SEQUENCE
+	return waiting ? PROGRESS_WAITING_SEQUENCE : PROGRESS_CLEAR_SEQUENCE
 }
 
 /**

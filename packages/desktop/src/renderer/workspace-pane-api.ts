@@ -78,6 +78,8 @@ export function createWorkspacePaneApi(
 		approveMcpServers,
 		searchConversations,
 		projectPr,
+		projectSwitchBranch,
+		projectReview,
 		projectChanges,
 		projectDiff,
 		projectCompare,
@@ -598,6 +600,18 @@ export function createWorkspacePaneApi(
 			? { searchConversations: (query) => invoke(() => searchConversations(query), []) }
 			: {}),
 		...(projectPr ? { projectPr: (id) => invoke(() => projectPr(id), []) } : {}),
+		...(projectSwitchBranch
+			? {
+					projectSwitchBranch: (id, request) =>
+						invoke(() => projectSwitchBranch(id, request), [`project:${id}`], {
+							global: true,
+							serializeOwner: `branch:${id}`,
+						}),
+				}
+			: {}),
+		...(projectReview
+			? { projectReview: (id, target) => invoke(() => projectReview(id, target), []) }
+			: {}),
 		...(projectChanges ? { projectChanges: (id) => invoke(() => projectChanges(id), []) } : {}),
 		...(projectDiff ? { projectDiff: (id, path) => invoke(() => projectDiff(id, path), []) } : {}),
 		...(projectCompare

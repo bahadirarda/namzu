@@ -1,4 +1,5 @@
 import {
+	type LineAnnotation,
 	type SelectedLineRange,
 	getFiletypeFromFileName,
 	getSharedHighlighter,
@@ -13,8 +14,9 @@ import { DocumentPage } from '../document-page.js'
 import { DocumentPreview } from '../document-preview/document-preview.js'
 import { previewKindOf } from '../document-preview/preview-kind.js'
 import { ChevronRightIcon } from '../icons.js'
+import { LineComment, shownComments } from '../line-comments.js'
 import { LineFeedback, revealLine, useLineFeedback } from '../line-feedback.js'
-import { lineReference, referenceRange } from '../line-reference.js'
+import { lineReference, referenceKey, referenceRange } from '../line-reference.js'
 import type { DocumentOptions } from '../message.js'
 import { plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
@@ -195,10 +197,11 @@ export function SourceView({
 }: { path: string; text: string; dark: boolean; line?: number }) {
 	const themes = useCodePrefs()
 	const ready = useHighlighterReady(path, themes)
-	const jump = useContext(LineFeedback)?.jump
+	const lineFeedback = useContext(LineFeedback)
+	const jump = lineFeedback?.jump
 	const target = jump && !jump.reference.side && jump.reference.path === path ? jump : undefined
 	const feedback = useLineFeedback(text, target)
-	const view = useRef<CodeViewHandle<undefined, undefined>>(null)
+	const view = useRef<CodeViewHandle<unknown, undefined>>(null)
 	const revealed = useRef<SelectedLineRange | null>(null)
 	const requested = useMemo(
 		() => (target ? referenceRange(target.reference) : line ? { start: line, end: line } : null),
@@ -221,6 +224,29 @@ export function SourceView({
 	)
 	const select = (range: SelectedLineRange | null) =>
 		feedback.onSelect(range, range ? lineReference(path, text, range) : undefined)
+	const comments = shownComments(
+		lineFeedback?.comments,
+		(item) => item.side === undefined && item.path === path,
+	)
+	// Every comment waiting on this file, those made in Changes too.
+	const waiting = lineFeedback?.comments?.list.filter((item) => item.path === path).length ?? 0
+	const commentLines = comments.map((item) => item.end).join()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the comments matter by their lines alone.
+	const annotations = useMemo<LineAnnotation<unknown>[]>(
+		() => comments.map((item, index) => ({ lineNumber: item.end, metadata: index })),
+		[commentLines],
+	)
+	const renderAnnotation = (annotation: { metadata?: unknown }) => {
+		const comment = comments[annotation.metadata as number]
+		if (!comment) return null
+		return (
+			<LineComment
+				key={referenceKey(comment)}
+				reference={comment}
+				stale={lineReference(path, text, referenceRange(comment))?.excerpt !== comment.excerpt}
+			/>
+		)
+	}
 	const fileOptions = {
 		...options,
 		disableFileHeader: true,
@@ -235,7 +261,12 @@ export function SourceView({
 		() => ({ ...options, stickyHeaders: false, enableLineSelection: feedback.enabled }),
 		[options, feedback.enabled],
 	)
-	const items = useMemo(() => [{ id: path, type: 'file' as const, file }], [path, file])
+	// A virtualised item is redrawn only under a new version.
+	const version = useRef(0)
+	const items = useMemo(() => {
+		version.current += 1
+		return [{ id: path, type: 'file' as const, file, annotations, version: version.current }]
+	}, [path, file, annotations])
 	// A chip click takes precedence over the previous interactive selection.
 	const selected = feedback.range === undefined ? requested : feedback.range
 	useEffect(() => {
@@ -245,6 +276,11 @@ export function SourceView({
 	return (
 		<div className="file-source" data-virtual={lines > CODE_VIEW_LINES || undefined}>
 			<div className="file-document-copy-row sticky top-0 z-10 gap-1">
+				{waiting > 0 && (
+					<span className="line-comment-count">
+						{waiting === 1 ? '1 comment' : `${waiting} comments`} on this file, not sent yet
+					</span>
+				)}
 				<CopyButton text={text} label="Copy file contents" />
 				{feedback.action}
 			</div>
@@ -256,6 +292,7 @@ export function SourceView({
 					options={viewOptions}
 					selectedLines={selected ? { id: path, range: selected } : null}
 					onSelectedLinesChange={(selection) => select(selection?.range ?? null)}
+					renderAnnotation={renderAnnotation}
 				/>
 			) : (
 				<File
@@ -263,6 +300,8 @@ export function SourceView({
 					file={file}
 					selectedLines={selected}
 					options={fileOptions}
+					lineAnnotations={annotations}
+					renderAnnotation={renderAnnotation}
 				/>
 			)}
 		</div>

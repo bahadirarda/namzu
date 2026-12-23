@@ -8,8 +8,20 @@ import type {
 	ReviewMode,
 } from '@namzu/sdk'
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
+import type {
+	BranchSwitchOutcomeView,
+	BranchSwitchRequestView,
+	ProjectBranchesView,
+} from './branch-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
+import type {
+	ChangeOutcomeView,
+	ChangeRequestView,
+	ChangeScope,
+	IndexChangesView,
+	IndexDiffView,
+} from './change-protocol.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
 import type {
 	ComputerAllowedApp,
@@ -113,6 +125,7 @@ import type {
 	PalSubscriptionDisable,
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
+import type { PrReviewView } from './pr-review-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
@@ -141,6 +154,7 @@ import type {
 	ScheduleReviewCard,
 	SkillSaveCard,
 } from './question-protocol.js'
+import type { ReviewReplyView, ReviewTargetView } from './review-protocol.js'
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
@@ -445,6 +459,11 @@ export interface ProjectView {
 	 * did not say, so the composer keeps offering both. An empty list: it closes both.
 	 */
 	permissionModes?: ('bypass' | 'classify')[]
+	/**
+	 * The project's sandbox holds no files of this computer, so nothing that names one by its
+	 * place here is offered: "@" lists no folders there.
+	 */
+	noHostFiles?: true
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
 	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */
@@ -609,6 +628,8 @@ export interface ProjectBranchView {
 	pr?: ProjectPrView
 	/** The last look could not reach GitHub; a `pr` here is an earlier answer. */
 	unread?: true
+	/** A commit is checked out and no branch is. */
+	detached?: true
 }
 /** Where a tool server is defined. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -1880,6 +1901,11 @@ export interface DesktopApi {
 		projectId: string,
 		request: ProjectCompareRequest,
 	): Promise<ProjectCompareReply | null>
+	/** The staged or unstaged changes apart; null when the folder or engine cannot tell them apart. */
+	projectIndexChanges?(projectId: string, scope: ChangeScope): Promise<IndexChangesView | null>
+	projectIndexDiff?(projectId: string, scope: ChangeScope, path: string): Promise<IndexDiffView>
+	/** Stage, unstage, revert or take a revert back; a refusal is an answer with its reason. */
+	projectChange?(projectId: string, request: ChangeRequestView): Promise<ChangeOutcomeView>
 	/** Which reply references name real project files, and at which line. */
 	resolveProjectLinks?(projectId: string, refs: string[]): Promise<ProjectLinkResolution[]>
 	/** Open a project path in an editor, the file manager or a terminal. */
@@ -2618,6 +2644,17 @@ export interface DesktopApi {
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
 	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
 	projectPr?(projectId: string): Promise<ProjectBranchView | null>
+	/** The failing checks and review comments of the branch's pull request, read when asked. */
+	projectPrReview?(projectId: string): Promise<PrReviewView>
+	/** What a review of the target sends; a refusal is an answer with its reason. */
+	projectReview?(projectId: string, target: ReviewTargetView): Promise<ReviewReplyView>
+	/** The local branches; null where the folder is not a repository. */
+	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
+	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */
+	projectSwitchBranch?(
+		projectId: string,
+		request: BranchSwitchRequestView,
+	): Promise<BranchSwitchOutcomeView>
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,

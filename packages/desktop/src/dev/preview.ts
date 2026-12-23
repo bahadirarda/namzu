@@ -51,7 +51,16 @@ import {
 	createActivityLive,
 } from './preview-activity.js'
 import { createApprovalPreview } from './preview-approval.js'
-import { sampleWorkingDiff, sampleWorkingTree } from './preview-changes.js'
+import {
+	sampleBranches,
+	sampleIndexChanges,
+	sampleIndexDiff,
+	samplePrReview,
+	sampleProjectBranch,
+	sampleSwitchBranch,
+	sampleWorkingDiff,
+	sampleWorkingTree,
+} from './preview-changes.js'
 import {
 	listSampleDirectory,
 	readSampleFile,
@@ -1420,6 +1429,38 @@ const api: DesktopApi = {
 	projectDiff: async (projectId, path) => {
 		project(projectId)
 		return sampleWorkingDiff(path)
+	},
+	projectIndexChanges: async (projectId, scope) => {
+		project(projectId)
+		return sampleIndexChanges(scope)
+	},
+	projectIndexDiff: async (projectId, scope, path) => {
+		project(projectId)
+		return sampleIndexDiff(scope, path)
+	},
+	projectPr: async (projectId) => {
+		project(projectId)
+		return sampleProjectBranch()
+	},
+	projectPrReview: async (projectId) => {
+		project(projectId)
+		return samplePrReview()
+	},
+	projectReview: async (projectId) => {
+		project(projectId)
+		return { reason: 'This is a design preview. No review is started.' }
+	},
+	projectBranches: async (projectId) => {
+		project(projectId)
+		return sampleBranches()
+	},
+	projectSwitchBranch: async (projectId, request) => {
+		project(projectId)
+		return sampleSwitchBranch(request.branch, request.create)
+	},
+	projectChange: async (projectId) => {
+		project(projectId)
+		return { ok: false, reason: 'The preview changes no file.' }
 	},
 	resolveProjectLinks: async (projectId, refs) => {
 		project(projectId)

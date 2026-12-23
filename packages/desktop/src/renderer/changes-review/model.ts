@@ -40,6 +40,10 @@ export interface ReviewFile {
 	noDiff?: true
 	/** Some edits of this file carried a diff and some did not; the shown diff is not all of them. */
 	partial?: true
+	/** Listed as staged or unstaged: what a write of this file sends back. */
+	fingerprint?: string
+	submodule?: true
+	conflicted?: true
 }
 
 export interface ReviewEdit {

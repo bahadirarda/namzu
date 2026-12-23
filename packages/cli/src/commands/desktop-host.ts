@@ -157,6 +157,7 @@ import {
 	readSkillFile,
 	skillFiles,
 } from '../skills/desktop-catalog.js'
+import type { ReviewTarget } from '../tui/review-request.js'
 import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
@@ -174,6 +175,12 @@ import {
 import { readContextRequest } from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
+import {
+	BRANCHES_METHOD,
+	SWITCH_BRANCH_METHOD,
+	projectBranches,
+	switchProjectBranch,
+} from './desktop-host-branch.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { createDecisionMethods } from './desktop-host-decision.js'
@@ -181,7 +188,7 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
-import { projectBranchPr } from './desktop-host-pr.js'
+import { PR_REVIEW_METHOD, projectBranchPr, projectPrReview } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
@@ -193,6 +200,14 @@ import {
 	createProviderSignInMethods,
 } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
+import {
+	CHANGE_METHOD,
+	INDEX_CHANGES_METHOD,
+	INDEX_DIFF_METHOD,
+	changeProjectFile,
+	indexChanges,
+	indexDiff,
+} from './desktop-host-stage.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
@@ -1423,6 +1438,29 @@ function workflowRunId(params: Record<string, unknown>): string {
 /** Folders of saved chats read side by side for one request. */
 const FOLDERS_AT_ONCE = 8
 
+/** The pasted ranges of a live message, held to the same rule as a sent message's. */
+function livePastedRanges(value: unknown, prompt: string) {
+	if (value === undefined) return undefined
+	if (!Array.isArray(value) || value.length > 64) throw new Error('Invalid pasted ranges.')
+	let floor = 0
+	const ranges = value.map((item) => {
+		const range = item as { start?: unknown; end?: unknown } | null
+		const start = range?.start
+		const end = range?.end
+		if (
+			!Number.isInteger(start) ||
+			!Number.isInteger(end) ||
+			(start as number) < floor ||
+			(end as number) <= (start as number) ||
+			(end as number) > prompt.length
+		)
+			throw new Error('Invalid pasted ranges.')
+		floor = end as number
+		return { start: start as number, end: end as number }
+	})
+	return ranges.length ? ranges : undefined
+}
+
 export function createDesktopHostExtensions(
 	runtime: CliAcpRuntime,
 	directory: string,
@@ -2354,14 +2392,19 @@ export function createDesktopHostExtensions(
 					'namzu/conversations/input': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt'].includes(key),
+								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt', 'pasted'].includes(key),
 							)
 						)
-							throw new Error('Live input accepts only sessionId, scopeId, inputId and prompt.')
+							throw new Error(
+								'Live input accepts only sessionId, scopeId, inputId, prompt and pasted.',
+							)
+						const prompt = text(params, 'prompt', 1_000_000)
+						const pasted = livePastedRanges(params.pasted, prompt)
 						const input = {
 							scopeId: text(params, 'scopeId'),
 							inputId: text(params, 'inputId'),
-							prompt: text(params, 'prompt', 1_000_000),
+							prompt,
+							...(pasted ? { pasted } : {}),
 						}
 						return withReadScope(async (state) =>
 							liveInput(await liveOwner(params, state), input, state),
@@ -3412,6 +3455,7 @@ export function createDesktopHostExtensions(
 						message: params.message,
 						fingerprints: params.fingerprints,
 						head: params.head,
+						staged: params.staged,
 						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}
@@ -3731,6 +3775,75 @@ export function createDesktopHostExtensions(
 			if (!isTrusted(cwd)) return { pr: null }
 			return projectBranchPr(cwd)
 		},
+		/** The local branches, for the branch menu under the message box. */
+		[BRANCHES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid branches request.')
+			if (!isTrusted(cwd)) return null
+			return projectBranches(cwd)
+		},
+		/** Switch to a branch, or create one and switch: only from the state the person was shown. */
+		[SWITCH_BRANCH_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const from = params?.from as Record<string, unknown> | undefined
+			const named = (value: unknown) => value === null || typeof value === 'string'
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => !['branch', 'create', 'from'].includes(key)) ||
+				typeof params.branch !== 'string' ||
+				params.branch.length === 0 ||
+				params.branch.length > 255 ||
+				typeof params.create !== 'boolean' ||
+				!from ||
+				!named(from.branch) ||
+				!named(from.commit) ||
+				(from.changes !== undefined && typeof from.changes !== 'string')
+			)
+				throw new Error('Invalid switch request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return switchProjectBranch(
+				cwd,
+				params as unknown as Parameters<typeof switchProjectBranch>[1],
+			)
+		},
+		/** The failing checks and unresolved review comments, read when the person asks. */
+		[PR_REVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid pull request review request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return projectPrReview(cwd)
+		},
+		/** What a review of the chosen target sends: the terminal's `/review`, asked from Desktop. */
+		'namzu/project/review': async (params: Record<string, unknown> = {}) => {
+			const target = params?.target as Record<string, unknown> | undefined
+			if (
+				!target ||
+				Object.keys(params).length > 1 ||
+				!(
+					target.kind === 'uncommitted' ||
+					(target.kind === 'branch' &&
+						typeof target.branch === 'string' &&
+						target.branch.length > 0 &&
+						target.branch.length <= 255) ||
+					(target.kind === 'commit' && typeof target.sha === 'string')
+				)
+			)
+				throw new Error('Invalid review request.')
+			if (!isTrusted(cwd)) return { reason: 'Trust this folder first.' }
+			const { reviewRequest } = await import('../tui/review-request.js')
+			return reviewRequest(cwd, target as unknown as ReviewTarget)
+		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
@@ -3754,6 +3867,48 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid project diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
 			return projectChanges.diff(cwd, params.path)
+		},
+		/** The staged and the unstaged changes apart, each file with what a write would check. */
+		[INDEX_CHANGES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged changes request.')
+			if (!isTrusted(cwd)) return null
+			return indexChanges(cwd, params.scope)
+		},
+		[INDEX_DIFF_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope' && key !== 'path') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged diff request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
+			return indexDiff(cwd, params.scope, params.path)
+		},
+		/** Stage, unstage, revert or take a revert back: one file or one block, as the person saw it. */
+		[CHANGE_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const action = params?.action
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some(
+					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo'].includes(key),
+				) ||
+				(action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo') ||
+				(params.hunk !== undefined && !Number.isSafeInteger(params.hunk))
+			)
+				throw new Error('Invalid change request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return changeProjectFile(cwd, params as unknown as Parameters<typeof changeProjectFile>[1])
 		},
 		'namzu/tasks/list': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {

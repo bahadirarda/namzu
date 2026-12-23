@@ -438,6 +438,26 @@ export class RuntimeClient extends EventEmitter {
 		return this.conversationSearch
 	}
 	private projectChanges = false
+	private projectStage = false
+	/** A host that predates staging from Changes lists neither half apart and writes nothing. */
+	supportsProjectStage(): boolean {
+		return this.projectStage
+	}
+	private projectPrReview = false
+	/** A host that predates the pull request panel reads no check names and no comments. */
+	supportsProjectPrReview(): boolean {
+		return this.projectPrReview
+	}
+	private projectBranches = false
+	/** A host that predates branch switching lists no branches and switches none. */
+	supportsProjectBranches(): boolean {
+		return this.projectBranches
+	}
+	private projectReview = false
+	/** A host that predates reviews from the app composes none. */
+	supportsProjectReview(): boolean {
+		return this.projectReview
+	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
 		return this.customEndpoints
@@ -800,6 +820,10 @@ export class RuntimeClient extends EventEmitter {
 		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
+		this.projectStage = offers('projectStage')
+		this.projectBranches = offers('projectBranches')
+		this.projectReview = offers('projectReview')
+		this.projectPrReview = offers('projectPrReview')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')

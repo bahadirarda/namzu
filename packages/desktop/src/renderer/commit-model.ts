@@ -31,6 +31,8 @@ export interface CommitDialogModel {
 	canCommit: boolean
 	/** Why Commit is off while there are files, or undefined. */
 	reason?: string
+	/** Why this kind of commit cannot be made here at all. */
+	blocker?: string
 	lines: string[]
 }
 
@@ -42,11 +44,40 @@ export function commitDialogModel(
 	preview: CommitPreviewView,
 	ticked: ReadonlySet<string>,
 	message: string,
+	mode: 'staged' | 'files' = 'files',
 ): CommitDialogModel {
+	const written = !preview.writesMessage && message.trim() === '' ? 'Write a message.' : undefined
+	if (mode === 'staged') {
+		const staged = preview.staged
+		const blocker = staged ? staged.blocker : 'Nothing is staged.'
+		const lines = ['Changes that are not staged stay in your files.']
+		const unshown = staged?.unlisted ?? 0
+		if (unshown > 0)
+			lines.unshift(
+				unshown === 1
+					? 'The list is not complete: 1 more staged file is not shown and will be committed too.'
+					: `The list is not complete: ${unshown} more staged files are not shown and will be committed too.`,
+			)
+		if (preview.detached) lines.push('You are not on a branch.')
+		lines.push('Namzu will not push.')
+		const reason = blocker ?? written
+		return {
+			paths: [],
+			canCommit: reason === undefined,
+			...(reason ? { reason } : {}),
+			...(blocker ? { blocker } : {}),
+			lines,
+		}
+	}
 	const paths = [...preview.files, ...(preview.others ?? [])]
 		.filter((file) => ticked.has(file.path))
 		.map((file) => file.path)
 	const lines: string[] = []
+	const partly = paths.filter((path) => preview.partly?.includes(path))
+	if (partly.length > 0)
+		lines.push(
+			`${partly.length === 1 ? `${partly[0]} is` : `${partly.length} files are`} only partly staged. Committing the whole file takes the unstaged changes too.`,
+		)
 	// An engine that lists the other changes shows them unticked; an older one only counts them.
 	if (!preview.others && preview.otherDirty > 0)
 		lines.push(
@@ -83,10 +114,14 @@ export function commitDialogModel(
 			? 'Choose at least one file.'
 			: paths.length > MAX_COMMIT_FILES
 				? `Choose at most ${MAX_COMMIT_FILES} files.`
-				: !preview.writesMessage && message.trim() === ''
-					? 'Write a message.'
-					: undefined
-	return { paths, canCommit: reason === undefined, ...(reason ? { reason } : {}), lines }
+				: written
+	return {
+		paths,
+		canCommit: reason === undefined,
+		...(reason ? { reason } : {}),
+		...(preview.blocker ? { blocker: preview.blocker } : {}),
+		lines,
+	}
 }
 
 /** The files this conversation changed, from its edit receipts, once each. */

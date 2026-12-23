@@ -1055,7 +1055,13 @@ export interface CliAcpRuntime {
 	): Promise<CliLiveInputStatus>
 	liveInput?(
 		sessionId: string,
-		input: { scopeId: string; inputId: string; prompt: string },
+		input: {
+			scopeId: string
+			inputId: string
+			prompt: string
+			/** Ranges of `prompt` that were pasted, already checked against it. */
+			pasted?: readonly { start: number; end: number }[]
+		},
 		scope?: CliSessionScope,
 	): Promise<{ accepted: true; scopeId: string; inputId: string }>
 	providerStatus(sessionId?: string): Promise<unknown>
@@ -1283,12 +1289,21 @@ export interface CliLiveInputStatus {
 	available: boolean
 	scopeId?: string
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
+	/** This host takes the ranges of pasted text with a live message. */
+	pasted?: true
 }
 
 /** A bounded, turn-local mailbox; closing retains receipts, never carries input forward. */
 class LivePromptInbox {
 	readonly scopeId = randomUUID()
-	private readonly entries = new Map<string, { prompt: string; status: 'pending' | 'delivered' }>()
+	private readonly entries = new Map<
+		string,
+		{
+			prompt: string
+			pasted?: readonly { start: number; end: number }[]
+			status: 'pending' | 'delivered'
+		}
+	>()
 	private readonly waiters = new Set<{ wake: () => void; close: () => void }>()
 	private chars = 0
 	private open = true
@@ -1310,9 +1325,15 @@ class LivePromptInbox {
 				id,
 				status: entry.status,
 			})),
+			pasted: true,
 		}
 	}
-	accept(input: { scopeId: string; inputId: string; prompt: string }) {
+	accept(input: {
+		scopeId: string
+		inputId: string
+		prompt: string
+		pasted?: readonly { start: number; end: number }[]
+	}) {
 		if (!this.available || input.scopeId !== this.scopeId)
 			throw engineFailure('message-not-sent', 'Your message wasn’t sent. Send it again.')
 		if (
@@ -1335,6 +1356,7 @@ class LivePromptInbox {
 				)
 			this.entries.set(input.inputId, {
 				prompt: input.prompt,
+				...(input.pasted?.length ? { pasted: input.pasted } : {}),
 				status: 'pending',
 			})
 			this.chars += input.prompt.length
@@ -1351,7 +1373,19 @@ class LivePromptInbox {
 		const messages: Message[] = []
 		for (const entry of this.entries.values()) {
 			if (entry.status !== 'pending') continue
-			messages.push(createUserMessage(entry.prompt))
+			const message = createUserMessage(entry.prompt)
+			// Framed as a sent message's pasted text is, each range with its own nonce.
+			messages.push(
+				entry.pasted
+					? {
+							...message,
+							pasted: entry.pasted.map((range) => ({
+								...range,
+								nonce: newPasteNonce(entry.prompt),
+							})),
+						}
+					: message,
+			)
 			entry.status = 'delivered'
 		}
 		return messages

@@ -662,3 +662,39 @@
 		display: none;
 	}
 }
+/* The writes on one block sit under its last changed line. */
+.changes-block-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+	padding: 4px 8px;
+	font-family: var(--font-sans);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	white-space: nowrap;
+}
+.changes-gate-button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+/* What the last write said, the way back from a revert, and the commit of what is staged. */
+.changes-write-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.changes-write-bar > span {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.changes-write-bar[role="alert"] {
+	color: var(--error-foreground);
+	white-space: pre-wrap;
+}

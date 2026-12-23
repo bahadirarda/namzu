@@ -30,6 +30,7 @@ import { ReplySources } from './citation-pill.js'
 import { compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
 import { WholeMessage } from './earlier-messages.js'
+import { ProjectFilesContext, useTurnFiles } from './file-panel/project-files.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -993,6 +994,11 @@ const TurnGroupView = memo(function TurnGroupView({
 			delegation,
 		],
 	)
+	// Where the reply's file links go follows what its message asked for.
+	const askedBy = group.segments[0]?.user.find((entry) => entry.kind === 'message')
+	const turnFiles = useTurnFiles(
+		askedBy?.kind === 'message' ? thread.messages[askedBy.index]?.text : undefined,
+	)
 	// A woken turn is merged into the turn before it; what ended the reply is the last one's.
 	const firstTurn = thread.turns[group.turn]
 	const turn = thread.turns[group.lastTurn]
@@ -1067,83 +1073,85 @@ const TurnGroupView = memo(function TurnGroupView({
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	return (
-		<ActivityActionsContext.Provider value={actionsValue}>
-			<AttachmentSessionContext.Provider value={sessionId}>
-				<div
-					className="transcript-turn"
-					data-transcript-turn={group.turn}
-					data-transcript-live={live ? '' : undefined}
-					data-transcript-deferred={deferred && !live ? '' : undefined}
-				>
-					{firstTurn?.wakeRunId && <WorkflowEndLine runId={firstTurn.wakeRunId} />}
-					{columns.map((column, at) =>
-						column.side === 'user' ? (
-							<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
-								<PersonHeading id={`${headings}${at}`} column={column} thread={thread} />
-								{column.pieces.map((piece) => piece.node)}
-							</TurnHeadingContext.Provider>
-						) : (
-							<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
-								<ReplyColumn
-									column={column}
-									thread={thread}
-									actions={actions}
-									clock={clock}
-									footerBelow={footerBelow}
-									headingId={`${headings}${at}`}
-									replying={live && at === columns.length - 1}
-								/>
-							</TurnHeadingContext.Provider>
-						),
-					)}
-					<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} loose={outputs.chips.loose} />
-					{clock?.at === 'turn' &&
-						!clockShownBelow &&
-						!failure &&
-						!left &&
-						(hasPublicActivity(group.activity, thread) ||
-							hasPublicActivity(group.answer, thread)) && (
-							<Message from="assistant" className="message assistant turn-clock">
-								<MessageFooter time={clock.time} focusable />
+		<ProjectFilesContext.Provider value={turnFiles}>
+			<ActivityActionsContext.Provider value={actionsValue}>
+				<AttachmentSessionContext.Provider value={sessionId}>
+					<div
+						className="transcript-turn"
+						data-transcript-turn={group.turn}
+						data-transcript-live={live ? '' : undefined}
+						data-transcript-deferred={deferred && !live ? '' : undefined}
+					>
+						{firstTurn?.wakeRunId && <WorkflowEndLine runId={firstTurn.wakeRunId} />}
+						{columns.map((column, at) =>
+							column.side === 'user' ? (
+								<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
+									<PersonHeading id={`${headings}${at}`} column={column} thread={thread} />
+									{column.pieces.map((piece) => piece.node)}
+								</TurnHeadingContext.Provider>
+							) : (
+								<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
+									<ReplyColumn
+										column={column}
+										thread={thread}
+										actions={actions}
+										clock={clock}
+										footerBelow={footerBelow}
+										headingId={`${headings}${at}`}
+										replying={live && at === columns.length - 1}
+									/>
+								</TurnHeadingContext.Provider>
+							),
+						)}
+						<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} loose={outputs.chips.loose} />
+						{clock?.at === 'turn' &&
+							!clockShownBelow &&
+							!failure &&
+							!left &&
+							(hasPublicActivity(group.activity, thread) ||
+								hasPublicActivity(group.answer, thread)) && (
+								<Message from="assistant" className="message assistant turn-clock">
+									<MessageFooter time={clock.time} focusable />
+								</Message>
+							)}
+						{footerBelow && clockEntry?.kind === 'message' && clockMessage && (
+							<Message from="assistant" className="message assistant turn-clock reply-footer-below">
+								<TurnHeadingContext.Provider
+									value={`${headings}${columns.reduce((found, column, at) => (column.side === 'assistant' ? at : found), 0)}`}
+								>
+									<MessageFooter
+										time={clockMessage.time}
+										direction={timeRoleOf(clockMessage.role)}
+										focusable
+									>
+										{clockMessage.text.trim() && replySettled(thread, clockEntry, clockMessage)
+											? actions[entryKey(clockEntry)]
+											: null}
+									</MessageFooter>
+								</TurnHeadingContext.Provider>
 							</Message>
 						)}
-					{footerBelow && clockEntry?.kind === 'message' && clockMessage && (
-						<Message from="assistant" className="message assistant turn-clock reply-footer-below">
-							<TurnHeadingContext.Provider
-								value={`${headings}${columns.reduce((found, column, at) => (column.side === 'assistant' ? at : found), 0)}`}
-							>
-								<MessageFooter
-									time={clockMessage.time}
-									direction={timeRoleOf(clockMessage.role)}
-									focusable
-								>
-									{clockMessage.text.trim() && replySettled(thread, clockEntry, clockMessage)
-										? actions[entryKey(clockEntry)]
-										: null}
-								</MessageFooter>
-							</TurnHeadingContext.Provider>
-						</Message>
-					)}
-					{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.lastTurn)} />}
-					{failure && (
-						<TurnRecovery
-							failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
-							time={clock?.at === 'turn' ? clock.time : undefined}
-							retrySavedMessage={retry}
-							retryUnavailable={
-								retry ? 'Only the latest failed reply can be tried again.' : undefined
-							}
-						/>
-					)}
-					{refusal && (
-						<p className="notice" data-refusal-note>
-							{refusal}
-						</p>
-					)}
-					{left && <p className="notice">{left}</p>}
-				</div>
-			</AttachmentSessionContext.Provider>
-		</ActivityActionsContext.Provider>
+						{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.lastTurn)} />}
+						{failure && (
+							<TurnRecovery
+								failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
+								time={clock?.at === 'turn' ? clock.time : undefined}
+								retrySavedMessage={retry}
+								retryUnavailable={
+									retry ? 'Only the latest failed reply can be tried again.' : undefined
+								}
+							/>
+						)}
+						{refusal && (
+							<p className="notice" data-refusal-note>
+								{refusal}
+							</p>
+						)}
+						{left && <p className="notice">{left}</p>}
+					</div>
+				</AttachmentSessionContext.Provider>
+			</ActivityActionsContext.Provider>
+		</ProjectFilesContext.Provider>
 	)
 }, turnGroupPropsEqual)
 

@@ -146,6 +146,14 @@ interface Entry {
 	watched?: { tail: string }
 	/** The person typed here, or Namzu started work here: ending it could lose that. */
 	used?: boolean
+	/** A sign-in: it writes nothing of the project. */
+	signIn?: true
+	/** Whether a turn is under way, as Namzu's own terminal interface says; unset until it says. */
+	turn?: boolean
+	/** Started with a message: what is said before its turn begins is not its end. */
+	awaitsTurn?: boolean
+	/** The end of the last output, in case a turn mark was cut in two. */
+	cut?: string
 	/** Gives back the engine folder this tab's program runs from; called once. */
 	release?: () => void
 }
@@ -161,6 +169,10 @@ const OBSERVER = 'desktop'
 const SAVE_QUIET_MS = 3_000
 /** A terminal that never goes quiet is still saved this often. */
 const SAVE_MAX_MS = 12_000
+/** The progress mark Namzu's terminal interface writes: 3 working, 4 waiting on an answer, 0 settled. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the mark is a terminal control sequence
+const TURN_MARK = /\u001b\]9;4;([034])/g
+const TURN_MARK_CUT = 6
 /** Output this soon after typing or a resize is the program echoing, not working. */
 const ECHO_MS = 150
 const TICK_MS = 1_000
@@ -329,6 +341,7 @@ export class TerminalHub {
 				(request.signIn || (request.prompt?.trim() && !omitted.includes(PROMPT_NOT_PASSED)))
 					? { used: true }
 					: {}),
+				...(request.kind === 'engine' && request.signIn ? { signIn: true } : {}),
 			})
 		} catch (error) {
 			release?.()
@@ -388,6 +401,7 @@ export class TerminalHub {
 		rows: number
 		watched?: boolean
 		used?: boolean
+		signIn?: boolean
 		release?: () => void
 	}): Promise<TerminalOpenResult> {
 		const { project, connection, launch, omitted, cols, rows } = input
@@ -432,6 +446,8 @@ export class TerminalHub {
 			viewers: new Map(),
 			...(input.watched ? { watched: { tail: '' } } : {}),
 			...(input.watched || input.used ? { used: true } : {}),
+			...(input.signIn ? { signIn: true as const } : {}),
+			...(input.used && !input.signIn ? { awaitsTurn: true } : {}),
 			...(input.release ? { release: input.release } : {}),
 		}
 		try {
@@ -649,10 +665,39 @@ export class TerminalHub {
 		const now = this.options.clock.now()
 		if (entry.lastInputAt === undefined || now - entry.lastInputAt >= ECHO_MS)
 			entry.lastOutputAt = now
+		if (entry.view.engine === 'namzu') this.readTurn(entry, note.data)
 		if (entry.watched) entry.watched.tail = `${entry.watched.tail}${note.data}`.slice(-TAIL_CHARS)
 		this.send(entry, { kind: 'data', tabId: entry.view.id, offset: note.offset, data: note.data })
 		this.scheduleSave()
 		if (entry.view.kind === 'engine') this.refreshActivity()
+	}
+
+	private readTurn(entry: Entry, data: string): void {
+		const read = `${entry.cut ?? ''}${data}`
+		entry.cut = read.slice(-TURN_MARK_CUT)
+		for (const [, state] of read.matchAll(TURN_MARK)) {
+			if (state !== '0') {
+				entry.turn = true
+				entry.awaitsTurn = false
+			} else if (!entry.awaitsTurn) entry.turn = false
+		}
+	}
+
+	/**
+	 * The projects with an engine at work in a terminal. Namzu says when its turn begins and settles,
+	 * so a wait for an approval counts and an open prompt does not. Another engine says nothing: one
+	 * that was given something to do counts until it has been quiet for a minute.
+	 */
+	working(): string[] {
+		return [...this.entries.values()]
+			.filter(
+				(entry) =>
+					entry.view.kind === 'engine' &&
+					entry.view.status === 'running' &&
+					!entry.signIn &&
+					(entry.turn ?? (entry.used === true && entry.view.activity !== 'idle')),
+			)
+			.map((entry) => entry.view.projectId)
 	}
 
 	private onExit(note: TerminalExitNotification): void {
