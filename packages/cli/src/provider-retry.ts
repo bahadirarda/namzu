@@ -1,4 +1,4 @@
-import type { ProviderRetryConfig } from '@namzu/sdk'
+import type { ProviderConnectionWait, ProviderRetryConfig } from '@namzu/sdk'
 
 /**
  * How the terminal retries a model call that failed for a reason that may pass.
@@ -36,3 +36,10 @@ export function terminalProviderRetry(restartableOutput: boolean): Partial<Provi
 		? { ...TERMINAL_PROVIDER_RETRY, retryMidStream: true }
 		: TERMINAL_PROVIDER_RETRY
 }
+
+/**
+ * How a screen waits while there is no connection: for as long as it takes,
+ * until Esc, trying at least every thirty seconds. Those tries are not counted
+ * among the ten above, which are for a provider that was reached.
+ */
+export const TERMINAL_CONNECTION_WAIT: ProviderConnectionWait = { maxDelayMs: 30_000 }

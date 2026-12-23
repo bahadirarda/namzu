@@ -20,7 +20,7 @@ import {
 	withProviderFallback,
 } from '../../provider/fallback.js'
 import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../../provider/idle-timeout.js'
-import { withProviderRetry } from '../../provider/retry.js'
+import { showsWait, withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
 import { resolveAttachments } from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
@@ -467,8 +467,11 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 							overloadedFallOverAfter: hasSuccessor
 								? (params.retry?.overloadedFallOverAfter ?? 0)
 								: 0,
+							// Another member is somewhere else to go; only a lone provider waits.
+							...(chain.length > 1 ? { connectionWait: undefined } : {}),
 						},
 						log,
+						waitsFor: showsWait,
 						canRetry: () => budget.remaining > 0,
 					})
 		}

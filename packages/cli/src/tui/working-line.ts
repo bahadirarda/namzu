@@ -41,6 +41,8 @@ export interface PhaseInput {
 	readonly waitingFor?: 'approval' | undefined
 	/** The provider is being asked again after a failure. */
 	readonly retrying: boolean
+	/** There is no connection, and the turn is waiting for one. */
+	readonly offline?: boolean
 	/** Calls drawn as rows: their tool names, and whether each is a shell command or a wait on an agent. */
 	readonly tools: readonly {
 		readonly toolName?: string | undefined
@@ -69,6 +71,7 @@ function plainToolName(toolName: string): string {
 export function workingWord(input: PhaseInput): string {
 	if (input.activityLabel) return input.activityLabel
 	if (input.waitingFor === 'approval') return 'Waiting for your approval'
+	if (input.offline) return 'Waiting for the network'
 	if (input.retrying) return 'Retrying'
 	if (input.running > 0) {
 		const [only] = input.tools

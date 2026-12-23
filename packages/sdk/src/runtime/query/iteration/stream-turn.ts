@@ -5,6 +5,7 @@ import {
 	assertNativeStructuredOutputSupported,
 } from '../../../provider/capabilities.js'
 import { ProviderRequestError, isProviderRequestError } from '../../../provider/errors.js'
+import { showingWait } from '../../../provider/retry.js'
 import { StepStopped } from '../../../provider/step-stopped.js'
 import { StreamTextAccumulator } from '../../../provider/stream-text.js'
 import {
@@ -407,7 +408,7 @@ export async function* streamProviderTurn(
 	let retained = false
 	let reasoningCapped = false
 	let reasoningStreamed = 0
-	const streamParams = {
+	const streamParams = showingWait({
 		...params,
 		...(commandLine ? { parallelToolCalls: false } : {}),
 		...(reasoningCapChars !== undefined || commandLine
@@ -418,7 +419,7 @@ export async function* streamProviderTurn(
 				}
 			: {}),
 		stream: true,
-	} satisfies import('../../../types/provider/index.js').ChatCompletionParams
+	} satisfies import('../../../types/provider/index.js').ChatCompletionParams)
 	let requestMessages: readonly Message[] | undefined
 	const observeRequest = captureRequest
 		? (messages: readonly Message[]) => {
@@ -526,6 +527,7 @@ export async function* streamProviderTurn(
 					serverDirected: chunk.retry.serverDirected,
 					...(chunk.retry.restart ? { restart: true } : {}),
 					...(chunk.retry.stalled ? { stalled: true } : {}),
+					...(chunk.retry.waiting ? { waiting: chunk.retry.waiting } : {}),
 				})
 				yield* drainPending()
 				if (chunk.retry.restart) discardAttempt()

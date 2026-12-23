@@ -1062,6 +1062,7 @@ export {
 } from './provider/index.js'
 export type {
 	ProviderChainMember,
+	ProviderConnectionWait,
 	ProviderRetryConfig,
 	WithProviderFallbackOptions,
 	WithProviderRetryOptions,

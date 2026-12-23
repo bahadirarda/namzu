@@ -500,7 +500,7 @@ import {
 } from '../permissions/mode.js'
 import { sandboxRunsShellUnasked } from '../permissions/sandbox-shell.js'
 import { type SessionAllow, allowsFor, sameAllow } from '../permissions/session-allow.js'
-import { terminalProviderRetry } from '../provider-retry.js'
+import { TERMINAL_CONNECTION_WAIT, terminalProviderRetry } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { type RoundGateFacts, admissionBlocked } from '../rounds/gates.js'
 import { admitGoalRound } from '../rounds/goal-admission.js'
@@ -10768,7 +10768,7 @@ function AppBody({
 					turnId: active.turnId,
 					signal: ac.signal,
 					// The policy a new message has here: this screen can redraw a cut reply.
-					retry: terminalProviderRetry(true),
+					retry: { ...terminalProviderRetry(true), connectionWait: TERMINAL_CONNECTION_WAIT },
 					...(scheduled
 						? scheduledParams
 						: {
@@ -16165,6 +16165,7 @@ function AppBody({
 							abandonInterrupted: true,
 							// A redrawing screen can take back a reply a dropped connection cut short.
 							restartableOutput: true,
+							connectionWait: TERMINAL_CONNECTION_WAIT,
 							permissionMode: turnPermissionMode,
 							// Read at every decision: the operator may change the mode
 							// while this turn runs, and the change governs what follows.

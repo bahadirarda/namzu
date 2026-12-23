@@ -94,7 +94,7 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
-import { TERMINAL_PROVIDER_RETRY } from '../provider-retry.js'
+import { TERMINAL_CONNECTION_WAIT, TERMINAL_PROVIDER_RETRY } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
@@ -858,6 +858,15 @@ async function execPrint(
 		stop.paused = null
 		let refusalExplanation: string | undefined
 		for await (const event of stream) {
+			if (event.kind === 'provider-wait' && event.waiting) {
+				waitedMs += event.delayMs
+				// Once per outage, on stderr: a caller reading the answer is not disturbed.
+				if (!waitingForNetwork)
+					ctx.formatter.info('Cannot reach the provider: waiting for the network.')
+				waitingForNetwork = true
+				continue
+			}
+			waitingForNetwork = false
 			const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 			if (treeCost) openTurnUsd = treeCost.totalCost
 			if (event.kind === 'delta') {
@@ -1038,12 +1047,27 @@ async function execPrint(
 			// Settings that cannot be read just now leave the run as it is.
 		}
 	}
+	// `--wait-for-provider` is one budget: the wait for a connection inside a turn
+	// and the waits between a paused turn and its resume both spend it.
+	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
+	let waitedMs = 0
+	let waitingForNetwork = false
+	const connectionWait = () =>
+		waitBudgetMs > waitedMs
+			? {
+					connectionWait: {
+						...TERMINAL_CONNECTION_WAIT,
+						maxElapsedMs: waitBudgetMs - waitedMs,
+					},
+				}
+			: {}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
 	const startFirstTurn = () =>
 		consume(
 			session.send([...prior, ...shellMessages, firstMessage], {
 				...turnOptions,
+				...connectionWait(),
 				onTurnRecord: (recorded: boolean) => {
 					turnRecorded = recorded
 					if (recorded) keepUnsentShell()
@@ -1082,9 +1106,7 @@ async function execPrint(
 	// this process, with its own context, rather than being re-prompted from
 	// notes by a wrapper that saw exit 75. A pause with no provider behind
 	// it is not waited on: that is a turn parked on something else.
-	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
 	let waits = 0
-	let waitedMs = 0
 	while (
 		!stopped &&
 		stop.paused &&
@@ -1124,7 +1146,7 @@ async function execPrint(
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
 				signal: turnAbort.signal,
-				retry: TERMINAL_PROVIDER_RETRY,
+				retry: { ...TERMINAL_PROVIDER_RETRY, ...connectionWait() },
 			}),
 		)
 		afterPhase()
@@ -1185,9 +1207,13 @@ async function execPrint(
 						? [monitorReportMessage(monitorReport, monitorWatch?.lastOrigins)]
 						: []),
 				],
-				spendLimitUsd > 0
-					? { ...turnOptions, limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
-					: turnOptions,
+				{
+					...turnOptions,
+					...connectionWait(),
+					...(spendLimitUsd > 0
+						? { limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
+						: {}),
+				},
 			),
 		)
 		if (text.trim().length === 0) text = before

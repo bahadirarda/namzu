@@ -526,6 +526,8 @@ export interface ProviderWaitNotice {
 	readonly retryAt?: number
 	readonly attempt?: number
 	readonly maxRetries?: number
+	/** There is no connection: the row is in the waiting colour and counts no attempts. */
+	readonly offline?: true
 }
 
 export function describeProviderWait(
@@ -537,6 +539,8 @@ export function describeProviderWait(
 		readonly status?: number
 		/** The attempt was ended because the service stopped sending data. */
 		readonly stalled?: boolean
+		/** Nothing left this computer; the turn waits for a connection. */
+		readonly waiting?: 'connection'
 	},
 	providerId?: string,
 	baseUrl?: string,
@@ -544,6 +548,14 @@ export function describeProviderWait(
 ): ProviderWaitNotice {
 	const name = productName(providerId) ?? 'The provider'
 	const localAt = localEndpoint(providerId, baseUrl)
+	if (event.waiting) {
+		const service = productName(providerId) ?? 'the provider'
+		return {
+			what: `Cannot reach ${service}${localAt ? ` at ${localAt}` : ''}`,
+			retryAt: now + event.delayMs,
+			offline: true,
+		}
+	}
 	const limited = event.code === 'rate_limit' || event.status === 429
 	const offline = event.code === 'network' || event.code === 'timeout'
 	const plain = limited || offline || event.attempt >= Math.min(3, event.maxRetries)
@@ -571,6 +583,10 @@ export function describeProviderWait(
 export function describeProviderWaitClock(notice: ProviderWaitNotice, now: number): string {
 	if (notice.retryAt === undefined) return ''
 	const left = Math.max(0, Math.ceil((notice.retryAt - now) / 1000)) * 1000
+	if (notice.offline) {
+		const next = left === 0 ? 'trying again' : `next try in ${formatSpan(left)}`
+		return `${next} · esc to stop`
+	}
 	const attempt = `attempt ${notice.attempt}/${notice.maxRetries}`
 	return left === 0 ? `Trying again · ${attempt}` : `Retrying in ${formatSpan(left)} · ${attempt}`
 }

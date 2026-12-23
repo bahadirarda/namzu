@@ -105,7 +105,7 @@ import type { DiffInfo } from './diff-view.js'
 import { displayPath } from './display-path.js'
 import { withoutJobFooter } from './job-result-footer.js'
 import { createLiveModelStep } from './live-model-step.js'
-import { homePath } from './person-terms.js'
+import { homePath, localEndpoint } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
 import { leadingMove, withFolderBeside, withoutCdToCwd } from './shell-display.js'
 import { shortenPathMiddle } from './shorten-path.js'
@@ -206,6 +206,7 @@ import {
 	type PromoteMemory,
 	PromptContributionRegistry,
 	type ProviderChainMember,
+	type ProviderConnectionWait,
 	ProviderRegistry,
 	type ProviderRetryConfig,
 	type ReasoningEffort,
@@ -926,6 +927,8 @@ export type AgentEvent =
 			readonly status?: number
 			/** The attempt was ended because the service stopped sending data. */
 			readonly stalled?: boolean
+			/** Nothing left this computer: the turn waits for a connection, and no try is counted. */
+			readonly waiting?: 'connection'
 			/**
 			 * The failed attempt had already streamed some of the reply and the
 			 * request starts over: drop what the screen showed of it.
@@ -1608,6 +1611,14 @@ export interface SendOptions {
 	 * `restart`); unset, such a stream stops the turn as it always did.
 	 */
 	readonly restartableOutput?: boolean
+	/**
+	 * Wait for the network inside the turn instead of stopping it: a request that
+	 * never left this computer is tried again for as long as this allows, and the
+	 * host is told with `provider-wait` carrying `waiting`. Absent: the counted
+	 * tries only. Not applied to a model server on this computer or its network,
+	 * nor where a fallback provider can be asked instead.
+	 */
+	readonly connectionWait?: ProviderConnectionWait
 	/**
 	 * Called before a batch of non-read-only tools runs. Resolves with the
 	 * user's decision. When omitted, prompt mode auto-approves because nobody
@@ -4673,6 +4684,23 @@ export async function createAgentSession(
 		// exact outcome returned to the owner below.
 		credentialTail = queued.catch(() => {})
 		return signal ? observeWithSignal(queued, signal) : queued
+	}
+	/**
+	 * `retry` without the wait for a connection where the provider is a server on
+	 * this computer or its network: a refused connection there is not a lost
+	 * network, so it keeps its counted tries.
+	 */
+	const retryFor = (
+		providerId: string,
+		retry: Partial<ProviderRetryConfig>,
+	): Partial<ProviderRetryConfig> => {
+		if (!retry.connectionWait) return retry
+		const found = findDetected(detected, providerId as ProviderId)
+		// A Microsoft sign-in talks to the service itself; only its proxy is local.
+		if (found?.m365?.mode === 'sign-in') return retry
+		if (!localEndpoint(providerId, found?.customEndpoint?.baseUrl ?? found?.baseUrl)) return retry
+		const { connectionWait: _local, ...counted } = retry
+		return counted
 	}
 	/**
 	 * The check at the start of a reply. A renewal that got no answer does not stop
@@ -8572,7 +8600,7 @@ export async function createAgentSession(
 			const turnTaskStore = selectTaskStore(turnScope)
 			try {
 				return await resumeSession({
-					...(retry ? { retry } : {}),
+					...(retry ? { retry: retryFor(pinned?.provider ?? primary.id, retry) } : {}),
 					provider: route?.provider ?? providerForSession(entry.sessionId),
 					fallbackProviders: route
 						? []
@@ -10938,6 +10966,13 @@ export async function createAgentSession(
 							}
 							let finished = true
 							for await (const event of runTurn({
+								retry: retryFor(
+									autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id,
+									{
+										...terminalProviderRetry(opts?.restartableOutput === true),
+										...(opts?.connectionWait ? { connectionWait: opts.connectionWait } : {}),
+									},
+								),
 								provider: textOnlyModels.informing(turnProvider),
 								...(computerCommandPrefix ? { computerCommandPrefix } : {}),
 								fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
@@ -12315,6 +12350,8 @@ interface TurnParams {
 	 * one-member chain means and what every chain meant before this existed.
 	 */
 	readonly fallbackProviders: readonly ProviderChainMember[]
+	/** How this turn retries a failed model call, and waits for a connection where it does. */
+	readonly retry: Partial<ProviderRetryConfig>
 	readonly computerCommandPrefix?: string
 	readonly model: string
 	readonly toolsets: readonly Toolset[]
@@ -12437,6 +12474,7 @@ async function* runTurn({
 	monitorTimeoutCapMs,
 	scratchpadDirectory,
 	fallbackProviders,
+	retry,
 	computerCommandPrefix,
 	model,
 	toolsets,
@@ -12528,7 +12566,7 @@ async function* runTurn({
 			...(opts?.origin ? { origin: opts.origin } : {}),
 			...(opts?.abandonInterrupted ? { abandonInterrupted: true } : {}),
 			...(opts?.replaceFrom ? { replaceFrom: opts.replaceFrom } : {}),
-			retry: terminalProviderRetry(opts?.restartableOutput === true),
+			retry,
 			// Omitted rather than empty when there is no tail. `query` treats the
 			// two the same, but an absent option reads as "this turn has no chain"
 			// where `[]` reads as "this turn has a chain with nothing in it".
@@ -13306,6 +13344,7 @@ export function toAgentEvent(
 				code: event.code,
 				...(event.status !== undefined ? { status: event.status } : {}),
 				...(event.stalled ? { stalled: true } : {}),
+				...(event.waiting ? { waiting: event.waiting } : {}),
 				...(event.restart ? { restart: true } : {}),
 			}
 		case 'tool_progress':
