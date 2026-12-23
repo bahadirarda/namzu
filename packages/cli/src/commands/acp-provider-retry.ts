@@ -163,9 +163,6 @@ export async function settleTurnOfGoneHost(
 		return false
 	}
 	if (!active || active.paused) return false
-	// A continued scheduled run has its task behind it. Any other turn that was continued and then
-	// cut is as stopped as a first one, and left open it would refuse every message for good.
-	if (facts.wasResumed(active.turnId) && activeRunOf(state.paths.home, id)) return false
 	const log = DiskSessionLog.at(state.paths, { sessionId: id })
 	const held = await log.lease()
 	// A lease that still reads as live, held by a process that is gone, is judged as of its expiry.
@@ -173,6 +170,10 @@ export async function settleTurnOfGoneHost(
 		held !== null && held.holder !== '' && isGone(held.holder, active.turnId) ? held : null
 	const current = await log.activeTurn(killed ? { now: killed.expiresAt } : {})
 	if (!current || current.turnId !== active.turnId || current.state !== 'interrupted') return false
+	// A continued scheduled run has its task behind it. Any other turn that was continued and then
+	// cut is as stopped as a first one, and left open it would refuse every message for good. Asked
+	// only once nobody runs the turn: the answer takes a read of every task.
+	if (facts.wasResumed(active.turnId) && activeRunOf(state.paths.home, id)) return false
 	try {
 		if (killed) {
 			const lease = await log.claim({
