@@ -298,25 +298,26 @@
 }
 
 /*
- * A row under a project starts its title where the project's name starts. Its mark hangs before the
- * title, out of the flow, centred under the project's icon, so the title stays still when a mark
- * comes or goes. The fill is the project row's own width.
+ * A row under a project starts its title where the project's name starts, and its fill is the project
+ * row's own width. Recents is a flat list: its titles start at the row's padding, under the heading.
  */
 .sidebar-project-list .conversation-row {
 	padding-inline-start: calc(var(--frame-label-start) - var(--frame-row-inset));
 }
-.sidebar-project-list .conversation-row-mark {
+/*
+ * In both lists a conversation's mark stands at the row's end, on the line of the hover button that
+ * replaces it (8 + half the 16px slot), so the title stays still when a mark comes or goes.
+ */
+.conversation-row-mark {
+	order: 1;
+	margin-inline-end: -2px;
+}
+/* A terminal's glyph says what the row is, not how it stands: it leads, centred under the project's icon. */
+.conversation-row-mark.sidebar-terminal-mark {
 	position: absolute;
 	inset-inline-start: var(--frame-row-padding);
 	top: calc(50% - var(--frame-icon-slot) / 2);
-}
-/*
- * Recents is a flat list: its titles start at the row's padding, under the heading, and the mark
- * stands at the row's end, on the line of the hover button that replaces it (8 + half the 16px slot).
- */
-.sidebar-recent-list .conversation-row-mark {
-	order: 1;
-	margin-inline-end: -2px;
+	margin: 0;
 }
 
 .sidebar-project-list .conversation-row-title,
@@ -622,15 +623,10 @@
 }
 /*
  * While selecting, the checkbox takes the place before the title, centred where a project's icon is,
- * in both lists; a row's mark moves to its end.
+ * in both lists.
  */
 .sidebar[data-selecting] [data-session-id] .conversation-row {
 	padding-inline-start: calc(var(--frame-label-start) - var(--frame-row-inset));
-}
-.sidebar[data-selecting] [data-session-id] .conversation-row-mark {
-	position: static;
-	order: 1;
-	margin-inline-end: -2px;
 }
 .sidebar-selection-checkbox {
 	position: absolute;
