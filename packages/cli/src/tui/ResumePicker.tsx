@@ -32,6 +32,12 @@ export interface ResumePickerProps {
 	readonly renaming?: string | null
 	/** A short plain line under the list, such as why Enter did nothing. */
 	readonly notice?: string
+	/** By conversation id, the line in which the typed words were found. */
+	readonly matches?: ReadonlyMap<string, string>
+	/** Set while older conversations are still being read for the search. */
+	readonly searching?: string
+	/** The selected conversation is about to be deleted and needs a second key. */
+	readonly confirmingDelete?: boolean
 }
 
 export function ResumePicker({
@@ -42,6 +48,9 @@ export function ResumePicker({
 	scope = 'folder',
 	renaming = null,
 	notice,
+	matches,
+	searching,
+	confirmingDelete = false,
 }: ResumePickerProps) {
 	const { stdout } = useStdout()
 	const showPreview = (stdout.rows ?? 24) >= 20
@@ -80,7 +89,11 @@ export function ResumePicker({
 			{conversations.length === 0 && (
 				<Box paddingTop={1}>
 					<Text color={theme.text.secondary}>
-						{query.length > 0 ? 'No conversation matches.' : 'No conversations to show.'}
+						{searching !== undefined
+							? 'Searching…'
+							: query.length > 0
+								? 'No conversation matches.'
+								: 'No conversations to show.'}
 					</Text>
 				</Box>
 			)}
@@ -121,6 +134,13 @@ export function ResumePicker({
 					)
 				})}
 			</Box>
+			{matches?.get(conversations[selected]?.id ?? '') ? (
+				<Box paddingTop={1}>
+					<Text color={theme.text.secondary} wrap="truncate-end">
+						Found: {matches.get(conversations[selected]?.id ?? '')}
+					</Text>
+				</Box>
+			) : null}
 			{showPreview && conversations[selected] && (
 				<Box flexDirection="column" paddingTop={1}>
 					{openingLines(conversations[selected]?.firstPrompt).map((line, lineIndex) => (
@@ -142,6 +162,16 @@ export function ResumePicker({
 						{plural(conversations[selected]?.count ?? 0, 'message')}
 					</Text>
 				</Box>
+			)}
+			{searching !== undefined && conversations.length > 0 && (
+				<Text color={theme.text.muted}>{searching}</Text>
+			)}
+			{confirmingDelete && conversations[selected] && (
+				<Text color={theme.status.warn} wrap="wrap">
+					Delete “{displayConversationTitle(conversations[selected]?.title ?? '')}” for good? Its
+					messages and saved file history are removed from this computer. Press ctrl+x again to
+					delete; any other key keeps it.
+				</Text>
 			)}
 			{notice !== undefined && (
 				<Text color={theme.status.warn} wrap="wrap">
@@ -171,6 +201,7 @@ export function ResumePicker({
 												{ text: 'ctrl+r rename', short: 'ctrl+r name', rank: 4 },
 											]
 										: []),
+									{ text: 'ctrl+x delete', short: 'ctrl+x del', rank: 4 },
 									{ text: 'PgUp/PgDn jump', rank: 1 },
 									{ text: 'Home/End', rank: 1 },
 									{ text: 'esc cancel', short: 'esc', rank: 5 },

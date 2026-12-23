@@ -1140,6 +1140,57 @@ async function listConversations(
 	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
+/** Every root conversation of this folder, newest first, without reading any log. */
+export async function listConversationStamps(
+	s: CliSessions,
+	archived: boolean,
+): Promise<{ readonly id: SessionId; readonly updatedAt: string }[]> {
+	await refreshProjectListingIndex(s)
+	const rows = await s.index.listSessions({
+		slug: s.slug,
+		rootsOnly: true,
+		includeArchived: archived,
+	})
+	const seen = new Set<SessionId>()
+	return rows
+		.filter((row) => row.projectId === s.projectId && row.archived === archived)
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.filter((row) => !seen.has(row.id) && seen.add(row.id))
+		.map((row) => ({ id: row.id, updatedAt: row.updatedAt }))
+}
+
+/**
+ * One conversation as its list row, with everything either side said in it:
+ * from every message the log recorded, so what a compaction folded away is
+ * still found. Tool calls and their results are not what was said. Null for a
+ * log that is not this folder's, or that holds no message.
+ */
+export async function readSaidInConversation(
+	s: CliSessions,
+	id: SessionId,
+	archived: boolean,
+): Promise<{ readonly row: RecentConversation; readonly said: string } | null> {
+	const facts = await readConversationRecords(s, id, 'tolerant')
+	if (
+		!facts ||
+		facts.archived !== archived ||
+		facts.started.projectId !== s.projectId ||
+		(facts.started.tenantId !== undefined && facts.started.tenantId !== s.tenantId)
+	)
+		return null
+	const messages = recordedMessages(facts.records)
+	const said = messages
+		.flatMap((message) =>
+			((message.role === 'user' && message.source === undefined) || message.role === 'assistant') &&
+			typeof message.content === 'string' &&
+			message.content.trim().length > 0
+				? [message.content]
+				: [],
+		)
+		.join('\n')
+	return said ? { row: recentRow(id, facts, messages), said } : null
+}
+
 /** A conversation that holds only commands goes by the first one, unless a person named it. */
 function commandRow(row: RecentConversation, command: string): RecentConversation {
 	const line = `! ${command.replace(/\s+/g, ' ').trim()}`

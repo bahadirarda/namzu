@@ -220,12 +220,12 @@ function pidAlive(pid: number): boolean {
 }
 
 /** Conversations a running Namzu has registered as on screen, checked by their process id. */
-function registeredOnScreen(home: string): ReadonlySet<string> {
+export function registeredOnScreen(home: string, exceptPid?: number): ReadonlySet<string> {
 	try {
 		const runtime = resolvePeerRuntime(home)
 		return new Set(
 			readPeerRecords(runtime.sessionsDir)
-				.filter((record) => pidAlive(record.pid))
+				.filter((record) => record.pid !== exceptPid && pidAlive(record.pid))
 				.map((record) => record.sessionId),
 		)
 	} catch {

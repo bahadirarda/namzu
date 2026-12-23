@@ -346,7 +346,9 @@ import {
 } from '../integrations/providers/index.js'
 import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
+import { registeredOnScreen } from '../integrations/sessions/cleanup.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
+import { deleteConversationForGood } from '../integrations/sessions/delete.js'
 import {
 	chipTypedPastes,
 	displayConversationTitle,
@@ -406,6 +408,7 @@ import {
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { namzuHomePath } from '../integrations/state/home.js'
 import {
 	DEFAULT_AGENT_WORKFLOW,
 	type SubagentActivity,
@@ -1062,6 +1065,7 @@ import { describeTurnDuration, setShowTurnDuration } from './turn-duration-setti
 import { typedInputOf } from './typed-input.js'
 import { type TypedKeySave, logoutWordFor, saveTypedKey } from './typed-key-save.js'
 import { formatCompactCount } from './units.js'
+import { useResumeSearch } from './use-resume-search.js'
 import { useSpinnerTip } from './use-spinner-tip.js'
 import { type WebActivity, webCallTitle, webLiveStatus } from './web-activity.js'
 import { withWorkflowRuns } from './workflow-runs.js'
@@ -2954,6 +2958,15 @@ function AppBody({
 	const composerTakesEscapeRef = useRef(false)
 	const [shellRunning, setShellRunning] = useState(false)
 	const [shellLive, setShellLive] = useState<ShellRunningView | null>(null)
+	/** Which conversation was open when each background job appeared. */
+	const jobConversationRef = useRef(new Map<string, string | undefined>())
+	useEffect(() => {
+		for (const job of jobSnapshot.jobs) {
+			if (!jobConversationRef.current.has(job.id)) {
+				jobConversationRef.current.set(job.id, scopeRef.current?.sessionId)
+			}
+		}
+	}, [jobSnapshot.jobs])
 	// Leaving the app ends the command with it.
 	useEffect(() => () => shellRunRef.current?.abort(), [])
 	const drainOperatorShell = (): string | undefined => {
@@ -3318,21 +3331,42 @@ function AppBody({
 	const [resumeScope, setResumeScope] = useState<ResumeScope>('folder')
 	const [resumeRenaming, setResumeRenaming] = useState<string | null>(null)
 	const [resumeNotice, setResumeNotice] = useState<string | undefined>(undefined)
-	const resumeList = useMemo(
-		() =>
-			filterConversations(
-				onlyLinkedToPullRequest(
-					resumeScope === 'all' && resumeOthers
-						? [...resumeHere, ...resumeOthers].sort((a, b) =>
-								b.updatedAt.localeCompare(a.updatedAt),
-							)
-						: resumeHere,
-					resumePr,
-				),
-				resumeQuery,
+	const resumeSearch = useResumeSearch({
+		list: phase === 'resume' ? 'active' : phase === 'unarchive' ? 'archived' : null,
+		query: resumeQuery,
+		where: () => {
+			const sessions = palDefinitionRef.current ? null : sessionsRef.current
+			const current = scopeRef.current?.sessionId
+			return sessions ? { sessions, ...(current ? { current } : {}) } : null
+		},
+	})
+	const resumeList = useMemo(() => {
+		const listed = filterConversations(
+			onlyLinkedToPullRequest(
+				resumeScope === 'all' && resumeOthers
+					? [...resumeHere, ...resumeOthers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+					: resumeHere,
+				resumePr,
 			),
-		[resumeHere, resumeOthers, resumeScope, resumeQuery, resumePr],
+			resumeQuery,
+		)
+		// Found by what was said, they go under the rows already there, so a row never moves
+		// under the cursor while older logs are still being read.
+		const shown = new Set(listed.map((conversation) => conversation.id))
+		const said = resumeSearch.matches.map((match) => match.row).filter((row) => !shown.has(row.id))
+		return [...listed, ...onlyLinkedToPullRequest(said, resumePr)]
+	}, [resumeHere, resumeOthers, resumeScope, resumeQuery, resumePr, resumeSearch.matches])
+	const resumeMatchLines = useMemo(
+		() => new Map(resumeSearch.matches.map((match) => [match.row.id as string, match.line])),
+		[resumeSearch.matches],
 	)
+	/** The conversation a second ctrl+x deletes. */
+	const [resumeDeleting, setResumeDeletingState] = useState<SessionId | null>(null)
+	const resumeDeletingRef = useRef<SessionId | null>(null)
+	const setResumeDeleting = useCallback((id: SessionId | null) => {
+		resumeDeletingRef.current = id
+		setResumeDeletingState(id)
+	}, [])
 	const {
 		selection: selectedResume,
 		selectionRef: selectedResumeRef,
@@ -10885,7 +10919,10 @@ function AppBody({
 					await openConversationRef.current(exact)
 					return
 				}
-				const others = filterConversations(onlyLinkedToPullRequest(everyone, pr ?? null), needle)
+				const linked = onlyLinkedToPullRequest(everyone, pr ?? null)
+				// Words that no title holds may still be in what was said, which the open picker
+				// searches; only a list with nothing to search is turned down here.
+				const others = needle.length > 0 && !owner ? linked : filterConversations(linked, needle)
 				if (others.length === 0) {
 					pushMessage(
 						'system',
@@ -11102,23 +11139,71 @@ function AppBody({
 	}, [resumeScope, resumeOthers, setSelectedResume])
 
 	/** Save a new name for a conversation in the picker, then show the list as it now reads. */
-	const renameResumeRow = useCallback(async (target: RecentConversation, value: string) => {
-		const sessions = sessionsRef.current
-		if (!sessions) return
-		const name = value.trim()
-		// An empty name on a conversation nobody named changes nothing.
-		if (name === '' && !target.named) return
-		try {
-			await setTitle(sessions, target.id, name)
-			const refreshed = (await listRecent(sessions, 50)).filter(
-				(c) => c.id !== scopeRef.current?.sessionId,
-			)
-			setResumeList(refreshed)
-			setResumeNotice(undefined)
-		} catch (err) {
-			setResumeNotice(explainFailure(err, 'Could not save the name.'))
-		}
-	}, [])
+	const renameResumeRow = useCallback(
+		async (target: RecentConversation, value: string) => {
+			const sessions = sessionsRef.current
+			if (!sessions) return
+			const name = value.trim()
+			// An empty name on a conversation nobody named changes nothing.
+			if (name === '' && !target.named) return
+			try {
+				await setTitle(sessions, target.id, name)
+				resumeSearch.changed(target.id)
+				const refreshed = (await listRecent(sessions, 50)).filter(
+					(c) => c.id !== scopeRef.current?.sessionId,
+				)
+				setResumeList(refreshed)
+				setResumeNotice(undefined)
+			} catch (err) {
+				setResumeNotice(explainFailure(err, 'Could not save the name.'))
+			}
+		},
+		[resumeSearch.changed],
+	)
+
+	/** Delete a conversation from the picker for good, after its second key. */
+	const deleteResumeRow = useCallback(
+		async (target: RecentConversation) => {
+			const sessions = sessionsRef.current
+			if (!sessions) return
+			// The keyboard waits, as it does while a conversation is being opened.
+			resumeCommittedRef.current = true
+			setResumeNotice('Deleting…')
+			try {
+				if (registeredOnScreen(namzuHomePath(), process.pid).has(target.id)) {
+					throw new Error('This conversation is open in another Namzu. Close it there first.')
+				}
+				await deleteConversationForGood(sessions, target.id, {
+					assertJobsIdle: (id) => {
+						const busy = (session?.jobs?.() ?? []).some(
+							(job) =>
+								job.status === 'running' &&
+								(jobConversationRef.current.get(job.id) ?? scopeRef.current?.sessionId) === id,
+						)
+						if (busy) {
+							throw new Error('Stop this conversation’s background work first, then delete it.')
+						}
+					},
+				})
+				const without = (rows: readonly RecentConversation[]) =>
+					rows.filter((row) => row.id !== target.id)
+				setResumeList(without)
+				resumeSearch.changed(target.id)
+				setSelectedResume((index) => Math.max(0, index - 1))
+				setResumeNotice(`Deleted “${displayConversationTitle(target.title)}”.`)
+			} catch (err) {
+				// A refusal is a sentence of its own; a failure of the system is put in plain words.
+				setResumeNotice(
+					err instanceof Error && !('code' in err)
+						? `Not deleted. ${err.message}`
+						: explainFailure(err, 'Could not delete the conversation.'),
+				)
+			} finally {
+				resumeCommittedRef.current = false
+			}
+		},
+		[session, resumeSearch.changed, setSelectedResume],
+	)
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the list predates linting of .tsx files; changing it changes when this runs, so it is left as written.
 	const doUnarchive = useCallback(async () => {
@@ -21919,6 +22004,29 @@ function AppBody({
 					}
 					return
 				}
+				// The key after ctrl+x answers it: ctrl+x again deletes, anything else keeps.
+				const deleting = resumeDeletingRef.current
+				if (deleting !== null) {
+					setResumeDeleting(null)
+					const target = resumeList[selectedResumeRef.current]
+					if (key.ctrl && input === 'x' && target?.id === deleting) void deleteResumeRow(target)
+					return
+				}
+				if (key.ctrl && input === 'x') {
+					const target = resumeList[selectedResumeRef.current]
+					if (!target) return
+					if (target.folder !== undefined) {
+						setResumeNotice('Open Namzu in that folder to delete its conversation.')
+						return
+					}
+					if (palDefinitionRef.current) {
+						setResumeNotice('A Pal conversation cannot be deleted here.')
+						return
+					}
+					setResumeNotice(undefined)
+					setResumeDeleting(target.id)
+					return
+				}
 				if (phase === 'resume' && key.ctrl && input === 'a') {
 					void toggleResumeScope()
 					return
@@ -23879,6 +23987,11 @@ function AppBody({
 							scope={resumeScope}
 							renaming={resumeRenaming}
 							{...(resumeNotice !== undefined ? { notice: resumeNotice } : {})}
+							matches={resumeMatchLines}
+							{...(resumeSearch.status !== undefined ? { searching: resumeSearch.status } : {})}
+							confirmingDelete={
+								resumeDeleting !== null && resumeList[selectedResume]?.id === resumeDeleting
+							}
 						/>
 					) : phase === 'edit' ? (
 						rewind ? (
