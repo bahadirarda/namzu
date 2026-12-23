@@ -522,6 +522,10 @@
 	margin-top: 4px;
 	padding-left: var(--missing-name-start);
 }
+/* Alone, "Remove" shows no box, so its words take the name's column: back by its padding and border. */
+.sidebar-project-missing-remove:first-child {
+	margin-inline-start: -8px;
+}
 /* One entry point for adding a project, on the Projects heading. */
 .sidebar-section-heading {
 	justify-content: space-between;
@@ -539,9 +543,12 @@
 	line-height: var(--leading-caption);
 }
 /* "Show more" starts with the titles above it: under the project's name, or at the flat list's edge. */
-.sidebar-recents-body .sidebar-list-disclosure > button,
-.sidebar-recents-body > button {
+.sidebar-recents-body .sidebar-list-disclosure > button {
 	padding-inline-start: var(--frame-row-padding);
+}
+/* The archive's own button has a 1px border, which counts into where its words start. */
+.sidebar-recents-body > button {
+	padding-inline-start: calc(var(--frame-row-padding) - 1px);
 }
 /*
  * The project a Recents row belongs to, so the same title in two projects is two rows. It gives way
