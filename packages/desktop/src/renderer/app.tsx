@@ -625,6 +625,15 @@ function conversationOfProject(
 	const known = rows.find((item) => item.id === conversationId)
 	return !known || known.projectId === projectId
 }
+/**
+ * The project Home stands on when none is chosen. Home reads its services, which starts its
+ * engine: a chat listed without one stays asleep while there is a folder to stand on instead.
+ */
+function homeProjectId(projects: readonly ProjectView[]): string {
+	const own = projects.filter((item) => !item.palId)
+	return (own.find((item) => !item.isChat) ?? own[0])?.id ?? ''
+}
+
 export function App({
 	group,
 	terminals: terminalGroup,
@@ -993,7 +1002,7 @@ export function App({
 		const tabbed = startAtHome
 			? undefined
 			: sidebarStart?.tabs.find((view) => view.id === group.activeTabId)?.projectId
-		return listed.find((item) => item.id === tabbed)?.id ?? listed[0]?.id ?? ''
+		return listed.find((item) => item.id === tabbed)?.id ?? homeProjectId(listed)
 	})
 	const [initialExpanded] = useState(() => {
 		const listed = new Set((sidebarStart?.projects ?? []).map((item) => item.id))
@@ -1078,11 +1087,8 @@ export function App({
 
 	useEffect(() => {
 		if (projectId) return
-		// Home reads its project's services, which starts that project's engine. A chat listed
-		// without one stays asleep while there is a folder to stand on instead.
-		const own = projects.filter((item) => !item.palId)
-		const first = own.find((item) => !item.isChat) ?? own[0]
-		if (first) setProjectId(first.id)
+		const first = homeProjectId(projects)
+		if (first) setProjectId(first)
 	}, [projects, projectId])
 	const [, setOpenTabIds] = useState<string[]>([])
 	const [loading, setLoading] = useState(false)
@@ -5449,7 +5455,7 @@ export function App({
 				if (!current) return
 				setProjects(items)
 				setProjectsLoaded(true)
-				setProjectId((previous) => previous || items.find((item) => !item.palId)?.id || '')
+				setProjectId((previous) => previous || homeProjectId(items))
 			})
 			.catch((failure) => {
 				if (!current) return

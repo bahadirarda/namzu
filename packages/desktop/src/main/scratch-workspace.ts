@@ -152,6 +152,9 @@ export async function isScratchWorkspace(path: string, userData?: string): Promi
 	}
 }
 
+/** The scratch folder under each data folder's real path. */
+const resolvedRoots = new Map<string, string>()
+
 /**
  * Whether a saved path is shaped like one of this app's chat folders: a direct child of the
  * scratch folder under the app's data folder, named as `scratchFolderName` names them. It reads
@@ -161,11 +164,16 @@ export async function isScratchWorkspace(path: string, userData?: string): Promi
 export function isScratchPath(path: string, userData?: string): boolean {
 	if (!userData || !NAME.test(basename(path))) return false
 	const parent = dirname(path)
-	const roots = [join(userData, SCRATCH_DIRECTORY)]
-	try {
-		roots.push(join(realpathSync(userData), SCRATCH_DIRECTORY))
-	} catch {
-		// The data folder is not there yet: only its own spelling counts.
-	}
-	return roots.some((root) => samePath(parent, root))
+	let resolved = resolvedRoots.get(userData)
+	if (resolved === undefined)
+		try {
+			resolved = join(realpathSync(userData), SCRATCH_DIRECTORY)
+			// A start asks this once for every saved chat: the answer is read from disk once.
+			resolvedRoots.set(userData, resolved)
+		} catch {
+			// The data folder is not there yet: only its own spelling counts.
+		}
+	return [join(userData, SCRATCH_DIRECTORY), resolved].some(
+		(root) => root !== undefined && samePath(parent, root),
+	)
 }

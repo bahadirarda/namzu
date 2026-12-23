@@ -2024,17 +2024,21 @@ function saveProjects(): void {
 	const folderProjects = listed.filter((project) => !project.folderless)
 	// projects.json is still written with the folder projects, so rolling back to an older
 	// Namzu (or deleting the project record) loses nothing.
-	writeFileSync(
-		temporary,
-		JSON.stringify([
-			...new Set(
-				// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
-				folderProjects.map((project) => project.path),
-			),
-		]),
-		{ mode: 0o600 },
-	)
-	renameResilientSync(temporary, file, { cleanup: true })
+	const content = JSON.stringify([
+		...new Set(
+			// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
+			folderProjects.map((project) => project.path),
+		),
+	])
+	// An unchanged list is not replaced: a held file would keep this thread waiting for nothing.
+	let written: string | undefined
+	try {
+		written = readFileSync(file, 'utf8')
+	} catch {}
+	if (written !== content) {
+		writeFileSync(temporary, content, { mode: 0o600 })
+		renameResilientSync(temporary, file, { cleanup: true })
+	}
 	projectRecords.syncFolderProjects(
 		folderProjects.filter((project) => !project.isChat && !project.scratch),
 	)
@@ -4628,7 +4632,9 @@ function register(): void {
 	handle('approveMcpServers', (id: string, servers: unknown) =>
 		operator.approveMcpServers(id, servers),
 	)
-	handle('searchConversations', (query: unknown) => operator.searchConversations(query))
+	handleWindow('searchConversations', ({ id }, query: unknown) =>
+		operator.searchConversations(query, id),
+	)
 	handle('projectPr', (id: string) => operator.projectPr(id))
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
@@ -7207,12 +7213,11 @@ void app
 				diagnostics.record('project_restore_failed', { error })
 			}
 		// A chat nobody is looking at is listed from what was saved, with no engine of its own. One
-		// still waiting for its name takes it when it is opened. The folder older chats share is left
-		// to the ordinary start when it is gone, which says so.
+		// still waiting for its name takes it when it is opened. The folder older chats share takes
+		// the ordinary start: it can hold chats the saved state does not name, which only its engine
+		// lists.
 		const dormant = new Set(
-			chats
-				.filter((chat) => !looking.has(chat.path) && (chat.own || existsSync(chat.path)))
-				.map((chat) => chat.path),
+			chats.filter((chat) => chat.own && !looking.has(chat.path)).map((chat) => chat.path),
 		)
 		const restorePaths = [
 			...new Set([...openPaths, ...priorPaths, ...chats.map((chat) => chat.path)]),
@@ -7262,16 +7267,24 @@ void app
 			)
 			looking.unref()
 		}
+		// An export asked from the first window waits for every saved chat and its day. The days are
+		// read once the windows are up, from an engine that is.
+		let windowsUp = (): void => {}
+		savedChatsListed = Promise.all([
+			restored,
+			listed,
+			new Promise<void>((resolve) => {
+				windowsUp = resolve
+			}),
+		])
+			.then(() => (quitting ? undefined : operator.refreshDormantDates()))
+			.catch((error: unknown) => diagnostics.record('project_restore_failed', { error }))
 		// Every window is made first and they load side by side; each is shown as soon as it paints.
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))
 		else await createWindow()
 		if (process.argv.includes(CONTINUE_SETUP_FLAG)) void palComputerSetup.continueAfterRestart()
-		savedChatsListed = listed
-		// The day each unopened chat was last used, once an engine is up to read it from.
-		void Promise.all([restored, listed])
-			.then(() => (quitting ? undefined : operator.refreshDormantDates()))
-			.catch((error: unknown) => diagnostics.record('project_restore_failed', { error }))
+		windowsUp()
 	})
 	.catch((error: unknown) => {
 		diagnostics.record('startup_failed', { error })

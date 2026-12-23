@@ -1556,14 +1556,20 @@ export function createDesktopHostExtensions(
 		}
 	}
 	/** Reads another folder's saved conversations, under that folder's own trust. */
+	const openFolder = async (
+		folder: string,
+		index?: Parameters<typeof closeSessions>[0]['index'],
+	) => {
+		const directory = canonicalProjectPath(folder)
+		if (palAtWorkspace(directory) || !isTrusted(directory))
+			throw new Error('Trust this folder before opening its conversations.')
+		return openSessions(directory, index ? { index } : {})
+	}
 	const withFolder = async <T>(
 		folder: string,
 		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
 	): Promise<T> => {
-		const directory = canonicalProjectPath(folder)
-		if (palAtWorkspace(directory) || !isTrusted(directory))
-			throw new Error('Trust this folder before opening its conversations.')
-		const state = await openSessions(directory)
+		const state = await openFolder(folder)
 		try {
 			return await run(state)
 		} finally {
@@ -1580,17 +1586,28 @@ export function createDesktopHostExtensions(
 	): Promise<{ read: { folder: string; value: T }[]; failed: string[] }> => {
 		const answers: ({ value: T } | undefined)[] = []
 		let next = 0
-		const one = async () => {
-			while (next < folders.length) {
-				const at = next++
-				try {
-					answers[at] = { value: await withFolder(folders[at] as string, run) }
-				} catch {
-					answers[at] = undefined
-				}
+		// One installation index serves every folder: it reads the logs once for the whole batch.
+		let shared: Awaited<ReturnType<typeof openSessions>> | undefined
+		const readNext = async () => {
+			const at = next++
+			try {
+				const state = await openFolder(folders[at] as string, shared?.index)
+				shared ??= state
+				answers[at] = { value: await run(state) }
+			} catch {
+				answers[at] = undefined
 			}
 		}
-		await Promise.all(Array.from({ length: Math.min(FOLDERS_AT_ONCE, folders.length) }, one))
+		const one = async () => {
+			while (next < folders.length) await readNext()
+		}
+		try {
+			// The first folder that opens brings the index; the others wait for it, not open their own.
+			while (!shared && next < folders.length) await readNext()
+			await Promise.all(Array.from({ length: Math.min(FOLDERS_AT_ONCE, folders.length) }, one))
+		} finally {
+			if (shared) closeSessions(shared)
+		}
 		const read: { folder: string; value: T }[] = []
 		const failed: string[] = []
 		folders.forEach((folder, at) => {

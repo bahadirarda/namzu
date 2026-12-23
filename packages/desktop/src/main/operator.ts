@@ -5315,6 +5315,14 @@ export class Operator {
 				await this.readProjectStatus(project)
 				unread = false
 				this.emit({ kind: 'connection', project: { ...view } })
+				// The rows drawn so far are what was saved: the engine's own names replace a placeholder.
+				// Not waited for: what woke the engine goes first.
+				void this.listConversations(view.id)
+					.then((rows) => {
+						for (const row of rows)
+							this.emit({ kind: 'conversation-updated', sessionId: row.id, view: row })
+					})
+					.catch(() => undefined)
 				return
 			}
 			if (view.trusted && !view.palId) {
@@ -7353,6 +7361,23 @@ export class Operator {
 				otherEngine: Boolean(session.view.harness && session.view.harness !== 'namzu'),
 			})
 		}
+		// A saved chat whose folder could not be restored cannot be read: it is named as left out
+		// instead of being missing without a word.
+		for (const { view, runtimeSessionId } of this.savedDesktop?.conversations ?? []) {
+			if (view.palId || this.conversations.has(view.id) || this.removedConversations.has(view.id))
+				continue
+			if (this.projects.has(view.projectId)) continue
+			const updatedAt = Date.parse(view.updatedAt)
+			out.push({
+				id: view.id,
+				runtimeSessionId,
+				projectId: view.projectId,
+				title: view.title,
+				updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+				pinned: view.pinned === true,
+				otherEngine: Boolean(view.harness && view.harness !== 'namzu'),
+			})
+		}
 		return out
 	}
 	/** The projects Export your data lists (paths only): the person's own, not chats or Pals. */
@@ -8014,12 +8039,31 @@ export class Operator {
 		await client.request('namzu/mcp/approve', { servers: shown })
 		return this.mcpServers(projectId)
 	}
+	/** What each window asked to search for last. */
+	private readonly latestSearch = new Map<string, symbol>()
+	/** Engines a search of an older engine holds now, across every search, and who waits for one. */
+	private searchEngines = 0
+	private readonly searchWaiting: (() => void)[] = []
+	private async searchTurn(work: () => Promise<void>): Promise<void> {
+		while (this.searchEngines >= SEARCH_ENGINES_AT_ONCE)
+			await new Promise<void>((resolve) => this.searchWaiting.push(resolve))
+		this.searchEngines += 1
+		try {
+			await work()
+		} finally {
+			this.searchEngines -= 1
+			this.searchWaiting.shift()?.()
+		}
+	}
 	/**
 	 * Conversations whose replies or tool output contain `query`, from every ready project the engine
 	 * can search. The text and the excerpts only pass through; nothing here records them.
 	 */
-	async searchConversations(query: unknown): Promise<ConversationSearchHit[]> {
+	async searchConversations(query: unknown, by = ''): Promise<ConversationSearchHit[]> {
 		if (typeof query !== 'string') throw new Error('Search for some text.')
+		// The window that asks again no longer reads the answer to what it asked before.
+		const asking = Symbol('search')
+		this.latestSearch.set(by, asking)
 		const text = query.trim()
 		if (text.length < 2 || text.length > 200) return []
 		const searchable = [...this.projects.values()].filter(
@@ -8029,6 +8073,7 @@ export class Operator {
 		const elsewhere = await this.searchFolders(
 			searchable.filter((project) => project.client.isSleeping?.()),
 			text,
+			() => this.latestSearch.get(by) !== asking,
 		)
 		const searched = searchable.filter(
 			(project) =>
@@ -8109,7 +8154,6 @@ export class Operator {
 		for (const group of result?.folders ?? []) {
 			const project = byPath.get(String(group?.folder))
 			if (!project || this.projects.get(project.view.id) !== project) continue
-			let moved = false
 			for (const row of group.rows ?? []) {
 				const session = this.runtimeSession(project, String(row?.id))
 				const at = row?.updatedAt
@@ -8117,12 +8161,14 @@ export class Operator {
 				session.view.updatedAt = at
 				const listed = project.conversationCatalogue?.get(session.view.id)
 				if (listed) listed.updatedAt = at
-				moved = true
+				changed = true
+				// The window holds the list it drew already: each row that moved is told to it.
+				this.emit({
+					kind: 'conversation-updated',
+					sessionId: session.view.id,
+					view: this.displayConversation(session.view),
+				})
 			}
-			if (!moved) continue
-			changed = true
-			// The window lists the project again and draws the dates.
-			this.emit({ kind: 'connection', project: { ...project.view } })
 		}
 		if (changed) this.persistDesktopSoon()
 	}
@@ -8141,11 +8187,12 @@ export class Operator {
 	private async searchFolders(
 		projects: Project[],
 		query: string,
+		superseded: () => boolean,
 	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
 		const nothing = { asked: new Set<string>(), failed: new Set<string>(), hits: [] }
 		if (!projects.length) return nothing
 		const reader = await this.folderReader()
-		if (!reader) return this.searchInTurns(projects, query)
+		if (!reader) return this.searchInTurns(projects, query, superseded)
 		const byPath = new Map(projects.map((project) => [project.view.path, project.view.id]))
 		const asked = new Set(byPath.values())
 		try {
@@ -8173,14 +8220,17 @@ export class Operator {
 	private async searchInTurns(
 		projects: Project[],
 		query: string,
+		superseded: () => boolean,
 	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
 		const asked = new Set<string>()
 		const failed = new Set<string>()
 		const hits: ConversationSearchHit[] = []
-		for (let at = 0; at < projects.length && !this.closing; at += SEARCH_ENGINES_AT_ONCE)
-			await Promise.all(
-				projects.slice(at, at + SEARCH_ENGINES_AT_ONCE).map(async ({ view, client }) => {
-					asked.add(view.id)
+		await Promise.all(
+			projects.map(({ view, client }) => {
+				// Named as asked at once: a search that no longer matters starts nothing for it.
+				asked.add(view.id)
+				return this.searchTurn(async () => {
+					if (this.closing || superseded()) return
 					try {
 						await this.awaken([view.id])
 						if (view.status !== 'ready') failed.add(view.id)
@@ -8198,8 +8248,9 @@ export class Operator {
 						// Refused while anything is at work in it.
 						await this.sleepProject(view.id, 'restored').catch(() => false)
 					}
-				}),
-			)
+				})
+			}),
+		)
 		return { asked, failed, hits }
 	}
 	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
