@@ -387,8 +387,8 @@ export interface ControlBarVoiceApi {
 	onScreenDeniedChanged?(listener: () => void): () => void
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceReady?(): Promise<boolean>
-	/** The connection of the live screen session was lost and a new one is to take over. False when
-	 * voice has ended meanwhile and nothing must be opened again. */
+	/** The connection of a live session was lost and a new one is to take over. False when there is
+	 * nothing that a new one could take over. */
 	screenVoiceLost?(): Promise<boolean>
 	/** The host saw the live screen session end in a way a new one may take over. */
 	onScreenVoiceLost?(listener: () => void): () => void

@@ -406,8 +406,9 @@ interface Panel {
 	/** The live screen session whose renderer was told it is listening. Only that one is replaced
 	 * when its connection is lost. */
 	sharedReady?: ScreenVoice
-	/** A live screen session was lost and its successor is not listening yet. */
-	reconnect?: { sessionId?: string }
+	/** A live session was lost and its successor is not listening yet. `plan` is a subscription voice
+	 * without a screen, with what was said in it. */
+	reconnect?: { sessionId?: string; plan?: { said: string[] } }
 	/** The screen the engine holds for the live session, until it is told that the session ended. */
 	liveScreen?: { readonly sessionId: string; readonly screenId: string }
 	/** What a successor is told about the sessions before it. */
@@ -431,6 +432,8 @@ interface Panel {
 		input: PlanVoiceInput
 		replies: PlanVoiceReplies
 		connected: boolean
+		/** The last things said, for a successor when the connection is lost. */
+		said: string[]
 	}
 	projectId: string
 	source?: string
@@ -719,6 +722,7 @@ export class ControlBar {
 		// The renderer lost the connection. Nothing of the lost session may run from here on.
 		call('screen-voice-lost', (p) => {
 			if (p.shared && (p.sharedReady === p.shared || p.reconnect)) this.suspendVoice(p)
+			else if (p.plan && (p.plan.connected || p.reconnect)) this.suspendPlan(p)
 			return !!p.reconnect
 		})
 		call('screen-voice-ask', (p, text) => {
@@ -1094,6 +1098,17 @@ export class ControlBar {
 		p.sharedReady = undefined
 		p.sharedTaskTarget = undefined
 		p.voiceDiagnostics = undefined
+		this.showState(p, p.session.state)
+	}
+
+	/** As `suspendVoice`, for a subscription voice without a screen. */
+	private suspendPlan(p: Panel) {
+		const plan = p.plan
+		if (!plan) return
+		p.reconnect = { plan: { said: plan.said } }
+		p.plan = undefined
+		plan.replies.close()
+		plan.server.close()
 		this.showState(p, p.session.state)
 	}
 
@@ -2058,8 +2073,10 @@ export class ControlBar {
 	}
 	/** Remote voice is explicitly chosen for this bar. It does not read the local speech model. */
 	private async connectPlan(p: Panel, sdp: unknown, confirmed: unknown, language: string) {
-		if (!p.window.isFocused()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
-		if (p.voice.active || p.plan || p.shared || p.reconnect)
+		// A successor comes while the person works elsewhere: it needs no focus of the bar.
+		const lost = p.reconnect?.plan
+		if (!lost && !p.window.isFocused()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
+		if (p.voice.active || p.plan || p.shared || (p.reconnect && !lost))
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		if (
 			confirmed !== true ||
@@ -2069,14 +2086,22 @@ export class ControlBar {
 			!p.window.isVisible()
 		)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
-		this.cancelVoice(p)
+		if (!lost) this.cancelVoice(p)
 		p.session.prepare()
+		const said = lost?.said ?? []
+		const note = (who: string, text: string) => {
+			said.push(`${who}: ${text.replace(/\s+/gu, ' ').slice(0, 300)}`)
+			if (said.length > 6) said.shift()
+		}
 		const input = new PlanVoiceInput(
 			(final = false) => {
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:plan-progress', final === true)
 			},
-			(text, review) => this.transcript(p, text, review),
+			(text, review) => {
+				note('Person', text)
+				return this.transcript(p, text, review)
+			},
 			language,
 			() => this.spokenStop(p),
 		)
@@ -2086,8 +2111,14 @@ export class ControlBar {
 			(text) => p.session.answers.add(text),
 		)
 		const server = new PlanVoiceServer({
-			failed: (message) => {
+			failed: (message, dropped) => {
 				if (p.plan?.server !== server) return
+				// A connection that dropped is replaced by the renderer.
+				if (dropped && p.plan.connected && !p.window.isDestroyed()) {
+					this.suspendPlan(p)
+					p.window.webContents.send('control-bar:screen-voice-lost')
+					return
+				}
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:voice-failed', message)
 			},
@@ -2106,13 +2137,14 @@ export class ControlBar {
 				}
 			},
 			reply: (text) => {
-				if (this.panel === p && p.plan?.server === server && p.plan.connected && p.visible)
-					replies.reply(text)
+				if (this.panel !== p || p.plan?.server !== server || !p.plan.connected || !p.visible) return
+				note('Assistant', text)
+				replies.reply(text)
 			},
 		})
-		p.plan = { input, server, replies, connected: false }
+		p.plan = { input, server, replies, connected: false, said }
 		try {
-			const answer = await server.start(sdp, language)
+			const answer = await server.start(sdp, language, said)
 			if (
 				this.panel !== p ||
 				p.plan?.server !== server ||
@@ -2123,12 +2155,19 @@ export class ControlBar {
 			)
 				throw new Error()
 			p.plan.connected = true
+			p.reconnect = undefined
 			p.session.prepare()
 			return answer
 		} catch (error) {
-			if (p.plan?.server === server) this.cancelVoice(p)
 			const known =
 				error instanceof Error && Object.values(BAR_VOICE_MESSAGES).find((m) => m === error.message)
+			if (p.plan?.server === server) {
+				// An attempt to reconnect may be followed by another; a refusal ends voice.
+				const refused =
+					known === BAR_VOICE_MESSAGES.planAccount || known === BAR_VOICE_MESSAGES.planCodex
+				if (p.reconnect && !refused) this.suspendPlan(p)
+				else this.cancelVoice(p)
+			}
 			throw new ExpectedHostAnswer(known || BAR_VOICE_MESSAGES.plan)
 		}
 	}
@@ -2692,7 +2731,7 @@ export class ControlBar {
 				panel.visible &&
 				win.isVisible() &&
 				((voice.active && accepted()) ||
-					(!!panel.plan?.connected && this.options.continuous()) ||
+					((!!panel.plan?.connected || !!panel.reconnect?.plan) && this.options.continuous()) ||
 					((!!panel.shared?.signaled || !!panel.reconnect) && this.canShare(panel))),
 		}
 		if (process.platform === 'darwin') {

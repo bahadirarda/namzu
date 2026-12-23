@@ -60,6 +60,8 @@ interface CaptureRun {
 	shareScreen: boolean
 	capture?: VoiceCapture
 	peer?: PlanVoicePeer
+	/** A subscription session's way to the service; a new connection goes the same way. */
+	signal?: (offer: string) => Promise<string>
 	screenEvents?: AbortController
 	feedback?: ScreenVoiceFeedback
 	hostStarted: boolean
@@ -202,6 +204,7 @@ const FINAL_REFUSALS: readonly string[] = [
 	messages.consent,
 	messages.setup,
 	messages.screenAccess,
+	messages.planCodex,
 ]
 
 /** Why the shared display can no longer serve a new connection. A microphone that went away is
@@ -317,7 +320,7 @@ export class ControlBarVoiceController {
 			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
 		const unsubscribeLost = this.api.onScreenVoiceLost?.(() => {
-			if (this.current?.shareScreen) this.lose(this.current)
+			if (this.current) this.lose(this.current)
 		})
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
@@ -646,10 +649,10 @@ export class ControlBarVoiceController {
 		}
 	}
 
-	/** The connection of a live screen session was lost. The display and the microphone stay as the
+	/** The connection of a live session was lost. The microphone, and a shared display, stay as the
 	 * person chose them, nothing is sent from them, and a new session is opened after a wait. */
 	private lose(run: CaptureRun): void {
-		if (run !== this.current || !run.shareScreen || run.waiting) return
+		if (run !== this.current || !run.signal || run.waiting) return
 		if (!run.established && !run.attempts) {
 			this.fail(run, messages.planTransport)
 			return
@@ -707,7 +710,7 @@ export class ControlBarVoiceController {
 	}
 
 	private async reconnect(run: CaptureRun): Promise<void> {
-		const signal = this.api.screenVoiceStart
+		const signal = run.signal
 		if (run !== this.current || !signal) return
 		const gone = sourceLost(run)
 		if (gone) return this.fail(run, gone)
@@ -1056,16 +1059,12 @@ export class ControlBarVoiceController {
 				if (turn) return screenEvent?.(event, turn)
 				return screenEvent?.(event)
 			},
-			...(screen
-				? {
-						retain: {
-							...(run.microphone ? { microphone: run.microphone } : {}),
-							captured: (microphone: MediaStream) => {
-								run.microphone = microphone
-							},
-						},
-					}
-				: {}),
+			retain: {
+				...(run.microphone ? { microphone: run.microphone } : {}),
+				captured: (microphone: MediaStream) => {
+					run.microphone = microphone
+				},
+			},
 			failed: (reason) => {
 				if (!reason && run.peer?.recoverable && (run.established || run.attempts))
 					return this.lose(run)
@@ -1126,6 +1125,9 @@ export class ControlBarVoiceController {
 		if (this.current !== run || run.generation !== generation) return
 		run.listening = true
 		if (run.screenEvents) return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
+		run.established = true
+		run.listeningSince = performance.now()
+		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		this.listen(run)
 	}
 
@@ -1283,6 +1285,7 @@ export class ControlBarVoiceController {
 					if (this.current !== run) return
 				}
 				run.screen = screen
+				run.signal = signal
 				return await this.connectPeer(run, signal)
 			}
 			run.hostStarted = true

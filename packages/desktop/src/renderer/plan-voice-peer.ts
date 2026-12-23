@@ -2126,6 +2126,16 @@ export class PlanVoicePeer {
 				return
 			}
 			const event: unknown = JSON.parse(text)
+			if (
+				event &&
+				typeof event === 'object' &&
+				'type' in event &&
+				event.type === 'session.closed'
+			) {
+				// Only an expired or server-closed session may be followed by a new one.
+				const reason = 'reason' in event ? event.reason : undefined
+				if (reason !== 'expired' && reason !== 'server_closed') this.refused = true
+			}
 			if (this.screen) {
 				if (
 					!event ||
@@ -2137,11 +2147,6 @@ export class PlanVoicePeer {
 				) {
 					this.broken()
 					return
-				}
-				if (event.type === 'session.closed') {
-					// Only an expired or server-closed session may be followed by a new one.
-					const reason = 'reason' in event ? event.reason : undefined
-					if (reason !== 'expired' && reason !== 'server_closed') this.refused = true
 				}
 				if (SCREEN_TERMINAL_EVENTS.has(event.type)) {
 					this.clickReceipts = undefined

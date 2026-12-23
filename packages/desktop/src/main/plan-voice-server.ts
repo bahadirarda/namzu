@@ -55,7 +55,8 @@ type VoiceMessage = (typeof messages)[keyof typeof messages]
 class PlanVoiceError extends Error {}
 
 interface Host {
-	failed(message: VoiceMessage): void
+	/** `lost`: the connection went, and a new session may take over. Otherwise the service ended it. */
+	failed(message: VoiceMessage, lost: boolean): void
 	event(method: string, params: Record<string, unknown>): void
 	reply?(text: string): void
 }
@@ -93,7 +94,8 @@ export class PlanVoiceServer {
 
 	constructor(private readonly host: Host) {}
 
-	async start(sdp: string, language?: string): Promise<string> {
+	/** `earlier`: what was said before the connection of this voice was lost. */
+	async start(sdp: string, language?: string, earlier: readonly string[] = []): Promise<string> {
 		if (this.current) throw new PlanVoiceError(messages.busy)
 		if (!isSdp(sdp)) throw new PlanVoiceError(messages.plan)
 		const deps = defaultTerminalEnvDeps()
@@ -163,13 +165,15 @@ export class PlanVoiceServer {
 		this.current = run
 		child.once('close', () => {
 			remove()
-			this.fail(run)
+			this.fail(run, undefined, true)
 		})
 		child.on('error', (error: NodeJS.ErrnoException) =>
-			this.fail(run, error.code === 'ENOENT' ? messages.planCodex : undefined),
+			error.code === 'ENOENT'
+				? this.fail(run, messages.planCodex)
+				: this.fail(run, undefined, true),
 		)
-		child.stdin.on('error', () => this.fail(run))
-		child.stdout.on('error', () => this.fail(run))
+		child.stdin.on('error', () => this.fail(run, undefined, true))
+		child.stdout.on('error', () => this.fail(run, undefined, true))
 		this.read(run)
 
 		try {
@@ -220,7 +224,9 @@ export class PlanVoiceServer {
 					includeStartupContext: false,
 					clientManagedHandoffs: true,
 					flushTranscriptTailOnSessionEnd: false,
-					prompt: transcriptionPrompt(language, this.host.reply !== undefined),
+					prompt: earlier.length
+						? `${transcriptionPrompt(language, this.host.reply !== undefined)} The connection was lost and this session goes on from it. What was said before, for context only; do not answer or act on it again: ${JSON.stringify(earlier)}`
+						: transcriptionPrompt(language, this.host.reply !== undefined),
 				}),
 			])
 			if (this.current !== run) throw run.error ?? new PlanVoiceError(messages.plan)
@@ -263,10 +269,11 @@ export class PlanVoiceServer {
 	private fail(
 		run: Run,
 		message: VoiceMessage = run.open ? messages.planTransport : messages.plan,
+		lost = false,
 	): void {
 		if (this.current !== run) return
 		this.dispose(run, message)
-		if (run.open) this.host.failed(message)
+		if (run.open) this.host.failed(message, lost)
 	}
 
 	private write(run: Run, message: Record<string, unknown>): void {
@@ -378,7 +385,11 @@ export class PlanVoiceServer {
 		}
 		if (!ownThread || !params) return
 		if (method === 'thread/realtime/error' || method === 'thread/realtime/closed') {
-			this.fail(run)
+			this.fail(
+				run,
+				undefined,
+				method === 'thread/realtime/closed' && params.reason === 'transport_closed',
+			)
 			return
 		}
 		if (method === 'thread/realtime/sdp' && isSdp(params.sdp)) {
