@@ -184,6 +184,10 @@ type NativeMessage = {
 	stopReason?: MessageStopReason
 }
 
+function isThought(type: string): boolean {
+	return type === 'thinking' || type === 'redacted_thinking'
+}
+
 function messageReason(value: unknown): MessageStopReason | undefined {
 	const reasons: readonly MessageStopReason[] = [
 		'end_turn',
@@ -355,7 +359,9 @@ export class ClaudeTurnProjection {
 				block.input = claudeJson(raw.input ?? {})
 			}
 			message.blocks.set(index as number, block)
-			if (type === 'thinking')
+			// A thought the service redacted is still a thought. It has no text here,
+			// and what it carries in place of text is never read.
+			if (isThought(type))
 				this.event({
 					...this.turn,
 					kind: 'reasoning',
@@ -409,7 +415,7 @@ export class ClaudeTurnProjection {
 				throw new Error('The native message is too large.')
 		} else if (event.type === 'content_block_stop') {
 			block.completed = true
-			if (block.type === 'thinking') this.reasoning(message, index as number, block)
+			if (isThought(block.type)) this.reasoning(message, index as number, block)
 			// Completed AssistantMessage blocks supply authoritative tool inputs.
 			// Permission callbacks can arrive separately before that block.
 		}

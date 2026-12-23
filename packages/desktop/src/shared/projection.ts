@@ -1250,14 +1250,19 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	if (event.kind === 'activity') {
 		if (!thread.running || thread.stopReason !== undefined) return thread
+		const dropped = event.phase === 'attempt-dropped'
 		return {
-			...thread,
+			// What a thrown-away attempt showed goes with it, and a wait it was in is over.
+			...(dropped ? { ...abandonedAttempt(thread, false), providerWait: undefined } : thread),
 			activity: {
 				phase: event.phase,
 				at: event.at,
 				...(event.line ? { line: event.line } : {}),
 			},
-			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
+			...(event.phase === 'model' || dropped
+				? { activeReasoningId: undefined, responding: false }
+				: {}),
+			...(event.phase === 'tool-input' ? { activeReasoningId: undefined } : {}),
 		}
 	}
 	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }

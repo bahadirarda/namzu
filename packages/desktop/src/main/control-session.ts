@@ -182,6 +182,8 @@ const activitySteps = {
 	'computer-paused': 'Paused for you',
 	preparing: 'Preparing…',
 	model: 'Working…',
+	'tool-input': 'Preparing…',
+	'attempt-dropped': 'Working…',
 } satisfies Record<Extract<DesktopEvent, { kind: 'activity' }>['phase'], string>
 
 /** One panel owns a single private session. Opening the panel does not start a model. */

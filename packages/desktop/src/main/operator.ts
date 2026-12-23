@@ -14802,7 +14802,9 @@ export class Operator {
 				(phase === 'model' ||
 					phase === 'computer-start' ||
 					phase === 'computer-paused' ||
-					phase === 'preparing')
+					phase === 'preparing' ||
+					phase === 'tool-input' ||
+					phase === 'attempt-dropped')
 			)
 				this.emit({
 					kind: 'activity',
