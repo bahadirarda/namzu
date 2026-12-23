@@ -4,7 +4,9 @@
 "@namzu/desktop": patch
 ---
 
-Stopping a reply now ends the shell command it was running. Before, an interrupt in the terminal (`Esc`, `Ctrl+C`, `SIGINT` to a headless run) moved that `bash` or `powershell` command to a background job and it kept running. To keep a long command alive, start it with `run_in_background`, or move it there while it runs (`Ctrl+B` in the terminal, `foreground.background()` in the SDK). A command that passes its time limit is still moved to the background. In the SDK, `execHostShell` still takes `adoptOnInterrupt: true` for your own calls; the two built-in tools no longer set it and have no option to turn it back on.
+**What breaks:** stopping a reply now ends the `bash` or `powershell` command it was running. Before, an interrupt (`Esc`, `Ctrl+C`, `SIGINT` to a headless run) moved that command to a background job and it kept running.
+
+**To keep a long command alive:** start it with `run_in_background`, or move it to the background while it runs (`Ctrl+B` in the terminal, `foreground.background()` in the SDK). In the SDK, your own `execHostShell` calls can still pass `adoptOnInterrupt: true`; the two built-in tools no longer set it and have no option to turn it back on. A command that passes its time limit is still moved to the background.
 
 In the terminal, one `Esc` now stops the running reply or `!` command:
 

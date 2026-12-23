@@ -2,9 +2,9 @@
 '@namzu/cli': major
 ---
 
-Signing in to Claude or ChatGPT at a local terminal now finishes by itself: approve in the browser and Namzu continues.
+**Changed default:** signing in to Claude or ChatGPT at a local terminal now opens the browser and finishes by itself, instead of asking you to copy a code.
 
-**Changed default.**
+**To sign in with a code as before:** press `tab` on the sign-in screen, or run `namzu auth login claude --no-browser` or `namzu auth login codex --no-browser`.
 
 - ChatGPT: before, you copied a one-time code into the web page. Now the browser opens ChatGPT's sign-in page and returns to Namzu, on port 1455 or 1457. The one-time code is one key away (tab on the sign-in screen, `c` then enter in `namzu auth login codex`) and is still what you get over SSH, without a terminal, with `--no-browser`, and when no browser can be started.
 - Claude: before, Claude showed a code that you pasted back. Now the browser returns to Namzu on a local port. The code page is one key away in the same way, and is still what you get over SSH, without a terminal, with `--no-browser`, and when no browser can be started.
