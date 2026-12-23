@@ -12,6 +12,7 @@ import { CheckIcon } from './icons.js'
 import { middleEllipsis } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { threadNamed, useThreadRows } from './thread-rows-store.js'
+import { transcriptOutcome } from './transcript-layout.js'
 import { Button } from './ui/button.js'
 import './project-threads-panel.css'
 import './thread-cards.css'
@@ -39,8 +40,9 @@ export function startedThreads(
 }
 
 /**
- * The one thread the turn of this message started, by its name: undefined while that is not known
- * yet, null when there is none to open (two or more, a stopped turn, or one that ended without).
+ * The one thread the turn of this message started, by its name: undefined until that turn has ended
+ * well, since it may still start another; null when there is none to open (none, two or more, or a
+ * turn that was stopped or failed).
  */
 export function threadStartedBy(
 	thread: Pick<ThreadState, 'messages' | 'timeline' | 'tools' | 'turns' | 'turn'>,
@@ -57,10 +59,10 @@ export function threadStartedBy(
 		).map((started) => started.name),
 	)
 	const end = thread.turns[asked.turn]?.stopReason
-	if (names.size > 1 || end === 'cancelled') return null
+	if (names.size > 1) return null
+	if (end === undefined) return thread.turn > asked.turn ? null : undefined
 	const [name] = names
-	if (name !== undefined) return name
-	return end !== undefined || thread.turn > asked.turn ? null : undefined
+	return transcriptOutcome(end) === 'completed' && name !== undefined ? name : null
 }
 
 /**
@@ -90,8 +92,15 @@ export function AwaitStartedThread({
 		if (name) void refresh()
 	}, [name, refresh])
 	useEffect(() => {
-		// A thread that needs the person is answered in the chat: its card says so.
-		if (name === null || row?.status === 'needs-you') onSettled(undefined)
+		// A thread that needs the person is answered in the chat: its card says so. One that has to
+		// wait has nothing to show, and must not open by itself long after the press.
+		if (
+			name === null ||
+			row?.status === 'needs-you' ||
+			row?.status === 'waiting-limit' ||
+			row?.waiting
+		)
+			onSettled(undefined)
 		else if (row?.openable) onSettled(row)
 	})
 	return null
@@ -152,7 +161,6 @@ function Cards({
 							key={started.name}
 							started={started}
 							row={row}
-							known={known}
 							missing={readFor === count && known && failure === undefined}
 							unread={row !== undefined && threadUnread(row, marks)}
 							resolved={row !== undefined && threadResolved(row, marks)}
@@ -176,7 +184,6 @@ function Cards({
 function Card({
 	started,
 	row,
-	known,
 	missing,
 	unread,
 	resolved,
@@ -185,8 +192,6 @@ function Card({
 }: {
 	started: StartedThread
 	row: ThreadRow | undefined
-	/** The threads have been read at least once. */
-	known: boolean
 	/** The list was read and this thread is not in it. */
 	missing: boolean
 	/** It finished since the person last looked. */
@@ -211,9 +216,9 @@ function Card({
 		state === STATUS_WORDS.working || state === STATUS_WORDS.queued ? undefined : state
 	const atWork =
 		!resolved && (row?.status === 'working' || (row?.status === 'queued' && !row.waiting))
-	// At work, and just started and not read yet, the card keeps one line for the step from the
-	// start, so it does not change height as the steps come.
-	const oneLine = atWork || (!resolved && !row && known && !missing)
+	// At work, and not read yet, the card keeps one line for the step from the start, so it does not
+	// change height as the steps come.
+	const oneLine = atWork || (!resolved && !row && !missing)
 	return (
 		<li
 			className="thread-row thread-card"

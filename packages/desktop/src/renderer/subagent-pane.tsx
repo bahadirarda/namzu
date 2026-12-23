@@ -289,7 +289,7 @@ function TaskBubble({
 			</CollapsibleTrigger>
 			<CollapsiblePanel>
 				<div className="subagent-pane-brief-text">
-					<MessageContent text={threadTask ?? task} markdown settled />
+					<MessageContent text={threadTask ?? task} markdown settled literalHtml />
 				</div>
 			</CollapsiblePanel>
 		</Collapsible>
@@ -355,26 +355,41 @@ export function SubagentPaneView({
 	const others = choices && choices.length > 1 ? choices : undefined
 	const held = [...pages].sort(([a], [b]) => a - b)
 	// Matched while drawing, so the row and its stand-in are never on screen together.
-	const pending = pendingRows(
-		queued,
-		unresolvedSends(
-			sends,
-			held.flatMap(([, page]) => page.messages),
-		),
+	const unresolved = unresolvedSends(
+		sends,
+		held.flatMap(([, page]) => page.messages),
+		first?.threadWords,
 	)
+	const pending = pendingRows(queued, unresolved)
 	const drawn = held.length === 0 && pending ? [[0, UNREAD_PAGE] as const] : held
 	const lastOffset = drawn.at(-1)?.[0]
 	// Enter brings the end into view, where the message stands.
 	const body = useRef<HTMLDivElement>(null)
 	const written = sends.at(-1)?.id ?? 0
 	const followed = useRef(0)
+	// Whether the person is still at the end Enter took them to.
+	const atEnd = useRef(false)
 	useLayoutEffect(() => {
 		// A refused message leaving the list moves nothing.
 		if (written <= followed.current) return
 		followed.current = written
 		const node = body.current
 		if (node) node.scrollTop = node.scrollHeight
+		atEnd.current = true
 	}, [written])
+	// Its row and the reply are written at the transcript's end: while it has none, the pages are
+	// followed there.
+	const next = unresolved.length > 0 ? last?.nextCursor : undefined
+	const sought = useRef<number | undefined>(undefined)
+	useEffect(() => {
+		if (next === undefined || next === cursor) return
+		sought.current = next
+		setCursor(next)
+	}, [next, cursor, setCursor])
+	useLayoutEffect(() => {
+		const node = body.current
+		if (node && atEnd.current && lastOffset === sought.current) node.scrollTop = node.scrollHeight
+	}, [lastOffset])
 
 	return (
 		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
@@ -456,7 +471,14 @@ export function SubagentPaneView({
 					<XIcon aria-hidden="true" />
 				</Button>
 			</header>
-			<div className="subagent-pane-body" ref={body}>
+			<div
+				className="subagent-pane-body"
+				ref={body}
+				onScroll={(event) => {
+					const node = event.currentTarget
+					atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24
+				}}
+			>
 				{error && <p role="alert">Could not read this subagent’s work.</p>}
 				{pages.size === 0 && !error && <p>Loading…</p>}
 				{first?.task && (

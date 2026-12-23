@@ -814,15 +814,17 @@ function LiveStatus({
 	const waiting = phase !== 'idle' && thread.providerWait !== undefined
 	// A wait for the provider is never hidden behind a step's name.
 	const hidden = visuallyHidden && !waiting
-	// With no work header above it, a running action is named in the status itself.
+	// The running action is named here even under a work header: the header is silent to a screen
+	// reader, so this row says its words, out of sight.
 	const step =
-		phase === 'tools' && !hidden
+		phase === 'tools'
 			? liveStep(
 					thread,
 					thread.timeline.filter((entry) => entry.turn === thread.turn),
 				)
 			: undefined
-	const indicator = liveIndicator(thread, { step, slow, now, provider })
+	const stage = hidden ? liveStatus(thread).stage?.text : undefined
+	const indicator = liveIndicator(thread, { step, stage, slow, now, provider })
 	const words = useStepDwell(indicator.words, indicator.step === true, `${thread.turn}`)
 	const total =
 		sentAt !== undefined ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
@@ -847,7 +849,7 @@ function LiveStatus({
 		<output
 			ref={ref}
 			className={`working${shown.mark === 'waiting' ? ' waiting' : ''}${waiting ? ' working-wait' : ''}${hidden ? ' transcript-status-only' : ''}`}
-			aria-live={indicator.present && !hidden ? 'polite' : 'off'}
+			aria-live={indicator.present ? 'polite' : 'off'}
 			aria-hidden={!indicator.present}
 			inert={!indicator.present}
 			data-words={shown.words ? '' : undefined}

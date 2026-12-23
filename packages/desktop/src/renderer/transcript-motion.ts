@@ -677,6 +677,12 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 			const own = new Set<string>()
 			const now = Date.now()
 			const sent: { key: string; id: string }[] = []
+			// Read once, and only for an update that has something of the person's to move.
+			let timing: ReturnType<typeof motionOptions> | undefined
+			const pop = () => {
+				timing ??= motionOptions(node, 'pop')
+				return timing
+			}
 			for (const entry of entries) {
 				if (entry.kind !== 'message') continue
 				const message = thread.messages[entry.index]
@@ -684,7 +690,16 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				const key = transcriptEntryKey(entry)
 				own.add(key)
 				const id = message.messageId
-				if (id && !settled.has(id) && record.has(id)) sent.push({ key, id })
+				const kept = id ? record.get(id) : undefined
+				if (!id || !kept || settled.has(id)) continue
+				// One whose moment has passed is never looked for again.
+				if (
+					kept.started === undefined
+						? now - kept.at > LATE_FOR_POP_MS
+						: now - kept.started >= pop().duration
+				)
+					settled.add(id)
+				else sent.push({ key, id })
 			}
 			for (const key of own) added.delete(key)
 			if (!added.size && !sent.length) return
@@ -695,16 +710,11 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				const row = rows.get(key)
 				const kept = record.get(id)
 				if (!row?.animate || !kept) continue
-				const timing = motionOptions(node, 'pop')
 				// The blank page that becomes the conversation takes the movement up where it was.
 				const elapsed = kept.started === undefined ? 0 : now - kept.started
-				if (
-					kept.started === undefined ? now - kept.at > LATE_FOR_POP_MS : elapsed >= timing.duration
-				)
-					continue
 				kept.started ??= now
 				settled.add(id)
-				const effect = run(row, sentMessageFrames, timing, 'namzu-transcript-sent')
+				const effect = run(row, sentMessageFrames, pop(), 'namzu-transcript-sent')
 				effect.currentTime = elapsed
 			}
 			for (const key of added) {

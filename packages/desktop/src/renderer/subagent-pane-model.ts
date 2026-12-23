@@ -78,6 +78,8 @@ export interface PaneSend {
 	sentAt: number
 	/** The rows already read at Enter: none of them can be this message. */
 	known: ReadonlySet<string>
+	/** The words a brief already carried at Enter. */
+	carried?: string | undefined
 	/** The whole transcript had been read at Enter, so a new row without a time is newer than it. */
 	whole: boolean
 	/** `queued` once the engine has taken it. */
@@ -97,9 +99,11 @@ export function paneSend(
 	const last = pages.size > 0 ? pages.get(Math.max(...pages.keys())) : undefined
 	return {
 		id,
-		text: text.slice(0, ROW_TEXT_MAX),
+		// As the engine writes it in the row: trimmed, then cut.
+		text: text.trim().slice(0, ROW_TEXT_MAX),
 		sentAt,
 		known,
+		carried: pages.get(0)?.threadWords,
 		whole: pages.has(0) && last !== undefined && last.nextCursor === undefined,
 		state: 'sending',
 	}
@@ -107,21 +111,24 @@ export function paneSend(
 
 /**
  * The messages whose row has not been read. Oldest first, each takes at most one row of the person's
- * that is new since its Enter, holds its words and is not another's, so an older page or a longer
- * line of someone else's clears nothing, and the same words sent twice need two rows.
+ * that is new since its Enter, is exactly its words and is not another's, so an older page or a
+ * longer line of someone else's clears nothing, and the same words sent twice need two rows. A
+ * closed thread carries the words on in its new brief (`carried`), where they have no row.
  */
 export function unresolvedSends(
 	sends: readonly PaneSend[],
 	rows: readonly ChatMessage[],
+	carried?: string,
 ): PaneSend[] {
 	const taken = new Set<number>()
 	return sends.filter((send) => {
+		if (send.text === carried && send.carried !== carried) return false
 		const found = rows.findIndex(
 			(row, index) =>
 				!taken.has(index) &&
 				row.role === 'user' &&
 				!(row.messageId && send.known.has(row.messageId)) &&
-				row.text.includes(send.text) &&
+				row.text === send.text &&
 				(row.time ? row.time.at >= send.sentAt : send.whole),
 		)
 		if (found < 0) return true
@@ -160,18 +167,20 @@ export function steady(
  */
 export function asWorking(thread: ThreadState, startedAt?: number): ThreadState {
 	const current = thread.turns[thread.turn]
-	const turns = current
-		? {
-				...thread.turns,
-				[thread.turn]: {
-					...current,
-					stopReason: undefined,
-					reason: undefined,
-					error: undefined,
-					startedAt,
-				},
-			}
-		: thread.turns
+	// A later page can hold no message that opened a turn: the clock still has its start.
+	const turns =
+		current || startedAt !== undefined
+			? {
+					...thread.turns,
+					[thread.turn]: {
+						...current,
+						stopReason: undefined,
+						reason: undefined,
+						error: undefined,
+						startedAt,
+					},
+				}
+			: thread.turns
 	return {
 		...thread,
 		running: true,

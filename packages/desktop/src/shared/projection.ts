@@ -562,7 +562,11 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 	}
 }
 /** An edited message took the place of the one before it: that exchange leaves the transcript. */
-function replaceExchange(thread: ThreadState, messageId: string, byMessageId: string): ThreadState {
+export function replaceExchange(
+	thread: ThreadState,
+	messageId: string,
+	byMessageId: string,
+): ThreadState {
 	const turnOf = (id: string) => {
 		const index = thread.messages.findIndex(
 			(message) => message.role === 'user' && message.messageId === id,

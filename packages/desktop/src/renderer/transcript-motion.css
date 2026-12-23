@@ -331,6 +331,11 @@
 	overflow-clip-margin: 8px;
 }
 
+/* A sent picture arrives with its message: one drawn again must not fade in a second time. */
+.normal-transcript .message.user .attachment-item {
+	animation: none;
+}
+
 /* A message on its way: quieter and breathing until the app has accepted it. */
 .normal-transcript .message.user.sending > .message-bubble {
 	color: var(--muted-foreground);

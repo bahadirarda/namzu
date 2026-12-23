@@ -3,7 +3,12 @@
  * will keep, under an id of its own that the engine then uses for the message.
  */
 
-import { type ThreadState, type TurnState, withoutUnsent } from '../shared/projection.js'
+import {
+	type ThreadState,
+	type TurnState,
+	replaceExchange,
+	withoutUnsent,
+} from '../shared/projection.js'
 import type { AttachmentView, ChatMessage } from '../shared/protocol.js'
 import { type PasteRange, confirmedRanges } from './paste-ranges.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
@@ -42,22 +47,39 @@ export interface SentRecord {
 	at: number
 	/** When a transcript first drew its row and began the movement. */
 	started?: number
+	/** The message it takes the place of. */
+	replaces?: string
+	/** Stopped, refused or kept waiting: the reply's time no longer counts from this press. */
+	retired?: true
 }
 
-/** The newest sends of this window, by the id their message has: `live:<id>`. */
+/** The sends of this window, by the id their message has: `live:<id>`. */
 export type SendRecord = Map<string, SentRecord>
 
 export const sentMessages: SendRecord = new Map()
 
-/** Only a send just made is recorded: a retry, a saved history and a redraw move nothing. */
-const SENT_KEPT = 8
+/**
+ * Only a send just made is recorded: a retry, a saved history and a redraw move nothing. A record
+ * stays as long as the window, so a time once shown does not change when more messages are sent.
+ */
+export function recordSent(
+	id: string,
+	at: number,
+	replaces?: string,
+	record: SendRecord = sentMessages,
+): void {
+	record.set(`live:${id}`, { at, ...(replaces ? { replaces } : {}) })
+}
 
-export function recordSent(id: string, at: number, record: SendRecord = sentMessages): void {
-	record.set(`live:${id}`, { at })
-	for (const key of record.keys()) {
-		if (record.size <= SENT_KEPT) break
-		record.delete(key)
-	}
+/** The wait since this press was not work: a later try counts from its own start. */
+export function retireSent(id: string, record: SendRecord = sentMessages): void {
+	const sent = record.get(`live:${id}`)
+	if (sent) sent.retired = true
+}
+
+/** The edit was cancelled: what was written as its replacement now only follows the message. */
+export function keepEarlier(messageId: string, record: SendRecord = sentMessages): void {
+	for (const sent of record.values()) if (sent.replaces === messageId) sent.replaces = undefined
 }
 
 /** One object per turn and time, so a redraw of an unchanged turn stays unchanged. */
@@ -65,8 +87,7 @@ const counted = new WeakMap<TurnState, TurnState>()
 
 /**
  * The turns of the recorded sends counted from the press that asked for them, not from when the app
- * took the message. It holds as long as the record does, so a time once shown does not change when
- * the next message is sent.
+ * took the message.
  */
 function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
 	let turns: ThreadState['turns'] | undefined
@@ -76,9 +97,11 @@ function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
 		if (entry?.kind !== 'message') continue
 		const message = thread.messages[entry.index]
 		if (message?.role !== 'user' || !message.messageId) continue
-		const at = record.get(message.messageId)?.at
-		if (at === undefined) continue
+		const sent = record.get(message.messageId)
+		if (!sent) continue
 		left--
+		if (sent.retired) continue
+		const { at } = sent
 		const turn = thread.turns[entry.turn]
 		// A turn tried again counts from the retry.
 		if (turn?.startedAt === undefined || turn.retried || at >= turn.startedAt) continue
@@ -91,6 +114,34 @@ function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
 		turns[entry.turn] = shown
 	}
 	return turns ? { ...thread, turns } : thread
+}
+
+/**
+ * An edited message stands where it will: the exchange it replaces is left out from Enter until the
+ * app says it is gone, and is back should the message not be taken.
+ */
+function inPlaceOfReplaced(
+	view: ThreadState,
+	thread: ThreadState,
+	record: SendRecord,
+): ThreadState {
+	let shown = view
+	for (const [named, { replaces }] of record) {
+		if (!replaces) continue
+		const index = shown.messages.findIndex((message) => message.messageId === named)
+		const own = shown.messages[index]
+		if (!own || own.unsent) continue
+		// Still on its way, or the reply to it is being written.
+		const turn = shown.timeline.find(
+			(entry) => entry.kind === 'message' && entry.index === index,
+		)?.turn
+		if (
+			own.sending ||
+			(thread.running && turn === thread.turn && !thread.turns[thread.turn]?.retried)
+		)
+			shown = replaceExchange(shown, replaces, named)
+	}
+	return shown
 }
 
 /** Whether the conversation itself shows this message now, sent or waiting. */
@@ -168,7 +219,7 @@ export function withSent(
 			],
 		}
 	}
-	return view
+	return inPlaceOfReplaced(view, thread, record)
 }
 
 /** The files of a box that no drawn message is holding. */

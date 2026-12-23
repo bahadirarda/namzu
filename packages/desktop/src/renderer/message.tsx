@@ -352,11 +352,14 @@ export const MarkdownContent = memo(function MarkdownContent({
 	settled = false,
 	document,
 	afterBlock,
+	literalHtml,
 }: {
 	text: string
 	settled?: boolean
 	document?: DocumentOptions
 	afterBlock?: ReadonlyMap<number, ReactNode>
+	/** Show markup written in the text instead of leaving it out. */
+	literalHtml?: boolean
 }) {
 	const [handle] = useState(() => PreviewCardCreateHandle<LinkPreviewPayload>())
 	// A reply that is still streaming is shown at most every 50 ms; a settled one at once.
@@ -365,7 +368,13 @@ export const MarkdownContent = memo(function MarkdownContent({
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
-				<MarkdownBody text={shown} document={document} settled={settled} afterBlock={afterBlock} />
+				<MarkdownBody
+					text={shown}
+					document={document}
+					settled={settled}
+					afterBlock={afterBlock}
+					literalHtml={literalHtml}
+				/>
 			</ResolvedRefsContext.Provider>
 			<LinkPreviews handle={handle} />
 		</LinkPreviewContext.Provider>
@@ -435,18 +444,41 @@ function localLinkTransform(url: string, key?: string, node?: { tagName?: string
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Markdown>['remarkPlugins']>
 
+interface MarkupNode {
+	type: string
+	value?: string
+	children?: MarkupNode[]
+}
+
+/** Markup written in a text stays as its characters, where a reply would leave it out. */
+function remarkLiteralHtml() {
+	return (tree: unknown): void => {
+		const remaining = [tree as MarkupNode]
+		for (let node = remaining.pop(); node; node = remaining.pop()) {
+			// Markup that is a block of its own keeps its lines as code; in a sentence it stays words.
+			const flow = ['root', 'blockquote', 'listItem'].includes(node.type)
+			for (const child of node.children ?? []) {
+				if (child.type === 'html') child.type = flow ? 'code' : 'text'
+				else remaining.push(child)
+			}
+		}
+	}
+}
+
 const MarkdownBlock = memo(function MarkdownBlock({
 	text,
 	document,
 	settled,
-}: { text: string; document?: DocumentOptions; settled: boolean }) {
+	literalHtml,
+}: { text: string; document?: DocumentOptions; settled: boolean; literalHtml?: boolean }) {
 	const plugins = useMemo(
 		(): RemarkPlugins => [
 			remarkGfm,
 			...(document ? [remarkFrontmatter] : []),
+			...(literalHtml ? [remarkLiteralHtml] : []),
 			[remarkCodeCopy, { source: text }],
 		],
-		[text, document],
+		[text, document, literalHtml],
 	)
 	const components = useMemo(
 		() => (document ? documentComponents(document) : markdownComponents),
@@ -477,8 +509,10 @@ export const MarkdownBody = memo(function MarkdownBody({
 	split = true,
 	settled = false,
 	afterBlock,
+	literalHtml,
 }: {
 	text: string
+	literalHtml?: boolean
 	document?: DocumentOptions
 	split?: boolean
 	settled?: boolean
@@ -504,6 +538,7 @@ export const MarkdownBody = memo(function MarkdownBody({
 					<MarkdownBlock
 						text={block}
 						document={document}
+						literalHtml={literalHtml}
 						// Only the tail of a streaming reply can still change; a finished reply, a document and every
 						// block before the tail are settled, so their code is coloured once.
 						// A block without a fence has nothing to colour, so its prop never changes and its parsed
@@ -524,8 +559,11 @@ export function MessageContent({
 	markdown,
 	settled,
 	afterBlock,
+	literalHtml,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
+	/** Show markup written in markdown text instead of leaving it out. */
+	literalHtml?: boolean
 	/** Content after a block of the reply's text, by the block's position. */
 	afterBlock?: ReadonlyMap<number, ReactNode>
 	text?: string
@@ -543,7 +581,12 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent text={text} settled={settled} afterBlock={afterBlock} />
+				<MarkdownContent
+					text={text}
+					settled={settled}
+					afterBlock={afterBlock}
+					literalHtml={literalHtml}
+				/>
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}
