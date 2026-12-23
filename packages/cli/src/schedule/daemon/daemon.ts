@@ -65,6 +65,7 @@ import {
 	evaluateJob,
 	generateScheduleRunId,
 } from '@namzu/sdk'
+import { summaryOf } from '../../integrations/notifications/desktop/sanitize.js'
 import { admitNotification } from '../../integrations/notifications/desktop/throttle.js'
 import { jobLayers, laterOffer, saveAllowed } from '../allow-later.js'
 import { approvalWaitMs, nextTimeEndsWait, waitEnd } from '../approval.js'
@@ -121,6 +122,7 @@ import {
 	abandonParkedTurn,
 	sessionFacts,
 	sessionLeaseLive,
+	turnAnswer,
 	turnOutcome,
 } from './sessions.js'
 import {
@@ -252,6 +254,15 @@ interface Tracked {
 	readonly folder: string
 	readonly writes: boolean
 	readonly run?: SpawnedRun
+}
+
+/** The `summary` of a turn that completed, read from its log. */
+function answered(
+	facts: NonNullable<Awaited<ReturnType<typeof sessionFacts>>>,
+	turnId: string | undefined,
+): { summary?: string } {
+	const summary = summaryOf(turnAnswer(facts, turnId))
+	return summary ? { summary } : {}
 }
 
 function pendingResultKey(item: NonNullable<ScheduleJobState['deliveryPending']>[number]): string {
@@ -1498,6 +1509,9 @@ export class ScheduleDaemon {
 					exitCode: outcome?.status === 'completed' ? 0 : 1,
 					reason:
 						outcome?.reason ?? (ref && facts ? RUN_STOPPED_WORKING : RUN_STOPPED_BEFORE_START),
+					...(outcome?.status === 'completed' && facts
+						? answered(facts, run.turnId ?? result?.turnId)
+						: {}),
 				},
 				now,
 			)
@@ -1543,8 +1557,23 @@ export class ScheduleDaemon {
 				status: outcome.status,
 				exitCode: outcome.status === 'completed' ? 0 : 1,
 				...(outcome.reason ? { reason: outcome.reason } : {}),
+				...answered(facts, run.turnId),
 			},
 			now,
+		)
+	}
+
+	/** Keep the word an earlier version gave that `run` waits apart from the run's result. */
+	#setEarlierWordApart(job: ScheduleJob, run: ActiveRun): void {
+		let told: ScheduleRunResult | undefined
+		try {
+			told = readRunResult(this.#o.paths, job.id, run.runId)
+		} catch {}
+		setWaitingWordApart(
+			this.#o.paths,
+			job.id,
+			run.runId,
+			told?.endedAt ?? run.parkedAt ?? run.startedAt,
 		)
 	}
 
@@ -1564,8 +1593,7 @@ export class ScheduleDaemon {
 		if (!run.waitingSince) {
 			// A park recorded by an earlier version counts its time from the first look at it, so
 			// it is still there to be answered after an update.
-			const told = readRunResult(paths, job.id, run.runId)
-			setWaitingWordApart(paths, job.id, run.runId, told?.endedAt ?? run.parkedAt ?? run.startedAt)
+			this.#setEarlierWordApart(job, run)
 			run = { ...run, waitingSince: new Date(now).toISOString() }
 			current = { ...current, activeRun: run }
 			writeState(paths, current)
@@ -1868,6 +1896,9 @@ export class ScheduleDaemon {
 		const paths = this.#o.paths
 		const at = new Date(now).toISOString()
 		const status: ScheduleRunStatus = result.status === 'running' ? 'interrupted' : result.status
+		// A park an earlier version recorded can end before it is ever looked at here: a person
+		// answered it in a terminal.
+		if (run.status === 'awaiting-approval' && !run.waitingSince) this.#setEarlierWordApart(job, run)
 		this.#running.delete(run.runId)
 		const current = readState(paths, job.id)
 		const failed =

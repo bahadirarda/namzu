@@ -74,6 +74,36 @@ export function turnOutcome(
 	return undefined
 }
 
+/**
+ * The last thing the model said in a turn, as the log keeps it: the answer of a run that was
+ * finished somewhere this scheduler did not hear it, such as a terminal. Empty when there is none.
+ */
+export function turnAnswer(facts: ConversationRecords, turnId: string | undefined): string {
+	const replaced = new Map<string, string>()
+	for (let i = facts.records.length - 1; i >= 0; i--) {
+		const record = facts.records[i] as {
+			type: string
+			turnId?: string
+			role?: string
+			messageId?: string
+			targetMessageId?: string
+			content?: { content?: unknown }
+		}
+		const text = record.content?.content
+		// Met from the end, so the first replacement of a message is the one that stands.
+		if (record.type === 'message_replaced' || record.type === 'message_edited') {
+			const target = record.targetMessageId
+			if (target && typeof text === 'string' && !replaced.has(target)) replaced.set(target, text)
+			continue
+		}
+		if (record.type !== 'message' || record.role !== 'assistant') continue
+		if (!turnId || record.turnId !== turnId) continue
+		const said = (record.messageId && replaced.get(record.messageId)) ?? text
+		if (typeof said === 'string' && said.trim()) return said
+	}
+	return ''
+}
+
 /** Close a parked turn nobody answered in time (`turn_failed{ abandoned }`). */
 export async function abandonParkedTurn(
 	ref: RunSessionRef,
