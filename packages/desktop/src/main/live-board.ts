@@ -84,8 +84,9 @@ interface Item {
 
 /** A drawing the person can erase by itself: everything on the board that is not a panel. */
 interface Thing {
-	/** Its name. Ink has none. */
+	/** Its name. Ink has none, but the page's number for it. */
 	readonly key?: string
+	readonly ink?: number
 	/** In points of the display. */
 	readonly rect: Rect
 	/** The count of changes when this was last drawn. */
@@ -445,17 +446,17 @@ export class LiveBoard {
 			.catch(() => {})
 	}
 
-	/** The drawings of ink there are now, as the page answers: a list of rectangles. */
+	/** The drawings of ink there are now, as the page answers: each its number and rectangle. */
 	private takeInk(board: Board, answer: unknown): void {
 		if (this.board !== board || !Array.isArray(answer)) return
 		board.inkAreas = answer.flatMap((area): Thing[] => {
 			if (!Array.isArray(area)) return []
-			const [left, top, right, bottom] = area as number[]
+			const [ink, left, top, right, bottom] = area as number[]
 			const rect = rectOf([left, top, Number(right) - Number(left), Number(bottom) - Number(top)])
-			if (!rect) return []
+			if (!rect || ink === undefined) return []
 			// One that has not changed is the same drawing still.
-			const same = board.inkAreas.find((ink) => sameRect(ink.rect, rect))
-			return [same ?? { rect, revision: ++this.revision }]
+			const same = board.inkAreas.find((old) => old.ink === ink && sameRect(old.rect, rect))
+			return [same ?? { ink, rect, revision: ++this.revision }]
 		})
 		this.watch()
 	}
@@ -627,12 +628,11 @@ export class LiveBoard {
 		if (!board || board.window.isDestroyed()) return []
 		this.hideEraser()
 		this.revision++
-		const { key, rect } = thing
+		const { key } = thing
 		if (key === undefined) {
 			board.inkAreas = board.inkAreas.filter((ink) => ink !== thing)
-			const area = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
 			void board.window.webContents
-				.executeJavaScript(`window.__eraseInk?.(${JSON.stringify(area)})`)
+				.executeJavaScript(`window.__eraseInk?.(${thing.ink})`)
 				.then((areas) => {
 					this.takeInk(board, areas)
 					if (Array.isArray(areas) && !areas.length) board.inked = undefined
