@@ -861,7 +861,7 @@ const SCREEN_OBSERVATIONS = new Set<string>([
  * `WindowInfo.app` (on Windows without `.exe`). Keys are not typed into these.
  */
 const TERMINAL_APPS =
-	/^(WindowsTerminal|OpenConsole|conhost|cmd|powershell|pwsh|wsl|mintty|wezterm(-gui)?|alacritty|Hyper|Tabby|kitty|ConEmu(64)?|putty|Terminal|iTerm2?|gnome-terminal(-server)?|konsole|xterm|xfce4-terminal|tilix|terminator|foot|ghostty|Warp)$/i
+	/^(WindowsTerminal|OpenConsole|conhost|cmd|powershell|pwsh|wsl|mintty|wezterm(-gui)?|alacritty|Hyper|Tabby|kitty|ConEmu(64)?|putty|Terminal|iTerm2?|gnome-terminal(-server)?|konsole|xterm|xfce4-terminal|tilix|terminator|foot|ghostty|Warp|cmux|rio)$/i
 
 /**
  * Remote-desktop and screen-sharing clients, by process name. Keys typed into
@@ -890,37 +890,42 @@ const FIELD_NAVIGATION_KEYS = /^\s*(tab|shift\+tab|esc(ape)?)\s*$/i
  * through the browser tool.
  */
 const BROWSER_APPS =
-	/^(chrome|google-chrome(-stable|-beta|-unstable|-canary|-dev)?|chromium(-browser)?|msedge|microsoft-edge(-stable|-beta|-dev)?|firefox(-esr|-bin)?|brave(-browser)?|opera|vivaldi(-stable)?|arc-browser|safari|librewolf|waterfox|zen-browser|navigator|tor browser|iexplore|duckduckgo|yandex-?browser|thorium)$/i
+	/^(chrome|google-chrome(-stable|-beta|-unstable|-canary|-dev)?|chromium(-browser)?|msedge|microsoft-edge(-stable|-beta|-dev)?|firefox(-esr|-bin)?|brave(-browser)?|opera|vivaldi(-stable)?|arc-browser|safari|librewolf|waterfox|zen-browser|navigator|tor browser|iexplore|duckduckgo|yandex-?browser|thorium|zen|comet|chatgpt-atlas|sigmaos)$/i
 
 /**
- * Editors and development environments, by process name. Like a terminal,
+ * Browsers named by an ordinary word, matched only as a host displays them: as a lower-case process
+ * name each is too generic.
+ */
+const BROWSER_DISPLAY_NAMES = /^(Arc|Dia|Atlas|Orion)$/
+
+/**
+ * Editors, development environments and programs that run scripts, by process name. Like a terminal,
  * the tool may click in these but does not type or press keys in them: the
  * shell and the edit tools do that work without a screen.
  */
 const IDE_APPS =
-	/^(code(-insiders|-oss)?|visual-studio-code(-insiders)?|intellij-idea(-ce)?|cursor|windsurf|zed|devenv|idea(64)?|pycharm(64)?|webstorm(64)?|goland(64)?|clion(64)?|rider(64)?|phpstorm(64)?|rubymine(64)?|datagrip(64)?|studio64|android-studio|jetbrains-[a-z-]+|sublime_text|subl|atom-editor|eclipse|netbeans(64)?|xcode|nova-editor|vscodium|codium|kate|gedit|vim|gvim|nvim-qt|emacs|lapce|jetbrains-fleet)$/i
+	/^(code(-insiders|-oss)?|visual-studio-code(-insiders)?|intellij-idea(-ce)?|cursor|windsurf|zed|devenv|idea(64)?|pycharm(64)?|webstorm(64)?|goland(64)?|clion(64)?|rider(64)?|phpstorm(64)?|rubymine(64)?|datagrip(64)?|studio64|android-studio|jetbrains-[a-z-]+|sublime_text|subl|atom-editor|eclipse|netbeans(64)?|xcode|nova-editor|vscodium|codium|kate|gedit|vim|gvim|nvim-qt|emacs|lapce|jetbrains-fleet|kiro|trae(-cn)?|antigravity(-ide)?|rustrover(64)?|macvim|neovide|zed-preview|script-editor|automator|shortcuts|autohotkey(u)?(32|64)?|regedit)$/i
 
 /**
  * Editors without a terminal of their own: a live voice session can type in them. A console that one of
  * them holds cannot be told from its editor, so it is typed into like the rest: Xcode's debugger console,
  * or a terminal panel that a Sublime Text package adds.
  */
-const PLAIN_EDITOR_APPS = /^(xcode|sublime_text|subl|gedit)$/i
+const PLAIN_EDITOR_APPS = /^(xcode|sublime_text|subl|gedit|script-editor|automator|shortcuts)$/i
 
 /**
  * Editors whose built-in terminal names itself in the accessibility tree, so that a live voice session
  * can type in the editor and still never in the terminal. In every other editor it types nothing.
  */
 const TERMINAL_EDITOR_APPS =
-	/^(code(-+(insiders|oss))?|visual-studio-code(-+insiders)?|cursor|windsurf|vscodium|codium|atom(-editor)?)$/i
+	/^(code(-(insiders|oss))?|visual-studio-code(-insiders)?|cursor|windsurf|vscodium|codium|atom(-editor)?|kiro|trae(-cn)?|antigravity(-ide)?)$/i
 
 /** How far the tool works in an application: only looks, looks and clicks, or everything. */
 export type AppTier = 'view' | 'click' | 'full'
 
 /** The tier of an application by the name a host reports for its window. */
 export function appTier(app: string): AppTier {
-	// Arc's macOS display name is the bare word; as a lower-case process name it is too generic.
-	if (appIs(BROWSER_APPS, app) || app.trim() === 'Arc') return 'view'
+	if (appIs(BROWSER_APPS, app) || appIs(BROWSER_DISPLAY_NAMES, app)) return 'view'
 	if (appIs(TERMINAL_APPS, app) || appIs(IDE_APPS, app)) return 'click'
 	return 'full'
 }
@@ -929,7 +934,8 @@ export function appTier(app: string): AppTier {
  * Whether an application name matches a family pattern. Hosts name a window's
  * application differently: a process name on Windows and Linux (`msedge`,
  * `sublime_text`), the display name on macOS (`Microsoft Edge`, `Sublime Text`).
- * The name is tried as given and with its spaces joined by `-` and by `_`.
+ * The name is tried as given and with each run of separators joined into one `-`
+ * and into one `_` (`Code - Insiders` is `Code-Insiders`).
  */
 function appIs(pattern: RegExp, app: string): boolean {
 	const name = app
@@ -938,8 +944,8 @@ function appIs(pattern: RegExp, app: string): boolean {
 		.replace(/^.*[\\/]/, '')
 	return (
 		pattern.test(name) ||
-		pattern.test(name.replace(/\s+/g, '-')) ||
-		pattern.test(name.replace(/\s+/g, '_'))
+		pattern.test(name.replace(/[\s-]+/g, '-')) ||
+		pattern.test(name.replace(/[\s_]+/g, '_'))
 	)
 }
 
