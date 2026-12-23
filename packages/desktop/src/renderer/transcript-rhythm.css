@@ -42,7 +42,7 @@
    so a list that starts at another number keeps it) in the muted colour on the same x. */
 .normal-transcript .chat-markdown :is(ul, ol) {
 	--list-gutter: var(--turn-list-text-inset);
-	padding-left: var(--turn-list-text-inset);
+	padding-inline-start: var(--turn-list-text-inset);
 	list-style: none;
 }
 .normal-transcript .chat-markdown :is(ul, ol) > li {
@@ -52,7 +52,7 @@
 	content: "";
 	position: absolute;
 	top: var(--turn-list-marker-top);
-	left: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
 	width: var(--turn-list-marker);
 	height: var(--turn-list-marker);
 	background: var(--muted-foreground);
@@ -60,7 +60,7 @@
 .normal-transcript .chat-markdown ol > li::before {
 	content: counter(list-item) ".";
 	position: absolute;
-	left: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
 	color: var(--muted-foreground);
 }
 .normal-transcript .chat-markdown li + li {
@@ -70,7 +70,7 @@
    marker is that far left of its text. */
 .normal-transcript .chat-markdown li > :is(ul, ol) {
 	margin-block: var(--turn-list-gap) 0;
-	padding-left: calc(var(--turn-list-text-inset) - var(--turn-list-marker-inset));
+	padding-inline-start: calc(var(--turn-list-text-inset) - var(--turn-list-marker-inset));
 }
 /* Inline code: a chip --turn-code-height high, 4 in at each side. */
 .normal-transcript .chat-markdown :not(pre) > code {

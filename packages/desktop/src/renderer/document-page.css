@@ -92,7 +92,7 @@
 .document-page-sheet .document-markdown td {
 	padding: 7px 11px;
 	border: 1px solid var(--border-table);
-	text-align: start;
+	text-align: -webkit-match-parent;
 }
 .document-page-sheet .document-markdown th {
 	background: var(--muted);

@@ -18,7 +18,7 @@ function CopyTable({ node }: { node: MarkupElement }) {
 export function MarkdownTable({ node, children }: { node?: MarkupElement; children?: ReactNode }) {
 	const [open, setOpen] = useState(false)
 	return (
-		<div className="chat-markdown-table">
+		<div className="chat-markdown-table" dir="auto">
 			<section
 				className="table-scroll"
 				aria-label="Table"
@@ -79,7 +79,7 @@ export function MarkdownTable({ node, children }: { node?: MarkupElement; childr
 										if ((event.target as Element).closest('a, .message-file-link')) setOpen(false)
 									}}
 								>
-									<div className="table-scroll">
+									<div className="table-scroll" dir="auto">
 										<table>{children}</table>
 									</div>
 								</div>
