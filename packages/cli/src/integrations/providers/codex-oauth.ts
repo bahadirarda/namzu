@@ -122,7 +122,7 @@ export async function requestCodexRefresh(
 			limit,
 		)
 	} catch (error) {
-		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { cause: error })
+		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { cause: error, unanswered: true })
 	}
 	if (!response.ok) {
 		if (response.status === 400 || response.status === 401) {
@@ -132,7 +132,7 @@ export async function requestCodexRefresh(
 			}
 		}
 		if (response.status === 408 || response.status === 429 || response.status >= 500) {
-			throw new SignInRenewalError(CHATGPT_NOT_RENEWED)
+			throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { unanswered: true })
 		}
 		throw new CredentialWithdrawnError(
 			`The Codex subscription could not be refreshed (HTTP ${response.status}). Sign in again.`,

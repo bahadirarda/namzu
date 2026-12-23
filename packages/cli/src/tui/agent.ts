@@ -591,6 +591,7 @@ import {
 import {
 	CLAUDE_NOT_RENEWED,
 	SignInRenewalError,
+	isUnansweredRenewal,
 } from '../integrations/providers/sign-in-renewal.js'
 import { activeZenCatalogue, isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { checkEmbeddingConsent } from '../integrations/semantic-search/consent.js'
@@ -4446,12 +4447,16 @@ export async function createAgentSession(
 		// A different non-null credential is an external winner (usually a fresh
 		// login). The old grant's refusal says nothing about this one.
 		rejectedRefresh = undefined
+		let unanswered = false
 		const fresh = await ensureFreshAnthropicCredential(
 			cred.accessToken,
 			{ ...cred, origin: credentialOrigin, sourcePath: credentialPath },
 			signal,
 			(credential, error) => {
 				rejectedRefresh = { credential, error }
+			},
+			() => {
+				unanswered = true
 			},
 		)
 		signal?.throwIfAborted()
@@ -4463,7 +4468,7 @@ export async function createAgentSession(
 			fresh.expiresAt <= Date.now() &&
 			(det?.sessionPick?.sessions.length ?? 0) < 2
 		) {
-			throw new SignInRenewalError(CLAUDE_NOT_RENEWED)
+			throw new SignInRenewalError(CLAUDE_NOT_RENEWED, { unanswered })
 		}
 		const oauth = {
 			refreshToken: fresh.refreshToken,
@@ -4663,6 +4668,14 @@ export async function createAgentSession(
 		credentialTail = queued.catch(() => {})
 		return signal ? observeWithSignal(queued, signal) : queued
 	}
+	/**
+	 * The check at the start of a reply. A renewal that got no answer does not stop
+	 * the reply: each of its requests renews again, inside the wait for the network.
+	 */
+	const prepareReplyCredential = (signal?: AbortSignal): Promise<void> =>
+		prepareProviderCredential(signal).catch((error: unknown) => {
+			if (!isUnansweredRenewal(error)) throw error
+		})
 	const readCurrentAuxiliaryCredential = createCurrentCredentialReader()
 	const currentCredentialFor = async (id: ProviderId, signal?: AbortSignal) => {
 		const found = findDetected(detected, id)
@@ -4678,6 +4691,26 @@ export async function createAgentSession(
 				: found
 		}
 		return readCurrentAuxiliaryCredential(found, signal)
+	}
+	/**
+	 * {@link currentCredentialFor} for a run that is about to start. A renewal that
+	 * got no answer hands over the sign-in as it is: the run's requests renew it.
+	 */
+	const startingCredentialFor = async (id: ProviderId, signal?: AbortSignal) => {
+		try {
+			return await currentCredentialFor(id, signal)
+		} catch (error) {
+			if (!isUnansweredRenewal(error)) throw error
+			const found = findDetected(detected, id)
+			return found && id === primary.id
+				? {
+						...found,
+						apiKey: currentToken ?? found.apiKey,
+						oauth: currentOAuth,
+						codex: currentCodex,
+					}
+				: found
+		}
 	}
 	/** `constructProvider` for a client that makes the requests of a run: its sign-in is kept current. */
 	const constructCurrentProvider: typeof constructProvider = (id, credential, modelId, context) =>
@@ -6316,7 +6349,7 @@ export async function createAgentSession(
 		if (!invokingSessionId && (providerId === 'zen' || providerId === 'zen-go'))
 			throw new Error('A delegated provider requires its invoking conversation.')
 		await ensureRegistered(providerId)
-		const credential = await currentCredentialFor(providerId)
+		const credential = await startingCredentialFor(providerId)
 		return constructCurrentProvider(
 			providerId,
 			providerId === primary.id && credential
@@ -8189,7 +8222,7 @@ export async function createAgentSession(
 			)
 		const pinnedModel = pin.model ?? found.entry.defaultModel
 		await ensureRegistered(providerId)
-		const credential = await currentCredentialFor(providerId, signal)
+		const credential = await startingCredentialFor(providerId, signal)
 		const pinnedProvider = constructCurrentProvider(providerId, credential, pinnedModel, {
 			sessionId,
 		})
@@ -8371,7 +8404,7 @@ export async function createAgentSession(
 			// OAuth token has to be renewed before the provider is used, and the
 			// fallback chain has to be built AFTER that so its members do not
 			// hold a client the refresh just replaced.
-			await prepareProviderCredential(ownedSignal)
+			await prepareReplyCredential(ownedSignal)
 			const route = await pinnedResumeRoute(pinned, entry.sessionId, ownedSignal)
 			const resumeWebSearch = route ? routedWebSearch(route) : nativeWebSearch
 			const turnSkills = await turnSkillsFor(route?.model ?? model)
@@ -9393,7 +9426,7 @@ export async function createAgentSession(
 							delegatedResumeHandlers.set(turnId, control.handler)
 							delegatedReviewAllowedCalls.set(turnId, control.reviewAllowedCalls)
 							try {
-								await prepareProviderCredential(signal)
+								await prepareReplyCredential(signal)
 								signal.throwIfAborted()
 								return await runtime.openThreads(turnId, {
 									sessionId: turnScope.sessionId,
@@ -9470,7 +9503,7 @@ export async function createAgentSession(
 							}
 							let retained = false
 							try {
-								await prepareProviderCredential(signal)
+								await prepareReplyCredential(signal)
 								signal.throwIfAborted()
 								if (scope.sessionId !== turnScope.sessionId)
 									throw new Error('The parent conversation changed before admission.')
@@ -10209,7 +10242,7 @@ export async function createAgentSession(
 						if (turnLaunch) {
 							computerUseHost?.beginTurn?.(turnId)
 							refreshPanelTool?.()
-						} else if (!clarification) await prepareProviderCredential(signal)
+						} else if (!clarification) await prepareReplyCredential(signal)
 						// namzu identity first (so it establishes who the agent is even when
 						// the credential layer prepends whatever prefix its token requires),
 						// then memory and per-turn extra context. Project instructions are a
