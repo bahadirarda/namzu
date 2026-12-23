@@ -168,6 +168,7 @@ import {
 	viewOf,
 } from '../threads/controller.js'
 import { isLimitFailure } from '../threads/limits.js'
+import { linkedThreadSession } from '../threads/link.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { PERSON_TYPED, STARTED_AFRESH, withReport } from '../threads/person.js'
@@ -175,6 +176,7 @@ import { threadBrief } from '../threads/prompt.js'
 import { type ThreadQuestioner, questionDecision } from '../threads/question.js'
 import {
 	NEEDS_OVERVIEW,
+	type SchedulerDone,
 	type ThreadEntry,
 	ThreadScheduler,
 	type ThreadStart,
@@ -400,6 +402,8 @@ interface ThreadAgain {
 	readonly sessionId: SessionId
 	/** Set by the launch when that conversation could not be continued: nothing was started. */
 	unavailable?: boolean
+	/** It could not only because another run still holds it, which ends by itself. */
+	held?: boolean
 }
 
 /** Extra wiring a workflow run adds to a launch; the `Agent` tool passes none. */
@@ -2242,6 +2246,7 @@ export async function createSubagentRuntime(
 				.catch(() => undefined)
 			if (restored?.status !== 'restored') {
 				again.unavailable = true
+				again.held = restored?.status === 'refused' && restored.reason === 'running'
 				if (dynamic) registry.unregister(agentId)
 				throw new Error('The earlier conversation cannot be continued.')
 			}
@@ -5333,7 +5338,7 @@ export async function createSubagentRuntime(
 		const text = how.text ?? ''
 		return [
 			// Beginning again from the brief was asked for; losing a conversation was not.
-			!how.afresh && entry.sessionId !== undefined ? STARTED_AFRESH : undefined,
+			how.afresh ? undefined : STARTED_AFRESH,
 			how.worktree && earlier
 				? `What you changed before is not in the folder you are in now. It is in the worktree ${earlier.path}, on the branch ${earlier.branch}: look there first.`
 				: undefined,
@@ -5343,10 +5348,20 @@ export async function createSubagentRuntime(
 			.join('\n\n')
 	}
 
-	const launchThread = async (
-		entry: ThreadEntry,
-		how: ThreadStart,
-	): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+	/** A record saved before the link was kept: its conversation, when one child can only be it. */
+	const linkSavedConversation = async (entry: ThreadEntry, turnId: TurnId): Promise<void> => {
+		if (entry.sessionId !== undefined || !opts.savedAgents) return
+		try {
+			const parent = await resolveParent(turnId)
+			const { agents } = await opts.savedAgents(parent.sessionId).list()
+			const had = linkedThreadSession(agents, entry)
+			if (had !== undefined) threadScheduler?.linked(entry.name, had)
+		} catch {
+			// What cannot be read is not linked; the thread then says it began again.
+		}
+	}
+
+	const launchThread = async (entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone> => {
 		const context = leadContext
 		if (!context || !teamRunner) return { ok: false, error: NEEDS_OVERVIEW }
 		const project: ProjectRef = leadProject ?? { id: entry.projectId, name: entry.projectId }
@@ -5374,13 +5389,24 @@ export async function createSubagentRuntime(
 		}
 		// The conversation it had goes on with only what is new. A checkout of its own is closed with
 		// its work, so a thread that had one cannot; neither can one whose saved log will not do.
-		if (how.resume && !how.afresh && !how.worktree && entry.sessionId !== undefined) {
-			const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
-			try {
-				const continued = await start(how.text ?? '', again)
-				if (!again.unavailable) return continued
-			} catch (error) {
-				if (!again.unavailable) throw error
+		if (how.resume && !how.afresh && !how.worktree) {
+			await linkSavedConversation(entry, context.turnId)
+			if (entry.sessionId !== undefined) {
+				const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
+				try {
+					const continued = await start(how.text ?? '', again)
+					if (!again.unavailable) return continued
+				} catch (error) {
+					if (!again.unavailable) throw error
+				}
+				// Beginning another now would leave what it remembers behind for good.
+				if (again.held)
+					return {
+						ok: false,
+						held: true,
+						error:
+							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+					}
 			}
 		}
 		const own =
@@ -6072,7 +6098,8 @@ export async function createSubagentRuntime(
 			// A thread resumed in a new conversation is that one: what it asks, waits for and takes is
 			// not the earlier conversation's, which stays readable as it ended.
 			return {
-				thread: true,
+				// Not the thread's row: a list of threads shows each once.
+				thread: false,
 				threadName: fields.threadName,
 				takesMessages: false,
 				paused: false,

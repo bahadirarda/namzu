@@ -251,12 +251,10 @@ const PageTranscript = memo(function PageTranscript({
  * is not drawn) while it stays in the list, because the agent's steps hang on it.
  */
 function withoutTaskText(page: AgentTranscriptPage, offset: number) {
-	const [head, ...rest] = page.messages
-	return offset === 0 &&
-		page.task &&
-		head?.role === 'user' &&
-		page.task.startsWith(head.text.slice(0, 200))
-		? [{ ...head, text: '' }, ...rest]
+	// A line about how the thread began may stand before it.
+	const first = page.messages.find((message) => message.role === 'user')
+	return offset === 0 && page.task && first && page.task.startsWith(first.text.slice(0, 200))
+		? page.messages.map((message) => (message === first ? { ...message, text: '' } : message))
 		: page.messages
 }
 

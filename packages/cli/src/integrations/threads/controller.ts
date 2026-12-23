@@ -149,7 +149,8 @@ export function savedThreadViews(
  * app's own and every one is optional on its side: a row that is not a thread carries none of them.
  */
 export interface ThreadRowFields {
-	readonly thread: true
+	/** False on an earlier conversation of a thread that went on in another. */
+	readonly thread: boolean
 	/** What the thread tools call it: how a host finds the row of a thread a call started. */
 	readonly threadName: string
 	/** The person's message would reach it: it works, or it finished or was held and can carry on. */

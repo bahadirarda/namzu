@@ -18299,9 +18299,8 @@ function AppBody({
 							return
 						}
 						// Only threads: a teammate that is not a thread is neither listed nor stopped here.
-						const controller = threadsControllerFor(project.id)
 						const views =
-							controller?.list() ??
+							threadsControllerFor(project.id)?.list() ??
 							savedThreadViews(fileThreadStore(threadsFileFor(ctx.cwd)).load(), project.id)
 						if (asked.kind === 'threads') {
 							pushMessage('system', overviewThreadLines(views).join('\n'))
@@ -18316,21 +18315,38 @@ function AppBody({
 							)
 							return
 						}
-						if (!controller) {
-							pushMessage(
-								'system',
-								`${thread.name} is not running in this conversation. Ask the Overview to carry on with it.`,
-							)
-							return
-						}
-						void controller[asked.kind](thread.name).then((answer) =>
+						const generation = conversationGenRef.current
+						void (async () => {
+							// After a restart nothing has opened the saved threads yet.
+							await session
+								?.openThreads?.({
+									permissionMode: permissionModeRef.current,
+									currentPermissionMode: () => permissionModeRef.current,
+									onPermission: async (request) => {
+										if (conversationGenRef.current !== generation)
+											return { kind: 'reject', feedback: 'The owning conversation changed.' }
+										const decision = await onPermission(request)
+										if (!abortRef.current && !permissionResolveRef.current) setState('idle')
+										return decision
+									},
+								})
+								.catch(() => false)
+							const controller = threadsControllerFor(project.id)
+							if (!controller) {
+								pushMessage(
+									'system',
+									`${thread.name} is not running in this conversation. Ask the Overview to carry on with it.`,
+								)
+								return
+							}
+							const answer = await controller[asked.kind](thread.name)
 							pushMessage(
 								'system',
 								answer.ok
 									? `${thread.name}: ${{ stop: 'stopped', pause: 'paused', resume: 'carrying on', restart: 'starting over' }[asked.kind]}.`
 									: answer.error,
-							),
-						)
+							)
+						})()
 						return
 					}
 					case 'tasks': {

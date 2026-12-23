@@ -75,7 +75,12 @@ export interface ThreadEntry {
 
 export type SchedulerDone<T = unknown> =
 	| ({ readonly ok: true } & T)
-	| { readonly ok: false; readonly error: string }
+	| {
+			readonly ok: false
+			readonly error: string
+			/** Nothing was started and the thread is not failed: the same may work later. */
+			readonly held?: true
+	  }
 
 export interface ThreadStorePort {
 	load(): readonly ThreadEntry[]
@@ -470,14 +475,17 @@ export class ThreadScheduler {
 			for (const [name, how] of [...this.awaitingOverview]) {
 				const entry = this.entries.get(name)
 				this.awaitingOverview.delete(name)
-				if (entry?.status === 'queued' && entry.waitReason === 'overview')
-					await this.launch(entry, { worktree: entry.worktree, ...how })
+				if (entry?.status === 'queued' && entry.waitReason === 'overview') {
+					const held = await this.launch(entry, { worktree: entry.worktree, ...how })
+					if (held !== undefined) this.ports.tell(`“${entry.title}”: ${held}`)
+				}
 			}
 			await this.pump()
 		})
 	}
 
-	private async launch(entry: ThreadEntry, how: ThreadStart): Promise<void> {
+	/** Returns why nothing was started, when that leaves the thread as able to carry on as before. */
+	private async launch(entry: ThreadEntry, how: ThreadStart): Promise<string | undefined> {
 		entry.worktree = entry.worktree || how.worktree
 		entry.launched = true
 		entry.status = 'running'
@@ -500,12 +508,18 @@ export class ThreadScheduler {
 			this.awaitingOverview.set(entry.name, waiting)
 			this.touch(entry)
 			this.persist()
+		} else if (!started.ok && started.held) {
+			entry.status = 'interrupted'
+			this.touch(entry)
+			this.persist()
+			return started.error
 		} else if (!started.ok) {
 			entry.status = 'failed'
 			entry.result = started.error
 			this.touch(entry)
 			this.persist()
 		}
+		return undefined
 	}
 
 	// ─── how a turn ended ────────────────────────────────────────────────
@@ -655,7 +669,8 @@ export class ThreadScheduler {
 		entry: ThreadEntry,
 		text: string,
 		how: { readonly afresh?: boolean } = {},
-	): Promise<void> {
+	): Promise<string | undefined> {
+		const before = entry.status
 		const report = !how.afresh && entry.status === 'done' ? entry.result?.trim() : undefined
 		entry.status = 'running'
 		entry.resumeAt = undefined
@@ -670,15 +685,21 @@ export class ThreadScheduler {
 				entry.result = sent.error
 				this.touch(entry)
 			}
-			return
+			return undefined
 		}
-		await this.launch(entry, {
+		const held = await this.launch(entry, {
 			worktree: entry.worktree,
 			resume: true,
 			text,
 			...(report ? { report } : {}),
 			...how,
 		})
+		// A finished thread is still finished, its report with it.
+		if (held !== undefined && before === 'done') {
+			entry.status = before
+			this.persist()
+		}
+		return held
 	}
 
 	/**
@@ -727,8 +748,9 @@ export class ThreadScheduler {
 				}
 				return { ok: true as const }
 			}
-			await this.carryOn(entry, text)
+			const held = await this.carryOn(entry, text)
 			this.persist()
+			if (held !== undefined) return { ok: false as const, error: held }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
@@ -776,8 +798,9 @@ export class ThreadScheduler {
 			if (refusal !== undefined) return { ok: false as const, error: refusal }
 			const stood = entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF
 			const words = `${stood}\n\n${PERSON_WRITES}${text}`
-			await this.carryOn(entry, words)
+			const held = await this.carryOn(entry, words)
 			this.persist()
+			if (held !== undefined) return { ok: false as const, error: held }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
@@ -841,9 +864,10 @@ export class ThreadScheduler {
 				this.limitUnknown = false
 				this.told.delete('limit')
 			}
-			await this.carryOn(entry, RESUME_TEXT)
+			const held = await this.carryOn(entry, RESUME_TEXT)
 			this.persist()
 			await this.pump()
+			if (held !== undefined) return { ok: false as const, error: held }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'It could not be resumed.' }
 				: { ok: true as const }
