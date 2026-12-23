@@ -61,6 +61,10 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 		) as Partial<UpdateAttempt>
 		if (typeof parsed.from !== 'string' || typeof parsed.to !== 'string') return undefined
 		if (typeof parsed.at !== 'number') return undefined
+		const at = parsed.at
+		// Each was running when the record was written, which is what a holder without a start time
+		// is told by.
+		const holders = parseHolders(parsed.holders).map((holder) => ({ ...holder, seenAt: at }))
 		return {
 			from: parsed.from,
 			to: parsed.to,
@@ -69,7 +73,7 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 			...(typeof parsed.runsEnded === 'number' && parsed.runsEnded > 0
 				? { runsEnded: Math.floor(parsed.runsEnded) }
 				: {}),
-			...(parseHolders(parsed.holders).length > 0 ? { holders: parseHolders(parsed.holders) } : {}),
+			...(holders.length > 0 ? { holders } : {}),
 		}
 	} catch {
 		return undefined

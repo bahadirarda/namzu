@@ -265,6 +265,9 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
  */
 export const layoutApplyFailed = 'It will be tried again the next time Namzu starts.'
 
+/** Shown when the download a restart needed again is no longer offered. */
+export const updateWithdrawn = 'That update is no longer offered. Your version is unchanged.'
+
 /** Shown when the download that a restart needed again did not arrive. */
 export const downloadAgainFailed =
 	'Couldn’t download the update. Your version is unchanged. Try again.'
@@ -313,8 +316,8 @@ export interface UpdateControllerOptions {
 	 */
 	quiesce?: (options: {
 		closeCopies: boolean
-		/** The other copies the person's word covers, by process number; no other one is closed. */
-		covered?: number[]
+		/** The other copies the person's word covers, as they were shown; no other one is closed. */
+		covered?: Holder[]
 	}) => Promise<{
 		holders: Holder[]
 		runsEnded?: number
@@ -353,7 +356,7 @@ export interface UpdateControllerOptions {
 	 * The last hand-over that did not end in the new version: the installer ran after the app
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
-	failedAttempt?: { to: string; message?: string; closable?: boolean; copies?: number[] }
+	failedAttempt?: { to: string; message?: string; closable?: boolean; copies?: Holder[] }
 	/** The last switch was to this version, which did not start: said once, until put away. */
 	rolledBack?: string
 	broadcast: (state: UpdateState) => void
@@ -387,9 +390,9 @@ export class UpdateController {
 	private asked = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	/** The restart the person asked for, kept until it happens or they take it back. */
-	private request?: { closeCopies: boolean; covered?: number[] }
+	private request?: { closeCopies: boolean; covered?: Holder[] }
 	/** The other copies the last refused switch named: what "Close the other copy" is about. */
-	private copies: number[] = []
+	private copies: Holder[] = []
 	/** Why the ready update did not finish: a restart asked for and taken back returns to it. */
 	private failure?: { error: string; closable?: boolean }
 	/** A download the person waited for failed: it stays said until a download succeeds. */
@@ -401,6 +404,8 @@ export class UpdateController {
 	private lastCheckedAt?: number
 	/** A restart found the downloaded update unusable by this process; Restart fetches it again first. */
 	private needsFetch = false
+	/** While fetching again, the feed named nothing newer: the release was taken back. */
+	private withdrawn = false
 	private fetching = false
 	/** The installer this process downloaded, and whether its unpacked copy is waiting beside the install. */
 	private downloadedFile?: string
@@ -556,6 +561,7 @@ export class UpdateController {
 		}) as never)
 		updater.on('update-not-available', () => {
 			this.checked()
+			if (this.fetching) this.withdrawn = true
 			try {
 				this.options.onUpToDate?.()
 			} catch {
@@ -754,6 +760,7 @@ export class UpdateController {
 				const fetched = await this.fetchAgain(version)
 				if (fetched === undefined) {
 					this.request = undefined
+					if (this.withdrawn) return { ok: false, error: updateWithdrawn }
 					return { ok: false, error: this.failure?.error ?? downloadAgainFailed }
 				}
 				version = fetched
@@ -829,10 +836,23 @@ export class UpdateController {
 		const updater = this.options.updater()
 		this.fetchedVersion = undefined
 		this.fetching = true
+		this.withdrawn = false
 		this.downloading(0, 0, version, true)
 		updater.autoDownload = false
 		try {
 			await updater.checkForUpdates()
+			// Nothing is offered, so there is nothing to ask for and nothing to wait for.
+			if (this.withdrawn) {
+				this.needsFetch = false
+				this.downloadedFile = undefined
+				this.staged = false
+				this.unpacking = undefined
+				this.failure = undefined
+				this.downloadFailed = false
+				this.copies = []
+				this.set({ status: 'idle' })
+				return undefined
+			}
 			await updater.downloadUpdate()
 			// Not announced as ready while it is still being unpacked.
 			if (this.stagePromise) await this.stagePromise
@@ -1052,7 +1072,7 @@ export class UpdateController {
 
 	private async perform(
 		version: string,
-		request: { closeCopies: boolean; covered?: number[] },
+		request: { closeCopies: boolean; covered?: Holder[] },
 	): Promise<UpdateInstallResult> {
 		this.installing = true
 		this.request = undefined
@@ -1132,7 +1152,7 @@ export class UpdateController {
 	 */
 	private async quiesceInstall(
 		version: string,
-		{ closeCopies, covered }: { closeCopies: boolean; covered?: number[] },
+		{ closeCopies, covered }: { closeCopies: boolean; covered?: Holder[] },
 	): Promise<UpdateInstallResult | undefined> {
 		if (!this.options.layout || !this.options.quiesce) return undefined
 		let holders: Holder[] = []
@@ -1145,7 +1165,7 @@ export class UpdateController {
 			return undefined
 		}
 		if (holders.length === 0) return undefined
-		this.copies = holders.filter((h) => h.role === 'copy').map((h) => h.pid)
+		this.copies = holders.filter((h) => h.role === 'copy')
 		this.options.endHandover?.()
 		const message = blockedMessage(holders)
 		try {

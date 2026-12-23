@@ -6121,6 +6121,8 @@ const updates: UpdateController = new UpdateController({
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
 	onUpToDate: () => {
+		// An update that failed and is no longer offered is not said again at the next start.
+		if (lastUpdateOutcome === 'failed') clearUpdateAttempt(updateAttemptDir)
 		if (layoutRuntime || process.platform !== 'win32' || !process.env.LOCALAPPDATA) return
 		const removed = clearInstalledPending(
 			join(process.env.LOCALAPPDATA, 'namzu-updater'),
@@ -6197,9 +6199,7 @@ const updates: UpdateController = new UpdateController({
 									...(canCloseCopies(lastHolders)
 										? {
 												closable: true,
-												copies: lastHolders
-													.filter((holder) => holder.role === 'copy')
-													.map((holder) => holder.pid),
+												copies: lastHolders.filter((holder) => holder.role === 'copy'),
 											}
 										: {}),
 								}
@@ -6222,7 +6222,7 @@ const updates: UpdateController = new UpdateController({
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
 					closeCopies,
-					...(covered ? { covered: new Set(covered) } : {}),
+					...(covered ? { covered } : {}),
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>
