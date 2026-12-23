@@ -476,7 +476,7 @@ import {
 	connectMcpServers,
 	startMcpServers,
 } from '../integrations/mcp/servers.js'
-import { readMcpSwitches } from '../integrations/mcp/switch.js'
+import { pluginSwitchOf, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { type MonitorInbox, createMonitorInbox } from '../integrations/monitors/inbox.js'
 import { MONITOR_WEB_ACCESS_HINT } from '../integrations/monitors/web-access-hint.js'
 import { collectOutstanding } from '../integrations/outstanding/collect.js'
@@ -7492,8 +7492,7 @@ export async function createAgentSession(
 	// session is built, so a switch never reaches into a reply that is running.
 	const remoteSwitches = readMcpSwitches(resolveNamzuHome())
 	const remoteServers = (pluginRuntime?.remoteServers() ?? []).filter(
-		(server) =>
-			!remoteSwitches.isOff({ origin: 'plugin', pluginId: server.pluginId }, server.runtimeName),
+		(server) => !remoteSwitches.isOff(...pluginSwitchOf(server)),
 	)
 	const pluginRemote =
 		pluginRuntime && remoteServers.length > 0

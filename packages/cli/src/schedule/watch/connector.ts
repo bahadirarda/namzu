@@ -64,31 +64,36 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 	return {
 		async open(job: ScheduleJob, hooks) {
 			const spec = job.schedule.kind === 'watch' ? job.schedule : undefined
-			if (!spec || !job.watch) return { ok: false, reason: 'the job is not a watch' }
-			let definition: McpServerSpec | undefined
-			try {
-				definition = servers(job.folder.canonical)?.[spec.server]
-			} catch (error) {
-				return {
-					ok: false,
-					reason: `the folder's configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+			const confirmed = job.watch
+			if (!spec || !confirmed) return { ok: false, reason: 'the job is not a watch' }
+			/** The server this job may listen to as things stand, or why it may not. */
+			const allowed = (): { definition: McpServerSpec } | { reason: string } => {
+				let definition: McpServerSpec | undefined
+				try {
+					definition = servers(job.folder.canonical)?.[spec.server]
+				} catch (error) {
+					return {
+						reason: `the folder's configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+					}
 				}
-			}
-			if (!definition) {
-				return {
-					ok: false,
-					reason:
-						!deps.servers && switchedOff(job.folder.canonical, spec.server)
-							? `the tool server "${spec.server}" is turned off; turn it on to watch it again`
-							: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
+				if (!definition) {
+					return {
+						reason:
+							!deps.servers && switchedOff(job.folder.canonical, spec.server)
+								? `the tool server "${spec.server}" is turned off; turn it on to watch it again`
+								: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
+					}
 				}
-			}
-			if (serverSpecDigest(definition) !== job.watch.serverDigest) {
-				return {
-					ok: false,
-					reason: `the tool server "${spec.server}" is not the one that was confirmed (its definition changed); run namzu schedule confirm ${job.name} to confirm it again`,
+				if (serverSpecDigest(definition) !== confirmed.serverDigest) {
+					return {
+						reason: `the tool server "${spec.server}" is not the one that was confirmed (its definition changed); run namzu schedule confirm ${job.name} to confirm it again`,
+					}
 				}
+				return { definition }
 			}
+			const now = allowed()
+			if ('reason' in now) return { ok: false, reason: now.reason }
+			const { definition } = now
 			// Loaded when a watch opens, not when the command line starts.
 			const connect =
 				deps.connect ?? (await import('../../integrations/mcp/servers.js')).connectMcpServers
@@ -109,6 +114,10 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 			return {
 				ok: true,
 				handle: {
+					refused: () => {
+						const still = allowed()
+						return 'reason' in still ? still.reason : undefined
+					},
 					read: async () => {
 						try {
 							// A server that never answers must not hold the watch: a read has a deadline.

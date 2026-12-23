@@ -42,6 +42,8 @@ export interface McpServerRow {
 	readonly off?: true
 	/** Set outside the person's settings (the organisation, this launch): it has no switch. */
 	readonly fixed?: true
+	/** Its switch is not one folder's: turning it off turns it off in every project. */
+	readonly everywhere?: true
 }
 
 export interface McpServerListing {
@@ -135,6 +137,7 @@ export function listMcpServers(options: {
 			...(variables.length > 0 ? { variables } : {}),
 			...(off ? { off } : {}),
 			...(origin === 'fixed' ? { fixed: true } : {}),
+			...(servers?.scopes[name]?.origin === 'your-config' ? { everywhere: true } : {}),
 		}
 		rows.push(options.decorate?.(row, spec as McpServerSpec) ?? row)
 	}

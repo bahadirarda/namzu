@@ -5,7 +5,11 @@ import {
 	readFolderEntries,
 	waitingEntriesMessage,
 } from '../config/folder-entries.js'
-import { ConfigLoadError, pendingProjectMcpServers } from '../config/load.js'
+import {
+	ConfigLoadError,
+	loadConfigWithProvenance,
+	pendingProjectMcpServers,
+} from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
 import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
 import { TURN_LIMIT_FIELDS, turnLimitCommands } from './turn-limits-settings.js'
@@ -10107,7 +10111,13 @@ function AppBody({
 				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
 					(name) => !Object.hasOwn(ctx.mcpServers ?? {}, name),
 				)
-				return { ...current, waiting }
+				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
+				const profile = ctx.configDebug?.selectedProfile?.name
+				const off = (
+					loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) }).toolServers
+						?.off ?? []
+				).filter((name) => !held.has(name))
+				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.
 				return current
@@ -11626,7 +11636,7 @@ function AppBody({
 				if (handoverPrompt) {
 					pushMessage(
 						'system',
-						`Started a new session with the approved plan · ${permissionModeLabel(permissionModeRef.current)}`,
+						`Started a new conversation with the approved plan · ${permissionModeLabel(permissionModeRef.current)}`,
 					)
 					replaceQueued([{ kind: 'human', text: handoverPrompt, planHandover: true }])
 				} else

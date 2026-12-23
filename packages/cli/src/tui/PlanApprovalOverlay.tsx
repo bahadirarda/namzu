@@ -97,10 +97,10 @@ export function PlanApprovalOverlay({
 	const choicesScroll = choiceCount < choices.length
 	const question = choicesScroll
 		? choosingMode
-			? 'New session permissions'
+			? 'New conversation permissions'
 			: 'Start this plan?'
 		: choosingMode
-			? 'Permissions for the new session'
+			? 'Permissions for the new conversation'
 			: 'Do you want to start on this plan?'
 	// The plan as the transcript draws it, laid out to the width the box has
 	// (border 2, padding 2, indent 2); the pager counts these rows, not the lines

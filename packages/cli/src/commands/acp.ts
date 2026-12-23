@@ -2831,6 +2831,23 @@ export function createCliAcpRuntime(
 	const builtFrom = (config: CommandContext['config']): string =>
 		`${conversationStamp(config)}\n${readMcpSwitches(resolveNamzuHome()).pluginStamp}`
 
+	/**
+	 * Whether a conversation holds a tool server that is no longer set up, or is now switched off.
+	 * One approved or tried again while it was open is not in what it was built from, so turning
+	 * that one off leaves the stamp equal: the servers it holds are read as well.
+	 */
+	const holdsRemovedServer = (
+		record: AcpRuntimeRecord,
+		config: CommandContext['config'],
+	): boolean => {
+		const held = record.session.mcpStatus?.()
+		if (!held) return false
+		const names = [...held.connected, ...held.failed].map((server) => server.name)
+		return [...names, ...(held.pending ?? [])].some(
+			(name) => !Object.hasOwn(config.mcpServers ?? {}, name),
+		)
+	}
+
 	/** Close an idle conversation; its next message builds it again. */
 	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
 		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
@@ -2886,7 +2903,11 @@ export function createCliAcpRuntime(
 					bootstrapCtx,
 					record.cwd,
 				).config
-				if (builtFrom(config) === record.settingsStamp) return
+				// A try queued before a server was turned off or removed is not made.
+				for (const name of record.mcpRetries?.keys() ?? [])
+					if (!Object.hasOwn(config.mcpServers ?? {}, name)) record.mcpRetries?.delete(name)
+				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config))
+					return
 			} catch {
 				// A config file that cannot be read just now leaves the conversation as it is.
 				return

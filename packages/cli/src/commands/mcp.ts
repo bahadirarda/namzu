@@ -41,7 +41,7 @@ import {
 	mcpServerSpecProblem,
 	transportFor,
 } from '../integrations/mcp/servers.js'
-import { readMcpSwitches } from '../integrations/mcp/switch.js'
+import { TURNED_OFF_WORDS, pluginSwitchOf, readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
 	MCP_HEADER_NAME,
 	MCP_HEADER_REFERENCE,
@@ -377,7 +377,7 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 				? ['No tool servers are configured.']
 				: listing.servers.map(
 						(row) =>
-							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? 'turned off' : (STATE_WORDS[row.state] ?? row.state)}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
+							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? TURNED_OFF_WORDS : (STATE_WORDS[row.state] ?? row.state)}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
 					)
 		ctx.formatter.print({
 			servers: listing.servers.map(({ fingerprint: _print, ...row }) => ({
@@ -517,7 +517,7 @@ export const mcpCommand: CommandDef = {
 			const switches = readMcpSwitches(resolveNamzuHome())
 			const isOff = (name: string) =>
 				switches.isOff(
-					local ? { origin: 'this-project', folder: process.cwd() } : { origin: 'your-config' },
+					local ? { origin: 'private', folder: process.cwd() } : { origin: 'your-config' },
 					name,
 				)
 			if (action.kind === 'list') {
@@ -530,7 +530,7 @@ export const mcpCommand: CommandDef = {
 						? ['No user tool servers are configured.']
 						: servers.map(
 								(server) =>
-									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}${server.off ? ', turned off' : ''}`,
+									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}${server.off ? `, ${TURNED_OFF_WORDS}` : ''}`,
 							)
 				ctx.formatter.print({ file, servers, text: ['User tool servers:', ...lines].join('\n') })
 				return EXIT_OK
@@ -553,7 +553,7 @@ export const mcpCommand: CommandDef = {
 				ctx.formatter.print({
 					file,
 					server,
-					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})${isOff(existing.name) ? ', turned off' : ''}\nConfig: ${oneLine(file)}`,
+					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})${isOff(existing.name) ? `, ${TURNED_OFF_WORDS}` : ''}\nConfig: ${oneLine(file)}`,
 				})
 				return EXIT_OK
 			}
@@ -661,10 +661,7 @@ export async function resolveMcpActionServer(
 		configured !== undefined
 			? toolServers?.off.includes(name) === true
 			: fromPlugin !== undefined &&
-				readMcpSwitches(resolveNamzuHome()).isOff(
-					{ origin: 'plugin', pluginId: fromPlugin.pluginId },
-					name,
-				)
+				readMcpSwitches(resolveNamzuHome()).isOff(...pluginSwitchOf(fromPlugin))
 	return { spec: configured ?? fromPlugin?.spec, fromPlugin, off }
 }
 
@@ -758,6 +755,7 @@ async function testMcpServer(
 					const server = servers.find((entry) => entry.runtimeName === name && entry.entry)
 					if (server && !pluginServerApproved(resolveNamzuHome(), server))
 						waiting = `plugin ${oneLine(server.pluginId)}`
+					else selected = server?.spec
 				}
 			}
 		}

@@ -42,7 +42,7 @@ function readField(params: Record<string, unknown>, key: string): string {
 		value.length > 64 ||
 		[...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
 	)
-		throw new Error('Invalid tool server request.')
+		throw new Error('Invalid connector request.')
 	return value
 }
 
@@ -53,6 +53,10 @@ function hasCredentials(url: string | undefined): boolean {
 		return false
 	}
 }
+
+const NEEDS_AUTHORIZATION = 'This server needs authorization.'
+const needsSignIn = (reason: string): boolean =>
+	reason.startsWith('HTTP 401: sign in to this server')
 
 export function createDesktopMcpActions(
 	cwd: string,
@@ -72,7 +76,7 @@ export function createDesktopMcpActions(
 		const name = readField(params, 'name')
 		checkTrust()
 		const { spec, fromPlugin, off } = await resolveMcpActionServer(name, cwd).catch(() => {
-			throw new Error('Effective tool server configuration could not be loaded.')
+			throw new Error('The connector’s settings could not be read.')
 		})
 		checkTrust()
 		if (!customisationLocked('servers') && pendingProjectMcpServers({ cwd }).pending.includes(name))
@@ -107,7 +111,7 @@ export function createDesktopMcpActions(
 	const signIn = async (params: Record<string, unknown>) => {
 		const { name, spec, fromPlugin, off } = await select(params)
 		if (!spec.url || spec.command || !isSecureMcpOAuthUrl(new URL(spec.url)))
-			throw new Error('Choose an HTTP tool server that supports secure sign-in.')
+			throw new Error('Choose a connector with a web address that supports secure sign-in.')
 		const transport = mcpLoginTransport(name, spec, cwd)
 		if (typeof transport === 'string')
 			throw new Error(
@@ -158,7 +162,7 @@ export function createDesktopMcpActions(
 			beforeExchange: async () => {
 				const current = await select(params)
 				if (JSON.stringify(current.spec) !== config)
-					throw new Error('The tool server configuration changed.')
+					throw new Error('The connector’s settings changed.')
 			},
 			onConnected: () => {
 				if (attempt.status.state !== 'pending') return
@@ -170,15 +174,15 @@ export function createDesktopMcpActions(
 		})
 			.then(
 				() => {
-					refuse(new Error('The tool server is already connected.'))
+					refuse(new Error('The connector is already connected.'))
 				},
 				() => {
 					if (attempt.status.state === 'pending')
 						attempt.status = {
 							state: 'failed',
-							reason: 'Could not complete tool server sign-in. Try again.',
+							reason: 'Could not complete the connector sign-in. Try again.',
 						}
-					refuse(new Error('Could not start tool server sign-in. Try again.'))
+					refuse(new Error('Could not start the connector sign-in. Try again.'))
 				},
 			)
 			.finally(() => {
@@ -201,7 +205,7 @@ export function createDesktopMcpActions(
 			},
 			'namzu/mcp/logout': async (params: Record<string, unknown>) => {
 				const { name, spec } = await select(params)
-				if (!spec.url || spec.command) throw new Error('Choose an HTTP tool server.')
+				if (!spec.url || spec.command) throw new Error('Choose a connector with a web address.')
 				const attempt = attempts.get(spec.url)
 				if (attempt) {
 					abort(attempt, 'cancelled', 'Sign-in was cancelled.')
@@ -216,15 +220,19 @@ export function createDesktopMcpActions(
 				const { reason } = await probeMcpServer(name, spec, cwd)
 				checks.set(name, { config: JSON.stringify(spec), ...(reason ? { reason } : {}) })
 				if (!reason) retry(name, spec, fromPlugin, off)
-				return { state: reason ? 'failed' : 'connected' }
+				// What this test found, whatever an open conversation still holds under the name.
+				return reason
+					? {
+							state: 'failed',
+							reason: needsSignIn(reason) ? NEEDS_AUTHORIZATION : reason,
+						}
+					: { state: 'connected' }
 			},
 		},
 		row(row: McpServerRow, spec: McpServerSpec): McpServerRow {
 			if (row.state === 'waiting' || row.state === 'needs-setup') return row
 			if (!spec || typeof spec !== 'object')
-				return row.state === 'failed'
-					? { ...row, reason: 'Invalid tool server configuration.' }
-					: row
+				return row.state === 'failed' ? { ...row, reason: 'Invalid connector settings.' } : row
 			const checked = checks.get(row.name)
 			if (row.state === 'connected' && checked && !checked.signedOut) checks.delete(row.name)
 			const hasSignIn = hasCredentials(spec.url)
@@ -244,13 +252,13 @@ export function createDesktopMcpActions(
 				: row.state
 			const failure =
 				state === 'failed' ? (result?.reason ?? safeTestReason(row.reason ?? '', spec)) : undefined
-			const needsAuthorization = !!failure?.startsWith('HTTP 401: sign in to this server')
+			const needsAuthorization = !!failure && needsSignIn(failure)
 			const { reason: _reason, ...base } = row
 			return {
 				...base,
 				state,
 				...(needsAuthorization
-					? { reason: 'This server needs authorization.', needsAuthorization }
+					? { reason: NEEDS_AUTHORIZATION, needsAuthorization }
 					: failure
 						? { reason: failure }
 						: {}),

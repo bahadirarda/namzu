@@ -952,6 +952,8 @@
     "namzu/project/pr": ["branch", "unread"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],
+    "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere"],
+    "namzu/mcp/test": ["reason"],
     "namzu/plugins/set_enabled.plugins[]": ["loaded"],
     "session/prompt": ["notSent"]
   },

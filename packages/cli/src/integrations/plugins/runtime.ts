@@ -536,7 +536,11 @@ export async function createCliPluginRuntime(
 				}
 				remoteServers.push(
 					...remoteServersOfPlugin(
-						{ id: candidate.id, name: candidate.name },
+						{
+							id: candidate.id,
+							name: candidate.name,
+							...(candidate.record.scope === 'user' ? {} : { folder: cwd }),
+						},
 						plugin.manifest,
 						findings,
 					),

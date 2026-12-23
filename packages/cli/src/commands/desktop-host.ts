@@ -45,6 +45,7 @@ import {
 } from '../integrations/mcp/all-servers.js'
 import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
+	addressWithoutSecrets,
 	checkUserMcpServerSave,
 	listEntryForUserMcpServer,
 	readUserMcpServerForms,
@@ -246,7 +247,9 @@ function userServersAnswer(name?: string) {
 						...listEntryForUserMcpServer(form),
 						...(switches.isOff({ origin: 'your-config' }, form.name) ? { off: true } : {}),
 					}))
-				: forms.filter((f) => f.name === name),
+				: forms
+						.filter((f) => f.name === name)
+						.map((f) => (f.url ? { ...f, url: addressWithoutSecrets(f.url) } : f)),
 	}
 }
 
@@ -3264,7 +3267,7 @@ export function createDesktopHostExtensions(
 				Array.isArray(params) ||
 				Object.keys(params).length > 0
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			// A folder nobody trusted reads none of its own files.
 			if (!isTrusted(cwd) || pal()) return { servers: [] }
 			return listAllMcpServers({
@@ -3287,11 +3290,11 @@ export function createDesktopHostExtensions(
 				Object.keys(params).some((key) => !['name', 'origin', 'enabled'].includes(key)) ||
 				typeof params.enabled !== 'boolean'
 			)
-				throw new Error('Choose the tool server to turn on or off.')
+				throw new Error('Choose the connector to turn on or off.')
 			const origin = (['your-config', 'this-project', 'project-file', 'plugin'] as const).find(
 				(item) => item === params.origin,
 			)
-			if (!origin) throw new Error('Choose the tool server to turn on or off.')
+			if (!origin) throw new Error('Choose the connector to turn on or off.')
 			await switchListedMcpServer({
 				// A folder nobody trusted reads none of its own files.
 				cwd: isTrusted(cwd) ? cwd : undefined,
@@ -3426,7 +3429,7 @@ export function createDesktopHostExtensions(
 				(params.name !== undefined &&
 					(typeof params.name !== 'string' || params.name.length === 0 || params.name.length > 64))
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			if (pal()) throw new Error('Pals do not read the host settings.')
 			return userServersAnswer(params.name as string | undefined)
 		},
@@ -3440,9 +3443,9 @@ export function createDesktopHostExtensions(
 					(key) => !['mode', 'name', 'command', 'args', 'url', 'headers', 'dryRun'].includes(key),
 				)
 			)
-				throw new Error('Saving a tool server names only the server and what it runs or reaches.')
+				throw new Error('Saving a connector names only the connector and what it runs or reaches.')
 			if (params.mode !== 'add' && params.mode !== 'edit')
-				throw new Error('Choose to add or to edit a tool server.')
+				throw new Error('Choose to add or to edit a connector.')
 			const args = params.args
 			if (
 				args !== undefined &&
@@ -3480,7 +3483,7 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'name')
 			)
-				throw new Error('Removing a tool server names only the server.')
+				throw new Error('Removing a connector names only the connector.')
 			removeUserMcpServer(text(params, 'name', 64))
 			return userServersAnswer()
 		},
@@ -3521,11 +3524,11 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'servers')
 			)
-				throw new Error('Approving tool servers names only the servers.')
+				throw new Error('Approving connectors names only the connectors.')
 			if (!isTrusted(cwd) || pal()) throw new Error('Trust this folder first.')
 			const shown = params.servers
 			if (!Array.isArray(shown) || shown.length === 0 || shown.length > 64)
-				throw new Error('Choose the tool servers to approve.')
+				throw new Error('Choose the connectors to approve.')
 			const checked = shown.map((item) => {
 				const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
 				return { name: text(row, 'name', 64), fingerprint: text(row, 'fingerprint', 128) }

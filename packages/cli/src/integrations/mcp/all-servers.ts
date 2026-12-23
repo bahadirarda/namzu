@@ -1,4 +1,4 @@
-import { type LoadConfigOptions, loadConfig } from '../../config/load.js'
+import { type LoadConfigOptions, loadConfig, loadConfigWithProvenance } from '../../config/load.js'
 import type { PluginConfig } from '../../config/schema.js'
 import { resolveNamzuHome } from '../state/home.js'
 import {
@@ -14,7 +14,7 @@ import {
 	approveListedMcpServers,
 	listMcpServers,
 } from './server-listing.js'
-import { readMcpSwitches, setMcpServerSwitch } from './switch.js'
+import { pluginSwitchOf, readMcpSwitches, setMcpServerSwitch } from './switch.js'
 import { readUserMcpServers } from './user-config.js'
 
 /**
@@ -49,16 +49,12 @@ export async function listAllMcpServers(options: {
 			...base.servers,
 			...rows.map((listed) => {
 				const server = byName.get(listed.name)
-				const off =
-					server !== undefined &&
-					switches.isOff({ origin: 'plugin', pluginId: server.pluginId }, listed.name)
+				const off = server !== undefined && switches.isOff(...pluginSwitchOf(server))
+				const reach: McpServerRow =
+					server && !server.folder ? { ...listed, everywhere: true } : listed
 				const row: McpServerRow = off
-					? {
-							...listed,
-							off: true,
-							state: listed.state === 'waiting' ? listed.state : 'idle',
-						}
-					: listed
+					? { ...reach, off: true, state: listed.state === 'waiting' ? listed.state : 'idle' }
+					: reach
 				return server?.spec ? (options.decorate?.(row, server.spec) ?? row) : row
 			}),
 		],
@@ -77,17 +73,18 @@ export async function switchListedMcpServer(options: {
 	readonly on: boolean
 }): Promise<void> {
 	const { cwd, name, origin, on } = options
-	const gone = () =>
-		new Error('That tool server is no longer set up there. Look at the list again.')
+	const gone = () => new Error('That connector is no longer set up there. Look at the list again.')
 	const home = resolveNamzuHome()
-	// An entry of the person's own file is theirs in every folder, also where a project's hides it.
-	if (origin === 'your-config' && readUserMcpServers().some((server) => server.name === name)) {
+	/** An entry of the person's own file is theirs in every folder, also where a project's hides it. */
+	const switchOwn = (): boolean => {
+		if (origin !== 'your-config' || !readUserMcpServers().some((server) => server.name === name))
+			return false
 		setMcpServerSwitch(home, { origin }, name, on)
-		return
+		return true
 	}
 	if (cwd === undefined) {
-		if (origin !== 'your-config') throw new Error('Trust this folder first.')
-		throw gone()
+		if (switchOwn()) return
+		throw origin === 'your-config' ? gone() : new Error('Trust this folder first.')
 	}
 	const listing = await listAllMcpServers({
 		cwd,
@@ -95,24 +92,23 @@ export async function switchListedMcpServer(options: {
 		plugins: pluginConfigFor(cwd),
 	})
 	const row = listing.servers.find((entry) => entry.name === name && entry.origin === origin)
-	if (!row) throw gone()
+	if (!row) {
+		if (switchOwn()) return
+		throw gone()
+	}
 	if (row.fixed)
-		throw new Error(
-			'This tool server is set outside your settings, so it can’t be turned off here.',
-		)
+		throw new Error('This connector is set outside your settings, so it can’t be turned off here.')
 	if (origin === 'plugin') {
 		const remote = await readFolderRemoteServers({ cwd, plugins: pluginConfigFor(cwd) })
 		const server = remote.servers.find((entry) => entry.runtimeName === name)
 		if (!server) throw gone()
-		setMcpServerSwitch(home, { origin, pluginId: server.pluginId }, name, on)
+		const [scope, declared] = pluginSwitchOf(server)
+		setMcpServerSwitch(home, scope, declared, on)
 		return
 	}
-	setMcpServerSwitch(
-		home,
-		origin === 'your-config' ? { origin } : { origin, folder: cwd },
-		name,
-		on,
-	)
+	// Where the loader found this definition; a `.mcp.json` server still waiting is not in it.
+	const scope = loadConfigWithProvenance({ cwd }).toolServers?.scopes[name]
+	setMcpServerSwitch(home, scope ?? { origin: 'project-file', folder: cwd }, name, on)
 }
 
 /**

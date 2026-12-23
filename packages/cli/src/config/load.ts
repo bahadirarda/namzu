@@ -386,6 +386,8 @@ export interface ConfigToolServers {
 	/** The names the person turned off; `config.mcpServers` leaves them out. */
 	readonly off: readonly string[]
 	readonly origins: Readonly<Record<string, ToolServerOrigin>>
+	/** Where each one's switch is kept; absent for a `fixed` one. */
+	readonly scopes: Readonly<Record<string, McpSwitchScope>>
 	/** Set when the list of switches cannot be read; every server is then off. */
 	readonly problem?: string
 }
@@ -658,23 +660,26 @@ function resolveConfigWithProvenance(
 		if (provenance.plugins === undefined) provenance.plugins = { kind: 'default' }
 	}
 	// Where the table that won came from, name by name: what a server's switch belongs to.
-	const originIn = (layer: ConfigLayer, name: string): ToolServerOrigin => {
+	const scopeIn = (layer: ConfigLayer, name: string): McpSwitchScope | undefined => {
 		if (layer === localLayer)
 			return Object.hasOwn(localServers ?? {}, name) || !inheritedServers
-				? 'this-project'
-				: originIn(inheritedServers, name)
+				? { origin: 'private', folder: cwd }
+				: scopeIn(inheritedServers, name)
 		const source = layer.sourceFor('mcpServers')
-		if (source.kind === 'user-file') return 'your-config'
+		if (source.kind === 'user-file') return { origin: 'your-config' }
 		if (source.kind === 'profile') {
-			if (source.path === managedPath) return 'fixed'
-			return source.path === userPath ? 'your-config' : 'this-project'
+			if (source.path === managedPath) return undefined
+			return source.path === userPath
+				? { origin: 'your-config', profile: source.name }
+				: { origin: 'this-project', folder: cwd }
 		}
-		if (source.kind !== 'project-file' && source.kind !== 'local-file') return 'fixed'
-		return folderOwnServers.get(source.path)?.has(name) ? 'this-project' : 'project-file'
+		if (source.kind !== 'project-file' && source.kind !== 'local-file') return undefined
+		const own = folderOwnServers.get(source.path)?.has(name)
+		return { origin: own ? 'this-project' : 'project-file', folder: cwd }
 	}
 	const winner = [...effective].reverse().find((layer) => layer.config.mcpServers !== undefined)
-	return withToolServerSwitches(withGateOrigin(merged), namzuHome, cwd, (name) =>
-		winner ? originIn(winner, name) : 'fixed',
+	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) =>
+		winner ? scopeIn(winner, name) : undefined,
 	)
 }
 
@@ -682,27 +687,31 @@ function resolveConfigWithProvenance(
 function withToolServerSwitches(
 	loaded: { config: NamzuCliConfig; provenance: ConfigProvenance },
 	namzuHome: string,
-	cwd: string,
-	originOf: (name: string) => ToolServerOrigin,
+	scopeOf: (name: string) => McpSwitchScope | undefined,
 ): LoadedConfig {
 	const declared = loaded.config.mcpServers
 	if (!declared || Object.keys(declared).length === 0) return loaded
 	const switches = readMcpSwitches(namzuHome)
 	if (switches.problem) configWarnings.add(switches.problem)
 	const origins: Record<string, ToolServerOrigin> = Object.create(null)
+	const scopes: Record<string, McpSwitchScope> = Object.create(null)
 	const off: string[] = []
 	for (const name of Object.keys(declared)) {
-		const origin = originOf(name)
-		origins[name] = origin
+		const scope = scopeOf(name)
 		// What the organisation sets is not the person's to switch.
-		if (origin === 'fixed') continue
-		const scope: McpSwitchScope = origin === 'your-config' ? { origin } : { origin, folder: cwd }
+		if (!scope || scope.origin === 'plugin') {
+			origins[name] = 'fixed'
+			continue
+		}
+		origins[name] = scope.origin === 'private' ? 'this-project' : scope.origin
+		scopes[name] = scope
 		if (switches.isOff(scope, name)) off.push(name)
 	}
 	const toolServers: ConfigToolServers = {
 		declared,
 		off,
 		origins,
+		scopes,
 		...(switches.problem ? { problem: switches.problem } : {}),
 	}
 	if (off.length === 0) return { ...loaded, toolServers }

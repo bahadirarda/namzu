@@ -5,9 +5,12 @@
  * goes on with the same settings files and never meets a key it does not know:
  * `{ "version": 1, "off": { "<where the server is defined>": ["<name>", ...] } }`.
  *
- * A switch belongs to where the server is defined, never to its name alone: `your-config`,
- * `this-project:<folder>`, `project-file:<folder>` or `plugin:<plugin id>`. Switching off one
- * project's `files` leaves every other `files` as it was.
+ * A switch belongs to where the server is defined, never to its name alone: `your-config` (or
+ * `profile:<name>` for one of your profiles), `private:<folder>` (yours, for that folder only),
+ * `this-project:<folder>`, `project-file:<folder>`, `plugin:<plugin id>` for a plugin installed for
+ * you, or `plugin:<plugin id>@<folder>` for one installed for a folder. Switching off one project's
+ * `files` leaves every other `files` as it was. A plugin's server is listed under the name the
+ * plugin declares, not the name shown, which can change when another plugin comes or goes.
  *
  * A list that exists and does not read starts nothing that could be on it: a server the person
  * turned off must not come back because a file is damaged.
@@ -26,10 +29,18 @@ import { approvalFolderKey } from './project-approval.js'
 
 const FILE_VERSION = 1
 
+/** What the terminal says of a server that is off: it has no switch of its own. */
+export const TURNED_OFF_WORDS = 'turned off. Turn it on in the desktop app, under Plugins.'
+
 export type McpSwitchScope =
-	| { readonly origin: 'your-config' }
-	| { readonly origin: 'this-project' | 'project-file'; readonly folder: string }
-	| { readonly origin: 'plugin'; readonly pluginId: string }
+	| { readonly origin: 'your-config'; readonly profile?: string }
+	| { readonly origin: 'private' | 'this-project' | 'project-file'; readonly folder: string }
+	| {
+			readonly origin: 'plugin'
+			readonly pluginId: string
+			/** The folder it is installed for; absent for one installed for the person. */
+			readonly folder?: string
+	  }
 
 export interface McpSwitches {
 	/** Set when the list exists and cannot be read; every server then reads as off. */
@@ -43,9 +54,23 @@ export function mcpSwitchesPath(namzuHome: string): string {
 	return join(namzuHome, 'mcp-switches.json')
 }
 
+/** Where one plugin's server is switched, and under which name. */
+export function pluginSwitchOf(server: {
+	readonly pluginId: string
+	readonly server: string
+	readonly folder?: string
+}): readonly [McpSwitchScope, string] {
+	const { pluginId, folder } = server
+	return [{ origin: 'plugin', pluginId, ...(folder ? { folder } : {}) }, server.server]
+}
+
 function scopeKey(scope: McpSwitchScope): string {
-	if (scope.origin === 'your-config') return scope.origin
-	if (scope.origin === 'plugin') return `plugin:${scope.pluginId}`
+	if (scope.origin === 'your-config')
+		return scope.profile === undefined ? scope.origin : `profile:${scope.profile}`
+	if (scope.origin === 'plugin')
+		return scope.folder === undefined
+			? `plugin:${scope.pluginId}`
+			: `plugin:${scope.pluginId}@${approvalFolderKey(scope.folder)}`
 	return `${scope.origin}:${approvalFolderKey(scope.folder)}`
 }
 
@@ -67,8 +92,8 @@ function read(path: string): Read {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'ok', raw: {}, off: {} }
 		return { state: 'unreadable', reason: readFailureReason(error) }
 	}
-	// A write cut short before its first byte: nothing in it to keep.
-	if (text.trim() === '') return { state: 'ok', raw: {}, off: {} }
+	// Saved whole or not at all, so an empty file is one that was damaged.
+	if (text.trim() === '') return { state: 'unreadable', reason: 'the file is empty' }
 	let parsed: unknown
 	try {
 		parsed = JSON.parse(text)
@@ -83,8 +108,9 @@ function read(path: string): Read {
 		return { state: 'unreadable', reason: 'its "off" entry is not a mapping' }
 	const table: Record<string, readonly string[]> = Object.create(null)
 	for (const [key, names] of Object.entries(off ?? {})) {
-		if (Array.isArray(names))
-			table[key] = names.filter((name): name is string => typeof name === 'string')
+		if (!Array.isArray(names) || !names.every((name) => typeof name === 'string'))
+			return { state: 'unreadable', reason: `"off.${key}" is not a list of names` }
+		table[key] = names
 	}
 	return { state: 'ok', raw: parsed, off: table }
 }
@@ -94,7 +120,7 @@ export function readMcpSwitches(namzuHome: string): McpSwitches {
 	const found = read(path)
 	if (found.state === 'unreadable')
 		return {
-			problem: `The list of tool servers you turned off can't be read (${path}: ${found.reason}), so none starts. Fix the file, or delete it to turn them all on again.`,
+			problem: `The list of connectors you turned off can't be read (${path}: ${found.reason}), so none starts. Fix the file, or delete it to turn them all on again.`,
 			isOff: () => true,
 			pluginStamp: 'unreadable',
 		}
