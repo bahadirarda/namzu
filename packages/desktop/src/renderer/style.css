@@ -1629,6 +1629,15 @@ pre {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+.chat-markdown-codeblock-actions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.chat-markdown-codeblock-actions > [aria-pressed="true"] {
+	background: color-mix(in srgb, var(--foreground) 10%, transparent);
+	color: var(--foreground);
+}
 
 .chat-markdown .chat-markdown-shiki .shiki {
 	background: transparent !important;

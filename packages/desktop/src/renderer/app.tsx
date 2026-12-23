@@ -216,6 +216,7 @@ import { createFailingPoll } from './failing-poll.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
+import { type FileLinkAction, fileLinkActions } from './file-panel/file-link-actions.js'
 import { FilePanelBody } from './file-panel/file-panel.js'
 import {
 	type PanelTabsState,
@@ -2285,6 +2286,30 @@ export function App({
 	)
 	// Keyed on the id: any other change to the project must not make every reply look its links up again.
 	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
+	// Read when a file link's menu opens: handing these to the links would look every reply up again.
+	const fileMenu = useRef<(path: string, line?: number) => FileLinkAction[]>(() => [])
+	fileMenu.current = (path, line) =>
+		filesProjectId
+			? fileLinkActions(
+					{
+						path,
+						line,
+						absolute: isAbsoluteOutputPath(tidyOutputPath(path, 'posix')),
+						root: conversationFiles
+							? outputs.map((file) => splitScratchPath(file.path)?.folder).find(Boolean)
+							: project?.path,
+						projectId: filesProjectId,
+						sessionId,
+						editors,
+					},
+					api,
+					notify,
+				)
+			: []
+	const fileLinkMenu = useCallback(
+		(path: string, line?: number) => fileMenu.current(path, line),
+		[],
+	)
 	const projectFiles = useMemo(
 		() =>
 			filesEnabled && filesProjectId && api.resolveProjectLinks
@@ -2310,6 +2335,7 @@ export function App({
 						},
 						open: openLinkedFile,
 						openInBrowser: canOpenFileInBrowser ? openFileInBrowser : undefined,
+						actions: fileLinkMenu,
 					}
 				: null,
 		[
@@ -2321,6 +2347,7 @@ export function App({
 			openLinkedFile,
 			canOpenFileInBrowser,
 			openFileInBrowser,
+			fileLinkMenu,
 		],
 	)
 	// The working tree is read through the host, for a trusted, ready project the person opened.

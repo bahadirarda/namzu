@@ -1,0 +1,59 @@
+/* The wrapper takes the table's place in the reply: the scrolling box, then one row for its
+   buttons, which is held so nothing moves when they appear. */
+.chat-markdown .chat-markdown-table {
+	margin: 0.75em 0 0;
+}
+.normal-transcript .chat-markdown .chat-markdown-table {
+	margin-block: var(--turn-paragraph-gap) 0;
+}
+.chat-markdown .chat-markdown-table .table-scroll {
+	margin: 0;
+}
+.chat-markdown-table-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 2px;
+	padding-top: 2px;
+	opacity: 0;
+}
+.chat-markdown-table:hover > .chat-markdown-table-actions,
+.chat-markdown-table:focus-within > .chat-markdown-table-actions {
+	opacity: 1;
+}
+@media (hover: none) {
+	.chat-markdown-table-actions {
+		opacity: 1;
+	}
+}
+
+.markdown-table-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: var(--dialog-gap);
+	width: min(72rem, 100%);
+	max-height: calc(100vh - 2 * var(--dialog-padding));
+}
+.markdown-table-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.markdown-table-dialog-head > .dialog-title {
+	flex: 1;
+}
+.chat-markdown.markdown-table-dialog-body {
+	min-height: 0;
+	overflow: auto;
+}
+.chat-markdown.markdown-table-dialog-body .table-scroll {
+	margin: 0;
+	overflow: visible;
+}
+.chat-markdown.markdown-table-dialog-body table {
+	min-width: 0;
+}
+.chat-markdown.markdown-table-dialog-body th,
+.chat-markdown.markdown-table-dialog-body td {
+	vertical-align: top;
+	white-space: normal;
+}

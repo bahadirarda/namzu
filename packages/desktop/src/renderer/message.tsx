@@ -1,3 +1,4 @@
+import { WrapText } from 'lucide-react'
 import {
 	type ComponentProps,
 	type ComponentPropsWithoutRef,
@@ -30,10 +31,12 @@ import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
 import { markdownBlockSources } from './markdown-blocks.js'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
+import { MarkdownTable } from './markdown-table.js'
 import { isDataImage } from './reply-image.js'
 import { ReplyImage } from './reply-picture.js'
 import { useThrottledText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
+import { Button } from './ui/button.js'
 import './message-footer.css'
 import {
 	PreviewCard,
@@ -42,6 +45,7 @@ import {
 	PreviewCardTrigger,
 } from './ui/preview-card.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useStateKey } from './view-state.js'
 
 function externalWebUrl(value: string | undefined): string | undefined {
 	if (!value || value.length > 8192) return undefined
@@ -137,6 +141,9 @@ const CodeBlockContext = createContext(false)
 /** Whether the code blocks of this part of a reply are settled, so they may be coloured. */
 const SettledBlockContext = createContext(false)
 
+/** One choice for every code block, kept across restarts: long lines wrap, or scroll sideways. */
+const CODE_WRAP_KEY = 'namzu.code-wrap'
+
 function MarkdownPre({
 	node,
 	children,
@@ -146,12 +153,37 @@ function MarkdownPre({
 	const settled = useContext(SettledBlockContext)
 	// Coloured spans spell the same text as the plain code, so copying and selecting are unchanged.
 	const coloured = useHighlightedCode(code?.text, code?.language ?? '', settled && !!code)
+	const [saved, setSaved] = useStateKey(CODE_WRAP_KEY)
+	const wrap = saved === 'true'
 	return (
-		<div className="chat-markdown-codeblock" data-highlighted={coloured ? 'true' : undefined}>
+		<div
+			className="chat-markdown-codeblock"
+			data-highlighted={coloured ? 'true' : undefined}
+			data-wrap={wrap || undefined}
+		>
 			{code && (
 				<div className="chat-markdown-codeblock-header">
 					<span className="chat-markdown-codeblock-language">{code.language || 'Code'}</span>
-					<CopyButton text={code.text} label="Copy code" />
+					<span className="chat-markdown-codeblock-actions">
+						<Tooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										size="icon-xs"
+										variant="ghost-muted"
+										className="size-6"
+										aria-label="Wrap long lines"
+										aria-pressed={wrap}
+										onClick={() => setSaved(wrap ? null : 'true')}
+									/>
+								}
+							>
+								<WrapText aria-hidden="true" />
+							</TooltipTrigger>
+							<TooltipPopup>{wrap ? 'Stop wrapping lines' : 'Wrap long lines'}</TooltipPopup>
+						</Tooltip>
+						<CopyButton text={code.text} label="Copy code" />
+					</span>
 				</div>
 			)}
 			<CodeBlockContext.Provider value={true}>
@@ -413,16 +445,7 @@ const markdownComponents: Components = {
 	pre: MarkdownPre,
 	code: MarkdownCode,
 	img: ({ alt, src }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
-	table: ({ children }) => (
-		<section
-			className="table-scroll"
-			aria-label="Table"
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: A horizontal table region needs keyboard focus for scrolling.
-			tabIndex={0}
-		>
-			<table>{children}</table>
-		</section>
-	),
+	table: ({ node, children }) => <MarkdownTable node={node}>{children}</MarkdownTable>,
 }
 
 function documentComponents(document: DocumentOptions): Components {

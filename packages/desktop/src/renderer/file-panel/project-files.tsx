@@ -1,10 +1,19 @@
 import { ContextMenu } from '@base-ui/react/context-menu'
-import { Globe } from 'lucide-react'
+import {
+	ClipboardCopy,
+	Copy,
+	ExternalLink,
+	FolderOpen,
+	Globe,
+	SquareCode,
+	SquareTerminal,
+} from 'lucide-react'
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { isHtmlPage } from '../outputs-model.js'
 import '../conversation-actions-menu.css'
 import { FLOATING_PADDING } from '../ui/floating.js'
 import { FileTypeIcon } from './file-icons.js'
+import type { FileLinkAction } from './file-link-actions.js'
 import { type ResolvedRefs, pathCandidates } from './project-refs.js'
 
 /** What a reply's file links need: one batched lookup, and a way to show a file in the panel. */
@@ -13,6 +22,8 @@ export interface ProjectFiles {
 	/** `system` is set by Ctrl or Cmd with the press: open the file in its default app. */
 	open(path: string, line?: number, system?: boolean): void
 	openInBrowser?: (path: string) => void
+	/** What a right-click on a file link offers, asked when the menu opens. */
+	actions?: (path: string, line?: number) => FileLinkAction[]
 }
 
 /** Absent in a chat without a project and in a Pal conversation, so nothing there becomes a link. */
@@ -72,7 +83,8 @@ export function ProjectFileLink({
 		</button>
 	)
 	const openInBrowser = files?.openInBrowser
-	if (!openInBrowser || !isHtmlPage(hit.path)) return link
+	const inBrowser = openInBrowser && isHtmlPage(hit.path) ? openInBrowser : undefined
+	if (!inBrowser && !files?.actions) return link
 	return (
 		<ContextMenu.Root>
 			<ContextMenu.Trigger render={link} />
@@ -82,16 +94,44 @@ export function ProjectFileLink({
 					className="conversation-actions-positioner"
 				>
 					<ContextMenu.Popup className="conversation-actions-popup" aria-label="File actions">
-						<ContextMenu.Item
-							className="conversation-actions-item"
-							onClick={() => openInBrowser(hit.path)}
-						>
-							<Globe className="size-4" aria-hidden="true" />
-							<span className="conversation-actions-label">Open in Browser</span>
-						</ContextMenu.Item>
+						{inBrowser && (
+							<ContextMenu.Item
+								className="conversation-actions-item"
+								onClick={() => inBrowser(hit.path)}
+							>
+								<Globe className="size-4" aria-hidden="true" />
+								<span className="conversation-actions-label">Open in Browser</span>
+							</ContextMenu.Item>
+						)}
+						<FileActionItems hit={hit} />
 					</ContextMenu.Popup>
 				</ContextMenu.Positioner>
 			</ContextMenu.Portal>
 		</ContextMenu.Root>
 	)
+}
+
+const ACTION_ICON = {
+	editor: SquareCode,
+	'file-manager': FolderOpen,
+	terminal: SquareTerminal,
+	system: ExternalLink,
+	browser: Globe,
+	'copy-path': Copy,
+	'copy-relative-path': Copy,
+	'copy-contents': ClipboardCopy,
+} as const
+
+/** Rendered inside the open menu only, so a reply's links cost nothing until one is asked. */
+function FileActionItems({ hit }: { hit: { path: string; line?: number } }) {
+	const files = useContext(ProjectFilesContext)
+	return files?.actions?.(hit.path, hit.line).map((action) => {
+		const Icon = ACTION_ICON[action.id]
+		return (
+			<ContextMenu.Item key={action.id} className="conversation-actions-item" onClick={action.run}>
+				<Icon className="size-4" aria-hidden="true" />
+				<span className="conversation-actions-label">{action.label}</span>
+			</ContextMenu.Item>
+		)
+	})
 }
