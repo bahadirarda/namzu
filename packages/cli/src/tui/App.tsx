@@ -166,6 +166,7 @@ import {
 	preparePlanHandover,
 	readPlanHandoverNotes,
 } from '../plan/handover.js'
+import { readPlan } from '../plan/plan-file.js'
 
 import { localView } from '../commands/desktop-host-decision.js'
 import { resolveComposerTriggers, withWorkflowKeywordSwitch } from '../config/composer-triggers.js'
@@ -1250,6 +1251,8 @@ import {
 
 /** The footer notice that says what auto mode does; leaving the mode takes it away. */
 const AUTO_MODE_NOTICE_KEY = 'auto-mode'
+/** Shown in the plan box when there is no longer a text in the file to approve. */
+const PLAN_GONE_NOTICE = 'The plan file is empty or missing. Write it again, or press esc.'
 
 /** A keypress this recent means the person is at the keyboard, so the model's notice is not sent. */
 const AGENT_NOTIFICATION_PRESENCE_MS = 60_000
@@ -4666,9 +4669,16 @@ function AppBody({
 	 * answers it for the operator.
 	 */
 	const [planPrompt, setPlanPromptState] = useState<{
+		/** One per ask, so the box keeps what is typed in it when the text is shown again. */
+		readonly token: number
 		readonly request: PlanApprovalRequest
 		readonly resolve: (answer: PlanApprovalAnswer) => void
+		/** Opens the plan file in the person's editor and shows what they saved. */
+		readonly edit: (pressed: string) => void
+		readonly notice?: string
+		readonly revision: number
 	} | null>(null)
+	const planTokenRef = useRef(0)
 	const planPromptRef = useRef<typeof planPrompt>(null)
 	const setPlanPrompt = useCallback(
 		(next: typeof planPrompt) => {
@@ -5348,21 +5358,9 @@ function AppBody({
 		}
 	}, [terminal, resetTranscript, scrollOpen, readingScreen, paintsLiveRegion, fullscreenOn])
 
-	const requestExternalEditor = useCallback(
+	/** Hands the terminal to the editor. The caller says whether now is a moment for that. */
+	const openExternalEditorNow = useCallback(
 		(seed: string, pressed?: string, file?: string): Promise<string> => {
-			if (
-				phase !== 'ready' ||
-				state !== 'idle' ||
-				abortRef.current !== null ||
-				hasUnsettledTurn() ||
-				roundQueueRef.current.items().length > 0 ||
-				compactingRef.current ||
-				conversationMutationRef.current !== null
-			) {
-				return Promise.reject(
-					new ExternalEditorError('wait for the current reply and queued messages to finish'),
-				)
-			}
 			if (externalEditorRequestRef.current) {
 				return Promise.reject(new Error('an external editor is already open'))
 			}
@@ -5380,7 +5378,27 @@ function AppBody({
 				setExternalEditorRequest(request)
 			})
 		},
-		[hasUnsettledTurn, phase, state],
+		[],
+	)
+
+	const requestExternalEditor = useCallback(
+		(seed: string, pressed?: string, file?: string): Promise<string> => {
+			if (
+				phase !== 'ready' ||
+				state !== 'idle' ||
+				abortRef.current !== null ||
+				hasUnsettledTurn() ||
+				roundQueueRef.current.items().length > 0 ||
+				compactingRef.current ||
+				conversationMutationRef.current !== null
+			) {
+				return Promise.reject(
+					new ExternalEditorError('wait for the current reply and queued messages to finish'),
+				)
+			}
+			return openExternalEditorNow(seed, pressed, file)
+		},
+		[hasUnsettledTurn, openExternalEditorNow, phase, state],
 	)
 
 	useEffect(() => {
@@ -13930,6 +13948,10 @@ function AppBody({
 	 * decision of the turn is made under the mode the person picked — through
 	 * the same `applyPermissionMode` Shift+Tab uses. Approving also writes the
 	 * plan into the transcript; "keep planning" with words leaves those words.
+	 *
+	 * The person may edit the plan file first. What is approved is always the
+	 * text on screen, and only while the file still holds it: the answer, the
+	 * row here, the model's result and the file then say the same thing.
 	 */
 	const askPlanApproval = useCallback(
 		(turnId: TurnId, request: PlanApprovalRequest, signal?: AbortSignal) =>
@@ -13940,7 +13962,11 @@ function AppBody({
 				}
 				closeLiveReply()
 				let answered = false
-				const finish = (answer: PlanApprovalAnswer) => {
+				let checking = false
+				let text = request.plan
+				let revision = 0
+				const token = ++planTokenRef.current
+				const settle = (answer: PlanApprovalAnswer) => {
 					if (answered) return
 					answered = true
 					signal?.removeEventListener('abort', onAbort)
@@ -13948,19 +13974,25 @@ function AppBody({
 					// App's; clearing the ref now would hand the same Esc to App as an
 					// interrupt of the turn this answer is for.
 					queueMicrotask(() => {
-						if (planPromptRef.current === entry) setPlanPrompt(null)
+						if (planPromptRef.current?.token === token) setPlanPrompt(null)
 					})
-					if (answer.kind === 'new-session') {
-						void startFreshConversation(true, { request, mode: answer.mode, turnId, signal }).then(
-							(started) => resolve(started ? answer : { kind: 'keep-planning', undecided: true }),
+					const decided = text === request.plan ? answer : { ...answer, plan: text }
+					if (decided.kind === 'new-session') {
+						void startFreshConversation(true, {
+							request: { ...request, plan: text },
+							mode: decided.mode,
+							turnId,
+							signal,
+						}).then((started) =>
+							resolve(started ? decided : { kind: 'keep-planning', undecided: true }),
 						)
 						return
 					}
-					if (answer.kind === 'approve') {
-						applyPermissionMode(answer.mode, false)
+					if (decided.kind === 'approve') {
+						applyPermissionMode(decided.mode, false)
 						pushMessage(
 							'system',
-							`Plan approved · ${permissionModeLabel(answer.mode)}`,
+							`Plan approved · ${permissionModeLabel(decided.mode)}`,
 							false,
 							'✓',
 							[
@@ -13968,26 +14000,82 @@ function AppBody({
 									? 'Saved as the plan'
 									: `Saved to ${request.planPath}`,
 								'',
-								...request.plan.trimEnd().split('\n'),
+								...text.trimEnd().split(/\r?\n/),
 							],
 						)
-					} else if (answer.feedback) {
+					} else if (decided.feedback) {
 						// The tool's own row already says the plan was not approved.
-						pushMessage('system', `Changes asked for · ${answer.feedback}`)
+						pushMessage('system', `Changes asked for · ${decided.feedback}`)
 					}
-					resolve(answer)
+					resolve(decided)
+				}
+				const finish = (answer: PlanApprovalAnswer) => {
+					// Refusing never waits.
+					if (answer.kind === 'keep-planning') {
+						settle(answer)
+						return
+					}
+					if (answered || checking) return
+					checking = true
+					void readPlan(request.planPath).then((latest) => {
+						checking = false
+						if (latest === text) settle(answer)
+						else if (latest === undefined) show(text, PLAN_GONE_NOTICE)
+						else show(latest, 'The plan file changed. Read it again before approving.')
+					})
+				}
+				const edit = (pressed: string) => {
+					if (answered || checking || externalEditorRequestRef.current) return
+					const before = text
+					void openExternalEditorNow('', pressed, request.planPath)
+						.catch((error: unknown) => {
+							const reason =
+								error instanceof Error && error.name === 'ExternalEditorError'
+									? `Cannot open your editor: ${error.message}.`
+									: explainFailure(error, 'Cannot open your editor.')
+							pushSystem(
+								'error',
+								`${reason} You can edit ${request.planPath} in any program, then approve.`,
+							)
+						})
+						.then(() => readPlan(request.planPath))
+						.then((latest) => {
+							if (answered) {
+								if (latest !== before)
+									pushMessage(
+										'system',
+										`The plan was closed while you were editing. Your text is in ${request.planPath}.`,
+									)
+								return
+							}
+							if (latest === undefined) show(before, PLAN_GONE_NOTICE)
+							else if (latest !== before)
+								show(latest, 'Edited. Approving uses the text shown here.')
+						})
 				}
 				// Auto mode is a row only where this session can enter it right now.
-				const shown: PlanApprovalRequest = {
+				const offered: PlanApprovalRequest = {
 					...request,
 					newSessionAvailable: Boolean(sessionsRef.current && conversationMaterializedRef.current),
 					newSessionBypassAvailable: request.bypassAvailable && hasAcknowledgedBypass(),
 					autoAvailable: session?.hasProvider === true && permissionAvailability().auto,
 				}
-				const entry = { request: shown, resolve: finish }
-				const onAbort = () => finish({ kind: 'keep-planning', undecided: true })
+				const show = (plan: string, notice?: string) => {
+					if (answered) return
+					text = plan
+					revision += 1
+					setPlanPrompt({
+						token,
+						request: { ...offered, plan },
+						resolve: finish,
+						edit,
+						revision,
+						...(notice ? { notice } : {}),
+					})
+				}
+				const onAbort = () => settle({ kind: 'keep-planning', undecided: true })
 				signal?.addEventListener('abort', onAbort, { once: true })
-				setPlanPrompt(entry)
+				show(text)
 				announceApproval()
 			}),
 		[
@@ -13995,6 +14083,8 @@ function AppBody({
 			startFreshConversation,
 			closeLiveReply,
 			pushMessage,
+			pushSystem,
+			openExternalEditorNow,
 			announceApproval,
 			setPlanPrompt,
 			permissionAvailability,
@@ -24188,8 +24278,12 @@ function AppBody({
 							scheduleReviewPrompt === null &&
 							!readingScreen ? (
 								<PlanApprovalOverlay
-									key={planPrompt.request.plan}
+									key={planPrompt.token}
 									request={planPrompt.request}
+									revision={planPrompt.revision}
+									{...(planPrompt.notice ? { notice: planPrompt.notice } : {})}
+									onEdit={planPrompt.edit}
+									editing={externalEditorRequest !== null}
 									columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 									rows={terminal.rows}
 									onAnswer={planPrompt.resolve}
