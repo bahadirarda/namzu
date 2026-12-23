@@ -8531,7 +8531,7 @@ export class Operator {
 	/**
 	 * A reply is being written somewhere in the same work tree as `folder`, here or by an engine in
 	 * a terminal: its files and its branch are not to be changed under it. Each linked work tree is
-	 * its own. A terminal is taken to be at work while it keeps printing.
+	 * its own.
 	 */
 	private async replyRunningIn(folder: string): Promise<boolean> {
 		const running = new Set<string>()

@@ -12316,6 +12316,7 @@ function AppBody({
 	// permission wait and a terminal multiplexer show the idle glyph.
 	const terminalFocused = useTerminalFocused()
 	const titleWorking = state === 'thinking' || state === 'tool'
+	const titleWaiting = state === 'awaiting-permission'
 	const motionReduced = useReducedMotion()
 	const titleFrame = useTitleFrame(
 		!motionReduced &&
@@ -12341,7 +12342,8 @@ function AppBody({
 		stdout.write(setTerminalTitleSequence(terminalTitle))
 	}, [terminalTitle, titledStream, stdout])
 	// The terminal's own progress indicator (`tui.terminalProgressBar`, on by default except under tmux, screen and dumb terminals):
-	// indeterminate while a turn runs, cleared when it settles and on exit.
+	// indeterminate while a turn runs, paused while it waits for an answer, cleared when it settles
+	// and on exit.
 	const progressBarOn = terminalProgressEnabled(
 		ctx.tui?.terminalProgressBar,
 		process.stdout.isTTY,
@@ -12353,8 +12355,8 @@ function AppBody({
 	// between frames, also when the frame is drawn on a proxy stream (full screen).
 	useEffect(() => {
 		if (!progressBarOn) return
-		writeProgressSequence(terminalProgressSequence(titleWorking))
-	}, [progressBarOn, titleWorking])
+		writeProgressSequence(terminalProgressSequence(titleWorking, titleWaiting))
+	}, [progressBarOn, titleWorking, titleWaiting])
 	useEffect(() => {
 		if (!progressBarOn) return
 		const clear = () => writeProgressSequence(terminalProgressSequence(false))

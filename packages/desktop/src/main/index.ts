@@ -2954,10 +2954,7 @@ const terminals = new TerminalHub({
 })
 terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
 terminalTabsInUse = (projectId) => terminals.inUse(projectId)
-terminalProjectsWorking = () =>
-	terminals
-		.list()
-		.flatMap((tab) => (tab.kind === 'engine' && tab.activity === 'working' ? [tab.projectId] : []))
+terminalProjectsWorking = () => terminals.working()
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
