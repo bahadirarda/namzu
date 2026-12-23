@@ -174,6 +174,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 		this.proc = undefined
 		this.starting = undefined
 		this.up = false
+		this.disconnected()
 		this.failAll(new A11yError('helper_exited', 'the accessibility host was released'))
 		proc.kill()
 	}
@@ -212,19 +213,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 
 	async listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]> {
 		const reply = await this.request('displays', {}, DEFAULT_REQUEST_MS, signal)
-		return records(reply.displays).map((d) => ({
-			id: str(d.id),
-			bounds: { x: num(d.x), y: num(d.y), width: num(d.width), height: num(d.height) },
-			workArea: {
-				x: num(d.workX),
-				y: num(d.workY),
-				width: num(d.workWidth),
-				height: num(d.workHeight),
-			},
-			scale: num(d.scale, 1),
-			primary: d.primary === true,
-			...(typeof d.name === 'string' && d.name ? { name: d.name } : {}),
-		}))
+		return displaysOf(reply.displays)
 	}
 
 	async snapshot(request: A11ySnapshotRequest, signal?: AbortSignal): Promise<A11ySnapshot> {
@@ -351,6 +340,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 		const proc = this.proc
 		this.proc = undefined
 		this.up = false
+		this.disconnected()
 		this.failAll(new A11yError('closed', 'the accessibility host was closed'))
 		if (proc) {
 			try {
@@ -361,6 +351,12 @@ export class WindowsA11yHost implements AccessibilityBackend {
 			proc.kill()
 		}
 	}
+
+	/** What a helper says without being asked: its greeting and its announcements. */
+	protected heard(_message: Record<string, unknown>): void {}
+
+	/** The connection is over: what the helper said of the desktop may change unheard. */
+	protected disconnected(): void {}
 
 	private failAll(error: A11yError): void {
 		for (const [id, entry] of [...this.pending]) {
@@ -418,7 +414,11 @@ export class WindowsA11yHost implements AccessibilityBackend {
 			return
 		}
 		const id = reply.id
-		if (typeof id !== 'number') return
+		// A line with no id answers nothing: the helper says it of itself.
+		if (typeof id !== 'number') {
+			this.heard(reply)
+			return
+		}
 		const entry = this.pending.get(id)
 		if (!entry) return
 		this.pending.delete(id)
@@ -465,6 +465,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 					return
 				}
 				this.up = false
+				this.disconnected()
 				this.failAll(new A11yError('helper_exited', 'the accessibility host ended'))
 				// A helper that was running and ended is started again by the next question, once;
 				// one that never came up, or ends again, stays off.
@@ -492,6 +493,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 				if (hello.ok !== true || hello.hello !== true || hello.version !== PROTOCOL_VERSION) fail()
 				else {
 					this.up = true
+					this.heard(hello as Record<string, unknown>)
 					resolve(true)
 				}
 			})
@@ -499,6 +501,23 @@ export class WindowsA11yHost implements AccessibilityBackend {
 		})
 		return this.starting
 	}
+}
+
+/** The displays as a helper lists them. */
+export function displaysOf(listed: unknown): A11yDisplay[] {
+	return records(listed).map((d) => ({
+		id: str(d.id),
+		bounds: { x: num(d.x), y: num(d.y), width: num(d.width), height: num(d.height) },
+		workArea: {
+			x: num(d.workX),
+			y: num(d.workY),
+			width: num(d.workWidth),
+			height: num(d.workHeight),
+		},
+		scale: num(d.scale, 1),
+		primary: d.primary === true,
+		...(typeof d.name === 'string' && d.name ? { name: d.name } : {}),
+	}))
 }
 
 function rect(value: unknown): A11yRect {

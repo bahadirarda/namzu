@@ -349,6 +349,8 @@ export class DarwinAdapter implements Adapter {
 	private geometry: Promise<MainDisplay> | undefined
 	/** Captured pixels per point on the main display, from the latest capture. */
 	private pixelsPerPoint: number | undefined
+	/** The pixel size of the latest picture of the main display. */
+	private pictured: Size | undefined
 
 	private readonly ax: MacAxSurface | undefined
 	/** The helper, which alone knows where each display is. */
@@ -626,8 +628,8 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	/**
-	 * The main display as the helper has it now, or undefined without one. It answers at once and
-	 * follows a change of the main display, so what it says is never kept.
+	 * The main display as the helper has it, or undefined without one. The helper is told of every
+	 * change, so nothing is asked and nothing is kept here.
 	 */
 	private async mainNow(): Promise<MainDisplay | undefined> {
 		return this.displayHost
@@ -637,7 +639,7 @@ export class DarwinAdapter implements Adapter {
 
 	/**
 	 * The main display as the system reports it, for where the helper does not answer. The report is
-	 * slow, so it is read once for each picture of the display; a failed read is retried next time.
+	 * slow, so it is kept until a picture does not fit it; a failed read is retried next time.
 	 */
 	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
@@ -755,11 +757,16 @@ export class DarwinAdapter implements Adapter {
 		}
 		const dims = decodePngDims(data)
 		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
-		const now = await this.mainNow()
-		// Without the helper nothing tells of another main display or resolution: the report is read
-		// again for each picture, so that the picture and the input after it have one scale.
-		if (!now) this.geometry = undefined
-		const main = now ?? (await this.readGeometry().catch(() => undefined))
+		let main = await this.mainForPicture()
+		// A picture of another size than the last one, or than the kept display: macOS changed it
+		// without a word to us, so it is read again and the picture and the input after it agree.
+		const expected = this.pictured ?? main?.physical
+		this.pictured = dims
+		if (expected && (dims.width !== expected.width || dims.height !== expected.height)) {
+			this.geometry = undefined
+			this.displayHost?.forgetDisplays?.()
+			main = await this.mainForPicture()
+		}
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
 		this.pixelsPerPoint = main ? scaleFactor : undefined
@@ -778,6 +785,10 @@ export class DarwinAdapter implements Adapter {
 	// --- cursor position (requires cliclick) --------------------------------
 
 	/** The cursor in points, as cliclick reports it; {@link execute} converts it. */
+	private async mainForPicture(): Promise<MainDisplay | undefined> {
+		return (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
+	}
+
 	private async cursorPosition(): Promise<Point> {
 		if (!this.hasCliclick) {
 			throw new ActionCapabilityError(

@@ -359,7 +359,6 @@ func windowsReply(surfaces: Bool = false) -> Json {
     let entries = listWindowEntries(surfaces: surfaces).filter { $0.pid != me }
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
-    var fileNames: [pid_t: String?] = [:]
     for e in entries {
         var window: Json = [
             "hwnd": e.id, "pid": Int(e.pid), "process": e.owner, "title": e.title,
@@ -367,8 +366,7 @@ func windowsReply(surfaces: Bool = false) -> Json {
             "width": Int((e.bounds.width * scale).rounded()), "height": Int((e.bounds.height * scale).rounded()),
             "minimized": false, "focused": e.id == focusedId, "z": e.z,
         ]
-        if fileNames[e.pid] == nil { fileNames[e.pid] = .some(fileName(of: e.pid, besides: e.owner)) }
-        if let bundle = fileNames[e.pid] ?? nil { window["bundle"] = bundle }
+        if let bundle = fileName(of: e.pid, besides: e.owner) { window["bundle"] = bundle }
         list.append(window)
     }
     return ["windows": list]
@@ -985,7 +983,7 @@ func presenceReply() -> Json {
     ]
     let front = frontmostPid()
     func named(_ pid: pid_t, window: Int?) -> Json {
-        let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
+        let name = appNames(of: pid).shown
         var app: Json = ["pid": Int(pid), "app": name]
         if let window { app["windowId"] = window }
         if let bundle = fileName(of: pid, besides: name) { app["bundle"] = bundle }
@@ -1618,6 +1616,7 @@ func snapshotReply(_ req: Json) throws -> Json {
         "skeleton": skeleton, "readMs": snap.readMs, "axRequests": snap.axRequests, "app": snap.app, "title": snap.title, "pid": Int(snap.pid),
     ]
     if let t = snap.selectedText { reply["selectedText"] = t }
+    if let bundle = fileName(of: snap.pid, besides: snap.app) { reply["bundle"] = bundle }
     return reply
 }
 
@@ -3356,13 +3355,32 @@ private func bundleOf(_ pid: pid_t) -> String? {
     onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
 }
 
+private let appNamesLock = NSLock()
+private var appNamesKept: [pid_t: (app: NSRunningApplication, shown: String, file: String?)] = [:]
+
+/// The name the system shows for an application and its file name. They are kept until macOS says that the
+/// application ended, so that a listing or a press does not wait for the main thread to be told them again.
+private func appNames(of pid: pid_t) -> (shown: String, file: String?) {
+    appNamesLock.lock()
+    let kept = appNamesKept[pid]
+    appNamesLock.unlock()
+    if let kept, !kept.app.isTerminated { return (kept.shown, kept.file) }
+    let found = onMain { () -> (app: NSRunningApplication, shown: String, file: String?)? in
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        return (app, app.localizedName ?? "", app.bundleURL?.deletingPathExtension().lastPathComponent)
+    }
+    guard let found else { return ("", nil) }
+    appNamesLock.lock()
+    appNamesKept = appNamesKept.filter { !$0.value.app.isTerminated }
+    appNamesKept[pid] = found
+    appNamesLock.unlock()
+    return (found.shown, found.file)
+}
+
 /// The application's file name where `shown`, the name the system gives it, is another one: a system set to
 /// another language translates the names of its own apps, and a rule about an app may name either.
 private func fileName(of pid: pid_t, besides shown: String) -> String? {
-    let name = onMain {
-        NSRunningApplication(processIdentifier: pid)?.bundleURL?.deletingPathExtension().lastPathComponent
-    }
-    return name.flatMap { $0.isEmpty || $0 == shown ? nil : $0 }
+    appNames(of: pid).file.flatMap { $0.isEmpty || $0 == shown ? nil : $0 }
 }
 
 /// The process that holds macOS's secure keyboard input, as an app does while a password field has the keyboard.
@@ -8541,7 +8559,10 @@ final class Connection {
     }
 
     func serve() {
-        send(["ok": true, "hello": true, "version": protocolVersion, "helper": "macos-ax", "pid": Int(getpid()), "build": buildId])
+        // The displays come with the greeting, and again whenever macOS changes them: nobody asks before an input.
+        let greeted = displaysReply()
+        send(greeted.merging(["ok": true, "hello": true, "version": protocolVersion, "helper": "macos-ax", "pid": Int(getpid()), "build": buildId]) { $1 })
+        displayListeners.add(self, told: greeted)
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
         let queue = DispatchQueue(label: "namzu.requests", attributes: .concurrent)
@@ -8610,6 +8631,7 @@ final class Connection {
             }
         }
         // The engine ended, its process died or it closed the connection.
+        displayListeners.remove(self)
         inputOwner.connectionEnded(number)
         onMain { dockPresence.ended(self) }
         // Ends a write that waits for a client that reads no more.
@@ -8619,6 +8641,41 @@ final class Connection {
         close(fd)
     }
 }
+
+/// The connections, which are told of the displays as macOS changes them: each keeps what it was told.
+final class DisplayListeners {
+    private let lock = NSLock()
+    /// In the order the changes came. A client that reads no more must not hold up the main thread.
+    private let queue = DispatchQueue(label: "namzu.displays")
+    private var connections: [Connection] = []
+    private var last: NSDictionary?
+
+    private func event(_ displays: Json) -> Json { displays.merging(["event": "displays"]) { $1 } }
+
+    /// `told` is what this connection's greeting said. One that changed meanwhile is told at once.
+    func add(_ connection: Connection, told: Json) {
+        let now = displaysReply()
+        lock.lock(); defer { lock.unlock() }
+        connections.append(connection)
+        if !(now as NSDictionary).isEqual(told) { queue.async { connection.send(self.event(now)) } }
+    }
+
+    func remove(_ connection: Connection) {
+        lock.lock(); defer { lock.unlock() }
+        connections.removeAll { $0 === connection }
+    }
+
+    func changed() {
+        let now = displaysReply()
+        lock.lock(); defer { lock.unlock() }
+        if last?.isEqual(now) == true { return }
+        last = now as NSDictionary
+        let told = connections
+        queue.async { for connection in told { connection.send(self.event(now)) } }
+    }
+}
+
+let displayListeners = DisplayListeners()
 
 /// The helper's place in the Dock and the app switcher, from when an app in which the person opened computer use
 /// asks for it (`dock`) until the last such connection ends. As the live session it is then an ordinary app until it is quit.
@@ -8716,6 +8773,7 @@ func watchForHoldEnds() {
     var seen = displays()
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { _ in
+        displayListeners.changed()
         let now = displays()
         guard now != seen else { return }
         seen = now

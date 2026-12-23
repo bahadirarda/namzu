@@ -1710,6 +1710,7 @@ export class MacAxSurface {
 			windowId: window.id,
 			...(window.title ? { title: tree.title || window.title } : {}),
 			app: tree.app || window.app,
+			...(tree.bundleName ? { bundleName: tree.bundleName } : {}),
 			root,
 			...(tree.truncated ? { truncated: true } : {}),
 			...(regions ? { outline: true } : {}),

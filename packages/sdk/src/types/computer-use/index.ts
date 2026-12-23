@@ -388,6 +388,8 @@ export interface UiSnapshot {
 	readonly title?: string
 	/** The owning application or process name, as in {@link WindowInfo.app}. */
 	readonly app?: string
+	/** macOS: the application's file name, where {@link app} is a translation of it. */
+	readonly bundleName?: string
 	readonly root: UiElement
 	/** True when the host stopped walking the tree before it ended (a size or time bound). */
 	readonly truncated?: boolean

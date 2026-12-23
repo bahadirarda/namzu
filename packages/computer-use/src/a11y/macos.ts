@@ -14,9 +14,10 @@ import type {
 } from '../live-input.js'
 import { currentCallSignal, markSent } from '../util/call-scope.js'
 import { runCommand } from '../util/spawn.js'
-import { WindowsA11yHost, toNode } from './a11y.js'
+import { WindowsA11yHost, displaysOf, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
+	type A11yDisplay,
 	A11yError,
 	type A11yFingerprint,
 	type A11yNode,
@@ -301,6 +302,8 @@ export interface MacTree {
 	readonly truncated: boolean
 	readonly readMs: number
 	readonly app: string
+	/** The application's file name, where {@link app} is a translation of it. */
+	readonly bundleName?: string
 	readonly title: string
 	readonly pid: number
 	readonly selectedText?: string
@@ -597,6 +600,39 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	private captureDir: string | undefined
 
+	/** The displays of this connection. `announced`: the helper says when they change. */
+	private shown:
+		| { readonly displays: readonly A11yDisplay[]; readonly announced: boolean }
+		| undefined
+
+	protected override heard(message: Record<string, unknown>): void {
+		if (Array.isArray(message.displays))
+			this.shown = { displays: displaysOf(message.displays), announced: true }
+	}
+
+	protected override disconnected(): void {
+		this.shown = undefined
+	}
+
+	/**
+	 * The displays, without asking: the helper's greeting lists them and it announces every change.
+	 * One too old for that is asked once a connection.
+	 */
+	override async listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]> {
+		if (signal?.aborted) throw new A11yError('aborted', 'cancelled')
+		if (!this.shown) await this.ready()
+		if (this.shown) return this.shown.displays
+		const displays = await super.listDisplays(signal)
+		// The greeting may have come while this was asked, and it is the one that is kept current.
+		this.shown ??= { displays, announced: false }
+		return this.shown.displays
+	}
+
+	/** For a capture that does not fit what was kept: a helper that announces no change is asked again. */
+	forgetDisplays(): void {
+		if (this.shown && !this.shown.announced) this.shown = undefined
+	}
+
 	/** Where the helper writes window captures; created owner-only. */
 	useCaptureDir(dir: string): void {
 		mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -651,6 +687,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			truncated: reply.truncated === true,
 			readMs: num(reply.readMs),
 			app: str(reply.app),
+			...(typeof reply.bundle === 'string' && reply.bundle ? { bundleName: reply.bundle } : {}),
 			title: str(reply.title),
 			pid: num(reply.pid),
 			...(typeof reply.selectedText === 'string' ? { selectedText: reply.selectedText } : {}),
