@@ -25,6 +25,7 @@ export function ChangesPanel({
 	onOpenWorkingInEditor,
 	onShowInFolder,
 	onCopy,
+	onCommit,
 	top,
 	undone,
 }: {
@@ -44,6 +45,7 @@ export function ChangesPanel({
 	onOpenWorkingInEditor?: (path: string) => void
 	onShowInFolder?: (path: string) => void
 	onCopy?: (text: string, done: string) => void
+	onCommit?: () => void
 	/** The replies' Undo and Redo, above the files. */
 	top?: ReactNode
 	/** Edits Undo took back. */
@@ -67,6 +69,7 @@ export function ChangesPanel({
 			onOpenWorkingInEditor={onOpenWorkingInEditor}
 			onShowInFolder={onShowInFolder}
 			onCopy={onCopy}
+			onCommit={onCommit}
 			top={top}
 		/>
 	)

@@ -72,7 +72,13 @@ export function comparisonTarget(comparison?: string): { base: ChangesBase; turn
 		return { base: { kind: 'commit', sha: comparison.slice(7) } }
 	if (comparison?.startsWith('conversation reply '))
 		return { base: { kind: 'conversation' }, turn: Number(comparison.slice(19)) }
-	if (comparison === 'all' || comparison === 'uncommitted') return { base: { kind: comparison } }
+	if (
+		comparison === 'all' ||
+		comparison === 'uncommitted' ||
+		comparison === 'unstaged' ||
+		comparison === 'staged'
+	)
+		return { base: { kind: comparison } }
 	return { base: { kind: 'conversation' } }
 }
 

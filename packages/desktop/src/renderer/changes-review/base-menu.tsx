@@ -93,6 +93,8 @@ export function BaseMenu({
 							onValueChange={(value) => {
 								if (value === 'all') onChoose({ kind: 'all' })
 								else if (value === 'uncommitted') onChoose({ kind: 'uncommitted' })
+								else if (value === 'unstaged') onChoose({ kind: 'unstaged' })
+								else if (value === 'staged') onChoose({ kind: 'staged' })
 								else if (value === 'conversation') onChoose({ kind: 'conversation' })
 							}}
 						>

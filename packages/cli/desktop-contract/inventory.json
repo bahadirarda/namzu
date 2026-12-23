@@ -293,6 +293,11 @@
       "namzu/project/changes",
       "namzu/project/diff"
     ],
+    "projectStage": [
+      "namzu/project/index-changes",
+      "namzu/project/index-diff",
+      "namzu/project/change"
+    ],
     "retryLastTurn": ["namzu/sessions/retry-last-turn"],
     "turnRetry": [
       "namzu/sessions/retry-status",
@@ -451,8 +456,8 @@
       "reason": "Asks for the folder's other changed files too, listed apart and unticked. A host that does not know it lists the conversation's files only."
     },
     "namzu/project/commit": {
-      "optional": ["sessionId", "head"],
-      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it."
+      "optional": ["sessionId", "head", "staged"],
+      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it. staged commits the index as it is; it is sent only after a preview that listed what is staged."
     }
   },
   "otherMethods": {
@@ -978,7 +983,9 @@
       "unlisted",
       "writesMessage",
       "head",
-      "keptUntracked"
+      "keptUntracked",
+      "staged",
+      "partly"
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
     "namzu/project/pr": ["branch", "unread"],

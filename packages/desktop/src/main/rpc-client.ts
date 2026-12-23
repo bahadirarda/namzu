@@ -438,6 +438,11 @@ export class RuntimeClient extends EventEmitter {
 		return this.conversationSearch
 	}
 	private projectChanges = false
+	private projectStage = false
+	/** A host that predates staging from Changes lists neither half apart and writes nothing. */
+	supportsProjectStage(): boolean {
+		return this.projectStage
+	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
 		return this.customEndpoints
@@ -800,6 +805,7 @@ export class RuntimeClient extends EventEmitter {
 		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
+		this.projectStage = offers('projectStage')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')

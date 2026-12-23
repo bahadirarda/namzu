@@ -193,6 +193,14 @@ import {
 	createProviderSignInMethods,
 } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
+import {
+	CHANGE_METHOD,
+	INDEX_CHANGES_METHOD,
+	INDEX_DIFF_METHOD,
+	changeProjectFile,
+	indexChanges,
+	indexDiff,
+} from './desktop-host-stage.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
@@ -3412,6 +3420,7 @@ export function createDesktopHostExtensions(
 						message: params.message,
 						fingerprints: params.fingerprints,
 						head: params.head,
+						staged: params.staged,
 						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}
@@ -3754,6 +3763,48 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid project diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
 			return projectChanges.diff(cwd, params.path)
+		},
+		/** The staged and the unstaged changes apart, each file with what a write would check. */
+		[INDEX_CHANGES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged changes request.')
+			if (!isTrusted(cwd)) return null
+			return indexChanges(cwd, params.scope)
+		},
+		[INDEX_DIFF_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope' && key !== 'path') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged diff request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
+			return indexDiff(cwd, params.scope, params.path)
+		},
+		/** Stage, unstage, revert or take a revert back: one file or one block, as the person saw it. */
+		[CHANGE_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const action = params?.action
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some(
+					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo'].includes(key),
+				) ||
+				(action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo') ||
+				(params.hunk !== undefined && !Number.isSafeInteger(params.hunk))
+			)
+				throw new Error('Invalid change request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return changeProjectFile(cwd, params as unknown as Parameters<typeof changeProjectFile>[1])
 		},
 		'namzu/tasks/list': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {

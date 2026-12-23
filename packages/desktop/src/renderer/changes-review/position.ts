@@ -17,6 +17,7 @@ const object = (value: unknown): Record<string, unknown> =>
 function readBase(value: unknown): ChangesBase {
 	const { kind, ref, sha } = object(value)
 	if (kind === 'conversation' || kind === 'uncommitted') return { kind }
+	if (kind === 'unstaged' || kind === 'staged') return { kind }
 	if (
 		kind === 'branch' &&
 		typeof ref === 'string' &&

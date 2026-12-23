@@ -7,6 +7,7 @@ import {
 	freshBackgroundWorkStatus,
 } from '../shared/background-work-protocol.js'
 import { MAX_BROWSER_TABS } from '../shared/browser-pane.js'
+import type { ChangeRequestView, ChangeScope } from '../shared/change-protocol.js'
 import {
 	COMMANDS,
 	type CommandId,
@@ -2372,6 +2373,19 @@ export function App({
 										unlessSlow,
 									)
 							: undefined,
+						index:
+							api.projectIndexChanges && api.projectIndexDiff && api.projectChange
+								? {
+										changes: (scope: ChangeScope) =>
+											api.projectIndexChanges?.(filesProjectId, scope) ?? Promise.resolve(null),
+										diff: (scope: ChangeScope, path: string) =>
+											api.projectIndexDiff?.(filesProjectId, scope, path) ??
+											Promise.reject(new Error('Unavailable.')),
+										change: (request: ChangeRequestView) =>
+											api.projectChange?.(filesProjectId, request) ??
+											Promise.reject(new Error('Unavailable.')),
+									}
+								: undefined,
 					}
 				: undefined,
 		[filesEnabled, filesProjectId, api, project?.isChat],
@@ -11247,6 +11261,14 @@ export function App({
 								void copyToClipboard(text, done).catch(() =>
 									notify('Copy is unavailable.', { tone: 'error' }),
 								)
+							}
+							onCommit={
+								sessionId && api.commitPreview && api.commit && !externalHarness
+									? () => {
+											commitTrigger.current = document.activeElement as HTMLButtonElement | null
+											setCommitFor({ sessionId, paths: commitPaths })
+										}
+									: undefined
 							}
 							dark={darkTheme}
 							top={

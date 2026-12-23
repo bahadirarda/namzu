@@ -119,3 +119,31 @@ export function sampleWorkingFiles(): Record<string, string> {
 		),
 	)
 }
+
+/** The same files split into an unstaged half and a staged one, for the Changes pane's two views. */
+export function sampleIndexChanges(scope: 'staged' | 'unstaged') {
+	const files = sampleWorkingTree().files.filter((_, index) =>
+		scope === 'staged' ? index % 2 === 1 : index % 2 === 0,
+	)
+	return {
+		files: files.map((file) => ({ ...file, fingerprint: `sample-${file.path}` })),
+		truncated: false,
+	}
+}
+
+export function sampleIndexDiff(scope: 'staged' | 'unstaged', path: string) {
+	const diff = sampleWorkingDiff(path)
+	const before = (diff.before ?? '').split('\n')
+	const after = (diff.after ?? '').split('\n')
+	// A stand-in for git's blocks: the first changed line and the last one.
+	const changed = after.flatMap((line, index) => (before.includes(line) ? [] : [index + 1]))
+	const ends = [...new Set([changed[0], changed.at(-1)])]
+	return {
+		...diff,
+		fingerprint: `sample-${scope}-${path}`,
+		hunks:
+			diff.before && diff.after
+				? ends.flatMap((line) => (line ? [{ side: 'new' as const, line }] : []))
+				: [],
+	}
+}

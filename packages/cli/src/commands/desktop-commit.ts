@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { access, lstat, readlink } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { access, lstat, readlink, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { withSafeGitConfig } from '@namzu/sdk'
 import { looksSecret } from '../memory/anchors.js'
@@ -22,6 +22,9 @@ import { looksSecret } from '../memory/anchors.js'
  * person confirmed, writing the message first when they left it blank. Only those files' changes are
  * ever shown to the model. Git is run without a shell, with an argument list, and every file name is
  * a literal path, never a pattern.
+ *
+ * A commit of files takes them as they are in the folder. A commit of what is staged takes the index
+ * and nothing else, so a block left unstaged stays in the file.
  */
 export const COMMIT_PREVIEW_METHOD = 'namzu/project/commit-preview'
 export const COMMIT_METHOD = 'namzu/project/commit'
@@ -70,10 +73,23 @@ export interface CommitPreview {
 	readonly head?: string
 	readonly branch: string | null
 	readonly detached: boolean
+	/** What a commit of the index alone would take; absent when nothing is staged. */
+	readonly staged?: StagedPreview
+	/** Listed files with a staged part and a further change: committing the file takes both. */
+	readonly partly?: readonly string[]
 	/** A plain message naming the conversation's files, for an application that shows one. */
 	readonly suggestedMessage: string
 	readonly messageSource: 'plain'
 	/** Why nothing can be committed, in a sentence; absent when something can. */
+	readonly blocker?: string
+}
+
+export interface StagedPreview {
+	/** Relative to the project folder. */
+	readonly files: readonly { path: string; state: CommitFileState; oldPath?: string }[]
+	/** The index and the commit it stands on, as shown; sent back with the commit. */
+	readonly fingerprint: string
+	/** Why the index cannot be committed from here; absent when it can. */
 	readonly blocker?: string
 }
 
@@ -100,9 +116,13 @@ export interface GitOutput {
 }
 
 /** Runs git with an argument list and no shell; rejects with `output` set when git exits non-zero. */
-export type GitExec = (args: readonly string[], cwd: string) => Promise<GitOutput>
+export type GitExec = (
+	args: readonly string[],
+	cwd: string,
+	env?: Record<string, string>,
+) => Promise<GitOutput>
 
-export const execGit: GitExec = (args, cwd) =>
+export const execGit: GitExec = (args, cwd, env) =>
 	new Promise((resolveRun, reject) => {
 		execFile(
 			'git',
@@ -112,7 +132,7 @@ export const execGit: GitExec = (args, cwd) =>
 				timeout: 60_000,
 				maxBuffer: 8 * 1024 * 1024,
 				// The person's own commit hooks still run; a planted folder's program does not.
-				env: withSafeGitConfig(process.env),
+				env: withSafeGitConfig({ ...process.env, ...env }),
 				windowsHide: true,
 			},
 			(error, stdout, stderr) => {
@@ -152,6 +172,8 @@ interface StatusEntry {
 	readonly removedFromIndex?: true
 	/** It is: committing the path would read it from the folder again and undo the removal. */
 	readonly untracking?: true
+	/** Part of the change is staged and the file was changed again after that. */
+	readonly partly?: true
 }
 
 /**
@@ -191,6 +213,7 @@ export function parseStatus(output: string): StatusEntry[] {
 			untracked,
 			...(oldPath ? { oldPath } : {}),
 			...(code === 'D ' ? { removedFromIndex: true as const } : {}),
+			...(!untracked && code[0] !== ' ' && code[1] !== ' ' ? { partly: true as const } : {}),
 		})
 	}
 	return entries
@@ -260,6 +283,8 @@ export interface ProjectCommit {
 			fingerprints: unknown
 			/** The preview's `head`: a commit on another branch or commit than that is refused. */
 			head?: unknown
+			/** The preview's staged fingerprint: commit the index as it is, and no file by name. */
+			staged?: unknown
 			/** Whose small model writes a blank message; without it the plain message is used. */
 			sessionId?: string
 		},
@@ -452,8 +477,11 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 		refuseProtected(all)
 		// Git reads every name it is given from the folder, so a file put back under a renamed one's
 		// old name would go in unticked. `ls-files` also lists an ignored one, and not a change of case.
-		const left = chosen.flatMap(({ oldPath }) =>
-			oldPath && !paths.includes(oldPath) ? [oldPath] : [],
+		const left = chosen.flatMap(({ path, oldPath }) =>
+			// A name that differs only in case is the renamed file itself, not a second one.
+			oldPath && !paths.includes(oldPath) && oldPath.toLowerCase() !== path.toLowerCase()
+				? [oldPath]
+				: [],
 		)
 		if (left.length > 0) {
 			const others = await text(['ls-files', '--others', '-z', '--', ...left.map(literal)], cwd)
@@ -485,10 +513,65 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 		return { chosen, all }
 	}
 
+	/** The index as it is, with the commit it stands on. */
+	const indexFingerprint = async (cwd: string): Promise<string> =>
+		createHash('sha256')
+			.update(await text(['ls-files', '-s', '-z', '--', ':/'], cwd))
+			.update(await headOf(cwd))
+			.digest('hex')
+
+	/** What a commit of the index would take, or undefined when nothing is staged. */
+	const stagedChanges = async (cwd: string): Promise<StagedPreview | undefined> => {
+		const fingerprint = await indexFingerprint(cwd)
+		const parts = (
+			await text(['diff', '--cached', '--name-status', '-z', '--find-renames'], cwd)
+		).split('\0')
+		const prefix = (await text(['rev-parse', '--show-prefix'], cwd)).replace(/\r?\n$/u, '')
+		const files: { path: string; state: CommitFileState; oldPath?: string }[] = []
+		const names: string[] = []
+		let outside: string | undefined
+		for (let index = 0; index + 1 < parts.length; ) {
+			const letter = (parts[index] as string).charAt(0)
+			const renamed = letter === 'R' || letter === 'C'
+			const oldPath = renamed ? (parts[index + 1] as string) : undefined
+			const path = parts[index + (renamed ? 2 : 1)]
+			index += renamed ? 3 : 2
+			if (!path) break
+			const taken = letter === 'R' && oldPath ? [path, oldPath] : [path]
+			names.push(...taken)
+			outside ??= taken.find((name) => !name.startsWith(prefix))
+			files.push({
+				path: path.slice(prefix.length),
+				state:
+					letter === 'A' || letter === 'C'
+						? 'added'
+						: letter === 'D'
+							? 'deleted'
+							: letter === 'R'
+								? 'renamed'
+								: 'modified',
+				...(letter === 'R' && oldPath ? { oldPath: oldPath.slice(prefix.length) } : {}),
+			})
+		}
+		if (files.length === 0) return undefined
+		const secret = names.find((name) => looksSecret(name))
+		const local = names.find((name) => isLocalSettingsPath(name))
+		const blocker =
+			(await inProgress(cwd)) ??
+			(outside
+				? `${outside} is staged outside this folder. Commit from the repository’s own folder.`
+				: secret
+					? `${secret} is staged and may hold a secret. Unstage it to commit here.`
+					: local
+						? `${local} is staged and holds your own settings. Unstage it to commit here.`
+						: undefined)
+		return { files, fingerprint, ...(blocker ? { blocker } : {}) }
+	}
+
 	const writeMessage = async (
-		cwd: string,
-		files: readonly StatusEntry[],
+		files: readonly { path: string; state: CommitFileState; oldPath?: string }[],
 		sessionId: string | undefined,
+		diff: () => Promise<string>,
 	): Promise<string> => {
 		let written: string | undefined
 		if (options.suggest) {
@@ -497,7 +580,7 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 					await options.suggest(
 						{
 							files: files.map(({ path, state }) => ({ path, state })),
-							diff: await diffOf(cwd, files, git),
+							diff: await diff(),
 						},
 						AbortSignal.timeout(COMMIT_MESSAGE_TIMEOUT_MS),
 						sessionId,
@@ -508,6 +591,83 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			}
 		}
 		return written ?? plainCommitMessage(files)
+	}
+
+	const readBack = async (cwd: string, message: string): Promise<CommitResult> => {
+		// The commit is made. Failing to read it back does not unmake it.
+		try {
+			const hash = (await text(['rev-parse', '--short', 'HEAD'], cwd)).trim()
+			const subject = (await text(['log', '-1', '--format=%s'], cwd)).trim()
+			return { hash, subject }
+		} catch {
+			return { hash: '', subject: message.split('\n')[0] as string }
+		}
+	}
+
+	const refusedByGit = (failure: unknown): CommitRefused => {
+		const output = (failure as { output?: string }).output
+		// The end of a long hook report is where the failure is.
+		return new CommitRefused(output ? output.slice(-2000) : 'Git could not make the commit.')
+	}
+
+	const commitStaged = async (
+		cwd: string,
+		shown: string,
+		typed: string,
+		sessionId: string | undefined,
+	): Promise<CommitResult> => {
+		const confirmStaged = async (): Promise<StagedPreview> => {
+			const staged = await stagedChanges(cwd)
+			if (!staged) throw new CommitRefused('Nothing is staged.')
+			if (staged.blocker) throw new CommitRefused(staged.blocker)
+			if (staged.fingerprint !== shown)
+				throw new CommitRefused('What is staged changed since you looked. Check again.')
+			return staged
+		}
+		const staged = await confirmStaged()
+		let message = typed
+		if (message === '') {
+			message = await writeMessage(staged.files, sessionId, async () =>
+				(
+					await text(['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv'], cwd)
+				).slice(0, COMMIT_DIFF_CAP),
+			)
+			await confirmStaged()
+		}
+		try {
+			await git(['commit', '-m', message], cwd)
+		} catch (failure) {
+			throw refusedByGit(failure)
+		}
+		return readBack(cwd, message)
+	}
+
+	/**
+	 * A rename that only changes the case of a name: on a disk that does not tell the two apart, git
+	 * finds the old name still there and refuses to commit the paths. The commit is built in an index
+	 * of its own, from the last commit, where the old name is dropped before the new one is added.
+	 */
+	const commitThroughOwnIndex = async (
+		cwd: string,
+		chosen: readonly StatusEntry[],
+		all: readonly string[],
+		message: string,
+	): Promise<void> => {
+		const dir = (await text(['rev-parse', '--absolute-git-dir'], cwd)).trim()
+		const index = join(dir, `namzu-commit-index-${randomUUID()}`)
+		const env = { GIT_INDEX_FILE: index }
+		const paths = new Set(chosen.map((entry) => entry.path))
+		const gone = chosen.flatMap(({ oldPath }) => (oldPath && !paths.has(oldPath) ? [oldPath] : []))
+		try {
+			await git(['read-tree', 'HEAD'], cwd, env)
+			if (gone.length > 0) await git(['update-index', '--force-remove', '--', ...gone], cwd, env)
+			await git(['add', '-A', '-f', '--', ...[...paths].map(literal)], cwd, env)
+			await git(['commit', '-m', message], cwd, env)
+		} finally {
+			await rm(index, { force: true })
+		}
+		// The person's index holds these paths as they were staged; they now match the commit.
+		await git(['reset', '-q', '--', ...all.map(literal)], cwd).catch(() => undefined)
 	}
 
 	return {
@@ -581,7 +741,11 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 						: 'None of the changed files can be committed from here.'
 					: undefined
 			const blocker = (await inProgress(cwd).catch(() => undefined)) ?? nothing
+			const staged = await stagedChanges(cwd).catch(() => undefined)
+			const partly = [...mine, ...theirs].flatMap((entry) => (entry.partly ? [entry.path] : []))
 			return {
+				...(staged ? { staged } : {}),
+				...(partly.length > 0 ? { partly } : {}),
 				files,
 				...(ask?.others ? { others, ...(unlisted > 0 ? { unlisted } : {}) } : {}),
 				writesMessage: true,
@@ -605,6 +769,8 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			const typed = request.message.trim()
 			if (typed.length > COMMIT_MESSAGE_MAX)
 				throw new CommitRefused('The commit message is too long.')
+			if (typeof request.staged === 'string')
+				return commitStaged(cwd, request.staged, typed, request.sessionId)
 			const paths = normalizeCommitPaths(cwd, Array.isArray(request.paths) ? request.paths : [])
 			if (paths.length === 0) throw new CommitRefused('Choose at least one file to commit.')
 			if (paths.length > COMMIT_MAX_FILES) throw new CommitRefused('Too many files for one commit.')
@@ -620,9 +786,20 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			let { chosen, all } = await confirm(cwd, paths, fingerprints, request.head)
 			let message = typed
 			if (message === '') {
-				message = await writeMessage(cwd, chosen, request.sessionId)
+				const files = chosen
+				message = await writeMessage(files, request.sessionId, () => diffOf(cwd, files, git))
 				// Writing it takes a moment; what is committed is still what was shown.
 				;({ chosen, all } = await confirm(cwd, paths, fingerprints, request.head))
+			}
+			if (
+				chosen.some(({ path, oldPath }) => oldPath && oldPath.toLowerCase() === path.toLowerCase())
+			) {
+				try {
+					await commitThroughOwnIndex(cwd, chosen, all, message)
+				} catch (failure) {
+					throw refusedByGit(failure)
+				}
+				return readBack(cwd, message)
 			}
 			const fresh = chosen.filter((entry) => entry.untracked).map((entry) => literal(entry.path))
 			let staged = false
@@ -635,23 +812,18 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			} catch (failure) {
 				// New files were staged only for this commit: without it they go back as they were.
 				if (staged) await git(['reset', '-q', '--', ...fresh], cwd).catch(() => undefined)
-				const output = (failure as { output?: string }).output
-				// The end of a long hook report is where the failure is.
-				throw new CommitRefused(output ? output.slice(-2000) : 'Git could not make the commit.')
+				throw refusedByGit(failure)
 			}
-			// The commit is made. Failing to read it back does not unmake it.
-			try {
-				const hash = (await text(['rev-parse', '--short', 'HEAD'], cwd)).trim()
-				const subject = (await text(['log', '-1', '--format=%s'], cwd)).trim()
-				return { hash, subject }
-			} catch {
-				return { hash: '', subject: message.split('\n')[0] as string }
-			}
+			return readBack(cwd, message)
 		},
 	}
 }
 
-async function diffOf(cwd: string, files: readonly StatusEntry[], git: GitExec): Promise<string> {
+async function diffOf(
+	cwd: string,
+	files: readonly { path: string; state: CommitFileState; oldPath?: string }[],
+	git: GitExec,
+): Promise<string> {
 	const tracked = files
 		.filter((file) => file.state !== 'added')
 		.flatMap((file) => (file.oldPath ? [file.oldPath, file.path] : [file.path]))

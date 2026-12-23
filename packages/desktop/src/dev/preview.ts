@@ -51,7 +51,12 @@ import {
 	createActivityLive,
 } from './preview-activity.js'
 import { createApprovalPreview } from './preview-approval.js'
-import { sampleWorkingDiff, sampleWorkingTree } from './preview-changes.js'
+import {
+	sampleIndexChanges,
+	sampleIndexDiff,
+	sampleWorkingDiff,
+	sampleWorkingTree,
+} from './preview-changes.js'
 import {
 	listSampleDirectory,
 	readSampleFile,
@@ -1420,6 +1425,18 @@ const api: DesktopApi = {
 	projectDiff: async (projectId, path) => {
 		project(projectId)
 		return sampleWorkingDiff(path)
+	},
+	projectIndexChanges: async (projectId, scope) => {
+		project(projectId)
+		return sampleIndexChanges(scope)
+	},
+	projectIndexDiff: async (projectId, scope, path) => {
+		project(projectId)
+		return sampleIndexDiff(scope, path)
+	},
+	projectChange: async (projectId) => {
+		project(projectId)
+		return { ok: false, reason: 'The preview changes no file.' }
 	},
 	resolveProjectLinks: async (projectId, refs) => {
 		project(projectId)

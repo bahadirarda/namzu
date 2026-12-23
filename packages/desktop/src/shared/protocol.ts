@@ -10,6 +10,13 @@ import type {
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
+import type {
+	ChangeOutcomeView,
+	ChangeRequestView,
+	ChangeScope,
+	IndexChangesView,
+	IndexDiffView,
+} from './change-protocol.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
 import type {
 	ComputerAllowedApp,
@@ -1880,6 +1887,11 @@ export interface DesktopApi {
 		projectId: string,
 		request: ProjectCompareRequest,
 	): Promise<ProjectCompareReply | null>
+	/** The staged or unstaged changes apart; null when the folder or engine cannot tell them apart. */
+	projectIndexChanges?(projectId: string, scope: ChangeScope): Promise<IndexChangesView | null>
+	projectIndexDiff?(projectId: string, scope: ChangeScope, path: string): Promise<IndexDiffView>
+	/** Stage, unstage, revert or take a revert back; a refusal is an answer with its reason. */
+	projectChange?(projectId: string, request: ChangeRequestView): Promise<ChangeOutcomeView>
 	/** Which reply references name real project files, and at which line. */
 	resolveProjectLinks?(projectId: string, refs: string[]): Promise<ProjectLinkResolution[]>
 	/** Open a project path in an editor, the file manager or a terminal. */

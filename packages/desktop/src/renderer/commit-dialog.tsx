@@ -43,6 +43,8 @@ export function CommitDialog({
 	const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
 	const [message, setMessage] = useState('')
 	const [pending, setPending] = useState(false)
+	// Once chosen, a look again keeps it; until then what is staged is what a commit takes.
+	const [choice, setChoice] = useState<'staged' | 'files'>()
 	const [error, setError] = useState('')
 	const [copied, setCopied] = useState(false)
 	const mounted = useRef(true)
@@ -89,7 +91,8 @@ export function CommitDialog({
 		}
 	}, [])
 	const preview = stage.name === 'ready' ? stage.preview : undefined
-	const model = preview ? commitDialogModel(preview, ticked, message) : undefined
+	const mode = preview?.staged ? (choice ?? 'staged') : 'files'
+	const model = preview ? commitDialogModel(preview, ticked, message, mode) : undefined
 	const others = preview?.others ?? []
 	const fileRow = (file: CommitFileView) => {
 		const name = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path
@@ -128,10 +131,11 @@ export function CommitDialog({
 				message,
 				fingerprints: Object.fromEntries(
 					[...preview.files, ...others]
-						.filter((f) => ticked.has(f.path))
+						.filter((f) => model.paths.includes(f.path))
 						.map((f) => [f.path, f.fingerprint]),
 				),
 				...(preview.head ? { head: preview.head } : {}),
+				...(mode === 'staged' && preview.staged ? { staged: preview.staged.fingerprint } : {}),
 			})
 			if (!mounted.current) return
 			if (result.ok) setStage({ name: 'done', result })
@@ -196,12 +200,52 @@ export function CommitDialog({
 										? 'Not on a branch'
 										: `On ${preview.branch ?? 'the current branch'}`}
 								</p>
-								{preview.blocker && (
+								{preview.staged && (
+									<fieldset className="commit-scope" disabled={pending}>
+										<legend>Commit</legend>
+										<label>
+											<input
+												type="radio"
+												name="commit-scope"
+												checked={mode === 'staged'}
+												onChange={() => setChoice('staged')}
+											/>
+											What is staged
+										</label>
+										<label>
+											<input
+												type="radio"
+												name="commit-scope"
+												checked={mode === 'files'}
+												onChange={() => setChoice('files')}
+											/>
+											Whole files
+										</label>
+									</fieldset>
+								)}
+								{model.blocker && (
 									<p className="commit-note" role="alert">
-										{preview.blocker}
+										{model.blocker}
 									</p>
 								)}
-								{preview.files.length > 0 && (
+								{mode === 'staged' && preview.staged && (
+									<ul className="commit-files" aria-label="Staged files">
+										{preview.staged.files.map((file) => {
+											const name = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path
+											return (
+												<li key={file.path}>
+													<span className="commit-staged-row">
+														<span className="commit-file-name" title={name}>
+															{name}
+														</span>
+														<span className="commit-file-state">{STATE_WORD[file.state]}</span>
+													</span>
+												</li>
+											)
+										})}
+									</ul>
+								)}
+								{mode === 'files' && preview.files.length > 0 && (
 									<ul
 										className="commit-files"
 										aria-label={
@@ -211,7 +255,7 @@ export function CommitDialog({
 										{preview.files.map(fileRow)}
 									</ul>
 								)}
-								{others.length > 0 && (
+								{mode === 'files' && others.length > 0 && (
 									<>
 										<p className="commit-note">
 											{preview.files.length > 0
@@ -239,8 +283,8 @@ export function CommitDialog({
 								</label>
 								{preview.writesMessage && (
 									<p className="commit-note" id="commit-blank-note">
-										A blank message is written when you commit. The small model sees only the ticked
-										files’ changes.
+										A blank message is written when you commit. The small model sees only the
+										changes being committed.
 									</p>
 								)}
 								{preview.messageSource === 'model' && (
@@ -264,7 +308,7 @@ export function CommitDialog({
 							<Button type="button" variant="ghost" onClick={onClose} disabled={pending}>
 								{stage.name === 'done' ? 'Close' : 'Cancel'}
 							</Button>
-							{(stage.name === 'failed' || error || preview?.blocker) && (
+							{(stage.name === 'failed' || error || model?.blocker) && (
 								<Button type="button" variant="ghost" disabled={pending} onClick={() => look(true)}>
 									Check again
 								</Button>

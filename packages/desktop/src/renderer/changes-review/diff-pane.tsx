@@ -1,6 +1,7 @@
-import type { SelectedLineRange } from '@pierre/diffs'
+import type { DiffLineAnnotation, SelectedLineRange } from '@pierre/diffs'
 import { MultiFileDiff } from '@pierre/diffs/react'
 import { useContext, useMemo, useRef, useState } from 'react'
+import type { ChangeHunkView } from '../../shared/change-protocol.js'
 import { CUT_NOTE, formatLineCount } from '../changes-totals.js'
 import { useCodePrefs } from '../code-prefs.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
@@ -18,7 +19,48 @@ export type DiffBody =
 			after: string | null
 			binary: boolean
 			truncated: boolean
+			/** A staged or unstaged read: what a write sends back, and git's blocks. */
+			fingerprint?: string
+			hunks?: readonly ChangeHunkView[]
 	  }
+
+/** The writes offered under each block of a staged or unstaged diff. */
+export interface BlockActions {
+	scope: 'staged' | 'unstaged'
+	busy: boolean
+	onBlock: (action: 'stage' | 'unstage' | 'revert', index: number) => void
+}
+
+function BlockButtons({
+	index,
+	count,
+	blocks,
+}: { index: number; count: number; blocks: BlockActions }) {
+	const which = `block ${index + 1} of ${count}`
+	const button = (action: 'stage' | 'unstage' | 'revert', label: string) => (
+		<button
+			type="button"
+			className="changes-gate-button"
+			aria-label={`${label} ${which}`}
+			disabled={blocks.busy}
+			onClick={() => blocks.onBlock(action, index)}
+		>
+			{label}
+		</button>
+	)
+	return (
+		<div className="changes-block-actions">
+			{blocks.scope === 'staged' ? (
+				button('unstage', 'Unstage')
+			) : (
+				<>
+					{button('revert', 'Revert')}
+					{button('stage', 'Stage')}
+				</>
+			)}
+		</div>
+	)
+}
 
 /** The patch text of a file: one block per edit when it was edited more than once. */
 export function patchOf(file: ReviewFile, before: string, after: string): string {
@@ -39,6 +81,8 @@ function SelectableDiff({
 	options,
 	comparison,
 	edit,
+	hunks,
+	blocks,
 }: {
 	path: string
 	oldPath?: string
@@ -47,6 +91,8 @@ function SelectableDiff({
 	options: NonNullable<Parameters<typeof MultiFileDiff>[0]['options']>
 	comparison: string
 	edit?: number
+	hunks?: readonly ChangeHunkView[]
+	blocks?: BlockActions
 }) {
 	const jump = useContext(LineFeedback)?.jump
 	const target =
@@ -59,6 +105,18 @@ function SelectableDiff({
 	const feedback = useLineFeedback(contents, target, true)
 	const requested = useMemo(() => (target ? referenceRange(target.reference) : null), [target])
 	const revealed = useRef<SelectedLineRange | null>(null)
+	// Each annotation carries its block's place in the list; the viewer types it as unknown.
+	const annotations: DiffLineAnnotation<unknown>[] | undefined = useMemo(
+		() =>
+			blocks && hunks?.length
+				? hunks.map((hunk, index) => ({
+						side: hunk.side === 'old' ? ('deletions' as const) : ('additions' as const),
+						lineNumber: hunk.line,
+						metadata: index,
+					}))
+				: undefined,
+		[blocks, hunks],
+	)
 	return (
 		<>
 			{feedback.action}
@@ -67,6 +125,18 @@ function SelectableDiff({
 				oldFile={{ name: oldPath ?? path, contents: before }}
 				newFile={{ name: path, contents: after }}
 				selectedLines={feedback.range === undefined ? requested : feedback.range}
+				lineAnnotations={annotations}
+				renderAnnotation={
+					blocks
+						? (annotation) => (
+								<BlockButtons
+									index={annotation.metadata as number}
+									count={hunks?.length ?? 0}
+									blocks={blocks}
+								/>
+							)
+						: undefined
+				}
 				options={{
 					...options,
 					enableLineSelection: feedback.enabled,
@@ -101,9 +171,11 @@ export function FileBody({
 	dark,
 	fullContext,
 	comparison,
+	blocks,
 }: {
 	file: ReviewFile
 	body: DiffBody
+	blocks?: BlockActions
 	split: boolean
 	wrap: boolean
 	/** Changed words inside a changed line are marked. */
@@ -225,6 +297,8 @@ export function FileBody({
 							after={body.after ?? ''}
 							options={options}
 							comparison={comparison}
+							hunks={body.hunks}
+							blocks={blocks}
 						/>
 					)}
 				</>

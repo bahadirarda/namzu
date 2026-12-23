@@ -34,6 +34,19 @@ import {
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import {
+	CHANGE_METHOD,
+	type ChangeOutcomeView,
+	type ChangeScope,
+	INDEX_CHANGES_METHOD,
+	INDEX_DIFF_METHOD,
+	type IndexChangesView,
+	type IndexDiffView,
+	readChangeOutcome,
+	readChangeUndo,
+	readIndexChanges,
+	readIndexDiff,
+} from '../shared/change-protocol.js'
+import {
 	COMMIT_METHOD,
 	COMMIT_PREVIEW_METHOD,
 	type CommitOutcomeView,
@@ -474,7 +487,7 @@ import {
 import { withPlainProgress } from './plain-progress.js'
 import type { ProjectEnvironmentHooks } from './project-access.js'
 import { archiveProjectChats } from './project-archive-chats.js'
-import { createProjectCompare } from './project-compare.js'
+import { createProjectCompare, runGitBytes } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
 	ProjectFiles,
@@ -877,6 +890,19 @@ interface ModelRead {
 const CHANGE_STATUSES = new Set(['modified', 'added', 'deleted', 'renamed', 'untracked', 'binary'])
 
 /** The host's changes answer, checked field by field; null when any part is malformed. */
+/** A project-relative path as a place the trash may take: never outside the folder or into `.git`. */
+async function trashable(root: string, path: string): Promise<string> {
+	const parts = path.split('/')
+	if (parts.some((part) => part === '' || part === '..' || part.toLowerCase() === '.git'))
+		throw new Error('That path is not inside this project.')
+	const real = await realpath(root)
+	const target = join(real, ...parts)
+	const parent = await realpath(dirname(target))
+	if (parent !== real && !parent.startsWith(real + sep))
+		throw new Error('That path is not inside this project.')
+	return join(parent, basename(target))
+}
+
 export function checkedProjectChanges(value: unknown): ProjectChangesView | null {
 	const raw = value as { files?: unknown; truncated?: unknown } | null
 	if (
@@ -7542,9 +7568,15 @@ export class Operator {
 			request.paths.length > 200 ||
 			request.paths.some((path) => typeof path !== 'string') ||
 			typeof request.fingerprints !== 'object' ||
-			request.fingerprints === null
+			request.fingerprints === null ||
+			(request.staged !== undefined && typeof request.staged !== 'string')
 		)
 			throw new Error('Invalid commit request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+			}
 		this.commits += 1
 		const result = await project.client
 			.request(
@@ -7554,6 +7586,7 @@ export class Operator {
 					message: request.message,
 					fingerprints: request.fingerprints,
 					...(typeof request.head === 'string' ? { head: request.head } : {}),
+					...(request.staged === undefined ? {} : { staged: request.staged }),
 					sessionId: session.runtimeSessionId,
 				},
 				120_000,
@@ -8372,6 +8405,131 @@ export class Operator {
 			binary: result.binary,
 			truncated: result.truncated,
 		}
+	}
+	/** The folder of the work tree around `folder`, or the folder itself outside a repository. */
+	private async workTreeOf(folder: string): Promise<string> {
+		const top = await runGitBytes(['rev-parse', '--show-toplevel'], folder, {
+			maxBytes: 8 * 1024,
+			timeoutMs: 5_000,
+		}).then(
+			({ data }) => data.toString('utf8').replace(/\r?\n$/u, ''),
+			() => '',
+		)
+		const found = top || folder
+		return realpath(found).catch(() => found)
+	}
+	/**
+	 * A reply is being written somewhere in the same work tree as `folder`: its files and its
+	 * branch are not to be changed under it. Each linked work tree is its own.
+	 */
+	private async replyRunningIn(folder: string): Promise<boolean> {
+		const running = new Set<string>()
+		for (const session of this.conversations.values()) {
+			if (!session.running && !session.admitting) continue
+			const project = this.projects.get(session.view.projectId)
+			if (project) running.add(this.conversationWorkFolder(session, project))
+		}
+		if (running.size === 0) return false
+		const target = await this.workTreeOf(folder)
+		const within = (inner: string, outer: string) =>
+			inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+		for (const busy of running) {
+			const tree = await this.workTreeOf(busy)
+			if (within(tree, target) || within(target, tree)) return true
+		}
+		return false
+	}
+	private stagingProject(projectId: string): Project {
+		const project = this.project(projectId)
+		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
+		if (project.view.isChat || project.view.palId)
+			throw new ExpectedHostAnswer('Changes are only available in a project folder.')
+		if (!project.client.supportsProjectStage())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can stage from here.')
+		return project
+	}
+	/** The staged or the unstaged changes; null where this folder or engine cannot tell them apart. */
+	async projectIndexChanges(
+		projectId: string,
+		scope: ChangeScope,
+	): Promise<IndexChangesView | null> {
+		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
+		const project = this.project(projectId)
+		if (
+			!project.view.trusted ||
+			project.view.isChat ||
+			project.view.palId ||
+			!project.client.supportsProjectStage()
+		)
+			return null
+		const client = project.client
+		const result = await client.request(INDEX_CHANGES_METHOD, { scope })
+		if (this.projects.get(projectId) !== project || project.client !== client) return null
+		if (result === null) return null
+		const view = readIndexChanges(result)
+		if (!view) throw new Error('Namzu returned invalid changes.')
+		return view
+	}
+	async projectIndexDiff(
+		projectId: string,
+		scope: ChangeScope,
+		path: string,
+	): Promise<IndexDiffView> {
+		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
+		if (typeof path !== 'string' || path.length === 0 || path.length > 1_024)
+			throw new Error('That path is not inside this project.')
+		const project = this.stagingProject(projectId)
+		const view = readIndexDiff(await project.client.request(INDEX_DIFF_METHOD, { scope, path }))
+		if (!view) throw new Error('Namzu returned an invalid file comparison.')
+		return view
+	}
+	/**
+	 * Stage, unstage, revert or take a revert back. The engine checks the file is still as shown;
+	 * a new file git does not track is moved to the system trash here, by `trash`.
+	 */
+	async projectChange(
+		projectId: string,
+		request: unknown,
+		trash: (path: string) => Promise<void>,
+	): Promise<ChangeOutcomeView> {
+		const project = this.stagingProject(projectId)
+		const { action, path, fingerprint, hunk, undo } = (request ?? {}) as Record<string, unknown>
+		if (action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo')
+			throw new Error('Invalid change request.')
+		const token = action === 'undo' ? readChangeUndo(undo) : undefined
+		if (
+			action === 'undo'
+				? !token
+				: typeof path !== 'string' ||
+					path.length === 0 ||
+					path.length > 1_024 ||
+					typeof fingerprint !== 'string' ||
+					(hunk !== undefined && !Number.isSafeInteger(hunk))
+		)
+			throw new Error('Invalid change request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+			}
+		const outcome = readChangeOutcome(
+			await project.client.request(
+				CHANGE_METHOD,
+				token
+					? { action, undo: token }
+					: { action, path, fingerprint, ...(hunk === undefined ? {} : { hunk }) },
+				60_000,
+			),
+		)
+		if (!outcome) throw new Error('Namzu returned an unreadable answer to the change.')
+		if (outcome.ok && outcome.trash) {
+			try {
+				await trash(await trashable(project.view.path, path as string))
+			} catch {
+				return { ok: false, reason: `${path} could not be moved to the trash. It is still there.` }
+			}
+		}
+		return outcome
 	}
 	/**
 	 * The folder every file call is confined to. It comes from the operator's own record of a

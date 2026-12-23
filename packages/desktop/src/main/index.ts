@@ -43,6 +43,7 @@ import {
 import type { MenuItemConstructorOptions } from 'electron'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
+import type { ChangeScope } from '../shared/change-protocol.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { COMPUTER_ICON_PREVIEW } from '../shared/computer-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
@@ -4748,6 +4749,15 @@ function register(): void {
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))
+	handle('projectIndexChanges', (id: string, scope: ChangeScope) =>
+		operator.projectIndexChanges(id, scope),
+	)
+	handle('projectIndexDiff', (id: string, scope: ChangeScope, path: string) =>
+		operator.projectIndexDiff(id, scope, path),
+	)
+	handle('projectChange', (id: string, request: unknown) =>
+		operator.projectChange(id, request, (file) => shell.trashItem(file)),
+	)
 	handleWindow('watchProjectFiles', ({ id, window }, projectId?: unknown, folders?: unknown) => {
 		if (projectId !== undefined && (typeof projectId !== 'string' || !Array.isArray(folders)))
 			return
