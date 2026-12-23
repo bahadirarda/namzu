@@ -54,13 +54,12 @@ const RESULT_CODES: ReadonlySet<string> = new Set([
 
 /**
  * One result in the live service's shape: the command, its status, a code of the live service's set for anything but
- * success, and the host's clock only on success. Only a native command's result carries words. A
- * click's receipt never carries the host's own code either: its status alone picks the code.
+ * success, and the host's clock only on success. A click's receipt never carries the host's own
+ * code: its status alone picks the code.
  */
-function wireResult(
-	{ commandId, status, code, timestamp, output }: ScreenClickResult,
-	native: boolean,
-) {
+function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, native: boolean) {
+	// `ScreenClickResult.output` stays in the app: the service answered `invalid_event` and the
+	// session ended both times a result carried it as `output`. Which shape it takes is not known.
 	if (status === 'succeeded')
 		return {
 			command_id: commandId,
@@ -68,8 +67,6 @@ function wireResult(
 			...(typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp >= 0
 				? { timestamp }
 				: {}),
-			// What the person did to the drawings meanwhile, which only this result can tell.
-			...(native && output ? { output } : {}),
 		}
 	const fallback =
 		status === 'interrupted'
@@ -81,7 +78,6 @@ function wireResult(
 		command_id: commandId,
 		status,
 		code: native && code && RESULT_CODES.has(code) ? code : fallback,
-		...(native && output ? { output } : {}),
 	}
 }
 

@@ -196,7 +196,7 @@ type NativeIssue =
 	| 'voiceEscapeStop'
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
-	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Terminal' | 'Other'}`
+	| `voiceNativeCause${'Owner' | 'App' | 'AppKeys' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Terminal' | 'Other'}`
 
 /** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
 type DraftRefusal =
@@ -1607,8 +1607,8 @@ export class ScreenVoice {
 			.catch(() => false)
 	}
 
-	/** The person cleared the drawings, or closed or moved a panel. The model hears of it with the
-	 * next result it gets, which starts no reply of its own. */
+	/** The person cleared the drawings, or closed or moved a panel. It is noted on the next result,
+	 * which starts no reply of its own; the peer does not send a result's words to the model yet. */
 	drawingChanged(change: PanelChange | { readonly kind: 'cleared' }) {
 		if (this.closed) return
 		if (change.kind === 'cleared') {
@@ -3941,9 +3941,11 @@ function nativeRefusalIssue(cause: string): NativeIssue {
 		case 'secure':
 			return 'voiceNativeSecureInput'
 		case 'owner':
-		case 'app':
-		case 'app_keys':
 			return 'voiceNativeCauseOwner'
+		case 'app':
+			return 'voiceNativeCauseApp'
+		case 'app_keys':
+			return 'voiceNativeCauseAppKeys'
 		case 'surface':
 			return 'voiceNativeCauseSurface'
 		case 'label':

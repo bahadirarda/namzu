@@ -331,6 +331,8 @@ const OPERATIONS = new Set([
 	'voiceUnknownOther',
 	'voiceNativeSecureInput',
 	'voiceNativeCauseOwner',
+	'voiceNativeCauseApp',
+	'voiceNativeCauseAppKeys',
 	'voiceNativeCauseSurface',
 	'voiceNativeCauseLabel',
 	'voiceNativeCauseInput',
