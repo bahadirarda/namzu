@@ -637,7 +637,7 @@ export class DarwinAdapter implements Adapter {
 
 	/**
 	 * The main display as the system reports it, for where the helper does not answer. The report is
-	 * slow, so it is read once; a failed read is retried next time.
+	 * slow, so it is read once for each picture of the display; a failed read is retried next time.
 	 */
 	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
@@ -755,10 +755,14 @@ export class DarwinAdapter implements Adapter {
 		}
 		const dims = decodePngDims(data)
 		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
-		const main = (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
+		const now = await this.mainNow()
+		// Without the helper nothing tells of another main display or resolution: the report is read
+		// again for each picture, so that the picture and the input after it have one scale.
+		if (!now) this.geometry = undefined
+		const main = now ?? (await this.readGeometry().catch(() => undefined))
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
-		if (main) this.pixelsPerPoint = scaleFactor
+		this.pixelsPerPoint = main ? scaleFactor : undefined
 		const display: DisplayInfo = {
 			id: MAIN_DISPLAY,
 			x: 0,
@@ -942,10 +946,14 @@ async function readMainDisplay(): Promise<MainDisplay> {
 			spdisplays_ndrvs?: readonly {
 				_spdisplays_resolution?: string
 				_spdisplays_pixels?: string
+				spdisplays_main?: string
 			}[]
 		}[]
 	}
-	const primary = parsed.SPDisplaysDataType?.[0]?.spdisplays_ndrvs?.[0]
+	// The main display need not be the first one, nor on the first graphics processor.
+	const displays = parsed.SPDisplaysDataType?.flatMap((card) => card.spdisplays_ndrvs ?? []) ?? []
+	const primary =
+		displays.find((display) => display.spdisplays_main === 'spdisplays_yes') ?? displays[0]
 	if (!primary) {
 		throw new Error('DarwinAdapter: could not parse display geometry from system_profiler')
 	}

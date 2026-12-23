@@ -348,12 +348,14 @@ $p = [System.Windows.Forms.Cursor]::Position
 [Console]::Out.Write((@{ x = $p.X; y = $p.Y } | ConvertTo-Json -Compress))
 `.trim()
 
-function mouseClickScript(at: Point, button: MouseButton): string {
+/** All clicks of one action go in one run, so that they are near enough to count as one gesture. */
+function mouseClickScript(at: Point, button: MouseButton, count = 1): string {
 	const [down, up] = MOUSE_DOWN_UP[button]
+	const click = `[Namzu.Desktop]::Click(${down}, ${up})`
 	return `
 ${DESKTOP_TYPE}
 [Namzu.Desktop]::SetCursorPos(${at.x}, ${at.y}) | Out-Null
-[Namzu.Desktop]::Click(${down}, ${up})
+${Array<string>(count).fill(click).join('\n')}
 `.trim()
 }
 
@@ -647,7 +649,7 @@ export class Win32PowerShellAdapter implements Adapter {
 				await this.run(mouseMoveScript(placed(action.to)))
 				return { type: 'ok' }
 			case 'mouse_click':
-				await this.run(mouseClickScript(placed(action.at), action.button))
+				await this.run(mouseClickScript(placed(action.at), action.button, action.count))
 				return { type: 'ok' }
 			case 'mouse_drag':
 				await this.run(mouseDragScript(placed(action.from), placed(action.to), action.button))
