@@ -117,7 +117,8 @@ export function PalChatTranscript({
 		return () => window.clearInterval(timer)
 	}, [waiting])
 	const status = palChatStatus(thread, { now, provider: providerName })
-	const notice = !past && !thread.running ? turnNotice(thread) : undefined
+	const sending = !past && thread.messages.at(-1)?.sending === true
+	const notice = !past && !thread.running && !sending ? turnNotice(thread) : undefined
 	return (
 		<div
 			className="pal-chat-transcript"
@@ -166,7 +167,7 @@ export function PalChatTranscript({
 					<Message
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
 						from={message.role}
-						className={`pal-chat-message ${message.role}`}
+						className={`pal-chat-message ${message.role}${message.sending ? ' sending' : ''}`}
 						data-message-phase={message.phase}
 					>
 						{message.role === 'user' ? (
@@ -179,7 +180,7 @@ export function PalChatTranscript({
 						{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
 						{message.attachments && message.attachments.length > 0 && (
 							<div className="pal-chat-attachments">
-								<AttachmentList attachments={message.attachments} />
+								<AttachmentList attachments={message.attachments} delivering={message.sending} />
 							</div>
 						)}
 						<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
@@ -208,20 +209,20 @@ export function PalChatTranscript({
 					onEditingChange={onPendingEditingChange ?? (() => {})}
 				/>
 			)}
-			{status && (
+			{(status || sending) && (
 				<output
 					className="pal-chat-status"
 					aria-live="polite"
-					data-pal-chat-phase={threadPhase(thread)}
+					data-pal-chat-phase={sending ? 'working' : threadPhase(thread)}
 				>
-					{status === 'Typing…' && (
+					{(sending || status === 'Typing…') && (
 						<span className="pal-chat-typing" aria-hidden="true">
 							<span />
 							<span />
 							<span />
 						</span>
 					)}
-					<span>{status}</span>
+					<span className={sending ? 'sr-only' : undefined}>{sending ? 'Sending' : status}</span>
 				</output>
 			)}
 			{notice && <p className="pal-chat-notice">{notice}</p>}

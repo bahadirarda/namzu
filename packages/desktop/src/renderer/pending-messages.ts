@@ -82,7 +82,7 @@ export function pendingMessages(
 		Partial<
 			Pick<
 				ThreadState,
-				'permissions' | 'replyModel' | 'tools' | 'activeToolIds' | 'commandsMovable'
+				'messages' | 'permissions' | 'replyModel' | 'tools' | 'activeToolIds' | 'commandsMovable'
 			>
 		>,
 ): PendingMessages {
@@ -98,7 +98,18 @@ export function pendingMessages(
 				}))
 		: []
 	const behindOpenRequest = thread.running && (thread.permissions?.length ?? 0) > 0
-	const queued: PendingRow[] = thread.queuedItems.map((item) => ({
+	// The app lists a message it takes in from the queue a moment before it drops it from the queue:
+	// once the transcript has it, an ordinary waiting row would draw it twice. A held, unconfirmed or
+	// file-less one keeps its row, which is where its actions are.
+	const taken = new Set(
+		thread.messages?.flatMap((message) =>
+			message.messageId && !message.unsent ? [message.messageId] : [],
+		),
+	)
+	const waiting = thread.queuedItems.filter(
+		(item) => item.paused || item.uncertain || item.lost?.length || !taken.has(`live:${item.id}`),
+	)
+	const queued: PendingRow[] = waiting.map((item) => ({
 		id: item.id,
 		kind: 'queued' as const,
 		text: item.prompt,

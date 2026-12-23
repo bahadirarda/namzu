@@ -763,6 +763,11 @@ export interface ChatMessage {
 	clipped?: true
 	/** From before the conversation was shortened: it can be read, not forked or rewound from. */
 	shortened?: true
+	/**
+	 * Set only by the window, on the copy it draws: the message was sent and its reply has not
+	 * begun. The app's main process never sends it and nothing stores it.
+	 */
+	sending?: true
 }
 export interface ProviderView {
 	available: {

@@ -1,11 +1,11 @@
 /**
- * A message between Enter and the engine's answer. It is drawn at once, under an id of its own that
- * the engine then uses for the message, so the drawn one gives way to the real one.
+ * A message between Enter and the engine's answer. It is drawn at once, as the row the transcript
+ * will keep, under an id of its own that the engine then uses for the message.
  */
 
-import type { ThreadState } from '../shared/projection.js'
-import type { AttachmentView } from '../shared/protocol.js'
-import type { PasteRange } from './paste-ranges.js'
+import { type ThreadState, withoutUnsent } from '../shared/projection.js'
+import type { AttachmentView, ChatMessage } from '../shared/protocol.js'
+import { type PasteRange, confirmedRanges } from './paste-ranges.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { NOT_SENT_NOTE, SENDING_MESSAGE_NOTE } from './pending-messages.js'
 
@@ -15,6 +15,8 @@ export interface OutgoingMessage {
 	/** The conversation it is for, or the project's blank draft until one is made. */
 	owner: string
 	text: string
+	/** When Enter was pressed. */
+	at: number
 	/** The files it takes with it. They are not in the box while this is shown. */
 	attachments: AttachmentView[]
 	/** What of the text was pasted, to restore with it. */
@@ -47,6 +49,70 @@ export function arrived(
 	)
 }
 
+/**
+ * Whether the conversation has taken the message over: it waits there, or it is in the transcript of
+ * a turn that runs, has ended or never began. Between the app accepting a message and its turn
+ * starting it is neither, and the window still counts it as on its way.
+ */
+export function delivered(
+	message: Pick<OutgoingMessage, 'id'>,
+	thread: Pick<ThreadState, 'messages' | 'queuedItems' | 'running' | 'stopReason'> | undefined,
+): boolean {
+	if (!thread) return false
+	if (thread.queuedItems.some((item) => item.id === message.id)) return true
+	const named = `live:${message.id}`
+	const own = thread.messages.find((item) => item.messageId === named)
+	return Boolean(own && (thread.running || thread.stopReason !== undefined || own.unsent))
+}
+
+/**
+ * The conversation as the transcript draws it while a message is on its way: the message stands
+ * where it will stay, marked as sending. A view only: it is never applied to the thread or stored.
+ */
+export function withSent(
+	thread: ThreadState,
+	outgoing: readonly OutgoingMessage[],
+	owner: string,
+): ThreadState {
+	let view = thread
+	for (const item of outgoing) {
+		if (item.owner !== owner || item.state !== 'sending' || delivered(item, thread)) continue
+		const named = `live:${item.id}`
+		const index = view.messages.findIndex((message) => message.messageId === named)
+		if (index >= 0) {
+			// The app has it and the reply has not begun: the same row, still waiting.
+			const messages = [...view.messages]
+			messages[index] = { ...(messages[index] as ChatMessage), sending: true }
+			view = { ...view, messages }
+			continue
+		}
+		// A reply that started meanwhile has its own end; the message waits after it.
+		if (thread.running) continue
+		// The prompt that brings the message removes the unsent copies of its words.
+		const shown = withoutUnsent(view, item.text)
+		const pasted = confirmedRanges(item.pasted, item.text)
+		const message: ChatMessage = {
+			role: 'user',
+			text: item.text,
+			messageId: named,
+			time: { at: item.at, source: 'host' },
+			...(item.command ? { command: true as const } : {}),
+			...(pasted.length ? { pasted } : {}),
+			...(item.attachments.length ? { attachments: item.attachments } : {}),
+			sending: true,
+		}
+		view = {
+			...shown,
+			messages: [...shown.messages, message],
+			timeline: [
+				...shown.timeline,
+				{ kind: 'message', index: shown.messages.length, turn: thread.turn + 1 },
+			],
+		}
+	}
+	return view
+}
+
 /** The files of a box that no drawn message is holding. */
 export function filesInBox<T extends { id: string }>(
 	files: readonly T[],
@@ -61,15 +127,23 @@ export function filesInBox<T extends { id: string }>(
 	return held.size ? files.filter((file) => !held.has(file.id)) : [...files]
 }
 
-/** The rows of a conversation's end with the messages still on their way after them. */
+/**
+ * The rows of a conversation's end with the messages after them that are not in the transcript: one
+ * that was not sent, and one still on its way while another reply already runs.
+ */
 export function withOutgoing(
 	pending: PendingMessages,
 	outgoing: readonly OutgoingMessage[],
 	owner: string,
-	thread: Pick<ThreadState, 'messages' | 'queuedItems'>,
+	thread: Pick<ThreadState, 'messages' | 'queuedItems' | 'running'>,
 ): PendingMessages {
 	const rows: PendingRow[] = outgoing
-		.filter((item) => item.owner === owner && !arrived(item, thread))
+		.filter(
+			(item) =>
+				item.owner === owner &&
+				!arrived(item, thread) &&
+				(item.state !== 'sending' || thread.running),
+		)
 		.map((item) => ({
 			id: item.id,
 			kind: item.state === 'sending' ? 'sending' : 'not-sent',

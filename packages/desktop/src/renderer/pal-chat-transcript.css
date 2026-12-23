@@ -31,6 +31,15 @@
 .pal-chat-message .message-time {
 	padding-inline: 14px;
 }
+.pal-chat-message.user.sending .pal-chat-bubble {
+	color: var(--muted-foreground);
+	animation: pal-chat-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes pal-chat-sending {
+	50% {
+		opacity: 0.5;
+	}
+}
 .pal-chat-message a.message-link {
 	text-decoration: underline;
 	text-underline-offset: 2px;
@@ -94,6 +103,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .pal-chat-message,
+	:root:not([data-motion="full"]) .pal-chat-message.user.sending .pal-chat-bubble,
 	:root:not([data-motion="full"]) .pal-chat-typing > span {
 		animation: none;
 	}

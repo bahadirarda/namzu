@@ -329,7 +329,14 @@ import {
 import { normalConversationProject } from './normal-conversation.js'
 import { noticeClickAction } from './notice-target.js'
 import { dismissNotice, notify } from './notify.js'
-import { type OutgoingMessage, arrived, filesInBox, withOutgoing } from './outgoing-message.js'
+import {
+	type OutgoingMessage,
+	arrived,
+	delivered,
+	filesInBox,
+	withOutgoing,
+	withSent,
+} from './outgoing-message.js'
 import { OutputCardsContext, type OutputCardsContextValue } from './output-card.js'
 import {
 	type MadeOutput,
@@ -2944,6 +2951,11 @@ export function App({
 	)
 	const composerHistory = useMemo(() => historyEntries(thread.messages), [thread.messages])
 	const draftOwner = sessionId || `project:${projectId}:workspace:${windowId}:${group.id}`
+	/** The conversation with the message on its way in it, for the transcript alone. */
+	const sentThread = useMemo(
+		() => withSent(thread, outgoing, draftOwner),
+		[thread, outgoing, draftOwner],
+	)
 	const draft = drafts[draftOwner] ?? ''
 	const [lineSelection, setLineSelection] = useState<{ id: string; reference: LineReference }>()
 	const selectLine = useCallback((id: string, reference?: LineReference) => {
@@ -8692,6 +8704,7 @@ export function App({
 					id: crypto.randomUUID(),
 					owner,
 					text: prompt,
+					at: Date.now(),
 					attachments: boxFiles,
 					...(pasteRanges.current.has(owner) ? { pasted: pasteRanges.current.get(owner) } : {}),
 					...(typed ? { typed } : {}),
@@ -8711,9 +8724,11 @@ export function App({
 			// Only what is shown: the saved draft keeps the words until the engine has them.
 			draftsRef.current[owner] = ''
 			setDrafts((all) => ({ ...all, [owner]: '' }))
-			follow.current = true
-			transcriptScroll.pinNow()
 		}
+		// Following starts at the press, for a waiting message too. Nothing pins the view again later,
+		// so a reader who scrolls up stays there.
+		follow.current = true
+		transcriptScroll.pinNow()
 		try {
 			if (!target) {
 				const view = await api.newConversation(project.id)
@@ -8862,13 +8877,15 @@ export function App({
 				draftsRef.current[target] = ''
 				setDrafts((all) => ({ ...all, [target]: '' }))
 			}
-			if (activeSession.current === target) {
-				follow.current = true
-				transcriptScroll.pinNow()
-			}
 		} catch (failure) {
 			// A refusal before the conversation took the message: its words go back.
-			if (!echo || arrived(echo, threadsRef.current[target])) throw failure
+			if (!echo) throw failure
+			if (arrived(echo, threadsRef.current[target])) {
+				// The conversation has it: its own copy stands, and nothing is still on its way.
+				attached.consume(target, attachmentIds)
+				dropOutgoing(echo.id)
+				throw failure
+			}
 			giveBack(echo.id)
 			if (!stopped()) throw failure
 			notify('Stopped. Your message wasn’t sent.')
@@ -8966,6 +8983,8 @@ export function App({
 		const attachmentIds = message.attachments.map((file) => file.id)
 		sendingRef.current.add(target)
 		setSending((all) => ({ ...all, [target]: true }))
+		follow.current = true
+		transcriptScroll.pinNow()
 		// A new try: what was stopped or handed over the last time does not count.
 		stoppedSends.current.delete(id)
 		update({ state: 'sending', handedOver: undefined })
@@ -8993,8 +9012,6 @@ export function App({
 			})
 			window.setTimeout(() => dropOutgoing(id), 5_000)
 			attached.consume(target, attachmentIds)
-			follow.current = true
-			transcriptScroll.pinNow()
 		} catch (failure) {
 			update({ state: 'not-sent' })
 			if (!stoppedSends.current.has(id)) throw failure
@@ -9006,7 +9023,12 @@ export function App({
 	// The drawn message gives way to the conversation's own, and its files leave the box with it.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the attachment store is a fresh object each render.
 	useEffect(() => {
-		const done = outgoing.filter((item) => arrived(item, threads[item.owner]))
+		const done = outgoing.filter((item) =>
+			// One that was given back and is in the conversation after all goes too.
+			item.state === 'sending'
+				? delivered(item, threads[item.owner])
+				: arrived(item, threads[item.owner]),
+		)
 		if (done.length === 0) return
 		for (const item of done)
 			attached.consume(
@@ -9021,7 +9043,7 @@ export function App({
 		const waiting = live?.running
 			? undefined
 			: outgoingRef.current.find(
-					(item) => item.owner === target && item.state === 'sending' && !arrived(item, live),
+					(item) => item.owner === target && item.state === 'sending' && !delivered(item, live),
 				)
 		if (waiting) {
 			stoppedSends.current.add(waiting.id)
@@ -9044,10 +9066,10 @@ export function App({
 		})
 	}
 	const sendingHere = outgoing.some(
-		(item) => item.owner === draftOwner && item.state === 'sending' && !arrived(item, thread),
+		(item) => item.owner === draftOwner && item.state === 'sending' && !delivered(item, thread),
 	)
 	/** A message this window drew is in this conversation, so it is not an empty one. */
-	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !arrived(item, thread))
+	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !delivered(item, thread))
 	// Escape stops through the same function as the Stop button: the reply, or a message whose reply
 	// has not started.
 	const escapeStopRef = useRef(() => {})
@@ -9432,6 +9454,8 @@ export function App({
 		let submitted = false
 		sendingRef.current.add(target)
 		setSending((all) => ({ ...all, [target]: true }))
+		follow.current = true
+		transcriptScroll.pinNow()
 		try {
 			await applyRoute(target, route, autoRouting.active)
 			draftAdmissions.current.set(target, admission)
@@ -9457,8 +9481,6 @@ export function App({
 			sendingRef.current.delete(target)
 			setSending((all) => ({ ...all, [target]: false }))
 		}
-		follow.current = true
-		transcriptScroll.pinNow()
 	}
 
 	startThreadsRef.current = async (message: string) => {
@@ -9472,14 +9494,14 @@ export function App({
 			throw new Error('This project is not ready. Open it again, then press Start.')
 		if (!choice.provider || !providerReady)
 			throw new Error('No model is connected. Connect one, then press Start.')
+		follow.current = true
+		transcriptScroll.pinNow()
 		await applyRoute(sessionId, { ...choice }, autoRouting.active)
 		await api.send(sessionId, message, {
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
 		})
-		follow.current = true
-		transcriptScroll.pinNow()
 	}
 
 	/** What a workflow's card and its row may do: stop the run, or pick a stopped one up again. */
@@ -12946,7 +12968,7 @@ export function App({
 											/>
 											<PalChatTranscript
 												key={sessionId}
-												thread={thread}
+												thread={sentThread}
 												name={pal.name}
 												providerName={providerName(choice.provider, chosenProviderLabel)}
 												intro={
@@ -13033,7 +13055,7 @@ export function App({
 																					/>
 																					<Transcript
 																						key={sessionId || 'blank'}
-																						thread={thread}
+																						thread={sentThread}
 																						scheduledResults={scheduledRows}
 																						scheduledResultsProblem={postedResults?.problem}
 																						onOpenScheduledRun={
@@ -13327,6 +13349,7 @@ export function App({
 								startersAfterGreeting={
 									overviewHere &&
 									(welcomeCard || thread.messages.length > 0) &&
+									!drawnHere &&
 									!thread.messages.some((message) => message.role === 'user')
 								}
 								emptyHeading={

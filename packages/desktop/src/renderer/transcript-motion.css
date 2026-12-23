@@ -357,6 +357,22 @@
 	}
 }
 
+/* A message on its way: quieter and breathing until the app has accepted it. */
+.normal-transcript .message.user.sending > .message-bubble {
+	color: var(--muted-foreground);
+	animation: message-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes message-sending {
+	50% {
+		opacity: 0.5;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .normal-transcript .message.user.sending > .message-bubble {
+		animation: none;
+	}
+}
+
 /* The person's own redirect, kept in the conversation after they decline a change. It is their
    message, so it keeps the right-hand bubble; the lead says what it is, above the bubble. */
 .normal-transcript .redirect-note {

@@ -8,7 +8,6 @@ import { NOT_SENT_NOTE, UNCONFIRMED_NOTE } from './pending-messages.js'
 import { PersonText } from './person-text.js'
 import { Button } from './ui/button.js'
 import { registerUnsavedWork, useUnsavedWork } from './unsaved-work.js'
-import { WorkMark } from './work-mark.js'
 import './pending-tail.css'
 
 export interface PendingActions {
@@ -276,12 +275,6 @@ export function PendingTail({
 						</Button>
 					)}
 				</p>
-			)}
-			{rows.some((row) => row.kind === 'sending') && (
-				<output className="working" aria-live="polite" data-find-skip>
-					<WorkMark />
-					<span className="working-label">Sending…</span>
-				</output>
 			)}
 		</section>
 	)

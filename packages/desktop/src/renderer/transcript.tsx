@@ -236,7 +236,7 @@ function Entry({
 	return message?.text.trim() || message?.attachments?.length ? (
 		<Message
 			from={message.role}
-			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}${message.unsent ? ' unsent' : ''}`}
+			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}${message.unsent ? ' unsent' : ''}${message.sending ? ' sending' : ''}`}
 			role={message.phase === 'commentary' ? 'group' : undefined}
 			aria-label={message.phase === 'commentary' ? 'Progress update' : undefined}
 			title={
@@ -253,7 +253,7 @@ function Entry({
 				<AttachmentList
 					attachments={message.attachments}
 					layout="cards"
-					delivering={message.status === 'pending'}
+					delivering={message.status === 'pending' || message.sending === true}
 				/>
 			) : null}
 			{/* A message of attachments alone has no bubble. */}
@@ -292,7 +292,9 @@ function Entry({
 					direction={timeRoleOf(message.role)}
 					focusable
 				>
-					{(message.role === 'user' || (message.text.trim() && settled)) && action}
+					{(message.role === 'user' || (message.text.trim() && settled)) &&
+						!message.sending &&
+						action}
 				</MessageFooter>
 			)}
 		</Message>
@@ -820,6 +822,9 @@ function LiveStatus({
 	visuallyHidden: boolean
 }) {
 	const phase = threadPhase(thread)
+	// A message on its way has no reply to name yet: the mark stands alone, and only a screen reader
+	// hears a word.
+	const sending = !thread.running && thread.messages.at(-1)?.sending === true
 	// With no work header above it, a running action is named in the status itself.
 	const step =
 		phase === 'tools' && !visuallyHidden
@@ -830,7 +835,9 @@ function LiveStatus({
 			: undefined
 	const stepMs = liveStepMs(thread, now)
 	const baseLabel = step?.label ?? livePhaseLabel(thread)
-	const label = baseLabel && slowStepLabel(baseLabel, stepMs, step?.state === 'running')
+	const label = sending
+		? 'Sending'
+		: baseLabel && slowStepLabel(baseLabel, stepMs, step?.state === 'running')
 	const provider = useContext(ProviderNameContext)
 	const wait = thread.running && thread.stopReason === undefined ? thread.providerWait : undefined
 	const retained = useRef(label)
@@ -839,7 +846,7 @@ function LiveStatus({
 	useEffect(() => {
 		if (label) retained.current = label
 	}, [label])
-	const total = turnActiveMs(thread, thread.turn, now)
+	const total = sending ? undefined : turnActiveMs(thread, thread.turn, now)
 	if (wait)
 		return (
 			<output className="working working-wait" aria-live="polite" data-transcript-phase="working">
@@ -861,10 +868,13 @@ function LiveStatus({
 			aria-label={label}
 			aria-hidden={!label}
 			inert={!label}
-			data-transcript-phase={phase === 'idle' ? undefined : phase}
+			data-transcript-phase={sending ? 'working' : phase === 'idle' ? undefined : phase}
 		>
 			{!visuallyHidden && <WorkMark state={phase === 'waiting' ? 'waiting' : 'running'} />}
-			<span className="working-label transcript-phase-label" aria-hidden="true">
+			<span
+				className={`working-label transcript-phase-label${sending ? ' transcript-visually-hidden' : ''}`}
+				aria-hidden="true"
+			>
 				<span className="transcript-phase-text">{label ?? retained.current}</span>
 			</span>
 			{total !== undefined && !visuallyHidden && (
@@ -1585,8 +1595,10 @@ export function Transcript({
 		}),
 		[],
 	)
+	// While a message is on its way the reply before it says nothing more under the transcript.
+	const sending = thread.messages.at(-1)?.sending === true
 	const notice =
-		!past && !thread.running && thread.stopReason !== 'abandoned'
+		!past && !thread.running && !sending && thread.stopReason !== 'abandoned'
 			? turnNotice(thread, closedWhileRunning)
 			: undefined
 	const groups = transcriptTurns(thread)
@@ -1632,7 +1644,7 @@ export function Transcript({
 	const promptOrdinals = new Map<ChatMessage, number>()
 	if (renderPromptAction)
 		for (const message of thread.messages)
-			if (message.role === 'user' && !message.unsent)
+			if (message.role === 'user' && !message.unsent && !message.sending)
 				promptOrdinals.set(message, promptOrdinals.size)
 	const resultRow = (result: ScheduleResultAnswer) => (
 		<ScheduledResultRow
@@ -1792,7 +1804,7 @@ export function Transcript({
 					</output>
 				)}
 				{notice && <p className="notice">{notice}</p>}
-				{!thread.running && threadNews && threadNews.length > 0 && (
+				{!thread.running && !sending && threadNews && threadNews.length > 0 && (
 					<output className="thread-news" data-thread-news>
 						{threadNews.map((news, index) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.

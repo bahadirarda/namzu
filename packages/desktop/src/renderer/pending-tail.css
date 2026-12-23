@@ -55,3 +55,14 @@
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
 }
+/* A message still on its way while another reply runs looks like the one in the transcript; the
+   pulse is that row's (transcript-motion.css). */
+.pending-message[data-pending-kind="sending"] .pending-bubble {
+	color: var(--muted-foreground);
+	animation: message-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .pending-message[data-pending-kind="sending"] .pending-bubble {
+		animation: none;
+	}
+}
