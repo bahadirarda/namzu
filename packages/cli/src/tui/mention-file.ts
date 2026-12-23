@@ -4,10 +4,12 @@ import {
 	fstatSync,
 	openSync,
 	readSync,
+	readdirSync,
 	realpathSync,
 	statSync,
 } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { sniffImageFormat } from '../integrations/clipboard/image-fit.js'
 
@@ -31,12 +33,59 @@ function mediaOf(head: Buffer): MentionMedia['media'] | undefined {
 	return head.subarray(0, 5).toString('latin1') === '%PDF-' ? 'pdf' : undefined
 }
 
-/** The real path of a mentioned file, when it is a regular file inside the working folder. */
-export function mentionedFilePath(cwd: string, rel: string): string | null {
+/** `~` and `~/…` as the person's home folder, as their shell reads them. */
+export function expandHome(path: string): string {
+	return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+}
+
+/** What a mentioned path points at: its real path, and whether that is inside the working folder. */
+export interface MentionTargetPath {
+	readonly abs: string
+	readonly inside: boolean
+	readonly folder: boolean
+}
+
+/** Null when there is no regular file or folder there. */
+export function mentionTargetPath(cwd: string, path: string): MentionTargetPath | null {
 	try {
 		const root = realpathSync(resolve(cwd))
-		const abs = realpathSync(resolve(root, rel))
-		return (abs === root || abs.startsWith(root + sep)) && statSync(abs).isFile() ? abs : null
+		const abs = realpathSync(resolve(root, expandHome(path)))
+		const found = statSync(abs)
+		if (!found.isFile() && !found.isDirectory()) return null
+		return {
+			abs,
+			inside: abs === root || abs.startsWith(root + sep),
+			folder: found.isDirectory(),
+		}
+	} catch {
+		return null
+	}
+}
+
+/** The real path of a mentioned file: a regular file, inside the working folder unless `outside`. */
+export function mentionedFilePath(cwd: string, rel: string, outside = false): string | null {
+	const found = mentionTargetPath(cwd, rel)
+	return found && !found.folder && (found.inside || outside) ? found.abs : null
+}
+
+/** How many entries of a named folder go with a message. */
+const MAX_FOLDER_ENTRIES = 200
+
+/**
+ * What a mentioned folder holds, one name a line, folders with a `/`. Entries
+ * `mayName` refuses are left out. Null when the folder cannot be read.
+ */
+export function folderListing(abs: string, mayName: (path: string) => boolean): string | null {
+	try {
+		const names = readdirSync(abs, { withFileTypes: true })
+			.filter((entry) => mayName(join(abs, entry.name)))
+			.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
+			.sort((a, b) => a.localeCompare(b))
+		if (names.length === 0) return '(empty)'
+		const more = names.length - MAX_FOLDER_ENTRIES
+		return [...names.slice(0, MAX_FOLDER_ENTRIES), ...(more > 0 ? [`… (${more} more)`] : [])].join(
+			'\n',
+		)
 	} catch {
 		return null
 	}
@@ -49,12 +98,15 @@ export function readMentionFile(
 	range: { readonly start: number; readonly end: number } | undefined,
 	maxChars: number,
 	budget: MentionReadBudget,
+	/** The person named a file outside the working folder and it may be read. */
+	outside = false,
 ): string | MentionMedia | null {
 	let fd: number | undefined
 	try {
 		const root = realpathSync(resolve(cwd))
-		const abs = realpathSync(resolve(root, rel))
-		const inside = (path: string): boolean => path === root || path.startsWith(root + sep)
+		const abs = realpathSync(resolve(root, expandHome(rel)))
+		const inside = (path: string): boolean =>
+			outside || path === root || path.startsWith(root + sep)
 		if (!inside(abs)) return null
 		const before = statSync(abs)
 		if (!before.isFile()) return null

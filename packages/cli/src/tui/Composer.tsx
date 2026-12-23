@@ -54,7 +54,16 @@ import {
 	pressedKeyLabel,
 	primaryKeyLabel,
 } from './keymap.js'
-import { type MentionExtra, activeFileMention, matchMentionSuggestions } from './mentions.js'
+import {
+	type MentionExtra,
+	type MentionSuggestion,
+	type PathLister,
+	type PathWord,
+	activeFileMention,
+	activePathWord,
+	suggestMentions,
+	writePath,
+} from './mentions.js'
 import { parseModelSelectionIntent } from './model-selection-intent.js'
 import type { Notice } from './notifications.js'
 import {
@@ -206,8 +215,12 @@ export interface ComposerProps {
 	/** The scheduled jobs' names, read when `/schedule` arguments are completed. */
 	readonly scheduleJobNames?: () => readonly string[]
 	readonly loadModelArguments?: (signal: AbortSignal) => Promise<readonly string[]>
-	/** Project-relative paths admitted once by App for `@` completion. */
+	/** The project's files and folders, for `@` completion. */
 	readonly mentionCandidates?: readonly string[]
+	/** Called when an `@` mention opens, so the list above can be read again. */
+	readonly onMentionOpen?: () => void
+	/** Completes a typed path from the disk: after `@`, and with Tab. */
+	readonly listPaths?: PathLister
 	/** Sub-agents and tool-server resources the `@` picker offers beside files. */
 	readonly mentionExtras?: readonly MentionExtra[]
 	/**
@@ -817,6 +830,8 @@ export function Composer({
 	loadModelArguments,
 	mentionCandidates = [],
 	mentionExtras = [],
+	onMentionOpen,
+	listPaths,
 	hidden = false,
 	escapeInterrupts = false,
 	commandRunning = false,
@@ -964,6 +979,23 @@ export function Composer({
 	const verticalColumnRef = useRef<number | null>(null)
 	const killBufferRef = useRef('')
 	const [selected, setSelected] = useState<number>(0)
+	// Where the path starts whose completions Tab opened; no menu otherwise.
+	const [pathMenuAt, setPathMenuAtState] = useState<number | null>(null)
+	const pathMenuAtRef = useRef<number | null>(null)
+	const setPathMenuAt = useCallback((next: number | null) => {
+		pathMenuAtRef.current = next
+		setPathMenuAtState(next)
+	}, [])
+	const pathRows = useCallback(
+		(word: PathWord): readonly MentionSuggestion[] =>
+			(listPaths?.(word.query) ?? []).map((path) => ({
+				kind: 'file',
+				label: path,
+				insert: writePath(path, word),
+				...(path.endsWith('/') ? { folder: true as const } : {}),
+			})),
+		[listPaths],
+	)
 	const selectedRef = useRef(0)
 	// Esc on an open suggestion menu closes it and keeps the draft. The menu stays
 	// closed for exactly this text; the next edit opens it again.
@@ -1114,10 +1146,23 @@ export function Composer({
 		plainText || shellMode || menuClosed ? [] : matchSlashCommands(value, userCommands, builtins)
 	const argumentHint = plainText || shellMode ? undefined : argumentHintFor(value, userCommands)
 	const activeMention = activeFileMention(value, cursor)
-	const fileSuggestions =
+	const mentionSuggestions =
 		activeMention && !menuClosed
-			? matchMentionSuggestions(activeMention.query, mentionCandidates, mentionExtras)
+			? suggestMentions(activeMention.query, mentionCandidates, mentionExtras, listPaths)
 			: []
+	const pathWord = pathMenuAt === null ? null : activePathWord(value, cursor, shellMode)
+	const pathSuggestions =
+		pathWord && pathWord.start === pathMenuAt && !menuClosed ? pathRows(pathWord) : []
+	const fileSuggestions = mentionSuggestions.length > 0 ? mentionSuggestions : pathSuggestions
+	const mentionOpen = activeMention !== null
+	useEffect(() => {
+		if (mentionOpen) onMentionOpen?.()
+	}, [mentionOpen, onMentionOpen])
+	// The path was finished, left or erased: Tab's menu does not come back by itself.
+	const pathMenuGone = pathMenuAt !== null && pathWord?.start !== pathMenuAt
+	useEffect(() => {
+		if (pathMenuGone) setPathMenuAt(null)
+	}, [pathMenuGone, setPathMenuAt])
 	const suggestionKind =
 		commandSuggestions.length > 0 ? 'command' : fileSuggestions.length > 0 ? 'file' : null
 	const suggestionCount =
@@ -1986,9 +2031,19 @@ export function Composer({
 			const liveMention = liveMenuClosed
 				? null
 				: activeFileMention(valueRef.current, cursorRef.current)
-			const liveFileSuggestions = liveMention
-				? matchMentionSuggestions(liveMention.query, mentionCandidates, mentionExtras)
+			const liveMentionSuggestions = liveMention
+				? suggestMentions(liveMention.query, mentionCandidates, mentionExtras, listPaths)
 				: []
+			const livePathWord =
+				pathMenuAtRef.current === null || liveMenuClosed
+					? null
+					: activePathWord(valueRef.current, cursorRef.current, shellRef.current)
+			const liveFileSuggestions =
+				liveMentionSuggestions.length > 0
+					? liveMentionSuggestions
+					: livePathWord && livePathWord.start === pathMenuAtRef.current
+						? pathRows(livePathWord)
+						: []
 			const liveSuggestionKind =
 				liveCommandSuggestions.length > 0
 					? 'command'
@@ -2001,6 +2056,32 @@ export function Composer({
 					: liveFileSuggestions.length
 			const hasLiveSuggestions = liveSuggestionKind !== null
 			const liveSelection = Math.min(selectedRef.current, Math.max(0, liveSuggestionCount - 1))
+			const writeWord = (word: PathWord, text: string) =>
+				editBuffer(
+					valueRef.current.slice(0, word.start) + text + valueRef.current.slice(word.end),
+					word.start + text.length,
+					'completion',
+				)
+			// Tab on a path completes it as a shell does: as far as the names agree, then a menu.
+			const completePath = (): boolean => {
+				if (!listPaths || plainText) return false
+				const word = activePathWord(valueRef.current, cursorRef.current, shellRef.current)
+				if (!word) return false
+				const rows = pathRows(word)
+				const [first] = rows
+				// Nothing to add: the key keeps its other meaning.
+				if (!first || (rows.length === 1 && first.label === word.query)) return false
+				if (rows.length === 1) {
+					writeWord(word, first.folder ? first.insert : `${first.insert} `)
+					return true
+				}
+				let common = first.label
+				for (const { label } of rows) while (!label.startsWith(common)) common = common.slice(0, -1)
+				if (common.length > word.query.length) writeWord(word, writePath(common, word))
+				setPathMenuAt(word.start)
+				setSelectedIndex(0)
+				return true
+			}
 			const acceptSuggestion = (): boolean => {
 				if (liveSuggestionKind === 'command') {
 					const completed = `/${liveCommandSuggestions[liveSelection]?.name ?? ''} `
@@ -2008,10 +2089,20 @@ export function Composer({
 					setSelectedIndex(0)
 					return true
 				}
+				if (liveSuggestionKind === 'file' && livePathWord && liveMentionSuggestions.length === 0) {
+					const picked = liveFileSuggestions[liveSelection]
+					if (!picked) return false
+					writeWord(livePathWord, picked.folder ? picked.insert : `${picked.insert} `)
+					setPathMenuAt(null)
+					setSelectedIndex(0)
+					return true
+				}
 				if (liveSuggestionKind === 'file' && liveMention) {
 					const picked = liveFileSuggestions[liveSelection]
 					if (!picked) return false
-					const replacement = `${picked.insert} `
+					// Tab on a folder goes into it: the mention stays open, its quote unclosed.
+					const into = picked.folder && key.tab && picked.label !== liveMention.query
+					const replacement = into ? picked.insert.replace(/"$/u, '') : `${picked.insert} `
 					// A quoted token the person closed already: the closing quote
 					// belongs to the mention being replaced, not to the text after it.
 					const isQuoted = valueRef.current[liveMention.start + 1] === '"'
@@ -2335,7 +2426,7 @@ export function Composer({
 					setMenuClosedFor(null)
 					return
 				}
-				if (acceptSuggestion()) return
+				if (acceptSuggestion() || completePath()) return
 				// An empty composer with a suggested next message: Tab takes it.
 				const suggested = promptSuggestionRef.current
 				if (
@@ -2371,6 +2462,7 @@ export function Composer({
 				// and the clear window is not armed.
 				if (hasLiveSuggestions) {
 					setMenuClosedFor(valueRef.current)
+					setPathMenuAt(null)
 					return
 				}
 				// Esc in shell mode goes back to a prompt and keeps what was typed.
@@ -3012,7 +3104,9 @@ export function Composer({
 								bold={absoluteIndex === selIdx}
 								wrap="truncate-end"
 							>
-								{absoluteIndex === selIdx ? '› ' : '  '}@{row.label}
+								{absoluteIndex === selIdx ? '› ' : '  '}
+								{mentionSuggestions.length > 0 ? '@' : ''}
+								{row.label}
 								{row.description ? (
 									<Text color={theme.text.muted} bold={false}>
 										{'  '}

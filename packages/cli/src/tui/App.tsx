@@ -475,7 +475,7 @@ import {
 	markAutoModeDefaultNoticeSeen,
 } from '../permissions/consent.js'
 import { unaskedUnderFullAccess } from '../permissions/full-access.js'
-import { createImageReadPolicy } from '../permissions/image-read.js'
+import { createImageReadPolicy, readRefusal } from '../permissions/image-read.js'
 import { defaultStartMode } from '../permissions/launch.js'
 import {
 	type ModeAvailability,
@@ -1095,9 +1095,11 @@ import { mergeGroupRows } from './group-rows.js'
 import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
 	type ExpandedMessage,
+	type MentionAccess,
 	attachMentionedResources,
 	expandFileMentions,
 	listMentionableFiles,
+	listPathEntries,
 	loadMentionedMedia,
 } from './mentions.js'
 import { describeModelRefusal, refusalDetail } from './model-refusal.js'
@@ -2145,6 +2147,9 @@ type RunningTool = ActiveTool & {
 }
 
 /** The round vocabulary, fixed to the composer trigger ids this screen knows. */
+/** How long the `@` file list just read is taken as current. */
+const MENTION_LIST_FRESH_MS = 1_000
+
 type QueuedPrompt = RoundQueuedPrompt<TriggerId>
 
 /** What the composer handed over, kept as it was while the start finishes (`startup-input.ts`). */
@@ -2310,6 +2315,14 @@ function AppBody({
 			createImageReadPolicy({
 				rules: () => ctxRef.current.rules,
 			}),
+		[],
+	)
+	// What an `@` path in a message may read. A Pal's conversation reads nothing outside its folder.
+	const mentionAccess = useCallback(
+		(typed: boolean): MentionAccess => ({
+			outside: typed && !palDefinitionRef.current,
+			mayRead: (path) => readRefusal(path, ctxRef.current.rules),
+		}),
 		[],
 	)
 	const activateTrustedProject = useCallback((): TuiContext => {
@@ -2722,9 +2735,8 @@ function AppBody({
 	// per keypress is a cost nobody asked for. A file added mid-session is
 	// picked up by `/model` (which re-hydrates) or a restart.
 	const [userCommands, setUserCommands] = useState<readonly UserCommand[]>([])
-	/** Git-admitted file paths cached once per successful session hydration. */
+	/** The files and folders `@` offers, read again when it opens (`loadMentionFiles`). */
 	const [mentionCandidates, setMentionCandidates] = useState<readonly string[]>([])
-	const mentionLoadOwnerRef = useRef<object | null>(null)
 	/** Sub-agents and tool-server resources the `@` picker offers, and the names a sent message may use. */
 	const [mentionSources, setMentionSources] = useState<MentionSources>(NO_MENTION_SOURCES)
 	const mentionSourcesRef = useRef<MentionSources>(NO_MENTION_SOURCES)
@@ -4134,6 +4146,25 @@ function AppBody({
 	/** Revokes automatic first-run construction when this App no longer exists. */
 	const [appLifetime] = useState(() => new AbortController())
 	useEffect(() => () => appLifetime.abort(new Error('The Namzu TUI was closed.')), [appLifetime])
+	// Where `@` looks, and the last time it looked: the list is read again when `@` opens.
+	const mentionRootRef = useRef<{ cwd: string; respectGitignore: boolean } | null>(null)
+	const mentionLoadRef = useRef<{ at: number; done: boolean } | null>(null)
+	const loadMentionFiles = useCallback(() => {
+		const root = mentionRootRef.current
+		const last = mentionLoadRef.current
+		if (!root || (last && (!last.done || Date.now() - last.at < MENTION_LIST_FRESH_MS))) return
+		const load = { at: Date.now(), done: false }
+		mentionLoadRef.current = load
+		void listMentionableFiles(root.cwd, appLifetime.signal, {
+			respectGitignore: root.respectGitignore,
+		}).then((files) => {
+			load.done = true
+			// A later session's list supersedes this one.
+			if (!appLifetime.signal.aborted && mentionLoadRef.current === load)
+				setMentionCandidates(files)
+		})
+	}, [appLifetime])
+	const listPaths = useCallback((typed: string) => listPathEntries(ctx.cwd, typed), [ctx.cwd])
 	const cancelPendingLogin = useCallback(() => {
 		loginAbortCleanupRef.current?.()
 		loginAbortCleanupRef.current = null
@@ -8895,18 +8926,12 @@ function AppBody({
 				})
 			}
 			setUserCommands(withMcpSkillCommands(commands, s.mcpSkillMenu?.list() ?? []))
-			const mentionLoadOwner = {}
-			mentionLoadOwnerRef.current = mentionLoadOwner
-			void (
-				definition
-					? Promise.resolve([])
-					: listMentionableFiles(activeCtx.cwd, appLifetime.signal, {
-							respectGitignore: activeCtx.respectGitignore !== false,
-						})
-			).then((files) => {
-				if (!appLifetime.signal.aborted && mentionLoadOwnerRef.current === mentionLoadOwner)
-					setMentionCandidates(files)
-			})
+			mentionRootRef.current = definition
+				? null
+				: { cwd: activeCtx.cwd, respectGitignore: activeCtx.respectGitignore !== false }
+			if (definition) setMentionCandidates([])
+			mentionLoadRef.current = null
+			loadMentionFiles()
 			if (examplePrompts)
 				void frequentlyModifiedFile(activeCtx.cwd, appLifetime.signal).then((file) => {
 					if (!appLifetime.signal.aborted) setExampleFile(file)
@@ -14975,7 +15000,13 @@ function AppBody({
 					? { sendText: text, attached: [], inlined: prompt.mcpContext }
 					: prompt.kind === 'human' && !shellRecord && !planHandover
 						? expandMentionsAround(text, prompt.pasted, (clean) =>
-								expandFileMentions(clean, ctx.cwd, undefined, named.known),
+								expandFileMentions(
+									clean,
+									ctx.cwd,
+									undefined,
+									named.known,
+									mentionAccess(prompt.typed === true),
+								),
 							)
 						: { sendText: text, attached: [] as readonly string[] }
 			// Resources a tool server publishes are read here, where waiting is
@@ -15162,7 +15193,8 @@ function AppBody({
 					steered: false,
 				})
 				if (tagLine) userEchoTagId = pushSystem('notice', tagLine)
-				for (const note of mentioned?.notes ?? []) pushSystem('warning', note)
+				for (const note of [...(filesExpanded.notes ?? []), ...(mentioned?.notes ?? [])])
+					pushSystem('warning', note)
 				for (const id of requestedTriggers) {
 					const reason = triggerUnavailable(id, triggerContext)
 					if (reason) pushSystem('notice', notAppliedLine([triggerDefinition(id).label], reason))
@@ -20048,6 +20080,9 @@ function AppBody({
 				...(skillFlow ? { skillFlow: true as const } : {}),
 				...(armedTriggers.length > 0 && !skillFlow ? { triggers: armedTriggers } : {}),
 				...(pastedSpans ? { pasted: pastedSpans } : {}),
+				...(meta.source === 'composer' && !skillFlow && outgoing === value
+					? { typed: true as const }
+					: {}),
 				...(fromLoop ? { automatic: true as const } : {}),
 			}
 			// `/skills save` and `/skills new` are turns of their own: steered into
@@ -20061,7 +20096,13 @@ function AppBody({
 				const inbox = activeTurnInboxRef.current
 				if (inbox) {
 					const expanded = expandMentionsAround(outgoing, pastedSpans, (text) =>
-						expandFileMentions(text, ctx.cwd, undefined, mentionSourcesRef.current.known),
+						expandFileMentions(
+							text,
+							ctx.cwd,
+							undefined,
+							mentionSourcesRef.current.known,
+							mentionAccess(prompt.typed === true),
+						),
 					)
 					// A named picture or PDF is read when a turn starts, so this message waits for one.
 					if (
@@ -20074,6 +20115,7 @@ function AppBody({
 						})
 					) {
 						bindSteeredTriggers(armedTriggers)
+						for (const note of expanded.notes ?? []) pushSystem('warning', note)
 						// A command still running would hold the message until it ends:
 						// it moves to the background so the message reaches the model now.
 						const before = new Set((session?.jobs?.() ?? []).map((job) => job.id))
@@ -24155,6 +24197,8 @@ function AppBody({
 											description: command.unavailable?.(slashCtx) ?? command.description,
 										}))}
 										mentionCandidates={mentionCandidates}
+										onMentionOpen={loadMentionFiles}
+										{...(palDefinitionRef.current ? {} : { listPaths })}
 										mentionExtras={mentionSources.extras}
 										history={composerHistory}
 										{...(composerTriggers ? { triggers: composerTriggers } : {})}

@@ -44,6 +44,11 @@ export type QueuedPrompt<Trigger extends string = string> =
 			 */
 			readonly pasted?: readonly PastedSpan[]
 			/**
+			 * `text` is what the person typed in the box, so an `@` path in it may
+			 * name a file outside the working folder.
+			 */
+			readonly typed?: true
+			/**
 			 * A slash command typed while a reply was running that waits for it to end.
 			 * `text` is the command as typed; at the front of the queue it runs as a
 			 * command of its own, not as a message to the model.
