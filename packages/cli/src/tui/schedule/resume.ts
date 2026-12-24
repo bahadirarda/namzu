@@ -25,8 +25,15 @@
 
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { DECLINED_TOOL_CALL_FEEDBACK, type HITLResumeDecision, hostTimeZone } from '@namzu/sdk'
+import {
+	DECLINED_TOOL_CALL_FEEDBACK,
+	type HITLResumeDecision,
+	SCHEDULE_SELF_TOOL_NAME,
+	buildScheduleSelfTool,
+	hostTimeZone,
+} from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
+import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import { jobLayers, laterOffer, saveAllowed } from '../../schedule/allow-later.js'
 import { currentTimeLine } from '../../schedule/fire/unattended-note.js'
@@ -42,6 +49,7 @@ import {
 import { schedulePaths } from '../../schedule/paths.js'
 import { allowsCommands, compileJobPolicy, withheldTools } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
+import { createScheduleSelfHost } from '../../schedule/self-host.js'
 import { claimAnswer } from '../../schedule/store/claims.js'
 import { readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
@@ -282,6 +290,8 @@ export async function prepareScheduledResume(input: {
 	/** The choice screen, for a handoff park's Continue / Abandon. */
 	readonly choose?: QuestionFn
 	readonly say: (text: string) => void
+	/** The settings a change the run proposes to its job is checked under. */
+	readonly config?: Pick<NamzuCliConfig, 'limits'>
 }): Promise<ScheduledResume | undefined> {
 	const waiting = waitingRunOf(input.home, input.sessionId)
 	const park =
@@ -338,9 +348,18 @@ export async function prepareScheduledResume(input: {
 		// The run may have waited days for its answer: the time its note gave is old.
 		systemNote: currentTimeLine(new Date(), zone),
 		onPermission: ask,
-		rules: policy.rules,
+		// As `schedule/fire` builds the run: its own job's tool, allowed after every rule.
+		rules: [...policy.rules, { type: 'allow_by_name', toolNames: [SCHEDULE_SELF_TOOL_NAME] }],
 		asScheduledRun: {
 			withheldTools: withheldTools(park.job.permissions, policy),
+			tools: buildScheduleSelfTool(
+				createScheduleSelfHost({
+					paths: schedulePaths(input.home),
+					jobId: park.job.id,
+					runId: waiting.run.runId,
+					config: input.config ?? {},
+				}),
+			),
 		},
 		permissionMode: scheduledMode(input.operatorMode, policy.mode),
 		model: park.model,

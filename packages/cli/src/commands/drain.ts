@@ -58,6 +58,7 @@ import { resolveTrustedProjectContext } from '../config/trusted-project-context.
 import { EXIT_FAIL, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { readSessionStart } from '../integrations/sessions/session-start.js'
+import { readTurnTools } from '../integrations/sessions/turn-tools.js'
 import { cliLogger, contextLogging, createStderrSink, installCliLogging } from '../logging.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
@@ -279,6 +280,14 @@ async function recordedPermissionMode(
 			name = (record as unknown as { to: string }).to
 	}
 	return name !== undefined && isReviewMode(name) ? name : undefined
+}
+
+/** The turn the log began last: the only one a drain can go on with. */
+async function latestTurnOf(log: Pick<SessionLog, 'read'>): Promise<TurnId | undefined> {
+	let turnId: TurnId | undefined
+	for await (const { record } of log.read({ mode: 'tolerant' }))
+		if (record.type === 'turn_started') turnId = record.turnId as TurnId
+	return turnId
 }
 
 /** Recorded on a turn closed because its process died before the first checkpoint. */
@@ -578,6 +587,7 @@ export const drainCommand: CommandDef = {
 		let log: SessionLog
 		let topicId: TopicId
 		let pendingDecisionTurns: Set<TurnId>
+		let sessionPaths: SessionPaths
 		try {
 			if (!isNamzuHome(home)) throw new DrainScopeError(`${home} holds no projects/ directory`)
 			// The index is derived from the logs; opening it brings it up to date.
@@ -614,6 +624,7 @@ export const drainCommand: CommandDef = {
 				}
 				topicId = opened.topicId
 				log = DiskSessionLog.at(paths, { sessionId: scope.sessionId })
+				sessionPaths = paths
 				pendingDecisionTurns = new Set(
 					(await index.listPendingDecisions({ sessionId: scope.sessionId })).map(
 						(decision) => decision.turnId,
@@ -631,6 +642,10 @@ export const drainCommand: CommandDef = {
 			// Anything else is state that could not be read, which is exit 1.
 			return error instanceof DrainScopeError ? EXIT_USAGE : EXIT_FAIL
 		}
+
+		// The turn keeps the tool list it was started with, as the run that started it had.
+		const turnId = await latestTurnOf(log)
+		const turnTools = turnId ? readTurnTools(sessionPaths, scope.sessionId, turnId) : undefined
 
 		const session = await createAgentSession(prefs, probe.detected, {
 			cwd,
@@ -657,6 +672,7 @@ export const drainCommand: CommandDef = {
 			...followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.drain), () =>
 				loadConfig({ ...commandConfigOptions(ctx), cwd }),
 			),
+			...turnTools,
 		})
 		if (!session.hasProvider) {
 			await session.close()

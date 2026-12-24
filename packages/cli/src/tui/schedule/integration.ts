@@ -297,6 +297,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				ask: deps.askPermission,
 				choose: deps.ask,
 				say: deps.say,
+				config: deps.config(),
 			})
 		},
 		dispose() {

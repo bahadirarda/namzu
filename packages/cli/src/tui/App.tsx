@@ -10866,7 +10866,8 @@ function AppBody({
 				if (resume?.explain) pushMessage('system', 'Nothing to continue here: no reply is paused.')
 				return false
 			}
-			if (abortRef.current || state !== 'idle') {
+			// A continued reply whose run is still being settled owns the turn too.
+			if (abortRef.current || resumeSettlingRef.current !== null || state !== 'idle') {
 				pushMessage(
 					'system',
 					'Wait for the current reply to finish before continuing the paused one.',
@@ -11024,8 +11025,7 @@ function AppBody({
 					scopeRef.current?.sessionId === resumedSessionId
 				) {
 					const next = await activeConversationTurn(sessions, resumedSessionId).catch(() => null)
-					if (settled?.completed && holding === 'paused' && next === undefined)
-						advanceQueueContinuation()
+					if (settled?.completed && next === undefined) advanceQueueContinuation()
 					// A try that failed and left the reply paused keeps the hold a pause put there, which
 					// the try that succeeds lifts.
 					else if (holding === 'failed' && next?.paused) setQueuePause({ outcome: 'paused' })
@@ -16099,7 +16099,12 @@ function AppBody({
 					() => undefined,
 				)
 				answered = read
-					? (await import('./unfinished-reply.js')).askedOf(read.records, goesOn)
+					? await (await import('./unfinished-reply.js')).askedOf(
+							turnSessions,
+							destination,
+							read.records,
+							goesOn,
+						)
 					: undefined
 				// A cut reply's time was read before it was closed: the closing record is written now.
 				st.workedBeforeMs = continued?.ranMs ?? (read ? ranMs(read.records, goesOn) : 0)

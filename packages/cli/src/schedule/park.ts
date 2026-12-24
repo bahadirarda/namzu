@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { DiskSessionLog, SessionPaths, asSessionId, findPendingCheckpoint } from '@namzu/sdk'
 import type { readPermissionLayers } from '../config/load.js'
+import { readRunResult } from './fire/result.js'
 import { schedulePaths } from './paths.js'
 import { listJobs } from './store/jobs.js'
 import { readState } from './store/state.js'
@@ -101,12 +102,17 @@ export function activeRunOf(
 	const paths = schedulePaths(home)
 	for (const job of listJobs(paths).jobs) {
 		let run: ActiveRun | undefined
+		let named: string | undefined
 		try {
 			run = readState(paths, job.id).activeRun
+			named = run?.sessionId
+			// The state learns a run's conversation late; until then the run's own result names it.
+			if (run?.status === 'running' && !named)
+				named = readRunResult(paths, job.id, run.runId)?.sessionId
 		} catch {
 			continue
 		}
-		if (run?.sessionId === sessionId) return { job, run }
+		if (run && named === sessionId) return { job, run }
 	}
 	return undefined
 }

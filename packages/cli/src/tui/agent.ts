@@ -630,6 +630,7 @@ import {
 	recordAccountBound,
 } from '../integrations/sessions/store.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
+import { writeTurnTools } from '../integrations/sessions/turn-tools.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
 import { holdWhileJobsRun } from '../integrations/sessions/working.js'
 import { type SideModelTarget, parseSmallModel } from '../integrations/small-model/route.js'
@@ -1708,6 +1709,7 @@ interface Continuation {
 	readonly rules?: readonly AuthorizationRule[]
 	/** Set for a turn a scheduled run started: what that run was not offered. */
 	readonly asScheduledRun?: ResumePausedParams['asScheduledRun']
+	readonly routed?: ResumePausedParams['routed']
 	readonly model?: ResumePausedParams['model']
 	/** How the kernel's resume ended, or what it threw. */
 	readonly end: ResumeEnd
@@ -1782,9 +1784,18 @@ export interface ResumePausedParams
 	readonly rules?: readonly AuthorizationRule[]
 	/**
 	 * A turn a scheduled run started is offered what that run was: none of the
-	 * tools withheld from the job, and none of those only an attended session has.
+	 * tools withheld from the job, none of those only an attended session has,
+	 * and the run's own `tools`.
 	 */
-	readonly asScheduledRun?: { readonly withheldTools: readonly string[] }
+	readonly asScheduledRun?: {
+		readonly withheldTools: readonly string[]
+		readonly tools?: readonly ToolDefinition[]
+	}
+	/**
+	 * Where Auto sent the turn, for a session that no longer remembers it (the
+	 * engine was restarted). The session's own record of it wins.
+	 */
+	readonly routed?: { readonly provider: string; readonly model: string }
 	/**
 	 * The provider and model the resumed turn runs on, in place of the
 	 * session's own, with no fallback chain: a turn another policy started
@@ -2669,6 +2680,8 @@ export interface AgentSession {
 	 * answer is a person's.
 	 */
 	resumePaused(params: ResumePausedParams): AsyncIterable<AgentEvent>
+	/** Where Auto sent this turn, when it did and this session still knows. */
+	autoRouteOf?(turnId: string): ResumePausedParams['routed']
 	/** The refusal plan mode gives a parked batch, or undefined where it gives none. */
 	planRefusal?(park: {
 		readonly sessionId: string
@@ -8558,6 +8571,7 @@ export async function createAgentSession(
 		rules,
 		asScheduledRun,
 		model: pinned,
+		routed,
 		...opts
 	}: ResumePausedParams): AsyncIterable<AgentEvent> => {
 		// The log the turn appends to, and its checkpoints beside it.
@@ -8578,6 +8592,7 @@ export async function createAgentSession(
 			...(pendingDecision ? { pendingDecision } : {}),
 			...(rules ? { rules } : {}),
 			...(asScheduledRun ? { asScheduledRun } : {}),
+			...(routed ? { routed } : {}),
 			...(pinned ? { model: pinned } : {}),
 			end,
 		}
@@ -8816,8 +8831,10 @@ export async function createAgentSession(
 						]
 					: [],
 			)
-			if (turnWithheld.size > 0) {
+			const jobTools = continuation?.asScheduledRun?.tools
+			if (turnWithheld.size > 0 || jobTools) {
 				runToolsets = runToolsets.map((ts) => filtered(ts, (tool) => !turnWithheld.has(tool.name)))
+				if (jobTools) runToolsets = [...runToolsets, toolset('schedule-self', jobTools)]
 				runManager = new ToolManager({
 					toolsets: runToolsets,
 					...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
@@ -8836,8 +8853,9 @@ export async function createAgentSession(
 			if (opts?.replaceFrom) fileObservations.delete(turnScope.sessionId)
 			// The plan file, when this session has a plan mode: the one write
 			// `plan` lets through (and the path the reminders and the exit tool name).
+			// A job's run has no plan file and no tool to put a plan up with.
 			const planPath =
-				options.planApproval && !options.ephemeral
+				options.planApproval && !options.ephemeral && !continuation?.asScheduledRun
 					? paths.planFile({ sessionId: turnScope.sessionId })
 					: undefined
 			const planModeWrite = planPath ? isPlanFileWrite(planPath, cwd) : undefined
@@ -8967,7 +8985,10 @@ export async function createAgentSession(
 				// Its text only changes when a fact changes, so it costs a prompt-cache
 				// miss exactly when a hit would have been a stale claim.
 				// A reply Auto sent elsewhere goes on there, unless a model is named for it.
-				const routedTo = continuation && !continuation.model ? autoRouted.get(turnId) : undefined
+				const routedTo =
+					continuation && !continuation.model
+						? (autoRouted.get(turnId) ?? continuation.routed)
+						: undefined
 				if (continuation) turnRouteTarget = routedTo
 				const pinned = await pinnedResumeRoute(
 					continuation?.model ?? routedTo,
@@ -9858,7 +9879,15 @@ export async function createAgentSession(
 							...Object.fromEntries([...turnWithheld].map((name) => [name, 'disabled' as const])),
 						},
 						onSessionEvent: (event) => {
-							if (event.type === 'turn_started') opts?.onTurnRecord?.(true)
+							if (event.type === 'turn_started') {
+								opts?.onTurnRecord?.(true)
+								// For `namzu drain`, which has no flags of its own to narrow with.
+								if (!options.ephemeral)
+									writeTurnTools(paths, turnScope.sessionId, event.turnId, {
+										onlyTools: opts?.onlyTools ?? options.onlyTools,
+										withheldTools: options.withheldTools,
+									})
+							}
 							let outbound = event
 							if (
 								panelTurn &&
@@ -11087,6 +11116,7 @@ export async function createAgentSession(
 			operations.stream(opts?.signal, (incomingSignal) => turnStream(input, opts, incomingSignal)),
 		resumeDurable: (params) => resumeDurableTurn(params),
 		resumePaused: (params) => resumePausedStream(params),
+		autoRouteOf: (turnId) => autoRouted.get(turnId as TurnId),
 		planRefusal: (park) =>
 			refusedInPlanMode(
 				{

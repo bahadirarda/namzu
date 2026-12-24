@@ -543,6 +543,7 @@ type AcpLiveSession = Pick<
 	| 'startApprovedProjectServer'
 	| 'syncPluginServers'
 	| 'retryPluginMcpServer'
+	| 'autoRouteOf'
 	| 'retryMcpServer'
 	| 'toolServerDefinitions'
 	| 'applyToolServerSwitches'
@@ -787,6 +788,8 @@ interface AcpRuntimeRecord {
 		computer?: { generation: number; environmentId: string }
 		/** What the host set for this reply beyond the composer's settings; a retry keeps it. */
 		asSent?: Pick<SendOptions, 'onlyTools' | 'smallModel' | 'typedInput'>
+		/** Where Auto sent this reply, for a retry after the engine was restarted. */
+		routed?: { provider: string; model: string }
 	}
 	route: ((event: SessionEvent) => void) | undefined
 }
@@ -1312,7 +1315,7 @@ export interface CliLiveInputStatus {
 
 /** A bounded, turn-local mailbox; closing retains receipts, never carries input forward. */
 class LivePromptInbox {
-	readonly scopeId = randomUUID()
+	readonly scopeId: string
 	private readonly entries = new Map<
 		string,
 		{
@@ -1329,7 +1332,15 @@ class LivePromptInbox {
 		readonly record: AcpRuntimeRecord,
 		readonly root: string,
 		private readonly active: () => boolean,
-	) {}
+		/** The request this inbox is for: its automatic segments are one reply to the person. */
+		readonly request: AbortSignal,
+		previous?: LivePromptInbox,
+	) {
+		const same = previous?.request === request ? previous : undefined
+		this.scopeId = same?.scopeId ?? randomUUID()
+		for (const [id, entry] of same?.entries ?? []) this.entries.set(id, entry)
+		this.chars = same?.chars ?? 0
+	}
 
 	get available(): boolean {
 		return this.open && this.active()
@@ -3537,7 +3548,8 @@ export function createCliAcpRuntime(
 		route: (event: SessionEvent) => void,
 		signal: AbortSignal,
 	): LivePromptInbox => {
-		liveInputs.get(sessionId)?.close()
+		const previous = liveInputs.get(sessionId)
+		previous?.close()
 		const inbox = new LivePromptInbox(
 			record,
 			record.conversations?.root ?? resolveNamzuHome(),
@@ -3547,6 +3559,8 @@ export function createCliAcpRuntime(
 				record.route === route &&
 				!signal.aborted &&
 				!selecting.has(sessionId),
+			signal,
+			previous,
 		)
 		liveInputs.set(sessionId, inbox)
 		return inbox
@@ -4062,11 +4076,13 @@ export function createCliAcpRuntime(
 						}
 						if (event.kind === 'paused') {
 							pausedReply = true
+							const routed = record.session.autoRouteOf?.(event.turnId)
 							record.retrySettings = {
 								...original,
 								turnId: event.turnId,
 								settings: { ...settings, permissionMode: turn.mode },
 								asSent,
+								...(routed ? { routed } : {}),
 							}
 							await keepRetrySettings(record, sessionId)
 							// A browser with no window is closed so `namzu browser login` can take its profile.
@@ -4253,7 +4269,7 @@ export function createCliAcpRuntime(
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
 					...(auto
-						? {}
+						? { ...(original?.routed ? { routed: original.routed } : {}) }
 						: {
 								model: {
 									provider: record.provider,

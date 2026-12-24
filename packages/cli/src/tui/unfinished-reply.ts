@@ -96,21 +96,54 @@ export async function unfinishedReply(
 
 /**
  * The person's message the reply of `turnId` answers: the one its turn began with or, for a turn
- * that went on from a cut one, the last before it. One written while the reply worked is not what
- * was asked.
+ * that went on from a cut one, what was queued for it, else what the cut turn answered. One written
+ * while a reply worked is not what was asked.
  */
-export function askedOf(records: readonly SessionRecord[], turnId: string): Message | undefined {
-	let start: string | undefined
-	for (const record of records)
-		if (record.type === 'turn_started' && record.turnId === turnId) start = record.userMessageId
-	let asked: Message | undefined
-	for (const record of records) {
-		if (record.type !== 'message') continue
-		const message = record.content as Message
-		if (message.role === 'user' && message.source === undefined) asked = message
-		if (record.messageId === start) return asked
+export async function askedOf(
+	sessions: Pick<CliSessions, 'paths'>,
+	sessionId: SessionId,
+	records: readonly SessionRecord[],
+	turnId: string,
+): Promise<Message | undefined> {
+	const log = DiskSessionLog.at(sessions.paths, { sessionId })
+	// A long message's record holds a preview; its words and pasted ranges are in the spill.
+	const wholeOf = async (record: Extract<SessionRecord, { type: 'message' }>): Promise<Message> =>
+		record.spill
+			? (JSON.parse(await log.readSpill(record.spill)) as Message)
+			: (record.content as Message)
+	let wanted = turnId
+	for (;;) {
+		let start: string | undefined
+		let previous: string | undefined
+		for (const record of records) {
+			if (record.type !== 'turn_started') continue
+			if (record.turnId === wanted) {
+				start = record.userMessageId
+				break
+			}
+			previous = record.turnId
+		}
+		let asked: Message | undefined
+		let own = false
+		let goesOn = false
+		for (const record of records) {
+			if (record.type !== 'message') continue
+			const first = record.messageId === start
+			if (record.role === 'user') {
+				const message = (await wholeOf(record)) as Extract<Message, { role: 'user' }>
+				if (message.source === undefined) {
+					asked = message
+					own ||= record.turnId === wanted
+				} else if (first) {
+					goesOn = message.source.type === 'runtime-context' && message.source.kind === 'reminder'
+				}
+			}
+			if (first) break
+		}
+		// A turn that only carried the runtime's reminder answers what the cut one did.
+		if (!goesOn || own || previous === undefined) return start ? asked : undefined
+		wanted = previous
 	}
-	return undefined
 }
 
 /**
