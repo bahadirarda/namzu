@@ -81,7 +81,8 @@ describe('continuous screen command deadline', () => {
 		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
 		events.receive(complete(5))
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(failed).not.toHaveBeenCalled()
+		expect(result).toHaveBeenCalledOnce()
 	})
 
 	it.each(['lost', 'overdue'])(
@@ -216,17 +217,31 @@ describe('continuous screen command deadline', () => {
 		expect(result).toHaveBeenCalledOnce()
 	})
 
-	it.each(['question', 'review'])('keeps timeouts terminal during a %s', (mode) => {
-		const { events, result, failed, unrecognized } = fixture(vi.fn(), () => mode === 'question')
+	it('keeps a timeout terminal while a typed question waits', () => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn(), () => true)
 		events.receive(created)
 		events.receive(batch(1, begin()))
-		vi.advanceTimersByTime(1000)
-		if (mode === 'review') events.receive({ type: 'computer.safety.started' })
-		vi.advanceTimersByTime(14_000)
+		vi.advanceTimersByTime(15_000)
 		events.receive(complete(2, 'late'))
 		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
 		expect(result).not.toHaveBeenCalled()
 		expect(unrecognized).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('drops an unfinished command at its deadline during a review, and keeps the session', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(1000)
+		events.receive({ type: 'computer.safety.started' })
+		vi.advanceTimersByTime(14_000)
+		events.receive(batch(2, ready()))
+		events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		expect(result).not.toHaveBeenCalled()
+		events.receive(complete(3, 'next'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
@@ -250,11 +265,7 @@ describe('continuous screen command deadline', () => {
 
 	it.each([
 		['screenReplay', batch(2, begin())],
-		['screenReplay', batch(2, ready(), ready())],
 		['screenDelta', batch(2, delta(12))],
-		['screenMismatch', batch(2, delta('abc'), ready('xyz'))],
-		['screenEnvelope', batch(2, ready({ kind: 'task' }))],
-		['screenCommandType', batch(2, ready(text, 'cmd-1', 'computer.click'))],
 		['screenSequence', batch(3, ready())],
 	] as const)('preserves %s after a timeout', (code, event) => {
 		const { events, result, failed, issue } = fixture(vi.fn())
@@ -265,6 +276,24 @@ describe('continuous screen command deadline', () => {
 		expect(result).not.toHaveBeenCalled()
 		expect(issue).toHaveBeenCalledExactlyOnceWith(code)
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it.each([
+		[['screenReplay'], batch(2, ready(), ready())],
+		[['screenMismatch'], batch(2, delta('abc'), ready('xyz'))],
+		[['screenCommandType'], batch(2, ready(text, 'cmd-1', 'computer.click'))],
+		[[], batch(2, ready({ kind: 'task' }))],
+	] as const)('costs only the expired command, noting %j, when it ends oddly', (words, event) => {
+		const { events, result, failed, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(15_000)
+		events.receive(event)
+		expect(result).not.toHaveBeenCalled()
+		expect(issue.mock.calls.map(([word]) => word)).toEqual(words)
+		events.receive(complete(3, 'next'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('drains a split Unicode scalar without keeping the original command active', () => {
@@ -278,14 +307,17 @@ describe('continuous screen command deadline', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it('enforces the cumulative command size when draining expired text', () => {
-		const { events, result, failed } = fixture(vi.fn())
+	it('compares no expired text past what this host takes, and still runs none of it', () => {
+		const { events, result, failed, issue } = fixture(vi.fn())
 		events.receive(created)
-		events.receive(batch(1, begin(), delta('x'.repeat(4096))))
+		events.receive(batch(1, begin(), delta('x'.repeat(10))))
 		vi.advanceTimersByTime(15_000)
-		events.receive(batch(2, delta('x')))
+		events.receive(batch(2, delta('x'.repeat(30_000))))
+		events.receive(batch(3, delta('x'.repeat(30_000))))
+		events.receive(batch(4, ready('other words')))
 		expect(result).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+		expect(issue).not.toHaveBeenCalledWith('screenMismatch')
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('preserves an unrelated answer across a packet containing only a retired completion', () => {
@@ -417,8 +449,9 @@ describe('screen voice data channel', () => {
 		const events = open(true)
 		expect(inspect).not.toHaveBeenCalled()
 		events.receive({ type: 'computer.inspect.started', input_video_capture_ntp_ms: stamp })
-		for (const t of [undefined, Number.NaN, stamp + 60000, stamp - 5000, stamp - 0.5])
-			events.receive(detail(t))
+		for (const t of [undefined, Number.NaN, stamp + 60000, stamp - 0.5]) events.receive(detail(t))
+		// A picture that was sent has no age limit of its own: it counts until something retires it.
+		events.receive(detail(stamp - 60_000))
 		events.receive(detail(stamp - 100))
 		events.receive(detail(stamp - 100))
 		events.receive(detail(stamp - 101))
@@ -428,11 +461,10 @@ describe('screen voice data channel', () => {
 		events.receive(detail(Date.now() + 2_208_988_800_000))
 		events.close()
 		events.receive(detail(Date.now() + 2_208_988_800_000))
-		expect(inspect).toHaveBeenCalledExactlyOnceWith({
-			sessionId: created.session.id,
-			commandId: 'detail-6',
-			captureNtp: stamp - 100,
-		})
+		expect(inspect.mock.calls).toEqual([
+			[{ sessionId: created.session.id, commandId: 'detail-5', captureNtp: stamp - 60_000 }],
+			[{ sessionId: created.session.id, commandId: 'detail-6', captureNtp: stamp - 100 }],
+		])
 		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
 	})
@@ -478,7 +510,8 @@ describe('screen voice data channel', () => {
 		events.receive(located(5, stamp + 1))
 		expect(result).toHaveBeenCalledOnce()
 		events.receive(batch(6, end('zoom', stamp + 2)))
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(inspect).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 	it('does not dispatch a click or boost quality when a detail command shares a batch with a task', () => {
 		const inspect = vi.fn()
@@ -630,7 +663,7 @@ describe('screen voice data channel', () => {
 				expect.objectContaining({ kind: 'task', task: 'Click "Overview".' }),
 			)
 			events.receive(complete(4, 'old'))
-			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(failed).not.toHaveBeenCalled()
 			expect(result).toHaveBeenCalledTimes(2)
 		},
 	)
@@ -640,24 +673,36 @@ describe('screen voice data channel', () => {
 		events.receive(created)
 		events.receive(batch(1, begin(), ready(reply)))
 		const notice = { type: 'computer.command.cancelled', command_id: 'cmd-1' }
-		events.receive(notice)
+		expect(events.receive(notice)).toBe('late-answer')
 		expect(interrupted).not.toHaveBeenCalled()
-		expect(failed).not.toHaveBeenCalled()
+		// A second one is not taken as late: it stops what was planned.
 		events.receive(notice)
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(interrupted).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 		expect(result).toHaveBeenCalledOnce()
 	})
-	it.each([
-		complete(1),
-		batch(1, begin(), ready(reply), begin('bad'), ready('invalid', 'bad')),
-		batch(1, begin('another'), ready(reply, 'another')),
-	])('never retires a task, discarded answer or unknown id as a safe reply %#', (first) => {
-		const { events, failed, issue } = fixture(vi.fn())
+	it.each([complete(1), batch(1, begin(), ready(reply), begin('bad'), ready('invalid', 'bad'))])(
+		'never retires a task or a discarded answer as a safe reply %#',
+		(first) => {
+			const interrupted = vi.fn()
+			const { events, failed } = fixture(interrupted)
+			events.receive(created)
+			events.receive(first)
+			const notice = { type: 'computer.command.cancelled', command_id: 'cmd-1' }
+			expect(events.receive(notice)).toBeUndefined()
+			expect(interrupted).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+	it('never runs a command that was cancelled before it was named', () => {
+		const interrupted = vi.fn()
+		const { events, result, failed } = fixture(interrupted)
 		events.receive(created)
-		events.receive(first)
 		events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
-		expect(issue).toHaveBeenCalledExactlyOnceWith('screenCommandId')
+		events.receive(complete(1))
+		expect(result).not.toHaveBeenCalled()
+		expect(interrupted).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
 	})
 	it('preserves user intervention and active cancellation after a published reply', () => {
 		const interrupted = vi.fn()
@@ -672,17 +717,22 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 		expect(result).toHaveBeenCalledTimes(2)
 	})
-	it.each([true, false])(
-		'fails closed for cancellation in typed or review mode (typed=%s)',
-		(typed) => {
-			const { events, failed } = fixture(typed ? undefined : vi.fn())
-			events.receive(created)
-			events.receive(batch(1, begin(), ready(reply)))
-			if (!typed) events.receive({ type: 'computer.safety.started' })
-			events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
-			expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
-		},
-	)
+	it('fails closed for a cancellation of a typed question', () => {
+		const { events, failed } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(reply)))
+		events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
+		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+	})
+	it('keeps the session when an answered command is cancelled during a review', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(reply)))
+		events.receive({ type: 'computer.safety.started' })
+		events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+	})
 	it('matches the negotiated session and publishes only a complete result with matching chunks', () => {
 		const { events, result, failed } = fixture()
 		events.receive(JSON.stringify(created))
@@ -754,20 +804,32 @@ describe('screen voice data channel', () => {
 		expect(issue).not.toHaveBeenCalled()
 	})
 
+	it.each(['x'.repeat(65_537), batch(1, ...Array.from({ length: 65 }, () => begin()))])(
+		'closes once on a wire size limit %#',
+		(event) => {
+			const { events, result, failed, issue, unrecognized } = fixture()
+			events.receive(created)
+			events.receive(event)
+			events.receive(complete(2))
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).not.toHaveBeenCalled()
+			expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+			expect(issue).not.toHaveBeenCalled()
+		},
+	)
+
 	it.each([
-		'x'.repeat(65_537),
-		batch(1, ...Array.from({ length: 65 }, () => begin())),
-		batch(1, begin(), delta('x'.repeat(4097))),
+		batch(1, begin(), delta('x'.repeat(4097)), ready('x'.repeat(4097))),
 		batch(1, begin(), ready('x'.repeat(4097))),
-	])('closes once on a wire size limit %#', (event) => {
-		const { events, result, failed, issue, unrecognized } = fixture()
+	])('fails only a text command longer than this host takes %#', (event) => {
+		const { events, result, failed, issue } = fixture()
 		events.receive(created)
 		events.receive(event)
-		events.receive(complete(2))
 		expect(result).not.toHaveBeenCalled()
-		expect(unrecognized).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
-		expect(issue).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenTextTooLong')
+		events.receive(complete(2, 'next'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it.each([
@@ -781,24 +843,17 @@ describe('screen voice data channel', () => {
 		['screenEnvelope', batch(1, null)],
 		['screenMissingBegin', batch(1, ready())],
 		['screenMissingBegin', batch(1, delta(text))],
-		['screenCommandType', batch(1, begin('cmd-1', 'computer.unknown'))],
+		['screenCommandType', batch(1, begin('cmd-1', 'computer.unsafe type'))],
+		['screenCommandType', batch(1, begin('cmd-1', 'other'))],
 		['screenBeginOverlap', batch(1, begin(), begin('cmd-2'))],
 		['screenCommandId', batch(1, begin('invalid id'))],
 		['screenCommandId', batch(1, begin(), delta(text, 'other'))],
 		['screenDelta', batch(1, begin(), delta(text, 'cmd-1', 'command'))],
-		['screenMismatch', batch(1, begin(), delta('different'), ready())],
 		['screenCommandId', batch(1, begin(), ready(text, 'other'))],
-		['screenCommandType', batch(1, begin(), ready(text, 'cmd-1', 'computer.click'))],
-		['screenEnvelope', batch(1, begin(), ready(''))],
-		['screenEnvelope', batch(1, begin(), ready({ kind: 'task', text: 'Open TextEdit' }))],
 		['screenOperation', batch(1, begin(), ready(), { op: 'unknown', command_id: 'cmd-2' })],
 		['screenOperation', batch(1, begin(), { op: 'failed', command_id: 'cmd-1' })],
-		['screenReplay', batch(1, begin(), ready('bad intent'), begin())],
 		['screenCommandType', batch(1, begin(), ready('bad intent'), begin('cmd-2', 'other'))],
-		['screenCommandType', batch(1, begin('a', 'computer.move'), inertReady('a', 'computer.click'))],
-		['screenCommandType', batch(1, begin('a', 'computer.move'), ready(text, 'a'))],
 		['screenCommandId', batch(1, begin('a', 'computer.move'), inertReady('b', 'computer.move'))],
-		['screenDelta', batch(1, begin('a', 'computer.move'), delta(text, 'a'))],
 	])('closes on %s without publishing a malformed batch %#', (code, event) => {
 		const { events, result, failed, issue, unrecognized } = fixture()
 		events.receive(created)
@@ -806,8 +861,57 @@ describe('screen voice data channel', () => {
 		events.receive(complete(2))
 		expect(result).not.toHaveBeenCalled()
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
-		expect(issue).toHaveBeenCalledExactlyOnceWith(code)
+		expect(issue).toHaveBeenLastCalledWith(code)
 		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		['a begin of an unknown command', [], batch(1, begin('cmd-1', 'computer.unknown'))],
+		[
+			'words that differ from those streamed',
+			['screenMismatch'],
+			batch(1, begin(), delta('different'), ready()),
+		],
+		[
+			'another type than it began',
+			['screenCommandType'],
+			batch(1, begin(), ready(text, 'cmd-1', 'computer.click')),
+		],
+		['no words', ['screenTextForm.empty'], batch(1, begin(), ready(''))],
+		[
+			'words that are not a string',
+			['screenTextForm.empty'],
+			batch(1, begin(), ready({ kind: 'task', text: 'Open TextEdit' })),
+		],
+		[
+			'a second begin after its end',
+			['screenReplay', 'screenTextForm.words'],
+			batch(1, begin(), ready('bad intent'), begin()),
+		],
+		[
+			'a move ended as a click',
+			['screenCommandType'],
+			batch(1, begin('a', 'computer.move'), inertReady('a', 'computer.click')),
+		],
+		[
+			'a move ended as text',
+			['screenCommandType'],
+			batch(1, begin('a', 'computer.move'), ready(text, 'a')),
+		],
+		[
+			'words streamed by a move, which are not read',
+			[],
+			batch(1, begin('a', 'computer.move'), delta(text, 'a'), inertReady('a', 'computer.move')),
+		],
+	] as const)('costs only that command: %s', (_, words, event) => {
+		const { events, result, failed, issue } = fixture()
+		events.receive(created)
+		events.receive(event)
+		expect(result).not.toHaveBeenCalled()
+		expect(issue.mock.calls.map(([word]) => word)).toEqual(words)
+		events.receive(complete(2, 'next'))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it.each([
@@ -817,20 +921,26 @@ describe('screen voice data channel', () => {
 		['voiceUnknownConfirm', 'computer.confirm'],
 		['voiceUnknownOther', 'computer.warp'],
 	])(
-		'counts a begun command of an unknown type as %s, by name only, and still closes',
+		'counts a begun command of an unknown type as %s, by name only, and runs nothing of it',
 		(name, type) => {
 			const unknownCommand = vi.fn()
+			const result = vi.fn()
 			const failed = vi.fn()
 			const events = new ScreenVoiceEvents({
 				id: created.session.id,
-				result: vi.fn(),
+				result,
 				failed,
 				unknownCommand,
 			})
 			events.receive(created)
 			events.receive(batch(1, begin('cmd-1', type)))
-			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			// Its body is never read as an intent, however it reads.
+			events.receive(batch(2, delta(text), ready(text, 'cmd-1', type)))
+			expect(result).not.toHaveBeenCalled()
+			expect(failed).not.toHaveBeenCalled()
 			expect(unknownCommand).toHaveBeenCalledExactlyOnceWith(name)
+			events.receive(complete(3, 'next'))
+			expect(result).toHaveBeenCalledOnce()
 		},
 	)
 
@@ -845,14 +955,15 @@ describe('screen voice data channel', () => {
 			interrupted: vi.fn(),
 		})
 		events.receive(created)
-		events.receive(batch(1, inertReady('cmd-1', 'computer.task.finish')))
+		events.receive(batch(1, inertReady('cmd-1', 'computer.unsafe type')))
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
-		expect(unknownCommand).toHaveBeenCalledExactlyOnceWith('voiceUnknownTaskFinish')
+		expect(unknownCommand).toHaveBeenCalledExactlyOnceWith('voiceUnknownOther')
 	})
 
 	it.each([
 		['voiceUnknownDraw', 'computer.ink'],
 		['voiceUnknownOther', 'computer.warp'],
+		['voiceUnknownTaskFinish', 'computer.task.finish'],
 	])('counts a whole command that is dropped as %s and goes on', (name, type) => {
 		const unknownCommand = vi.fn()
 		const failed = vi.fn()
@@ -919,7 +1030,8 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 		events.receive(complete(3, 'b'))
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('does not read text embedded in a non-text command as an intent', () => {
@@ -961,8 +1073,8 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it.each([complete(1, 'other'), complete(2), complete(3, 'other')])(
-		'keeps sequence and id checks after an unsupported intent %#',
+	it.each([complete(1, 'other'), complete(3, 'other')])(
+		'keeps sequence checks after an unsupported intent %#',
 		(event) => {
 			const { events, result, failed, unrecognized } = fixture()
 			events.receive(created)
@@ -974,6 +1086,15 @@ describe('screen voice data channel', () => {
 			expect(result).not.toHaveBeenCalled()
 		},
 	)
+
+	it('never runs the id of an unsupported intent again', () => {
+		const { events, result, failed } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), ready('{"kind":"task","text":""}')))
+		events.receive(complete(2))
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
 
 	it.each([
 		batch(1, begin(), ready(), begin('b'), ready(text, 'b')),
@@ -1027,8 +1148,11 @@ describe('screen voice data channel', () => {
 		expect(issue).not.toHaveBeenCalled()
 		expect(unrecognized).not.toHaveBeenCalled()
 		expect(interrupted).not.toHaveBeenCalled()
+		// Only one is late: another one stops what is planned, and ends no session.
 		events.receive({ type: 'computer.command.cancelled', command_id: 'old' })
-		expect(issue).toHaveBeenCalledExactlyOnceWith('screenCommandId')
+		expect(interrupted).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+		expect(result).toHaveBeenCalledOnce()
 	})
 
 	it.each(['published', 'dropped'])(
@@ -1047,7 +1171,9 @@ describe('screen voice data channel', () => {
 			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
 			expect(failed).not.toHaveBeenCalled()
 			events.receive(batch(3, old))
-			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(interrupted).toHaveBeenCalledOnce()
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
 		},
 	)
 
@@ -1099,13 +1225,14 @@ describe('screen voice data channel', () => {
 		expect(result).not.toHaveBeenCalled()
 	})
 	it('validates the later partial before publishing a mixed answer', () => {
-		const { events, result, failed } = fixture(vi.fn())
+		const { events, result, failed, issue } = fixture(vi.fn())
 		events.receive(created)
 		events.receive(batch(1, begin('old')))
 		events.receive(batch(2, ready(text, 'old'), begin('new'), delta(reply, 'new')))
 		events.receive(batch(3, ready(text, 'new')))
 		expect(result).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenMismatch')
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('rejects a task followed by a partial and discards the continuation', () => {
@@ -1129,8 +1256,8 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it.each([complete(1, 'another'), complete(2), complete(3, 'another')])(
-		'fails once on sequence gaps, batch replays or command-id replays %#',
+	it.each([complete(1, 'another'), complete(3, 'another')])(
+		'fails once on sequence gaps and batch replays %#',
 		(replay) => {
 			const { events, result, failed, issue } = fixture()
 			events.receive(created)
@@ -1145,14 +1272,15 @@ describe('screen voice data channel', () => {
 		},
 	)
 
-	it('bounds the number of unique ids remembered without ever permitting a replay', () => {
-		const { events, result, failed } = fixture()
+	it('ignores a command id that is sent again, however many have gone by', () => {
+		const { events, result, failed, issue } = fixture()
 		events.receive(created)
-		for (let number = 1; number <= 1024; number++) events.receive(complete(number, `cmd-${number}`))
-		expect(result).toHaveBeenCalledTimes(1024)
-		events.receive(complete(1025, 'outside-cap'))
-		expect(result).toHaveBeenCalledTimes(1024)
-		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+		for (let number = 1; number <= 1100; number++) events.receive(complete(number, `cmd-${number}`))
+		expect(result).toHaveBeenCalledTimes(1100)
+		events.receive(complete(1101, 'cmd-1'))
+		expect(result).toHaveBeenCalledTimes(1100)
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('discards commands active during safety review and accepts fresh commands after allowance', () => {
@@ -1627,7 +1755,8 @@ describe('recovering an interrupted live command', () => {
 		expect(failed).not.toHaveBeenCalled()
 		events.receive(complete(6, 'move'))
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('does not let a delayed name on the expired frame become a new unscoped task', () => {
@@ -1687,7 +1816,9 @@ describe('recovering an interrupted live command', () => {
 		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 		events.receive(notice)
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(interrupted).toHaveBeenCalledTimes(2)
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it.each([true, false])(
@@ -1755,7 +1886,8 @@ describe('recovering an interrupted live command', () => {
 				expect(result).toHaveBeenCalledOnce()
 				expect(failed).not.toHaveBeenCalled()
 				events.receive(batch(seq, { op: 'cancelled', command_id }))
-				expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+				expect(result).toHaveBeenCalledOnce()
+				expect(failed).not.toHaveBeenCalled()
 			}
 		},
 	)
@@ -1842,7 +1974,8 @@ describe('recovering an interrupted live command', () => {
 		expect(failed).not.toHaveBeenCalled()
 		events.receive(complete(4, 'scroll'))
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it('never interprets an unknown ready body or publishes adjacent commands across packets', () => {
@@ -1926,37 +2059,41 @@ describe('recovering an interrupted live command', () => {
 		},
 	)
 
-	it.each(['one-shot', 'review'])('never recovers an unknown ready in %s mode', (mode) => {
-		const { events, result, failed } = fixture(mode === 'review' ? vi.fn() : undefined)
+	it('never recovers an unknown ready in a one-shot question', () => {
+		const { events, result, failed } = fixture()
 		events.receive(created)
-		if (mode === 'review') events.receive({ type: 'computer.safety.started' })
 		events.receive(batch(1, scroll))
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
 		expect(result).not.toHaveBeenCalled()
 	})
 
+	it.each([scroll, ready()])(
+		'drops a whole command that arrives during a review, also after it is allowed %#',
+		(atomic) => {
+			const { events, result, failed, reviewEnded } = fixture(vi.fn())
+			events.receive(created)
+			events.receive({ type: 'computer.safety.started' })
+			events.receive(batch(1, atomic))
+			events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+			expect(result).not.toHaveBeenCalled()
+			expect(reviewEnded).not.toHaveBeenCalled()
+			events.receive(complete(2, 'later'))
+			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
 	it.each([
 		['screenPointerClick', batch(1, move, delta(text))],
 		['screenPointerName', batch(1, move, click, delta(text))],
 		['screenCommandId', batch(1, move, begin('b'), ready(text, 'c'))],
-		['screenMismatch', batch(1, move, begin(), delta('private'), ready())],
-		['screenMissingBegin', batch(1, { op: 'cancelled', command_id: 'unseen' })],
 		['screenMissingBegin', batch(1, delta(text))],
-		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.safety.finished'))],
-		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.cancelConfirmation'))],
-		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.confirm'))],
 		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.unsafe type'))],
 		['screenMissingBegin', batch(1, ready(text, 'id', 'other'))],
-		// A native command's begin is accepted for its framing; an unknown one still closes.
-		['screenCommandType', batch(1, begin('draw', 'computer.draw'))],
 		['screenCommandId', batch(1, begin(), scroll)],
 		['screenEnvelope', batch(1, { ...scroll, append: 'private' })],
 		['screenEnvelope', batch(1, { ...scroll, input_video_capture_ntp_ms: 'private' })],
-		['screenReplay', batch(1, scroll, scroll)],
 		['screenBeginOverlap', batch(1, begin(), begin('new'))],
-		['screenEnvelope', batch(1, ready(''))],
-		['screenEnvelope', batch(1, ready({ kind: 'task', text: 'private' }))],
-		['screenReplay', batch(1, click, click)],
 		['screenSequence', batch(2, click)],
 	])('still closes on %s before any recovery or dispatch %#', (code, event) => {
 		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
@@ -1968,6 +2105,32 @@ describe('recovering an interrupted live command', () => {
 		expect(result).not.toHaveBeenCalled()
 		expect(unrecognized).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each([
+		['a mismatch after a move', batch(1, move, begin(), delta('private'), ready())],
+		['a cancellation of an unseen id', batch(1, { op: 'cancelled', command_id: 'unseen' })],
+		[
+			'a command named like a safety outcome',
+			batch(1, ready(text, 'id', 'computer.safety.finished')),
+		],
+		['a command named like a confirmation', batch(1, ready(text, 'id', 'computer.confirm'))],
+		['a named cancel of one', batch(1, ready(text, 'id', 'computer.cancelConfirmation'))],
+		['a begin of an unknown command', batch(1, begin('draw', 'computer.draw'))],
+		['a repeated unknown command', batch(1, scroll, scroll)],
+		['an empty text without a begin', batch(1, ready(''))],
+		['an object as text without a begin', batch(1, ready({ kind: 'task', text: 'private' }))],
+		['a repeated click', batch(1, click, click)],
+	] as const)('costs only that command and approves nothing: %s', (_, event) => {
+		const { events, result, failed, reviewEnded } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(event, picture)
+		expect(result).not.toHaveBeenCalled()
+		expect(reviewEnded).not.toHaveBeenCalled()
+		events.receive(complete(2, 'later'))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
 	})
 
 	it('discards a raw press before the first utterance without dispatching it or disconnecting', () => {
@@ -1986,16 +2149,6 @@ describe('recovering an interrupted live command', () => {
 		events.receive(complete(2, 'new'))
 		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
 		expect(failed).not.toHaveBeenCalled()
-	})
-	it('does not recover an unexpected atomic command during review', () => {
-		const { events, result, failed } = fixture(vi.fn())
-		events.receive(created)
-		events.receive({ type: 'computer.safety.started' })
-		events.receive(batch(1, ready()))
-		events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
-		events.receive(complete(2, 'later'))
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
-		expect(result).not.toHaveBeenCalled()
 	})
 })
 
@@ -2063,6 +2216,9 @@ describe('native keyboard, wheel and timing commands', () => {
 		command: { type: 'computer.move', x: { absolute: 400 }, y: { absolute: 300 } },
 	}
 	const nativeReady = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+	const handed = (native: ReturnType<typeof vi.fn>) =>
+		native.mock.calls.map(([commands]) => commands)
+	const unread = (id: string) => ({ id, command: { type: 'computer.text' } })
 	beforeEach(() => {
 		vi.useFakeTimers()
 		vi.setSystemTime(capturedAt + 100)
@@ -2098,19 +2254,18 @@ describe('native keyboard, wheel and timing commands', () => {
 		events.receive(
 			batch(2, nativeReady('press', press), nativeReady('release', { type: 'computer.release' })),
 		)
-		expect(native.mock.calls).toEqual([
-			[[{ id: 'hold', command: hold }]],
+		expect(handed(native)).toEqual([
+			[{ id: 'hold', command: hold }],
 			[
-				[
-					{ id: 'press', command: press },
-					{ id: 'release', command: { type: 'computer.release' } },
-				],
+				{ id: 'press', command: press },
+				{ id: 'release', command: { type: 'computer.release' } },
 			],
 		])
 		expect(events.idle).toBe(true)
 		events.receive(batch(3, nativeReady('press', press)))
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
-		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(native).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
 		expect(unrecognized).not.toHaveBeenCalled()
 	})
 
@@ -2134,43 +2289,44 @@ describe('native keyboard, wheel and timing commands', () => {
 			events.receive(batch(1, begin('a'), wrapped('a', move.command, stamp)), picture)
 			events.receive(batch(2, begin('b'), wrapped('b', click)), picture)
 			events.receive(batch(3, begin('c'), wrapped('c', press)), picture)
-			expect(native.mock.calls).toEqual([
-				[[{ id: 'a', command: move.command, pointer }]],
-				[[{ id: 'b', command: click, pointer }]],
-				[[{ id: 'c', command: press, pointer }]],
+			expect(handed(native)).toEqual([
+				[{ id: 'a', command: move.command, pointer }],
+				[{ id: 'b', command: click, pointer }],
+				[{ id: 'c', command: press, pointer }],
 			])
 			expect(issue.mock.calls).toEqual(Array(3).fill(['screenNativeInText']))
 			for (const other of [result, failed, unrecognized]) expect(other).not.toHaveBeenCalled()
 		})
 
-		it('follows a move of its own, and places nothing without the picture of the move', () => {
+		it('follows a move of its own, and places a later move that names no picture', () => {
 			const { events, native } = nativeFixture(true, undefined, true)
 			events.receive(batch(1, move, begin('b'), wrapped('b', click)), picture)
-			expect(native).toHaveBeenLastCalledWith([
-				{ id: 'move', command: move.command, pointer },
-				{ id: 'b', command: click, pointer },
+			expect(handed(native)).toEqual([
+				[
+					{ id: 'move', command: move.command, pointer },
+					{ id: 'b', command: click, pointer },
+				],
 			])
 			events.receive(batch(2, begin('c'), wrapped('c', move.command)), picture)
 			events.receive(batch(3, begin('d'), wrapped('d', click)), picture)
-			expect(native.mock.calls.slice(1)).toEqual([
-				[[{ id: 'c', command: move.command }]],
-				[[{ id: 'd', command: click }]],
+			expect(handed(native).slice(1)).toEqual([
+				[{ id: 'c', command: move.command, pointer }],
+				[{ id: 'd', command: click, pointer }],
 			])
 		})
 
 		it('runs one that is named by its kind when it is complete, and guesses nothing otherwise', () => {
 			const { events, native, unrecognized } = nativeFixture(true, undefined, true)
 			events.receive(batch(1, move, nativeReady('b', click)), picture)
-			// The click waits a moment for a name.
-			vi.advanceTimersByTime(1_000)
 			native.mockClear()
 			const scroll = { dy: -240 }
 			events.receive(batch(2, begin('c'), wrapped('c', { kind: 'scroll', ...scroll })), picture)
-			expect(native).toHaveBeenCalledExactlyOnceWith([
-				{ id: 'c', command: { type: 'computer.scroll', ...scroll }, pointer },
+			expect(handed(native)).toEqual([
+				[{ id: 'c', command: { type: 'computer.scroll', ...scroll }, pointer }],
 			])
+			// What could not be read takes its place, and presses nothing of its own.
 			events.receive(batch(3, begin('d'), wrapped('d', { kind: 'click', at: '10,20' })), picture)
-			expect(native).toHaveBeenCalledOnce()
+			expect(handed(native).slice(1)).toEqual([[unread('d')]])
 			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentNative')
 		})
 
@@ -2178,7 +2334,8 @@ describe('native keyboard, wheel and timing commands', () => {
 			const { events, native, unrecognized } = nativeFixture()
 			events.receive(batch(1, begin('a'), wrapped('a', click)), picture)
 			events.receive(batch(2, begin('b'), wrapped('b', { type: 'computer.teleport' })), picture)
-			expect(native).not.toHaveBeenCalled()
+			// Each only takes its turn, so what was planned after it does not run: no click, no body.
+			expect(handed(native)).toEqual([[unread('a')], [unread('b')]])
 			expect(unrecognized.mock.calls).toEqual([['voiceIntentNative'], ['voiceIntentNative']])
 		})
 	})
@@ -2188,32 +2345,26 @@ describe('native keyboard, wheel and timing commands', () => {
 		const scroll = { type: 'computer.scroll', dy: -120, dx: 0 }
 		events.receive(batch(1, move), picture)
 		events.receive(batch(2, nativeReady('scroll', scroll)), picture)
-		expect(native).toHaveBeenCalledExactlyOnceWith([
-			{
-				id: 'scroll',
-				command: scroll,
-				pointer: { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } },
-			},
+		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+		expect(handed(native)).toEqual([
+			[
+				{ id: 'move', command: move.command, pointer },
+				{ id: 'scroll', command: scroll, pointer },
+			],
 		])
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it('runs a left click after a move where the pointer is, with Full access', () => {
+	it('runs a left click after a move where the pointer is at once, with Full access', () => {
 		const { events, native, failed, unrecognized } = nativeFixture(true, () => false, true)
 		const click = { type: 'computer.click', button: 'left' }
-		events.receive(batch(1, move), picture)
-		events.receive(batch(2, nativeReady('click', click)), picture)
-		// A name could still begin; after a moment the click runs where the move put the pointer.
-		expect(native).not.toHaveBeenCalled()
-		vi.advanceTimersByTime(150)
 		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
-		// The move is answered first, as every move is.
-		expect(native).toHaveBeenCalledExactlyOnceWith([
-			{ id: move.command_id, command: move.command, pointer },
-			{ id: 'click', command: click, pointer },
-		])
+		events.receive(batch(1, move), picture)
+		expect(handed(native)).toEqual([[{ id: 'move', command: move.command, pointer }]])
+		events.receive(batch(2, nativeReady('click', click)), picture)
+		expect(handed(native).slice(1)).toEqual([[{ id: 'click', command: click, pointer }]])
 		expect(events.idle).toBe(true)
-		vi.advanceTimersByTime(20_000)
+		expect(vi.getTimerCount()).toBe(0)
 		expect(failed).not.toHaveBeenCalled()
 		expect(unrecognized).not.toHaveBeenCalled()
 	})
@@ -2226,17 +2377,19 @@ describe('native keyboard, wheel and timing commands', () => {
 			batch(1, move, nativeReady('click', click), nativeReady('enter', enter)),
 			picture,
 		)
-		expect(native).toHaveBeenCalledExactlyOnceWith([
-			expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
-			expect.objectContaining({ id: 'click', command: click, pointer: expect.any(Object) }),
-			expect.objectContaining({ id: 'enter', command: enter }),
+		expect(handed(native)).toEqual([
+			[
+				expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
+				expect.objectContaining({ id: 'click', command: click, pointer: expect.any(Object) }),
+				expect.objectContaining({ id: 'enter', command: enter }),
+			],
 		])
 		events.receive(batch(2, { ...move, command_id: 'move-2' }), picture)
 		events.receive(batch(3, nativeReady('click-2', click)), picture)
 		events.receive(batch(4, nativeReady('enter-2', enter)), picture)
 		expect(
 			native.mock.calls.slice(1).map(([commands]) => commands.map(({ id }: { id: string }) => id)),
-		).toEqual([['move-2', 'click-2'], ['enter-2']])
+		).toEqual([['move-2'], ['click-2'], ['enter-2']])
 		expect(failed).not.toHaveBeenCalled()
 	})
 
@@ -2254,8 +2407,8 @@ describe('native keyboard, wheel and timing commands', () => {
 				events.receive(batch(1, move), picture)
 				events.receive(batch(2, begin('t'), ready(text, 't')), picture)
 			}
-			expect(native).toHaveBeenCalledExactlyOnceWith([
-				expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
+			expect(handed(native)).toEqual([
+				[expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) })],
 			])
 			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
 			expect(unrecognized).not.toHaveBeenCalled()
@@ -2272,27 +2425,35 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(unrecognized).toHaveBeenCalled()
 	})
 
-	it('keeps the named check when a name begins right after a move and click', () => {
-		const { events, native, failed } = nativeFixture(true, () => false, true)
+	it('presses nothing for a name that follows a click which already went out, with Full access', () => {
+		const { events, native, result, failed } = nativeFixture(true, () => false, true)
+		const click = { type: 'computer.click', button: 'left' }
 		events.receive(batch(1, move), picture)
+		events.receive(batch(2, nativeReady('click', click)), picture)
 		events.receive(
-			batch(2, nativeReady('click', { type: 'computer.click', button: 'left' })),
+			batch(3, begin('name'), ready('{"kind":"target","text":"Save"}', 'name')),
 			picture,
 		)
-		events.receive(batch(3, begin('name')), picture)
-		vi.advanceTimersByTime(1000)
-		expect(native).not.toHaveBeenCalled()
+		expect(handed(native).map((commands) => commands.map(({ id }: { id: string }) => id))).toEqual([
+			['move'],
+			['click'],
+			['name'],
+		])
+		expect(handed(native)[2]).toEqual([unread('name')])
+		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it('keeps a move and click waiting for their name without Full access', () => {
+	it('keeps a click waiting for its name without Full access, and answers the move', () => {
 		const { events, native, failed } = nativeFixture()
 		events.receive(batch(1, move), picture)
 		events.receive(
 			batch(2, nativeReady('click', { type: 'computer.click', button: 'left' })),
 			picture,
 		)
-		expect(native).not.toHaveBeenCalled()
+		expect(handed(native)).toEqual([
+			[expect.objectContaining({ id: 'move', command: move.command })],
+		])
 		expect(failed).not.toHaveBeenCalled()
 		expect(events.idle).toBe(false)
 	})
@@ -2400,7 +2561,8 @@ describe('a drag, recorded until its release', () => {
 			batch(1, to('start', 400, 300), drag(), to('end', 600, 450, 250), release()),
 			picture,
 		)
-		expect(native).toHaveBeenCalledExactlyOnceWith([
+		expect(native).toHaveBeenCalledOnce()
+		expect(native.mock.calls[0]?.[0]).toEqual([
 			{ id: 'start', command: expect.any(Object), pointer: point(400, 300) },
 			{
 				id: 'drag',
@@ -2451,7 +2613,10 @@ describe('a drag, recorded until its release', () => {
 		events.receive(batch(4, to('end', 500, 300), release()), picture)
 		expect(failed).not.toHaveBeenCalled()
 		expect(issue).not.toHaveBeenCalled()
-		expect(ids()).toEqual([['drag@1'], ['end@1', 'release@1']])
+		expect(ids()).toEqual([
+			['start', 'drag@1'],
+			['end@1', 'release@1'],
+		])
 	})
 
 	it('leaves a move it cannot place without a point, for the host to drop the drag', () => {
