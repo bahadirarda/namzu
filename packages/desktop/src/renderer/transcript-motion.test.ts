@@ -75,7 +75,7 @@ function fixture() {
 		closest() {
 			return {
 				dataset: { historyState: history },
-				querySelectorAll: () => (footer ? [{ querySelector: () => footer }] : []),
+				querySelectorAll: () => (footer ? [{ querySelectorAll: () => [footer] }] : []),
 			}
 		}
 		querySelector() {

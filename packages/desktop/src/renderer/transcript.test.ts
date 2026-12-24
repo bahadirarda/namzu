@@ -576,17 +576,20 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		// Once it has ended the one step is its own line, and it keeps the choice.
-		const row = (choice?: boolean) =>
+		// Once it has ended the one step is its own line. Having opened the line says nothing about
+		// the step's output; what the person chose on the step itself is kept.
+		const stepKey = workDisclosureKey(1, 'step:tool-1:command')!
+		const row = (choices: Record<string, boolean> = {}) =>
 			renderToStaticMarkup(
 				createElement(Transcript, {
 					thread: settled,
-					workDisclosures: choice === undefined ? {} : { [key!]: choice },
+					workDisclosures: choices,
 					onWorkDisclosureChange: vi.fn(),
 				}),
 			).match(/data-tool-call-id="command"[^>]*>(?:(?!<\/button>).)*?aria-expanded="(\w+)"/)?.[1]
 		expect(row()).toBe('false')
-		expect(row(true)).toBe('true')
+		expect(row({ [key!]: true })).toBe('false')
+		expect(row({ [stepKey]: true })).toBe('true')
 	})
 
 	it('does not create details from an empty commentary event', () => {
