@@ -75,6 +75,59 @@ describe('a failure that was later fixed', () => {
 	})
 })
 
+describe('a failure nothing can be shown to have made good', () => {
+	const asked = (
+		thread: ThreadState,
+		id: string,
+		input: Record<string, unknown> | undefined,
+		status: 'completed' | 'failed',
+	): ThreadState => {
+		const view: ToolCallView = { kind: 'generic', label: 'report' }
+		const title = 'mcp__docs__update'
+		return update(
+			update(thread, {
+				kind: 'tool_call',
+				toolCallId: id,
+				title,
+				status: 'pending',
+				view,
+				...(input ? { input } : {}),
+			}),
+			{ kind: 'tool_call', toolCallId: id, title, status, view },
+		)
+	}
+	const failedActions = (thread: ThreadState) =>
+		turnAttention(thread, thread.timeline).failedActions
+
+	it('goes by everything a connected server’s tool was asked', () => {
+		const first = asked(begin(), 'a', { file: 'a' }, 'failed')
+		expect(failedActions(asked(first, 'b', { file: 'b' }, 'completed'))).toBe(1)
+		expect(failedActions(asked(first, 'b', { file: 'a' }, 'completed'))).toBe(0)
+	})
+
+	it('stays counted when the arguments were cut, hidden or never sent', () => {
+		for (const input of [{ body: 'long…' }, { key: '[REDACTED:json-secret-field]' }, undefined]) {
+			const thread = asked(asked(begin(), 'a', input, 'failed'), 'b', input, 'completed')
+			expect(failedActions(thread)).toBe(1)
+		}
+	})
+
+	it('is not made good by the same command only started in the background', () => {
+		const view: ToolCallView = {
+			kind: 'generic',
+			label: 'pnpm test',
+			facts: { kind: 'command', command: 'pnpm test', background: true, jobId: 'j' },
+		}
+		const thread = act(
+			act(begin(), 'a', 'bash', shell('pnpm test'), 'failed'),
+			'b',
+			'bash',
+			view,
+		)
+		expect(turnAttention(thread, thread.timeline).failedCommands).toBe(1)
+	})
+})
+
 describe('the closed lines of steps', () => {
 	it('writes the removed lines beside the added ones and says both', () => {
 		const edit: ToolCallView = { kind: 'diff', path: 'a.ts', before: 'a\nb\n', after: 'c\n' }

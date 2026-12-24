@@ -1,3 +1,4 @@
+import { connectorCall } from '../shared/connector-call.js'
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import {
@@ -38,10 +39,13 @@ function targetPath(tool: Tool, presentation: ToolTranscriptPresentation): strin
 	return presentation.file?.path
 }
 
+/** Words that were cut short or had something hidden in them may stand for two different calls. */
+const partial = (text: string) => text.includes('…') || text.includes('[REDACTED')
+
 /**
  * What one action was, so that a later try of it can be known as the same: a command by its whole
- * text, anything else by its tool and what it acted on. Nothing to tell it by means nothing later
- * can stand for it.
+ * text, a connected server's tool by all it was asked, anything else by its tool and what it acted
+ * on. Nothing to tell it by means nothing later can stand for it.
  */
 function actionKey(tool: Tool, presentation: ToolTranscriptPresentation): string | undefined {
 	if (presentation.kind === 'command') {
@@ -52,36 +56,52 @@ function actionKey(tool: Tool, presentation: ToolTranscriptPresentation): string
 			tool.view.kind === 'terminal' ? tool.view.command : undefined,
 			tool.callView?.kind === 'terminal' ? tool.callView.command : undefined,
 		].find((text) => text?.trim())
-		return command ? JSON.stringify(['command', command.trim()]) : undefined
+		return command && !partial(command) ? JSON.stringify(['command', command.trim()]) : undefined
 	}
-	const target =
-		targetPath(tool, presentation) ??
-		// A connected server's tool is told by all it was asked, where that was sent.
-		(tool.input ? JSON.stringify(tool.input) : undefined) ??
-		(tool.callView?.kind === 'generic' ? tool.callView.label.trim() || undefined : undefined)
-	return target ? JSON.stringify([tool.title, target]) : undefined
+	// A connected server's label is only one of its arguments, so it tells two calls apart badly:
+	// without the arguments nothing does.
+	const target = connectorCall(tool.title)
+		? tool.input && JSON.stringify(tool.input)
+		: (targetPath(tool, presentation) ??
+			(tool.callView?.kind === 'generic' ? tool.callView.label.trim() || undefined : undefined))
+	return target && !partial(target) ? JSON.stringify([tool.title, target]) : undefined
 }
 
-/** Where each action of a turn last worked, read once for one state of the conversation. */
-const workedAt = new WeakMap<ThreadState, Map<number, Map<string, number>>>()
+interface TurnWork {
+	/** Where each action of the turn last worked. */
+	worked: Map<string, number>
+	/** Where each call of the turn stands. */
+	at: Map<string, number>
+}
 
-function lastSuccesses(thread: ThreadState, turn: number): Map<string, number> {
-	let turns = workedAt.get(thread)
+/** Read once for one turn of one state of the conversation. */
+const turnWork = new WeakMap<ThreadState, Map<number, TurnWork>>()
+
+/** A command handed to the background has only started: how it ends is not known here. */
+function launched(tool: Tool): boolean {
+	const facts =
+		tool.facts ?? (tool.callView?.kind === 'generic' ? tool.callView.facts : undefined)
+	return facts?.kind === 'command' && facts.background === true
+}
+
+function workOf(thread: ThreadState, turn: number): TurnWork {
+	let turns = turnWork.get(thread)
 	if (!turns) {
 		turns = new Map()
-		workedAt.set(thread, turns)
+		turnWork.set(thread, turns)
 	}
 	let found = turns.get(turn)
 	if (found) return found
-	found = new Map()
+	found = { worked: new Map(), at: new Map() }
 	for (const [at, entry] of thread.timeline.entries()) {
 		if (entry.kind !== 'tool' || entry.turn !== turn) continue
+		found.at.set(entry.id, at)
 		const tool = thread.tools[entry.id]
-		if (tool?.status !== 'completed') continue
+		if (tool?.status !== 'completed' || launched(tool)) continue
 		const presentation = toolTranscriptPresentation(thread, entry.id)
 		if (presentation?.state !== 'completed') continue
 		const key = actionKey(tool, presentation)
-		if (key) found.set(key, at)
+		if (key) found.worked.set(key, at)
 	}
 	turns.set(turn, found)
 	return found
@@ -96,10 +116,10 @@ function recovered(
 ): boolean {
 	const key = actionKey(tool, presentation)
 	if (!key) return false
-	const worked = lastSuccesses(thread, entry.turn).get(key)
-	if (worked === undefined) return false
-	const at = thread.timeline.findIndex((other) => other.kind === 'tool' && other.id === entry.id)
-	return at >= 0 && worked > at
+	const work = workOf(thread, entry.turn)
+	const worked = work.worked.get(key)
+	const at = work.at.get(entry.id)
+	return worked !== undefined && at !== undefined && worked > at
 }
 
 export function turnAttention(
