@@ -56,7 +56,8 @@ describe('the Projects page', () => {
 		expect([...order].sort((x, y) => x - y)).toEqual(order)
 		expect(html).toContain('Just now')
 		expect(html).toContain('Yesterday')
-		expect(html).toContain('No chats yet')
+		// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+		expect(html).toContain('No conversations yet')
 		expect(html).not.toContain('data-thread-item')
 	})
 	it('marks the pin state for a screen reader', () => {
@@ -90,6 +91,6 @@ describe('lastActivityByProject', () => {
 		expect(out.has('b')).toBe(false)
 	})
 	it('words a project with no activity', () => {
-		expect(projectActivityLabel(undefined, 0)).toBe('No chats yet')
+		expect(projectActivityLabel(undefined, 0)).toBe('No conversations yet')
 	})
 })
