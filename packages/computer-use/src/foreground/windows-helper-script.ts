@@ -261,6 +261,8 @@ public static class NzG {
   res.Found = true; res.Hwnd = (long)pickH; res.Cls = ClassOf(pickH);
   int style = GetWindowLong(pickH, -16);
   if (op != "get" && (style & 0x800) != 0) { res.Reason = "read_only"; return res; }
+  // ES_PASSWORD: a password box takes nothing by message, whatever it is named.
+  if (op != "get" && (style & 0x20) != 0) { res.Reason = "password"; return res; }
   string why; string before = TextOf(pickH, out why);
   if (before == null) { res.Reason = why; return res; }
   if (op == "get") { res.Len = before.Length; res.Text = before.Length > 65536 ? before.Substring(0, 65536) : before; res.Done = true; return res; }

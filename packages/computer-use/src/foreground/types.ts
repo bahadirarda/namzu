@@ -110,7 +110,7 @@ export interface EditTextResult {
 	readonly found: boolean
 	/**
 	 * Why nothing was done or read: `gone`, `uipi` (the program has higher
-	 * rights), `no_edit`, `ambiguous`, `read_only`, `hung`, `refused`,
+	 * rights), `no_edit`, `ambiguous`, `read_only`, `password`, `hung`, `refused`,
 	 * `unreadable`. Empty on success.
 	 */
 	readonly reason: string

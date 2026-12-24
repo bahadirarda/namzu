@@ -236,6 +236,13 @@ export function judgeEdit(op: 'set' | 'type', text: string, reading: EditReading
 			retrySafety: 'safe',
 			detail: 'this text control is read-only, so nothing was sent.',
 		}
+	if (reading.reason === 'password')
+		return {
+			ok: false,
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+			detail: 'this text control takes a password, so nothing was sent.',
+		}
 	if (reading.reason === 'hung')
 		return {
 			ok: true,

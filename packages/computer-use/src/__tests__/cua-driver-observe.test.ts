@@ -108,7 +108,7 @@ describe('verifying text sent to a classic edit control', () => {
 	})
 
 	it('refuses a program with higher rights, and a read-only control, as not delivered', () => {
-		for (const reason of ['uipi', 'read_only'])
+		for (const reason of ['uipi', 'read_only', 'password'])
 			expect(judgeEdit('type', 'abc', { ...read, reason, done: false })).toMatchObject({
 				ok: false,
 				delivery: 'not_delivered',
