@@ -59,6 +59,9 @@ const archivedRow = (w, title) =>
 	w.page.locator("li[data-thread-item][data-archived-row]", { hasText: title });
 const projectRow = (w, title) =>
 	w.page.locator("nav.conversations li[data-thread-item]", { hasText: title });
+// A narrow tab shows its title cut after a whole word; the full title is on the text itself.
+const tabNamed = (w, title) =>
+	w.page.locator(".conversation-tab", { has: w.page.locator(`.fitted-title[title="${title}"]`) });
 
 flow(
 	"the Recents heading switches to the archived conversations and back",
@@ -142,11 +145,13 @@ flow(
 		await expect(archivedRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
 		await expect(section(w).getByText("Nothing is archived.")).toBeVisible({ timeout: T });
 
-		// Nothing is archived any more, but the conversations under their projects are still there to filter, so the
-		// section stays on Recents.
+		// Nothing is archived any more: the section stays, and Recents lists both conversations, which their project lists
+		// too.
 		await back.click();
 		await expect(heading(w)).toHaveText("Recents", { timeout: T });
-		await expect(section(w).getByText("No recent conversations.")).toBeVisible({ timeout: T });
+		await expect(recentRows).toHaveCount(2, { timeout: T });
+		await expect(recentRows.filter({ hasText: "alpha chat" })).toHaveCount(1);
+		await expect(recentRows.filter({ hasText: "beta chat" })).toHaveCount(1);
 		await expect(projectRow(w, "alpha chat")).toHaveCount(1, { timeout: T });
 	},
 );
@@ -400,11 +405,11 @@ flow(
 				.first()
 				.getByRole("button", { name: `${word} chat`, exact: true })
 				.click();
-			await expect(w.page.locator('.conversation-tab[data-active="true"]')).toContainText(`${word} chat`);
+			await expect(w.page.locator('.conversation-tab[data-active="true"] .fitted-title')).toHaveAttribute("title", `${word} chat`);
 			await w.page.keyboard.press("ControlOrMeta+w");
-			await expect(w.page.locator(".conversation-tab", { hasText: `${word} chat` })).toHaveCount(0);
+			await expect(tabNamed(w, `${word} chat`)).toHaveCount(0);
 		}
-		await expect(w.page.locator(".conversation-tab", { hasText: "beta chat" })).toBeVisible();
+		await expect(tabNamed(w, "beta chat")).toBeVisible();
 		await w.app.close();
 		writeFileSync(join(w.home, "config.yaml"), "archiveInactive: 1d\n");
 		w.env = { ...w.env, NAMZU_E2E_CLOCK_AT: "2026-11-04T12:00:00Z" };
