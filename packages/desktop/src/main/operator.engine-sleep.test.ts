@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { SLEEP_IDLE_MS } from './engine-sleep.js'
 import { Operator } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 
 const owners: Operator[] = []
 const directories: string[] = []
@@ -15,6 +16,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
 	vi.useRealTimers()
+	vi.restoreAllMocks()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
@@ -134,6 +136,39 @@ it('draws the sidebar of a sleeping project from what it listed last, without wa
 	await owner.sleepIdleEngines()
 	const before = await initializes(requests)
 	await owner.listConversations(project.id)
+	expect(await initializes(requests)).toBe(before)
+})
+
+it('lists a sleeping conversation’s workflow runs from the last read, without waking it', async () => {
+	vi.spyOn(RuntimeClient.prototype, 'supportsWorkflows').mockReturnValue(true)
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method !== 'namzu/workflows/list') return await request.call(this, method, params, timeout)
+		return {
+			runs: [{ runId: 'w00000001', name: 'Nightly check', status: 'completed', startedAt: 1 }],
+		}
+	})
+	const { owner, projects, later, requests, next } = await setup()
+	const project = projects[0]
+	if (!project) throw new Error('missing project')
+	const conversation = await owner.newConversation(project.id)
+	const answered = next(
+		(event) => event.kind === 'state' && event.sessionId === conversation.id && !event.running,
+	)
+	owner.send(conversation.id, 'Max tokens turn with fixture')
+	await answered
+	const listed = await owner.jobs(conversation.id)
+	expect(listed).toMatchObject([{ id: 'w00000001', kind: 'workflow' }])
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepIdleEngines()).toBe(3)
+	const before = await initializes(requests)
+	// The window reads this every few seconds while the list is on screen.
+	expect(await owner.jobs(conversation.id)).toEqual(listed)
 	expect(await initializes(requests)).toBe(before)
 })
 
