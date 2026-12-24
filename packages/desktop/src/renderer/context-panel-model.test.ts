@@ -376,3 +376,48 @@ describe('the "Summarise at" row', () => {
 		expect(contextPanelModel({ report: source, compacting: true }).setting).toBeUndefined()
 	})
 })
+
+describe('the "Summarise now" row', () => {
+	const row = (totalTokens: number, autoCompact?: ContextReport['autoCompact']) =>
+		contextPanelModel({
+			report: report({
+				windowTokens: 400_000,
+				totalTokens,
+				autoCompact: autoCompact ?? {
+					enabled: true,
+					bufferTokens: 33_000,
+					thresholdTokens: 367_000,
+				},
+			}),
+		}).summarise
+
+	it('appears from half the window', () => {
+		expect(row(196_000)).toBeUndefined()
+		expect(row(199_999)).toBeUndefined()
+		expect(row(200_000)).toEqual({ hint: '160k until Namzu summarises' })
+	})
+
+	it('names no figure under 30,000 left, and else rounds down to two figures', () => {
+		expect(row(337_000)).toEqual({ hint: '30k until Namzu summarises' })
+		expect(row(337_001)).toEqual({ hint: 'Summarises soon' })
+		expect(row(368_000)).toEqual({ hint: 'Summarises soon' })
+		const big = contextPanelModel({
+			report: report({
+				windowTokens: 1_000_000,
+				totalTokens: 500_600,
+				autoCompact: { enabled: true, bufferTokens: 33_000, thresholdTokens: 767_000 },
+			}),
+		}).summarise
+		expect(big).toEqual({ hint: '260k until Namzu summarises' })
+	})
+
+	it('is the button alone when automatic summarising is off', () => {
+		expect(row(300_000, { enabled: false, bufferTokens: 3_000 })).toEqual({})
+	})
+
+	it('is absent while a summary runs', () => {
+		expect(
+			contextPanelModel({ report: report({ totalTokens: 900_000 }), compacting: true }).summarise,
+		).toBeUndefined()
+	})
+})

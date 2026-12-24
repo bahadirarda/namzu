@@ -2804,6 +2804,9 @@ export function App({
 					compacting:
 						thread.compaction?.state === 'running' || summarisingByHand.includes(sessionId),
 					replying: thread.running || thread.permissions.some((request) => !outlivesTurn(request)),
+					...(listedCommands?.compact && conversation && api.compactConversation
+						? { summarise: () => void act(() => summarise(conversation.id, '')) }
+						: {}),
 					...(api.setAutoCompact
 						? {
 								setAutoCompact: async (model, value) => {

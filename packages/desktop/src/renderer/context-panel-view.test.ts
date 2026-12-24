@@ -62,4 +62,26 @@ describe('the context panel', () => {
 		expect(html({ foldable: false })).not.toContain('class="context-panel-header"')
 		expect(html()).toContain('class="context-panel-header"')
 	})
+
+	it('offers to summarise from half the window, and says why it waits during a reply', () => {
+		const full = { ...report, totalTokens: 368_000 }
+		const view = (replying: boolean, onSummarise?: () => void) =>
+			renderToStaticMarkup(
+				createElement(ContextPanelView, {
+					model: contextPanelModel({ report: full }),
+					replying,
+					onSummarise,
+				}),
+			)
+		const idle = view(false, () => {})
+		expect(idle).toContain('Summarises soon')
+		expect(idle).toContain('Summarise now')
+		expect(idle).not.toContain('Available when this reply ends')
+		const busy = view(true, () => {})
+		expect(busy).toContain('aria-disabled="true"')
+		expect(busy).toContain('Available when this reply ends')
+		// Without the /compact capability there is no row at all.
+		expect(view(false)).not.toContain('Summarise')
+		expect(html({ onSummarise: () => {} })).not.toContain('Summarise now')
+	})
 })

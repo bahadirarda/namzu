@@ -16,13 +16,16 @@ import {
 	type PanelModel,
 	type PanelRow,
 	type PanelSetting,
+	type PanelSummarise,
 	contextPanelModel,
 } from './context-panel-model.js'
 import { type ContextRead, ContextReader } from './context-panel-reader.js'
 import { contextRingModel } from './context-ring.js'
 import { ChevronDownIcon, ChevronRightIcon } from './icons.js'
+import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './context-panel.css'
 
 /** What a conversation hands the ring so it can open the panel. */
@@ -37,6 +40,8 @@ export interface ContextPanelSource {
 	 * changed (the caller says why). Absent where the app cannot ask for it.
 	 */
 	setAutoCompact?: (model: string, value: AutoCompactChoice) => Promise<ContextReport | null>
+	/** Runs what `/compact` runs; absent where the conversation cannot be summarised by hand. */
+	summarise?: () => void
 }
 
 const ITEMS_SHOWN = 8
@@ -222,6 +227,58 @@ function SummariseAt({
 	)
 }
 
+/** Why "Summarise now" cannot be pressed during a reply. */
+const AFTER_THE_REPLY = 'Available when this reply ends'
+
+/**
+ * How far the automatic summary is, and the button that summarises now. During a reply the button
+ * stays in reach of the keyboard and says why it does nothing.
+ */
+function SummariseNow({
+	summarise,
+	replying,
+	onSummarise,
+}: { summarise: PanelSummarise; replying: boolean; onSummarise: () => void }) {
+	const hintId = useId()
+	const reasonId = useId()
+	const describedBy = [summarise.hint ? hintId : undefined, replying ? reasonId : undefined]
+		.filter(Boolean)
+		.join(' ')
+	const button = (
+		<Button
+			variant="outline"
+			size="xs"
+			aria-disabled={replying || undefined}
+			aria-describedby={describedBy || undefined}
+			onClick={() => {
+				if (!replying) onSummarise()
+			}}
+		>
+			Summarise now
+		</Button>
+	)
+	return (
+		<div className="context-panel-now">
+			<span className="context-panel-hint" id={hintId}>
+				{summarise.hint}
+			</span>
+			{replying ? (
+				<>
+					<Tooltip>
+						<TooltipTrigger render={button} />
+						<TooltipPopup>{AFTER_THE_REPLY}</TooltipPopup>
+					</Tooltip>
+					<span className="sr-only" id={reasonId}>
+						{AFTER_THE_REPLY}
+					</span>
+				</>
+			) : (
+				button
+			)}
+		</div>
+	)
+}
+
 /**
  * The panel's content: the head line, the bar and the rows. It has no frame of its own and fills the
  * width it is given, so the popover and the details column hold the same body. What the old notes
@@ -232,12 +289,15 @@ export function ContextPanelView({
 	foldable = true,
 	replying = false,
 	onPick,
+	onSummarise,
 }: {
 	model: PanelModel
 	foldable?: boolean
 	replying?: boolean
 	/** Absent where a size cannot be picked. */
 	onPick?: ((model: string, value: AutoCompactChoice) => void) | undefined
+	/** Absent where the conversation cannot be summarised by hand. */
+	onSummarise?: (() => void) | undefined
 }) {
 	const [details, setDetails] = useState(true)
 	return (
@@ -339,6 +399,13 @@ export function ContextPanelView({
 						</div>
 					))}
 					{model.servers ? <Servers servers={model.servers} /> : null}
+					{model.summarise && onSummarise ? (
+						<SummariseNow
+							summarise={model.summarise}
+							replying={replying}
+							onSummarise={onSummarise}
+						/>
+					) : null}
 				</>
 			) : null}
 		</div>
@@ -412,6 +479,7 @@ export function ContextInline({
 				model={model}
 				foldable={foldable}
 				replying={source?.replying ?? false}
+				onSummarise={source?.summarise}
 				onPick={
 					setAutoCompact
 						? (name, value) =>

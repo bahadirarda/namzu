@@ -128,6 +128,12 @@ export interface PanelSetting {
 	choices: PanelChoice[]
 }
 
+/** The "Summarise now" row. */
+export interface PanelSummarise {
+	/** How far the automatic summary is; absent when it is off. */
+	hint?: string
+}
+
 export interface PanelModel {
 	/** "8% used" or "about 8% used". */
 	headline: string
@@ -143,6 +149,8 @@ export interface PanelModel {
 	compacting: boolean
 	/** Absent where no size may be picked, and while a summary runs. */
 	setting?: PanelSetting
+	/** Absent under half the window, and while a summary runs. */
+	summarise?: PanelSummarise
 	/** What the deferred and reserve groups are, for hover text on their first row. */
 	groupHints: { deferred: string; reserve: string }
 	/** The small tag: the AI service counted it, or Namzu did. Absent when the engine did not say. */
@@ -245,6 +253,30 @@ function toSetting(report: ContextReport): PanelSetting | undefined {
 				...(size !== choice && reached(size) ? { passed: true as const } : {}),
 			})),
 		],
+	}
+}
+
+/** The row to summarise by hand is offered from this share of the window. */
+const SUMMARISE_FROM = 0.5
+/** Under this much left the hint names no figure. */
+const SOON_UNDER = 30_000
+
+/** Rounded down to two figures: 266,400 is 260,000. */
+function twoFigures(count: number): number {
+	const step = 10 ** (String(Math.floor(count)).length - 2)
+	return Math.floor(count / step) * step
+}
+
+function toSummarise(report: ContextReport): PanelSummarise | undefined {
+	if (report.totalTokens < report.windowTokens * SUMMARISE_FROM) return undefined
+	const threshold = report.autoCompact.thresholdTokens
+	if (!report.autoCompact.enabled || threshold === undefined) return {}
+	const left = threshold - report.totalTokens
+	return {
+		hint:
+			left < SOON_UNDER
+				? 'Summarises soon'
+				: `${formatSize(twoFigures(left))} until Namzu summarises`,
 	}
 }
 
@@ -406,6 +438,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 
 	const servers = toServers(lists)
 	const setting = input.compacting ? undefined : toSetting(report)
+	const summarise = input.compacting ? undefined : toSummarise(report)
 	return {
 		headline: `${about}${percent}% used`,
 		share: { about: about !== '', percent: `${percent}%` },
@@ -414,6 +447,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 		showSentence: pastWindow || Boolean(input.compacting),
 		compacting: Boolean(input.compacting),
 		...(setting ? { setting } : {}),
+		...(summarise ? { summarise } : {}),
 		groupHints: {
 			deferred: 'Not in the conversation yet. Namzu loads them when it needs them.',
 			reserve: 'Room Namzu keeps free so it can answer and shorten the conversation.',
