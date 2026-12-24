@@ -49,8 +49,11 @@ flow("Appearance System is handed to the native theme, and a colour is not writt
 	await setAppearance(w, "system");
 	await expect.poll(() => themeSource(w), { timeout: T }).toBe("system");
 	// The page follows what the device reports, and stays following it after the colour was resolved.
-	const deviceDark = await w.app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors);
-	await expect(w.page.locator("html")).toHaveClass(deviceDark ? /dark/ : /^(?!.*dark)/);
+	// What it is told is set here: the driver otherwise reports light whatever the computer is set to.
+	for (const device of ["dark", "light", "dark"]) {
+		await w.page.emulateMedia({ colorScheme: device });
+		await expect(w.page.locator("html")).toHaveClass(device === "dark" ? /dark/ : /^(?!.*dark)/);
+	}
 	assert.equal(await themeSource(w), "system", "resolving the colour did not pin the source");
 	await shot(w, "appearance-system");
 });
