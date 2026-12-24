@@ -88,6 +88,15 @@ export function activeContextWindow(ctx: IterationContext) {
 }
 
 /**
+ * The compaction settings of the next request: the host's for the model that serves it, where the
+ * host gives them, else the turn's.
+ */
+export function activeCompactionConfig(ctx: IterationContext) {
+	const model = ctx.contextModel ?? ctx.turnConfig.model
+	return (model ? ctx.compactionConfigForModel?.(model) : undefined) ?? ctx.compactionConfig
+}
+
+/**
  * What the active model's own compaction limit holds the summary trigger to,
  * in tokens: the smaller of what its service stated and 90% of the window.
  * Undefined when the service stated none, or the host set the window itself
@@ -100,7 +109,10 @@ export function activeProviderCompactTokens(
 		source: 'config' | 'provider' | 'model-table' | 'default'
 	},
 ): number | undefined {
-	if (window.source === 'config' && ctx.compactionConfig?.autoCompactWindowTokens === undefined)
+	if (
+		window.source === 'config' &&
+		activeCompactionConfig(ctx)?.autoCompactWindowTokens === undefined
+	)
 		return undefined
 	const model = ctx.contextModel ?? ctx.turnConfig.model
 	const limit =
@@ -965,7 +977,7 @@ async function runCompactionCheckInner(
 	const startedAt = performance.now()
 	// What summaries prepared earlier cost, before any early return below.
 	bookPreparedSpend(ctx)
-	const configured = ctx.compactionConfig
+	const configured = activeCompactionConfig(ctx)
 	if (!configured) return
 	if (configured.strategy === 'disabled') return
 	// Automatic compaction off: only a pass the provider forced (an overflow) runs.

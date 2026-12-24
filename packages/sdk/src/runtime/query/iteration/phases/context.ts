@@ -229,6 +229,8 @@ export interface IterationContext {
 	readonly taskRouter?: TaskRouterConfig
 
 	readonly compactionConfig?: CompactionConfig
+	/** See `QueryParams.compactionConfigForModel`. */
+	readonly compactionConfigForModel?: (model: string) => CompactionConfig | undefined
 	/** See `QueryParams.maxOutputContinuations`. */
 	readonly maxOutputContinuations?: number
 	/** See `QueryParams.refusalFallback`. */

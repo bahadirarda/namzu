@@ -95,6 +95,26 @@ describe('a size picked for the model', () => {
 		}
 	})
 
+	it('gives a model the reply moves to its own size, from the picks the reply started with', async () => {
+		let picks: AutoCompactByModel = { [KEY]: 400_000, 'anthropic/claude-opus-4-1': 300_000 }
+		const session = await createAgentSession(preferences, detected, {
+			cwd,
+			readAutoCompactByModel: () => picks,
+		})
+		try {
+			await send(session)
+			const forModel = queryCalls.at(-1)?.compactionConfigForModel as (
+				model: string,
+			) => Record<string, unknown>
+			picks = {}
+			expect(forModel('claude-opus-4-1').autoCompactWindowTokens).toBe(300_000)
+			expect(forModel('claude-haiku-4-5')).not.toHaveProperty('autoCompactWindowTokens')
+			expect(forModel('claude-sonnet-4-5').autoCompactWindowTokens).toBe(400_000)
+		} finally {
+			await session.close()
+		}
+	})
+
 	it('stays what the session started with when the file cannot be read', async () => {
 		const session = await createAgentSession(preferences, detected, {
 			cwd,

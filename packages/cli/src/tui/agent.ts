@@ -4483,10 +4483,14 @@ export async function createAgentSession(
 			return startedPicks
 		}
 	}
-	const compactionFor = (providerId: string, modelId: string): CompactionConfig =>
+	const compactionFor = (
+		providerId: string,
+		modelId: string,
+		byModel: AutoCompactByModel = autoCompactPicks(),
+	): CompactionConfig =>
 		compactionConfigFor(options.compaction, {
 			modelKey: autoCompactModelKey(providerId, modelId),
-			byModel: autoCompactPicks(),
+			byModel,
 			fixedTokens: fixedCompactSize,
 		})
 	let latestTurnCompactKey: string | undefined
@@ -9815,6 +9819,8 @@ export async function createAgentSession(
 						(autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id)
 					const turnModelId = autoRoute?.model ?? model
 					latestTurnCompactKey = autoCompactModelKey(turnProviderId, turnModelId)
+					// Read once per reply: a model the reply moves to takes its own size from the same picks.
+					const turnPicks = autoCompactPicks()
 					for await (const event of runTurn({
 						retry: retryFor(turnProviderId, {
 							...terminalProviderRetry(opts?.restartableOutput === true),
@@ -9823,8 +9829,12 @@ export async function createAgentSession(
 						provider: textOnlyModels.informing(turnProvider),
 						...(computerCommandPrefix ? { computerCommandPrefix } : {}),
 						fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
+						compactionConfigForModel: (servingModel) => {
+							latestTurnCompactKey = autoCompactModelKey(turnProviderId, servingModel)
+							return compactionFor(turnProviderId, servingModel, turnPicks)
+						},
 						compactionConfig: {
-							...compactionFor(turnProviderId, turnModelId),
+							...compactionFor(turnProviderId, turnModelId, turnPicks),
 							...(opts?.clearStaleToolResults
 								? { clearStaleToolResultsAtStart: opts.clearStaleToolResults }
 								: {}),
@@ -12404,6 +12414,8 @@ interface TurnParams {
 	readonly provider: LLMProvider
 	/** The kernel's compaction configuration for this session, strategy included. */
 	readonly compactionConfig: CompactionConfig
+	/** The same for a model the turn moves to; see `QueryParams.compactionConfigForModel`. */
+	readonly compactionConfigForModel?: (model: string) => CompactionConfig
 	/** Where the turn's learnings go when the project asked for consolidation. */
 	readonly consolidateInto?: MemoryStore
 	/** The session's job registry and the owner its jobs are bound to. */
@@ -12539,6 +12551,7 @@ async function* runTurn({
 	fileReadTracker,
 	provider,
 	compactionConfig,
+	compactionConfigForModel,
 	consolidateInto,
 	backgroundJobs,
 	backgroundJobOwner,
@@ -12672,6 +12685,7 @@ async function* runTurn({
 			...(codeAnalysis ? { codeAnalysis } : {}),
 			authorizationGate: gateFor(rules),
 			compactionConfig,
+			...(compactionConfigForModel ? { compactionConfigForModel } : {}),
 			...(consolidateInto ? { consolidateInto, consolidationScreen } : {}),
 			...(backgroundJobs ? { backgroundJobs, backgroundJobOwner } : {}),
 			...(exposeJobTools ? { exposeJobTools: true } : {}),

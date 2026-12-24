@@ -205,6 +205,24 @@ describe('an auto-compact size beside the limit the provider reports', () => {
 		expect(await configured(60_000)).toBe(true)
 	})
 
+	it('takes the size the host keeps for the model that serves the step', async () => {
+		const moved = async (tokens: number) => {
+			const { ctx, events } = context(quietHistory(), tokens, 'structured')
+			Object.assign(ctx, {
+				contextModel: 'another-model',
+				activeProviderContextWindow: WINDOW,
+				compactionConfigForModel: (model: string) =>
+					model === 'another-model'
+						? { ...ctx.compactionConfig, autoCompactWindowTokens: 100_000 }
+						: undefined,
+			})
+			await runCompactionCheck(ctx)
+			return events.includes('pre_compact')
+		}
+		expect(await moved(66_900)).toBe(false)
+		expect(await moved(67_000)).toBe(true)
+	})
+
 	it('leaves a size alone when the provider reports no limit', async () => {
 		expect(await at(66_900, undefined)).toBe(false)
 		expect(await at(67_000, undefined)).toBe(true)
