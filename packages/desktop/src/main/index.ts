@@ -137,6 +137,7 @@ import {
 	AGENT_PERSISTENT_PARTITION,
 	BrowserPaneHost,
 	pageUserAgent,
+	pageViewPreferences,
 	partitionOf,
 } from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
@@ -5650,17 +5651,7 @@ async function createWindow(
 	const paneHost = new BrowserPaneHost({
 		window,
 		createView: (partition) =>
-			new WebContentsView({
-				webPreferences: {
-					partition,
-					nodeIntegration: false,
-					contextIsolation: true,
-					sandbox: true,
-					webSecurity: true,
-					allowRunningInsecureContent: false,
-					safeDialogs: true,
-				},
-			}),
+			new WebContentsView({ webPreferences: pageViewPreferences(partition) }),
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',

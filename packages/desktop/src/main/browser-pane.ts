@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { BrowserWindow, Rectangle, Session, WebContents, WebContentsView } from 'electron'
+import type {
+	BrowserWindow,
+	Rectangle,
+	Session,
+	WebContents,
+	WebContentsView,
+	WebPreferences,
+} from 'electron'
 import {
 	BROWSER_ZOOM_STEPS,
 	type BrowserBounds,
@@ -149,6 +156,21 @@ function zoomStep(factor: number, step: 'in' | 'out' | 'reset'): number {
 
 function tabUrl(tab: Tab): string {
 	return tab.restored?.url ?? tab.view.webContents.getURL()
+}
+
+/** The settings of every page's view, the person's and the agent's alike. */
+export function pageViewPreferences(partition: string): WebPreferences {
+	return {
+		partition,
+		nodeIntegration: false,
+		contextIsolation: true,
+		sandbox: true,
+		webSecurity: true,
+		allowRunningInsecureContent: false,
+		safeDialogs: true,
+		// The engine's PDF viewer is a plugin; without it a PDF is a blank page.
+		plugins: true,
+	}
 }
 
 /**

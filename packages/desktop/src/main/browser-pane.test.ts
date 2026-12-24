@@ -6,6 +6,7 @@ import {
 	type BrowserPaneDeps,
 	BrowserPaneHost,
 	pageUserAgent,
+	pageViewPreferences,
 	partitionOf,
 } from './browser-pane.js'
 
@@ -400,4 +401,14 @@ it('gives a page the engine’s identity without the app’s name or the shell�
 		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.1.2 Safari/537.36'
 	expect(pageUserAgent(agent)).toBe(expected)
 	expect(pageUserAgent(expected)).toBe(expected)
+})
+
+it('gives every page the engine’s PDF viewer, with the page still shut away from the app', () => {
+	expect(pageViewPreferences('p')).toMatchObject({
+		partition: 'p',
+		plugins: true,
+		sandbox: true,
+		contextIsolation: true,
+		nodeIntegration: false,
+	})
 })
