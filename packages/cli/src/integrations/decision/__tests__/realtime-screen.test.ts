@@ -60,7 +60,13 @@ it.each([undefined, 'What is visible?'])(
 			).resolves.toEqual({ id: 'session1', sdp: 'answer' })
 			const body = JSON.parse(String(post.mock.calls.at(-1)?.[1].body))
 			expect(body.transport).toEqual({ type: 'webrtc', dcid: 0, sdp: 'offer' })
-			expect(Object.keys(body.session).sort()).toEqual(['computer', 'context', 'input', 'type'])
+			// A session that may look closer also asks for the timing of the frames it is sent.
+			expect(Object.keys(body.session).sort()).toEqual(
+				options
+					? ['computer', 'context', 'frame_telemetry', 'input', 'type']
+					: ['computer', 'context', 'input', 'type'],
+			)
+			expect(body.session.frame_telemetry).toBe(options ? true : undefined)
 			expect(body.session.context).toBe('Computer controls')
 			expect(body.session.computer).not.toHaveProperty('language')
 			expect(body.session.input).toEqual(
