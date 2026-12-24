@@ -31,13 +31,18 @@ function flow(name, body, rules = CHATS) {
 const sidebar = (w) => w.page.locator("nav.conversations");
 const row = (w, title) => sidebar(w).getByRole("button", { name: title, exact: true }).first();
 
+// A project opens on its own chat, which the project's row stands for and which has no row of its own;
+// a conversation that is listed is a new one.
+const newChat = (w) => w.page.getByRole("button", { name: "New conversation tab" }).click();
+
 async function twoChats(w) {
 	await openProject(w);
+	await newChat(w);
 	await send(w, "alpha chat");
-	await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
-	await w.page.getByRole("button", { name: "New conversation tab" }).click();
+	await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
+	await newChat(w);
 	await send(w, "beta chat");
-	await expect(w.page.getByText("Reply beta.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Reply beta.", { exact: true })).toBeVisible({ timeout: T });
 }
 
 /** Right-click the row, choose Rename, type the name with the keyboard, and press Enter. */
@@ -87,11 +92,12 @@ flow(
 	"a conversation whose reply is still running is renamed, and the name is there once the reply ends and after a restart",
 	async (w) => {
 		await openProject(w);
+		await newChat(w);
 		await send(w, "slow chat");
 		await expect(w.page.getByRole("button", { name: "Stop" }).first()).toBeVisible({ timeout: T });
 		await renameWithEnter(w, "slow chat", "Slow renamed");
 		w.model.release("go");
-		await expect(w.page.getByText("Finally.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Finally.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		await expect(row(w, "Slow renamed")).toBeVisible({ timeout: T });
 		await relaunch(w);
