@@ -2147,7 +2147,7 @@ export function createCliAcpRuntime(
 		engineFailure(
 			'sign-in-changed',
 			computerSession
-				? 'You signed in again, and this computer session is still on the sign-in before it. Start a new one to go on.'
+				? 'You signed in again, and computer use here is still on the sign-in before it. Start it again to go on.'
 				: 'You signed in again, and this conversation still has work running under the sign-in before it. Stop that work or let it finish, then send again.',
 		)
 	const probeFor = async (provider: string) => {
