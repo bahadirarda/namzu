@@ -500,6 +500,14 @@ interface ElementNode {
 	children?: ElementNode[]
 }
 
+/** The blocks of the scripts written right to left, Hebrew to Arabic's presentation forms. */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+
+function holdsRightToLeft(node: ElementNode): boolean {
+	if (node.type === 'text') return RIGHT_TO_LEFT.test(node.value ?? '')
+	return !!node.children?.some(holdsRightToLeft)
+}
+
 /**
  * A list, a quote or a later item of a list takes the direction of its own first letter, so its
  * markers and its bar stand on the side it is read from. What begins a list or a quote is what
@@ -522,7 +530,11 @@ function rehypeDirection() {
 					? !next.directed || begun
 					: name === 'li' && next.directed && begun
 				begun = true
-				if (takes) child.properties = { ...child.properties, dir: 'auto' }
+				// A top-level paragraph or heading written with right-to-left letters takes its direction too, so
+				// the space a reply leaves before and after its prose stands on the sides it is read from.
+				const prose =
+					next.node.type === 'root' && /^(p|h[1-6])$/.test(name) && holdsRightToLeft(child)
+				if (takes || prose) child.properties = { ...child.properties, dir: 'auto' }
 				else if (next.directed && (name === 'pre' || name === 'code'))
 					child.properties = { ...child.properties, dir: 'ltr' }
 				// A table takes its direction where it is drawn.

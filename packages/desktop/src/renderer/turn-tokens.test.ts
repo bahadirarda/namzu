@@ -72,11 +72,21 @@ const EXPECTED: Record<string, string> = {
 	'--turn-message-gap': '34px',
 	// The reply.
 	'--turn-paragraph-gap': '12px',
+	// Where a reply's prose starts and stops.
+	'--turn-prose-inset': '4px',
+	'--turn-prose-stop': 'clamp(0px, (100% - 384px) * 0.175, 56px)',
 	'--turn-list-marker': '5px',
+	'--turn-list-marker-small': '3px',
 	'--turn-list-marker-inset': '13px',
 	'--turn-list-marker-top': '9px',
 	'--turn-list-text-inset': '37px',
 	'--turn-list-gap': '4px',
+	// A reply's headings.
+	'--turn-heading-1-before': '34px',
+	'--turn-heading-2-before': '28px',
+	'--turn-heading-3-before': '22px',
+	'--turn-heading-4-before': '19px',
+	'--turn-heading-after': '8px',
 	'--turn-code-height': '17px',
 	'--turn-code-radius': '4px',
 	'--turn-code-pad': '4px',
@@ -168,7 +178,26 @@ describe('the turn tokens', () => {
 	})
 })
 
+const PROSE =
+	'.normal-transcript .message.assistant .message-body:not(.activity-block *) > .chat-markdown > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, dl)'
+const ROWS =
+	'.normal-transcript .turn-activity > .activity-trigger, .normal-transcript .working:not(.transcript-status-only), .normal-transcript .reply-column > .tool-list > .tool > .tool-trigger'
+const HEADING = '.normal-transcript :where(.message.assistant) .chat-markdown'
+
 const READS: [string, string, string, string][] = [
+	['transcript-rhythm.css', PROSE, 'margin-inline-start', '--turn-prose-inset'],
+	['transcript-rhythm.css', PROSE, 'padding-inline-end', '--turn-prose-stop'],
+	['transcript-motion.css', ROWS, 'padding-inline-start', '--turn-prose-inset'],
+	['transcript-rhythm.css', `${HEADING} h1`, 'margin-block', '--turn-heading-1-before'],
+	['transcript-rhythm.css', `${HEADING} h2`, 'margin-block', '--turn-heading-2-before'],
+	['transcript-rhythm.css', `${HEADING} h3`, 'margin-block', '--turn-heading-3-before'],
+	[
+		'transcript-rhythm.css',
+		`${HEADING} :is(h4, h5, h6)`,
+		'margin-block',
+		'--turn-heading-4-before',
+	],
+	['transcript-rhythm.css', `${HEADING} h1`, 'margin-block', '--turn-heading-after'],
 	['style.css', '.transcript', 'padding', '--turn-top'],
 	['style.css', '.transcript-latest', 'width', '--turn-latest-size'],
 	['style.css', '.transcript-latest', 'height', '--turn-latest-size'],
@@ -347,6 +376,36 @@ describe('the rules that place the turn', () => {
 			}
 		}
 		expect(bad).toEqual([])
+	})
+
+	it('reads a first heading at the size of the second, and gives what follows a heading no space', () => {
+		const rule = (selector: string, prop: string) =>
+			all.find(
+				(d) => d.file === 'transcript-rhythm.css' && d.selector === selector && d.prop === prop,
+			)?.value
+		expect(rule(`${HEADING} h1`, 'font-size')).toBe('var(--text-heading)')
+		expect(rule(`${HEADING} h1`, 'line-height')).toBe('var(--leading-heading)')
+		expect(rule(`${HEADING} :is(h1, h2, h3, h4, h5, h6) + *`, 'margin-top')).toBe('0')
+	})
+
+	it('marks each level of a nested list its own way', () => {
+		const rule = (selector: string, prop: string) =>
+			all.find(
+				(d) => d.file === 'transcript-rhythm.css' && d.selector === selector && d.prop === prop,
+			)?.value
+		const marker = 'li:not(.task-list-item)::before'
+		expect(rule(`.normal-transcript .chat-markdown :is(ul, ol) ul > ${marker}`, 'background')).toBe(
+			'transparent',
+		)
+		expect(
+			rule(`.normal-transcript .chat-markdown :is(ul, ol) :is(ul, ol) ul > ${marker}`, 'width'),
+		).toBe('var(--turn-list-marker-small)')
+		expect(rule('.normal-transcript .chat-markdown ol ol > li::before', 'content')).toBe(
+			'counter(list-item, lower-alpha) "."',
+		)
+		expect(rule('.normal-transcript .chat-markdown ol ol ol > li::before', 'content')).toBe(
+			'counter(list-item, lower-roman) "."',
+		)
 	})
 
 	it('draws the working mark as four dots that are never the accent', () => {

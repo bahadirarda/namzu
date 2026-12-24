@@ -223,11 +223,24 @@
 	/* From the bottom of the person's message to the top of the first row under it. */
 	--turn-message-gap: 34px;
 	--turn-paragraph-gap: 12px;
+	/* A reply's prose (paragraphs, headings, lists) starts this far in and stops before the column's end: nothing
+	   up to a 384px column, then a share of what is over it, 56px at most (676px of prose in a 736px column).
+	   The percentage is of the box the prose is in. */
+	--turn-prose-inset: 4px;
+	--turn-prose-stop: clamp(0px, (100% - 384px) * 0.175, 56px);
 	--turn-list-marker: 5px;
+	/* The third level of a bulleted list: a smaller square than the two above it. */
+	--turn-list-marker-small: 3px;
 	--turn-list-marker-inset: 13px;
 	--turn-list-marker-top: 9px;
 	--turn-list-text-inset: 37px;
 	--turn-list-gap: 4px;
+	/* A reply's headings: the space above grows with the level, and what follows adds none to the space below. */
+	--turn-heading-1-before: 34px;
+	--turn-heading-2-before: 28px;
+	--turn-heading-3-before: 22px;
+	--turn-heading-4-before: 19px;
+	--turn-heading-after: 8px;
 	--turn-code-height: 17px;
 	--turn-code-radius: 4px;
 	--turn-code-pad: 4px;
