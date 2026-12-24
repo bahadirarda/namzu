@@ -17,8 +17,11 @@ import {
 	buildSaveSkillTool,
 } from '../../skills/save.js'
 import { SaveSkillOverlay } from '../SaveSkillOverlay.js'
+import { APPROVAL_SETTLE_MS } from '../consent-timing.js'
 
 const tick = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
+/** Among the keys: the person stops long enough for a yes to count. */
+const PAUSE = 'pause'
 
 let home: string
 let cwd: string
@@ -42,6 +45,7 @@ async function proposeAndAnswer(
 	let frame = ''
 	let request: SaveSkillRequest | undefined
 	let answer: SaveSkillAnswer | undefined
+	let clock = 1_000
 	const tool = buildSaveSkillTool({
 		cwd: () => cwd,
 		home: () => home,
@@ -55,6 +59,7 @@ async function proposeAndAnswer(
 						cwd={cwd}
 						columns={100}
 						rows={60}
+						now={() => clock}
 						onAnswer={(value) => {
 							answer = value
 							harness.unmount()
@@ -66,8 +71,11 @@ async function proposeAndAnswer(
 					await tick()
 					frame = harness.lastFrame() ?? ''
 					for (const key of keys) {
-						harness.stdin.write(key)
-						await tick()
+						if (key === PAUSE) clock += APPROVAL_SETTLE_MS + 1
+						else {
+							harness.stdin.write(key)
+							await tick()
+						}
 					}
 				})()
 			}),
@@ -128,8 +136,14 @@ describe('the save-skill screen', () => {
 		expect(existsSync(join(home, '.namzu', 'skills'))).toBe(false)
 	})
 
+	it('writes nothing for an Enter that follows the choice at once', async () => {
+		const { answer } = await proposeAndAnswer(draft, ['1', '\r', '\u001b'])
+		expect(answer).toBe('cancel')
+		expect(existsSync(join(home, '.namzu', 'skills'))).toBe(false)
+	})
+
 	it('saves to the user tier on 1 then Enter, writing SKILL.md only, exactly as shown', async () => {
-		const { answer, request, result } = await proposeAndAnswer(draft, ['1', '\r'])
+		const { answer, request, result } = await proposeAndAnswer(draft, ['1', PAUSE, '\r'])
 		expect(answer).toBe('user')
 		expect((result as { success: boolean }).success).toBe(true)
 		const dir = join(home, '.namzu', 'skills', 'skill-creator')
@@ -139,7 +153,7 @@ describe('the save-skill screen', () => {
 	})
 
 	it('saves to the project tier on 2 then Enter', async () => {
-		const { answer } = await proposeAndAnswer(draft, ['2', '\r'])
+		const { answer } = await proposeAndAnswer(draft, ['2', PAUSE, '\r'])
 		expect(answer).toBe('project')
 		expect(existsSync(join(cwd, '.namzu', 'skills', 'skill-creator', 'SKILL.md'))).toBe(true)
 		expect(existsSync(join(home, '.namzu', 'skills'))).toBe(false)
