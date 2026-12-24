@@ -33,6 +33,7 @@ import { assertFastModeAccepted, fastModeBeta } from './fast-mode.js'
 import { parseUnifiedLimits } from './limits.js'
 import { refusalFallbackFromList } from './refusal-fallback.js'
 import { SearchBlocks, restoreSearch } from './search-replay.js'
+import { TextSeams } from './text-seam.js'
 import {
 	COMPATIBLE_ENDPOINT,
 	MODEL_ID_GRAMMAR,
@@ -1805,6 +1806,7 @@ export class AnthropicProvider implements LLMProvider {
 		// fragments can reference the right tool call.
 		const activeTools = new Map<number, { id: string; name: string }>()
 		const searchBlocks = new SearchBlocks()
+		const textSeams = new TextSeams()
 		let searchReplayEmitted = false
 		const serverTools = new Map<number, string>()
 		// A hosted search's input arrives as JSON fragments on its own block;
@@ -1910,6 +1912,7 @@ export class AnthropicProvider implements LLMProvider {
 							const idx = event.index ?? 0
 							const block = event.content_block
 							if (block) searchBlocks.start(idx, block as Record<string, unknown>)
+							if (block && block.type !== 'text') textSeams.part()
 							if (block?.type === 'server_tool_use') {
 								if (block.name !== 'web_search')
 									throw new Error('Unexpected hosted tool in Anthropic search response.')
@@ -2003,7 +2006,9 @@ export class AnthropicProvider implements LLMProvider {
 								break
 							}
 							if (delta?.type === 'text_delta' && delta.text) {
-								yield { id: messageId, delta: { content: delta.text } }
+								const piece = textSeams.add(delta.text)
+								searchBlocks.seam(idx, piece.seam, delta.text.length - piece.at)
+								yield { id: messageId, delta: { content: piece.content } }
 							} else if (delta?.type === 'thinking_delta' && delta.thinking !== undefined) {
 								const native = nativeReasoning.get(idx)
 								if (native?.type === 'thinking') native.thinking += delta.thinking

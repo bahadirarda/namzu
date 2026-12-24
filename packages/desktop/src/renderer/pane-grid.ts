@@ -143,6 +143,18 @@ export function placePane(layout: Layout, kind: GridKind, height: number): Layou
 	return next(columns)
 }
 
+/**
+ * Opens a pane for one thing to be looked at. Where no pane is showing, it shows alone: a pane left
+ * from other work does not come back beside it.
+ */
+export function showPane(layout: Layout, kind: GridKind, height: number, showing: boolean): Layout {
+	return placePane(
+		showing ? layout : { ...layout, columns: [], maximised: undefined },
+		kind,
+		height,
+	)
+}
+
 /** Closes a pane; a column with nothing left goes, and the others keep their share equal. */
 export function closePane(layout: Layout, kind: GridKind): Layout {
 	if (!hasPane(layout, kind)) return layout

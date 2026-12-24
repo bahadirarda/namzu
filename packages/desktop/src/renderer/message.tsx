@@ -390,13 +390,11 @@ export const MarkdownContent = memo(function MarkdownContent({
 	text,
 	settled = false,
 	document,
-	afterBlock,
 	literalHtml,
 }: {
 	text: string
 	settled?: boolean
 	document?: DocumentOptions
-	afterBlock?: ReadonlyMap<number, ReactNode>
 	/** Show markup written in the text instead of leaving it out. */
 	literalHtml?: boolean
 }) {
@@ -411,7 +409,6 @@ export const MarkdownContent = memo(function MarkdownContent({
 					text={shown}
 					document={document}
 					settled={settled}
-					afterBlock={afterBlock}
 					literalHtml={literalHtml}
 				/>
 			</ResolvedRefsContext.Provider>
@@ -581,7 +578,6 @@ export const MarkdownBody = memo(function MarkdownBody({
 	document,
 	split = true,
 	settled = false,
-	afterBlock,
 	literalHtml,
 }: {
 	text: string
@@ -589,8 +585,6 @@ export const MarkdownBody = memo(function MarkdownBody({
 	document?: DocumentOptions
 	split?: boolean
 	settled?: boolean
-	/** Content that follows a block of the reply, by the block's position (a file chip after its paragraph). */
-	afterBlock?: ReadonlyMap<number, ReactNode>
 }) {
 	const blocks = useMemo(
 		() => (document || !split ? [text] : markdownBlockSources(text)),
@@ -618,7 +612,6 @@ export const MarkdownBody = memo(function MarkdownBody({
 						// tree is kept when it stops being the tail.
 						settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
 					/>
-					{afterBlock?.get(index)}
 				</Fragment>
 			))}
 		</div>
@@ -631,14 +624,11 @@ export function MessageContent({
 	text,
 	markdown,
 	settled,
-	afterBlock,
 	literalHtml,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
 	/** Show markup written in markdown text instead of leaving it out. */
 	literalHtml?: boolean
-	/** Content after a block of the reply's text, by the block's position. */
-	afterBlock?: ReadonlyMap<number, ReactNode>
 	text?: string
 	markdown?: boolean
 	/** The reply has finished streaming, so its file references may be looked up. */
@@ -654,12 +644,7 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent
-					text={text}
-					settled={settled}
-					afterBlock={afterBlock}
-					literalHtml={literalHtml}
-				/>
+				<MarkdownContent text={text} settled={settled} literalHtml={literalHtml} />
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}

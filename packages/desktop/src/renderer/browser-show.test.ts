@@ -17,6 +17,12 @@ describe('cursorHeldInPane', () => {
 		expect(cursorHeldInPane(field('files'), false, staying)).toBe(true)
 	})
 
+	it('keeps the Files pane’s own field from being changed by a file that would open there', () => {
+		const both = ['files', 'terminal']
+		expect(cursorHeldInPane(field('files'), false, both, 'files')).toBe(true)
+		expect(cursorHeldInPane(field('terminal'), false, both, 'files')).toBe(false)
+	})
+
 	it('does not hold it for the composer, a button in a pane or no focus at all', () => {
 		expect(cursorHeldInPane(field(null), true, staying)).toBe(false)
 		expect(cursorHeldInPane(field('browser', false), true, staying)).toBe(false)

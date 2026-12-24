@@ -527,6 +527,9 @@
 	--file-word: #1d4ed8;
 	--file-excel: #176b29;
 	--file-powerpoint: #bb4d00;
+	--file-web: #8a6100;
+	--file-audio: #0e7490;
+	--file-video: #a21caf;
 	--update: #176b29;
 	--update-foreground: #176b29;
 	--update-surface: #e5f5e8;
@@ -591,6 +594,9 @@
 	--file-word: #8db2ff;
 	--file-excel: #5fd068;
 	--file-powerpoint: #ff9a3c;
+	--file-web: #ffd54a;
+	--file-audio: #5fd3e0;
+	--file-video: #e879f9;
 	--update: #5fff5f;
 	--update-foreground: #5fff5f;
 	--update-surface: #152719;

@@ -73,6 +73,7 @@ import { hardStopReason } from '../../integrations/subagents/hard-stop.js'
 import { unattendedTeams } from '../../integrations/teams/unattended.js'
 import { cliLogger, createStderrSink, installCliLogging } from '../../logging.js'
 import { renewalsSaved } from '../../renewal-state.js'
+import { joinText, replyPiece } from '../../reply-text.js'
 import type { AgentEvent, ResumePausedParams } from '../../tui/agent.js'
 import {
 	NOT_ASKED_AGAIN,
@@ -1051,6 +1052,8 @@ async function fireRun(
 	watchdog.unref()
 
 	let text = ''
+	let shownPiece: string | undefined
+	let parted = false
 	let totalTokens: number | undefined
 	let costUsd: number | undefined
 	let paused: Extract<AgentEvent, { kind: 'paused' }> | null = null
@@ -1107,9 +1110,16 @@ async function fireRun(
 		cause = undefined
 		for await (const event of stream) {
 			switch (event.kind) {
-				case 'delta':
-					text += event.text
+				case 'delta': {
+					const piece = replyPiece(event)
+					if (piece !== shownPiece) parted = true
+					shownPiece = piece
+					if (parted && event.text.trim()) {
+						text = joinText(text, event.text)
+						parted = false
+					} else text += event.text
 					break
+				}
 				case 'usage':
 					totalTokens = event.totalTokens
 					costUsd = (event.cost as { totalCost?: number } | undefined)?.totalCost

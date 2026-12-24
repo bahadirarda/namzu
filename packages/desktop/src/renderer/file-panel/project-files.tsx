@@ -87,18 +87,35 @@ export function ProjectFileLink({
 	const files = useContext(ProjectFilesContext)
 	const inside = useContext(InsideFileLinkContext)
 	if (inside) return <>{children}</>
+	const open = (event: { ctrlKey: boolean; metaKey: boolean }) =>
+		files?.open(hit.path, hit.line, event.ctrlKey || event.metaKey, hit.root)
+	const [first = ''] = typeof children === 'string' ? children : ''
+	const rest = typeof children === 'string' ? children.slice(first.length) : children
+	// Not a <button>: a button is one box, so a long path would drop to its own line and take the
+	// whole width with it. This breaks across lines with the words around it.
 	const link = (
-		<button
-			type="button"
+		// biome-ignore lint/a11y/useSemanticElements: a button element cannot wrap across lines.
+		<span
+			role="button"
+			tabIndex={0}
 			className="message-file-link"
 			title={hit.line ? `${hit.path}:${hit.line}` : hit.path}
-			onClick={(event) => files?.open(hit.path, hit.line, event.ctrlKey || event.metaKey, hit.root)}
+			onClick={open}
+			onKeyDown={(event) => {
+				if (event.key !== 'Enter' && event.key !== ' ') return
+				event.preventDefault()
+				open(event)
+			}}
 		>
-			<FileTypeIcon path={hit.path} />
-			<span>
-				<InsideFileLinkContext.Provider value={true}>{children}</InsideFileLinkContext.Provider>
+			{/* The mark never stands alone at the end of a line: it keeps the first letter with it. */}
+			<span className="message-file-link-head">
+				<FileTypeIcon path={hit.path} />
+				{first && <span>{first}</span>}
 			</span>
-		</button>
+			<span>
+				<InsideFileLinkContext.Provider value={true}>{rest}</InsideFileLinkContext.Provider>
+			</span>
+		</span>
 	)
 	const openInBrowser = files?.openInBrowser
 	const inBrowser = openInBrowser && isHtmlPage(hit.path) ? openInBrowser : undefined

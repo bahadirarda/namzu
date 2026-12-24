@@ -156,6 +156,38 @@ const MAX_REPORTED = 24
 // path ("./a/b.xlsx") is not read as an absolute one; a network share is dropped below.
 const ABSOLUTE = /(?<![\w:./\\~-])(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?:;,()[\]{}]+/g
 const BARE_NAME = /[\w.-]+\.[A-Za-z0-9]{2,5}\b/g
+/** Where an absolute path may begin inside a line; never a network share. */
+const PATH_START = /(?<![\w:./\\~-])(?:[A-Za-z]:[\\/]|\/(?![\\/]))/g
+/** Where a file's name may end: its extension, then nothing more of a word. */
+const NAME_END = /\.[A-Za-z0-9]{2,8}(?=$|[\s"'`),;:\]}]|\.(?:\s|$))/g
+/** A line longer than this is data, not the place of a file. */
+const MAX_LINE = 1024
+
+/**
+ * Result files at absolute paths that hold spaces, quoted or printed to the end of a line or before
+ * more words. Where such a path ends cannot be told from the text, so every ending that names a
+ * result file is offered; the caller looks each one up, and only a real file counts.
+ */
+function spacedCandidates(texts: readonly string[]): string[] {
+	const found = new Set<string>()
+	for (const text of texts) {
+		for (const raw of text.split(/\r?\n/)) {
+			if (raw.length > MAX_LINE || !raw.includes(' ')) continue
+			// A shell writes a space in a path as `\ `.
+			for (const line of raw.replace(/\\ /g, ' ').split(/["`<>|*?]/)) {
+				for (const start of line.matchAll(PATH_START)) {
+					const rest = line.slice(start.index)
+					for (const end of rest.matchAll(NAME_END)) {
+						const path = rest.slice(0, end.index + end[0].length)
+						if (path.includes(' ') && isMadeFileKind(path)) found.add(path)
+						if (found.size >= MAX_REPORTED) return [...found]
+					}
+				}
+			}
+		}
+	}
+	return [...found]
+}
 
 /**
  * Places a command's own text names: the absolute paths it printed or ran. A result file one of
@@ -188,5 +220,5 @@ export function reportedCandidates(texts: readonly string[]): string[] {
 		const sep = folder.includes('\\') && !folder.includes('/') ? '\\' : '/'
 		for (const name of names) found.push(`${folder}${sep}${name}`)
 	}
-	return found.slice(0, MAX_REPORTED)
+	return [...new Set([...spacedCandidates(texts), ...found.slice(0, MAX_REPORTED)])]
 }

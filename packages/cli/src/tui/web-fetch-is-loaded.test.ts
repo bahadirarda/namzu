@@ -17,6 +17,11 @@ describe('the tools a deferring session sends with every request', () => {
 		expect(EAGER_TOOLS_WHEN_DEFERRED).toContain('web_fetch')
 	})
 
+	it('include present_file in the desktop app only, where a file handed over gets a card', () => {
+		expect(eagerToolsFor({ desktop: true })).toContain('present_file')
+		expect(eagerToolsFor({})).not.toContain('present_file')
+	})
+
 	it('leave the agent and workflow tools to the busy list', () => {
 		for (const name of DELEGATION_TOOLS_WHEN_BUSY) {
 			expect((EAGER_TOOLS_WHEN_DEFERRED as readonly string[]).includes(name)).toBe(false)

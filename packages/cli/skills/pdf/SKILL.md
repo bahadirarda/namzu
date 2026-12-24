@@ -78,7 +78,7 @@ and drafts. Name it by what is in it, in the language the person is writing in,
 in plain ASCII, words joined by underscores and capitalised (`Satis_Raporu_Birlesik.pdf`,
 `Report_Merged.pdf`); when one request makes an ordered set, start with `01_`,
 `02_`; never a generic name such as `output`. If the name is taken, add `_2`;
-never replace a file the person did not name. Tell the person the full path.
+never replace a file the person did not name.
 Only when the input is not the person's, use scratch and hand the file over.
 
 ## Protected or damaged files
@@ -99,8 +99,9 @@ or boxes in place of letters. Say what you checked.
 ## The reply
 
 One sentence naming the file as a link, then the page count, what you checked,
-and anything you could not do and why. In Desktop, hand over a file in the
-scratch folder with `present_file` (load it with `search_tools`).
+and anything you could not do and why. In Desktop, hand the finished file over
+with `present_file` where you have it (load it with `search_tools` if it is not
+in your list).
 
 ## Never
 

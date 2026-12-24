@@ -15,6 +15,7 @@ const file = (name: string, kind: OutputFile['kind']): OutputFile => ({
 	folder: 'cafe',
 	kind,
 	turn: 1,
+	since: 1,
 	version: 1,
 	created: true,
 	cardKind: outputCardKind(name),

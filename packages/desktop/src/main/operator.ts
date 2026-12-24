@@ -2514,7 +2514,7 @@ export class Operator {
 		{
 			startedAt?: number
 			settled?: Promise<void>
-			made: (MadeFile & { turn: number })[]
+			made: (MadeFile & { turn: number; since: number })[]
 		}
 	>()
 	private grantsFor(sessionId: string): ComputerGrants {
@@ -8951,7 +8951,11 @@ export class Operator {
 		const texts = this.commandTexts(session, turn)
 		entry.settled = (async () => {
 			const add = (file: MadeFile) => {
-				entry.made = [...entry.made.filter((old) => old.path !== file.path), { ...file, turn }]
+				const since = entry.made.find((old) => old.path === file.path)?.since ?? turn
+				entry.made = [
+					...entry.made.filter((old) => old.path !== file.path),
+					{ ...file, turn, since },
+				]
 			}
 			const scan = folder ? await scanFolder(folder).catch(() => undefined) : undefined
 			// A walk cut short may miss files or cut at a different place than another; say nothing.
@@ -8990,7 +8994,7 @@ export class Operator {
 	/** Result files the conversation's turns made by running something, with the turn that made each. */
 	async madeSessionFiles(
 		sessionId: string,
-	): Promise<{ path: string; turn: number; temporary?: true }[]> {
+	): Promise<{ path: string; turn: number; since: number; temporary?: true }[]> {
 		// A conversation the host has not opened yet has made nothing; the window asks again once it is.
 		if (typeof sessionId === 'string' && !this.conversations.has(sessionId)) {
 			this.assertConversationAvailable(sessionId)
@@ -9002,9 +9006,10 @@ export class Operator {
 		const owned = this.session(sessionId)
 		const ownedProject = this.projects.get(owned.view.projectId)
 		const work = ownedProject ? this.conversationWorkFolder(owned, ownedProject) : undefined
-		return (this.madeScans.get(sessionId)?.made ?? []).map(({ path, turn }) => ({
+		return (this.madeScans.get(sessionId)?.made ?? []).map(({ path, turn, since }) => ({
 			path,
 			turn,
+			since,
 			...(inTemporaryFolder(path, work) ? { temporary: true as const } : {}),
 		}))
 	}

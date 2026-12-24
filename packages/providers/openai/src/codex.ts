@@ -35,6 +35,7 @@ import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { type FastTier, assertFastModeAccepted, servedSpeed } from './fast-mode.js'
 import { CODEX_DEFAULT_BASE_URL, codexRequestHeaders } from './images.js'
 import { subscriptionLimits } from './model-limits.js'
+import { joinText } from './text-seam.js'
 import type { CodexConfig } from './types.js'
 
 export const CODEX_CAPABILITIES: ProviderCapabilities = {
@@ -872,6 +873,10 @@ export class CodexProvider implements LLMProvider {
 		// added items and deltas are not a complete native replay record.
 		const completedItems = new Map<number, ResponseOutputItem>()
 		const textItems = new Map<string, Omit<AssistantTextPart, 'text'>>()
+		// Messages without a phase join into one reply: each is a paragraph of its own.
+		let joined = ''
+		let item = ''
+		let parted = false
 		// Reasoning summaries arrive in parts. What each part has already shown is
 		// kept so its closing event adds only what no delta carried, and the last
 		// part shown per item so a new one starts after a blank line.
@@ -909,10 +914,22 @@ export class CodexProvider implements LLMProvider {
 						break
 					case 'response.output_text.delta': {
 						const textPart = textItems.get(event.item_id)
+						let content = event.delta
+						if (!textPart && content) {
+							if (item !== event.item_id) {
+								item = event.item_id
+								parted = true
+							}
+							if (parted && content.trim()) {
+								content = joinText(joined, content).slice(joined.length)
+								parted = false
+							}
+							joined += content
+						}
 						yield {
 							id: responseId,
 							delta: {
-								content: event.delta,
+								content,
 								...(textPart ? { textPart } : {}),
 							},
 						}
@@ -1064,7 +1081,7 @@ export class CodexProvider implements LLMProvider {
 						const phased = textParts.some((part) => part.phase !== undefined)
 						let content = phased
 							? selectAssistantText(textParts)
-							: textParts.map((part) => part.text).join('')
+							: textParts.reduce((all, part) => joinText(all, part.text), '')
 						const sources = new Map<string, string>()
 						for (const item of output) {
 							if (item.type !== 'message') continue

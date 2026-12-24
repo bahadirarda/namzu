@@ -109,6 +109,21 @@ describe('files a command names', () => {
 			]),
 		).toEqual([])
 	})
+	it('reads a path with spaces, printed, quoted or escaped', () => {
+		const pdf = '/Users/a/Library/Application Support/x/scratch/s1/pdf/Teklif_01.pdf'
+		for (const text of [
+			pdf,
+			`PDF: ${pdf}`,
+			`saved "${pdf}" (5 pages)`,
+			`python make.py '${pdf}'`,
+			`Wrote ${pdf}.`,
+			`open ${pdf.replace(/ /g, '\\ ')}`,
+		])
+			expect(reportedCandidates([text])).toContain(pdf)
+		expect(reportedCandidates(['saved C:\\Users\\a b\\x.docx for you'])).toContain(
+			'C:\\Users\\a b\\x.docx',
+		)
+	})
 	it('is bounded', () => {
 		const text = Array.from({ length: 200 }, (_, i) => `/tmp/a/f${i}.png`).join(' ')
 		expect(reportedCandidates([text]).length).toBeLessThanOrEqual(24)

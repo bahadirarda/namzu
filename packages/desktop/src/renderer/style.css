@@ -1660,6 +1660,10 @@ pre {
 	font-size: 0.9em;
 	line-height: 1;
 }
+/* A path that wraps keeps its fill round each line's words, not round the column. */
+.chat-markdown :not(pre) > code:has(.message-file-link) {
+	box-decoration-break: clone;
+}
 /* A chip that opens a file has no border to say so: it keeps its underline on hover and takes a deeper fill. */
 .chat-markdown :not(pre) > code:has(.message-file-link:hover),
 .chat-markdown :not(pre) > code:has(.message-file-link:focus-visible) {
