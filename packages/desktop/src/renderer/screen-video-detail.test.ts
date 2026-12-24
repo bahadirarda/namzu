@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ScreenVideoDetail } from './screen-video-detail.js'
+import { PictureRecord, ScreenVideoDetail } from './screen-video-detail.js'
 
 const ntp = () => Date.now() + 2_208_988_800_000
 function setup(initial = 1, source = 2720) {
@@ -257,11 +257,22 @@ it('does not report a pending boost after both parameter updates failed', async 
 	expect(sender.setParameters).toHaveBeenCalledTimes(4)
 })
 
-it('rejects old requests, requests during an outage and late updates after close', async () => {
+it('takes a picture however long ago it was seen, while nothing has retired it', async () => {
+	const { detail, getScale, prepare } = setup(2)
+	await prepare()
+	const seen = ntp() + 1
+	await vi.advanceTimersByTimeAsync(6000)
+	detail.inspect(seen)
+	expect(getScale()).toBe(1)
+	detail.close()
+})
+
+it('rejects pictures from before an interruption, requests during an outage and late updates after close', async () => {
 	const { detail, sender, prepare, disconnect } = setup(2)
 	await prepare()
-	const old = ntp()
+	const old = ntp() + 1
 	await vi.advanceTimersByTimeAsync(6000)
+	detail.interrupt()
 	detail.inspect(old)
 	detail.inspect(Number.NaN)
 	disconnect()
@@ -280,4 +291,36 @@ it('ignores requests when the existing source size is unavailable', async () => 
 	await vi.advanceTimersByTimeAsync(3000)
 	expect(sender.setParameters).not.toHaveBeenCalled()
 	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('gives each picture time the size that was being sent then, and none while the size is changing', () => {
+	const record = new PictureRecord(1000)
+	record.note(2000, 1024, 287, 10)
+	record.note(3000, 1024, 287, 20)
+	record.changing(4000, { width: 2720, height: 766 })
+	expect(record.settled).toBe(false)
+	// Too close to the change to say which of the two sizes it had.
+	expect(record.sizeOf(3950)).toBeUndefined()
+	// A report that still shows the old size proves nothing.
+	record.note(4500, 1024, 287, 25)
+	expect(record.sizeOf(4500)).toBeUndefined()
+	record.note(5000, 2720, 766, 30)
+	expect(record.settled).toBe(true)
+	expect(record.sizeOf(2500)).toEqual({ width: 1024, height: 287 })
+	expect(record.sizeOf(6000)).toEqual({ width: 2720, height: 766 })
+	// Between the change and the report that showed it, and before anything was sent.
+	expect(record.sizeOf(4500)).toBeUndefined()
+	expect(record.sizeOf(500)).toBeUndefined()
+})
+
+it('keeps the size it knew where the sender refused a change, and forgets pictures past its record', () => {
+	const record = new PictureRecord(1000)
+	record.note(2000, 1024, 287, 10)
+	record.changing(3000, { width: 2720, height: 766 })
+	record.refused(3100)
+	expect(record.sizeOf(5000)).toEqual({ width: 1024, height: 287 })
+	record.note(6000, 1024, 287, 2000)
+	record.note(7000, 1024, 287, 4000)
+	expect(record.sizeOf(2000)).toBeUndefined()
+	expect(record.sizeOf(7000)).toEqual({ width: 1024, height: 287 })
 })
