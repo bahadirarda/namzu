@@ -2597,6 +2597,15 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 			globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', read)
 		}
 	}, [keep])
+	/** Back from the system's page, the names are read again and a microphone can be asked for. */
+	const toSettings = () => {
+		const back = () => {
+			setFailed(undefined)
+			void listMicrophoneNames().then(keep)
+		}
+		window.addEventListener('focus', back, { once: true })
+		void window.namzu?.openMicrophoneSettings?.()
+	}
 	const names = found?.names ?? []
 	return (
 		<CatalogueRow
@@ -2608,12 +2617,7 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 							? 'No microphone could be opened. Check microphone access in your system settings.'
 							: 'Allow microphone access to choose one by name.'}{' '}
 						{failed === 'refused' && window.namzu?.openMicrophoneSettings ? (
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								onClick={() => void window.namzu?.openMicrophoneSettings?.()}
-							>
+							<Button type="button" variant="outline" size="sm" onClick={toSettings}>
 								Open Settings
 							</Button>
 						) : (

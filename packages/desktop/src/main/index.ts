@@ -3816,6 +3816,14 @@ function register(): void {
 		helperPermissions: helper ? () => helper.permissions() : undefined,
 		opened: holdHelperDock,
 		mainWindow: showMainWindow,
+		openVoiceSettings: (window) => {
+			pendingEntries.addSettings({ section: 'desktop', focusId: 'voice-input' })
+			pendingEntries.aim(windows.entries().find(([, item]) => item === window)?.[0])
+			if (!window) return
+			window.show()
+			window.focus()
+			window.webContents.send('namzu:event', { kind: 'pending-entry' })
+		},
 		running: (active) => {
 			controlBarRunning = active
 			syncShortcuts()

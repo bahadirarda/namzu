@@ -226,7 +226,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			window.removeEventListener('blur', read)
 		}
 	}, [])
-	const [chooseVoice, setChooseVoice] = useState(false)
+	/** 'key': asked by the key that starts talking, which starts the microphone only. */
+	const [chooseVoice, setChooseVoice] = useState<boolean | 'key'>(false)
 	/** A share was asked for and the other screens were never spoken of: the start waits. */
 	const [askScreens, setAskScreens] = useState<{
 		keepMuted: boolean
@@ -503,7 +504,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		if (reconnecting) return voice.cancel()
 		if (dictating) return continuous ? voice.cancel() : void voice.toggle()
 		// Which voice it is stays the person's own choice, made once.
-		if (chooseSource) return setChooseVoice(true)
+		if (chooseSource) return setChooseVoice('key')
 		startVoice(liveChoice && source === 'plan' ? 'plan' : 'local')
 		setOfferShare(sharesScreen)
 	}
@@ -1091,10 +1092,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
 						<p>
-							{shareScreenAvailable
+							{shareScreenAvailable && chooseVoice !== 'key'
 								? `Subscription shares ${toShare}, including everything visible, and your microphone live with ChatGPT. Muting stops your voice. The display is shared until voice ends: when you press Stop, or by itself once you have muted and nothing is left to do.`
 								: 'Subscription sends microphone audio to ChatGPT.'}
 							{shareScreenAvailable &&
+								chooseVoice !== 'key' &&
 								state?.fullAccess &&
 								' Full access is on. Spoken tasks can run immediately.'}
 						</p>
@@ -1106,7 +1108,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<button type="button" onClick={() => startVoice('local')}>
 								On this device
 							</button>
-							<button type="button" onClick={() => startVoice('plan', shareScreenAvailable)}>
+							<button
+								type="button"
+								onClick={() => {
+									const byKey = chooseVoice === 'key'
+									startVoice('plan', !byKey && shareScreenAvailable)
+									// The screen is offered next, as after the key with a voice already chosen.
+									if (byKey) setOfferShare(true)
+								}}
+							>
 								Subscription
 							</button>
 						</div>
@@ -1355,7 +1365,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				)}
 				{!busy && !sending && state?.result && (
 					// The task's answer or question stays until the person's next request.
-					<div key={state.replyId ?? state.result} hidden={chooseVoice || !!draft}>
+					<div key={state.replyId ?? state.result} hidden={!!chooseVoice || !!draft}>
 						<ControlBarReply text={state.result} />
 					</div>
 				)}

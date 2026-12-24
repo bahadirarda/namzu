@@ -729,6 +729,78 @@ it('speaks of a delayed screen only once the gap has lasted', async () => {
 	}
 })
 
+it('keeps to the microphone when the voice is chosen after the key that starts talking', async () => {
+	const document = {
+		nodeType: 9,
+		hidden: false,
+		activeElement: null,
+		defaultView: {
+			HTMLIFrameElement: class {},
+			addEventListener() {},
+			removeEventListener() {},
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		createElement: (tag: string): MemoryNode => new MemoryNode(tag, document),
+		createElementNS: (_namespace: string, tag: string) => new MemoryNode(tag, document),
+		createTextNode: (text: string) => {
+			const node = new MemoryNode('#text', document, 3)
+			node.nodeValue = text
+			return node
+		},
+	}
+	vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+	vi.stubGlobal('window', document.defaultView)
+	vi.stubGlobal('document', document)
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	)
+	const session = voiceSession({ phase: 'off' })
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue(session)
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	const container = document.createElement('div')
+	const root = createRoot(container as unknown as HTMLElement)
+	const press = (node: MemoryNode, label: string): boolean => {
+		if (node.textContent === label) {
+			const props = Object.entries(node).find(([key]) => key.startsWith('__reactProps'))
+			const click = (props?.[1] as { onClick?: () => void } | undefined)?.onClick
+			if (click) {
+				click()
+				return true
+			}
+		}
+		return node.childNodes.some((child) => press(child, label))
+	}
+	try {
+		const state = {
+			running: false,
+			continuous: true,
+			shareScreenAvailable: true,
+			voiceAsked: 1,
+		}
+		await act(() => flushSync(() => root.render(createElement(ControlBarView, { api, state }))))
+		expect(container.textContent).toContain('Subscription sends microphone audio to ChatGPT.')
+		await act(() => {
+			expect(press(container, 'Subscription')).toBe(true)
+		})
+		expect(session.toggle).toHaveBeenCalledExactlyOnceWith(true, 'auto', false, false)
+		await act(() => flushSync(() => root.unmount()))
+	} finally {
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
+	}
+})
+
 describe('typed screen questions', () => {
 	afterEach(() => {
 		vi.restoreAllMocks()

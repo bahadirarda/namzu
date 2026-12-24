@@ -248,6 +248,7 @@ const FINAL_REFUSALS: readonly string[] = [
 	messages.screenAccess,
 	messages.planCodex,
 	messages.planRefused,
+	messages.microphone,
 ]
 
 /** Why the shared display can no longer serve a new connection. A microphone that went away is
@@ -429,6 +430,7 @@ export class ControlBarVoiceController {
 	private listen(run: CaptureRun): void {
 		const first = !run.heard
 		run.heard = true
+		if (first) this.api.voiceListening?.()
 		if (!first || this.callbacks.sounds === false || !this.play('start')) {
 			this.callbacks.onPhase('listening')
 			this.rest(run)
@@ -1288,13 +1290,15 @@ export class ControlBarVoiceController {
 					return this.lose(run)
 				this.fail(
 					run,
-					reason === 'no-transcript'
-						? 'No transcript arrived. Try again or choose On this device.'
-						: reason === 'microphone-muted'
-							? 'The microphone stayed muted. Check your input device and start listening again.'
-							: reason === 'microphone-lost'
-								? 'The microphone was disconnected. Connect one and start listening again.'
-								: 'The voice connection was interrupted. Try again or choose On this device.',
+					reason === 'microphone-denied'
+						? messages.microphone
+						: reason === 'no-transcript'
+							? 'No transcript arrived. Try again or choose On this device.'
+							: reason === 'microphone-muted'
+								? 'The microphone stayed muted. Check your input device and start listening again.'
+								: reason === 'microphone-lost'
+									? 'The microphone was disconnected. Connect one and start listening again.'
+									: 'The voice connection was interrupted. Try again or choose On this device.',
 				)
 			},
 		})

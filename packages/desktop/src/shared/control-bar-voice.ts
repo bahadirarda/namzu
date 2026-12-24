@@ -457,6 +457,8 @@ export interface ControlBarVoiceApi {
 	onPlanProgress?(listener: (final?: boolean | 'handled') => void): () => void
 	voiceStart(continuous?: boolean): Promise<void>
 	voiceAudio(samples: Float32Array): Promise<void>
+	/** The microphone of this voice is open and listening. */
+	voiceListening?(): void
 	voiceStop(): Promise<string>
 	/** Whether nothing that voice asked for is still under way in the app, typing and clicks
 	 * included. A muted voice asks before it ends by itself. */

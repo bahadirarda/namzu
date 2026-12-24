@@ -201,25 +201,40 @@ function localVoiceBar(installation: 'ready' | 'missing') {
 	})
 	const event = { sender, senderFrame }
 	return {
+		bar,
 		voice,
 		rememberVoiceSource,
 		openMicrophoneSettings,
 		start: () => handlers.get('control-bar:voice-start')!(event, true),
+		listening: () => listeners.get('control-bar:voice-listening')!(event),
 		settings: () => listeners.get('control-bar:microphone-settings')!(event),
 	}
 }
 
-it('keeps "on this device" as the choice only once it has started', async () => {
+it('keeps "on this device" as the choice only once its microphone listens', async () => {
 	const missing = localVoiceBar('missing')
 	await expect(missing.start()).resolves.toEqual({
 		problem: 'Download voice input in Settings → Desktop app to use the microphone.',
 	})
+	missing.listening()
 	expect(missing.rememberVoiceSource).not.toHaveBeenCalled()
 
 	const ready = localVoiceBar('ready')
 	await expect(ready.start()).resolves.toEqual({ value: undefined })
+	// The recognizer runs; the page has yet to open its microphone, which may be refused.
+	expect(ready.rememberVoiceSource).not.toHaveBeenCalled()
+	ready.listening()
 	expect(ready.rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('local')
 	ready.voice.cancel()
+})
+
+it('keeps the subscription as the choice once the page says its microphone listens', () => {
+	const { bar, rememberVoiceSource, listening } = localVoiceBar('missing')
+	listening()
+	expect(rememberVoiceSource).not.toHaveBeenCalled()
+	Object.assign((bar as unknown as { panel: object }).panel, { plan: { connected: true } })
+	listening()
+	expect(rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('plan')
 })
 
 it('opens the system’s microphone page only when the bar asks for it', () => {

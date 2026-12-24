@@ -89,6 +89,11 @@ function ComputerUseSteps({
 	}
 	const failed = microphone === 'refused' || microphone === 'unopened'
 	const openSettings = microphone === 'refused' ? api.openMicrophoneSettings : undefined
+	/** Back from the system's page, the microphone can be asked for again. */
+	const toSettings = () => {
+		window.addEventListener('focus', () => setMicrophone(undefined), { once: true })
+		void openSettings?.()
+	}
 	// A conversation without a project is enough for the bar, so this works on a new computer.
 	const open = async () => {
 		setProblem(undefined)
@@ -132,7 +137,7 @@ function ComputerUseSteps({
 						</span>
 					</span>
 					{openSettings ? (
-						<Button size="xs" variant="outline" onClick={() => void openSettings()}>
+						<Button size="xs" variant="outline" onClick={toSettings}>
 							Open Settings
 						</Button>
 					) : (

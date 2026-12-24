@@ -106,8 +106,14 @@ export function answerMediaRequest(
 		answer(system)
 		return
 	}
+	const stillAllowed = () => {
+		if (!decideMediaRequest(policy, webContents, permission, details)) return false
+		// The details are those of the asking; the window may show another page by now.
+		const shown = (webContents as { getURL?(): string }).getURL?.()
+		return shown === undefined || isAppPage(shown, policy.page())
+	}
 	void system.then(
-		(granted) => answer(granted && decideMediaRequest(policy, webContents, permission, details)),
+		(granted) => answer(granted && stillAllowed()),
 		() => answer(false),
 	)
 }

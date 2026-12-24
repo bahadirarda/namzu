@@ -161,6 +161,29 @@ describe('the system’s word on the microphone', () => {
 		).toHaveBeenCalledExactlyOnceWith(false)
 	})
 
+	it('gives no grant where the window shows another page once the person has answered', async () => {
+		let shown = PAGE
+		const contents = { getURL: () => shown }
+		let say!: (granted: boolean) => void
+		const system = () =>
+			new Promise<boolean>((resolve) => {
+				say = resolve
+			})
+		const answer = vi.fn()
+		const answered = new Promise((resolve) => answer.mockImplementation(resolve))
+		answerMediaRequest(
+			policy({ system, isOwnWindow: (value) => value === contents }),
+			contents,
+			'media',
+			{ ...frame, mediaTypes: ['audio'] },
+			answer,
+		)
+		shown = 'file:///app/dist/renderer/recovery.html'
+		say(true)
+		await answered
+		expect(answer).toHaveBeenCalledExactlyOnceWith(false)
+	})
+
 	it('is not asked for a request the app’s own limits refuse', async () => {
 		const system = vi.fn(async () => true)
 		const answer = await ask(system, { ...frame, mediaTypes: ['audio', 'video'] })

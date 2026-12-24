@@ -259,6 +259,8 @@ interface ControlOptions {
 	openHistory?(): void
 	/** The app window, brought forward, for a bar that has none of its own. */
 	mainWindow?(): BrowserWindow | undefined
+	/** Shows the voice download in Settings; the window is absent while one is only now opening. */
+	openVoiceSettings?(window: BrowserWindow | undefined): void
 	/** Whether the bar has work or a voice session under way, told when that changes. */
 	running?(active: boolean): void
 	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
@@ -692,12 +694,7 @@ export class ControlBar {
 		on('screen-viewed', (p, request, shown) => {
 			if (p.view && p.view.request === request) p.view.done(shown === true)
 		})
-		// A source is kept once it has started: one that could not is not what the next press starts.
-		call('screen-voice-start', async (p, sdp) => {
-			const answer = await this.connectScreen(p, sdp)
-			options.rememberVoiceSource?.('plan')
-			return answer
-		})
+		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		call('screen-voice-ready', async (p) => {
 			const shared = p.shared
 			const ready = !!(
@@ -857,8 +854,8 @@ export class ControlBar {
 				// A diagnostic cannot change what was sent.
 			}
 		})
-		call('plan-voice-start', async (p, sdp, confirmed, language) => {
-			const answer = await this.connectPlan(
+		call('plan-voice-start', (p, sdp, confirmed, language) => {
+			return this.connectPlan(
 				p,
 				sdp,
 				confirmed,
@@ -866,8 +863,6 @@ export class ControlBar {
 					? preferredLanguage(app.getPreferredSystemLanguages(), app.getLocaleCountryCode())
 					: planLanguage(language),
 			)
-			options.rememberVoiceSource?.('plan')
-			return answer
 		})
 		call('voice-start', (p, continuous) => {
 			if (p.plan || p.shared || p.reconnect || p.question)
@@ -884,12 +879,17 @@ export class ControlBar {
 			if (continuous === true) options.history?.voice('local')
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
 			return p.voice.start(continuous === true).then(() => {
-				// Only where the person had the two to pick from.
-				if (continuous === true) options.rememberVoiceSource?.('local')
 				if (p.voice.active && this.panel === p && p.visible) p.session.prepare()
 			})
 		})
 		call('voice-audio', (p, data) => p.voice.push(data))
+		// The page's microphone is open and listening. Only now is a source kept: one that could not
+		// start is not what the next press starts.
+		on('voice-listening', (p) => {
+			if (p.plan || p.shared) options.rememberVoiceSource?.('plan')
+			// Only continuous voice had the two to pick from.
+			else if (p.voice.active && p.voice.continuous) options.rememberVoiceSource?.('local')
+		})
 		on('voice-share-declined', () => options.rememberVoiceShares?.(false))
 		on('voice-ask-taken', (_p, id) => {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
@@ -954,15 +954,10 @@ export class ControlBar {
 		on('settings', (p) => {
 			// A bar reopened from the Dock after its app window was closed has none to go back to.
 			const owner = p.owner && !p.owner.isDestroyed() ? p.owner : options.mainWindow?.()
-			if (!owner) return
 			this.interruptVoice()
-			owner.show()
-			owner.focus()
-			owner.webContents.send('namzu:event', {
-				kind: 'open-settings',
-				section: 'desktop',
-				focusId: 'voice-input',
-			} satisfies DesktopEvent)
+			// A window still opening, or not yet past its first page, hears no event: the place is
+			// kept until it asks.
+			options.openVoiceSettings?.(owner)
 		})
 	}
 
