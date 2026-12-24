@@ -109,12 +109,16 @@ export interface PanelServer {
 export interface PanelModel {
 	/** "8% used" or "about 8% used". */
 	headline: string
+	/** The same in two parts: the head line draws the figure larger than its words. */
+	share: { about: boolean; percent: string }
 	/** "77.7k / 1M", with a "~" in front of the total when Namzu counted it itself. */
 	size: string
 	/** Namzu counted the total itself, so the figure carries a "~" and a hint. */
 	estimated: boolean
-	/** True from 80% used: only then is the sentence drawn; before that it is the bar's hover text. */
+	/** The sentence is drawn while a summary runs, and past the window; else it is the bar's hover text. */
 	showSentence: boolean
+	/** A summary is running now. */
+	compacting: boolean
 	/** What the deferred and reserve groups are, for hover text on their first row. */
 	groupHints: { deferred: string; reserve: string }
 	/** The small tag: the AI service counted it, or Namzu did. Absent when the engine did not say. */
@@ -294,6 +298,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 		.join(', ')}`
 
 	let sentence: string
+	let pastWindow = false
 	const threshold = report.autoCompact.thresholdTokens
 	if (input.compacting) sentence = 'Namzu is shortening this conversation…'
 	else if (rawPercent >= 90 && report.autoCompact.enabled)
@@ -305,7 +310,10 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 				: `About ${formatSize(threshold - total)} left before Namzu shortens this conversation.`
 	else if (window > total)
 		sentence = `About ${formatSize(window - total)} left in this conversation.`
-	else sentence = 'This conversation is past what Namzu can read at once.'
+	else {
+		sentence = 'This conversation is past what Namzu can read at once.'
+		pastWindow = true
+	}
 
 	let footnote: string
 	// An out-of-date size is said first: it is the most important thing the footnote can say.
@@ -342,9 +350,11 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 	const servers = toServers(lists)
 	return {
 		headline: `${about}${percent}% used`,
+		share: { about: about !== '', percent: `${percent}%` },
 		size: `${about ? '~' : ''}${formatSize(total)} / ${formatSize(window)}`,
 		estimated: about !== '',
-		showSentence: rawPercent >= 80 || Boolean(input.compacting),
+		showSentence: pastWindow || Boolean(input.compacting),
+		compacting: Boolean(input.compacting),
 		groupHints: {
 			deferred: 'Not in the conversation yet. Namzu loads them when it needs them.',
 			reserve: 'Room Namzu keeps free so it can answer and shorten the conversation.',

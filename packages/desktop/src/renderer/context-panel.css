@@ -80,29 +80,43 @@
 	background-color: var(--focus-tint);
 	border-radius: var(--radius-control);
 }
-/* One line: the share used on the left, the figures on the right. */
-.context-panel-figures {
+/* The head line: the name and the sizes at the left, the share used at the right. */
+.context-panel-head {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
-	justify-content: space-between;
-	gap: 8px;
-	margin-top: 8px;
+	column-gap: 10px;
 }
-.context-panel-percent {
-	font-size: var(--text-interface);
+.context-panel-title {
+	margin: 0;
+	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	line-height: var(--leading-interface);
-}
-.context-panel[data-tone="high"] .context-panel-percent {
-	color: var(--warning);
-}
-.context-panel[data-tone="full"] .context-panel-percent {
-	color: var(--error);
+	line-height: var(--leading-small);
 }
 .context-panel-total {
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	font-variant-numeric: tabular-nums;
+}
+.context-panel-used {
+	margin-inline-start: auto;
+	white-space: nowrap;
+}
+.context-panel-percent {
+	font-size: var(--text-heading);
+	font-weight: var(--weight-strong);
+	font-variant-numeric: tabular-nums;
+	line-height: var(--leading-small);
+}
+.context-panel[data-tone="high"] .context-panel-percent {
+	color: var(--warning-foreground);
+}
+.context-panel[data-tone="full"] .context-panel-percent {
+	color: var(--error-foreground);
+}
+.context-panel-unit {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
 }
 /* A "~" says Namzu counted the total itself; the dotted line says there is a hint. */
 .context-panel-estimate {
@@ -110,9 +124,10 @@
 	text-underline-offset: 3px;
 	cursor: help;
 }
-/* Drawn only from 80% used, when it is news. */
+/* Past the window it is a warning; while a summary runs it is only news. */
 .context-panel-sentence {
-	margin: 4px 0 0;
+	display: block;
+	margin: 0 0 12px;
 	color: var(--warning);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
@@ -120,11 +135,14 @@
 .context-panel[data-tone="full"] .context-panel-sentence {
 	color: var(--error);
 }
+.context-panel .context-panel-sentence[data-kind="progress"] {
+	color: var(--muted-foreground);
+}
 .context-panel-bar {
 	display: flex;
 	gap: 1px;
 	height: 4px;
-	margin: 8px 0 11px;
+	margin: 6px 0 11px;
 	overflow: hidden;
 	border-radius: 2px;
 	background: color-mix(in srgb, var(--muted-foreground) 24%, transparent);
@@ -156,15 +174,10 @@
 }
 /* A group starts after one blank row, with no label: its first row carries the hover text. */
 .context-panel-row[data-group-start] {
-	margin-top: 24px;
+	margin-top: 12px;
 }
 .context-panel-row[data-kind="deferred"][data-group-start] {
-	margin-top: 30px;
-}
-/* After the reserve rows the deferred ones follow with a short gap. */
-.context-panel-row:is([data-kind="reserve"], [data-kind="free"])
-	+ .context-panel-row[data-kind="deferred"][data-group-start] {
-	margin-top: 6px;
+	margin-top: 8px;
 }
 .context-panel-row-open .context-panel-name {
 	text-decoration: underline;

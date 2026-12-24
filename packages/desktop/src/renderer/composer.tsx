@@ -151,7 +151,7 @@ import './composer.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
-import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
+import { UsageIndicator, type UsageLimitsControl, indicatorState } from './usage-limits-popover.js'
 
 /**
  * The picker's modes are the ones this window offers. The kernel's old `auto`,
@@ -602,6 +602,11 @@ export function Composer({
 	// a Pal keeps its own settings.
 	const hypermodeOffered =
 		!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+	// `/context` opens the popover of the mark beside the model, where there is a breakdown to ask for.
+	const [contextRequest, setContextRequest] = useState(0)
+	const contextOffered = Boolean(
+		!compact && contextPanel && limits && indicatorState(usage, limits),
+	)
 	// The commands this box can run: the window's own (from the caller) and the ones it owns itself.
 	const handlers = useMemo<SlashHandlers>(() => {
 		if (!commandsEnabled) return {}
@@ -688,6 +693,7 @@ export function Composer({
 				return argument.trim() || undefined
 			}
 		if (settingsReady) own.permissions = () => setPermissionRequest((count) => count + 1)
+		if (contextOffered) own.context = () => setContextRequest((count) => count + 1)
 		return own
 	}, [
 		commandsEnabled,
@@ -708,6 +714,7 @@ export function Composer({
 		reviewModes,
 		permissionEngine,
 		harnessView?.selected,
+		contextOffered,
 	])
 	const rows = useMemo(
 		() => slashRows(handlers, { newConversation: centered }),
@@ -1900,7 +1907,13 @@ export function Composer({
 										{compact &&
 											!waiting &&
 											(limits ? (
-												<UsageIndicator usage={usage} control={limits} variant="ring" />
+												<UsageIndicator
+													key={sessionId}
+													usage={usage}
+													control={limits}
+													variant="ring"
+													panel={contextPanel}
+												/>
 											) : (
 												<ContextRing
 													usage={usage}
@@ -2127,7 +2140,14 @@ export function Composer({
 										)}
 									</div>
 									{limits ? (
-										<UsageIndicator usage={usage} control={limits} variant="readout" />
+										<UsageIndicator
+											key={sessionId}
+											usage={usage}
+											control={limits}
+											variant="readout"
+											panel={contextPanel}
+											openRequest={contextRequest}
+										/>
 									) : (
 										<ContextReadout
 											usage={usage}

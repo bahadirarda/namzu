@@ -133,55 +133,77 @@ function Servers({ servers }: { servers: NonNullable<PanelModel['servers']> }) {
 }
 
 /**
- * The panel's content: figures, the bar and the rows. It has no frame of its own and fills the width it
- * is given, so the popover and the details column hold the same body. What the old notes said is
- * hover text now; the sentence about shortening is drawn only from 80% used.
+ * The panel's content: the head line, the bar and the rows. It has no frame of its own and fills the
+ * width it is given, so the popover and the details column hold the same body. What the old notes
+ * said is hover text now. Only the column can fold it; in the popover the heading is plain text.
  */
-export function ContextPanelView({ model }: { model: PanelModel }) {
+export function ContextPanelView({
+	model,
+	foldable = true,
+}: { model: PanelModel; foldable?: boolean }) {
 	const [details, setDetails] = useState(true)
 	return (
 		<div className="context-panel" data-tone={model.tone}>
-			<button
-				type="button"
-				className="context-panel-header"
-				aria-expanded={details}
-				title={model.footnote}
-				onClick={() => setDetails(!details)}
-			>
-				<span>Context</span>
-				{/* Like every heading of a panel: a chevron only while it is folded. */}
-				{!details && <ChevronRightIcon aria-hidden="true" />}
-			</button>
-			<div className="context-panel-figures">
-				<span className="context-panel-percent">{model.headline}</span>
-				<span className="context-panel-total">
-					{model.estimated ? (
-						<span className="context-panel-estimate" title="Estimated by Namzu">
-							{model.size.slice(0, 1)}
-						</span>
-					) : null}
-					{model.estimated ? model.size.slice(1) : model.size}
-				</span>
+			<div className="context-panel-top">
+				<div className="context-panel-head">
+					{foldable ? (
+						<button
+							type="button"
+							className="context-panel-header"
+							aria-expanded={details}
+							title={model.footnote}
+							onClick={() => setDetails(!details)}
+						>
+							<span>Context</span>
+							{/* Like every heading of a panel: a chevron only while it is folded. */}
+							{!details && <ChevronRightIcon aria-hidden="true" />}
+						</button>
+					) : (
+						<h2 className="context-panel-title" title={model.footnote}>
+							Context
+						</h2>
+					)}
+					<span className="context-panel-total">
+						{model.estimated ? (
+							<span className="context-panel-estimate" title="Estimated by Namzu">
+								{model.size.slice(0, 1)}
+							</span>
+						) : null}
+						{model.estimated ? model.size.slice(1) : model.size}
+					</span>
+					<span className="context-panel-used">
+						{model.share.about ? <span className="context-panel-unit">about </span> : null}
+						<strong className="context-panel-percent">{model.share.percent}</strong>
+						<span className="context-panel-unit"> used</span>
+					</span>
+				</div>
+				<div
+					className="context-panel-bar"
+					role="img"
+					aria-label={model.bar.label}
+					title={model.showSentence ? undefined : model.sentence}
+				>
+					{model.bar.segments.map((segment) => (
+						<i
+							key={segment.id}
+							className={segment.kind === 'reserve' ? 'context-panel-reserve' : undefined}
+							style={{
+								width: `${segment.width}%`,
+								...(segment.slot ? { background: `var(--context-c${segment.slot})` } : {}),
+							}}
+							title={segment.title}
+						/>
+					))}
+				</div>
 			</div>
-			{model.showSentence ? <p className="context-panel-sentence">{model.sentence}</p> : null}
-			<div
-				className="context-panel-bar"
-				role="img"
-				aria-label={model.bar.label}
-				title={model.showSentence ? undefined : model.sentence}
-			>
-				{model.bar.segments.map((segment) => (
-					<i
-						key={segment.id}
-						className={segment.kind === 'reserve' ? 'context-panel-reserve' : undefined}
-						style={{
-							width: `${segment.width}%`,
-							...(segment.slot ? { background: `var(--context-c${segment.slot})` } : {}),
-						}}
-						title={segment.title}
-					/>
-				))}
-			</div>
+			{model.showSentence ? (
+				<output
+					className="context-panel-sentence"
+					data-kind={model.compacting ? 'progress' : undefined}
+				>
+					{model.sentence}
+				</output>
+			) : null}
 			{details ? (
 				<>
 					{model.used.map((row) => (
@@ -227,17 +249,18 @@ export function ContextPanelView({ model }: { model: PanelModel }) {
  * the conversation changes; the latest `ask` is always the one it calls.
  */
 export function useContextPanel(
-	source: ContextPanelSource,
+	source: ContextPanelSource | undefined,
 	usage: ThreadUsage | undefined,
 	open: boolean,
 ): ContextRead {
 	const [read, setRead] = useState<ContextRead>({ loading: false })
-	const ask = useRef(source.ask)
-	ask.current = source.ask
+	const ask = useRef(source?.ask)
+	ask.current = source?.ask
+	const reading = open && source !== undefined
 	const reader = useMemo(
 		() =>
 			new ContextReader({
-				ask: (detail) => ask.current(detail),
+				ask: (detail) => ask.current?.(detail) ?? Promise.resolve(null),
 				publish: setRead,
 				schedule: (run, ms) => {
 					const timer = setTimeout(run, ms)
@@ -247,28 +270,35 @@ export function useContextPanel(
 		[],
 	)
 	useEffect(() => {
-		if (!open) return
+		if (!reading) return
 		reader.open()
 		return () => reader.close()
-	}, [open, reader])
+	}, [reading, reader])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each new usage object is a notice
 	useEffect(() => {
-		if (open) reader.usageChanged()
-	}, [usage, open, reader])
+		if (reading) reader.usageChanged()
+	}, [usage, reading, reader])
 	return read
 }
 
-/** The panel read for one conversation, with no frame: the details column draws it inline. */
+/** The panel read for one conversation, with no frame: the details column and the popover draw it. */
 export function ContextInline({
 	read,
 	usage,
 	compacting,
-}: { read: ContextRead; usage: ThreadUsage | undefined; compacting?: boolean }) {
+	foldable = true,
+}: {
+	read: ContextRead
+	usage: ThreadUsage | undefined
+	compacting?: boolean
+	/** The column folds the panel at its heading; the popover does not. */
+	foldable?: boolean
+}) {
 	const model = useMemo(
 		() => (read.report ? contextPanelModel({ report: read.report, compacting }) : undefined),
 		[read.report, compacting],
 	)
-	if (model) return <ContextPanelView model={model} />
+	if (model) return <ContextPanelView model={model} foldable={foldable} />
 	// Nothing counted yet: say what the ring knows, plainly.
 	const ring = contextRingModel(usage)
 	return (

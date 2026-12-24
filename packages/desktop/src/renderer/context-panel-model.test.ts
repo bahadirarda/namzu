@@ -54,14 +54,26 @@ describe('the panel for a measured conversation', () => {
 		expect(model.sentence).toBe('About 889.3k left before Namzu shortens this conversation.')
 	})
 
-	it('draws the sentence only from 80% used and keeps it as hover text before that', () => {
+	it('draws the sentence only while shortening or past the window, else it is hover text', () => {
 		expect(model.showSentence).toBe(false)
 		expect(model.estimated).toBe(false)
 		const near = contextPanelModel({
 			report: report({ windowTokens: 200_000, totalTokens: 164_000 }),
 		})
-		expect(near.showSentence).toBe(true)
+		expect(near.showSentence).toBe(false)
 		expect(contextPanelModel({ report: report(), compacting: true }).showSentence).toBe(true)
+		const past = contextPanelModel({
+			report: report({
+				windowTokens: 50_000,
+				autoCompact: { enabled: false, bufferTokens: 3_000 },
+			}),
+		})
+		expect(past.showSentence).toBe(true)
+		expect(past.sentence).toBe('This conversation is past what Namzu can read at once.')
+	})
+
+	it('splits the share used from its words for the head line', () => {
+		expect(model.share).toEqual({ about: false, percent: '8%' })
 	})
 
 	it('lists used rows biggest first, with plain names', () => {

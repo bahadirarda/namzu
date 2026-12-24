@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { type ReactNode, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { contextRingModel } from './context-ring.js'
@@ -6,41 +6,40 @@ import { usageLimitsModel } from './usage-limits-model.js'
 import { type UsageLimitsControl, UsageLimitsPanel } from './usage-limits-popover.js'
 
 const NOW = Date.UTC(2026, 10, 17, 12, 0, 0)
-const control = (onDetails?: () => void, onSeeAll?: () => void): UsageLimitsControl => ({
+const control = (onSeeAll?: () => void): UsageLimitsControl => ({
 	view: undefined,
 	budgets: {},
 	onBudget: () => {},
 	onOpen: () => {},
 	now: () => NOW,
-	...(onDetails ? { onDetails } : {}),
 	...(onSeeAll ? { onSeeAll } : {}),
 })
 const context = contextRingModel({ contextTokens: 701, contextWindowTokens: 1_000_000 } as never)
 
 const html = (
 	view: Parameters<typeof usageLimitsModel>[0]['view'],
-	onDetails?: () => void,
 	onSeeAll?: () => void,
+	breakdown?: ReactNode,
 ) =>
 	renderToStaticMarkup(
 		createElement(UsageLimitsPanel, {
 			model: usageLimitsModel({ view, now: NOW, timeZone: 'UTC' }),
 			context,
-			control: control(onDetails, onSeeAll),
+			control: control(onSeeAll),
+			breakdown,
 		}),
 	)
 
 describe('the usage limits popover', () => {
 	it('is one context row, with no header and no sentence, when no limits are known', () => {
-		const out = html(
-			{ providers: [{ provider: 'anthropic', label: 'Anthropic', kind: 'sign-in' }] },
-			() => {},
-		)
+		const out = html({
+			providers: [{ provider: 'anthropic', label: 'Anthropic', kind: 'sign-in' }],
+		})
 		expect(out).not.toContain('Your usage limits')
 		expect(out).not.toContain('not reported')
 		expect(out.match(/aria-label="Context"/g)).toHaveLength(1)
 		expect(out.match(/Context<\/span>/g)).toHaveLength(1)
-		expect(out).toContain('Details')
+		expect(out).not.toContain('Details')
 		expect(out).not.toContain('Messages')
 	})
 
@@ -87,7 +86,7 @@ describe('the usage limits popover', () => {
 				},
 			],
 		}
-		const out = html(view, undefined, () => {})
+		const out = html(view, () => {})
 		expect(out).toMatch(
 			/<div class="limits-heading"><h2 class="limits-title">[\s\S]*?<\/h2><button[^>]*>See all/,
 		)
@@ -97,6 +96,28 @@ describe('the usage limits popover', () => {
 	})
 
 	it('has no See all while no limit is known, since there is no title for it to sit beside', () => {
-		expect(html({ providers: [] }, undefined, () => {})).not.toContain('See all')
+		expect(html({ providers: [] }, () => {})).not.toContain('See all')
+	})
+
+	it('puts the context panel in place of the row, with the limits under it', () => {
+		const out = html(
+			{
+				providers: [
+					{
+						provider: 'anthropic',
+						label: 'Anthropic',
+						kind: 'sign-in',
+						asOf: NOW,
+						windows: [{ label: '5-hour limit', usedFraction: 0.2, resetsAt: NOW + 3600_000 }],
+					},
+				],
+			},
+			() => {},
+			createElement('div', { 'data-panel': true }, 'the panel'),
+		)
+		expect(out).not.toContain('data-row="context"')
+		expect(out).not.toContain('Details')
+		expect(out.indexOf('the panel')).toBeLessThan(out.indexOf('Your usage limits'))
+		expect(out).toContain('<div class="limits-accounts" data-divided="true">')
 	})
 })

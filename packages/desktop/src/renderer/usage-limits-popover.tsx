@@ -1,11 +1,14 @@
-import { useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import type { UsageGroupBy, UsageReport } from '../shared/usage-report-protocol.js'
+import { formatSize } from './context-panel-model.js'
+import { ContextInline, type ContextPanelSource, useContextPanel } from './context-panel.js'
 import { type ContextRingModel, contextRingModel, piePath } from './context-ring.js'
 import { ChevronRightIcon, TriangleAlertIcon } from './icons.js'
 import { ProviderMark } from './selected-model-icon.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import {
 	type LimitRow,
 	type LimitTone,
@@ -37,8 +40,6 @@ export interface UsageLimitsControl {
 	now: () => number
 	/** Opens Settings at Usage, where every provider's limits are listed; the link is absent when it cannot. */
 	onSeeAll?: () => void
-	/** Opens the Session panel, where the full breakdown of the context is; absent when it cannot. */
-	onDetails?: () => void
 }
 
 export function Bar({ fraction, tone }: { fraction: number; tone: LimitTone }) {
@@ -175,15 +176,23 @@ export function UsageLimitsPanel({
 	model,
 	context,
 	control,
+	breakdown,
 }: {
 	model: UsageLimitsModel
 	context: ContextRingModel | undefined
 	control: UsageLimitsControl
+	/** The context panel, once the engine has a breakdown; without it one row and a bar say the share. */
+	breakdown?: ReactNode
 }) {
 	return (
 		<div className="limits-panel" data-testid="usage-limits">
+			{breakdown && (
+				<section className="limits-context-panel" aria-label="Context">
+					{breakdown}
+				</section>
+			)}
 			{model.sections.length > 0 && (
-				<>
+				<div className="limits-accounts" data-divided={breakdown ? true : undefined}>
 					<div className="limits-heading">
 						<h2 className="limits-title">Your usage limits</h2>
 						{control.onSeeAll && (
@@ -218,9 +227,9 @@ export function UsageLimitsPanel({
 							))}
 						</section>
 					))}
-				</>
+				</div>
 			)}
-			{context && (
+			{!breakdown && context && (
 				<section
 					className="limits-section"
 					data-divided={model.sections.length > 0 || undefined}
@@ -230,12 +239,6 @@ export function UsageLimitsPanel({
 						<div className="limits-line">
 							<span className="limits-label">Context</span>
 							<Share percent={`${context.percent}%`} />
-							{control.onDetails && (
-								<button type="button" className="limits-link" onClick={control.onDetails}>
-									Details
-									<ChevronRightIcon />
-								</button>
-							)}
 						</div>
 						<Bar fraction={context.fraction} tone={context.tone} />
 						<Foot tone={context.tone} word={toneWord(context.tone, undefined, 'Almost full')} />
@@ -279,12 +282,28 @@ export function UsageIndicator({
 	usage,
 	control,
 	variant,
+	panel,
+	openRequest = 0,
 }: {
 	usage: ThreadUsage | undefined
 	control: UsageLimitsControl
 	variant: 'ring' | 'readout'
+	/** Where the breakdown of the context is read; absent when the engine cannot say. */
+	panel?: ContextPanelSource | undefined
+	/** Raised by one each time `/context` asks for the popover. */
+	openRequest?: number
 }) {
 	const [open, setOpen] = useState(false)
+	const read = useContextPanel(panel, usage, open)
+	const seenRequest = useRef(openRequest)
+	const onOpen = useRef(control.onOpen)
+	onOpen.current = control.onOpen
+	useEffect(() => {
+		if (seenRequest.current === openRequest) return
+		seenRequest.current = openRequest
+		setOpen(true)
+		onOpen.current()
+	}, [openRequest])
 	const state = indicatorState(usage, control)
 	if (!state) return null
 	const model = usageLimitsModel({
@@ -306,6 +325,15 @@ export function UsageIndicator({
 	const note = model.critical
 		? `${model.critical.charAt(0).toUpperCase()}${model.critical.slice(1)}`
 		: undefined
+	// Hover says the conversation's own figures, with the limit's warning under them.
+	const used = usage?.contextTokens
+	const window = usage?.contextWindowTokens
+	const tip = [
+		state.context && used !== undefined && window !== undefined
+			? `Context ${formatSize(used)} / ${formatSize(window)} (${state.context.percent}%)`
+			: undefined,
+		note,
+	].filter((line): line is string => line !== undefined)
 	// The share beside the pie is the one the pie draws: the account's when it is the fuller.
 	const text =
 		model.worst !== undefined && model.worst > (state.context?.fraction ?? 0)
@@ -319,57 +347,77 @@ export function UsageIndicator({
 				if (next) control.onOpen()
 			}}
 		>
-			<PopoverTrigger
-				render={
-					<button
-						type="button"
-						className={variant === 'ring' ? 'context-ring' : 'context-readout'}
-						data-context-ring={state.tone}
-						data-usage-indicator=""
-						aria-label={`${label}${note ? ` ${note}.` : ''} Usage limits`}
-						{...(note ? { title: note } : {})}
-					/>
-				}
-			>
-				{variant === 'ring' ? (
-					<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" focusable="false">
-						<circle className="context-ring-track" cx="9" cy="9" r={7} />
-						<circle
-							className="context-ring-fill"
-							cx="9"
-							cy="9"
-							r={7}
-							strokeDasharray={2 * Math.PI * 7}
-							strokeDashoffset={2 * Math.PI * 7 * (1 - fraction)}
-							transform="rotate(-90 9 9)"
+			<Tooltip open={open || tip.length === 0 ? false : undefined}>
+				<TooltipTrigger
+					render={
+						<PopoverTrigger
+							render={
+								<button
+									type="button"
+									className={variant === 'ring' ? 'context-ring' : 'context-readout'}
+									data-context-ring={state.tone}
+									data-usage-indicator=""
+									aria-label={`${label}${note ? ` ${note}.` : ''} Usage limits`}
+								/>
+							}
 						/>
-					</svg>
-				) : (
-					<>
-						<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-							<circle className="context-readout-track" cx="8" cy="8" r="7" />
-							{fraction >= 0.999 ? (
-								<circle className="context-readout-fill" cx="8" cy="8" r="5.5" />
-							) : fraction > 0 ? (
-								<path className="context-readout-fill" d={piePath(fraction, 5.5, 8)} />
-							) : null}
+					}
+				>
+					{variant === 'ring' ? (
+						<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" focusable="false">
+							<circle className="context-ring-track" cx="9" cy="9" r={7} />
+							<circle
+								className="context-ring-fill"
+								cx="9"
+								cy="9"
+								r={7}
+								strokeDasharray={2 * Math.PI * 7}
+								strokeDashoffset={2 * Math.PI * 7 * (1 - fraction)}
+								transform="rotate(-90 9 9)"
+							/>
 						</svg>
-						<span className="context-readout-text">{text}</span>
-					</>
-				)}
-			</PopoverTrigger>
+					) : (
+						<>
+							<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+								<circle className="context-readout-track" cx="8" cy="8" r="7" />
+								{fraction >= 0.999 ? (
+									<circle className="context-readout-fill" cx="8" cy="8" r="5.5" />
+								) : fraction > 0 ? (
+									<path className="context-readout-fill" d={piePath(fraction, 5.5, 8)} />
+								) : null}
+							</svg>
+							<span className="context-readout-text">{text}</span>
+						</>
+					)}
+				</TooltipTrigger>
+				<TooltipPopup side="top" align="end">
+					{tip.map((line) => (
+						<div key={line}>{line}</div>
+					))}
+				</TooltipPopup>
+			</Tooltip>
 			<PopoverPopup
-				aria-label="Your usage limits"
+				aria-label={panel && read.report ? 'Context' : 'Your usage limits'}
 				align="end"
 				side="top"
 				padding="none"
 				className="limits-popup"
-				// Opening it does not move focus onto the Details link, which would draw a ring nobody asked for.
+				// Opening it does not move focus into it, which would draw a ring nobody asked for.
 				initialFocus={false}
 			>
 				<UsageLimitsPanel
 					model={model}
 					context={state.context}
+					breakdown={
+						panel && read.report ? (
+							<ContextInline
+								read={read}
+								usage={usage}
+								compacting={panel.compacting ?? false}
+								foldable={false}
+							/>
+						) : undefined
+					}
 					control={{
 						...control,
 						// Following the link leaves the popover behind it.

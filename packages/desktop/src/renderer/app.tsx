@@ -2793,7 +2793,8 @@ export function App({
 		running: thread.running,
 	})
 	const contextPanelSource: ContextPanelSource | undefined =
-		palConversation || !sessionId || !api.contextUsage
+		// Another engine does not report what its conversations hold, so it has no breakdown to open.
+		palConversation || externalHarness || !sessionId || !api.contextUsage
 			? undefined
 			: {
 					ask: (detail) => api.contextUsage?.(sessionId, detail) ?? Promise.resolve(null),
@@ -3062,9 +3063,8 @@ export function App({
 				: {
 						...usageSettings,
 						onSeeAll: () => openSettingsRef.current('usage'),
-						onDetails: () => setSessionPanelOpen(true),
 					},
-		[palConversation, usageSettings, setSessionPanelOpen],
+		[palConversation, usageSettings],
 	)
 	const commitPaths = useMemo(() => {
 		if (!sessionPanelActive) return []

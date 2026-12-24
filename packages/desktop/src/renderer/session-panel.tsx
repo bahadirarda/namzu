@@ -318,7 +318,7 @@ export function SessionPanel({
 					{environment.branchNote && <p className="session-note">{environment.branchNote}</p>}
 				</Section>
 				{contextPanel ? (
-					<ContextBreakdown source={contextPanel} usage={usage} />
+					<ContextBreakdown key={sessionId} source={contextPanel} usage={usage} />
 				) : (
 					<Section title="Context">
 						<div className="session-row" data-testid="session-context">
