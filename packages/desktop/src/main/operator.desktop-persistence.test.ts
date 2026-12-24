@@ -16,7 +16,7 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
-function operator(directory: string, log: string) {
+function operator(directory: string, log: string, emit: (event: DesktopEvent) => void = () => {}) {
 	const owner = new Operator(
 		{
 			program: process.execPath,
@@ -27,7 +27,7 @@ function operator(directory: string, log: string) {
 				FIXTURE_REQUEST_LOG: log,
 			},
 		},
-		() => {},
+		emit,
 		directory,
 	)
 	owners.push(owner)
@@ -476,4 +476,64 @@ it('seeds the context ring of a reopened conversation from the figure the log ho
 	// Display only: nothing started an engine session to read it.
 	const calls = await requests(log)
 	expect(calls.some((item) => item.method === 'session/prompt')).toBe(false)
+})
+
+it('shows a stored conversation when a reply starts while its history is being read', async () => {
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'busy-project'
+	const view = {
+		id: 'busy-ui-session',
+		projectId,
+		title: 'Older conversation',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'busy-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	let drawn!: () => void
+	const prompted = new Promise<void>((done) => {
+		drawn = done
+	})
+	const owner = operator(root, log, (event) => {
+		if (event.kind === 'prompt') drawn()
+	})
+	await owner.openProject(process.cwd())
+	const request = RuntimeClient.prototype.request
+	let release!: () => void
+	const held = new Promise<void>((done) => {
+		release = done
+	})
+	let entered!: () => void
+	const asked = new Promise<void>((done) => {
+		entered = done
+	})
+	let first = true
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/conversations/history' && first) {
+			first = false
+			entered()
+			await held
+		}
+		return request.call(this, method, params, timeout)
+	})
+	const opening = owner.openConversation(projectId, view.id)
+	await asked
+	await owner.send(view.id, 'Sent while it was being read')
+	// The reply reads the history for itself and then draws the message on it.
+	await prompted
+	release()
+	expect((await opening).messages).toContainEqual(
+		expect.objectContaining({ role: 'user', text: 'Sent while it was being read' }),
+	)
 })

@@ -1,6 +1,7 @@
-/* The field is the anchor. A draft uses the space below it first. With less than one
-   resting dock to spare, share further growth above and below. Flex shrink keeps the
-   settings clear of the bottom even after the 80px lift runs out. */
+/* The field is the anchor: resting, its middle is the middle of the whole pane, the top bar and any
+   banner counted. A draft uses the space below it first. With less than one resting dock to spare,
+   share further growth above and below. Flex shrink keeps the settings clear of the bottom even
+   after the 80px lift runs out. */
 .composer-wrap[data-home],
 .composer-wrap:has(> .home-leaving) {
 	container: home-pane / size;
@@ -13,7 +14,10 @@
 	transition: none;
 }
 .home-above {
-	--home-target: 38cqh;
+	/* How much of the pane stands above this surface; measured in home-screen.tsx. */
+	--home-offset: var(--frame-header-height);
+	/* The top of the resting field: half the pane's height less half the field's. */
+	--home-target: calc(50cqh - (var(--home-offset) + var(--frame-input-height)) / 2);
 	--home-gap: var(--start-heading-gap);
 	--home-notices: 0px;
 	--home-bar: var(--frame-below-height);
@@ -26,7 +30,7 @@
 		var(--frame-below-height)
 	);
 	--home-lift: clamp(0px, (var(--home-growth) - var(--home-room)) / 2, 80px);
-	flex: 0 1 calc(min(var(--home-target), 100cqh - 132px) - var(--home-notices) - var(--home-lift));
+	flex: 0 1 calc(var(--home-target) - var(--home-notices) - var(--home-lift));
 	min-height: min-content;
 	display: flex;
 	flex-direction: column;
@@ -165,11 +169,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
-}
-@container home-pane (min-height: 864px) {
-	.home-above {
-		--home-target: 42cqh;
-	}
 }
 @container home-pane (max-height: 359.98px) {
 	.home-above {
