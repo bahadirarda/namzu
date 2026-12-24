@@ -34,6 +34,8 @@ function fixture() {
 		guard: new GuardCoordinator({ tokenBudget: 100_000, timeoutMs: 20_000 }),
 		abortController: new AbortController(),
 		log: NOOP_LOGGER,
+		// A delivered notice is checkpointed; `a-pause-holds-what-the-turn-was-told` reads it back.
+		checkpointMgr: { create: async () => {} },
 		recorder: {
 			turnId: 'turn',
 			pushMessage: (message: unknown) => {
