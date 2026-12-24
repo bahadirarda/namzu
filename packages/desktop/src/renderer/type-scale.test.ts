@@ -197,8 +197,8 @@ const DISPLAY_ALLOW: { file: string; selector: RegExp; reason: string }[] = [
 		reason: 'The token, its device fallback and the face are defined once, in theme.css.',
 	},
 	{
-		file: 'composer.css',
-		selector: /^\[data-composer-heading\] \.home-heading-name\[data-face="display"\]$/,
+		file: 'home-screen.css',
+		selector: /^\.home-heading \.home-heading-name\[data-face="display"\]$/,
 		reason: 'The project name inside the home heading, drawn only when the face covers all of it.',
 	},
 ]
@@ -217,7 +217,7 @@ describe('the display face', () => {
 
 	it('finds the places it checks', () => {
 		expect(uses.length).toBeGreaterThan(3)
-		expect(uses.some((d) => d.file === 'composer.css')).toBe(true)
+		expect(uses.some((d) => d.file === 'home-screen.css')).toBe(true)
 	})
 
 	it('is named only in the allow-list of places', () => {
@@ -256,11 +256,15 @@ describe('the display face', () => {
 			.map((d) => `${d.file}: ${d.selector} { font-size: ${d.value} }`)
 		expect(small).toEqual([])
 		// Where it names no size, it inherits the heading's, which is the display size.
-		const heading = readFileSync(join(dir, 'composer.tsx'), 'utf8')
-		const classes = /data-composer-heading\s+className="([^"]+)"/.exec(heading)?.[1] ?? ''
-		expect(classes).toMatch(/\btext-2xl\b/)
-		expect(classes).toMatch(/\bsm:text-3xl\b/)
-		expect(classes).not.toMatch(/\btext-(xs|sm|base|lg|xl)\b/)
+		// The heading is the new conversation screen's (home-screen.tsx), sized by its stylesheet.
+		const heading = readFileSync(join(dir, 'home-screen.tsx'), 'utf8')
+		expect(heading).toMatch(/data-composer-heading\s+className="home-heading"/)
+		const sizes = all
+			.filter((d) => d.prop === 'font-size' && /(^|[\s,])\.home-heading$/.test(d.selector))
+			.map((d) => px(d.value))
+		expect(sizes.length).toBeGreaterThan(0)
+		for (const size of sizes) expect(size).toBeGreaterThanOrEqual(TITLE_PX)
+		expect(sizes).toContain(28)
 	})
 
 	it('falls back to the interface face, and to the device font with the setting', () => {

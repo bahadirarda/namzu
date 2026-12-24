@@ -18,6 +18,18 @@ const tsx = sources.filter((p) => p.endsWith('.tsx'))
 /** Selectors that mark a focused, selected or highlighted state. */
 const STATE = /:focus|data-selected|aria-selected|data-highlighted|data-focus|:checked|data-active/
 
+/**
+ * With forced colours (Windows high contrast) the soft tint is not painted, so an outline or an edge
+ * in the system's own focus colour is the only way left to show where the keyboard is. Such a
+ * declaration is not the app drawing a colour of its own; anything else inside the block still counts.
+ */
+function withoutSystemFocus(text: string): string {
+	return text.replace(
+		/@media \(forced-colors: active\) \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g,
+		(block) => block.replace(/(?:outline|border-color):[^;{}]*\bHighlight;/g, ''),
+	)
+}
+
 describe('no coloured border for focus or selection', () => {
 	it('the theme has no ring or focus-ring token, only a soft tint', () => {
 		const theme = readFileSync(join(root, 'theme.css'), 'utf8')
@@ -30,7 +42,7 @@ describe('no coloured border for focus or selection', () => {
 	it('no rule for a focused or selected state draws an outline, ring shadow or border colour', () => {
 		const offenders: string[] = []
 		for (const path of css) {
-			const text = readFileSync(path, 'utf8')
+			const text = withoutSystemFocus(readFileSync(path, 'utf8'))
 			for (const rule of text.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
 				const selector = (rule[1] ?? '').split(/;|\*\//).pop() ?? ''
 				const body = rule[2] ?? ''
@@ -44,6 +56,13 @@ describe('no coloured border for focus or selection', () => {
 			}
 		}
 		expect(offenders).toEqual([])
+	})
+
+	it('leaves out only the system focus colour, and only under forced colours', () => {
+		const forced = (body: string) => `@media (forced-colors: active) {\n\ta:focus {\n\t\t${body}\n\t}\n}`
+		expect(withoutSystemFocus(forced('outline: 2px solid Highlight;'))).not.toContain('outline')
+		expect(withoutSystemFocus(forced('outline: 2px solid var(--primary);'))).toContain('outline')
+		expect(withoutSystemFocus('a:focus {\n\toutline: 2px solid Highlight;\n}')).toContain('outline')
 	})
 
 	it('no stylesheet uses a ring token', () => {
