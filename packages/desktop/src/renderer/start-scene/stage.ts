@@ -3,15 +3,15 @@
  * place around the words, the clock and every rule about when nothing moves. A scene only draws.
  *
  * `words()` gives every readable or pressable thing on the first screen in pane pixels. The stage
- * rebuilds by itself on a new size, theme, screen density or motion setting; `hold(true)` while
- * settings cover the screen or the pane is not the one in front; `reflow()` when the words move
- * inside a pane of the same size; `release()` to stop and leave the picture standing (it goes away
- * with the heading), `destroy()` to take it down.
+ * rebuilds by itself on a new size, theme or screen density; `hold(true)` while the pane is not the
+ * one in front, so its picture stands; `cover(true)` while nothing of it is seen, so nothing is
+ * worked on; `reflow()` when the words move inside a pane of the same size; `release()` to stop and
+ * leave the picture standing (it goes away with the heading), `destroy()` to take it down.
  */
 import { reducedMotion } from '../motion-setting.js'
 import { createClock } from './clock.js'
 import { clamp, fract, sequence, smooth } from './ink.js'
-import { type Word, measure } from './measure.js'
+import { type Span, type Word, measure } from './measure.js'
 import type { Draw, GroundPen, Pen, Place, Scene } from './pen.js'
 
 const MAX_DPR = 2
@@ -154,10 +154,14 @@ function softenBank(
 }
 
 export interface MountOptions {
-	/** Start held: the pane is covered or not the one in front. */
+	/** Start held: the pane is not the one in front, so its picture stands. */
 	held?: boolean
+	/** Start covered: nothing is drawn until the pane is seen. */
+	covered?: boolean
 	/** Draw this moment and stand still (pictures and tests). */
 	freeze?: number
+	/** Where the pane stands among the first screens beside it. */
+	span?: () => Span | undefined
 }
 
 export function mountScene(
@@ -171,42 +175,61 @@ export function mountScene(
 	const forced = window.matchMedia('(forced-colors: active)')
 	let draw: Draw | undefined
 	let env: Place | undefined
-	let layers: HTMLCanvasElement[] = []
+	/** The canvases of the standing picture, and where each was made to stand. */
+	let layers: { canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number }[] = []
+	/** The size of the pane the standing picture was made for. */
+	let built: { w: number; h: number } | undefined
 	let held = options.held ?? false
-	let later: ReturnType<typeof setTimeout> | undefined
-	let colored = ''
+	let covered = options.covered ?? false
+	let offscreen = false
+	/** The standing picture, if any, is not the one to show any more. */
+	let stale = true
+	let resizing: ReturnType<typeof setTimeout> | undefined
+	let settling: ReturnType<typeof setTimeout> | undefined
+	let paper = ''
+	let accent = ''
 	let composed = ''
 	let density: MediaQueryList | undefined
 	let released = false
 	let painted = false
-	const clock = createClock(scene.fps, (t) => draw?.(t))
+	// Where less motion is asked for from the start, the one picture is the scene's own still moment;
+	// asked for later, the picture stands as it is.
+	const clock = createClock(scene.fps, (t) => draw?.(t), motion?.matches ? scene.still : 0)
 
 	host.setAttribute('aria-hidden', 'true')
 	host.inert = true
 
-	// The app's own setting decides, and `system` (no attribute) asks the device.
-	const stillness = () => options.freeze ?? (motion?.matches ? scene.still : undefined)
 	const inFront = () => !root.hasAttribute('data-window-inactive')
-	const colorKey = (colors: Colors) => [colors.paper, colors.ink, colors.light].join('|')
-	const wordsKey = (list: Word[]) =>
-		list.map((w) => [w.kind, w.x, w.y, w.w, w.h].map(String).join(',')).join(';')
+	const seen = () => !covered && !offscreen && !document.hidden
+	const paperKey = (colors: Colors) => [colors.paper, colors.ink].join('|')
+	const composedKey = (list: Word[], span: Span | undefined) =>
+		[
+			...list.map((w) => [w.kind, w.x, w.y, w.w, w.h].map(String).join(',')),
+			span ? `${span.width},${span.origin}` : '',
+		].join(';')
 
 	function build() {
 		const width = host.clientWidth
 		const height = host.clientHeight
 		draw = undefined
 		env = undefined
+		built = undefined
 		painted = false
 		layers = []
 		host.style.clipPath = ''
 		host.replaceChildren()
 		if (!width || !height || forced.matches) return
 		const colors = readColors(host)
-		colored = colorKey(colors)
+		paper = paperKey(colors)
+		accent = colors.light
 		const read = words()
-		composed = wordsKey(read)
+		const span = options.span?.()
+		composed = composedKey(read, span)
 		const D = Math.min(MAX_DPR, window.devicePixelRatio || 1)
-		const m = measure(scene, width, height, read)
+		const m = measure(scene, width, height, read, span)
+		// The part of the scene's width that this pane shows.
+		const from = m.origin
+		const to = m.origin + m.viewWidth
 		const glass = scene.look === 'glass'
 		const opacity = colors.dark ? GLASS.dark : GLASS.light
 		const strength = colors.dark ? INK.dark : INK.light
@@ -230,22 +253,18 @@ export function mountScene(
 		): Pen {
 			// The opaque snow field covers CSS pixels; all fine line work keeps the native resolution.
 			const ratio = opaque ? 1 : D
-			const x0 = Math.max(0, Math.floor(x))
+			const x0 = Math.max(from, Math.floor(x))
 			const y0 = Math.max(0, Math.floor(y), glass ? Math.ceil(m.top) : 0)
-			const wide = Math.max(1, Math.min(width, Math.ceil(x + w)) - x0)
+			const wide = Math.max(1, Math.min(to, Math.ceil(x + w)) - x0)
 			const high = Math.max(1, Math.min(height, Math.ceil(y + h)) - y0)
 			const canvas = document.createElement('canvas')
 			canvas.width = Math.ceil(wide * ratio)
 			canvas.height = Math.ceil(high * ratio)
-			// What reaches the bottom stays on it while the pane is being resized.
-			const edge =
-				y0 + high >= height && y0 > height * 0.4
-					? `bottom:${height - y0 - canvas.height / ratio}px`
-					: `top:${y0}px`
 			const shade = glass ? (opaque ? 1 : opacity * alpha) : alpha
-			canvas.style.cssText = `position:absolute;display:block;left:${x0}px;${edge};width:${canvas.width / ratio}px;height:${canvas.height / ratio}px;opacity:${shade}`
+			const box = { x: x0 - from, y: y0, w: canvas.width / ratio, h: canvas.height / ratio }
+			canvas.style.cssText = `position:absolute;display:block;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;opacity:${shade}`
 			fragment.append(canvas)
-			layers.push(canvas)
+			layers.push({ canvas, ...box })
 			// A layer painted once keeps no live drawing surface: it is handed over as a finished picture.
 			const cache =
 				once && typeof OffscreenCanvas !== 'undefined' ? canvas.getContext('bitmaprenderer') : null
@@ -254,7 +273,8 @@ export function mountScene(
 				publishers.push(() => cache.transferFromImageBitmap(surface.transferToImageBitmap()))
 			const c = surface.getContext('2d', {
 				alpha: !opaque,
-			}) as CanvasRenderingContext2D
+			}) as CanvasRenderingContext2D | null
+			if (!c) throw new Error('No drawing surface.')
 			if (opaque) {
 				c.fillStyle = colors.paper
 				c.fillRect(0, 0, canvas.width, canvas.height)
@@ -262,7 +282,7 @@ export function mountScene(
 			c.setTransform(ratio, 0, 0, ratio, -x0 * ratio, -y0 * ratio)
 			if (!glass) {
 				c.beginPath()
-				c.rect(0, m.header, width, height)
+				c.rect(0, m.header, m.W, height)
 				c.clip()
 			}
 			const { left, right, upper, lower } = m.safe
@@ -276,7 +296,7 @@ export function mountScene(
 				y0 + high > upper
 			) {
 				c.beginPath()
-				c.rect(-2, -2, width + 4, height + 4)
+				c.rect(from - 2, -2, m.viewWidth + 4, height + 4)
 				c.rect(left - 1, upper - 1, right - left + 2, lower - upper + 2)
 				c.clip('evenodd')
 			}
@@ -323,11 +343,11 @@ export function mountScene(
 		/** The landscape along the bottom, as deep as there is room. */
 		function ground(units: number, alpha = 1): GroundPen {
 			const edge = height - m.B
-			const pen = plate(0, edge, width, m.B, alpha)
+			const pen = plate(0, edge, m.W, m.B, alpha)
 			const scaled = (d: string) => {
 				const result = new Path2D()
 				result.addPath(new Path2D(d), {
-					a: width / 1000,
+					a: m.W / 1000,
 					d: m.B / units,
 					f: edge,
 				})
@@ -362,7 +382,7 @@ export function mountScene(
 			mask.addColorStop(0.52, 'rgba(0,0,0,0.31)')
 			mask.addColorStop(1, 'transparent')
 			c.fillStyle = mask
-			c.fillRect(0, edge - 1, width, ease + 2)
+			c.fillRect(0, edge - 1, m.W, ease + 2)
 			c.restore()
 		}
 
@@ -378,7 +398,7 @@ export function mountScene(
 			opacity,
 			R,
 			X: (i) => fract(0.618033989 * (i + 1) + 0.13 * scene.seed + 0.037 * R(i, 0)),
-			inView: (x, w) => x < width && x + w > 0,
+			inView: (x, w) => x < to && x + w > from,
 			layer: (x, y, w, h, alpha = 1, opaque = false) => canvasPen(x, y, w, h, alpha, opaque, false),
 			plate,
 			ground,
@@ -389,30 +409,63 @@ export function mountScene(
 		if (!glass) softenRing(still, m.safe, width, height)
 		for (const publish of publishers) publish()
 		host.append(fragment)
+		built = { w: width, h: height }
 	}
 
-	// Stop the clock, then start it again only if something may move. A new picture is painted once
-	// even while nothing may.
+	function compose() {
+		stale = false
+		try {
+			build()
+		} catch {
+			// No memory for the surfaces: the screen stays empty until something changes its size.
+			draw = undefined
+			env = undefined
+			layers = []
+			host.replaceChildren()
+		}
+	}
+
+	// Stop the clock, then start it again only if something may move. A picture that is seen is made
+	// and painted once even while nothing may; one that is not seen waits.
 	function update() {
 		clock.stop()
-		if (released || !draw) return
-		const at = stillness()
-		const seen = !held && !document.hidden && inFront()
-		if (!seen && painted) return
-		painted = true
-		draw(at ?? clock.time())
-		if (seen && at === undefined) clock.start()
+		if (released || !seen()) return
+		if (stale) compose()
+		if (!draw) return
+		if (!painted) {
+			painted = true
+			draw(options.freeze ?? clock.time())
+		}
+		if (!held && inFront() && options.freeze === undefined && !motion?.matches) clock.start()
 	}
 
+	function cancel() {
+		clearTimeout(resizing)
+		clearTimeout(settling)
+		resizing = undefined
+		settling = undefined
+	}
 	function rebuild() {
-		clearTimeout(later)
-		later = undefined
+		cancel()
 		if (released) return
-		build()
+		stale = true
 		update()
 	}
-	// Cut the new place of the words out of the picture that stands. It costs nothing, so it happens
-	// with every change, ahead of the new picture.
+	// Until the new picture is there, the standing one is stretched to the pane.
+	function fit() {
+		if (!built) return
+		const sx = host.clientWidth / built.w
+		const sy = host.clientHeight / built.h
+		for (const { canvas, x, y, w, h } of layers)
+			Object.assign(canvas.style, {
+				left: `${x * sx}px`,
+				top: `${y * sy}px`,
+				width: `${w * sx}px`,
+				height: `${h * sy}px`,
+			})
+	}
+	// Cut the new place of the words, and the top bar, out of the picture that stands. It costs
+	// nothing, so it happens with every change, ahead of the new picture.
 	function uncover() {
 		// Tight to the words: the straight edge of this cut shows only where a mark would have run
 		// into them.
@@ -422,53 +475,78 @@ export function mountScene(
 		const right = Math.max(...column.map((r) => r.x + r.w))
 		const upper = Math.min(...column.map((r) => r.y))
 		const lower = Math.max(...column.map((r) => r.y + r.h))
-		host.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left}px ${upper}px, ${right}px ${upper}px, ${right}px ${lower}px, ${left}px ${lower}px, ${left}px ${upper}px)`
+		const bar = env?.header ?? 0
+		host.style.clipPath = `polygon(evenodd, 0 ${bar}px, 100% ${bar}px, 100% 100%, 0 100%, 0 ${bar}px, ${left}px ${upper}px, ${right}px ${upper}px, ${right}px ${lower}px, ${left}px ${lower}px, ${left}px ${upper}px)`
 	}
-	// A new picture costs tens of milliseconds, so none is composed while an edge is being dragged:
-	// the standing one stays on its bottom edge, cut away from the words, until the size has rested.
-	function soon(wait: number) {
-		clearTimeout(later)
-		later = setTimeout(rebuild, wait)
+	function reflow() {
+		if (released || composedKey(words(), options.span?.()) === composed) return
+		uncover()
+		// A new size is already on its way, and takes the words as they are then.
+		if (resizing !== undefined) return
+		clearTimeout(settling)
+		settling = setTimeout(rebuild, 500)
 	}
 
 	const sizes = new ResizeObserver(() => {
-		if (env && env.W === host.clientWidth && env.H === host.clientHeight) return
+		const width = host.clientWidth
+		const height = host.clientHeight
+		// Nothing of it is laid out: the picture waits as it is.
+		if (!width || !height) return
+		if (built?.w === width && built.h === height) {
+			// Back at the size the picture was made for.
+			if (resizing === undefined) return
+			clearTimeout(resizing)
+			resizing = undefined
+			fit()
+			host.style.clipPath = ''
+			return reflow()
+		}
+		fit()
 		uncover()
-		soon(200)
+		// Not put off by the next step of a drag: a new picture every so often until the size rests.
+		resizing ??= setTimeout(rebuild, 150)
 	})
 	const looks = new MutationObserver((changes) => {
-		// A new theme needs a new picture. Losing the front greys the accent and only stops the clock.
-		if (
-			inFront() &&
-			env &&
-			changes.some((c) => c.attributeName !== 'data-motion') &&
-			colorKey(readColors(host)) !== colored
-		)
-			return rebuild()
+		// A new theme needs a new picture, in front or not: the old one stands on the old paper. Only
+		// the accent waits, as losing the front greys it.
+		if (built && !stale && changes.some((c) => c.attributeName !== 'data-motion')) {
+			const colors = readColors(host)
+			if (paperKey(colors) !== paper || (inFront() && colors.light !== accent)) return rebuild()
+		}
 		update()
 	})
 	looks.observe(root, {
 		attributes: true,
 		attributeFilter: ['class', 'style', 'data-motion', 'data-window-inactive'],
 	})
+	// A workspace wider than its window scrolls a pane out of sight.
+	const sight =
+		typeof IntersectionObserver === 'undefined'
+			? undefined
+			: new IntersectionObserver((entries) => {
+					offscreen = entries.at(-1)?.isIntersecting === false
+					update()
+				})
 	function screenChanged() {
 		density?.removeEventListener('change', screenChanged)
 		density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
 		density.addEventListener('change', screenChanged)
-		if (env) rebuild()
+		if (built) rebuild()
 	}
 	screenChanged()
 	document.addEventListener('visibilitychange', update)
 	motion?.addEventListener('change', update)
 	forced.addEventListener('change', rebuild)
-	rebuild()
+	update()
 	sizes.observe(host)
+	sight?.observe(host)
 
 	function release() {
 		released = true
 		clock.stop()
-		clearTimeout(later)
+		cancel()
 		sizes.disconnect()
+		sight?.disconnect()
 		looks.disconnect()
 		density?.removeEventListener('change', screenChanged)
 		document.removeEventListener('visibilitychange', update)
@@ -477,21 +555,23 @@ export function mountScene(
 	}
 
 	return {
-		/** Settings cover the screen, or the first screen is not the one in front. */
+		/** Another pane is the one in front: the picture stands. */
 		hold(value: boolean) {
 			if (held === value) return
 			held = value
 			update()
 		},
-		/** The words moved without the pane changing size: a grown draft, a notice. */
-		reflow() {
-			if (released || wordsKey(words()) === composed) return
-			uncover()
-			soon(500)
+		/** Settings or a side pane cover the screen: nothing is worked on until it is seen. */
+		cover(value: boolean) {
+			if (covered === value) return
+			covered = value
+			update()
 		},
+		/** The words moved without the pane changing size: a grown draft, a notice. */
+		reflow,
 		running: clock.running,
 		env: () => env,
-		canvases: () => layers,
+		canvases: () => layers.map((layer) => layer.canvas),
 		release,
 		destroy() {
 			release()

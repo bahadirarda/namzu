@@ -13,12 +13,22 @@ export interface Word {
 	/** `dock`: the height under the box, where its row is. */
 	row?: number
 	/** `ideas`: the size of each, and the gaps between them. */
-	ideas?: {
-		widths: number[]
-		height: number
-		columnGap: number
-		rowGap: number
-	}
+	ideas?: IdeaSizes
+	/** `ideas`: the same of the first screens beside this one, so their grounds meet. */
+	beside?: IdeaSizes[]
+}
+
+export interface IdeaSizes {
+	widths: number[]
+	height: number
+	columnGap: number
+	rowGap: number
+}
+
+/** The first screens standing side by side: the width of all of them and where this one begins. */
+export interface Span {
+	width: number
+	origin: number
 }
 
 export function measure(
@@ -26,8 +36,12 @@ export function measure(
 	width: number,
 	height: number,
 	words: Word[],
+	span?: Span,
 ): Measures {
 	const glass = scene.look === 'glass'
+	// Side by side, a `glass` scene is one picture across the row and each pane a window onto it.
+	const whole = glass ? Math.max(width, span?.width ?? width) : width
+	const origin = whole > width ? (span?.origin ?? 0) : 0
 	const header = Math.max(36, ...words.filter((r) => r.kind === 'title').map((r) => r.y + r.h))
 	const column = words.filter((r) => r.kind !== 'title' && r.w > 0 && r.h > 0)
 	const px = clamp(width * 0.029, 12, 50)
@@ -52,9 +66,14 @@ export function measure(
 			bottom += reserve
 		}
 		if (glass && word.kind === 'ideas' && word.ideas) {
-			const { widths, height: one, columnGap, rowGap } = word.ideas
 			let tall = width < 300 ? 112 : 0
-			if (width >= 300 && widths.length) {
+			// Project ideas wrap a little earlier than the others: side by side, both sides take the
+			// longer set.
+			for (const { widths, height: one, columnGap, rowGap } of [
+				word.ideas,
+				...(word.beside ?? []),
+			]) {
+				if (width < 300 || !widths.length) continue
 				const sum = widths.reduce((total, w) => total + w + columnGap, -columnGap)
 				const pair = sum - Math.max(widths[0], widths[widths.length - 1]) - columnGap
 				const line = one + rowGap
@@ -78,18 +97,18 @@ export function measure(
 	}
 	if (glass) upper = Math.min(upper, height / 2 - 112 - py + 16 * compact)
 	const top = header + (glass ? 16 : 8)
-	const u = clamp(Math.sqrt(Math.min(width / 1000, height / 900)), 0.65, 1.3)
+	const u = clamp(Math.sqrt(Math.min(whole / 1000, height / 900)), 0.65, 1.3)
 	// On a letterbox-shaped pane the sides have their own headroom.
 	const wide = glass
 		? smooth((Math.min(left, width - right) / width - 0.19) / 0.118) *
 			smooth((width / height - 1.85) / 2.5)
 		: 0
-	const clearance = smooth((left - width * 0.255) / (112 * u))
+	const clearance = smooth((left - whole * 0.255) / (112 * u))
 	const sky = Math.max(0, upper - top, wide * height * 0.3 * clearance)
 	const lift = 1 + wide * (scene.sideLift ?? 0)
 	const B = Math.max(
 		0,
-		Math.min(height * 0.29 * lift, width * 0.46, 384, (height - lower) * 0.975 * lift),
+		Math.min(height * 0.29 * lift, whole * 0.46, 384, (height - lower) * 0.975 * lift),
 	)
 	const feather = {
 		side: clamp(width * 0.079, 24, 132),
@@ -97,9 +116,9 @@ export function measure(
 		bank: clamp((height - lower) * 0.28, 10, 90),
 	}
 	function fade(x: number, y: number, r = 0) {
-		const dx = Math.max(0, left - x - r, x - right - r)
+		const dx = Math.max(0, origin + left - x - r, x - origin - right - r)
 		const dy = Math.max(0, upper - y - r, y - lower - r)
-		const shoulder = clamp(Math.abs(x / width - 0.5) * 2)
+		const shoulder = clamp(Math.abs((x - origin) / width - 0.5) * 2)
 		const fy = (y < upper ? feather.sky : feather.bank) * (1.3 - 0.65 * shoulder)
 		return (
 			smooth(Math.hypot(dx / feather.side, dy / fy)) *
@@ -107,8 +126,10 @@ export function measure(
 		)
 	}
 	return {
-		W: width,
+		W: whole,
 		H: height,
+		origin,
+		viewWidth: width,
 		u,
 		s: Math.min(u, B / 126),
 		B,
@@ -116,7 +137,7 @@ export function measure(
 		sky,
 		detail: smooth((B - 53) / 96),
 		header,
-		safe: { left, right, upper, lower },
+		safe: { left: origin + left, right: origin + right, upper, lower },
 		fade,
 	}
 }

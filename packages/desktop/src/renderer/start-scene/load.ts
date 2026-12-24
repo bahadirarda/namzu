@@ -14,12 +14,16 @@ export const SCENES: Record<SceneName, () => Promise<{ default: Scene }>> = {
 	exposure: () => import('./exposure.js'),
 }
 
-export type MountLoaded = (pane: HTMLElement, host: HTMLElement, held: boolean) => MountedScene
+export type MountLoaded = (
+	pane: HTMLElement,
+	host: HTMLElement,
+	state: { held: boolean; covered: boolean },
+) => MountedScene
 
 export async function loadScene(name: SceneName): Promise<MountLoaded> {
 	const [{ mountStartScene }, { default: scene }] = await Promise.all([
 		import('./mount.js'),
 		SCENES[name](),
 	])
-	return (pane, host, held) => mountStartScene(pane, host, scene, held)
+	return (pane, host, state) => mountStartScene(pane, host, scene, state)
 }

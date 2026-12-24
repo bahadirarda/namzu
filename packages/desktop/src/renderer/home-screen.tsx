@@ -196,14 +196,17 @@ function fadingCopy(node: HTMLElement) {
 
 /** The drawing behind the first screen goes away with the heading: it is put, where it stands, into
  * the surface that fades. */
-function takeScene(root: HTMLElement, surface: HTMLElement) {
+export function takeScene(root: HTMLElement, surface: HTMLElement) {
 	const pane = root.closest<HTMLElement>('.workspace')
 	const scene = pane?.querySelector<HTMLElement>(':scope > .start-scene')
 	if (!pane || !scene) return
 	const above = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
 	const { offsetWidth: width, offsetHeight: height } = scene
+	// Sent while it was still arriving, it fades from where it had got to, not from full strength.
+	const { opacity } = getComputedStyle(scene)
 	scene.dataset.leaving = ''
 	Object.assign(scene.style, {
+		opacity,
 		top: `${-above}px`,
 		left: '0',
 		right: 'auto',

@@ -16,12 +16,17 @@
 .workspace > .start-scene ~ :is(.topbar, .connection-error) {
 	position: relative;
 }
-/* A failure said under the box stands on its own paper, not on the drawing. */
-.workspace > .start-scene ~ .chat-stage > .inline-error {
+/* A failure or a notice outside the first screen's column stands on its own paper. */
+.workspace > .start-scene ~ .chat-stage :is(.inline-error, [data-provider-dropped]) {
 	background: var(--background);
 }
-/* Carried off with the heading by the first message: it does not arrive again. */
-.start-scene[data-leaving] {
+/* A side pane that takes the conversation's place takes the drawing's too. */
+.workspace[data-session-fill] > .start-scene,
+.workspace:is([data-pane-mode="overlay"], [data-pane-mode="maximised"]) > .start-scene {
+	visibility: hidden;
+}
+/* It arrives once; carried off with the heading by the first message, it does not arrive again. */
+.start-scene:is([data-arrived], [data-leaving]) {
 	animation: none;
 }
 @keyframes start-scene-arrive {

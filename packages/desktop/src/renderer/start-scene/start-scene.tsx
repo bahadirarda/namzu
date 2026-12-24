@@ -19,13 +19,14 @@ export function StartScene({
 	scene,
 	shown,
 	held,
+	covered,
 }: StartSceneState & { pane: RefObject<HTMLElement | null> }) {
 	const control = useRef<ReturnType<typeof createStartScene>>(undefined)
 	const apply = () => {
 		const node = pane.current
 		if (!node) return
 		control.current ??= createStartScene(node)
-		control.current.set({ scene, shown, held })
+		control.current.set({ scene, shown, held, covered })
 	}
 	useLayoutEffect(apply)
 	// The pane's element is not set yet during the very first commit.

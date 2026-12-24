@@ -3,6 +3,7 @@
  * the choice is Off, the first screen is not shown or the system forces its own colours.
  */
 import type { HomeScene } from '../../shared/settings-protocol.js'
+import { reducedMotion } from '../motion-setting.js'
 import { type MountLoaded, type SceneName, loadScene } from './load.js'
 import type { MountedScene } from './mount.js'
 
@@ -10,8 +11,10 @@ export interface StartSceneState {
 	scene: HomeScene
 	/** The pane shows its first screen. */
 	shown: boolean
-	/** Settings cover it, or another pane is the one in front: the picture stands. */
+	/** Another pane is the one in front, or this one is moving: the picture stands. */
 	held: boolean
+	/** Settings or a side pane cover it: nothing is worked on until it is seen again. */
+	covered: boolean
 }
 
 export function createStartScene(
@@ -25,8 +28,11 @@ export function createStartScene(
 	let mounted: MountedScene | undefined
 	let frame: number | undefined
 	let timer: ReturnType<typeof setTimeout> | undefined
+	// Every clearing begins a new one: a scene asked for before it is not put up after it.
+	let turn = 0
 
 	function clear() {
+		turn++
 		wanted = undefined
 		if (frame !== undefined) cancelAnimationFrame(frame)
 		clearTimeout(timer)
@@ -39,17 +45,25 @@ export function createStartScene(
 	}
 
 	function stand(name: SceneName) {
+		const asked = turn
 		void load(name).then(
 			(mount) => {
-				if (wanted !== name || !state) return
-				host = document.createElement('div')
-				host.className = 'start-scene'
-				pane.prepend(host)
-				mounted = mount(pane, host, state.held)
+				if (asked !== turn || !state) return
+				const node = document.createElement('div')
+				node.className = 'start-scene'
+				// It arrives once. A change of the motion setting later must not bring it in again.
+				if (reducedMotion(window)?.matches) node.dataset.arrived = ''
+				else
+					node.addEventListener('animationend', () => {
+						node.dataset.arrived = ''
+					})
+				host = node
+				pane.prepend(node)
+				mounted = mount(pane, node, { held: state.held, covered: state.covered })
 			},
 			// The screen stays empty; the next change asks again.
 			() => {
-				if (wanted === name) wanted = undefined
+				if (asked === turn) wanted = undefined
 			},
 		)
 	}
@@ -58,7 +72,10 @@ export function createStartScene(
 		if (!state) return
 		const name = state.shown && state.scene !== 'off' && !forced.matches ? state.scene : undefined
 		if (!name) return clear()
-		if (name === wanted) return mounted?.hold(state.held)
+		if (name === wanted) {
+			mounted?.hold(state.held)
+			return mounted?.cover(state.covered)
+		}
 		clear()
 		wanted = name
 		// After the page's next picture: nothing of a scene stands in the way of the first paint.

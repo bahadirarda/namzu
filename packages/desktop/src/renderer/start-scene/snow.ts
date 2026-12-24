@@ -298,9 +298,9 @@ function create(p: Place): Draw | undefined {
 	const stop = Math.ceil(H - B * 0.08)
 	// For a thin margin the top and bottom canvases already cover all
 	// visible flakes. Avoid advancing two near-empty side strips.
-	const margin = p.safe.left
-	const l = margin < 18 ? 0 : Math.ceil(p.safe.left)
-	const r = margin < 18 ? W : Math.floor(p.safe.right)
+	const margin = p.safe.left - p.origin
+	const l = margin < 18 ? p.origin : Math.ceil(p.safe.left)
+	const r = margin < 18 ? p.origin + p.viewWidth : Math.floor(p.safe.right)
 	type Flake = {
 		x: number
 		y: number
@@ -327,8 +327,8 @@ function create(p: Place): Draw | undefined {
 	}
 	const fields: Field[] = []
 	function field(x0: number, y: number, x1: number, bottom: number) {
-		const x = Math.max(x0, 0)
-		const right = Math.min(x1, W)
+		const x = Math.max(x0, p.origin)
+		const right = Math.min(x1, p.origin + p.viewWidth)
 		if (right <= x || bottom <= y) return
 		fields.push({
 			x,

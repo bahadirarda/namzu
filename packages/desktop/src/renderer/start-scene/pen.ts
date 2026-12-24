@@ -21,8 +21,12 @@ export interface GroundPen extends Pen {
 
 /** The measures a scene composes with, from the pane's size and where the words are. */
 export interface Measures {
+	/** The width the scene is composed over: the pane's, or that of the first screens in a row. */
 	W: number
 	H: number
+	/** Where this pane begins in `W`, and how wide it is. */
+	origin: number
+	viewWidth: number
 	u: number
 	s: number
 	/** How deep the landscape at the bottom may be. */

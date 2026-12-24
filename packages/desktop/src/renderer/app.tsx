@@ -14584,9 +14584,13 @@ export function App({
 							{/* After the composer: a first message takes the drawing with the heading first. */}
 							<StartScene
 								pane={paneRoot}
-								scene={desktopSettings.settings?.homeScene ?? bootHomeScene()}
+								// Before main answers, what it handed this page at the launch says which.
+								scene={
+									desktopSettings.settings?.homeScene ?? seed?.settings.homeScene ?? bootHomeScene()
+								}
 								shown={emptyStage && !pageOpen && !palsPage && !computerPage && !newProjectOpen}
-								held={settingsOpen || !focused || frozen}
+								held={!focused || frozen}
+								covered={settingsOpen || paneHidesChat}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">

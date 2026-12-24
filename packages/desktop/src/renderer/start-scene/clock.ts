@@ -1,7 +1,7 @@
 /** A clock that moves only while it runs; between two pictures it waits on a timer. */
-export function createClock(fps: number, paint: (t: number) => void) {
+export function createClock(fps: number, paint: (t: number) => void, from = 0) {
 	const interval = 1000 / Math.min(30, fps)
-	let time = 0
+	let time = from
 	let last = 0
 	let timer: ReturnType<typeof setTimeout> | undefined
 	let frame: number | undefined
@@ -39,7 +39,7 @@ export function createClock(fps: number, paint: (t: number) => void) {
 		},
 		stop,
 		running: () => timer !== undefined || frame !== undefined,
-		/** Seconds this clock has run. */
+		/** The moment the scene has reached, in seconds. */
 		time: () => time,
 	}
 }
