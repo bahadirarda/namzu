@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
 	ACP_ERROR_CODES,
@@ -16,9 +16,10 @@ import { fixtureId } from '../../../test-support/ids.js'
 import { testToolset } from '../../../test-support/toolset.js'
 import { ToolManager } from '../../../toolsets/manager.js'
 import type { MCPJsonRpcMessage, MCPTransport } from '../../../types/connector/mcp.js'
+import { keepsCommands } from '../../../types/session/cancel-cause.js'
 import type { SessionEvent } from '../../../types/session/events.js'
 import { TurnInProgressError } from '../../../types/session/turn.js'
-import { ACPServer, type AcpAgentGateway } from '../server.js'
+import { ACPServer, type ACPServerOptions, type AcpAgentGateway } from '../server.js'
 
 /**
  * The wire surface an editor or an orchestrator drives.
@@ -67,6 +68,9 @@ function build(
 		supportsPromptAttachments?: boolean
 		supportsPromptOptions?: boolean
 		supportsPromptPasted?: boolean
+		supportsPromptCommands?: boolean
+		supportsPromptReplaces?: boolean
+		extensions?: (server: () => ACPServer) => ACPServerOptions['extensions']
 		promptPermissionModes?: readonly ('bypass' | 'classify')[]
 	} = {},
 ) {
@@ -74,10 +78,13 @@ function build(
 	const gateway: AcpAgentGateway = {
 		prompt: over.gateway?.prompt ?? (async () => ({ stopReason: 'end_turn' })),
 	}
-	const server = new ACPServer({
+	const server: ACPServer = new ACPServer({
 		supportsPromptAttachments: over.supportsPromptAttachments,
 		supportsPromptOptions: over.supportsPromptOptions,
 		supportsPromptPasted: over.supportsPromptPasted,
+		supportsPromptCommands: over.supportsPromptCommands,
+		supportsPromptReplaces: over.supportsPromptReplaces,
+		...(over.extensions ? { extensions: over.extensions(() => server) } : {}),
 		promptPermissionModes: over.promptPermissionModes,
 		transport: wire.transport,
 		gateway,
@@ -781,6 +788,72 @@ describe('session/cancel', () => {
 		// Preparation emitted no runtime events: the response still carries
 		// cancellation, without manufacturing an answer or a reasoning block.
 		expect(fixture.sent.filter((frame) => frame.method === 'session/update')).toEqual([])
+	})
+})
+
+describe('a cancel that says more, or comes early', () => {
+	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
+
+	it.each([
+		{ keepCommands: true, kept: true },
+		{ keepCommands: undefined, kept: false },
+	])('marks the abort only when the commands are to carry on ($kept)', async (row) => {
+		let seen: AbortSignal | undefined
+		const fixture = build({
+			gateway: {
+				prompt: async ({ signal }) => {
+					seen = signal
+					await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+					return { stopReason: 'cancelled' }
+				},
+			},
+		})
+		await handshake(fixture)
+		fixture.deliver({
+			jsonrpc: '2.0',
+			id: 3,
+			method: 'session/prompt',
+			params: { sessionId, prompt: 'go' },
+		})
+		await settle()
+		fixture.deliver({
+			jsonrpc: '2.0',
+			id: 4,
+			method: 'session/cancel',
+			params: { sessionId, ...(row.keepCommands ? { keepCommands: true } : {}) },
+		})
+		await settle()
+		expect(keepsCommands(seen?.reason)).toBe(row.kept)
+		expect((seen?.reason as Error).name).toBe('AbortError')
+	})
+
+	it('stops a host request that had not started its turn yet, and not the next one', async () => {
+		const looking = deferred<void>()
+		const run = vi.fn(async () => ({ stopReason: 'end_turn' }))
+		const fixture = build({
+			extensions: (server) => ({
+				'namzu/run': async () => {
+					await looking.promise
+					return server().runHostPrompt(sessionId, undefined, run)
+				},
+			}),
+		})
+		await handshake(fixture)
+		fixture.deliver({ jsonrpc: '2.0', id: 3, method: 'namzu/run', params: {} })
+		await settle()
+		fixture.deliver({ jsonrpc: '2.0', id: 4, method: 'session/cancel', params: { sessionId } })
+		await settle()
+		looking.resolve()
+		await settle()
+		expect(fixture.sent.find((m) => m.id === 3)?.result).toEqual({
+			stopReason: 'cancelled',
+			reason: 'cancelled',
+		})
+		expect(run).not.toHaveBeenCalled()
+
+		fixture.deliver({ jsonrpc: '2.0', id: 5, method: 'namzu/run', params: {} })
+		await settle()
+		expect(run).toHaveBeenCalledOnce()
 	})
 })
 
@@ -2329,5 +2402,127 @@ describe('a failure the host gives a stable code', () => {
 			await settle()
 			expect(fixture.sent.find((frame) => frame.id === 3)?.error).not.toHaveProperty('data')
 		}
+	})
+})
+
+describe('a question asked outside a prompt', () => {
+	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
+	const request = {
+		sessionId,
+		toolCalls: [{ id: 'c', name: 'bash', input: { command: 'ls' }, isDestructive: false }],
+	}
+	const asks = (fixture: ReturnType<typeof build>) =>
+		fixture.sent.filter((frame) => frame.method === 'session/request_permission')
+
+	it('does not let its approve_all answer the next question of the session', async () => {
+		const fixture = build()
+		await handshake(fixture)
+		for (const round of [1, 2]) {
+			const answered = fixture.server.askSessionPermission(request)
+			await settle()
+			expect(asks(fixture)).toHaveLength(round)
+			fixture.deliver({
+				jsonrpc: '2.0',
+				id: asks(fixture)[round - 1]?.id,
+				result: { outcome: 'approve_all' },
+			})
+			await expect(answered).resolves.toEqual({ kind: 'approve_all' })
+		}
+	})
+
+	it('hands a yes for this request only to the gateway as such', async () => {
+		const fixture = build()
+		await handshake(fixture)
+		const answered = fixture.server.askSessionPermission(request)
+		await settle()
+		fixture.deliver({
+			jsonrpc: '2.0',
+			id: asks(fixture)[0]?.id,
+			result: { outcome: 'approve', screenOnce: true },
+		})
+		await expect(answered).resolves.toEqual({ kind: 'approve', screenOnce: true })
+	})
+})
+
+describe('why a reply failed, for a log', () => {
+	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
+	const ids = { sessionId: fixtureId.session('failed'), turnId: fixtureId.turn('failed') }
+	const events = [
+		{ type: 'provider_retry', attempt: 1 },
+		{ type: 'provider_retry', attempt: 2 },
+		{
+			type: 'turn_failed',
+			error: 'the service said something private',
+			providerError: { providerId: 'p', kind: 'rate_limit', status: 429 },
+		},
+	].map((event) => ({ ...ids, ...event }) as unknown as SessionEvent)
+	const detail = { code: 'rate_limit', status: 429, retries: 2 }
+
+	it.each(['returns', 'throws'])(
+		'gives code words and numbers when the gateway %s',
+		async (how) => {
+			const fixture = build({
+				gateway: {
+					prompt: async ({ onEvent }) => {
+						for (const event of events) onEvent(event)
+						if (how === 'throws') throw new Error('gave up')
+						return { stopReason: 'error' }
+					},
+				},
+			})
+			await handshake(fixture)
+			fixture.deliver({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'session/prompt',
+				params: { sessionId, prompt: 'x' },
+			})
+			await settle()
+			const reply = fixture.sent.find((frame) => frame.id === 3)
+			const carried =
+				how === 'throws'
+					? (reply?.error?.data as { stopDetail?: unknown }).stopDetail
+					: (reply?.result as { stopDetail?: unknown }).stopDetail
+			expect(carried).toEqual(detail)
+		},
+	)
+})
+
+describe('a command line and a replaced message on a prompt', () => {
+	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
+	const replaces = { ordinal: 0, content: 'before' }
+	const send = async (params: Record<string, unknown>, over: Parameters<typeof build>[0] = {}) => {
+		const prompt = vi.fn<AcpAgentGateway['prompt']>(async () => ({
+			stopReason: 'cancelled',
+			notSent: true,
+		}))
+		const fixture = build({ ...over, gateway: { prompt } })
+		await handshake(fixture)
+		fixture.deliver({
+			jsonrpc: '2.0',
+			id: 3,
+			method: 'session/prompt',
+			params: { sessionId, prompt: '/review this', ...params },
+		})
+		await settle()
+		return { prompt, reply: fixture.sent.find((frame) => frame.id === 3) }
+	}
+	const both = { supportsPromptCommands: true, supportsPromptReplaces: true }
+
+	it('reach a gateway that offers them, and its not-sent answer reaches the client', async () => {
+		const sent = await send({ command: '/review', replaces }, both)
+		expect(sent.prompt.mock.calls[0]?.[0]).toMatchObject({ command: '/review', replaces })
+		expect(sent.reply?.result).toMatchObject({ notSent: true })
+	})
+
+	it.each([
+		['a command for a host that runs none', { command: '/review' }, {}],
+		['a replacement for a host that replaces none', { replaces }, {}],
+		['a command the prompt does not start with', { command: '/other' }, both],
+		['a replacement with no text', { replaces: { ordinal: 0 } }, both],
+	])('refuses %s without starting a turn', async (_name, params, over) => {
+		const sent = await send(params, over)
+		expect(sent.reply?.error).toBeDefined()
+		expect(sent.prompt).not.toHaveBeenCalled()
 	})
 })
