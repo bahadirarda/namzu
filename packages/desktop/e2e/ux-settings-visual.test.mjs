@@ -309,19 +309,18 @@ function updateFlow(name, body) {
 const row = (w, id) => w.page.locator(`#setting-engine-${id}`);
 
 updateFlow(
-	"two updates found together share one toast, and Update keeps the person in Settings with progress on the row",
+	"newer programs found together are not announced, and Update keeps the person in Settings with progress on the row",
 	async (w) => {
 		await openProject(w);
-		// One toast names both programs; neither is stacked unreadably behind the other.
-		const toast = w.page.getByText("Updates available for Codex CLI and Claude Code");
-		await expect(toast).toBeVisible({ timeout: T });
-		await expect(w.page.locator(".toast-root")).toHaveCount(1);
-		await expect(w.page.getByText("Codex CLI 0.162.0 is available")).toHaveCount(0);
-		await shootBoth(w, "updates-one-toast");
-
-		// The toast's action opens Settings ▸ Updates.
-		await w.page.getByRole("button", { name: "Update…" }).first().click();
-		await expect(w.page.getByRole("heading", { level: 1, name: "Desktop app", exact: true })).toBeVisible({ timeout: T });
+		await openSettings(w, "Desktop app");
+		// Both checks have answered once each row names its newer version; neither is told anywhere else.
+		await expect(row(w, "codex-cli")).toContainText("0.154.0 → 0.162.0", { timeout: T });
+		await expect(row(w, "claude-code")).toContainText("2.1.290 → ", { timeout: T });
+		await expect(w.page.locator(".toast-root")).toHaveCount(0);
+		// It is said on each program's own row and nowhere else.
+		await expect(row(w, "codex-cli")).toContainText("Update available");
+		await expect(row(w, "claude-code")).toContainText("Update available");
+		await expect(w.page.getByText(/Updates? available|is available$/)).toHaveCount(2);
 		const text = await pageText(w);
 		// This build has no updater: nothing contradicts that, and no switch controls what cannot happen.
 		await expect(w.page.getByRole("switch", { name: "Download updates automatically" })).toHaveCount(0);
