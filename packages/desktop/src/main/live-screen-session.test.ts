@@ -244,8 +244,9 @@ describe('live turn ownership', () => {
 			if (scenario === 'interrupted') live.interrupt()
 			await finish('activated')
 			expect(host.clickResult.mock.calls.map(([receipt]) => receipt.status)).toEqual(
-				// The app it opened is what the click was for; a stopped click is not sent again.
-				scenario === 'first click' ? ['succeeded'] : [],
+				// The app it opened is what the click was for; a stopped click is not sent again. One that
+				// pointed at the screen as it was before is answered as not made.
+				scenario === 'first click' ? ['succeeded'] : scenario === 'old position' ? ['skipped'] : [],
 			)
 			// One that points at nothing keeps its place however long the task before it took.
 			const runs = scenario === 'fresh' || scenario === 'late'
@@ -833,6 +834,51 @@ describe('live turn ownership', () => {
 				await finish(outcome)
 				await finish(outcome)
 				expect(answers(host)).toEqual([{ ...command, status: 'interrupted', code: 'user_input' }])
+			},
+		)
+
+		it.each(['activated', 'failed', 'unverified', 'outdated'] as const)(
+			'answers a queued click the task before it left unrun, once, and never presses it (%s)',
+			async (outcome) => {
+				const { live, host, finish } = fixture()
+				live.submit('Open an app')
+				const point = {
+					x: 12,
+					y: 42,
+					clickId: 'queued',
+					screenId: 'live',
+					expiresAt: Date.now() + 3000,
+					current: () => true,
+				}
+				expect(live.submit('Click there.', false, point)).toBe(true)
+				await finish(outcome)
+				expect(answers(host)).toEqual([
+					{ sessionId: 'live', commandId: 'queued', status: 'skipped' },
+				])
+				expect(host.run).toHaveBeenCalledOnce()
+			},
+		)
+
+		it.each([
+			['at once', 'failed'],
+			['at once', 'cancelled'],
+			['at once', 'unverified'],
+			['after what waited was given up', 'failed'],
+			['after what waited was given up', 'cancelled'],
+			['after what waited was given up', 'unverified'],
+		] as const)(
+			'answers each command once when Escape is read %s, after a task that %s',
+			async (when, outcome) => {
+				const { live, host, finish } = fixture()
+				live.submit('Open Notes.', false, undefined, command)
+				live.submit('Open Maps.', false, undefined, { ...command, commandId: 'waiting' })
+				const ended = finish(outcome)
+				// At once, what waited is still in its slot; a turn later it has been given up.
+				if (when !== 'at once') await ended
+				live.escape()
+				await ended
+				const ids = answers(host).map((answer) => answer.commandId)
+				expect(ids.sort()).toEqual([command.commandId, 'waiting'].sort())
 			},
 		)
 
