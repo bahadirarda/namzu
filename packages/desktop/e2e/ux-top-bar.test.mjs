@@ -246,6 +246,10 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		await launch(w);
 		await openProjectHome(w);
 		await converse(w, ONE);
+		// The project's own chat opens its side panel, and this window still has it open: start from a shut one.
+		const details = w.page.getByTestId("session-panel-toggle");
+		if ((await details.getAttribute("aria-pressed")) === "true") await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false");
 		await size(w, 560, 480);
 		// Exercise the Windows caption reservation on every host.
 		await w.page.locator("html").evaluate((root) => root.style.setProperty("--frame-controls-inset", "142px"));
