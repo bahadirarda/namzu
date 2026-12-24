@@ -44,7 +44,8 @@ function open(params: Partial<ChatCompletionParams> = {}) {
 		}),
 	)
 	const provider = new ZenProvider(
-		{ apiKey: 'k', protocol: 'chat', timeout: 1000, streamIdleTimeout: 1000 },
+		// Unlike each other, so a test tells which of the two bounds the stream.
+		{ apiKey: 'k', protocol: 'chat', timeout: 500, streamIdleTimeout: 1000 },
 		'zen',
 	)
 	const reply = (async () => {
@@ -80,12 +81,19 @@ describe('a stream bounded by its silence', () => {
 		expect(onStreamActivity).toHaveBeenCalledTimes(4)
 	})
 
-	it('is cut once it goes silent for that long', async () => {
+	it('is cut once it goes silent for that long, counted from the last event', async () => {
 		const stream = open()
+		let settled = false
+		const note = () => {
+			settled = true
+		}
+		void stream.reply.then(note, note)
 		const cut = expect(stream.reply).rejects.toMatchObject({ kind: 'network' })
-		await vi.advanceTimersByTimeAsync(0)
+		await vi.advanceTimersByTimeAsync(800)
 		stream.write(frame({ content: 'a' }))
-		await vi.advanceTimersByTimeAsync(1001)
+		await vi.advanceTimersByTimeAsync(999)
+		expect(settled).toBe(false)
+		await vi.advanceTimersByTimeAsync(2)
 		await cut
 	})
 

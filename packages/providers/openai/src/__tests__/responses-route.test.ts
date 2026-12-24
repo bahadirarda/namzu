@@ -1,5 +1,5 @@
 import type { ChatCompletionParams } from '@namzu/sdk'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
 	OpenAIProvider,
@@ -55,7 +55,12 @@ async function run(provider: OpenAIProvider, params: Partial<ChatCompletionParam
 	}
 }
 
-beforeEach(() => resetLearnedResponsesModels())
+beforeEach(() => {
+	resetLearnedResponsesModels()
+	// A provider given no baseURL reads this, and these cases mean the first-party endpoint.
+	vi.stubEnv('OPENAI_BASE_URL', undefined)
+})
+afterEach(() => vi.unstubAllEnvs())
 
 describe('which models go through Responses', () => {
 	const none = {} as ChatCompletionParams
@@ -215,6 +220,7 @@ describe('the cache key on Chat Completions', () => {
 	])('on %s', async (_where, config, sent) => {
 		const { provider, chat } = rig(config)
 		await run(provider, { model: 'gpt-4o', cacheKey: 'conversation-1' })
+		expect(chat).toHaveBeenCalledTimes(1)
 		expect(chat.mock.calls[0]?.[0].prompt_cache_key).toBe(sent)
 	})
 })
