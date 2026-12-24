@@ -206,3 +206,24 @@ it('gives a failed reply a visible Try again action and explains when it is unav
 		expect(unavailable).not.toContain('message-actions-text')
 	}
 })
+
+it('rings a failure only when it can be tried again', () => {
+	const failures = [describeFailure('openai (HTTP 429) — rate limited.')]
+	const card = /class="turn-recovery" data-card=""/
+	expect(render({ failures, retry, onRetry: () => {} })).toMatch(card)
+	expect(render({ failures, retrySavedMessage: true, onRetry: () => {} })).toMatch(card)
+	const plain = render({ failures })
+	expect(plain).toContain('class="turn-recovery"')
+	expect(plain).not.toContain('data-card')
+})
+
+it('marks the first failure as the headline, and no line after it', () => {
+	const html = render({
+		failures: [describeFailure('openai (HTTP 429) — rate limited.')],
+		retry,
+		repeatsWork: true,
+		onRetry: () => {},
+	})
+	expect(html.match(/data-headline=""/g)).toHaveLength(1)
+	expect(html.indexOf('data-headline')).toBeLessThan(html.indexOf('Trying again sends'))
+})
