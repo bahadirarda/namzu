@@ -326,7 +326,8 @@ interface LiveMemory {
 	 * and drops nothing, and the helper posts nothing more of any other input. */
 	readonly over: AbortController
 	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
-	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
+	 * window's app only. The helper brings an app behind to the front first, as a person's click does, but with
+	 * command held, or where that did not happen, another app stays in front. */
 	clicked?:
 		| {
 				readonly windowId: string
