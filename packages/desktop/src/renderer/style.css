@@ -1510,6 +1510,11 @@ pre {
 	margin-bottom: 0;
 }
 
+/* A rule between parts is a divider like any other, not a line in the text's own colour. */
+.chat-markdown hr {
+	border-top-color: var(--border);
+}
+
 .chat-markdown p,
 .chat-markdown ul,
 .chat-markdown ol,
@@ -1776,7 +1781,9 @@ pre {
 	margin-inline-end: 60px;
 	padding-inline-end: 0;
 }
-.chat-markdown-codeblock-actions > [aria-pressed="true"] {
+/* Wrapping is on unless turned off, so at rest the toggle is as quiet as Copy beside it; what it is
+   set to is filled in under the pointer or the keyboard. */
+.chat-markdown-codeblock-actions > [aria-pressed="true"]:is(:hover, :focus-visible) {
 	background: color-mix(in srgb, var(--foreground) 10%, transparent);
 	color: var(--foreground);
 }

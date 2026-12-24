@@ -317,7 +317,7 @@ const READS: [string, string, string, string][] = [
 	[
 		'transcript-rhythm.css',
 		'.normal-transcript .chat-markdown :not(pre) > code',
-		'min-height',
+		'line-height',
 		'--turn-code-height',
 	],
 	[
@@ -462,7 +462,9 @@ describe('the work line in a narrow pane', () => {
 				(d) =>
 					d.file === 'turn-outcome-line.css' && d.selector === '.activity-flags' && d.prop === prop,
 			)?.value
-		expect(flags('flex')).toBe('none')
-		expect(flags('max-width')).toBe('50%')
+		// The words shrink first; the flags only then, into lines of their own, never under a word.
+		expect(flags('flex')).toBe('0 1 auto')
+		expect(flags('min-width')).toBe('min-content')
+		expect(flags('max-width')).toBeUndefined()
 	})
 })

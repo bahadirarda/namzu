@@ -354,18 +354,25 @@
 	.tool-arguments {
 		grid-template-columns: minmax(0, 1fr);
 	}
+	/* In one column a name must stand nearer to its own value than to the one above. */
+	.tool-argument + .tool-argument > dt {
+		margin-top: 6px;
+	}
 }
 .tool-card-output {
 	max-height: 400px;
 	overflow-y: auto;
 	overflow-wrap: anywhere;
 }
+.tool-card-input[data-more-above],
 .tool-card-output[data-more-above] {
 	mask-image: linear-gradient(to bottom, transparent, #000 40px);
 }
+.tool-card-input[data-more-below],
 .tool-card-output[data-more-below] {
 	mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
 }
+.tool-card-input[data-more-above][data-more-below],
 .tool-card-output[data-more-above][data-more-below] {
 	mask-image: linear-gradient(
 		to bottom,
@@ -411,6 +418,11 @@
 	border-radius: var(--radius-control);
 	background: var(--muted);
 }
+/* The group's ring is the step's frame: a second one inside it would be a card within a card. Its
+   words start where the row's do. */
 .normal-transcript .tool-group-entries[data-card] .tool-card {
-	margin: 0 12px 8px;
+	margin: 0;
+	border: 0;
+	border-radius: 0;
+	padding: 4px 40px 12px 12px;
 }

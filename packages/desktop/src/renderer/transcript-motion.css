@@ -228,15 +228,15 @@
 }
 /* The words stay on one line and give way first; the time, the counts, the flags and the chevron
    stay whole. Words that do not fit fade at their end (the full words are in the line's name). */
-.normal-transcript .activity-text > :not(.transcript-phase-label),
+.normal-transcript .activity-text > :not(.transcript-phase-label, .activity-flags),
 .normal-transcript .activity-trigger > .fold-chevron {
 	flex: none;
 	white-space: nowrap;
 }
-.normal-transcript .activity-text > .activity-flags {
-	flex-wrap: nowrap;
-}
 .normal-transcript .activity-text > .transcript-phase-label {
+	/* So much more than the flags that they keep one line until the words are all but gone. */
+	flex: 0 1000 auto;
+	min-width: 48px;
 	overflow: hidden;
 }
 .normal-transcript .activity-text .transcript-phase-text {
