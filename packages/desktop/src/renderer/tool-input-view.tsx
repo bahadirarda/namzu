@@ -114,15 +114,41 @@ export function connectorCopyText(detail: ConnectorDetail): string {
 	return [lines.join('\n'), plainTerminalText(detail.output ?? '')].filter(Boolean).join('\n\n')
 }
 
-/** A structured answer, laid out; undefined when the text is not one. */
-function structured(text: string): string | undefined {
+/** A string, a mark of structure, or a number or word, of a text already read as JSON. */
+const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g
+
+/**
+ * A structured answer, laid out; undefined when the text is not one. Its numbers stay as they were
+ * written: reading them into the machine's own would round a long identifier.
+ */
+export function structured(text: string): string | undefined {
 	const trimmed = text.trim()
 	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return undefined
 	try {
-		return JSON.stringify(JSON.parse(trimmed), null, 2)
+		JSON.parse(trimmed)
 	} catch {
 		return undefined
 	}
+	let out = ''
+	let depth = 0
+	let previous = ''
+	const line = () => `\n${'  '.repeat(depth)}`
+	for (const [token] of trimmed.matchAll(JSON_TOKEN)) {
+		const opened = previous === '{' || previous === '['
+		if (token === '}' || token === ']') {
+			depth--
+			// An empty one stays on its line.
+			out += opened ? token : `${line()}${token}`
+		} else {
+			if (opened) out += line()
+			if (token === ',') out += `,${line()}`
+			else if (token === ':') out += ': '
+			else out += token.startsWith('"') ? JSON.stringify(JSON.parse(token)) : token
+			if (token === '{' || token === '[') depth++
+		}
+		previous = token
+	}
+	return out
 }
 
 /** Whether a text is written as Markdown: a table, bold, a link, a fence, a heading or a list. */
@@ -212,7 +238,8 @@ function Answer({ text, failed }: { text: string; failed: boolean }) {
 					Binary output, {humanBytes(new TextEncoder().encode(text).length)}
 				</p>
 			) : !failed && looksLikeMarkdown(plain) ? (
-				<MarkdownContent text={plain} settled />
+				// Markup in an answer is part of the answer, so it is shown rather than left out.
+				<MarkdownContent text={plain} settled literalHtml />
 			) : (
 				<div
 					className="tool-card-text"

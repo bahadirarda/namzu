@@ -134,7 +134,8 @@ export interface ConnectorDetail {
 
 /** The words a connected server's answer came to, when the call ended with any. */
 function connectorAnswer(tool: ProjectedToolCall, state: ToolTranscriptState): string | undefined {
-	if (state !== 'completed' && state !== 'failed') return undefined
+	// A call stopped part way may still have answered, and what it answered may say what it did.
+	if (state !== 'completed' && state !== 'failed' && state !== 'interrupted') return undefined
 	const view = tool.view
 	let text: string | undefined
 	if (view.kind === 'terminal') text = view.output
@@ -148,7 +149,7 @@ function connectorAnswer(tool: ProjectedToolCall, state: ToolTranscriptState): s
 	)
 		text = view.label
 	// A failed call's text arrives prefixed with the word the model is told.
-	if (state === 'failed') text = text?.replace(/^Error:\s*/, '')
+	if (state !== 'completed') text = text?.replace(/^Error:\s*/, '')
 	return text?.trim() ? text : undefined
 }
 
@@ -1290,8 +1291,19 @@ export function toolTranscriptPresentation(
 	// failed without reporting anything never started, so it did not go to the background either.
 	const call = callFactsOf(tool)
 	const facts = tool.facts ?? (state === 'failed' ? notStarted(call) : call)
+	// A connected server's failed call keeps its own name and card, which shows what the server
+	// said. A refusal keeps the words for it.
+	const refusal =
+		facts?.kind === 'failure' &&
+		(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
 	const typed =
-		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
+		!palName &&
+		!skill &&
+		!asked &&
+		!observed &&
+		view.kind !== 'diff' &&
+		facts &&
+		!(server && facts.kind === 'failure' && !refusal)
 			? factsRow(tool, state, facts, call)
 			: undefined
 	const threadStep = threadStepOf(tool.title)
@@ -1400,6 +1412,8 @@ export function toolTranscriptPresentation(
 		blockedCommand = typed.blockedCommand
 		refused = typed.refused === true
 		detailView = undefined
+		// What it was asked stays readable under a refusal.
+		if (server && refused) connector = connectorDetail(tool, 'declined')
 	} else if (server) {
 		// A connected server's step is named for the server and the tool, not for its first argument.
 		const verbWord = state === 'running' || state === 'waiting' ? 'Using' : 'Used'

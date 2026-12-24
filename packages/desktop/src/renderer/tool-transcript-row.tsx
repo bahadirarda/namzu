@@ -687,7 +687,12 @@ export function ToolTranscriptRow({
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
 				{connector && <ConnectorStep detail={connector} state={state} />}
-				{failure && (
+				{connector && reason && (
+					<p className="tool-reason" title={reasonDetail}>
+						{reason}
+					</p>
+				)}
+				{failure && !connector && (
 					<CopyButton
 						className="tool-copy-action"
 						label="Copy error"
