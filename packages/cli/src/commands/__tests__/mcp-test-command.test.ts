@@ -326,9 +326,15 @@ it('keeps usable tools when the server publishes a duplicate or a tool without a
 })
 
 it('distinguishes a pending project server, the person’s own beside it and an unknown name', async () => {
-	const declared = { shared: { command: 'never-start' } }
+	// The project's server has nothing to run; the person's own is a real one.
+	const declared = { shared: { command: join(root, 'no-such-server') } }
 	writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: declared }))
-	writeFileSync(join(home, 'config.yaml'), 'mcpServers:\n  own:\n    command: never-start\n')
+	const serverPath = join(root, 'own.cjs')
+	writeFileSync(serverPath, stdioServer(['echo']))
+	writeFileSync(
+		join(home, 'config.yaml'),
+		JSON.stringify({ mcpServers: { own: { command: process.execPath, args: [serverPath] } } }),
+	)
 	const pending = await testServer('shared')
 	expect(pending.code).toBe(64)
 	expect(pending.output.reason).toContain('waiting for your approval')
@@ -336,8 +342,8 @@ it('distinguishes a pending project server, the person’s own beside it and an 
 	approveProjectMcpServers(home, project, declared, ['shared'])
 	// A project adds its servers to the person's, so theirs is still the one a session would start.
 	const own = await testServer('own')
-	expect(own.code).toBe(1)
-	expect(own.output).toMatchObject({ status: 'unavailable', transport: 'stdio' })
+	expect(own.code).toBe(0)
+	expect(own.output).toMatchObject({ status: 'connected', transport: 'stdio', toolCount: 1 })
 	const unknown = await testServer('unknown')
 	expect(unknown.output.reason).toContain('no server with this name')
 })

@@ -6,7 +6,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerFolderEntries, readFolderEntries } from '../../config/folder-entries.js'
 import { __resetCliLoggerForTests } from '../../logging.js'
 import { updateRequest } from '../../tui/schedule/tool-host.js'
@@ -21,12 +21,15 @@ import { type Sandbox, recordingContext, sandbox } from './fixtures.js'
 let sb: Sandbox
 beforeEach(() => {
 	sb = sandbox()
+	// The approval below and the command that reads it go to the home the job is added to.
+	vi.stubEnv('NAMZU_HOME', sb.home)
 	writeConfig({
 		tickets: { command: 'tickets-server', args: ['--stdio'], env: { TOKEN: 'secret-1' } },
 	})
 })
 afterEach(() => {
 	__resetCliLoggerForTests()
+	vi.unstubAllEnvs()
 	sb.cleanup()
 })
 
