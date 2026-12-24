@@ -32,7 +32,7 @@ import {
 	textForm,
 	typedText,
 } from './live-typing.js'
-import { MISAIMED } from './screen-native-commands.js'
+import { MISAIMED, aimsInput } from './screen-native-commands.js'
 import {
 	type LiveIntent,
 	nativeInText,
@@ -2369,7 +2369,12 @@ export class ScreenVoiceEvents {
 				if ('append' in update || 'field' in update || 'command_type' in update)
 					return 'screenEnvelope'
 				this.seen.set(id, 'reserved')
-				this.queueWrapped(id, body, batch, update)
+				// What one with a begin may not carry is not typed without one either, and keys or a place
+				// beside the words are not dropped unsaid: without its Shift a line break sends a message.
+				const tooLong = overLimit(command.text as string, !!this.options.clicks)
+				if (tooLong) this.diagnose('screenTextTooLong')
+				if (tooLong || aimsInput(command)) this.failText(id, undefined, batch)
+				else this.queueWrapped(id, body, batch, update)
 				return
 			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)

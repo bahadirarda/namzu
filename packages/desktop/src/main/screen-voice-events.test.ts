@@ -2279,6 +2279,17 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(result).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		['a modifier beside its words', { text: '\n', modifiers: ['shift'] }],
+		['an app beside its words', { text: 'hello', app: 'Notes' }],
+		['more words than one command carries', { text: 'a'.repeat(8188) }],
+	])('types nothing of a whole text command with %s', (_, fields) => {
+		const { events, native } = nativeFixture(true, () => false, true)
+		events.receive(batch(1, nativeReady('whole', { type: 'computer.text', ...fields })))
+		// It takes its turn to fail, as one that cannot be read does after a begin.
+		expect(handed(native)).toEqual([[{ id: 'whole', command: { type: 'computer.text' } }]])
+	})
+
 	it('still needs a begin for a whole text command that asks for anything else', () => {
 		const { events, native, result, issue } = nativeFixture(true, () => false, true)
 		const text = JSON.stringify({ kind: 'task', task: 'Open TextEdit' })

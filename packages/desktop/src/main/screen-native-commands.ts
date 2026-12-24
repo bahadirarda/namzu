@@ -207,16 +207,18 @@ const AIMING = ['modifiers', 'app', 'at', 'x', 'y']
 /** What the model is told of input refused for one of them. */
 export const MISAIMED = 'Input takes no modifiers, app or place: hold a key or move there first.'
 
+/** Whether a command says which keys go with it, or where it goes. */
+export function aimsInput(command: Record<string, unknown>): boolean {
+	return AIMING.some((key) => {
+		const value = command[key]
+		return value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
+	})
+}
+
 /** Whether input asks for something it would not get: leaving the field out would send another key, as
  * Return without its Shift sends a message, or send it to another place. */
 function misaimed(command: Record<string, unknown>): boolean {
-	return (
-		SENDS_WHERE_IT_IS.has(command.type as string) &&
-		AIMING.some((key) => {
-			const value = command[key]
-			return value !== undefined && !(Array.isArray(value) && !value.length)
-		})
-	)
+	return SENDS_WHERE_IT_IS.has(command.type as string) && aimsInput(command)
 }
 
 /** The physical key of a modifier: a right-hand one, as its name says, is not its left-hand twin. */
