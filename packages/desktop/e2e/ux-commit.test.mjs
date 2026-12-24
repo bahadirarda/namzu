@@ -1,12 +1,12 @@
-// Commit changes from the session panel, narrowly: only the files this conversation changed, in a trusted
-// folder, through a dialog with an editable message that the small model suggests (a plain one when it
-// cannot), never pushing and never skipping a hook. Real Electron, real CLI host, real git in a throwaway
+// Commit changes from the session panel: in a trusted folder, the dialog lists the folder's changes with
+// this conversation's ticked. A written message is used as it is; a blank one is written by the small
+// model when Commit is pressed (a plain one when it cannot). Never pushing and never skipping a hook. Real Electron, real CLI host, real git in a throwaway
 // repository with its own identity; the model is scripted.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-commit.test.mjs
 // Pictures: e2e-pictures/sess-panel-20261117/<name>.png.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
@@ -50,7 +50,7 @@ const dialog = (w) => w.page.locator("[data-commit-dialog]");
 
 async function makeTheFile(w) {
 	await send(w, "make the file");
-	const accept = w.page.getByRole("region", { name: "Permission to act" }).getByRole("button", { name: "Accept", exact: true });
+	const accept = w.page.getByRole("region", { name: "Permission to act" }).getByRole("button", { name: "Allow once", exact: true });
 	await accept.click({ timeout: T }).catch(() => {});
 	await expect(w.page.getByText(AUDIT).first()).toBeVisible({ timeout: T });
 	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
@@ -64,42 +64,70 @@ test("Commit changes commits only this conversation's files with the edited mess
 		await openProject(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1280, 820)));
+		// The details panel is an ordinary conversation's; the project's own chat has its threads there.
+		await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(w, "hello");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		await w.page.getByTestId("session-panel-toggle").click();
+		// The panel the project's chat had open stays open beside the next conversation.
+		await expect(w.page.getByTestId("session-panel-toggle")).toHaveAttribute("aria-pressed", "true");
 		const button = w.page.getByTestId("session-commit");
-		// No edits yet: off, with the reason.
-		await expect(button).toBeDisabled({ timeout: T });
-		await expect(button).toHaveAttribute("title", "Nothing to commit");
+		// No edits yet: it opens all the same, since the box lists whatever the folder has changed. Here
+		// that is nothing, so there is nothing to tick and nothing to commit.
+		await expect(button).toBeEnabled({ timeout: T });
+		await button.click();
+		await expect(dialog(w).locator("[data-commit-branch]")).toHaveText("On trunk", { timeout: T });
+		await expect(dialog(w).getByRole("checkbox", { checked: true })).toHaveCount(0);
+		await expect(dialog(w).getByRole("button", { name: "Commit", exact: true })).toBeDisabled();
+		await w.page.keyboard.press("Escape");
+		await expect(dialog(w)).toHaveCount(0);
 		await makeTheFile(w);
 		writeFileSync(join(w.project, "b.txt"), "changed by hand\n");
 		await expect(button).toBeEnabled({ timeout: T });
 		const configBefore = git(w.project, "config", "--list", "--local");
 		await button.click();
 		await expect(dialog(w)).toBeVisible({ timeout: T });
-		const files = dialog(w).getByRole("list", { name: "Files to commit" }).locator("li");
+		// Every change of the folder is listed: this conversation's ticked, the hand edit not.
+		const files = dialog(w).getByRole("list", { name: "Changed by this conversation" }).locator("li");
 		await expect(files).toHaveCount(1, { timeout: T });
 		await expect(files.first()).toContainText("added.txt");
-		await expect(dialog(w)).toContainText("1 other change will not be included.");
+		await expect(files.first().getByRole("checkbox")).toBeChecked();
+		const others = dialog(w).getByRole("list", { name: "Other changes in this folder" }).locator("li");
+		await expect(others).toHaveCount(1);
+		await expect(others.first()).toContainText("b.txt");
+		await expect(others.first().getByRole("checkbox")).not.toBeChecked();
 		await expect(dialog(w)).toContainText("Namzu will not push.");
 		await expect(dialog(w).locator("[data-commit-branch]")).toHaveText("On trunk");
+		// The box opens at once: a blank message is written when Commit is pressed, not before.
 		const box = dialog(w).getByRole("textbox", { name: "Commit message" });
-		await expect(box).toHaveValue("Add a two-line file for the notes");
-		await expect(dialog(w)).toContainText("Suggested by the small model");
+		await expect(box).toHaveValue("");
+		await expect(dialog(w)).toContainText("A blank message is written when you commit.");
+		assert.equal(w.model.sideRequests.filter((r) => r.kind === "commit").length, 0, "nothing was asked before Commit");
+		await shot(w, "commit-dialog");
+		await dialog(w).getByRole("button", { name: "Commit", exact: true }).click();
+		await expect(dialog(w).locator("[data-commit-result]")).toContainText("Add a two-line file for the notes", { timeout: T });
+		await shot(w, "commit-done");
 		// The model was asked once, with this file's change and not the hand edit.
 		const asked = w.model.sideRequests.filter((r) => r.kind === "commit");
 		assert.equal(asked.length, 1);
 		const sent = JSON.stringify(asked[0].request);
 		assert.ok(sent.includes("added.txt"), "the conversation's file is named");
-		assert.ok(!sent.includes("changed by hand"), "a change made by hand is never sent");
-		await shot(w, "commit-dialog");
-		await box.fill("Add the notes file");
-		await dialog(w).getByRole("button", { name: "Commit", exact: true }).click();
-		await expect(dialog(w).locator("[data-commit-result]")).toContainText("Add the notes file", { timeout: T });
-		await shot(w, "commit-done");
-		assert.equal(git(w.project, "log", "-1", "--format=%s").trim(), "Add the notes file");
+		assert.ok(!sent.includes("changed by hand"), "an unticked change is never sent");
+		assert.equal(git(w.project, "log", "-1", "--format=%s").trim(), "Add a two-line file for the notes");
 		assert.deepEqual(git(w.project, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean), ["added.txt"]);
 		assert.equal(git(w.project, "status", "--porcelain").trim(), "M b.txt", "the hand edit is still dirty");
+		await dialog(w).getByRole("button", { name: "Close" }).click();
+		await expect(dialog(w)).toHaveCount(0);
+
+		// The hand edit is committed only when it is ticked, under the person's own words.
+		await button.click();
+		await expect(others).toHaveCount(1, { timeout: T });
+		await others.first().getByRole("checkbox").check();
+		await box.fill("Change b by hand");
+		await dialog(w).getByRole("button", { name: "Commit", exact: true }).click();
+		await expect(dialog(w).locator("[data-commit-result]")).toContainText("Change b by hand", { timeout: T });
+		assert.equal(git(w.project, "log", "-1", "--format=%s").trim(), "Change b by hand");
+		assert.deepEqual(git(w.project, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean), ["b.txt"]);
+		assert.equal(w.model.sideRequests.filter((r) => r.kind === "commit").length, 1, "a written message asks no model");
 		assert.equal(git(w.project, "remote"), "", "there was nowhere to push, and nothing tried");
 		assert.equal(git(w.project, "config", "--list", "--local"), configBefore, "no setting changed");
 		await dialog(w).getByRole("button", { name: "Close" }).click();
@@ -119,26 +147,32 @@ test("a failing hook is shown as it said it and nothing is committed; a missing 
 		await openProject(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1280, 820)));
+		// The details panel is an ordinary conversation's; the project's own chat has its threads there.
+		await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(w, "hello");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const hook = join(world.project, ".git", "hooks", "pre-commit");
 		mkdirSync(join(world.project, ".git", "hooks"), { recursive: true });
 		writeFileSync(hook, '#!/bin/sh\necho "the hook says no" >&2\nexit 1\n');
 		chmodSync(hook, 0o755);
-		await w.page.getByTestId("session-panel-toggle").click();
+		// The panel the project's chat had open stays open beside the next conversation.
+		await expect(w.page.getByTestId("session-panel-toggle")).toHaveAttribute("aria-pressed", "true");
 		await makeTheFile(w);
 		await w.page.getByTestId("session-commit").click();
 		await expect(dialog(w)).toBeVisible({ timeout: T });
-		// The scripted model refuses the request: the plain, deterministic message stands.
-		await expect(dialog(w).getByRole("textbox", { name: "Commit message" })).toHaveValue("Add added.txt", { timeout: T });
-		await expect(dialog(w)).not.toContainText("Suggested by the small model");
+		await expect(dialog(w).getByRole("textbox", { name: "Commit message" })).toHaveValue("", { timeout: T });
 		await dialog(w).getByRole("button", { name: "Commit", exact: true }).click();
 		await expect(dialog(w).getByRole("alert")).toContainText("the hook says no", { timeout: T });
 		await shot(w, "commit-hook-failed");
 		assert.equal(git(world.project, "log", "--format=%s").trim(), "Start", "nothing was committed");
-		// The dialog is still open and usable.
+		// The dialog is still open and usable. The scripted model refuses the request, so once the hook
+		// lets it through, the commit carries the plain, deterministic message.
 		await expect(dialog(w).getByRole("button", { name: "Commit", exact: true })).toBeEnabled();
-		await dialog(w).getByRole("button", { name: "Cancel" }).click();
+		rmSync(hook);
+		await dialog(w).getByRole("button", { name: "Commit", exact: true }).click();
+		await expect(dialog(w).locator("[data-commit-result]")).toContainText("Add added.txt", { timeout: T });
+		assert.equal(git(world.project, "log", "-1", "--format=%s").trim(), "Add added.txt");
+		await dialog(w).getByRole("button", { name: "Close" }).click();
 		await expect(dialog(w)).toHaveCount(0);
 		failed = false;
 	} finally {
