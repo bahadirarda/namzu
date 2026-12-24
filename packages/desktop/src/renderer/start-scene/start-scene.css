@@ -1,0 +1,41 @@
+/* The drawing behind a new conversation: under everything in its pane, never pressed or read. It
+   stays clear of a side pane, so it is composed round the box. */
+.start-scene {
+	position: absolute;
+	inset: 0;
+	right: var(--pane-reserved, 0px);
+	overflow: clip;
+	pointer-events: none;
+	user-select: none;
+	animation: start-scene-arrive var(--dur-base) steps(5, end);
+}
+.workspace[data-side-chat] > .start-scene {
+	right: calc(var(--pane-reserved, 0px) + var(--side-chat-width));
+}
+/* What stands in the pane's flow is painted above the drawing. */
+.workspace > .start-scene ~ :is(.topbar, .connection-error) {
+	position: relative;
+}
+/* A failure said under the box stands on its own paper, not on the drawing. */
+.workspace > .start-scene ~ .chat-stage > .inline-error {
+	background: var(--background);
+}
+/* Carried off with the heading by the first message: it does not arrive again. */
+.start-scene[data-leaving] {
+	animation: none;
+}
+@keyframes start-scene-arrive {
+	from {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .start-scene {
+		animation: none;
+	}
+}
+@media (forced-colors: active) {
+	.start-scene {
+		display: none;
+	}
+}

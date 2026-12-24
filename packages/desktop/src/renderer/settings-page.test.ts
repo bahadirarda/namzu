@@ -900,6 +900,7 @@ describe('the code rows', () => {
 		const rows = [...new Set(drawn)]
 		expect(rows).toEqual([
 			'theme',
+			'home-scene',
 			'interface-font',
 			'response-font',
 			'transcript-text-size',

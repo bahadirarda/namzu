@@ -516,6 +516,7 @@ import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
 import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
+import { StartScene, bootHomeScene } from './start-scene/start-scene.js'
 import {
 	launchSeed,
 	rememberSidebar,
@@ -14579,6 +14580,13 @@ export function App({
 								onQueue={() => void act(() => send('queue'))}
 								onStop={() => stopReply(draftOwner)}
 								stoppable={sendingHere}
+							/>
+							{/* After the composer: a first message takes the drawing with the heading first. */}
+							<StartScene
+								pane={paneRoot}
+								scene={desktopSettings.settings?.homeScene ?? bootHomeScene()}
+								shown={emptyStage && !pageOpen && !palsPage && !computerPage && !newProjectOpen}
+								held={settingsOpen || !focused || frozen}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">

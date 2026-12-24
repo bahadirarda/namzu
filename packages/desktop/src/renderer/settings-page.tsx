@@ -35,6 +35,7 @@ import type {
 	DataFolderKind,
 	DesktopInfo,
 	DesktopSettings,
+	HomeScene,
 	MotionChoice,
 	NoticeLevel,
 	NoticeSound,
@@ -1198,8 +1199,8 @@ export function GeneralSection({ settings }: SectionProps) {
 	)
 }
 
-/** What each notification level lists, from the catalogue so the page and the validator agree. */
-const NOTICE_LEVEL_OPTIONS = (id: string) =>
+/** A drop-down's choices, from the catalogue so the page and the validator agree. */
+const choicesOf = (id: string) =>
 	(catalogueEntry(id).control as { options: readonly CatalogueOption[] }).options
 
 /** Every row here is about this computer: the icon count, the banners and their sound. */
@@ -1215,7 +1216,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	) => (
 		<CatalogueRow id={id} child={child}>
 			<SelectControl label={labelOf(id)} value={value} disabled={!ready} onChange={onChange}>
-				{NOTICE_LEVEL_OPTIONS(id).map((option) => (
+				{choicesOf(id).map((option) => (
 					<option
 						key={option.value}
 						value={option.value}
@@ -2073,6 +2074,20 @@ export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: S
 					options={APPEARANCE_CHOICES}
 					onChange={onAppearanceChange}
 				/>
+			</CatalogueRow>
+			<CatalogueRow id="home-scene">
+				<SelectControl
+					label={labelOf('home-scene')}
+					value={saved?.homeScene ?? 'observatory'}
+					disabled={!saved}
+					onChange={(value) => void settings.change({ homeScene: value as HomeScene })}
+				>
+					{choicesOf('home-scene').map((option) => (
+						<option key={option.value} value={option.value}>
+							{defaultMarked('home-scene', option.value, option.label)}
+						</option>
+					))}
+				</SelectControl>
 			</CatalogueRow>
 			<CatalogueRow id="interface-font">
 				<FontChoice

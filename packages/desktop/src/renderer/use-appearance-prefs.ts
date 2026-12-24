@@ -15,6 +15,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 	const size = settings?.transcriptTextSize
 	const width = settings?.transcriptWidth
 	const motion = settings?.motion
+	const scene = settings?.homeScene
 	const virtualize = settings?.virtualizeConversations
 	const response = settings?.responseFont
 	const dismiss = settings?.autoDismissPopups
@@ -27,6 +28,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 			size === undefined ||
 			width === undefined ||
 			motion === undefined ||
+			scene === undefined ||
 			virtualize === undefined ||
 			response === undefined ||
 			dismiss === undefined ||
@@ -40,6 +42,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 			transcriptTextSize: size,
 			transcriptWidth: width,
 			motion,
+			homeScene: scene,
 			virtualizeConversations: virtualize,
 			responseFont: response,
 			autoDismissPopups: dismiss,
@@ -54,5 +57,17 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 		announceMotionChange(window)
 		// After the root's tokens: open terminals and code views read them on this signal.
 		setCodePrefs({ lightCodeTheme: lightCode, darkCodeTheme: darkCode })
-	}, [size, width, motion, virtualize, response, dismiss, lightCode, darkCode, codeFont, codeSize])
+	}, [
+		size,
+		width,
+		motion,
+		scene,
+		virtualize,
+		response,
+		dismiss,
+		lightCode,
+		darkCode,
+		codeFont,
+		codeSize,
+	])
 }
