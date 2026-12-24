@@ -7,6 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { answerFolderEntries, readFolderEntries } from '../../config/folder-entries.js'
 import { __resetCliLoggerForTests } from '../../logging.js'
 import { updateRequest } from '../../tui/schedule/tool-host.js'
 import { confirmJob } from '../build.js'
@@ -29,9 +30,11 @@ afterEach(() => {
 	sb.cleanup()
 })
 
+/** The folder's servers, approved as they read now: an unapproved one of a folder's files is not used. */
 function writeConfig(mcpServers: Record<string, unknown>): void {
 	mkdirSync(sb.project, { recursive: true })
 	writeFileSync(join(sb.project, 'namzu.config.json'), JSON.stringify({ mcpServers }))
+	answerFolderEntries({ cwd: sb.project }, 'run', readFolderEntries({ cwd: sb.project }))
 }
 
 const watchArgs = (extra: string[] = []) => [
