@@ -6,9 +6,9 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-kernel-honest.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
@@ -49,19 +49,16 @@ async function startFeed() {
 }
 
 /** The row is about the command line this app carries. One the person installed themselves takes its place
- * there, so the folders that hold one are left off the path. */
-const WITHOUT_A_COMMAND_LINE = (process.env.PATH ?? "")
-	.split(delimiter)
-	.filter((folder) => !existsSync(join(folder, "namzu")) && !existsSync(join(folder, "namzu.cmd")))
-	.join(delimiter);
+ * there, so it is kept from the app. */
+const WITHOUT_AN_INSTALLED_COMMAND_LINE = join(here, "hide-installed-command-line.cjs");
 
 function flow(name, options, body) {
 	test(name, { timeout: 240000 }, async () => {
 		const registry = await startRegistry(options.versions);
 		const feed = options.updatesOff ? undefined : await startFeed();
 		const world = await createWorld({
+			mainPreload: WITHOUT_AN_INSTALLED_COMMAND_LINE,
 			env: {
-				PATH: WITHOUT_A_COMMAND_LINE,
 				NAMZU_ENGINE_REGISTRY: registry.url,
 				NAMZU_ENGINE_FIRST_CHECK_MS: "300",
 				...(feed ? { NAMZU_UPDATE_FEED_URL: feed.url } : {}),
