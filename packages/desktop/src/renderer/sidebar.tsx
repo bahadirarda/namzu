@@ -111,17 +111,15 @@ export interface SidebarArchive {
 	/** Archived conversations remembered from the last run, so the section is there on the first frame. */
 	rememberedCount?: number
 }
-/** The rows a project's list shows: the first five, the open one, and any that are busy; or all. */
+/** The rows a project's list shows before "Show more": the first five, the open one, and any busy. */
 function visibleProjectRows(
 	rows: readonly ConversationView[],
 	options: {
-		expanded: boolean
 		sessionId: string
 		threads: Record<string, ThreadState>
 		backgroundWork?: Readonly<Record<string, BackgroundWorkStatus>>
 	},
 ): ConversationView[] {
-	if (options.expanded) return [...rows]
 	return rows.filter(
 		(item, index) =>
 			index < 5 ||
@@ -351,35 +349,21 @@ export function Sidebar({
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
 		.sort(compareConversationOrder)
-	// A conversation is listed once: Recents holds only the ones their project's list is not
-	// showing (a collapsed project, or the part behind "Show more"), each with its project's name.
-	// A missing folder's row has no list, and an open group of a folded section draws none either.
-	const listedUnderProject = new Set(
-		groups.flatMap(({ project, rows }) =>
-			!project.missing &&
-			collapsedProjects[project.id] === false &&
-			!collapsedSections?.has('projectsKind')
-				? [
-						// The chat the project's row opens counts as listed with its project.
-						...(hideProjectChat ? rows.filter((item) => item.overview === true) : []),
-						...visibleProjectRows(listRows(rows), {
-							expanded: Boolean(expandedLists[project.id]),
-							sessionId,
-							threads,
-							backgroundWork,
-						}),
-					].map((item) => item.id)
-				: [],
-		),
-	)
-	// Counted among the rows Recents itself shows, so a project's own list takes none of them.
-	const unlisted = candidates.filter((item) => !listedUnderProject.has(item.id))
+	// Recents holds every conversation, also one a project's list shows, so nothing folded, unfolded
+	// or shown with "Show more" under Projects changes it. With the Overview on, a project's chat is
+	// not a row here either: the project's row opens it.
+	const listed = listRows(candidates)
+	// Recents leads with a Pinned group unless it is filtered or ungrouped.
+	const pinnedGroup = filter === 'all' && view.groupBy !== 'none'
 	const recent =
 		filter === 'all'
-			? unlisted.filter(
+			? listed.filter(
 					(item, index) =>
 						index < recentShown ||
-						item.id === sessionId ||
+						(pinnedGroup && item.pinned) ||
+						// The open one stays past the cut only when no project row is what opened it.
+						(item.id === sessionId &&
+							(conversationCollection === 'recents' || projectById.get(item.projectId)?.isChat)) ||
 						threads[item.id]?.running ||
 						hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
 				)
@@ -387,7 +371,7 @@ export function Sidebar({
 	const olderRecents = onShowOlder
 		? projects.filter((project) => olderProjects.has(project.id)).map((project) => project.id)
 		: []
-	const hiddenRecents = filter === 'all' && recent.length < unlisted.length
+	const hiddenRecents = filter === 'all' && recent.length < listed.length
 	const moreRecents = hiddenRecents || (filter === 'all' && olderRecents.length > 0)
 	const showMoreRecents = async () => {
 		if (!hiddenRecents) await onShowOlder?.(olderRecents)
@@ -396,6 +380,9 @@ export function Sidebar({
 	// Which rows Recents holds follows recency; the sort the person chose orders those rows.
 	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
+	// A conversation in the Pinned group is listed there only; its project still counts it. Where no
+	// such group is drawn, it stays under its project.
+	const pinnedApart = pinnedGroup && archiveView === 'recents'
 	const previousView = useRef(archiveView)
 	const swapped = useRef(false)
 	if (previousView.current !== archiveView) swapped.current = true
@@ -417,15 +404,18 @@ export function Sidebar({
 		previousView.current = archiveView
 	}, [archiveView])
 	const clearSelection = () => setSelection({ ids: new Set() })
-	const selectRow = (id: string, range?: readonly string[]) => {
-		if (!batchBusy)
-			setSelection((current) => {
-				const start =
-					range && !current.anchor && range.includes(sessionId)
-						? { ids: current.ids, anchor: sessionId }
-						: current
-				return selectSidebarRow(start, id, range)
-			})
+	// Which list the selection's anchor row is in: one conversation can have a row in both.
+	const anchorInRecents = useRef(false)
+	const selectRow = (id: string, row: Element | null, range?: readonly string[]) => {
+		if (batchBusy) return
+		anchorInRecents.current = inRecents(row)
+		setSelection((current) => {
+			const start =
+				range && !current.anchor && range.includes(sessionId)
+					? { ids: current.ids, anchor: sessionId }
+					: current
+			return selectSidebarRow(start, id, range)
+		})
 	}
 	const checkbox: RowCheckbox = (view) =>
 		selection.ids.size > 0 && (
@@ -435,7 +425,7 @@ export function Sidebar({
 				aria-label={`Select ${view.title}`}
 				checked={selection.ids.has(view.id)}
 				disabled={batchBusy}
-				onChange={() => selectRow(view.id)}
+				onChange={(event) => selectRow(view.id, event.currentTarget)}
 			/>
 		)
 	const selected = (archiveView === 'archived' ? archiveRows : candidates).filter((row) =>
@@ -615,7 +605,7 @@ export function Sidebar({
 						onClose={onCloseTerminal}
 					/>
 					<ThreadList
-						rows={listRows(rows)}
+						rows={listRows(rows).filter((item) => !(pinnedApart && item.pinned))}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
@@ -663,16 +653,14 @@ export function Sidebar({
 						return
 					event.preventDefault()
 					event.stopPropagation()
-					const range = event.shiftKey
-						? [
-								...event.currentTarget.querySelectorAll<HTMLElement>(
-									'[data-thread-item][data-session-id]',
-								),
-							]
-								.filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
-								.map((item) => item.dataset.sessionId ?? '')
-						: undefined
-					selectRow(id, range && [...new Set(range)])
+					const anchor = selection.anchor
+						? { id: selection.anchor, inRecents: anchorInRecents.current }
+						: { id: sessionId, inRecents: conversationCollection === 'recents' }
+					selectRow(
+						id,
+						row,
+						event.shiftKey ? rangeIds(event.currentTarget, anchor, row) : undefined,
+					)
 				}}
 				onKeyDownCapture={(event) => {
 					if (event.key === 'Escape' && selection.ids.size > 0) {
@@ -698,7 +686,7 @@ export function Sidebar({
 					if (!id) return
 					event.preventDefault()
 					event.stopPropagation()
-					selectRow(id)
+					selectRow(id, event.target)
 				}}
 			>
 				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
@@ -878,7 +866,11 @@ export function Sidebar({
 												backgroundWork={backgroundWork}
 												unread={unread}
 												sessionId={sessionId}
-												active={conversationCollection === 'recents'}
+												active={
+													conversationCollection === 'recents' ||
+													(pinnedApart &&
+														recent.some((item) => item.id === sessionId && item.pinned))
+												}
 												onConversation={(view) => onConversation(view, 'recents')}
 												rowActions={rowActions}
 												quietMotion={quietMotion}
@@ -1284,6 +1276,34 @@ function TerminalList({
 
 type RowCheckbox = (view: ConversationView) => ReactNode
 
+const inRecents = (row: Element | null) => Boolean(row?.closest('.sidebar-recents'))
+
+/**
+ * What a Shift-click takes: every conversation drawn from the anchor's row to the clicked row, each
+ * once, the anchor first and the clicked one last. A range can run from a project into Recents.
+ */
+function rangeIds(
+	sidebar: Element,
+	anchor: { id: string; inRecents: boolean },
+	clicked: Element | null,
+): string[] {
+	const rows = [
+		...sidebar.querySelectorAll<HTMLElement>('[data-thread-item][data-session-id]'),
+	].filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
+	const copies = rows.filter((item) => item.dataset.sessionId === anchor.id)
+	const from = copies.find((item) => inRecents(item) === anchor.inRecents) ?? copies[0]
+	const start = from ? rows.indexOf(from) : -1
+	const end = rows.findIndex((item) => item.contains(clicked))
+	if (start < 0 || end < 0) return []
+	const first = rows[start]?.dataset.sessionId ?? ''
+	const last = rows[end]?.dataset.sessionId ?? ''
+	const between = rows
+		.slice(Math.min(start, end), Math.max(start, end) + 1)
+		.map((item) => item.dataset.sessionId ?? '')
+		.filter((id) => id !== first && id !== last)
+	return [first, ...new Set(between), last]
+}
+
 function ThreadList({
 	rows,
 	project,
@@ -1321,7 +1341,6 @@ function ThreadList({
 	quietMotion?: () => boolean
 }) {
 	const limitedRows = visibleProjectRows(rows, {
-		expanded: false,
 		sessionId,
 		threads,
 		backgroundWork,

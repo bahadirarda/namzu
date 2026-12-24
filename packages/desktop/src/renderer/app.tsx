@@ -10426,17 +10426,22 @@ export function App({
 					conversations,
 				})
 	// The sidebar's conversations in the order it shows them: what the keys walk when no tab does.
-	const shownSidebarRows = () => {
-		// A conversation can be listed twice (pinned, or recent, and under its project). It is one
-		// stop: stepping by row would never get past it.
+	const shownSidebarRows = (fromRecents = false) => {
+		// A conversation can be listed twice (recent, and under its project). It is one stop: stepping
+		// by row would never get past it. The stop is the Recents row when that list opened it.
 		const seen = new Set<string>()
-		return [
+		const rows = [
 			...document.querySelectorAll<HTMLElement>(
 				'[data-app-sidebar] [data-thread-item][data-session-id]',
 			),
-		].filter((row) => {
+		]
+		const recent = new Set(
+			rows.filter((row) => row.closest('.sidebar-recents')).map((row) => row.dataset.sessionId),
+		)
+		return rows.filter((row) => {
 			const id = row.dataset.sessionId ?? ''
 			if (seen.has(id) || row.closest('[hidden], [data-archive-view="archived"]')) return false
+			if (fromRecents && recent.has(id) && !row.closest('.sidebar-recents')) return false
 			seen.add(id)
 			return true
 		})
@@ -10482,7 +10487,7 @@ export function App({
 			}
 			case 'conversation': {
 				if (renamingConversation || removingConversation || deletingConversation) return false
-				const rows = shownSidebarRows()
+				const rows = shownSidebarRows(conversationCollection === 'recents')
 				if (rows.length === 0) return false
 				const from = rows.findIndex((row) => row.dataset.sessionId === sessionId)
 				const next =
