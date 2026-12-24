@@ -9,4 +9,5 @@ Typing `@` in the desktop app now offers folders as well as files, each with a f
 - What you typed or attached in a message box with no project does not show there. It is kept, and is back when you update again.
 - Some conversations with no project may not be in the list there. They are back when you update again.
 - Before you install 0.8.105, turn off "Download updates automatically" and "Keep the engine up to date", or it updates again.
-- Waiting messages do not show there. If you change a setting there, the settings new in this version are forgotten: after you update again, Full access is on in the Computer Use bar, also if you had turned it off.
+- Waiting messages do not show there.
+- A project's permission mode is not used there, and speech is off if you had chosen an English voice. Both are back when you update again. Removing the voice there also removes the English voices you downloaded.
