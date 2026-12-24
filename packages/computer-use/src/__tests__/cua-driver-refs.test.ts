@@ -463,6 +463,15 @@ describe('large windows', () => {
 		await w.adapter.dispose()
 	})
 
+	it('lists the control in focus wherever it is', async () => {
+		const hidden: Node = { role: 'Edit', label: 'Password', actions: ['set_value'], focused: true }
+		const w = window(page({ role: 'List', label: 'Results', children: [...rows(500), hidden] }))
+		const snapshot = await w.adapter.uiSnapshot('0x64')
+		expect(snapshot.outline).toBe(true)
+		expect(find(snapshot, 'Edit', 'Password').states).toContain('focused')
+		await w.adapter.dispose()
+	})
+
 	it('does not act on a region, and says how to open it', async () => {
 		const w = window(big())
 		const snapshot = await w.adapter.uiSnapshot('0x64')
@@ -1018,6 +1027,44 @@ describe('choosing an option in a list the driver does not change', () => {
 		await w.adapter.dispose()
 	})
 
+	it.each([
+		{ when: 'the click', tool: 'click', delivery: 'not_delivered', retry: 'safe', sent: [] },
+		{
+			when: 'the typing',
+			tool: 'type_text',
+			delivery: 'delivered_unverified',
+			retry: 'unsafe',
+			sent: ['type_text'],
+		},
+	])(
+		'stops when a password field takes the focus at $when',
+		async ({ tool, delivery, retry, sent }) => {
+			const color = combo()
+			const secret: Node = { role: 'Edit', label: 'Password', actions: ['set_value'] }
+			const steal = () => {
+				secret.focused = true
+			}
+			const keys: string[] = []
+			const w = window(page(color, secret), {
+				foreground: ladder((value) => ({ ...ran, value })),
+				...(tool === 'click' ? { onClick: steal } : {}),
+				onTool: (call) => {
+					if (call.name === 'type_text' || call.name === 'press_key') keys.push(call.name)
+					if (call.name === tool) steal()
+				},
+			})
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const outcome = await w.adapter.uiAct(
+				find(snapshot, 'ComboBox', 'Color').ref,
+				'set_value',
+				'blue',
+			)
+			expect(outcome).toMatchObject({ ok: false, delivery, retrySafety: retry })
+			expect(keys).toEqual(sent)
+			await w.adapter.dispose()
+		},
+	)
+
 	it('says nothing was sent when the screen was not available', async () => {
 		const w = window(page(combo()), {
 			foreground: ladder(() => ({
@@ -1516,6 +1563,23 @@ describe('filling a text box the value call did not change', () => {
 		const outcome = await act(w, 'hello')
 		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
 		expect(outcome.detail).toMatch(/no value to set/)
+		await w.adapter.dispose()
+	})
+
+	it('types nothing when the box is gone and another control holds the focus', async () => {
+		const box = composer()
+		const other: Node = { role: 'Edit', label: 'Password', actions: ['set_value'] }
+		const root = page(box, other)
+		const w = window(root, {
+			foreground: ladder(async () => '0x64'),
+			onClick: () => {
+				other.focused = true
+				root.children = [other]
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
 		await w.adapter.dispose()
 	})
 

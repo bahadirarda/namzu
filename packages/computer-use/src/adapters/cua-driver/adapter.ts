@@ -421,6 +421,14 @@ function outlineOf(
 			queue.push(child)
 		}
 	}
+	// The control in focus is listed wherever it is: what may be typed is judged by it.
+	const keepFocused = (element: UiElement): boolean => {
+		let held = element.states?.includes('focused') === true
+		for (const child of element.children ?? []) if (keepFocused(child)) held = true
+		if (held) keep.add(element)
+		return held
+	}
+	keepFocused(root)
 	const regions = new Set<string>()
 	const build = (element: UiElement, path: readonly number[]): UiElement => {
 		const children = element.children ?? []
@@ -2175,8 +2183,24 @@ export class CuaDriverAdapter implements Adapter {
 				at.uiRef,
 			)
 			await burst.checkpoint()
+			if (await this.focusLeftList(at.facts))
+				return {
+					ok: false,
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail:
+						"another control in the box's window holds the focus after clicking the box, so nothing was typed. Click the box in a window screenshot and use type_text.",
+				}
 			await this.callTool('type_text', { ...at.scope, text: option })
 			await burst.checkpoint()
+			if (await this.focusLeftList(at.facts))
+				return {
+					ok: false,
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail:
+						'the focus left the box part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again.',
+				}
 			await this.callTool('press_key', { ...at.scope, key: 'return' })
 			return undefined
 		})
@@ -2433,7 +2457,8 @@ export class CuaDriverAdapter implements Adapter {
 
 	/**
 	 * Which control holds the focus in the box's window, from a fresh read: 'box' when it is the box, 'elsewhere'
-	 * when another control is flagged focused, 'unknown' when the driver flags none or the box is not found.
+	 * when another control is flagged focused, or one is and the box is gone, 'unknown' when the driver flags
+	 * none or cannot tell the box from another.
 	 */
 	private async focusOn(box: UiRefEntry): Promise<'box' | 'elsewhere' | 'unknown'> {
 		try {
@@ -2442,12 +2467,39 @@ export class CuaDriverAdapter implements Adapter {
 			const found = locate(box, read.tree, { actionable: false })
 			this.bindRead(target, read, { shown: new Set(), regions: new Set() })
 			const focused = read.tree.nodes.filter((node) => node.element.states?.includes('focused'))
-			if (focused.length === 0 || found.kind !== 'found') return 'unknown'
+			if (focused.length === 0) return 'unknown'
+			if (found.kind !== 'found')
+				return found.kind === 'gone' || focused.some(isSecretField) ? 'elsewhere' : 'unknown'
 			return focused.some((node) => pathKey(node.path) === pathKey(found.node.path))
 				? 'box'
 				: 'elsewhere'
 		} catch {
 			return 'unknown'
+		}
+	}
+
+	/**
+	 * Whether a list's keyboard has gone to a field it must not type into: a password field, or a text box
+	 * that is neither inside the list nor holds it. An option of the list in focus is not one.
+	 */
+	private async focusLeftList(list: UiRefEntry): Promise<boolean> {
+		try {
+			const target = { hwnd: list.hwnd, pid: list.pid }
+			const read = await this.readWindowTree(target, {})
+			const found = locate(list, read.tree, { actionable: false })
+			this.bindRead(target, read, { shown: new Set(), regions: new Set() })
+			const own = found.kind === 'found' ? found.node.path : undefined
+			const within = (path: readonly number[], holder: readonly number[]): boolean =>
+				holder.every((step, depth) => path[depth] === step)
+			return read.tree.nodes.some(
+				(node) =>
+					node.element.states?.includes('focused') === true &&
+					(isSecretField(node) ||
+						(isTextRole(node.role) &&
+							!(own && (within(node.path, own) || within(own, node.path))))),
+			)
+		} catch {
+			return false
 		}
 	}
 

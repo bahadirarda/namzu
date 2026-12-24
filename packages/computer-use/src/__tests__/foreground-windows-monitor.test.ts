@@ -222,6 +222,10 @@ describe('the Windows input monitor', () => {
 		)
 		expect(WINDOWS_HELPER_SCRIPT).toMatch(/Occ\(a, w\) > Occ\(b, w\)/)
 		expect(WINDOWS_HELPER_SCRIPT).toMatch(/0xC, IntPtr\.Zero, send/)
+		// A password box is turned down by its own style, before either message is sent.
+		const password = WINDOWS_HELPER_SCRIPT.indexOf('(style & 0x20) != 0')
+		expect(password).toBeGreaterThan(0)
+		expect(password).toBeLessThan(WINDOWS_HELPER_SCRIPT.indexOf('0xC, IntPtr.Zero, send'))
 		expect(WINDOWS_HELPER_SCRIPT).toMatch(/0xC2, \(IntPtr\)1, send/)
 		expect(WINDOWS_HELPER_SCRIPT).toMatch(/Marshal\.GetLastWin32Error\(\) == 5/)
 	})

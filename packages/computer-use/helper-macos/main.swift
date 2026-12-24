@@ -5143,6 +5143,11 @@ struct TypingTarget {
         return (value as! AXUIElement)
     }
 
+    /// Whether the control that has the keyboard is a password field.
+    var secure: Bool {
+        field.map { cfString(attr($0, "AXSubrole")) == "AXSecureTextField" } ?? false
+    }
+
     /// False once another window or control has the app's keyboard. A control the app does not name, as while it is
     /// too busy to answer, is not taken for another one.
     func stands() -> Bool {
@@ -5241,8 +5246,8 @@ private func personUses(_ pid: pid_t, keys: Bool) -> () -> Bool {
 /// while that app's keyboard is in another of its windows. It stops before the next piece once the call is stopped, on
 /// Escape, once another window or field has the target's keyboard or, for no window, another app comes to the front,
 /// and on the person's own use of that app. A tab or a return may move the keyboard to another field, which is read
-/// again after one: the app and the window stay those it started in. The reply then says why and how many characters
-/// went out.
+/// again after one: the app and the window stay those it started in, and nothing goes on into a password field. The
+/// reply then says why and how many characters went out.
 func typeReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
@@ -5266,7 +5271,7 @@ func typeReply(_ req: Json) throws -> Json {
     let escapes = escapeWatcher.keyboardCount
     var target = owner.map { TypingTarget($0) }
     let person = owner.map { personUses($0, keys: pid != nil) }
-    var sent = 0, out = false
+    var sent = 0, out = false, moved = false
     func stopped(_ cause: String) -> Json {
         ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
     }
@@ -5276,7 +5281,7 @@ func typeReply(_ req: Json) throws -> Json {
         if escapeWatcher.keyboardCount != escapes || person?() == true { return "person" }
         if !out, let planned, personActionRevision() != planned { return "person" }
         if pid == nil, keyboard() != front { return "target" }
-        if let target, !target.stands() { return "target" }
+        if let target, !target.stands() || (moved && target.secure) { return "target" }
         return nil
     }
     for piece in typingPieces(text) {
@@ -5306,6 +5311,7 @@ func typeReply(_ req: Json) throws -> Json {
             // The app moves its keyboard only once it has read the key.
             Thread.sleep(forTimeInterval: 0.05)
             target?.moved()
+            moved = true
         }
     }
     return ["done": true]
