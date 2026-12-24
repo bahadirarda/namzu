@@ -209,6 +209,24 @@ function categoryPhrase(
 			() => 'searched the web',
 			() => 'searching the web',
 		],
+		browser: [
+			'used the browser',
+			'using the browser',
+			() => 'used the browser',
+			() => 'using the browser',
+		],
+		page: [
+			'opened a page in your browser',
+			'opening a page in your browser',
+			(n) => `opened ${n} pages in your browser`,
+			(n) => `opening ${n} pages in your browser`,
+		],
+		fetch: [
+			'fetched a page',
+			'fetching a page',
+			(n) => `fetched ${n} pages`,
+			(n) => `fetching ${n} pages`,
+		],
 		lookup: [
 			'checked earlier messages',
 			'checking earlier messages',

@@ -18,6 +18,7 @@ import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
 	FileTextIcon,
+	GlobeIcon,
 	ImageIcon,
 	LoaderCircleIcon,
 	PencilIcon,
@@ -57,9 +58,11 @@ export function actionIcon(kind: ActionKind) {
 					? FileTextIcon
 					: kind === 'search' || kind === 'web' || kind === 'lookup'
 						? SearchIcon
-						: kind === 'memory'
-							? FileTextIcon
-							: WrenchIcon
+						: kind === 'browser' || kind === 'page' || kind === 'fetch'
+							? GlobeIcon
+							: kind === 'memory'
+								? FileTextIcon
+								: WrenchIcon
 }
 
 /** Hover or keyboard focus on a row shows the text; the row itself is the focus stop. */
