@@ -695,8 +695,10 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			resolvedInitialMessages = [...seeded]
 			attachmentResolutionCancelled = true
 		}
+		// A resumed turn's history is its checkpoint, which the resume reads them against.
 		if (
 			!attachmentResolutionCancelled &&
+			!params.resumeFromCheckpoint &&
 			params.projectInstructionContext?.prepareInitialSnapshot
 		) {
 			const preparationSignal = params.signal ?? new AbortController().signal

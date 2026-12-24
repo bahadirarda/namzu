@@ -130,6 +130,11 @@ import type { EventTranslator } from './events.js'
 import { finalizeTurn } from './finalize-turn.js'
 import { GuardCoordinator } from './guard.js'
 import { runInputGuardrails } from './guardrails.js'
+import {
+	type HookContextEvent,
+	bringsOnlyReminders,
+	readRecordedHookContext,
+} from './hook-context-record.js'
 import { IterationOrchestrator } from './iteration/index.js'
 import { isCompactionMessage } from './iteration/phases/compaction.js'
 import { isWorkingMemoryMessage } from './iteration/phases/working-memory.js'
@@ -141,7 +146,13 @@ import {
 	resolveProviderContextWindow,
 	selectedResumeStates,
 } from './prepare-turn.js'
-import type { ProjectInstructionContext } from './project-instructions.js'
+import {
+	type ProjectInstructionContext,
+	awaitProjectInstructionCallback,
+	latestProjectInstructionSnapshot,
+	replaceProjectInstructionSnapshot,
+	sameProjectInstructionSnapshot,
+} from './project-instructions.js'
 import type { PromptCache } from './prompt-cache.js'
 import { PromptBuilder } from './prompt.js'
 import type { PromptSegments } from './prompt.js'
@@ -2430,9 +2441,34 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					'namzu.runtime.resume_from_checkpoint': params.resumeFromCheckpoint ?? null,
 				})
 
+				// A reply that goes on from where another stopped answers a message its
+				// hooks already ran for: a resume, or a new turn that only carries the
+				// runtime's reminder. What they added then is what it is told now.
+				const continues =
+					params.resumeFromCheckpoint !== undefined ||
+					bringsOnlyReminders(initialMessages, historyIds)
+				const hookContext: ReadonlyMap<HookContextEvent, readonly string[]> = continues
+					? await readRecordedHookContext(
+							ctx.recorder.log,
+							params.resumeFromCheckpoint ? ctx.turnId : undefined,
+						)
+					: new Map()
+				const added = new Map<HookContextEvent, readonly string[]>()
+				const addHookContext = (event: HookContextEvent, texts: readonly string[]): void => {
+					if (texts.length === 0) return
+					added.set(event, texts)
+					promptContributions.replace({
+						id: `hooks:${event}`,
+						placement: 'context',
+						render: () => frameOperatorHookContext(texts),
+					})
+				}
+
 				// A child session is starting: its hooks may add context for the
 				// child's turn, before the child's first prompt is seen.
-				if (params.pluginManager && params.parentSessionId !== undefined) {
+				if (continues) {
+					for (const [event, texts] of hookContext) addHookContext(event, texts)
+				} else if (params.pluginManager && params.parentSessionId !== undefined) {
 					const startResults = await params.pluginManager.executeHooks(
 						'subagent_start',
 						{
@@ -2445,14 +2481,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						},
 						eventTranslator.emitEvent,
 					)
-					const startAnnotations = applyLifecycleHookResults('subagent_start', startResults)
-					if (startAnnotations.length > 0) {
-						promptContributions.replace({
-							id: 'hooks:subagent_start',
-							placement: 'context',
-							render: () => frameOperatorHookContext(startAnnotations),
-						})
-					}
+					addHookContext(
+						'subagent_start',
+						applyLifecycleHookResults('subagent_start', startResults),
+					)
 					yield* eventTranslator.drainPending()
 				}
 
@@ -2460,7 +2492,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				// refuse it — the turn ends here, before a prompt is built — or add
 				// to what the model is told; the addition rides the prompt as a
 				// dynamic contribution so every iteration of the turn carries it.
-				if (params.pluginManager) {
+				if (params.pluginManager && !continues) {
 					const hookResults = await params.pluginManager.executeHooks(
 						'user_prompt_submit',
 						{
@@ -2471,14 +2503,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						},
 						eventTranslator.emitEvent,
 					)
-					const annotations = applyLifecycleHookResults('user_prompt_submit', hookResults)
-					if (annotations.length > 0) {
-						promptContributions.replace({
-							id: 'hooks:user_prompt_submit',
-							placement: 'context',
-							render: () => frameOperatorHookContext(annotations),
-						})
-					}
+					addHookContext(
+						'user_prompt_submit',
+						applyLifecycleHookResults('user_prompt_submit', hookResults),
+					)
 					yield* eventTranslator.drainPending()
 				}
 
@@ -2728,6 +2756,31 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						pushRestored(msg, checkpoint.messageIds)
 					}
 
+					// The project's instructions are read again, as a new turn reads
+					// them: a changed snapshot is sent once more, at the tail.
+					const readInstructions = params.projectInstructionContext?.prepareInitialSnapshot
+					if (readInstructions) {
+						const signal = ctx.abortController.signal
+						const snapshot = await awaitProjectInstructionCallback(signal, () =>
+							readInstructions.call(params.projectInstructionContext, {
+								messages: [...ctx.recorder.messages],
+								signal,
+							}),
+						)
+						signal.throwIfAborted()
+						const standing = latestProjectInstructionSnapshot(ctx.recorder.messages)
+						const unchanged =
+							snapshot !== null &&
+							snapshot !== undefined &&
+							standing !== undefined &&
+							sameProjectInstructionSnapshot(standing, snapshot)
+						if (snapshot !== undefined && !unchanged) {
+							ctx.recorder.replaceMessages(
+								replaceProjectInstructionSnapshot(ctx.recorder.messages, snapshot),
+							)
+						}
+					}
+
 					// The queue, on the resume path too. It is drained
 					// unconditionally above, so leaving this out would take a
 					// host's "start with this" off the record and deliver it
@@ -2789,6 +2842,16 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						...(params.abandonInterrupted ? { abandonInterrupted: true } : {}),
 						...(replacing ? { replacing } : {}),
 					})
+					// Kept with this turn, for a reply that goes on from it.
+					for (const [event, texts] of added) {
+						await ctx.recorder.appendRecord({
+							type: 'turn_hook_context_recorded',
+							turnId: ctx.turnId,
+							ignorable: true,
+							event,
+							texts: [...texts],
+						})
+					}
 				}
 				yield* eventTranslator.drainPending()
 
@@ -2883,7 +2946,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					yield* eventTranslator.drainPending()
 				}
 
-				if (params.pluginManager) {
+				// A resumed turn started when it first ran.
+				if (params.pluginManager && !params.resumeFromCheckpoint) {
 					const hookResults = await params.pluginManager.executeHooks(
 						'turn_start',
 						{

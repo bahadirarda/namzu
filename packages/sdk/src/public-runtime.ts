@@ -2259,6 +2259,7 @@ export {
 	SkillHooksAttachedRecordSchema,
 	TurnCompletedRecordSchema,
 	TurnFailedRecordSchema,
+	TurnHookContextRecordedRecordSchema,
 	TurnOutcomeRecordedRecordSchema,
 	TurnSettlementSchema,
 	TurnStartedRecordSchema,

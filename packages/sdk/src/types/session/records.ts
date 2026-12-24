@@ -734,6 +734,19 @@ export const TurnSystemPromptReferencedRecordSchema = inTurn('turn_system_prompt
 	sha256: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
+/**
+ * What a `user_prompt_submit` or `subagent_start` hook added to the turn's
+ * context. Such a hook runs once for a message; a reply that goes on from the
+ * turn (a resume, or a new turn that only carries the runtime's own reminder)
+ * reads the words from here instead of running the hook again. Flagged
+ * `ignorable`: a release that does not know the type skips it.
+ */
+export const TurnHookContextRecordedRecordSchema = inTurn('turn_hook_context_recorded', {
+	ignorable: z.literal(true),
+	event: z.enum(['user_prompt_submit', 'subagent_start']),
+	texts: z.array(text).min(1),
+})
+
 export const LogRepairedRecordSchema = recordSchema('log_repaired', {
 	truncatedBytes: positive,
 	lastGoodSeq: positive,
@@ -779,6 +792,7 @@ const RECORD_ONLY_SCHEMAS = {
 	outcome_progress_written: OutcomeProgressWrittenRecordSchema,
 	skill_hooks_attached: SkillHooksAttachedRecordSchema,
 	turn_system_prompt_referenced: TurnSystemPromptReferencedRecordSchema,
+	turn_hook_context_recorded: TurnHookContextRecordedRecordSchema,
 } as const
 
 export type SessionRecordOnlyType = keyof typeof RECORD_ONLY_SCHEMAS
@@ -1220,6 +1234,7 @@ export type SkillHooksAttachedRecord = z.infer<typeof SkillHooksAttachedRecordSc
 export type TurnSystemPromptReferencedRecord = z.infer<
 	typeof TurnSystemPromptReferencedRecordSchema
 >
+export type TurnHookContextRecordedRecord = z.infer<typeof TurnHookContextRecordedRecordSchema>
 
 export type SessionRecordOnly =
 	| SessionStartedRecord
@@ -1244,6 +1259,7 @@ export type SessionRecordOnly =
 	| OutcomeProgressWrittenRecord
 	| SkillHooksAttachedRecord
 	| TurnSystemPromptReferencedRecord
+	| TurnHookContextRecordedRecord
 
 /** One line of a session log. */
 export type SessionRecord = SessionEventRecord | SessionRecordOnly
