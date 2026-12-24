@@ -404,6 +404,45 @@ describe('review: the child and the cache', () => {
 		host.dispose()
 	})
 
+	it("parses under it where each package is linked in from a store's own directory", async () => {
+		const { cpSync, mkdirSync, realpathSync, symlinkSync } = await import('node:fs')
+		const { createRequire } = await import('node:module')
+		const { dirname } = await import('node:path')
+		const { fileURLToPath } = await import('node:url')
+		const installed = createRequire(import.meta.url).resolve('oxc-parser')
+		const fromParser = createRequire(installed)
+		const manifest = fromParser.resolve('oxc-parser/package.json')
+		const { optionalDependencies } = fromParser(manifest) as {
+			optionalDependencies: Record<string, string>
+		}
+		// Copies, so nothing here resolves back into this checkout's own layout.
+		// The script's package is a sibling of the parser's link, as in a global install.
+		const tree = make({ 'app/node_modules/script/package.json': '{ "type": "module" }' })
+		const copy = (from: string, to: string) =>
+			cpSync(realpathSync(from), tree.path(to), { recursive: true, dereference: true })
+		const link = (from: string, to: string) => {
+			mkdirSync(dirname(tree.path(to)), { recursive: true })
+			symlinkSync(tree.path(from), tree.path(to), 'junction')
+		}
+		copy(fileURLToPath(new URL('../../dist', import.meta.url)), 'app/node_modules/script/dist')
+		copy(dirname(manifest), 'store/parser/node_modules/oxc-parser')
+		link('store/parser/node_modules/oxc-parser', 'app/node_modules/oxc-parser')
+		for (const name of Object.keys(optionalDependencies)) {
+			let binding: string
+			try {
+				binding = dirname(fromParser.resolve(name))
+			} catch {
+				continue // another platform's
+			}
+			copy(binding, `store/${name}/node_modules/${name}`)
+			link(`store/${name}/node_modules/${name}`, `store/parser/node_modules/${name}`)
+		}
+		const host = new ParserHost(tree.path('app/node_modules/script/dist/indexer-host.js'))
+		const out = await host.parse({ rel: 'a.js', abs: '/x/a.js', text: 'function a(){}' })
+		expect(out.kind).toBe('rows')
+		host.dispose()
+	})
+
 	it.runIf(process.platform === 'linux')(
 		'starts the child outside the project, with no memory in its core dump',
 		async () => {
