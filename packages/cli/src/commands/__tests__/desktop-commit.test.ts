@@ -333,18 +333,26 @@ describe('the commit', () => {
 		git(dir, 'add', '.gitignore')
 		git(dir, 'commit', '-q', '-m', 'Ignore logs')
 		// A rename of only the case goes through an index of its own, which adds ignored names too.
+		git(dir, 'config', 'status.renames', 'true')
+		git(dir, 'config', 'diff.renames', 'true')
 		git(dir, 'mv', 'a.txt', 'A.txt')
 		unlinkSync(join(dir, 'b.txt'))
 		mkdirSync(join(dir, 'b.txt'))
 		writeFileSync(join(dir, 'b.txt', 'run.log'), 'private\n')
 		const commit = createProjectCommit({ isTrusted: trusted })
 		const preview = await commit.preview(dir, ['A.txt', 'b.txt'])
+		expect(preview.files).toContainEqual(
+			expect.objectContaining({ path: 'A.txt', oldPath: 'a.txt' }),
+		)
 		await commit.commit(dir, {
 			paths: ['A.txt', 'b.txt'],
 			message: 'Rename one, remove one',
 			fingerprints: fingerprintsOf(preview.files),
 		})
-		expect(git(dir, 'ls-files').split('\n').filter(Boolean).sort()).toEqual(['.gitignore', 'A.txt'])
+		const named = (...args: string[]) => git(dir, ...args).split('\n').filter(Boolean).sort()
+		// What was committed, and then what the person's own index holds afterwards.
+		expect(named('ls-tree', '-r', '--name-only', 'HEAD')).toEqual(['.gitignore', 'A.txt'])
+		expect(named('ls-files')).toEqual(['.gitignore', 'A.txt'])
 	})
 
 	it('refuses a file that changed after the preview, and one with no changes left', async () => {

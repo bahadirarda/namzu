@@ -215,7 +215,11 @@ describe('a new conversation takes the saved settings', () => {
 			await f.prompt()
 			// Read again as the conversation is built and as its reply starts, never from the copy
 			// the host was launched with.
-			expect(f.refreshProjectContext).toHaveBeenCalled()
+			const reads = f.refreshProjectContext?.mock.invocationCallOrder ?? []
+			const built = f.createSession.mock.invocationCallOrder[0] as number
+			const started = f.send.mock.invocationCallOrder[0] as number
+			expect(reads.some((read) => read < built)).toBe(true)
+			expect(reads.some((read) => read > built && read < started)).toBe(true)
 			expect(f.resolveProjectContext).not.toHaveBeenCalled()
 			expect((f.createSession.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({
 				limits: { maxResponseTokens: 777 },

@@ -60,7 +60,11 @@ describe('namzu resume <conversation-id>', () => {
 		await expect(
 			runCli({ argv: ['node', 'namzu', 'resume', '4aba553c-4222-48f2-8047-62a22f1f21d7'] }),
 		).resolves.toBe(0)
-		expect(launchTui.mock.calls[0]?.[0].launchSettings?.piped).toBe('a diff')
+		expect(launchTui).toHaveBeenCalledOnce()
+		expect(launchTui.mock.calls[0]?.[0]).toMatchObject({
+			initialConversationId: '4aba553c-4222-48f2-8047-62a22f1f21d7',
+			launchSettings: { piped: 'a diff' },
+		})
 	})
 
 	it('refuses, and opens nothing, when there is no terminal to read keys from', async () => {

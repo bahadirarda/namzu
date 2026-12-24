@@ -385,6 +385,7 @@ describe('the assembled prompts', () => {
 		expect(NAMZU_WORKING_DOCTRINE).toContain('Never type a credential the user did not give you')
 		// A child inherits the rule to confirm, and is told after it to leave the step undone.
 		const settled = SUBAGENT_PROMPT.indexOf('This settles every rule that says to ask')
+		expect(SUBAGENT_PROMPT).toContain('Confirm first')
 		expect(settled).toBeGreaterThan(SUBAGENT_PROMPT.indexOf('Confirm first'))
 		expect(SUBAGENT_PROMPT.slice(settled)).toContain(
 			'only where the task asks for exactly that step',

@@ -4,15 +4,12 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import {
-	DEFAULT_APPROVAL_TTL_MS,
-	LEGACY_APPROVAL_TTL_MS,
-	approvalWaitMs,
-	waitEnd,
-} from '../approval.js'
+import { DEFAULT_APPROVAL_TTL_MS, approvalWaitMs, waitEnd } from '../approval.js'
 import type { ScheduleJob } from '../types.js'
 
 const HOUR = 60 * 60_000
+/** What an earlier version wrote into every job, fixed by the files already on disk. */
+const SEVEN_DAYS = 7 * 24 * HOUR
 const now = Date.parse('2026-09-23T12:00:00Z')
 
 const job = (
@@ -28,12 +25,12 @@ describe('how long a waiting run waits', () => {
 	it('is two hours unless the person set a time, the old seven days included', () => {
 		expect(DEFAULT_APPROVAL_TTL_MS).toBe(2 * HOUR)
 		// Written by an earlier version as its default, or filled in by this one.
-		expect(approvalWaitMs(job({ approvalTtlMs: LEGACY_APPROVAL_TTL_MS }))).toBe(2 * HOUR)
+		expect(approvalWaitMs(job({ approvalTtlMs: SEVEN_DAYS }))).toBe(2 * HOUR)
 		expect(approvalWaitMs(job({ approvalTtlChosen: false }))).toBe(2 * HOUR)
 		// Set by the person, seven days too.
-		expect(
-			approvalWaitMs(job({ approvalTtlMs: LEGACY_APPROVAL_TTL_MS, approvalTtlChosen: true })),
-		).toBe(LEGACY_APPROVAL_TTL_MS)
+		expect(approvalWaitMs(job({ approvalTtlMs: SEVEN_DAYS, approvalTtlChosen: true }))).toBe(
+			SEVEN_DAYS,
+		)
 		expect(approvalWaitMs(job({ approvalTtlMs: 30 * 60_000 }))).toBe(30 * 60_000)
 	})
 
