@@ -263,6 +263,7 @@ import {
 	NO_PLACE_SAVED,
 	PLACE_DROPPED_LINE,
 	PLACE_HELD_LINE,
+	PLACE_LEFT_LINE,
 	homePlace,
 	joinBoxWords,
 } from './home-place.js'
@@ -1637,6 +1638,10 @@ export function App({
 	const atHome = !sessionId && !project?.palId
 	/** It stands where the app put it, so the box stays also while the place is not ready. */
 	const homeShown = atHome && (standIn || boxPlace.current === projectId)
+	/** No engine of the place can answer for the box's models, so the background host does. */
+	const homeHosted =
+		homeShown &&
+		(!project || project.status === 'error' || (project.status === 'ready' && !project.trusted))
 	// Terminal tabs share this pane's strip. The conversation side never sees them.
 	const terminalById = new Map((terminalGroup?.tabs ?? []).map((tab) => [tab.id, tab]))
 	const stripTerminals = (terminalGroup?.order ?? []).flatMap((id) => {
@@ -3129,15 +3134,11 @@ export function App({
 		open: openReference,
 		refuse: announce,
 	})
-	// Main answers a draft only for a project it has registered. A project the window is told about
-	// before main has reached it (the start opens them one at a time) is still `connecting`, and the
-	// pane shows the connecting stage instead of a composer: the draft is read once it has connected,
-	// so a read that cannot succeed yet is never made, and never shown as a failure.
+	// What a draft carries besides its words (files, message settings) is read once the project has
+	// connected; until then there is no engine to check it against.
 	const draftReadable = project
 		? project.status !== 'connecting' && !project.missing
 		: !sessionId && !projectId
-	/** Words typed while their project was connecting: saved once it can take them. */
-	const unsavedDrafts = useRef(new Set<string>())
 	const attached = useAttachments(
 		draftOwner,
 		draftReadable && !historyPending,
@@ -3595,7 +3596,9 @@ export function App({
 		window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
 	}
 	useEffect(() => {
-		if (!projectId || !providerReady || !choice.provider || !modelId || modelSettingsBusy) return
+		const hosted = !projectId && !sessionId ? api.homeModelSettings : undefined
+		if (!hosted && (!projectId || !providerReady)) return
+		if (!choice.provider || !modelId || modelSettingsBusy) return
 		const remembered = warmSessions.current
 			.read(sessionId, projectId)
 			?.modelSettings.get(modelSettingsKey)
@@ -3606,8 +3609,11 @@ export function App({
 		}
 		if (modelSettings?.key === modelSettingsKey) return
 		let current = true
-		void api
-			.modelSettings(projectId, choice.provider, modelId, sessionId || undefined)
+		void (
+			hosted
+				? hosted(choice.provider, modelId)
+				: api.modelSettings(projectId, choice.provider, modelId, sessionId || undefined)
+		)
 			.then((value) => {
 				modelSettingsRetry.current.succeeded(modelSettingsKey)
 				if (current) setModelSettings({ key: modelSettingsKey, value })
@@ -4473,17 +4479,20 @@ export function App({
 			current = false
 		}
 	}, [project, sessionId, api, metadataEpoch, historyPending, showError])
-	// With no project the models come from the background host, which needs no folder.
+	// With no project, or one that cannot be used, the models come from the background host, which
+	// needs no folder.
 	useEffect(() => {
 		// Read again after a choice settles and after Settings, where a provider is connected.
 		void metadataEpoch
-		if (settingsOpen || projectId || sessionId || !api.homeProviders) return
+		if (settingsOpen || !homeHosted || !api.homeProviders) return
 		let current = true
 		const owner = providerKey
 		void api.homeProviders().then(
 			(view) => {
 				if (!current) return
 				setHomeRead(view)
+				// A project's own box only shows the list: nothing is sent to it from here.
+				if (projectId) return
 				setProviders(view)
 				setProviderOwner(owner)
 			},
@@ -4494,29 +4503,20 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [projectId, sessionId, providerKey, api, metadataEpoch, settingsOpen, showError])
-	const paneReadable = projectId ? draftReadable : !sessionId
+	}, [homeHosted, projectId, providerKey, api, metadataEpoch, settingsOpen, showError])
+	// Words are read and saved as soon as main knows the project, connected or not.
+	const paneReadable = projectId ? Boolean(project) : !sessionId
 	useEffect(() => {
 		if (!api || !paneReadable) return
 		let current = true
 		const owner = paneOwner
-		const typed = unsavedDrafts.current.delete(owner)
-		if (!typed && draftsRef.current[owner] !== undefined) return
+		if (draftsRef.current[owner] !== undefined) return
 		void api
 			.draft(owner)
 			.then((saved) => {
-				if (!current) return
-				if (!typed) {
-					if (draftsRef.current[owner] !== undefined) return
-					draftsRef.current[owner] = saved
-					setDrafts((all) => ({ ...all, [owner]: all[owner] ?? saved }))
-					return
-				}
-				// What was saved before stays first; nothing is dropped.
-				const words = joinBoxWords(saved, draftsRef.current[owner] ?? '')
-				draftsRef.current[owner] = words
-				setDrafts((all) => ({ ...all, [owner]: words }))
-				void api.saveDraft(owner, words).catch((failure) => showError(failure, 'save your draft'))
+				if (!current || draftsRef.current[owner] !== undefined) return
+				draftsRef.current[owner] = saved
+				setDrafts((all) => ({ ...all, [owner]: all[owner] ?? saved }))
 			})
 			.catch((failure) => {
 				if (current) showError(failure, 'restore your draft')
@@ -4874,6 +4874,12 @@ export function App({
 							seed = undefined
 						}
 					}
+					// Words left in this place's own box, before a look elsewhere, come to its draft.
+					if (!fill)
+						pendingCarry.current = {
+							from: paneOwnerOfRef.current(destination.isChat ? '' : destination.id),
+							target: view.id,
+						}
 					setSessionId(view.id)
 					if (seed) {
 						const words = seed
@@ -4915,6 +4921,8 @@ export function App({
 	const newOnScreen = useRef<() => boolean>(() => false)
 	newOnScreen.current = () => {
 		if (project?.palId || activeTerminal || restoreHold) return false
+		// A project's own screen (connecting, failed, access) has no box to put the cursor in.
+		if (!sessionId && project && stage !== 'ready' && !homeShown) return false
 		// A chat nothing was sent in is that screen too: another would make another hidden one.
 		const untouchedChat =
 			project?.isChat &&
@@ -5132,6 +5140,9 @@ export function App({
 		const moved = draftsRef.current[from] ?? ''
 		const files = attached.get(from).length > 0
 		if (!moved && !files) return
+		// Both before anything is awaited: the held send of `from` asks in the same commit.
+		movedBox.current = { from, to }
+		setPlaceDropped((at) => (at === from ? to : at))
 		if (moved) {
 			const saved = draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))
 			// Read again: the person may have typed while it was read.
@@ -5150,6 +5161,8 @@ export function App({
 	// the box is handed on once the new one is the pane's owner: text typed up to the render that
 	// shows it is still carried.
 	const pendingCarry = useRef<{ from: string; target: string } | undefined>(undefined)
+	/** The last words and files moved from one box to another. */
+	const movedBox = useRef<{ from: string; to: string }>(undefined)
 	const moveBoxRef = useRef(moveBox)
 	moveBoxRef.current = moveBox
 	const carryPendingDraft = useCallback((from: string, target: string) => {
@@ -8316,11 +8329,6 @@ export function App({
 		draftsRef.current[target] = value
 		setDrafts((all) => ({ ...all, [target]: value }))
 		if (target === draftOwner && !sessionId && value) readyChat()
-		// A connecting project is not one main knows yet: the words wait here for it.
-		if (target === draftOwner && !sessionId && project?.status === 'connecting') {
-			unsavedDrafts.current.add(target)
-			return
-		}
 		void api.saveDraft(target, value).catch((failure) => showError(failure, 'save your draft'))
 	}
 	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
@@ -9002,6 +9010,7 @@ export function App({
 			if (chat.failed) chat.retry()
 			else readyChat()
 			setDroppedHold(undefined)
+			movedBox.current = undefined
 			setPlaceHeld({
 				owner: draftOwner,
 				words,
@@ -9114,6 +9123,7 @@ export function App({
 		const originalSettings = savedSettings.get(owner)
 		setHeldSend(undefined)
 		setDroppedHold(undefined)
+		setPlaceDropped((at) => (at === draftOwner ? undefined : at))
 		const route = { ...choice }
 		const autoNow = autoRouting.active
 		const generation = navigation.current
@@ -9582,7 +9592,16 @@ export function App({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		if (!placeHeld) return
-		if (placeHeld.owner !== draftOwner || chat.failed) return setPlaceHeld(undefined)
+		if (placeHeld.owner !== draftOwner) {
+			// Dropped, and said: on the box that holds the words now (a picked place takes them
+			// along), and at once when that box is not the one in front.
+			const taken = movedBox.current?.from === placeHeld.owner ? movedBox.current.to : undefined
+			setPlaceHeld(undefined)
+			setPlaceDropped(taken ?? placeHeld.owner)
+			if (taken !== draftOwner) notify(PLACE_LEFT_LINE, { tone: 'warning' })
+			return
+		}
+		if (chat.failed) return setPlaceHeld(undefined)
 		const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
 		if (draft !== placeHeld.words || files.map((file) => file.id).join() !== placeHeld.files) {
 			setPlaceHeld(undefined)
@@ -9593,9 +9612,13 @@ export function App({
 		setPlaceHeld(undefined)
 		void act(() => latestSend.current(placeHeld.delivery))
 	}, [placeHeld, draftOwner, draft, attached.files, placeWaiting, chat.failed])
+	// The line stays with its box, also while another is in front, until what it spoke of is gone.
+	const droppedSeen = useRef(false)
 	useEffect(() => {
-		if (placeDropped && (placeDropped !== draftOwner || !draft.trim())) setPlaceDropped(undefined)
-	}, [placeDropped, draftOwner, draft])
+		if (!placeDropped || placeDropped !== draftOwner) droppedSeen.current = false
+		else if (draft.trim() || attached.files.length) droppedSeen.current = true
+		else if (droppedSeen.current) setPlaceDropped(undefined)
+	}, [placeDropped, draftOwner, draft, attached.files])
 	/** The conversation in front has nothing in it yet: its heading and box stand together. */
 	const emptyStage =
 		!pal &&
@@ -14258,12 +14281,15 @@ export function App({
 								connected={composerConnected}
 								providersLoading={!providerReady}
 								onOpenModelSettings={() => openSettings('models', 'models')}
+								loadCatalogue={homeHosted ? api.homeModels : undefined}
 								catalogueReady={
-									Boolean(project) &&
-									place.status === 'ready' &&
-									providerReady &&
-									place.trusted &&
-									!harnessBusy
+									homeHosted
+										? Boolean(api.homeModels)
+										: Boolean(project) &&
+											place.status === 'ready' &&
+											providerReady &&
+											place.trusted &&
+											!harnessBusy
 								}
 								startingEngine={harnessBusy ? startingEngine : undefined}
 								startFailed={Boolean(error)}

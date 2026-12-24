@@ -761,7 +761,8 @@ function useChoiceCatalogue({
 	// Started before paint, so an enabled picker is never drawn once as unread and then as loading.
 	useLayoutEffect(() => {
 		void version
-		if (!enabled || !provider || !scope || !projectId) return
+		// A loader of the caller's own reads without a project; the window's read needs one.
+		if (!enabled || !provider || !scope || (!projectId && !loadCatalogue)) return
 		if (displayCache.peek(scope).state !== 'idle') return
 		const read = () =>
 			loadCatalogue

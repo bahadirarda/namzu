@@ -57,6 +57,9 @@ export const NO_PLACE: ProjectView = {
 export const PLACE_HELD_LINE = 'Getting ready. Your message will go when it is.'
 export const PLACE_DROPPED_LINE =
 	'Not sent: this changed while Namzu was getting ready. It is still in the box; press Enter to send it.'
+/** Said as a toast when the box of a held message is left: its own line cannot be seen from there. */
+export const PLACE_LEFT_LINE =
+	'Not sent: you left before Namzu was ready. Your message is still in the box you wrote it in.'
 export const NO_CHAT_LINE = 'Namzu couldn’t get a conversation ready.'
 
 /** Two boxes' words as one: what the place already held stays first. Nothing is dropped. */

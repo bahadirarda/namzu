@@ -1532,8 +1532,10 @@ const api: DesktopApi = {
 		selections.delete(id)
 		return { selected: engine, locked: started(id), engines: clone(engines) }
 	},
+	homeModels: async (provider) => api.models('', provider),
+	homeModelSettings: async (provider, model) => api.modelSettings('', provider, model),
 	models: async (projectId, provider) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		for (const engine of Object.values(engineProviders))
 			if (engine.provider.id === provider) return { models: clone(engine.models), notice: null }
 		if (!available.some((item) => item.id === provider))
@@ -1615,7 +1617,7 @@ const api: DesktopApi = {
 		}
 	},
 	modelSettings: async (projectId, _provider, model) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		const engine = engineEffort[model]
 		if (engine) return clone(engine)
 		return {

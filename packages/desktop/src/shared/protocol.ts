@@ -2330,6 +2330,9 @@ export interface DesktopApi {
 	palProviders(): Promise<ProviderView>
 	/** The models of a new conversation with no project; needs no folder. */
 	homeProviders?(): Promise<ProviderView>
+	/** Their names, and what one of them can do, from the same place. */
+	homeModels?(provider: string): Promise<ModelCatalogueView>
+	homeModelSettings?(provider: string, model: string): Promise<ComposerModelSettings>
 	/** Settings ▸ Models: every provider Namzu can use and how each is connected. */
 	startProviderSignIn?(provider: string, way?: SignInWay): Promise<SignInStart>
 	providerSignInStatus?(attemptId: string): Promise<SignInStatus>

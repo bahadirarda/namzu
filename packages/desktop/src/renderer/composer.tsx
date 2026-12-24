@@ -18,6 +18,7 @@ import type {
 	DesktopCommand,
 	DesktopSendOptions,
 	HarnessView,
+	ModelCatalogueView,
 	PermissionResponse,
 	PermissionView,
 	ProjectView,
@@ -192,6 +193,7 @@ export function Composer({
 	providersLoading = false,
 	onOpenModelSettings,
 	catalogueReady,
+	loadCatalogue,
 	modelPending = false,
 	startingEngine,
 	startFailed,
@@ -335,6 +337,8 @@ export function Composer({
 	 * while those still load. Defaults to `modelSelectionReady`.
 	 */
 	catalogueReady?: boolean
+	/** Reads a model list without the project's engine, for a box that has none. */
+	loadCatalogue?: ((provider: string) => Promise<ModelCatalogueView>) | undefined
 	/** The model choice is still resolving, so the trigger draws no prompt and no raw id. */
 	modelPending?: boolean
 	startingEngine?: HarnessView['selected']
@@ -874,9 +878,11 @@ export function Composer({
 		if (!box || !host) return placeListMenu({ left: 8, bottomEdge: 0, width: 240 })
 		const textLeft =
 			box.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(box).paddingLeft || '0')
+		const edges = host.getBoundingClientRect()
 		return placeListMenu({
 			left: textLeft - 16,
-			bottomEdge: host.getBoundingClientRect().top,
+			bottomEdge: edges.top,
+			...(centered ? { topEdge: edges.bottom } : {}),
 			width: 240,
 		})
 	}
@@ -885,7 +891,14 @@ export function Composer({
 		const box = inputRef.current
 		if (!box || !mention) return placeListMenu({ left: 8, bottomEdge: 0, width: 420 })
 		const point = caretPoint(box, mention.start)
-		return placeListMenu({ left: point.x, bottomEdge: point.lineTop, width: 420 })
+		return placeListMenu({
+			left: point.x,
+			bottomEdge: point.lineTop,
+			...(centered && hostRef.current
+				? { topEdge: hostRef.current.getBoundingClientRect().bottom }
+				: {}),
+			width: 420,
+		})
 	}
 	const runRow = (row: SlashRow, argument: string) => {
 		const back = row.run(argument)
@@ -984,6 +997,7 @@ export function Composer({
 		<ModelPicker
 			projectId={projectId}
 			sessionId={sessionId}
+			loadCatalogue={loadCatalogue}
 			catalogueHarnessScope={permissionEngine ?? harnessView?.selected ?? 'namzu'}
 			providers={providers}
 			choice={choice}

@@ -4551,6 +4551,10 @@ function register(): void {
 	handle('signOutProvider', (provider: unknown) => operator.signOutProvider(provider))
 	handle('testProvider', (provider: unknown) => operator.testProvider(provider))
 	handle('palModels', (provider: string) => operator.palModels(provider))
+	handle('homeModels', (provider: string) => operator.homeModels(provider))
+	handle('homeModelSettings', (provider: string, model: string) =>
+		operator.homeModelSettings(provider, model),
+	)
 	handle('createPal', (input: PalCreateInput) => operator.createPal(input))
 	handle('updatePal', (id: string, revision: number, changes: Partial<PalChanges>) =>
 		operator.updatePal(id, revision, changes),

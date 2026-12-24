@@ -3847,10 +3847,31 @@ export class Operator {
 		return this.readProviderRows(registry)
 	}
 	async palModels(provider: string): Promise<ModelCatalogueView> {
+		return this.hostModels(provider, true)
+	}
+	/** The names of those models, and what one of them can do: read like `homeProviders`. */
+	async homeModels(provider: string): Promise<ModelCatalogueView> {
+		return this.hostModels(provider, false)
+	}
+	async homeModelSettings(provider: string, model: string): Promise<ComposerModelSettings> {
+		if (
+			typeof provider !== 'string' ||
+			!provider.trim() ||
+			provider.length > 400 ||
+			typeof model !== 'string' ||
+			!model.trim() ||
+			model.length > 400
+		)
+			throw new Error('Invalid model choice.')
+		return (await (
+			await this.registry(false)
+		).request('namzu/providers/settings', { provider, model })) as ComposerModelSettings
+	}
+	private async hostModels(provider: string, requirePals: boolean): Promise<ModelCatalogueView> {
 		if (typeof provider !== 'string' || !provider.trim() || provider.length > 400)
 			throw new ExpectedHostAnswer('That AI service isn’t available.')
 		return (await (
-			await this.registry()
+			await this.registry(requirePals)
 		).request('namzu/providers/models', {
 			provider,
 		})) as ModelCatalogueView
@@ -11831,7 +11852,11 @@ export class Operator {
 				if (file?.skipped !== undefined) continue
 				const admitted = admitAttachment(file)
 				// A document is read from a path on this computer, which such a sandbox does not have.
-				if (admitted.document && this.project(projectId).client?.noHostFiles)
+				if (
+					admitted.document &&
+					projectId !== NO_PROJECT_DRAFT &&
+					this.project(projectId).client?.noHostFiles
+				)
 					throw new ExpectedHostAnswer(
 						`“${admitted.view.name}” wasn’t added: this project’s sandbox can’t read files from this computer.`,
 					)
@@ -11870,7 +11895,7 @@ export class Operator {
 	 */
 	addRecording(ownerId: string, input: unknown): AttachmentView[] {
 		const projectId = this.attachmentProject(ownerId)
-		if (!this.project(projectId).view.trusted)
+		if (!this.filesAdmitted(projectId))
 			throw new ExpectedHostAnswer('Trust this folder before attaching a recording.')
 		const incoming = admitRecording(input)
 		const existing = [...this.attachmentFiles.values()].filter(
