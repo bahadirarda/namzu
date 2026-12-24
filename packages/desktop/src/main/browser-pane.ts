@@ -103,7 +103,7 @@ interface Tab {
 	owner: BrowserTabOwner
 	control: BrowserTabControl
 	agentSiteRules?: boolean
-	/** The tab that asked for this one, for a popup of an agent's tab. */
+	/** The tab whose page asked for this one: closing this one goes back to it. */
 	opener?: string
 	/** Settles when a page is in the view that a debugger can talk to. */
 	ready?: Promise<void>
@@ -937,6 +937,9 @@ export class BrowserPaneHost {
 					const made = (options as { webContents?: WebContents }).webContents
 					const popup = this.create(sessionId, undefined, space, made) as Tab
 					popup.awaitsPage = !blank
+					popup.opener = tab.id
+					// The popup is in front now: it takes the opener's place on screen.
+					this.refreshPlacement(sessionId)
 					const shown = popup.view.webContents
 					// A page that closes its own window takes its tab with it.
 					shown.once('destroyed', () => {
@@ -1490,7 +1493,10 @@ export class BrowserPaneHost {
 		if (tab.workingTimer) clearTimeout(tab.workingTimer)
 		if (this.attached?.tab === tab) this.detach()
 		browser.tabs.splice(at, 1)
-		if (browser.active === tabId) browser.active = (browser.tabs[at] ?? browser.tabs[at - 1])?.id
+		if (browser.active === tabId) {
+			const opener = browser.tabs.find((other) => other.id === tab.opener)
+			browser.active = (opener ?? browser.tabs[at] ?? browser.tabs[at - 1])?.id
+		}
 		if (tab.owner === 'agent') {
 			if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(tab.view)
 			void this.tell({ kind: 'closed', sessionId, tabId })
@@ -1498,6 +1504,8 @@ export class BrowserPaneHost {
 		// A page that closed its own window has no contents left here.
 		if (tab.view.webContents?.isDestroyed() === false) tab.view.webContents.close()
 		if (tab.owner === 'person') this.saveTabs(sessionId, browser)
+		// A tab can close on its own: the one now in front is put where it was.
+		this.refreshPlacement(sessionId)
 		this.emit(sessionId)
 	}
 

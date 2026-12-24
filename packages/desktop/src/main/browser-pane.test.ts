@@ -822,3 +822,30 @@ describe('the tabs of the pane, as the person works them', () => {
 		expect(popupMenu).not.toHaveBeenCalled()
 	})
 })
+
+describe('a tab a page opens or closes by itself', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	it('is on screen at once, and closing it goes back to the page that opened it', () => {
+		const shown = new Set<unknown>()
+		const pane = setup({}, undefined, undefined, {
+			window: {
+				webContents: { focus: () => undefined, executeJavaScript: () => Promise.resolve() },
+				isDestroyed: () => false,
+				contentView: {
+					addChildView: (view: unknown) => shown.add(view),
+					removeChildView: (view: unknown) => shown.delete(view),
+				},
+			} as unknown as BrowserWindow,
+		})
+		for (const port of [1, 2, 3])
+			pane.host.handle('a', { kind: 'new', address: `localhost:${port}` })
+		const first = pane.host.handle('a', { kind: 'state' }).tabs[0]?.id ?? ''
+		pane.host.handle('a', { kind: 'select', tabId: first })
+		pane.host.handle('a', { kind: 'place', bounds })
+		openHandlers.get(1)?.({ url: 'http://localhost:4/' }).createWindow?.({})
+		expect([...shown]).toEqual([pane.views[3]])
+		destroyedListeners.get(4)?.()
+		expect([...shown]).toEqual([pane.views[0]])
+		expect(pane.host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+})
