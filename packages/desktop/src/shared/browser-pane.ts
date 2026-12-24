@@ -81,8 +81,6 @@ export type BrowserChord =
 				| 'hard-reload'
 				| 'next'
 				| 'previous'
-				| 'move-left'
-				| 'move-right'
 	  }
 	/** One-based; the ninth always means the last tab. */
 	| { do: 'select'; number: number }
@@ -217,8 +215,6 @@ const CHORDS = [
 	'hard-reload',
 	'next',
 	'previous',
-	'move-left',
-	'move-right',
 ] as const
 
 function readChord(value: unknown): BrowserChord {

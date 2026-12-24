@@ -1030,10 +1030,6 @@ export class BrowserPaneHost {
 				if (target) this.choose(sessionId, target)
 				break
 			}
-			case 'move-left':
-			case 'move-right':
-				if (active) this.move(sessionId, active.id, at + (chord.do === 'move-left' ? -1 : 1))
-				break
 		}
 	}
 

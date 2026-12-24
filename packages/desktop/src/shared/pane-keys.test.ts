@@ -90,6 +90,11 @@ describe('the keys of the Browser pane', () => {
 			do: 'hard-reload',
 		})
 		expect(on({ key: 'F5', code: 'F5' }, false)).toEqual({ do: 'reload' })
+		expect(on({ ctrlKey: true, key: 'r', code: 'KeyR' }, false)).toEqual({ do: 'reload' })
+		// The strip is reordered by dragging; the window's move-tab keys stay the window's.
+		expect(
+			on({ ctrlKey: true, shiftKey: true, key: 'PageUp', code: 'PageUp' }, false),
+		).toBeUndefined()
 		expect(on({ ctrlKey: true, key: 'Tab', code: 'Tab' })).toEqual({ do: 'next' })
 		expect(on({ ctrlKey: true, shiftKey: true, key: 'Tab', code: 'Tab' })).toEqual({
 			do: 'previous',

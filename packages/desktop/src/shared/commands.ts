@@ -111,7 +111,7 @@ export const COMMANDS = {
 	},
 	'browser-reload': {
 		...command('Reload page in browser', 'Browser', ['Primary+R']),
-		otherDefaults: ['F5'],
+		otherDefaults: ['Primary+R', 'F5'],
 		logicalDefault: true,
 	},
 	'browser-hard-reload': {

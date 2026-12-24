@@ -730,7 +730,11 @@ describe('the tabs of the pane, as the person works them', () => {
 		expect(active(pane)).toBe(2)
 		key({ kind: 'key', chord: { do: 'select', number: 2 } })
 		expect(active(pane)).toBe(1)
-		key({ kind: 'key', chord: { do: 'move-left' } })
+		pane.host.handle('a', {
+			kind: 'move',
+			tabId: pane.host.handle('a', { kind: 'state' }).active ?? '',
+			to: 0,
+		})
 		expect(active(pane)).toBe(0)
 		expect(addresses(pane)[0]).toContain('localhost:2')
 		const first = pane.host.handle('a', { kind: 'state' }).tabs[0]?.id ?? ''

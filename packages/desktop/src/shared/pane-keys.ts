@@ -86,8 +86,6 @@ const BROWSER_COMMANDS: readonly (readonly [CommandId, BrowserChord])[] = [
 	['reopen-closed-tab', { do: 'reopen' }],
 	['next-tab', { do: 'next' }],
 	['previous-tab', { do: 'previous' }],
-	['move-tab-left', { do: 'move-left' }],
-	['move-tab-right', { do: 'move-right' }],
 	...([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(
 		(number) => [`select-tab-${number}`, { do: 'select', number }] as const,
 	),
