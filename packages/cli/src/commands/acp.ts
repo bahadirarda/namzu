@@ -106,6 +106,7 @@ import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { historyBeforeReplaced } from './acp-replace.js'
+import { readRetrySettings, retrySettingsFile, writeRetrySettings } from './acp-retry-settings.js'
 import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -1520,6 +1521,8 @@ export interface CliAcpRuntimeOptions {
 
 // Computer routing offers the appropriate one of these two tools on each turn.
 const COMPUTER_SESSION_TOOLS = ['computer_use', 'computer_task'] as const
+/** Named at `initialize` by an app that settles the messages written during a retried reply. */
+const RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
 
 export function createCliAcpRuntime(
 	bootstrapCtx: CommandContext,
@@ -2426,6 +2429,14 @@ export function createCliAcpRuntime(
 				if (palBinding && !palRuntime) throw new Error('This Pal runtime is unavailable.')
 				signal.throwIfAborted()
 				const routeOwner: { current?: AcpRuntimeRecord } = {}
+				// A reply paused before the engine restarted is retried as it was sent.
+				const keptRetry =
+					carriedRetry ??
+					(conversationState
+						? readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+								retrySettingsFile(conversationState.paths, target.sessionId),
+							)
+						: undefined)
 				const palEnvironment =
 					palBinding && palRuntime
 						? palSessionEnvironment(palRuntime, palBinding.definition, sessionId)
@@ -2913,7 +2924,7 @@ export function createCliAcpRuntime(
 						primary.model ??
 						probe.detected.find(({ entry }) => entry.id === primary.id)?.entry.defaultModel ??
 						'',
-					...(carriedRetry ? { retrySettings: carriedRetry } : {}),
+					...(keptRetry ? { retrySettings: keptRetry } : {}),
 					conversations: conversationState,
 					route: undefined,
 				}
@@ -3104,6 +3115,15 @@ export function createCliAcpRuntime(
 			const kept = retiredJobs.get(sessionId) ?? new Map()
 			retiredJobs.set(sessionId, kept.set(job.id, { job, output: session.readJob(job.id) }))
 		}
+	}
+
+	const keepRetrySettings = async (record: AcpRuntimeRecord, sessionId: string): Promise<void> => {
+		if (!record.conversations) return
+		const target = await deps.resolveSession(sessionId)
+		writeRetrySettings(
+			retrySettingsFile(record.conversations.paths, target.sessionId),
+			record.retrySettings,
+		)
 	}
 
 	/** Close an idle conversation; its next message builds it again. */
@@ -3789,6 +3809,7 @@ export function createCliAcpRuntime(
 					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
+				let pausedReply = false
 				let failureMessage: string | undefined
 				let failureClass: object | undefined
 				let settledHistory: readonly Message[] | undefined
@@ -3803,9 +3824,9 @@ export function createCliAcpRuntime(
 				// prepared is not marked as told, so it waits for the next turn.
 				const wakeMailEntries = jobWake ? [...(record.leadNews ?? [])] : []
 				const wakeMail = wakeMailEntries.map((entry) => entry.text).join('\n\n')
+				const wakeMonitors = jobWake ? record.session.monitors?.peek() : undefined
 				const jobWoken = jobWake
-					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
-						undefined
+					? [wakeMonitors?.text, wakeMail].filter(Boolean).join('\n\n') || undefined
 					: undefined
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
@@ -4040,12 +4061,14 @@ export function createCliAcpRuntime(
 							failureClass = classOf(event)
 						}
 						if (event.kind === 'paused') {
+							pausedReply = true
 							record.retrySettings = {
 								...original,
 								turnId: event.turnId,
 								settings: { ...settings, permissionMode: turn.mode },
 								asSent,
 							}
+							await keepRetrySettings(record, sessionId)
 							// A browser with no window is closed so `namzu browser login` can take its profile.
 							const browser = record.session.browser
 							if (event.handoff && browser?.status().headless && browser.status().where !== 'pane')
@@ -4056,6 +4079,17 @@ export function createCliAcpRuntime(
 				if (signal.aborted) stopReason = 'cancelled'
 				if (stopReason === 'end_turn') jobWakeSettled = true
 				if (stopReason === 'end_turn') news.told()
+				// A paused wake's notices are in the conversation, as its message: they are told, and
+				// a retry of it does not say them again.
+				else if (jobWake && pausedReply) {
+					if (wakeMonitors?.ids.length) record.session.monitors?.acknowledge(wakeMonitors.ids)
+					if (record.leadNews && wakeMailEntries.length > 0) {
+						const said = new Set(wakeMailEntries.map((entry) => entry.id))
+						for (let at = record.leadNews.length - 1; at >= 0; at--)
+							if (said.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+						record.saveLeadNews?.()
+					}
+				}
 				if (stopReason === 'error' && settledHistory === undefined && failureMessage)
 					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
@@ -4148,7 +4182,10 @@ export function createCliAcpRuntime(
 			record.turnPolicy?.begin()
 			record.liveMode = turn
 			record.lastMode = turn.mode
-			if (!handoff)
+			// Under Auto nobody chose a model: the reply goes on where Auto sent it, as the session
+			// keeps it, and naming the session's primary one would move it.
+			const auto = autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal)
+			if (!handoff && !auto)
 				retriedOn.set(turnId, {
 					provider: record.provider,
 					model: record.model,
@@ -4175,7 +4212,19 @@ export function createCliAcpRuntime(
 					.filter(Boolean)
 					.join('\n\n')
 				const news = await heldNewsOf(sessionId, record)
-				if (!record.ownedPal && access !== 'open' && access !== 'full')
+				// The conversation's name, as beside a message: asked for while it has none, and no
+				// save of one under way while the reply claims the log.
+				const asked = original?.asSent?.typedInput
+				if (asked?.trim()) titleFeed?.expect(sessionId, asked)
+				await titleFeed?.saved(sessionId)
+				await heldNames.settled(sessionId)
+				// Only for an app that keeps a message the retried reply never read.
+				if (
+					!record.ownedPal &&
+					access !== 'open' &&
+					access !== 'full' &&
+					runtimeOptions.clientOffers?.(RETRY_LIVE_INPUT_CAPABILITY)
+				)
 					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
 				record.workflowReview = {
 					ask: personAskOf(sessionId, record, { ask, signal, access }),
@@ -4203,12 +4252,17 @@ export function createCliAcpRuntime(
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
-					model: {
-						provider: record.provider,
-						// The model selected now, which is the failed one unless the person changed it.
-						model: record.model,
-						...(settings.effort ? { effort: settings.effort } : {}),
-					},
+					...(auto
+						? {}
+						: {
+								model: {
+									provider: record.provider,
+									// The model selected now, which is the failed one unless the person
+									// changed it.
+									model: record.model,
+									...(settings.effort ? { effort: settings.effort } : {}),
+								},
+							}),
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
 					onAutoModeLimit: onAutoModeLimitOf(record, turn),
 					onPermission: personAskOf(sessionId, record, { ask, signal, access }),
@@ -4236,6 +4290,7 @@ export function createCliAcpRuntime(
 							turnId: event.turnId,
 							settings: { ...settings, permissionMode: turn.mode },
 						}
+						await keepRetrySettings(record, sessionId)
 					}
 					if (event.kind === 'error') {
 						stopReason = 'error'
@@ -4259,6 +4314,7 @@ export function createCliAcpRuntime(
 				}
 				if (record.liveMode === turn) record.liveMode = undefined
 				announceTailNews(sessionId, record, { settled: stopReason === 'end_turn', signal })
+				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
 	}
@@ -5200,6 +5256,12 @@ export function createCliAcpRuntime(
 					notice,
 					...(status.closable ? { closable: true as const } : {}),
 				})
+				const sent =
+					record?.retrySettings ??
+					retryCarry.get(sessionId) ??
+					readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+						retrySettingsFile(state.paths, target.sessionId),
+					)
 				if (binding) {
 					if (!record) return blocked(MISSING_RETRY_COMPUTER)
 					try {
@@ -5217,7 +5279,7 @@ export function createCliAcpRuntime(
 					return blocked(
 						'Wait for this Pal’s current work to settle before retrying another conversation.',
 					)
-				if ((record?.retrySettings ?? retryCarry.get(sessionId))?.turnId !== status.retry.turnId)
+				if (sent?.turnId !== status.retry.turnId)
 					return blocked(
 						'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 					)

@@ -39,6 +39,7 @@ import {
 	asSessionId,
 	asTenantId,
 	claimSession,
+	isReviewMode,
 	openSessionIndex,
 	releaseSession,
 } from '@namzu/sdk'
@@ -60,6 +61,8 @@ import { readSessionStart } from '../integrations/sessions/session-start.js'
 import { cliLogger, contextLogging, createStderrSink, installCliLogging } from '../logging.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
+import { launchRefusal } from '../permissions/launch.js'
+import type { PermissionMode } from '../permissions/mode.js'
 import {
 	compilePermissionLayers,
 	permissionLayersOf,
@@ -257,6 +260,25 @@ export async function deriveDrainScope(
 /** A per-process holder when the operator names none. */
 export function defaultHolder(): string {
 	return `namzu-drain-${process.pid}-${Date.now().toString(36)}`
+}
+
+/**
+ * The permission mode `turnId` last ran under, from its records. A turn written
+ * before the mode was recorded names none, and keeps the drain's own.
+ */
+async function recordedPermissionMode(
+	log: Pick<SessionLog, 'read'>,
+	turnId: TurnId,
+): Promise<PermissionMode | undefined> {
+	let name: string | undefined
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		if (record.type === 'turn_approval_policy_recorded')
+			name = (record as unknown as { name: string }).name
+		else if (record.type === 'approval_policy_changed')
+			name = (record as unknown as { to: string }).to
+	}
+	return name !== undefined && isReviewMode(name) ? name : undefined
 }
 
 /** Recorded on a turn closed because its process died before the first checkpoint. */
@@ -651,8 +673,19 @@ export const drainCommand: CommandDef = {
 				pendingDecisionTurns,
 				claim: () => claimSession(scope.sessionId, { holder, ttlMs, log }),
 				release: (lease) => releaseSession(scope.sessionId, lease, { log }),
-				resume: (turnId, lease) =>
-					session.resumeDurable({
+				resume: async (turnId, lease) => {
+					// The turn goes on under the mode it was running under, with nobody to ask, as
+					// `exec` runs in that mode. A mode the settings or the root guard now refuse
+					// is not taken up.
+					const recorded = await recordedPermissionMode(log, turnId)
+					const mode =
+						recorded &&
+						!launchRefusal(recorded, {
+							settings: ctx.config.permissionSettings,
+						})
+							? recorded
+							: undefined
+					return session.resumeDurable({
 						entry: {
 							tenantId: scope.tenantId,
 							projectId: scope.projectId,
@@ -665,9 +698,11 @@ export const drainCommand: CommandDef = {
 						// that stalled past its lease cannot write over whoever
 						// took the session over.
 						lease,
+						...(mode ? { permissionMode: mode } : {}),
 						// The `hypermode` and `refusalFallback` config keys, as in a new headless reply.
 						...turnOptionsFromConfig(ctx.config),
-					}),
+					})
+				},
 				abandon: (turnId, lease, reason) =>
 					abandonTurn(scope.sessionId, turnId, reason, { log, lease }),
 				abandonRequested: flags.abandon,

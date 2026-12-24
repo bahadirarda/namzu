@@ -95,6 +95,25 @@ export async function unfinishedReply(
 }
 
 /**
+ * The person's message the reply of `turnId` answers: the one its turn began with or, for a turn
+ * that went on from a cut one, the last before it. One written while the reply worked is not what
+ * was asked.
+ */
+export function askedOf(records: readonly SessionRecord[], turnId: string): Message | undefined {
+	let start: string | undefined
+	for (const record of records)
+		if (record.type === 'turn_started' && record.turnId === turnId) start = record.userMessageId
+	let asked: Message | undefined
+	for (const record of records) {
+		if (record.type !== 'message') continue
+		const message = record.content as Message
+		if (message.role === 'user' && message.source === undefined) asked = message
+		if (record.messageId === start) return asked
+	}
+	return undefined
+}
+
+/**
  * How the active turn goes on when the person asks for it: from its saved step, as a pause does; in
  * a new reply that reads the whole conversation; or not from here, with why.
  */
@@ -107,6 +126,11 @@ export async function continuationOf(
 	sessionId: SessionId,
 	turn: { readonly turnId: string; readonly paused: boolean },
 ): Promise<Continuation> {
+	// A run its scheduler is still on, waiting out a service or working, is the scheduler's: going on
+	// with it from here would run it under this terminal's permissions, beside the scheduler. One
+	// waiting for an answer is answered here, under its job's rules.
+	const owner = activeRunOf(sessions.root, sessionId)
+	if (owner?.run.status === 'running') return { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
 	const records = (await readConversationRecords(sessions, sessionId, 'tolerant'))?.records ?? []
 	// A pause goes on from its saved step, unless what was said to the reply came after that step:
 	// going on from there would take it out of the conversation.
@@ -114,7 +138,7 @@ export async function continuationOf(
 		return { from: 'saved-step' }
 	const minutes = minutesUntilFree(await leaseOf(sessions, sessionId), Date.now())
 	if (minutes !== undefined) return { from: 'nowhere', why: conversationInUseSentence(minutes) }
-	if (activeRunOf(sessions.root, sessionId))
+	if (owner)
 		return turn.paused ? { from: 'saved-step' } : { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
 	if (!records.some((record) => record.type === 'message' && record.turnId === turn.turnId))
 		return { from: 'nothing-saved' }
@@ -127,14 +151,17 @@ export async function continuationOf(
 /**
  * Close the cut turn that is about to be continued, holding the writer lease, and only if it is
  * still the conversation's active turn. Returns what the new reply starts with: the results its
- * calls recorded that no message holds yet, and what is left of its limits. `undefined` when
+ * calls recorded that no message holds yet, what is left of its limits and how long it had
+ * run. `undefined` when
  * something else has happened to the conversation meanwhile: nothing is written then.
  */
 export async function closeCutReply(
 	sessions: CliSessions,
 	sessionId: SessionId,
 	turnId: string,
-): Promise<{ readonly results: Message[]; readonly limits?: TurnGuards } | undefined> {
+): Promise<
+	{ readonly results: Message[]; readonly limits?: TurnGuards; readonly ranMs: number } | undefined
+> {
 	const log = DiskSessionLog.at(sessions.paths, { sessionId })
 	const lease = await log.claim({ holder: turnHolder(sessionId), ttlMs: 30_000 })
 	if (!lease) return undefined
@@ -147,17 +174,36 @@ export async function closeCutReply(
 			await ledgerSpend(sessions, sessionId, turnId as TurnId),
 		)
 		if (limits === 'spent') return undefined
+		// Read before the turn is closed: the record that closes it is written now,
+		// and the time the program was closed is not time worked.
+		const ran = ranMs(read.records, turnId)
 		await abandonTurn(
 			sessionId,
 			turnId as TurnId,
 			'This reply was cut off; it goes on in a new one.',
 			{ log, lease },
 		)
-		return { results: recordedResults(read.records, turnId), ...(limits ? { limits } : {}) }
+		return {
+			results: recordedResults(read.records, turnId),
+			...(limits ? { limits } : {}),
+			ranMs: ran,
+		}
 	} finally {
 		await log.release(lease).catch(() => undefined)
 	}
 }
+
+/** The runtime messages that carry somebody else's words or news into a reply. */
+const SAID_TO_THE_REPLY: ReadonlySet<string> = new Set([
+	'steering',
+	'person-message',
+	'channel-message',
+	'peer-message',
+	'peer-notice',
+	'host-observation',
+	'task-completion',
+	'job-exit',
+])
 
 /** Whether a message to the model was recorded after the step a provider pause would resume from. */
 function saidSinceSavedStep(
@@ -177,8 +223,11 @@ function saidSinceSavedStep(
 			if (record.type !== 'message' || record.turnId !== turnId || record.role !== 'user')
 				return false
 			const { source } = record.content as Extract<Message, { role: 'user' }>
-			// The runtime's own reminders are written again by the run that goes on.
-			return source?.type !== 'runtime-context' || source.kind !== 'reminder'
+			// What the running reply writes itself (reminders, context entries, its own
+			// nudges) and the project's instructions are written again by the run that
+			// goes on. What a person said, and a notice delivered to the reply, count.
+			if (source?.type === 'project-instructions') return false
+			return source?.type !== 'runtime-context' || SAID_TO_THE_REPLY.has(source.kind)
 		})
 	)
 }
@@ -233,8 +282,15 @@ function limitsLeft(
 	for (const record of records) {
 		if (!('turnId' in record) || record.turnId !== turnId) continue
 		if (record.type === 'turn_started') {
-			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = record.config
-			stored = resolveTurnGuards({ tokenBudget, maxIterations, timeoutMs, costLimitUsd })
+			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd, maxResponseTokens } =
+				record.config
+			stored = resolveTurnGuards({
+				tokenBudget,
+				maxIterations,
+				timeoutMs,
+				costLimitUsd,
+				maxResponseTokens,
+			})
 		}
 		if (record.type === 'message' && record.role === 'assistant') calls += 1
 		if (record.type === 'token_usage_updated') {

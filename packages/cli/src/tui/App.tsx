@@ -5352,6 +5352,11 @@ function AppBody({
 	 * the persistence tail or established that there is nowhere to write it.
 	 */
 	const unsettledTurnGenerationsRef = useRef<Map<object, number>>(new Map())
+	/**
+	 * Set while a continued reply is finished with after its stream: the history read back, the
+	 * scheduled run it answered recorded, its browser put back. Nothing queued starts until then.
+	 */
+	const resumeSettlingRef = useRef<object | null>(null)
 	const hasUnsettledTurn = useCallback(
 		(generation = conversationGenRef.current): boolean =>
 			[...unsettledTurnGenerationsRef.current.values()].some((g) => g === generation),
@@ -10925,6 +10930,7 @@ function AppBody({
 			// As for a new reply: nothing else starts until this one's stream has unwound.
 			const turnToken = {}
 			unsettledTurnGenerationsRef.current.set(turnToken, generation)
+			resumeSettlingRef.current = turnToken
 			replyCutOffRef.current = false
 			movedAsideRef.current.clear()
 			clearReplyLive()
@@ -10946,6 +10952,7 @@ function AppBody({
 							// session has no credential for is refused before asking.
 							providers: detected.map((item) => item.entry.id),
 							browser: session.browser !== undefined,
+							planRefusal: session.planRefusal,
 						})
 					: undefined
 				if (scheduled && 'leave' in scheduled) {
@@ -11011,15 +11018,17 @@ function AppBody({
 				// slot. Only then may prompts queued behind the paused turn start. A
 				// repeated pause, failed resume, unreadable log, or conversation switch
 				// keeps dependent work held for an explicit operator decision.
+				const holding = roundQueueRef.current.pause()?.outcome
 				if (
-					settled?.completed &&
-					roundQueueRef.current.pause()?.outcome === 'paused' &&
-					scopeRef.current?.sessionId === resumedSessionId &&
-					(await activeConversationTurn(sessions, resumedSessionId)
-						.then((next) => next === undefined)
-						.catch(() => false))
+					(holding === 'paused' || holding === 'failed') &&
+					scopeRef.current?.sessionId === resumedSessionId
 				) {
-					advanceQueueContinuation()
+					const next = await activeConversationTurn(sessions, resumedSessionId).catch(() => null)
+					if (settled?.completed && holding === 'paused' && next === undefined)
+						advanceQueueContinuation()
+					// A try that failed and left the reply paused keeps the hold a pause put there, which
+					// the try that succeeds lifts.
+					else if (holding === 'failed' && next?.paused) setQueuePause({ outcome: 'paused' })
 				}
 			} catch (err) {
 				if (stillHere()) pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
@@ -11028,7 +11037,6 @@ function AppBody({
 				const replaced = abortRef.current !== null && abortRef.current !== ac
 				if (abortRef.current === ac) abortRef.current = null
 				unsettledTurnGenerationsRef.current.delete(turnToken)
-				setQueueSettleVersion((version) => version + 1)
 				if (stillHere() && !replaced) {
 					permissionAsksRef.current?.closeOwn({
 						kind: 'reject',
@@ -11040,8 +11048,13 @@ function AppBody({
 				// A scheduled run answered here records its end in its job now —
 				// completed, failed or cancelled — not at a scheduler's next tick,
 				// which may never come. One that parked again stays waiting.
-				if (scheduledRun) await scheduleRef.current?.settleAnswered(scheduledCalls)
-				await restoreBrowser?.().catch(() => undefined)
+				try {
+					if (scheduledRun) await scheduleRef.current?.settleAnswered(scheduledCalls)
+					await restoreBrowser?.().catch(() => undefined)
+				} finally {
+					if (resumeSettlingRef.current === turnToken) resumeSettlingRef.current = null
+					setQueueSettleVersion((version) => version + 1)
+				}
 			}
 			return true
 		},
@@ -11058,6 +11071,7 @@ function AppBody({
 			takeToolServerSwitches,
 			replaceQueued,
 			showConversationAsItIs,
+			setQueuePause,
 		],
 	)
 
@@ -11080,6 +11094,9 @@ function AppBody({
 			)
 			if (!active?.paused || !(await scheduleRef.current?.isParked())) return
 			if (scopeRef.current?.sessionId !== requested) return
+			// Plan mode refuses the batch without asking, so nothing is answered until the person
+			// types /resume: opening the conversation to read it must not decline what waits.
+			if (permissionModeRef.current === 'plan') return
 			await resumeActiveTurn()
 		})()
 	}, [phase, resumeActiveTurn, scheduledResumeRequest, session, state])
@@ -15727,7 +15744,9 @@ function AppBody({
 			}
 			// A cut reply is closed here, under the writer lease, and only the one that was offered.
 			// (A saved step is not closed: it goes on.)
-			let continued: { readonly results: Message[]; readonly limits?: TurnGuards } | undefined
+			let continued:
+				| { readonly results: Message[]; readonly limits?: TurnGuards; readonly ranMs: number }
+				| undefined
 			if (prompt.kind === 'notice' && prompt.continuesCutReply) {
 				try {
 					const cut = await import('./unfinished-reply.js')
@@ -16073,11 +16092,17 @@ function AppBody({
 				contextTexts: triggerContextTexts(turnTriggers),
 			}
 			liveStreamRef.current = st
+			// What the reply going on answers: a token target set there holds for the rest of it.
+			let answered: Message | undefined
 			if (goesOn !== undefined && turnSessions && destination) {
 				const read = await readConversationRecords(turnSessions, destination, 'tolerant').catch(
 					() => undefined,
 				)
-				st.workedBeforeMs = read ? ranMs(read.records, goesOn) : 0
+				answered = read
+					? (await import('./unfinished-reply.js')).askedOf(read.records, goesOn)
+					: undefined
+				// A cut reply's time was read before it was closed: the closing record is written now.
+				st.workedBeforeMs = continued?.ranMs ?? (read ? ranMs(read.records, goesOn) : 0)
 			}
 			// A skill activated with /skills <name> stays in the prompt of every
 			// later conversation too; a turn run under one already used a skill.
@@ -16454,9 +16479,10 @@ function AppBody({
 					const askedBefore =
 						goesOn === undefined
 							? undefined
-							: historyBeforeTurn
+							: (answered ??
+								historyBeforeTurn
 									.filter((message) => message.role === 'user' && message.source === undefined)
-									.at(-1)
+									.at(-1))
 					const typedInput =
 						askedBefore?.role === 'user'
 							? typedInputOf({
@@ -21723,7 +21749,7 @@ function AppBody({
 		ready: phase === 'ready',
 		hasProvider: session?.hasProvider === true,
 		turnRunning: Boolean(abortRef.current),
-		unsettledTurn: hasUnsettledTurn(),
+		unsettledTurn: hasUnsettledTurn() || resumeSettlingRef.current !== null,
 		pendingModelSwitch: Boolean(pendingModelSwitchRef.current),
 		conversationMutation:
 			Boolean(conversationMutationRef.current) ||

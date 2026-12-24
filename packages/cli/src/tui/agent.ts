@@ -847,6 +847,25 @@ export function runtimeToolOverridesFor(
 	}
 }
 
+/**
+ * The toolsets a session mounts only where somebody sits at it. A scheduled run has none of them,
+ * so a turn it started does not get them when it is continued in the terminal.
+ */
+const ATTENDED_TOOLSETS: ReadonlySet<string> = new Set([
+	'extra',
+	'monitor',
+	'agents:commands',
+	'agents:threads',
+	'agents:model-switch',
+	'agent-settings',
+	'session-goals',
+	'ask-user-question',
+	'plan-mode',
+	'plan-mode-entry',
+	'computer-use-offer',
+	'open-url',
+])
+
 /** What `--bare` reads in place of the curated memory files: nothing. */
 const NO_CURATED_MEMORY: MemoryContent = { user: null, memory: null, project: null }
 
@@ -1687,6 +1706,8 @@ interface Continuation {
 	readonly pendingDecision?: HITLResumeDecision
 	/** The rules the parked turn ran under, in place of the session's. */
 	readonly rules?: readonly AuthorizationRule[]
+	/** Set for a turn a scheduled run started: what that run was not offered. */
+	readonly asScheduledRun?: ResumePausedParams['asScheduledRun']
 	readonly model?: ResumePausedParams['model']
 	/** How the kernel's resume ended, or what it threw. */
 	readonly end: ResumeEnd
@@ -1714,6 +1735,8 @@ export interface ResumeDurableParams {
 	 */
 	readonly lease?: SessionLease
 	readonly signal?: AbortSignal
+	/** The permission mode the turn was running under. Absent: the session's own. */
+	readonly permissionMode?: PermissionMode
 	/** As `SendOptions.hypermode` and `.refusalFallback`, for the resumed turn. */
 	readonly hypermode?: boolean
 	readonly refusalFallback?: 'auto' | 'off'
@@ -1757,6 +1780,11 @@ export interface ResumePausedParams
 	 * that policy, so the session's folder config cannot widen it.
 	 */
 	readonly rules?: readonly AuthorizationRule[]
+	/**
+	 * A turn a scheduled run started is offered what that run was: none of the
+	 * tools withheld from the job, and none of those only an attended session has.
+	 */
+	readonly asScheduledRun?: { readonly withheldTools: readonly string[] }
 	/**
 	 * The provider and model the resumed turn runs on, in place of the
 	 * session's own, with no fallback chain: a turn another policy started
@@ -2641,6 +2669,12 @@ export interface AgentSession {
 	 * answer is a person's.
 	 */
 	resumePaused(params: ResumePausedParams): AsyncIterable<AgentEvent>
+	/** The refusal plan mode gives a parked batch, or undefined where it gives none. */
+	planRefusal?(park: {
+		readonly sessionId: string
+		readonly turnId: string
+		readonly toolCalls: readonly ToolCallSummary[]
+	}): Promise<HITLResumeDecision | undefined>
 	/**
 	 * Close this conversation's paused or interrupted turn without resuming it
 	 * (`turn_failed{ error.code: 'abandoned' }`), so the next prompt can begin a
@@ -5701,7 +5735,10 @@ export async function createAgentSession(
 							`${JSON.stringify({
 								type: 'computer_use',
 								...(backend
-									? { backend: backend.backend, fallback: !!backend.fallbackReason }
+									? {
+											backend: backend.backend,
+											fallback: !!backend.fallbackReason,
+										}
 									: {}),
 								...record,
 							})}\n`,
@@ -7216,6 +7253,29 @@ export async function createAgentSession(
 		...(sessionClassifier ? { classifier: sessionClassifier } : {}),
 		...callbacks,
 	})
+	/** What plan mode answers a parked batch with: its refusal, or nothing where it allows it. */
+	const refusedInPlanMode = async (
+		request: Parameters<ResumeHandler>[0],
+		registry: ToolManager,
+		planModeWrite: ReturnType<typeof isPlanFileWrite> | undefined,
+	): Promise<HITLResumeDecision | undefined> => {
+		const held = await makeResumeHandler(
+			{ all: false },
+			async () => ({ kind: 'approve' }),
+			'plan',
+			reviewExemptionFor(
+				'plan',
+				registry,
+				(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+				startsThreadsUnasked,
+			),
+			{ unattendedSandboxEscape },
+			undefined,
+			planModeWrite,
+			reviewExtras(undefined, registry),
+		)(request)
+		return held.action === 'reject_tools' ? held : undefined
+	}
 	// This capability belongs to the active main turn, never the child roster.
 	const modelSwitchHandlers = new Map<TurnId, NonNullable<SendOptions['onModelSwitch']>>()
 	if (options.allowModelSwitch) {
@@ -8466,6 +8526,7 @@ export async function createAgentSession(
 		checkpointStore,
 		lease,
 		signal,
+		permissionMode,
 		hypermode,
 		refusalFallback,
 	}: ResumeDurableParams): Promise<ResumeOutcome> =>
@@ -8473,6 +8534,7 @@ export async function createAgentSession(
 			const end: Continuation['end'] = {}
 			const resumeOptions: SendOptions = {
 				signal: ownedSignal,
+				...(permissionMode ? { permissionMode } : {}),
 				...(hypermode !== undefined ? { hypermode } : {}),
 				...(refusalFallback ? { refusalFallback } : {}),
 			}
@@ -8494,6 +8556,7 @@ export async function createAgentSession(
 		checkpointId,
 		pendingDecision,
 		rules,
+		asScheduledRun,
 		model: pinned,
 		...opts
 	}: ResumePausedParams): AsyncIterable<AgentEvent> => {
@@ -8514,6 +8577,7 @@ export async function createAgentSession(
 			...(checkpointId !== undefined ? { checkpointId: checkpointId as CheckpointId } : {}),
 			...(pendingDecision ? { pendingDecision } : {}),
 			...(rules ? { rules } : {}),
+			...(asScheduledRun ? { asScheduledRun } : {}),
 			...(pinned ? { model: pinned } : {}),
 			end,
 		}
@@ -8736,6 +8800,24 @@ export async function createAgentSession(
 				runToolsets = toolsets.map((ts) =>
 					filtered(ts, (tool) => toolOnOffer(turnOnlyTools, tool.name)),
 				)
+				runManager = new ToolManager({
+					toolsets: runToolsets,
+					...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
+					messages: () => [],
+				})
+			}
+			const turnWithheld = new Set(
+				continuation?.asScheduledRun
+					? [
+							...continuation.asScheduledRun.withheldTools,
+							...toolsets
+								.filter((ts) => ATTENDED_TOOLSETS.has(ts.source.id))
+								.flatMap((ts) => ts.tools().map((tool) => tool.name)),
+						]
+					: [],
+			)
+			if (turnWithheld.size > 0) {
+				runToolsets = runToolsets.map((ts) => filtered(ts, (tool) => !turnWithheld.has(tool.name)))
 				runManager = new ToolManager({
 					toolsets: runToolsets,
 					...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
@@ -9055,8 +9137,13 @@ export async function createAgentSession(
 					throw new Error('Live screen selection is unavailable.')
 				// A computer action is scoped to the device. A provider-hosted
 				// search should not run alongside it or receive screen content.
+				// Nor where the turn's tools leave `web_search` out: the hosted search is that tool.
+				const searchOffered =
+					toolOnOffer(opts?.onlyTools ?? options.onlyTools, 'web_search') &&
+					!options.withheldTools?.includes('web_search') &&
+					!turnWithheld.has('web_search')
 				const turnWebSearch =
-					panel && !conversationOnly
+					(panel && !conversationOnly) || !searchOffered
 						? undefined
 						: autoRoute
 							? routedWebSearch(autoRoute)
@@ -9073,7 +9160,8 @@ export async function createAgentSession(
 					opts?.workflowReview !== undefined &&
 					options.workflow?.enabled !== false &&
 					toolOnOffer(options.onlyTools, 'workflow') &&
-					toolOnOffer(opts?.onlyTools, 'workflow')
+					toolOnOffer(opts?.onlyTools, 'workflow') &&
+					!turnWithheld.has('workflow')
 				// The skills that need the `workflow` tool are offered only on a turn that lists it.
 				const turnSkills = await turnSkillsFor(
 					autoRoute?.model ?? model,
@@ -9200,7 +9288,7 @@ export async function createAgentSession(
 					placement: 'context',
 					render: () => hostContext().join('\n\n') || null,
 				})
-				if (nativeWebSearch)
+				if (turnWebSearch)
 					promptContributions.register({
 						id: 'namzu.web.hosted-search',
 						placement: 'turn',
@@ -9239,7 +9327,10 @@ export async function createAgentSession(
 						browserWebTask,
 						palBlock: palPromptBlock(),
 						environment: environmentPrompt,
-						withheldTools: options.withheldTools,
+						withheldTools:
+							turnWithheld.size > 0
+								? [...(options.withheldTools ?? []), ...turnWithheld]
+								: options.withheldTools,
 						onlyTools: opts?.onlyTools ?? options.onlyTools,
 						systemOverride: panel
 							? [
@@ -9579,22 +9670,9 @@ export async function createAgentSession(
 				) {
 					const park = await findPendingCheckpoint(continuation.sessionLog)
 					if (park?.pending.request.type === 'tool_review') {
-						const held = await makeResumeHandler(
-							{ all: false },
-							async () => ({ kind: 'approve' }),
-							'plan',
-							reviewExemptionFor(
-								'plan',
-								runManager,
-								(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
-								startsThreadsUnasked,
-							),
-							{ unattendedSandboxEscape },
-							undefined,
-							planModeWrite,
-							reviewExtras(undefined, runManager),
-						)(park.pending.request)
-						if (held.action === 'reject_tools') pendingDecision = held
+						pendingDecision =
+							(await refusedInPlanMode(park.pending.request, runManager, planModeWrite)) ??
+							pendingDecision
 					}
 				}
 				const roots = [...directories]
@@ -9771,11 +9849,14 @@ export async function createAgentSession(
 						...(turnWebSearch ? { webSearch: turnWebSearch } : {}),
 						// Tasks join this turn's registry inside query, after the fork.
 						// Keep the existing eager path unless deferral was requested.
-						runtimeToolOverrides: runtimeToolOverridesFor(
-							opts?.onlyTools ?? options.onlyTools,
-							toolLoadingDeferred && opts?.onlyTools === undefined ? 'deferred' : 'active',
-							runToolsets,
-						),
+						runtimeToolOverrides: {
+							...runtimeToolOverridesFor(
+								opts?.onlyTools ?? options.onlyTools,
+								toolLoadingDeferred && opts?.onlyTools === undefined ? 'deferred' : 'active',
+								runToolsets,
+							),
+							...Object.fromEntries([...turnWithheld].map((name) => [name, 'disabled' as const])),
+						},
 						onSessionEvent: (event) => {
 							if (event.type === 'turn_started') opts?.onTurnRecord?.(true)
 							let outbound = event
@@ -11006,6 +11087,19 @@ export async function createAgentSession(
 			operations.stream(opts?.signal, (incomingSignal) => turnStream(input, opts, incomingSignal)),
 		resumeDurable: (params) => resumeDurableTurn(params),
 		resumePaused: (params) => resumePausedStream(params),
+		planRefusal: (park) =>
+			refusedInPlanMode(
+				{
+					type: 'tool_review',
+					sessionId: park.sessionId as SessionId,
+					turnId: park.turnId as TurnId,
+					toolCalls: [...park.toolCalls],
+				} as Parameters<ResumeHandler>[0],
+				liveManager(),
+				options.planApproval && !options.ephemeral
+					? isPlanFileWrite(paths.planFile({ sessionId: park.sessionId as SessionId }), cwd)
+					: undefined,
+			),
 		abandonTurn: (turnId, reason, abandonOptions) =>
 			operations.promise(undefined, async () => {
 				if (options.ephemeral) throw new Error('An ephemeral session keeps no turn to abandon.')

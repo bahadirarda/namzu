@@ -815,8 +815,16 @@ export async function createPalAgentSession(
 				if (!waiting) throw new Error('This Pal decision is no longer waiting.')
 				assertPalReviewDecision(waiting.request, params.pendingDecision)
 			}
-			const limits = await readStoredTurnGuards(params.sessionLog, turnId)
-			if (!limits) throw new Error('This Pal turn has no original recorded limits.')
+			const stored = await readStoredTurnGuards(params.sessionLog, turnId)
+			if (!stored) throw new Error('This Pal turn has no original recorded limits.')
+			// The reasoning cap and the refusal limit are not part of what a turn records,
+			// so a continued turn takes them from the settings, as a new one does.
+			const { maxReasoningTokens, maxHookRefusals } = resolveTurnGuards(options.limits)
+			const limits = {
+				...stored,
+				...(maxReasoningTokens !== undefined ? { maxReasoningTokens } : {}),
+				...(maxHookRefusals !== undefined ? { maxHookRefusals } : {}),
+			}
 			for await (const { record } of params.sessionLog.read({
 				mode: 'strict',
 			})) {

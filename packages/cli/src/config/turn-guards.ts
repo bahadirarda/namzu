@@ -195,6 +195,10 @@ export function ranMs(records: readonly SessionRecord[], turnId: string): number
 		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
 			if (from !== undefined) ran += last - from
 			from = at
+		} else if (record.type === 'turn_paused' && from !== undefined) {
+			// What is written after a pause (the turn closed, say) is not run time.
+			ran += at - from
+			from = undefined
 		}
 		last = at
 	}

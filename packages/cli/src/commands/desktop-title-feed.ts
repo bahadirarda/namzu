@@ -86,7 +86,8 @@ export function createTitleFeed(options: TitleFeedOptions): TitleFeed {
 			waiting.set(sessionId, message)
 		},
 		observe(sessionId, event) {
-			if (event.type !== 'turn_started') return
+			// A retried reply is one too: a name its first try did not get is asked for again.
+			if (event.type !== 'turn_started' && event.type !== 'turn_resuming') return
 			const message = waiting.get(sessionId)
 			if (message === undefined) return
 			waiting.delete(sessionId)

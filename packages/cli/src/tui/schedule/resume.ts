@@ -40,14 +40,20 @@ import {
 	waitingRunOf,
 } from '../../schedule/park.js'
 import { schedulePaths } from '../../schedule/paths.js'
-import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
+import { allowsCommands, compileJobPolicy, withheldTools } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
 import { claimAnswer } from '../../schedule/store/claims.js'
 import { readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ActiveRun, ScheduleJob } from '../../schedule/types.js'
-import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
+import type {
+	AgentSession,
+	PermissionFn,
+	QuestionFn,
+	ResumePausedParams,
+	ScreenPermissionFn,
+} from '../agent.js'
 import { SCHEDULE_LATER_QUESTION_PREFIX } from '../consent-timing.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import { handoffContinuationNote } from '../turn-interruption.js'
@@ -79,6 +85,8 @@ export interface ResumeEnvironment {
 	 * with a browser grant cannot continue in a session without them.
 	 */
 	readonly browser?: boolean
+	/** What the session's plan mode answers a parked batch with, where it refuses it. */
+	readonly planRefusal?: AgentSession['planRefusal']
 }
 
 function canonical(path: string): string {
@@ -169,6 +177,7 @@ export type ScheduledResumeParams = Pick<
 	| 'pendingDecision'
 	| 'onPermission'
 	| 'rules'
+	| 'asScheduledRun'
 	| 'permissionMode'
 	| 'model'
 	| 'systemNote'
@@ -330,6 +339,9 @@ export async function prepareScheduledResume(input: {
 		systemNote: currentTimeLine(new Date(), zone),
 		onPermission: ask,
 		rules: policy.rules,
+		asScheduledRun: {
+			withheldTools: withheldTools(park.job.permissions, policy),
+		},
 		permissionMode: scheduledMode(input.operatorMode, policy.mode),
 		model: park.model,
 		...(grant
@@ -357,6 +369,19 @@ export async function prepareScheduledResume(input: {
 				abandon: 'Scheduled run: the operator abandoned it at a handoff',
 			}
 		return { leave: true }
+	}
+	// Plan mode refuses the batch whatever the answer, so nobody is asked for one.
+	const refusal =
+		scheduledMode(input.operatorMode, policy.mode) === 'plan'
+			? await input.environment.planRefusal?.({
+					sessionId: input.sessionId,
+					turnId: park.turnId,
+					toolCalls: park.toolCalls,
+				})
+			: undefined
+	if (refusal) {
+		const lost = await take()
+		return lost ? unused(lost) : resumeWith(refusal)
 	}
 	input.say(
 		`The scheduled job ${park.job.name} is waiting for your approval. Approve runs exactly this batch; the rest of the work stays under the job’s rules and on its model (${describeModel(park.model)}), and asks you again, one batch at a time.`,
