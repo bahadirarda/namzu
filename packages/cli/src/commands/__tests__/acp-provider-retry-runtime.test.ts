@@ -40,6 +40,7 @@ async function fixture({
 	pauseRecord,
 	browserHeadless,
 	sessionClosesTurns = true,
+	appOffers = [] as readonly string[],
 	reviewRequest = {
 		toolCalls: [{ id: 'write', name: 'write', input: {}, isDestructive: true }],
 	} as Record<string, unknown>,
@@ -51,6 +52,8 @@ async function fixture({
 	/** Gives the session a browser, with or without a window. */
 	browserHeadless?: boolean
 	sessionClosesTurns?: boolean
+	/** What the app named at `initialize`. */
+	appOffers?: readonly string[]
 	reviewRequest?: Record<string, unknown>
 } = {}) {
 	const f = await providerPaused(state, {
@@ -225,6 +228,7 @@ async function fixture({
 						}
 					: {}),
 			} as unknown as AcpRuntimeDependencies,
+			{ clientOffers: (name: string) => appOffers.includes(name) },
 		)
 	const runtime = build()
 	const ask = vi.fn(async () => ({ kind: 'reject' as const, feedback: 'Keep the human choice' }))
@@ -515,6 +519,23 @@ describe('CLI explicit provider retry composition', () => {
 			await restarted.close()
 		}
 	})
+	it.each([
+		{ app: 'keeps such a message', appOffers: ['namzu/retry-live-input'], offered: 'function' },
+		{ app: 'would lose it', appOffers: [], offered: 'undefined' },
+	])(
+		'reads a message written during a retried reply only for an app that $app',
+		async ({ appOffers, offered }) => {
+			const f = await fixture({ appOffers })
+			try {
+				await f.pause({ permissionMode: 'prompt' })
+				f.finish()
+				await f.retry()
+				expect(typeof f.resume.mock.calls[0]?.[0].inboundMessages).toBe(offered)
+			} finally {
+				await f.runtime.close()
+			}
+		},
+	)
 	it('keeps offering to close a provider-stopped turn after the model changed, even when it cannot be repeated', async () => {
 		const f = await fixture({ unresolved: true, limit: 1_000_000 })
 		try {
