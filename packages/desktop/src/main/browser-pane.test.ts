@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { BrowserWindow, Input, Session, WebContentsView } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
@@ -472,6 +474,13 @@ it('gives every page the engine’s PDF viewer, with the page still shut away fr
 	})
 })
 
+it('wires the identity and the PDF viewer into the pages the app makes', () => {
+	// The host takes its views from the app, which no test starts: the two lines are held by reading.
+	const app = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+	expect(app).toContain('app.userAgentFallback = pageUserAgent(app.userAgentFallback)')
+	expect(app).toContain('webPreferences: pageViewPreferences(partition)')
+})
+
 describe('a page that did not load or has crashed', () => {
 	const bounds = { x: 0, y: 0, width: 400, height: 300 }
 	function open() {
@@ -597,7 +606,8 @@ describe('a file a page offers', () => {
 		const event = { preventDefault: vi.fn() }
 		pane.downloads.get(partition)?.(event, file.item, pane.views[0]?.webContents)
 		expect(event.preventDefault).not.toHaveBeenCalled()
-		expect(saving.ask).toHaveBeenCalledWith(file.item, '/home/downloads/report.pdf')
+		// The host joins the folder and the name in the computer's own way.
+		expect(saving.ask).toHaveBeenCalledWith(file.item, join('/home/downloads', 'report.pdf'))
 		const shown = () => pane.host.handle('a', { kind: 'state' }).downloads?.[0]
 		expect(shown()).toMatchObject({ name: 'report.pdf', state: 'progressing', total: 2048 })
 		file.savedTo('/home/downloads/report (1).pdf')
