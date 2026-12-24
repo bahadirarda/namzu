@@ -526,7 +526,7 @@ describe('negotiated screen detail', () => {
 			expect(results(channel).map((sent) => sent.results)).toEqual([
 				[{ command_id: 'first', status: 'skipped', code: 'no_more_detail' }],
 				[{ command_id: 'overlap', status: 'skipped', code: 'inspection_pending' }],
-				[{ command_id: 'new', status: 'failed', code: 'inspection_timeout' }],
+				[{ command_id: 'new', status: 'skipped', code: 'stale_context' }],
 			])
 			expect(channel.send).toHaveBeenCalledTimes(3)
 			expect(options.failed).not.toHaveBeenCalled()
@@ -817,6 +817,8 @@ describe('live click results', () => {
 		async (decision) => {
 			const { peer, receive, commands, channel, options } = await connected()
 			commands(...reply('answer'), click('named'), click())
+			// A sharper inspect picture ends only where the host does not call the cancellation late.
+			const interrupt = vi.spyOn(peer['detail'] as { interrupt(): void }, 'interrupt')
 			const verified = deferred<boolean>()
 			options.event.mockReturnValueOnce(verified.promise).mockReturnValueOnce(verified.promise)
 			receive({ type: 'computer.command.cancelled', command_id: 'answer' })
@@ -829,6 +831,10 @@ describe('live click results', () => {
 			peer.clickResult({ ...result, commandId: 'answer', status: 'failed' })
 			expect(results(channel).map((sent) => sent.results[0].command_id)).toEqual([result.commandId])
 			expect(errors(channel)).toEqual([])
+			if (decision !== 'undecided') await verified.promise
+			expect(interrupt).toHaveBeenCalledTimes(decision === 'not late' ? 2 : 0)
+			// What the host decides adds no answer.
+			expect(results(channel)).toHaveLength(1)
 			peer.close()
 		},
 	)

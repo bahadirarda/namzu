@@ -395,18 +395,19 @@ export class ScreenVideoDetail {
 		}
 	}
 
-	private restore() {
+	/** `outcome` answers a request still waiting: its time ran out, or its picture no longer counts. */
+	private restore(outcome: 'timeout' | 'stale' = 'timeout') {
 		if (this.deadline === undefined) return
 		this.sharp = false
 		clearTimeout(this.deadline)
 		this.deadline = undefined
-		this.finish('timeout')
+		this.finish(outcome)
 		void this.apply()
 	}
 
 	interrupt() {
 		this.floor = Math.max(this.floor, Date.now())
-		this.restore()
+		this.restore('stale')
 	}
 
 	close() {

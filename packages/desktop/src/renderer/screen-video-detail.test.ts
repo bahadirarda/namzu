@@ -273,15 +273,45 @@ it('rejects pictures from before an interruption, requests during an outage and 
 	const old = ntp() + 1
 	await vi.advanceTimersByTimeAsync(6000)
 	detail.interrupt()
-	detail.inspect(old)
-	detail.inspect(Number.NaN)
+	const done = vi.fn()
+	detail.inspect(old, done)
+	detail.inspect(Number.NaN, done)
+	expect(done.mock.calls).toEqual([['stale'], ['stale']])
+	// A picture taken after the interruption, so that only the lost connection refuses it.
+	await vi.advanceTimersByTimeAsync(1)
 	disconnect()
-	detail.inspect(ntp())
-	detail.close()
+	detail.inspect(ntp(), done)
+	expect(done).toHaveBeenLastCalledWith('unavailable')
 	await vi.advanceTimersByTimeAsync(100)
-	detail.inspect(ntp())
 	expect(sender.setParameters).not.toHaveBeenCalled()
 	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('takes no request after it was closed, though the connection stands', async () => {
+	const { detail, sender, prepare } = setup(2)
+	await prepare()
+	detail.close()
+	await vi.advanceTimersByTimeAsync(1)
+	expect(detail.inspect(ntp())).toBeUndefined()
+	await vi.advanceTimersByTimeAsync(100)
+	expect(sender.setParameters).not.toHaveBeenCalled()
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each([
+	['an interruption', 'stale'],
+	['its time running out', 'timeout'],
+] as const)('answers a request still waiting at %s as %s', async (end, outcome) => {
+	const { detail, sender, prepare } = setup(2)
+	await prepare()
+	sender.getStats.mockResolvedValue(new Map())
+	const done = vi.fn()
+	detail.inspect(ntp(), done)
+	await vi.advanceTimersByTimeAsync(1)
+	if (end === 'an interruption') detail.interrupt()
+	else await vi.advanceTimersByTimeAsync(3000)
+	expect(done.mock.calls).toEqual([[outcome]])
+	detail.close()
 })
 
 it('ignores requests when the existing source size is unavailable', async () => {
