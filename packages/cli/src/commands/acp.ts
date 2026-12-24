@@ -5694,10 +5694,15 @@ export function createCliAcpRuntime(
 		providerStatus: async (sessionId) => {
 			const probe = await sharedProbe()
 			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
+			const ran = !(sessionId && selections.has(sessionId))
+				? scheduledRunModel(sessionId)
+				: undefined
 			const replacedId =
 				probe.preferences &&
 				runtimeOptions.computerUse === true &&
-				!(sessionId && selections.has(sessionId))
+				!(sessionId && selections.has(sessionId)) &&
+				// A scheduled run that goes on with its own model has had nothing replaced.
+				!(ran && hasProvider(probe, ran.provider))
 					? savedProviderGone(probe, probe.preferences)
 					: undefined
 			const replaced = replacedId
@@ -5720,9 +5725,6 @@ export function createCliAcpRuntime(
 				: false
 			const auto = autoAvailable(bootstrapCtx.config, pal)
 				? { active: autoIsActive(sessionId, bootstrapCtx.config, pal) }
-				: undefined
-			const ran = !(sessionId && selections.has(sessionId))
-				? scheduledRunModel(sessionId)
 				: undefined
 			const runSignedOut =
 				ran && !hasProvider(probe, ran.provider)
