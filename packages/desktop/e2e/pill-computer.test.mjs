@@ -193,7 +193,10 @@ flow(
 		});
 		await appCard(w).getByRole("button", { name: "Deny" }).click();
 		await expect.poll(() => pill.evaluate(() => window.__withoutQuestion), { timeout: T }).toBeGreaterThan(0);
-		// The refusal is the person's: the call row says it was declined, not that it failed.
+		// The refusal is the person's: the call row says it was declined, not that it failed. The rows
+		// stay under the reply's one line until it is opened.
+		const fold = w.page.locator(".activity-trigger").last();
+		if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
 		await expect(w.page.getByText("Declined using the screen").first()).toBeVisible({ timeout: T });
 	},
 );
@@ -298,9 +301,10 @@ flow(
 		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await appCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await expect(w.page.getByText("Done with the screen.").first()).toBeVisible({ timeout: T });
-		// The conversation's details are the Session pane, opened from the bar of panes.
+		// The conversation's details are the Session pane, a button of the bar of panes. The one the
+		// project's own chat opened is still open beside this conversation.
 		const session = w.page.getByRole("button", { name: "Session", exact: true });
-		await session.click();
+		await expect(session).toHaveAttribute("aria-pressed", "true");
 		const row = w.page.getByTestId("computer-app-row");
 		await expect(row).toContainText("the screen");
 		await expect(row).toContainText("Allowed");
