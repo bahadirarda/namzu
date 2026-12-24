@@ -294,7 +294,7 @@ describe('plan mode', () => {
 				// drain
 			}
 			const remind = queryCalls.at(-1)?.reminders as ReminderSource
-			notes.push((await remind({ messages, iteration: 1 } as never)).join('\n'))
+			notes.push(((await remind({ messages, iteration: 1 } as never)) ?? []).join('\n'))
 		}
 		expect(queryCalls.length).toBe(2)
 		expect(queryCalls[1]?.systemPrompt).toBe(queryCalls[0]?.systemPrompt)
