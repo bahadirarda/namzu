@@ -1,9 +1,31 @@
-import { createElement } from 'react'
+import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { AgentTranscriptPage } from '../shared/protocol.js'
 import { SubagentChip } from './subagent-chip.js'
 import { SubagentPaneView } from './subagent-pane.js'
+
+/** Set to draw what a closed row holds, as a click on it would. */
+const folds = vi.hoisted(() => ({ opened: false }))
+vi.mock('./ui/collapsible.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./ui/collapsible.js')>()
+	return {
+		...actual,
+		CollapsiblePanel: (props: ComponentProps<typeof actual.CollapsiblePanel>) =>
+			folds.opened
+				? createElement('div', {}, props.children)
+				: createElement(actual.CollapsiblePanel, props),
+	}
+})
+
+function opened(draw: () => string): string {
+	folds.opened = true
+	try {
+		return draw()
+	} finally {
+		folds.opened = false
+	}
+}
 
 const page = (over: Partial<AgentTranscriptPage> = {}): AgentTranscriptPage => ({
 	messages: [{ role: 'assistant', text: 'The folder holds two files.', messageId: 'm1' }],
@@ -16,7 +38,7 @@ const page = (over: Partial<AgentTranscriptPage> = {}): AgentTranscriptPage => (
 
 const render = (
 	value: AgentTranscriptPage | undefined,
-	options: { canSend?: boolean; queued?: string[]; choices?: boolean } = {},
+	options: { canSend?: boolean; queued?: string[]; choices?: boolean; ofThread?: boolean } = {},
 ) =>
 	renderToStaticMarkup(
 		createElement(SubagentPaneView, {
@@ -31,6 +53,7 @@ const render = (
 			close: () => {},
 			back: () => {},
 			onToggleExpanded: () => {},
+			...(options.ofThread ? { ofThread: true } : {}),
 			...(options.choices
 				? {
 						choices: [
@@ -98,20 +121,34 @@ it('puts the chip text above the composer, one open or a list of several', () =>
 	expect(renderToStaticMarkup(createElement(SubagentChip, { agents: [], open: () => {} }))).toBe('')
 })
 
-it('shows a thread’s task alone under a plain label, with a control for the full brief', () => {
+// .changeset/first-message-stays-put.md: a thread's instructions are one closed line, not your message.
+it('draws a thread’s task as one closed line that opens to the task alone', () => {
 	const whole =
 		'You are a thread of the project "Garden". The project chat started you.\n\n<thread-task>\nWater the beds.\n</thread-task>\n\nUse send_message and task_list.'
-	const html = render(page({ task: whole, threadTask: 'Water the beds.' }))
-	expect(html).toContain('Task from the project chat')
+	const draw = () => render(page({ task: whole, threadTask: 'Water the beds.' }))
+	const closed = draw()
+	expect(closed).toContain('data-thread-task')
+	expect(closed).toContain('>Instructions from the project chat<')
+	expect(closed).toContain('aria-expanded="false"')
+	expect(closed).not.toContain('Water the beds.')
+	expect(closed).not.toContain('subagent-pane-task')
+	const html = opened(draw)
 	expect(html).toContain('Water the beds.')
-	expect(html).toContain('Show the full brief')
 	expect(html).not.toContain('send_message')
 	expect(html).not.toContain('The project chat started you')
+})
+
+it('says a thread’s line holds the full instructions when the task was never marked', () => {
+	const whole = 'You are a thread of the project "Garden". Water the beds.'
+	const draw = () => render(page({ task: whole }), { ofThread: true })
+	expect(draw()).toContain('>Full instructions from the project chat<')
+	expect(draw()).not.toContain('Water the beds.')
+	expect(opened(draw)).toContain('Water the beds.')
 })
 
 it('draws an ordinary agent’s task as it is, with no label or control', () => {
 	const html = render(page())
 	expect(html).toContain('Summarise the working folder')
-	expect(html).not.toContain('Task from the project chat')
-	expect(html).not.toContain('Show the full brief')
+	expect(html).not.toContain('from the project chat')
+	expect(html).not.toContain('data-thread-task')
 })
