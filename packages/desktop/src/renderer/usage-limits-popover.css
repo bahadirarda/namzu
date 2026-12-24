@@ -2,7 +2,7 @@
 	width: 360px;
 	max-width: calc(100vw - 32px);
 	max-height: min(var(--available-height, 640px), 640px);
-	overflow-y: auto;
+	overflow: clip;
 	border: 1px solid var(--border);
 	border-radius: var(--menu-radius);
 	background: var(--popover);
@@ -16,10 +16,11 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-/* The popup is the one thing that scrolls, so the context panel's head line can stay on it. */
+/* The content scrolls, not the popup, so the popup's own edge and highlight stay where they are.
+   The two pixels are its border. */
 .limits-popup > [data-slot="popover-viewport"] {
-	max-height: none;
-	overflow: visible;
+	max-height: calc(min(var(--available-height, 640px), 640px) - 2px);
+	overflow: hidden auto;
 }
 @media (min-height: 440px) {
 	.limits-context-panel .context-panel-top {
