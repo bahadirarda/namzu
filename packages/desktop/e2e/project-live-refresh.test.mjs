@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, send } from "./harness.mjs";
 
 const T = 30000;
 
@@ -60,11 +60,12 @@ test("external edits refresh the open preview, tree marks and review in its own 
 		writeFileSync(join(other, "namzu.config.json"), '{"sandbox":{"enabled":false}}');
 		writeFileSync(join(other, "a.txt"), "other project preview\n");
 		// The second project is added with the folder button and answers the trust dialog.
-		await addExistingFolder(w, other);
-		// The project's first conversation is open once its row stops being the current page.
+		await addFolderFromSearch(w, other);
+		// Adding a project opens its own conversation: its row is the current page.
 		const row = w.page.locator("[data-project-group]").filter({ hasText: "other" }).locator(".project-row");
 		await expect(row).toHaveCount(1, { timeout: 60000 });
-		await expect(row).not.toHaveAttribute("aria-current", "page", { timeout: 60000 });
+		await expect(row).toHaveAttribute("aria-current", "page", { timeout: 60000 });
+		await expect(activeTab).not.toHaveAttribute("data-tab-id", firstId);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: 60000 });
 		await send(w, "hello");
 		const secondId = await activeTab.getAttribute("data-tab-id");
