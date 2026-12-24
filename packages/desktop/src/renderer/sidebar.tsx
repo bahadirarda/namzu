@@ -353,12 +353,17 @@ export function Sidebar({
 	// or shown with "Show more" under Projects changes it. With the Overview on, a project's chat is
 	// not a row here either: the project's row opens it.
 	const listed = listRows(candidates)
+	// Recents leads with a Pinned group unless it is filtered or ungrouped.
+	const pinnedGroup = filter === 'all' && view.groupBy !== 'none'
 	const recent =
 		filter === 'all'
 			? listed.filter(
 					(item, index) =>
 						index < recentShown ||
-						item.id === sessionId ||
+						(pinnedGroup && item.pinned) ||
+						// The open one stays past the cut only when no project row is what opened it.
+						(item.id === sessionId &&
+							(conversationCollection === 'recents' || projectById.get(item.projectId)?.isChat)) ||
 						threads[item.id]?.running ||
 						hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
 				)
@@ -375,6 +380,9 @@ export function Sidebar({
 	// Which rows Recents holds follows recency; the sort the person chose orders those rows.
 	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
+	// A conversation in the Pinned group is listed there only; its project still counts it. Where no
+	// such group is drawn, it stays under its project.
+	const pinnedApart = pinnedGroup && archiveView === 'recents'
 	const previousView = useRef(archiveView)
 	const swapped = useRef(false)
 	if (previousView.current !== archiveView) swapped.current = true
@@ -396,15 +404,18 @@ export function Sidebar({
 		previousView.current = archiveView
 	}, [archiveView])
 	const clearSelection = () => setSelection({ ids: new Set() })
-	const selectRow = (id: string, range?: readonly string[]) => {
-		if (!batchBusy)
-			setSelection((current) => {
-				const start =
-					range && !current.anchor && range.includes(sessionId)
-						? { ids: current.ids, anchor: sessionId }
-						: current
-				return selectSidebarRow(start, id, range)
-			})
+	// Which list the selection's anchor row is in: one conversation can have a row in both.
+	const anchorInRecents = useRef(false)
+	const selectRow = (id: string, row: Element | null, range?: readonly string[]) => {
+		if (batchBusy) return
+		anchorInRecents.current = inRecents(row)
+		setSelection((current) => {
+			const start =
+				range && !current.anchor && range.includes(sessionId)
+					? { ids: current.ids, anchor: sessionId }
+					: current
+			return selectSidebarRow(start, id, range)
+		})
 	}
 	const checkbox: RowCheckbox = (view) =>
 		selection.ids.size > 0 && (
@@ -414,7 +425,7 @@ export function Sidebar({
 				aria-label={`Select ${view.title}`}
 				checked={selection.ids.has(view.id)}
 				disabled={batchBusy}
-				onChange={() => selectRow(view.id)}
+				onChange={(event) => selectRow(view.id, event.currentTarget)}
 			/>
 		)
 	const selected = (archiveView === 'archived' ? archiveRows : candidates).filter((row) =>
@@ -594,7 +605,7 @@ export function Sidebar({
 						onClose={onCloseTerminal}
 					/>
 					<ThreadList
-						rows={listRows(rows)}
+						rows={listRows(rows).filter((item) => !(pinnedApart && item.pinned))}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
@@ -642,7 +653,14 @@ export function Sidebar({
 						return
 					event.preventDefault()
 					event.stopPropagation()
-					selectRow(id, event.shiftKey ? rangeIds(event.currentTarget, row) : undefined)
+					const anchor = selection.anchor
+						? { id: selection.anchor, inRecents: anchorInRecents.current }
+						: { id: sessionId, inRecents: conversationCollection === 'recents' }
+					selectRow(
+						id,
+						row,
+						event.shiftKey ? rangeIds(event.currentTarget, anchor, row) : undefined,
+					)
 				}}
 				onKeyDownCapture={(event) => {
 					if (event.key === 'Escape' && selection.ids.size > 0) {
@@ -668,7 +686,7 @@ export function Sidebar({
 					if (!id) return
 					event.preventDefault()
 					event.stopPropagation()
-					selectRow(id)
+					selectRow(id, event.target)
 				}}
 			>
 				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
@@ -848,7 +866,11 @@ export function Sidebar({
 												backgroundWork={backgroundWork}
 												unread={unread}
 												sessionId={sessionId}
-												active={conversationCollection === 'recents'}
+												active={
+													conversationCollection === 'recents' ||
+													(pinnedApart &&
+														recent.some((item) => item.id === sessionId && item.pinned))
+												}
 												onConversation={(view) => onConversation(view, 'recents')}
 												rowActions={rowActions}
 												quietMotion={quietMotion}
@@ -1254,20 +1276,32 @@ function TerminalList({
 
 type RowCheckbox = (view: ConversationView) => ReactNode
 
+const inRecents = (row: Element | null) => Boolean(row?.closest('.sidebar-recents'))
+
 /**
- * The conversations a Shift-click can reach, in the order drawn. One can stand under its project and
- * in Recents: it counts once, at its row in the list that was clicked when it has one there.
+ * What a Shift-click takes: every conversation drawn from the anchor's row to the clicked row, each
+ * once, the anchor first and the clicked one last. A range can run from a project into Recents.
  */
-function rangeIds(sidebar: Element, clicked: Element | null): string[] {
-	const inRecents = (row: Element | null) => Boolean(row?.closest('.sidebar-recents'))
-	const rows = [...sidebar.querySelectorAll<HTMLElement>('[data-thread-item][data-session-id]')]
-		.filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
-		.map((item) => ({
-			id: item.dataset.sessionId ?? '',
-			here: inRecents(item) === inRecents(clicked),
-		}))
-	const here = new Set(rows.filter((row) => row.here).map((row) => row.id))
-	return rows.filter((row) => row.here || !here.has(row.id)).map((row) => row.id)
+function rangeIds(
+	sidebar: Element,
+	anchor: { id: string; inRecents: boolean },
+	clicked: Element | null,
+): string[] {
+	const rows = [
+		...sidebar.querySelectorAll<HTMLElement>('[data-thread-item][data-session-id]'),
+	].filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
+	const copies = rows.filter((item) => item.dataset.sessionId === anchor.id)
+	const from = copies.find((item) => inRecents(item) === anchor.inRecents) ?? copies[0]
+	const start = from ? rows.indexOf(from) : -1
+	const end = rows.findIndex((item) => item.contains(clicked))
+	if (start < 0 || end < 0) return []
+	const first = rows[start]?.dataset.sessionId ?? ''
+	const last = rows[end]?.dataset.sessionId ?? ''
+	const between = rows
+		.slice(Math.min(start, end), Math.max(start, end) + 1)
+		.map((item) => item.dataset.sessionId ?? '')
+		.filter((id) => id !== first && id !== last)
+	return [first, ...new Set(between), last]
 }
 
 function ThreadList({
