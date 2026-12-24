@@ -12,7 +12,7 @@ A continued reply now has what a new reply has, and keeps what it was begun with
 - A message delivered during the reply, and a tool call waiting for approval, stay in the history.
 - In the terminal, the plan and a "Worked for" line for the whole reply are printed at its end.
 - Enter after a pause goes on from the saved step, also after file, task-list and background tools. A paused reply under a spend limit can be continued. Messages queued behind it run once it has continued, also if the first try failed.
-- `namzu drain` continues a reply under the permission mode and tool list it was running with, not in auto mode. Replies recorded before this upgrade are still continued as before.
+- `namzu drain` continues a reply under the permission mode and tool list it was running with, not in auto mode. When that mode has since been turned off (`permissions.disableAutoMode`, `disableBypassMode`, or bypass as root), only preapproved calls run; when the conversation's log cannot be read, or another turn starts as the pass begins, the pass stops with exit code 1. Replies recorded before this upgrade are still continued as before.
 - A scheduled run continued in a terminal keeps the job's rules, mode and tools, also through further pauses and for its agents, and follows a permission change made while it runs. A terminal leaves a reply the scheduler is still working on to the scheduler. Opening a conversation in plan mode no longer answers or declines a waiting run.
 - In the desktop app, Retry keeps the model Auto chose and a narrowed tool set, and is still offered after a restart. It updates usage, context and the title, and does not repeat a notice about finished background work.
 
