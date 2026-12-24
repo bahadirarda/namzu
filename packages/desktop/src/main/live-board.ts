@@ -96,10 +96,18 @@ const markAt = (x: number, y: number): Rect => ({
 })
 
 /** A panel's close mark is centred on its top left corner, where the arc is at 45 degrees. So a part
- * of it stands out beyond the panel, and at an edge of the screen beyond the screen. */
-function panelMark(origin: Point, frame: Rect, radius: number): Rect {
+ * of it stands out beyond the panel. All of it stays inside the usable part of the screen, also for a
+ * panel that reaches past an edge. */
+function panelMark(origin: Point, area: Rect, frame: Rect, radius: number): Rect {
 	const inset = radius * ON_THE_ARC
-	return markAt(origin.x + frame.x + inset, origin.y + frame.y + inset)
+	const mark = markAt(origin.x + frame.x + inset, origin.y + frame.y + inset)
+	const within = (at: number, start: number, size: number) =>
+		Math.max(start, Math.min(at, start + size - CONTROL_SIZE))
+	return {
+		...mark,
+		x: within(mark.x, area.x, area.width),
+		y: within(mark.y, area.y, area.height),
+	}
 }
 
 /** Ink's close mark stands up and left of the point painted nearest its top left corner, and stays
@@ -111,6 +119,12 @@ function inkMark(origin: Point, area: Rect, painted: Point): Rect {
 		within(origin.x + painted.x - INK_MARK_OUT, area.x, area.width),
 		within(origin.y + painted.y - INK_MARK_OUT, area.y, area.height),
 	)
+}
+
+/** A close button that is up, and the panel or drawing it closes. */
+interface Mark {
+	readonly at: Rect
+	readonly of: string | Thing
 }
 
 /** A panel or a label: what the person can close or move. In points of the display. */
@@ -324,6 +338,8 @@ export class LiveBoard {
 	private pointed = 0
 	/** Where a close button was just used by the model, until its pointer is placed again. */
 	private used?: Rect
+	/** The close buttons that were up when the model's pointer was last placed. */
+	private seen: readonly Mark[] = []
 
 	constructor(
 		private readonly changed?: (change: PanelChange) => void,
@@ -617,6 +633,16 @@ export class LiveBoard {
 	point(): void {
 		this.pointed = this.revision
 		this.used = undefined
+		this.seen = this.marks()
+	}
+
+	/** The close buttons that are up, the one that lies on top first. */
+	private marks(): readonly Mark[] {
+		const { eraser, closer, hovered } = this
+		return [
+			...(eraser?.thing && eraser.at ? [{ at: eraser.at, of: eraser.thing }] : []),
+			...(closer?.at && hovered ? [{ at: closer.at, of: hovered.key }] : []),
+		]
 	}
 
 	/**
@@ -627,6 +653,10 @@ export class LiveBoard {
 	 */
 	press(at: Point, plain: boolean): 'closed' | 'erased' | 'refused' | 'changed' | undefined {
 		if (this.used && inside(at, this.used)) return 'changed'
+		// A button comes and goes with the person's pointer: one that did so at this place since the model
+		// looked would send its click to something else than it meant.
+		const under = (marks: readonly Mark[]) => marks.find((mark) => inside(at, mark.at))?.of
+		if (under(this.seen) !== under(this.marks())) return 'changed'
 		// The button of a drawing lies over everything else.
 		const eraser = this.eraser
 		if (eraser?.thing && eraser.at && inside(at, eraser.at)) {
@@ -931,6 +961,8 @@ export class LiveBoard {
 			.loadURL(page(CLOSE_PAGE))
 			.then(() => {
 				closer.drawn = true
+				// The pointer may already be on a panel.
+				if (this.closer === closer) this.placeCloser()
 			})
 			.catch(() => {
 				if (this.closer === closer) this.dropCloser()
@@ -949,7 +981,9 @@ export class LiveBoard {
 		}
 		const closer = this.closer ?? this.openCloser()
 		if (!closer || closer.window.isDestroyed()) return
-		const at = panelMark(board.origin, this.rect(item), item.place.radius)
+		// Not a button until it is drawn: nothing that cannot be seen takes a press.
+		if (!closer.drawn) return
+		const at = panelMark(board.origin, board.usable, this.rect(item), item.place.radius)
 		if (!closer.at || !sameRect(closer.at, at)) {
 			closer.at = at
 			closer.window.setBounds(at)

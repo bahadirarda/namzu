@@ -161,9 +161,9 @@ describe('the close button of a panel', () => {
 		['short text', screenSized, [300, 200], [460, 244], undefined, [296, 196]],
 		['long text', screenSized, [50, 200], [750, 260], undefined, [46, 196]],
 		['many lines', screenSized, [300, 100], [630, 320], undefined, [296, 96]],
-		['the top left corner', screenSized, [0, 0], [220, 60], undefined, [-4, -4]],
-		['the top edge', screenSized, [300, 0], [520, 60], undefined, [296, -4]],
-		['the left edge', screenSized, [0, 200], [220, 260], undefined, [-4, 196]],
+		['the top left corner', screenSized, [0, 0], [220, 60], undefined, [0, 0]],
+		['the top edge', screenSized, [300, 0], [520, 60], undefined, [296, 0]],
+		['the left edge', screenSized, [0, 200], [220, 260], undefined, [0, 196]],
 		['the right edge', screenSized, [580, 200], [800, 260], undefined, [576, 196]],
 		['the bottom edge', screenSized, [300, 390], [520, 450], undefined, [296, 386]],
 		['a picture of twice the pixels', picture, [200, 200], [640, 280], undefined, [93, 93]],
@@ -193,7 +193,8 @@ describe('the close button of a panel', () => {
 		const beside = { id: 5, bounds: { x: -800, y: 100, width: 800, height: 450 } } as Display
 		await board.draw(beside, panel([0, 0], [220, 60]), screenSized)
 		await hover(-700, 130)
-		expect(button('Close panel').bounds).toEqual({ x: -804, y: 96, width: 20, height: 20 })
+		// Its corner is the display's, so the whole button stands inside the display.
+		expect(button('Close panel').bounds).toEqual({ x: -800, y: 100, width: 20, height: 20 })
 		board.clear()
 	})
 
@@ -204,12 +205,66 @@ describe('the close button of a panel', () => {
 		// Not shown, so it is no button yet.
 		expect(board.press({ x: 306, y: 206 }, true)).toBeUndefined()
 		await hover(380, 222)
+		board.point()
 		expect(board.press({ x: 295, y: 206 }, true)).toBeUndefined()
 		expect(board.press({ x: 316, y: 206 }, true)).toBeUndefined()
 		expect(board.press({ x: 306, y: 216 }, true)).toBeUndefined()
 		expect(board.press({ x: 296, y: 196 }, false)).toBe('refused')
 		expect(board.press({ x: 296, y: 196 }, true)).toBe('closed')
 		expect(button('Close panel').isVisible()).toBe(false)
+		board.clear()
+	})
+
+	it('sends no click where a button came or went since the model looked', async () => {
+		const board = new LiveBoard()
+		await board.draw(display, panel([300, 200], [460, 244]), screenSized)
+		board.point()
+		await hover(380, 222)
+		// It came up after the look: the click was meant for what lies there.
+		expect(board.press({ x: 298, y: 198 }, true)).toBe('changed')
+		board.point()
+		await hover(600, 400)
+		// It went after the look: the click was meant for the button.
+		expect(board.press({ x: 298, y: 198 }, true)).toBe('changed')
+		// Away from where it was, nothing changed for the click.
+		expect(board.press({ x: 500, y: 300 }, true)).toBeUndefined()
+		board.clear()
+	})
+
+	it('is no button until it is drawn', async () => {
+		let load: () => void = () => {}
+		const page = new Promise<void>((resolve) => {
+			load = resolve
+		})
+		fake.load.mockImplementation((url: string) =>
+			decodeURIComponent(url).includes('title="Close panel"') ? page : Promise.resolve(),
+		)
+		const board = new LiveBoard()
+		await board.draw(display, panel([300, 200], [460, 244]), screenSized)
+		await hover(380, 222)
+		board.point()
+		expect(button('Close panel').isVisible()).toBe(false)
+		expect(board.press({ x: 298, y: 198 }, true)).toBeUndefined()
+		load()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(button('Close panel').isVisible()).toBe(true)
+		board.point()
+		expect(board.press({ x: 298, y: 198 }, true)).toBe('closed')
+		board.clear()
+	})
+
+	it('stays on the screen while its panel is dragged off it', async () => {
+		const board = new LiveBoard()
+		await board.draw(display, panel([300, 200], [460, 244]), screenSized)
+		const controls = fake.windows.find((w) => w.url.includes('cursor:grab')) as TestWindow
+		await hover(380, 222)
+		controls.webContents.emit(
+			'input-event',
+			{},
+			{ type: 'mouseDown', x: 80, y: 22, button: 'left' },
+		)
+		await hover(20, 222)
+		expect(button('Close panel').bounds).toMatchObject({ x: 0, y: 196 })
 		board.clear()
 	})
 
