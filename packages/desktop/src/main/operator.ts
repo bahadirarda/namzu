@@ -16689,6 +16689,14 @@ export class Operator {
 	}
 	/** Explicit read-only Activity refresh; active runs retain their ordered event stream. */
 	async refreshTasks(sessionId: string): Promise<void> {
+		// A pane can still show a conversation the person is removing, one of many archived at once
+		// among them. There is no list left to read, and nothing to tell them about it.
+		if (
+			this.removedConversations.has(sessionId) ||
+			this.archivingConversations.has(sessionId) ||
+			this.pendingConversationRemovals.has(sessionId)
+		)
+			return
 		const session = this.session(sessionId)
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId)) return
 		await this.readTasksSnapshot(session, true)

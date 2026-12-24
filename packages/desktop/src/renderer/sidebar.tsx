@@ -493,6 +493,12 @@ export function Sidebar({
 	}, [activeProjectId, sessionId, conversationCollection])
 	const shortcuts = useCommandShortcuts()
 	const searchKeys = searchShortcutLabel(shortcuts)
+	// Something of the person's is in it, or a reply is on its way: what a row alone does not say.
+	const written = (id: string) =>
+		Boolean(
+			threads[id]?.running ||
+				threads[id]?.messages.some((message) => message.role === 'user' && !message.unsent),
+		)
 	// A project is open while its own chat is in front, or its home with no conversation in it.
 	const projectIsOpen = (project: ProjectView, rows: readonly ConversationView[]) =>
 		(hideProjectChat && rows.some((item) => item.overview === true && item.id === sessionId)) ||
@@ -541,10 +547,11 @@ export function Sidebar({
 					pinned={pinnedFolders?.has(project.path) ?? false}
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
-						total: archivableChats(rows, project.id).length,
+						total: archivableChats(rows, project.id, written).length,
 						more: olderProjects.has(project.id),
-						running: archivableChats(rows, project.id).filter((row) => threads[row.id]?.running)
-							.length,
+						running: archivableChats(rows, project.id, written).filter(
+							(row) => threads[row.id]?.running,
+						).length,
 					}}
 					onRemoveProject={onRemoveProject}
 					onEditProject={onEditProject ?? onRenameProject}

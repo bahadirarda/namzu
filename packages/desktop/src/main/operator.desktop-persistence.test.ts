@@ -249,6 +249,21 @@ it('waits out the read of a restored row before judging whether it may be remove
 	await expect(removal).resolves.toMatchObject({ sessionId: view.id, removed: true })
 })
 
+it('reads no task list, and reports nothing, for a conversation that is being removed', async () => {
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const owner = operator(root, log)
+	const project = await owner.openProject(process.cwd())
+	const view = await owner.newConversation(project.id)
+	const removing = (owner as unknown as { archivingConversations: Set<string> })
+		.archivingConversations
+	removing.add(view.id)
+	await expect(owner.refreshTasks(view.id)).resolves.toBeUndefined()
+	removing.delete(view.id)
+	await owner.removeConversation(view.id)
+	await expect(owner.refreshTasks(view.id)).resolves.toBeUndefined()
+})
+
 it('answers the reads of a restored row whose journal is gone as expected, not as faults', async () => {
 	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
 	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
