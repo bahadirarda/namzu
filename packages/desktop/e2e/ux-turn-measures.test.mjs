@@ -128,6 +128,15 @@ const measure = (w) =>
 const near = (actual, expected, message, tolerance = 0.6) =>
 	assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} is not ${expected}`);
 
+/** The project's own chat, without the details that open beside it: the column is measured in a whole pane. */
+async function openChat(w) {
+	await openProject(w);
+	const details = w.page.getByTestId("session-panel-toggle");
+	await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+	await details.click();
+	await expect(details).toHaveAttribute("aria-pressed", "false");
+}
+
 function flow(name, options, body, timeout = 300000) {
 	test(name, { timeout }, async () => {
 		const w = await createWorld(options);
@@ -146,14 +155,15 @@ const NESTED = "Lists of two kinds.\n\n- one\n- two with a second line that is l
 const RULES = [
 	{ match: /nested lists/, steps: [{ text: NESTED }] },
 	{ match: /hello/, steps: [{ text: REPLY }] },
-	{ match: /do the work/, steps: [{ tool: "read", args: { path: "notes.txt" } }, { tool: "read", args: { path: "src/a.ts" } }, { text: REPLY }] },
+	// Anchored: a project's own chat carries notes of its own to the model, and these words are in them.
+	{ match: /^do the work/, steps: [{ tool: "read", args: { path: "notes.txt" } }, { tool: "read", args: { path: "src/a.ts" } }, { text: REPLY }] },
 ];
 
 flow(
 	"the text column is 736 wide on the box's axis, 58 in from a wide pane and 42 from a narrow one, and the transcript starts 32 down",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await send(w, "hello there");
 		await expect(w.page.getByText("Third item")).toBeVisible({ timeout: T });
 		await size(w, 1280, 820);
@@ -187,7 +197,7 @@ flow(
 	"the person's message: 10 corners, 12 and 16 of padding, 80 percent at most, its edge on the column's, and 34 above the next row with its hover row inside the 34",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await size(w, 1280, 820);
 		await send(w, LONG_MESSAGE);
 		await expect(w.page.getByText("Third item")).toBeVisible({ timeout: T });
@@ -221,7 +231,7 @@ flow(
 	"a reply: paragraphs 12 apart, a list of squares 13 in with its text 37 in and 4 between items, inline code a chip 17 high",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n" }, rules: RULES },
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await size(w, 1280, 820);
 		await send(w, "hello there");
 		await expect(w.page.getByText("Third item")).toBeVisible({ timeout: T });
@@ -245,10 +255,10 @@ flow(
 );
 
 flow(
-	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the block is 8 under it with a hairline edge, rows 36 high and the answer 20 under it",
+	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the steps are 8 under it as indented lines with no box, rows 36 high and the answer 20 under them",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await size(w, 1280, 820);
 		await send(w, "do the work");
 		await expect(w.page.getByText("Third item")).toBeVisible({ timeout: T });
@@ -283,14 +293,11 @@ flow(
 		m = await measure(w);
 		assert.ok(m.chevron.w > m.chevron.h, "the chevron points down once open (turned a quarter)");
 		near(m.block.y - m.trigger.bottom, 8, "the block is 8 under the row");
-		assert.deepEqual([m.blockStyle.radius, m.blockStyle.width], ["8px", "1px"]);
-		// The edge is about 6 percent of the text colour.
-		const channels = m.blockStyle.edge.match(/[\d.]+/g).map(Number);
-		near(channels[3], 0.06, "the edge's strength", 0.01);
+		assert.deepEqual([m.blockStyle.radius, m.blockStyle.width], ["0px", "0px"], "no box around the opened steps");
 		assert.equal(m.rows.length, 2);
 		for (const row of m.rows) near(row.h, 36, "a row is 36 high");
-		near(m.rows[1].y - m.rows[0].bottom, 1, "rows are divided by a 1 px line");
-		near(m.rowText[0].x - m.block.x, 1 + 12, "the text starts 12 in from the block's edge");
+		near(m.rows[1].y - m.rows[0].bottom, 0, "no rule between the rows");
+		near(m.rowText[0].x - m.block.x, 12, "the text starts 12 in");
 		assert.equal(m.rowText[0].verb, m.muted, "the verb is muted");
 		assert.equal(m.rowText[0].object, m.text, "what it acted on is the text colour");
 		near(m.paragraphs[0].y - m.block.bottom, 20, "the answer is 20 under the block");
@@ -318,11 +325,13 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await size(w, 1280, 820);
 		// Before any action: the working row itself.
 		await send(w, "slowstart please");
 		await expect(w.page.locator(".working:not(.transcript-status-only)")).toBeVisible({ timeout: T });
+		// The time joins the label once the wait is long enough to be worth saying.
+		await expect(w.page.locator(".working:not(.transcript-status-only) .working-elapsed")).toBeVisible({ timeout: T });
 		await settled(w);
 		let m = await measure(w);
 		near(m.working.h, 28, "the working row is 28 high");
@@ -351,12 +360,14 @@ flow(
 		for (const dot of m.dots) assert.equal(dot.anim, "none", "the dots hold still for reduced motion");
 		await w.page.emulateMedia({ reducedMotion: "no-preference" });
 		w.model.release("slowstart");
-		await expect(w.page.getByText("Started late.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Started late.", { exact: true })).toBeVisible({ timeout: T });
 
 		// Work with no plan: the folded row is the working row.
 		await newConversation(w);
 		await send(w, "noplan please");
 		await expect(w.page.locator(".live-mark")).toBeVisible({ timeout: T });
+		// The clock joins the line after two seconds (unit-tested); it never opens on a smaller number.
+		await expect(w.page.locator(".activity-trigger .turn-activity-elapsed")).toHaveText(/^· (([2-9]|\d\d)s|\d+m.*)$/, { timeout: T });
 		await settled(w);
 		m = await measure(w);
 		near(m.trigger.h, 28, "the live row is 28 high");
@@ -365,12 +376,11 @@ flow(
 		near(m.trigger.y - m.bubble.bottom, 34, "34 under the message");
 		near(m.liveMark.w, 14, "the live mark is 14 wide");
 		assert.equal(m.chevronColor, m.muted, "the chevron is muted");
-		// A line that has just begun says no time: the clock shows after ten seconds (unit-tested, no wait here).
-		assert.equal(m.elapsedColor, null, "no time yet on a line that has just begun");
+		assert.equal(m.elapsedColor, m.muted, "the time is muted");
 		assert.equal(m.labelColor, m.muted, "and the label");
 		assert.equal(m.planBox, null, "no plan, no box");
 		w.model.release("noplan");
-		await expect(w.page.getByText("Done without a plan.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Done without a plan.", { exact: true })).toBeVisible({ timeout: T });
 
 		// A plan: one box under the message, outside the fold; the row sits 20 under it.
 		await newConversation(w);
@@ -407,7 +417,7 @@ flow(
 		const dashed = await w.page.evaluate(() => getComputedStyle(document.querySelector(".plan-box-ring")).strokeDasharray);
 		assert.notEqual(dashed, "none", "the ring is dashed");
 		w.model.release("withplan");
-		await expect(w.page.getByText("Plan done.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Plan done.", { exact: true })).toBeVisible({ timeout: T });
 		await settled(w);
 		// When the answer lands the card stays at the top of the turn; the work block holds no second copy.
 		await expect(w.page.locator(".plan-box")).toHaveCount(1);
@@ -442,17 +452,17 @@ flow(
 	},
 	async (w) => {
 		// The folder asks "Trust this folder?" before the project opens; openProject answers it.
-		await openProject(w);
+		await openChat(w);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await size(w, 1280, 820);
 		await send(w, "Make a change please");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
-		const accept = card.getByRole("button", { name: "Accept", exact: true });
+		const accept = card.getByRole("button", { name: "Allow once", exact: true });
 		await expect(accept).toBeVisible({ timeout: T });
 		await expect(accept).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
 		await accept.click();
 		// Owner decision (2026-12-06): a reply that changed files draws no result line under it.
-		await expect(w.page.getByText("Changed it.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Changed it.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("region", { name: "Result of this reply" })).toHaveCount(0);
 		await settled(w);
 		let m = await measure(w);
@@ -480,7 +490,7 @@ flow(
 	"lists share one marker axis, and a nested list is one item gap under its parent's text",
 	{ tabs: "hidden", rules: RULES },
 	async (w) => {
-		await openProject(w);
+		await openChat(w);
 		await size(w, 1280, 820);
 		await send(w, "nested lists please");
 		await expect(w.page.getByText("last bullet")).toBeVisible({ timeout: T });

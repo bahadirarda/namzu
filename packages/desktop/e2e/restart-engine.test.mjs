@@ -24,7 +24,7 @@ test("a stuck project is restarted by itself after the wait, and reads its earli
 		await launch(world);
 		await openProject(world);
 		await send(world, EARLIER);
-		await expect(world.page.getByText("I will remember it.")).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("I will remember it.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(world.page.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: T });
 
 		await world.page.locator(".project-row").first().click({ button: "right" });

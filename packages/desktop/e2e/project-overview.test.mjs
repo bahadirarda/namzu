@@ -127,7 +127,8 @@ async function audit(w, label, { sidebar = true } = {}) {
 				const across = Math.min(a.right, b.right) - Math.max(a.left, b.left);
 				const down = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
 				const nested = (x, y) => x.left >= y.left - 1 && x.right <= y.right + 1 && x.top >= y.top - 1 && x.bottom <= y.bottom + 1;
-				if (across > 2 && down > 2 && !nested(a, b) && !nested(b, a)) out.push(`${boxes[i].selector} overlaps ${boxes[j].selector}`);
+				const at = (r) => `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`;
+				if (across > 2 && down > 2 && !nested(a, b) && !nested(b, a)) out.push(`${boxes[i].selector} (${at(a)}) overlaps ${boxes[j].selector} (${at(b)})`);
 			}
 		for (const el of document.querySelectorAll(".starter-actions button, [data-thread-id], .sidebar-project-heading button, [role=tab]")) {
 			const r = el.getBoundingClientRect();
@@ -151,15 +152,15 @@ test("by default the Overview starts two threads that are teammates carrying the
 		// A project made in the app opens on its own chat, which greets before anyone types. The chat is not a
 		// row of the sidebar: nothing in the project's group is called Overview, and the tab carries its name.
 		await expect(w.page.getByRole("button", { name: "Actions for Garden" })).toBeVisible({ timeout: T });
-		// The header of a project is its icon tile, its name, the project actions and the settings gear: no
-		// folder chip, no second name, no conversation menu.
+		// The header of a project is its icon tile, its name and the project actions: no folder chip, no second
+		// name, no conversation menu, and no settings gear (Project settings is in the project's own menus).
 		const bar = w.page.locator(".conversation-bar");
 		await expect(bar.locator("[data-project-header-tile]")).toBeVisible();
 		await expect(bar.locator("[data-conversation-title]")).toHaveText("Garden");
 		assert.equal(await bar.locator("[data-project-label]").count(), 0, "the project name is not said twice");
 		assert.equal(await bar.locator("[data-overview-folder-chip]").count(), 0, "no folder chip in a project's header");
 		assert.equal(await bar.getByRole("button", { name: "More options for Garden" }).count(), 0);
-		await expect(bar.getByRole("button", { name: "Project settings" })).toBeVisible();
+		assert.equal(await bar.getByRole("button", { name: "Project settings" }).count(), 0, "no gear in the header");
 		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
 		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);
 		await expect(w.page.locator(WELCOME)).toContainText("Welcome to Garden", { timeout: T });
@@ -185,9 +186,9 @@ test("by default the Overview starts two threads that are teammates carrying the
 			)
 			.toBeGreaterThan(0);
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		// Starting a thread asks like any action; one "Allow for this conversation" covers both threads.
-		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
+		// Starting a thread asks no approval of its own.
 		await expect(w.page.getByText("Started two threads: weeding and watering.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("region", { name: "Permission to act" })).toHaveCount(0);
 		// Both threads are teammates of the Overview, and the team carries the project's id.
 		await expect
 			.poll(() => teams(w).flatMap((team) => team.members.map((member) => member.name)).sort(), { timeout: T })
@@ -330,14 +331,16 @@ test("the welcome card shows the goal on one line, stays at the top after a mess
 		await shot(w, "welcome-after-message-760-panel-closed");
 		await audit(w, "welcome after a message 760, panel closed", { sidebar: false });
 		await resize(w, 1280, 800);
-		const before = (await transcript()).replace(/\s+/g, " ");
+		// What a screen reader is told when a reply ends is spoken once, not kept: it is not part of the transcript.
+		const said = async () => (await transcript()).replace(/\s+/g, " ").replace(/ Namzu finished replying\./g, "");
+		const before = await said();
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /^Open API Performance/ }).first().click();
 		await expect(w.page.locator(WELCOME)).toContainText("Welcome to API Performance", { timeout: T });
 		await expect(w.page.getByText("Scripted default reply.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.equal(await w.page.locator(WELCOME).count(), 1, "one card after the relaunch");
 		assert.equal(await cardFirst(), true, "the card is still above the messages");
-		assert.equal((await transcript()).replace(/\s+/g, " "), before, "the transcript is the same after the relaunch");
+		assert.equal(await said(), before, "the transcript is the same after the relaunch");
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {
@@ -379,7 +382,7 @@ test("with the setting off there is no Overview row and the list is the ordinary
 		await launch(w);
 		await createFolderless(w, "Garden");
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(w.page.getByRole("heading", { name: "What should we work on in Garden?" })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-composer-heading]")).toHaveText("What’s next in Garden?", { timeout: T });
 		await settled(w);
 		assert.equal(await w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true }).count(), 0);
 		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);

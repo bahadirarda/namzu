@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
-import { answerDialogs, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { answerDialogs, createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const command = "tail -f /dev/null";
 const question = {
@@ -27,7 +27,7 @@ test("quitting with only a background task asks first and keeping working preser
 	let failed = true;
 	try {
 		const { app, page } = await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		await page.evaluate(() => {
 			window.backgroundTaskRunning = new Promise((resolve) => {
 				const unsubscribe = window.namzu.onEvent((event) => {

@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 90000;
 const SHOTS = pictureDir(process.env.DOCPREV_SHOTS, resolve(repoRoot, "e2e-pictures/document-preview"));
@@ -60,7 +60,8 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		// On a new conversation: the project's own conversation keeps its Threads panel beside the document.
+		await openProjectHome(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow, session }) => {
 			BrowserWindow.getAllWindows().forEach((win) => win.setSize(1400, 860));
@@ -71,7 +72,7 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 			});
 		});
 		await send(w, "hand me the documents");
-		await expect(w.page.getByText("The documents are in your folder.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The documents are in your folder.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(NAMES.length, { timeout: T });
@@ -137,6 +138,10 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		await expect(viewer().locator("figure")).toHaveCount(3);
 		await shot(w, "pptx");
 
+		// The window is made shorter than a page, so the last page too can be brought to the top of the view.
+		await w.app.evaluate(({ BrowserWindow }) => {
+			for (const win of BrowserWindow.getAllWindows()) win.setSize(1400, 640);
+		});
 		await shown("sample.pdf");
 		const pageField = viewer().getByRole("textbox", { name: "Page number" });
 		await expect(pageField).toHaveValue("1");

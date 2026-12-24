@@ -80,8 +80,14 @@ async function chat(w, text, reply) {
 	await send(w, text);
 	await expect(w.page.getByText(reply, { exact: true }).first()).toBeVisible({ timeout: T });
 }
-async function twoChats(w) {
+// A project opens on its own conversation, which has no row in the sidebar; the ones listed there are beside it.
+async function openConversation(w) {
 	await openProject(w);
+	await newConversationTab(w);
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+}
+async function twoChats(w) {
+	await openConversation(w);
 	await chat(w, "alpha chat", "Reply alpha.");
 	await newConversationTab(w);
 	await chat(w, "beta chat", "Reply beta.");
@@ -214,14 +220,14 @@ flow(
 		await expect(page.getByRole("button", { name: "Add new project", exact: true }).first()).toBeVisible({
 			timeout: 30000,
 		});
-		// The Projects heading carries the two ways in (the + for a new project and the folder button for an existing
-		// folder); the "Add new project" menu is the welcome's own button.
+		// There is one list of projects with one way in on its heading, the + for a new project (an existing folder is
+		// chosen from that form, the welcome or the search); the "Add new project" menu is the welcome's own button.
 		assert.equal(await sidebar(w).getByRole("button", { name: "New project", exact: true }).count(), 1);
-		assert.equal(await sidebar(w).getByRole("button", { name: "Use an existing folder", exact: true }).count(), 1);
+		assert.equal(await sidebar(w).getByRole("button", { name: "Use an existing folder", exact: true }).count(), 0);
 		assert.equal(await sidebar(w).getByRole("button", { name: "Add new project", exact: true }).count(), 0);
 		assert.equal(await sidebar(w).getByRole("menuitem", { name: "New conversation" }).count(), 0);
 		await shot(w, "welcome-one-add-entry");
-		await openProject(w);
+		await openConversation(w);
 		await chat(w, "alpha chat", "Reply alpha.");
 		const project = sidebar(w).locator(".sidebar-project-heading").first();
 		await project.hover();
@@ -239,27 +245,29 @@ flow(
 );
 
 flow(
-	"each conversation is listed once, with its project's name where it is in Recents",
+	"each conversation is listed once under its project and once in Recents, with the project's name there",
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
-		// Open project: its rows are in the project list, and Recents holds none of them.
-		const ids = await rows(w).evaluateAll((items) => items.map((item) => item.dataset.sessionId));
-		assert.equal(new Set(ids).size, ids.length, `each row once: ${ids}`);
+		const inProject = sidebar(w).locator(".sidebar-project-list li[data-thread-item]:not(.sidebar-overview-list *)");
+		const inRecents = sidebar(w).locator(".sidebar-recent-list li[data-thread-item]");
+		const once = async (list, where) => {
+			await expect(list).toHaveCount(2, { timeout: T });
+			const ids = await list.evaluateAll((items) => items.map((item) => item.dataset.sessionId));
+			assert.equal(new Set(ids).size, ids.length, `each row once ${where}: ${ids}`);
+		};
+		await once(inProject, "under the project");
+		await once(inRecents, "in Recents");
+		await expect(inRecents.locator(".conversation-row-project")).toHaveText(["project", "project"]);
 		await shot(w, "each-conversation-once");
-		// Collapse the project: its conversations now appear in Recents, with the project's name.
+		// Collapsing the project does not change Recents.
 		await sidebar(w).getByRole("button", { name: /^Collapse .* conversations$/ }).click();
-		await expect(sidebar(w).locator(".sidebar-recent-list li[data-thread-item]")).toHaveCount(2, {
-			timeout: T,
-		});
-		await expect(sidebar(w).locator(".conversation-row-project").first()).toHaveText("project");
 		// Wait for the project's own list to finish closing before counting what is left.
 		await expect(sidebar(w).locator(".sidebar-project-list li[data-thread-item]:not(.sidebar-overview-list *):visible")).toHaveCount(
 			0,
 			{ timeout: T },
 		);
-		const afterIds = await rows(w).evaluateAll((items) => items.map((item) => item.dataset.sessionId));
-		assert.equal(new Set(afterIds).size, afterIds.length, `each row once: ${afterIds}`);
+		await once(inRecents, "in Recents with the project folded");
 		await shot(w, "recents-with-project-name");
 	},
 );
@@ -300,7 +308,7 @@ flow(
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
-		const row = sidebar(w).locator("li[data-thread-item]", { hasText: "alpha chat" });
+		const row = sidebar(w).locator(".sidebar-project-list li[data-thread-item]", { hasText: "alpha chat" });
 		await row.click({ button: "right" });
 		await expect(w.page.getByRole("menuitem", { name: "Archive", exact: true })).toBeVisible();
 		assert.equal(await w.page.getByRole("menuitem", { name: /Archive…/ }).count(), 0);
@@ -384,7 +392,7 @@ flow(
 	{
 	},
 	async (w) => {
-		await openProject(w);
+		await openConversation(w);
 		await chat(w, "Işık raporu", "Scripted default reply.");
 		await newConversationTab(w);
 		await chat(w, "ışık ölçümü", "Scripted default reply.");
@@ -428,7 +436,9 @@ flow(
 	"keyboard: switch, reorder and close tabs, Ctrl+W inside a terminal, and Ctrl+,",
 	{ rules: CHATS },
 	async (w) => {
-		await openProject(w);
+		await openConversation(w);
+		await w.page.getByRole("button", { name: "Close tab project", exact: true }).click();
+		await expect(tabs(w)).toHaveCount(1, { timeout: T });
 		await enableTerminalDebug(w);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await chat(w, "alpha chat", "Reply alpha.");
@@ -448,9 +458,9 @@ flow(
 		await expect.poll(front).toBe("alpha chat");
 		await w.page.keyboard.press("Control+Shift+Tab");
 		await expect.poll(front).toBe("sh 2 · project");
-		await w.page.keyboard.press("Control+1");
+		await w.page.keyboard.press("ControlOrMeta+1");
 		await expect.poll(front).toBe("alpha chat");
-		await w.page.keyboard.press("Control+9");
+		await w.page.keyboard.press("ControlOrMeta+9");
 		await expect.poll(front).toBe("sh 2 · project");
 		// Reorder the front tab one place to the left.
 		const before = await names();
@@ -462,16 +472,16 @@ flow(
 		await expect(terminalTabs(w)).toHaveCount(1, { timeout: T });
 		await w.page.getByRole("tab", { name: /alpha chat/ }).click();
 		await expect.poll(front).toBe("alpha chat");
-		await w.page.keyboard.press("Control+w");
+		await w.page.keyboard.press("ControlOrMeta+w");
 		await expect.poll(async () => (await names()).includes("alpha chat")).toBe(false);
 		await expect(terminalTabs(w)).toHaveCount(1);
 		await shot(w, "keyboard-tabs");
 		// Ctrl+W closes the terminal in front too, even with the terminal holding the keyboard.
 		await w.page.locator("[data-terminal-tab-id]").first().click();
 		await w.page.locator("section.terminal-pane .xterm-helper-textarea").focus();
-		await w.page.keyboard.press("Control+w");
+		await w.page.keyboard.press("ControlOrMeta+w");
 		await expect(terminalTabs(w)).toHaveCount(0, { timeout: T });
-		await w.page.keyboard.press("Control+,");
+		await w.page.keyboard.press("ControlOrMeta+,");
 		await expect(w.page.locator("section.settings-page")).toBeVisible({ timeout: T });
 	},
 );
@@ -573,7 +583,7 @@ flow(
 			new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
 		);
 		await expect.poll(inView).toBe(true);
-		await w.page.keyboard.press("Control+9");
+		await w.page.keyboard.press("ControlOrMeta+9");
 		await expect.poll(inView).toBe(true);
 		await setAppearance(w, "dark");
 		await shot(w, "tab-overflow-dark");
@@ -584,7 +594,7 @@ flow(
 	"a long title is cut between words, and the full title is the tooltip",
 	{ rules: CHATS },
 	async (w) => {
-		await openProject(w);
+		await openConversation(w);
 		const title = "Bu eki ekledim, lütfen dosya oluştur ve kaydet yarın sabah";
 		await chat(w, title, "Scripted default reply.");
 		const label = w.page.locator(".conversation-tab-label .fitted-title", { hasText: "Bu eki" }).first();
@@ -621,7 +631,7 @@ flow(
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
-		const row = sidebar(w).locator("li[data-thread-item]", { hasText: "alpha chat" });
+		const row = sidebar(w).locator(".sidebar-project-list li[data-thread-item]", { hasText: "alpha chat" });
 		const card = w.page.locator('[data-slot="thread-hover-card"]');
 		// The card opens after the pointer has rested on the row. A sidebar that re-renders just as
 		// the pointer arrives (a reply landing, a re-sort) loses that rest, so each attempt starts from
@@ -702,7 +712,7 @@ flow(
 		await expect(terminalTabs(w)).toHaveCount(1, { timeout: T });
 		const input = w.page.locator("section.terminal-pane .xterm-helper-textarea");
 		await input.focus();
-		await w.page.keyboard.press("Control+f");
+		await w.page.keyboard.press("ControlOrMeta+f");
 		await expect(w.page.locator("section.terminal-pane output[aria-live='polite']")).toContainText(
 			"Find in terminal",
 		);

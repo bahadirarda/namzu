@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 90000;
@@ -32,7 +32,7 @@ test("a chat's own folder opens in the Files pane and keeps its cards", { timeou
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1280, 820)));
 		await w.page.locator(".composer-project-text").first().click();

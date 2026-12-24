@@ -1,4 +1,4 @@
-// "Open session" on a run of a task that works in a conversation's own folder (a task made from a
+// "Open conversation" on a run of a task that works in a conversation's own folder (a task made from a
 // conversation with no project). The folder is a chat's temporary folder, not a project the person
 // added, and the window no longer lists it: the run still opens as a conversation, with no request to
 // add a folder. A folder that is gone says so plainly. Scripted model, no paid call, no owner data.
@@ -12,7 +12,7 @@ import { mkdirSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, desktopRoot, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import { createWorld, desktopRoot, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.SCHED_OPEN_SHOTS;
@@ -98,18 +98,18 @@ function seedTask(w, folder, sessionId) {
 
 const BRIEF = { match: /morning brief for today/i, steps: [{ text: "Here is the morning brief." }] };
 
-test("Open session on a run of a task in a chat's own folder opens the conversation, with no folder to add", { timeout: 600000 }, async () => {
+test("Open conversation on a run of a task in a chat's own folder opens the conversation, with no folder to add", { timeout: 600000 }, async () => {
 	const w = await createWorld({ rules: [BRIEF] });
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const first = w.page;
 		// A conversation with no project: its temporary folder is where a task made here would work.
 		await first.locator(".composer-project-text").first().click();
 		await first.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, "Please write the morning brief for today");
-		await expect(first.getByText("Here is the morning brief.")).toBeVisible({ timeout: T });
+		await expect(first.getByText("Here is the morning brief.", { exact: true })).toBeVisible({ timeout: T });
 		const [folder] = scratchFolders(w);
 		const [sessionId] = sessionIds(w);
 		assert.ok(folder && sessionId, "the chat has a folder and a session");
@@ -130,9 +130,9 @@ test("Open session on a run of a task in a chat's own folder opens the conversat
 		await shoot(w, "1-task-with-run");
 		await audit(w, "[data-schedule-page]", "task page");
 
-		await detail.getByRole("button", { name: "Open session" }).click();
+		await detail.getByRole("button", { name: "Open conversation" }).click();
 		// The run's conversation, with its own history, not a notice asking to add a folder.
-		await expect(page.getByText("Here is the morning brief.").first()).toBeVisible({ timeout: T });
+		await expect(page.getByText("Here is the morning brief.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(page.getByText(/Add that folder as a project/)).toHaveCount(0);
 		await expect(page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await shoot(w, "2-run-opened");
@@ -149,12 +149,12 @@ test("a task's folder that is gone says so plainly, with what the run answered s
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const first = w.page;
 		await first.locator(".composer-project-text").first().click();
 		await first.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, "Please write the morning brief for today");
-		await expect(first.getByText("Here is the morning brief.")).toBeVisible({ timeout: T });
+		await expect(first.getByText("Here is the morning brief.", { exact: true })).toBeVisible({ timeout: T });
 		const [folder] = scratchFolders(w);
 		const [sessionId] = sessionIds(w);
 		await w.app.close();
@@ -167,7 +167,7 @@ test("a task's folder that is gone says so plainly, with what the run answered s
 		await page.getByRole("button", { name: /^Scheduled(, needs you)?$/ }).first().click();
 		await page.locator("li.schedule-card", { hasText: "morning-brief" }).click();
 		const detail = page.getByRole("region", { name: "morning-brief details" });
-		await detail.getByRole("button", { name: "Open session" }).click();
+		await detail.getByRole("button", { name: "Open conversation" }).click();
 		await expect(page.getByText(/not on this computer any more/)).toBeVisible({ timeout: T });
 		await expect(page.getByText(/Add that folder as a project/)).toHaveCount(0);
 		await expect(detail.getByText("The morning brief is written.").first()).toBeVisible();

@@ -26,8 +26,9 @@
 // absolute window y. Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-settings-measures.test.mjs
 import assert from "node:assert/strict";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
 const T = 60000;
@@ -88,6 +89,8 @@ const PAINT = (css) => {
 	return [...c.getImageData(0, 0, 1, 1).data];
 };
 
+/** Keeps the programs installed in the usual folders of this computer out of the app's sight. */
+const HIDE_INSTALLED = join(dirname(fileURLToPath(import.meta.url)), "hide-installed-engines.cjs");
 const world = (options = {}) =>
 	createWorld({ tabs: "hidden", models: [{ id: "gpt-e2e-1", context_window: 128000 }, "gpt-e2e-0"], rules: [{ match: /hello/, steps: [{ text: "Hello there." }] }], ...options });
 
@@ -300,6 +303,7 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 				const headings = [...document.querySelectorAll(".settings-section-title, .settings-subtitle")].filter((el) => !el.classList.contains("sr-only")).map((el) => ({
 					...rect(el),
 					...style(el, "fontSize", "lineHeight", "fontWeight"),
+					text: el.textContent,
 					prev: el.previousElementSibling ? rect(el.previousElementSibling).bottom : null,
 					next: el.nextElementSibling ? rect(el.nextElementSibling).y : null,
 					// Providers has its buttons on its own line, and Choosing a model is followed by a group with a heading of its own.
@@ -307,6 +311,8 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 					gap12: el.parentElement?.classList.contains("settings-privacy") ?? false,
 					actionsBeside: el.nextElementSibling?.classList.contains("settings-section-actions") || el.nextElementSibling?.tagName === "SECTION" || false,
 					first: sectionEl.firstElementChild === el || sectionEl.firstElementChild?.firstElementChild === el,
+					// A group folded under "Advanced" says so on the heading's own line.
+					folded: el.parentElement?.tagName === "SUMMARY",
 				}));
 				const rows = [...document.querySelectorAll(".settings-row")].map((el) => {
 					const control = el.querySelector(".settings-row-control");
@@ -356,7 +362,8 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 				if (heading.first && m.above?.isHeader) near(heading.y - m.header.bottom, 16, label("the first heading is 16 under the title block"));
 				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 22, label("a heading is 22 under what came before"));
 				// A heading with its buttons beside it (Providers and Add provider) has them on its own line, not below it.
-				if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 6, label(`a heading is ${heading.gap12 ? 12 : 6} above what follows`));
+				if (heading.folded) assert.ok(heading.next !== null && heading.next < heading.bottom, label(`"Advanced" is on the line of the folded heading "${heading.text}"`));
+				else if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 6, label(`heading "${heading.text}" is ${heading.gap12 ? 12 : 6} above what follows`));
 			}
 			for (const row of m.rows) {
 				assert.equal(row.pad.paddingTop, "9px", label(`${row.id} padding above`));
@@ -408,7 +415,7 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 
 test("Models, Speech and Updates keep the page's group and row rules: headings 15/22 and 22 apart, rows 62, controls 28 and centred, no column of lime", { timeout: 280000 }, async () => {
 	// The update check needs an uninstalled CLI even on a developer Mac with every CLI on PATH.
-	const w = await world(process.platform === "darwin" ? { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin` } } : {});
+	const w = await world({ mainPreload: HIDE_INSTALLED, ...(process.platform === "darwin" ? { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin` } } : {}) });
 	let failed = true;
 	try {
 		await launch(w);
@@ -438,14 +445,16 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 					button: button ? { ...rect(button), radius: getComputedStyle(button).borderTopLeftRadius } : null,
 				};
 			});
-			const voiceTitle = document.querySelector(".settings-speech")?.previousElementSibling;
-			return { content, header, cards, voiceTitle: voiceTitle ? rect(voiceTitle) : null };
+			const microphone = document.querySelector(".settings-speech-microphone");
+			const voiceTitle = microphone?.previousElementSibling;
+			return { content, header, cards, microphone: microphone ? rect(microphone) : null, voiceTitle: voiceTitle ? rect(voiceTitle) : null };
 		});
 		assert.equal(speech.cards.length, 2, "Speech shows its two cards");
 		const [voice, input] = speech.cards;
 		// Voice sits under Keep awake in Desktop app, so its first heading is 6 under the section heading before it.
-		assert.ok(speech.voiceTitle, "Speech: the Voice section heading sits above the cards");
-		near(voice.heading.y - speech.voiceTitle.bottom, 6, "Speech: the first heading is 6 under the Voice section heading");
+		assert.ok(speech.voiceTitle && speech.microphone, "Speech: the Voice section heading sits above the microphone and the cards");
+		near(speech.microphone.y - speech.voiceTitle.bottom, 6, "Speech: the microphone row is 6 under the Voice section heading");
+		near(voice.heading.y - speech.microphone.bottom, 22, "Speech: the first heading is 22 under the microphone row");
 		near(input.heading.y - voice.card.bottom, 22, "Speech: the second heading is 22 under the card before");
 		for (const card of speech.cards) {
 			assert.deepEqual([card.title.size, card.title.line, card.title.weight], ["15px", "22px", "600"], "Speech: the group heading is 15/22 at 600");
@@ -459,6 +468,8 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 
 		// Models: rows with a name and a line of status, a hairline between rows, buttons centred and one look.
 		await openSection(w, "Models");
+		// The providers are asked for when the page opens; they are measured once they are listed.
+		await expect(w.page.locator(".models-row").nth(2)).toBeVisible({ timeout: T });
 		const models = await w.page.evaluate(() => {
 			const rect = (el) => {
 				const b = el.getBoundingClientRect();
@@ -709,11 +720,11 @@ for (const [width, height] of [
 					near(row.icon.w, 16, label("icon width"));
 					near(row.icon.x - row.x, 12, label("icon 12 in"));
 					near(row.label.x - row.x, 40, label("title 40 in"));
-					if (!row.highlighted) assert.equal(row.shown, false, label("only the highlighted row shows its hints"));
+					assert.equal(row.shown, row.hinted, label("every row keeps its project and keys in sight, not only the highlighted one"));
 				}
 				assert.ok(m.caption, label("a group caption"));
-				assert.equal(m.caption.fontSize, "12px");
-				assert.equal(m.caption.lineHeight, "16px");
+				assert.equal(m.caption.fontSize, "13px");
+				assert.equal(m.caption.lineHeight, "18px");
 				near(m.caption.firstRowY - m.caption.bottom, 8, label("the caption stands 8 above the first row"));
 				near(m.footer.h, 42, label("footer height"));
 				assert.equal(m.footer.border, "1px", label("footer hairline"));
@@ -736,7 +747,7 @@ for (const [width, height] of [
 	});
 }
 
-test("the search overlay shows hints for the highlighted row only, and its close glyph closes it", { timeout: 280000 }, async () => {
+test("the search overlay keeps every row's hints in sight, and its close glyph closes it", { timeout: 280000 }, async () => {
 	const w = await world();
 	let failed = true;
 	try {
@@ -746,8 +757,12 @@ test("the search overlay shows hints for the highlighted row only, and its close
 		await w.page.keyboard.press("ControlOrMeta+k");
 		await w.page.locator(".command-palette-popup").waitFor({ state: "visible", timeout: T });
 		await w.page.keyboard.type("conversation");
-		const count = () => w.page.evaluate(() => [...document.querySelectorAll(".command-palette-item")].filter((r) => [".command-palette-shortcut", ".command-palette-meta"].some((s) => r.querySelector(s) && getComputedStyle(r.querySelector(s)).display !== "none")).length);
-		assert.ok((await count()) <= 1, "at most the highlighted row shows hints");
+		const hints = await w.page.evaluate(() => {
+			const drawn = [...document.querySelectorAll(".command-palette-item")].flatMap((r) => [...r.querySelectorAll(".command-palette-shortcut, .command-palette-meta")]);
+			return { all: drawn.length, shown: drawn.filter((el) => getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).opacity !== "0" && el.getBoundingClientRect().width > 0).length };
+		});
+		assert.ok(hints.all > 1, "more than one row has a hint to show");
+		assert.equal(hints.shown, hints.all, "every row keeps its hints in sight");
 		await w.page.getByRole("button", { name: "Close search" }).click();
 		await expect(w.page.locator(".command-palette-popup")).toHaveCount(0, { timeout: T });
 		failed = false;

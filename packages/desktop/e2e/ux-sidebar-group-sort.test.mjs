@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_GROUP_SORT_SHOTS, "e2e-pictures/sidebar-group-sort");
@@ -74,18 +74,22 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		await size(w, 1280);
 		const names = ["zebra chat", "apple chat", "Mango chat"];
 		for (const [i, name] of names.entries()) {
-			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
+			// Every one is a conversation beside the project's own, which has no row of its own.
+			await page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, name);
-			await expect(page.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
+			await expect(page.locator("[data-project-group] li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
 		}
 		// A second folder with two conversations of its own.
 		const other = join(w.root, "second-folder");
 		mkdirSync(join(other, ".git"), { recursive: true });
-		await addExistingFolder(w, other);
+		await addFolderFromSearch(w, other);
 		const group = page.locator("[data-project-group]").filter({ hasText: "second-folder" });
 		await expect(group).toHaveCount(1, { timeout: T });
 		for (const [i, name] of ["banana chat", "cherry chat"].entries()) {
-			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
+			// Every one is a conversation beside the project's own, which has no row of its own.
+			await page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, name);
 			await expect(group.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
 		}

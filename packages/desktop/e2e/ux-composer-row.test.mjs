@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -61,7 +61,7 @@ async function inWorld(options, body) {
 			world.project = named;
 		}
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		await body(world);
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;
@@ -77,11 +77,13 @@ test("the box holds the text, the plus, and Send once there is something to send
 		const row = page.locator("[data-composer-row]");
 		await expect(row).toBeVisible({ timeout: T });
 
-		// The box: corners of 12px, and only the text and the plus inside it: Send comes with something to send.
+		// The box: corners of 12px, and only the text, the plus and Send inside it: Send is always at its end, and
+		// quiet until there is something to send.
 		assert.equal(await page.locator('[data-slot="composer-host"]').evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "12px");
 		await expect(box.getByRole("textbox", { name: "Message Namzu" })).toBeVisible();
 		const inside = await box.getByRole("button").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
-		assert.deepEqual(inside, ["Add"]);
+		assert.deepEqual(inside, ["Add", "Send message"]);
+		await expect(box.getByRole("button", { name: "Send message" })).toBeDisabled();
 		await expect(box.getByRole("button", { name: /^Permissions:/ })).toHaveCount(0);
 		await expect(box.getByRole("button", { name: /^Model:/ })).toHaveCount(0);
 		await expect(box.getByText("This computer")).toHaveCount(0);
@@ -101,14 +103,15 @@ test("the box holds the text, the plus, and Send once there is something to send
 		assert.ok(p.right <= m.left + 1 && m.right <= d.left + 1, "project, then mode, then model, left to right");
 		assert.ok(d.right <= r.right + 0.5 && r.right - d.right < 24, "the model is at the right end of the row");
 
-		// Quiet: 13px words, 24px tall (the row's height), no fill and no border at rest; the soft fill comes with the pointer.
+		// Quiet: 13px words, 28px tall (a control's height, which the new conversation's row takes), no fill and no
+		// border at rest; the soft fill comes with the pointer.
 		for (const button of [project, permission, model]) {
 			const look = await button.evaluate((el) => {
 				const css = getComputedStyle(el);
 				return { size: css.fontSize, height: el.getBoundingClientRect().height, fill: css.backgroundColor, ring: css.borderTopColor };
 			});
 			assert.equal(look.size, "13px");
-			assert.equal(look.height, 24);
+			assert.equal(look.height, 28);
 			assert.equal(look.fill, "rgba(0, 0, 0, 0)", "no fill at rest");
 			assert.equal(look.ring, "rgba(0, 0, 0, 0)", "no border at rest");
 		}
@@ -290,12 +293,12 @@ test("an approval is one card directly above the box: one ring, the preview a fr
 		const row = page.locator("[data-composer-row]");
 		await expect(row.getByRole("button", { name: /^Permissions: Ask first/ })).toBeVisible();
 		assert.ok((await rect(row)).top >= bb.bottom, "the row is under the box");
-		// The footer, in its order, with Accept the one filled button.
+		// The footer, in its order, with Allow once the one filled button.
 		const names = await card.locator("footer button").evaluateAll((els) => els.map((el) => el.firstChild?.textContent?.trim() || el.getAttribute("aria-label")));
-		assert.deepEqual(names, ["Reject", "Allow for this conversation", "More ways to allow", "Accept"]);
+		assert.deepEqual(names, ["Deny", "Allow all file edits", "More ways to allow", "Allow once"]);
 		await shot(w, "row-approval");
-		await expect(card.getByRole("button", { name: "Accept", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await expect(card.getByRole("button", { name: "Allow once", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		await expect(card).toHaveCount(0, { timeout: T });
 	});
 });

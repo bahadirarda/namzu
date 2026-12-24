@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send, showProvider } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, openProjectHome, picture, repoRoot, send, showProvider } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/model-switch-20261010");
@@ -137,13 +137,13 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await send(w, "make a plan");
-		await expect(w.page.getByText("Plan is ready.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Plan is ready.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(w.messages.requests.length, 2, "the plan took two requests on Claude");
 		await shot(w, "a-1-claude-answered");
 
 		await chooseModel(w, "OpenAI", "gpt-6-luna");
 		await send(w, "now continue on luna");
-		await expect(w.page.getByText("Luna here, with the plan in view.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna here, with the plan in view.", { exact: true })).toBeVisible({ timeout: T });
 		const luna = w.model.requests.at(-1);
 		assert.equal(luna.model, "gpt-6-luna");
 		assert.equal(lastUser(luna), "now continue on luna");
@@ -158,7 +158,7 @@ flow(
 
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
 		await send(w, "return to the first model");
-		await expect(w.page.getByText("Claude again, with everything so far.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Claude again, with everything so far.", { exact: true })).toBeVisible({ timeout: T });
 		const signed = w.messages.requests.at(-1);
 		assert.equal(signed.model, "claude-sonnet-5-5");
 		assert.equal(lastUser(signed), "return to the first model");
@@ -183,8 +183,8 @@ flow(
 		});
 		await shot(w, "b-1-stopped-then-switched");
 		await send(w, "hello again");
-		await expect(w.page.getByText("Luna answers.")).toBeVisible({ timeout: T });
-		await expect(w.page.getByText("You continued without this reply.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna answers.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("You continued without this reply.", { exact: true })).toBeVisible({ timeout: T });
 		// The failed reply keeps its error row, but it can no longer be retried: it was gone past.
 		await expect(region.getByRole("button", { name: /^Retry/ })).toHaveCount(0);
 		assert.equal(lastUser(w.model.requests.at(-1)), "hello again");
@@ -193,7 +193,7 @@ flow(
 		// The conversation goes on after that.
 		w.model.rules[0].steps = [{ text: "Luna keeps going." }];
 		await send(w, "and once more, again");
-		await expect(w.page.getByText("Luna keeps going.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna keeps going.", { exact: true })).toBeVisible({ timeout: T });
 	},
 );
 
@@ -214,7 +214,7 @@ flow(
 			timeout: T,
 		});
 		await region.getByRole("button", { name: "Retry with gpt-6-luna" }).click();
-		await expect(w.page.getByText("Luna took it from here.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna took it from here.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(w.messages.requests.length, firstRequests, "Claude was not asked again");
 		assert.equal(w.model.requests.at(-1).model, "gpt-6-luna");
 		assert.equal(lastUser(w.model.requests.at(-1)), "hello there", "the same message, now on luna");
@@ -238,10 +238,10 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await send(w, "make a plan");
-		await expect(w.page.getByText("Plan is ready.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Plan is ready.", { exact: true })).toBeVisible({ timeout: T });
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
 		await send(w, "continue on the signed model");
-		await expect(w.page.getByText("Claude picks it up.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Claude picks it up.", { exact: true })).toBeVisible({ timeout: T });
 		const signed = w.messages.requests.at(-1);
 		assert.equal(signed.model, "claude-sonnet-5-5");
 		assert.equal(lastUser(signed), "continue on the signed model");
@@ -269,7 +269,7 @@ flow(
 		await expect(region.getByRole("button", { name: "Retry" })).toBeVisible({ timeout: T });
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
 		await send(w, "hello again");
-		await expect(w.page.getByText("Claude answers.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Claude answers.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(w.messages.requests.at(-1).model, "claude-sonnet-5-5");
 		await shot(w, "d-2-claude-answered-after-stop");
 	},
@@ -286,7 +286,7 @@ flow(
 		// The first message of a conversation applies the chosen model while its provider list is
 		// still being read; the read is overtaken and must be repeated, not shown as a failure.
 		await send(w, "hello there");
-		await expect(w.page.getByText("Answered in time.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Answered in time.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: new RegExp("^Model: .*claude-sonnet-5-5") })).toBeVisible({
 			timeout: T,
 		});
@@ -322,7 +322,7 @@ flow(
 		w.model.rules[0].steps = [{ text: "Luna at last." }];
 		await chooseModel(w, "OpenAI", "gpt-6-luna");
 		await send(w, "hello once more");
-		await expect(w.page.getByText("Luna at last.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna at last.", { exact: true })).toBeVisible({ timeout: T });
 	},
 );
 
@@ -339,7 +339,9 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat adds its standing words to every request, and they
+		// use the word this script waits for.
+		await openProjectHome(w);
 		const region = w.page.locator(".turn-recovery");
 		await send(w, "hello there");
 		await expect(region.getByRole("button", { name: "Retry" })).toBeVisible({ timeout: T });
@@ -348,10 +350,10 @@ flow(
 		await expect(region.getByRole("button", { name: /Retry/ })).toBeVisible({ timeout: T });
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
 		await send(w, "third");
-		await expect(w.page.getByText("Claude third.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Claude third.", { exact: true })).toBeVisible({ timeout: T });
 		await chooseModel(w, "OpenAI", "gpt-6-luna");
 		await send(w, "fourth");
-		await expect(w.page.getByText("Luna fourth.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna fourth.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(w.model.requests.at(-1).model, "gpt-6-luna");
 		assert.equal(w.messages.requests.at(-1).model, "claude-sonnet-5-5");
 		await shot(w, "g-1-twice-back-and-forth");
@@ -380,9 +382,9 @@ flow(
 		await w.page.keyboard.press("Escape");
 await shot(w, "h-1-streaming");
 		w.model.release("g");
-		await expect(w.page.getByText("Luna slow answer.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Luna slow answer.", { exact: true })).toBeVisible({ timeout: T });
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
 		await send(w, "next");
-		await expect(w.page.getByText("Claude next.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Claude next.", { exact: true })).toBeVisible({ timeout: T });
 	},
 );

@@ -10,7 +10,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-frame-measures.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
@@ -133,7 +133,7 @@ for (const tabs of ["shown", "hidden"]) {
 		let failed = true;
 		try {
 			await launch(w);
-			await openProject(w);
+			await openProjectHome(w);
 			await size(w, 1280, 820);
 			await expect(w.page.locator(".sidebar-chrome")).toBeVisible({ timeout: T });
 			await settled(w);
@@ -161,9 +161,10 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(control.h, 28, `${tag}: a control in the band is 28 high`);
 				assert.equal(control.y - m.topbar.y, 4, `${tag}: and 4 from the top of the band`);
 			}
-			// The word Namzu is in the 36 band uncut, on the rows' icon slot's left edge, the pill, dither band and menu are gone.
+			// The word Namzu is in the 36 band uncut, the pill, dither band and menu are gone. It starts on the rows'
+			// icon slot's left edge; on a Mac the window's buttons take the band's left 80, and it starts 12 after them.
 			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside the header band`);
-			assert.equal(m.brandInk, 18, `${tag}: the word starts on the rows' icon slot's left edge`);
+			assert.equal(m.brandInk, process.platform === "darwin" ? 80 + 12 : 18, `${tag}: where the word starts`);
 			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
 			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h + 2, `${tag}: Search is one row space under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
@@ -266,7 +267,7 @@ test("the selected row is 16 percent of the text colour in the light theme too",
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		await send(w, "hello there");
 		await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
@@ -289,7 +290,7 @@ test("the collapsed rail is 48 wide with the two bands and the same foot line", 
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		await send(w, "hello there");
 		await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
@@ -320,7 +321,10 @@ test("the collapsed rail is 48 wide with the two bands and the same foot line", 
 		assert.equal(rail.footLine, "1px", "with a 1px line");
 		assert.ok(rail.bandButtons.length >= 1 && rail.footButtons.length >= 1, "a button sits in each band");
 		for (const b of [...rail.bandButtons, ...rail.footButtons]) assert.deepEqual([b.w, b.h], [28, 28], "a button in a band is 28");
-		assert.equal(rail.bandButtons[0].y - rail.band.y, 4, "the Home button is 4 from the top of its band");
+		// On a Mac the window's own buttons are drawn over the band, so the button takes the first row under it.
+		if (process.platform === "darwin")
+			assert.equal(rail.bandButtons[0].y, rail.band.bottom, "the New conversation button starts where the band ends");
+		else assert.equal(rail.bandButtons[0].y - rail.band.y, 4, "the New conversation button is 4 from the top of its band");
 		assert.equal(rail.footButtons[0].y - rail.foot.y, 9, "the Settings button is 8 under the foot's line");
 		failed = false;
 	} finally {

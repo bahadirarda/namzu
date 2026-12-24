@@ -13,8 +13,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createWorld, dispose, expect, launch, openEngineView, openProject, picture, relaunch, repoRoot } from "./harness.mjs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createWorld, dispose, expect, launch, openEngineView, openProjectHome, picture, relaunch, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/engines-20261009");
@@ -114,7 +115,7 @@ async function chooseCodex(w) {
 }
 
 flow("choosing Codex says it is starting, then one process serves the list and the first message", true, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 	await chooseCodex(w);
 	// The engine is held in its first start. The choice has not waited for it: the trigger says what
@@ -140,7 +141,7 @@ flow("choosing Codex says it is starting, then one process serves the list and t
 	const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 	await box.fill("hello engine");
 	await w.page.getByRole("button", { name: "Send message" }).click();
-	await expect(w.page.getByText("The stand-in engine answered.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("The stand-in engine answered.", { exact: true })).toBeVisible({ timeout: T });
 	const log = events(w);
 	assert.equal(started(w).length, 1, "opening did not start the engine again");
 	assert.equal(log.filter((row) => row.event === "initialize").length, 1, "and did not initialise it again");
@@ -153,7 +154,7 @@ flow("choosing Codex says it is starting, then one process serves the list and t
 });
 
 flow("an engine that answers at once shows no starting state, and no process outlives the app", false, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 	await chooseCodex(w);
 	await expect(trigger(w)).toHaveAccessibleName(/Fake Sol/, { timeout: T });
@@ -166,12 +167,12 @@ flow("an engine that answers at once shows no starting state, and no process out
 });
 
 flow("an external conversation keeps its Desktop title after restart", false, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await chooseCodex(w);
 	await expect(trigger(w)).toHaveAccessibleName(/Fake Sol/, { timeout: T });
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("external conversation");
 	await w.page.getByRole("button", { name: "Send message" }).click();
-	await expect(w.page.getByText("The stand-in engine answered.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("The stand-in engine answered.", { exact: true })).toBeVisible({ timeout: T });
 	const sidebar = () => w.page.locator("nav.conversations");
 	await sidebar().getByRole("button", { name: "external conversation", exact: true }).first().click({ button: "right" });
 	await w.page.getByRole("menuitem", { name: /^Rename/ }).click();
@@ -288,6 +289,7 @@ function updateFlow(name, options, body) {
 		if (options.registryDown) registry.status = 503;
 		const world = await createWorld({
 			pathPrefix: bin,
+			mainPreload: resolve(dirname(fileURLToPath(import.meta.url)), "home-from-env.cjs"),
 			env: {
 				FAKE_CODEX_DIR: control,
 				NAMZU_ENGINE_REGISTRY: registry.url,
@@ -327,12 +329,12 @@ const termScreen = (w) =>
 		return id ? (window.__namzuTerminals?.text(id) ?? "") : "";
 	});
 const row = (w, id) => w.page.locator(`#setting-engine-${id}`);
-const railBadge = (w) => w.page.getByRole("button", { name: /^Settings\. Updates available for .*\. Open Settings to update\.$/ });
+/** The mark the gear once carried for a program that is behind; it is not drawn any more. */
+const railBadge = (w) => w.page.getByRole("button", { name: /^Settings\. Updates? available/ });
 const openUpdates = async (w) => {
-	// Settings is a dialog over the app: when it is already open there is no Settings button to press. The gear's name
-	// carries the updates note while a program is behind ("Settings. Updates available for ...").
+	// Settings is a dialog over the app: when it is already open there is no Settings button to press.
 	if ((await w.page.getByRole("navigation", { name: "Settings sections" }).count()) === 0)
-		await w.page.getByRole("button", { name: /^Settings(\.|$)/ }).click();
+		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 	await w.page.getByRole("button", { name: "Desktop app", exact: true }).click();
 	await expect(w.page.getByRole("heading", { name: "Programs Namzu works with" })).toBeVisible({
 		timeout: T,
@@ -350,10 +352,10 @@ const installedCodex = (w) => {
 };
 
 updateFlow(
-	"a registry that is down is quiet; when it answers, a behind Codex shows a badge, an engine note and a toast; Update runs in the background, re-reads the version and refreshes the models",
+	"a registry that is down is quiet; when it answers, a behind Codex is said on its row and in the model popup and nowhere else; Update runs in the background, re-reads the version and refreshes the models",
 	{ registryDown: true },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await enableTerminalScreens(w);
 		await chooseCodex(w);
 		await expect(trigger(w)).toHaveAccessibleName(/Fake Sol/, { timeout: T });
@@ -372,19 +374,13 @@ updateFlow(
 		w.registry.status = 200;
 		await w.page.getByRole("button", { name: /^Check (for updates|the programs)$/ }).click();
 		await expect(row(w, "codex-cli")).toContainText("Update available", { timeout: T });
-		// Settings is a dialog over the app, so the gear behind it is read from the app once Settings is closed.
+		// A newer version announces itself nowhere: no toast, and the gear behind the dialog keeps its own name.
 		await closeSettings(w);
-		await expect(railBadge(w)).toHaveAccessibleName(
-			"Settings. Updates available for Codex CLI and Claude Code. Open Settings to update.",
-			{ timeout: T },
-		);
-		// The launch toast names each new version once, with an action that opens Settings ▸ Updates.
-		// Both found at once: one toast names both, so neither hides behind the other.
-		await expect(w.page.getByText("Updates available for Codex CLI and Claude Code")).toBeVisible({
-			timeout: T,
-		});
+		await expect(w.page.getByRole("button", { name: "Settings", exact: true })).toBeVisible({ timeout: T });
+		await expect(railBadge(w)).toHaveCount(0);
+		await expect(w.page.getByText(/Updates? available/)).toHaveCount(0);
 		await expect(w.page.getByText("Codex CLI 0.162.0 is available")).toHaveCount(0);
-		await shot(w, "updates-badge-and-toast");
+		await shot(w, "updates-said-nowhere-else");
 		await openUpdates(w);
 		await expect(row(w, "codex-cli")).toContainText("0.154.0 → 0.162.0");
 		await expect(row(w, "codex-cli")).toContainText("Installed from the npm package list");
@@ -403,12 +399,7 @@ updateFlow(
 		await expect(w.page.getByRole("radio", { name: /^Namzu/ })).not.toContainText("Update available");
 		await shot(w, "updates-engine-note");
 		await w.page.keyboard.press("Escape");
-		// The toast's own action opens Settings ▸ Updates.
-		await w.page.getByRole("button", { name: "Update…" }).first().click();
-		await expect(w.page.getByRole("heading", { name: "Programs Namzu works with" })).toBeVisible({ timeout: T });
-		// It lands on the row that can run the update, with that row's button focused, not on the app's own version.
-		await expect(row(w, "codex-cli").getByRole("button", { name: "Update Codex CLI" })).toBeFocused({ timeout: T });
-		await shot(w, "updates-toast-lands-on-row");
+		await openUpdates(w);
 		// The updated program lists one more model than the old one did.
 		writeFileSync(
 			join(w.control, "models.next.json"),
@@ -438,12 +429,7 @@ updateFlow(
 		await expect(row(w, "codex-cli")).toContainText("Up to date");
 		await expect(row(w, "codex-cli")).toContainText("Installed from the npm package list · Open conversations use the new version after they restart.");
 		await expect(row(w, "codex-cli").getByRole("button")).toHaveCount(0);
-		// The rail is behind the Settings dialog: read its badge from the app, then come back.
-		await closeSettings(w);
-		await expect(railBadge(w)).toHaveAccessibleName(
-			"Settings. Updates available for Claude Code. Open Settings to update.",
-		);
-		await openUpdates(w);
+		await expect(row(w, "claude-code")).toContainText("Update available");
 		await shot(w, "updates-settings-after");
 		// The same page in the light theme.
 		await w.page.evaluate(() => {
@@ -480,8 +466,7 @@ async function closeSettings(w) {
 async function checkNow(w) {
 	await openUpdates(w);
 	await w.page.getByRole("button", { name: /^Check (for updates|the programs)$/ }).click();
-	// The rows have read the registry: that is the signal. (The rail's badge is for what the person has not seen yet,
-	// and the Updates page is where they are looking.)
+	// The rows have read the registry: that is the signal.
 	await expect(row(w, "codex-cli")).toContainText("Update available", { timeout: T });
 }
 
@@ -507,7 +492,7 @@ updateFlow(
 	"an update waits while the engine is open in a terminal, a failed command says so, and Try again runs it",
 	{},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await enableTerminalScreens(w);
 		await checkNow(w);
 		const live = await openEngineTerminal(w, "codex-cli");
@@ -551,7 +536,7 @@ updateFlow(
 	"Claude Code updates through its own command, and the version is read again",
 	{},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await enableTerminalScreens(w);
 		await checkNow(w);
 		await openUpdates(w);
@@ -573,7 +558,7 @@ updateFlow(
 	"an install Namzu cannot name is never run: the row says to update it the way it was installed",
 	{ secondAt: true },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await enableTerminalScreens(w);
 		await checkNow(w);
 		await openUpdates(w);

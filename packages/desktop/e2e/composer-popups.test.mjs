@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, pictureFromBase64, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, pictureFromBase64, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/composer-popups-20261009");
@@ -169,7 +169,7 @@ const POPUPS = [
 	},
 	{
 		name: "project",
-		trigger: (p) => p.getByRole("button", { name: "Choose project folder" }),
+		trigger: (p) => p.getByRole("button", { name: "Choose project", exact: true }),
 		open: (p) => p.locator(".composer-project-popup"),
 	},
 ];
@@ -264,7 +264,8 @@ function flow(name, body, options = {}) {
 		let failed = true;
 		try {
 			await launch(w);
-			await openProject(w);
+			// The first screen of a conversation, with the composer in the middle of it.
+			await openProjectHome(w);
 			await body(w);
 			assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 			failed = false;
@@ -310,7 +311,7 @@ flow(
 	"every popup of a conversation's composer stays inside the window",
 	async (w) => {
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello there.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
 		await sweep(
 			w,
 			POPUPS.filter((popup) => popup.name !== "project"),
@@ -491,7 +492,7 @@ flow(
 	"the model popup opens next to its trigger on the first frame, in a conversation",
 	async (w) => {
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello there.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
 		await openAndRecord(w, "conversation first open");
 		await openAndRecord(w, "conversation second open");
 	},
@@ -595,7 +596,7 @@ flow(
 	"the model popup follows its trigger when opened right after a new conversation brings the composer back to the middle",
 	async (w) => {
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello there.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		await openWhileMoving(w, "right after new conversation", async () => {
 			await w.page.getByRole("button", { name: "New conversation tab" }).click();

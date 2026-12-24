@@ -38,8 +38,14 @@ async function chat(w, text, reply) {
 	await send(w, text);
 	await expect(w.page.getByText(reply, { exact: true }).first()).toBeVisible({ timeout: T });
 }
-async function twoChats(w) {
+// A project opens on its own conversation, which has no row in the sidebar; the ones listed there are beside it.
+async function openConversation(w) {
 	await openProject(w);
+	await w.page.getByRole("button", { name: "New conversation tab" }).click();
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+}
+async function twoChats(w) {
+	await openConversation(w);
 	await chat(w, "alpha chat", "Reply alpha.");
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await chat(w, "beta chat", "Reply beta.");
@@ -69,9 +75,11 @@ flow(
 		await expect(projectRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
 		await expect(w.page.getByText(/^Conversation archived\./)).toBeVisible({ timeout: T });
 
-		// One archived conversation and no recents: the section is there and says so.
+		// One archived conversation: Recents keeps the other one, which its project lists too.
 		await expect(heading(w)).toHaveText("Recents", { timeout: T });
-		await expect(section(w).getByText("No recent conversations.")).toBeVisible();
+		const recentRows = section(w).locator("li[data-thread-item]");
+		await expect(recentRows).toHaveCount(1, { timeout: T });
+		await expect(recentRows).toContainText("beta chat");
 		const toggle = section(w).getByRole("button", { name: "Show archived conversations" });
 		await expect(toggle).toHaveAttribute("aria-pressed", "false");
 		await toggle.hover();
@@ -268,6 +276,10 @@ flow(
 		const row = projectRow(w, "alpha chat");
 		await row.hover();
 		await row.getByRole("button", { name: "Archive", exact: true }).click();
+		await expect(row).toHaveCount(0, { timeout: T });
+		const second = projectRow(w, "beta chat");
+		await second.hover();
+		await second.getByRole("button", { name: "Archive", exact: true }).click();
 		await expect(heading(w)).toHaveText("Recents", { timeout: T });
 		await expect(section(w).getByText("No recent conversations.")).toBeVisible({ timeout: T });
 		const contentLeft = (selector) =>
@@ -299,6 +311,9 @@ flow(
 		// The same holds for the empty archived list.
 		await archivedRow(w, "alpha chat").hover();
 		await archivedRow(w, "alpha chat").getByRole("button", { name: "Restore alpha chat" }).click();
+		await expect(archivedRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
+		await archivedRow(w, "beta chat").hover();
+		await archivedRow(w, "beta chat").getByRole("button", { name: "Restore beta chat" }).click();
 		await expect(section(w).getByText("Nothing is archived.")).toBeVisible({ timeout: T });
 		const emptyLeft = await contentLeft(".sidebar-recents-body .sidebar-empty-note");
 		assert.ok(
@@ -317,7 +332,7 @@ for (const restart of [false, true]) {
 		restart ? "Restore after restart recovers the draft and file" : "Undo recovers the draft and file",
 		{ rules: CHATS, env: { NAMZU_NETWORK: "off" } },
 		async (w) => {
-			await openProject(w);
+			await openConversation(w);
 			await chat(w, "alpha chat", "Reply alpha.");
 			await composer(w).fill(localDraft);
 			const path = join(w.root, noteFile);
@@ -364,7 +379,7 @@ flow(
 		},
 	},
 	async (w) => {
-		await openProject(w);
+		await openConversation(w);
 		for (const word of ["alpha", "idle", "draft", "beta"]) {
 			if (word !== "alpha")
 				await w.page.getByRole("button", { name: "New conversation tab" }).click();
@@ -372,14 +387,21 @@ flow(
 			if (word === "alpha") {
 				await projectRow(w, "alpha chat").click({ button: "right" });
 				await w.page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+				// A pinned conversation is listed under Pinned only, no longer also under its project.
+				await expect(projectRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
+				await expect(section(w).locator("li[data-thread-item]", { hasText: "alpha chat" })).toHaveCount(1);
 			}
 			if (word === "draft") await composer(w).fill(localDraft);
 		}
 		for (const word of ["alpha", "idle", "draft"]) {
 			// The strip clips with four tabs, so each is made active from its sidebar row first.
-			await projectRow(w, `${word} chat`).getByRole("button", { name: `${word} chat`, exact: true }).click();
+			await w.page
+				.locator("li[data-thread-item]", { hasText: `${word} chat` })
+				.first()
+				.getByRole("button", { name: `${word} chat`, exact: true })
+				.click();
 			await expect(w.page.locator('.conversation-tab[data-active="true"]')).toContainText(`${word} chat`);
-			await w.page.keyboard.press("Control+w");
+			await w.page.keyboard.press("ControlOrMeta+w");
 			await expect(w.page.locator(".conversation-tab", { hasText: `${word} chat` })).toHaveCount(0);
 		}
 		await expect(w.page.locator(".conversation-tab", { hasText: "beta chat" })).toBeVisible();
@@ -390,7 +412,7 @@ flow(
 		// The idle conversation leaves the sidebar; the three the sweep must spare stay listed.
 		for (const word of ["alpha", "beta", "draft"])
 			await expect(w.page.locator("li[data-thread-item]", { hasText: `${word} chat` }).first()).toBeVisible();
-		await expect(projectRow(w, "idle chat")).toHaveCount(0, { timeout: T });
+		await expect(w.page.locator("li[data-thread-item]", { hasText: "idle chat" })).toHaveCount(0, { timeout: T });
 		const projects = join(w.home, "projects");
 		const logs = readdirSync(projects).flatMap((dir) =>
 			readdirSync(join(projects, dir))

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { addExistingFolder, createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261010/layout-geometry");
@@ -89,10 +89,10 @@ flow(
 		await expect(box(w)).toBeVisible({ timeout: T });
 		await box(w).fill("hello there");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		// A folder that does not exist: the notice appears above this conversation.
 		// Inside the trusted project, so no trust dialog stands in front of the notice.
-		await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
+		await addFolderFromSearch(w, join(w.project, "no-such-folder"), { trust: false });
 		const banner = w.page.locator(".connection-error > *").first();
 		await expect(banner).toBeVisible({ timeout: T });
 		await expect(banner).toContainText("That folder no longer exists");
@@ -351,7 +351,7 @@ flow("a notice on the computer page takes its own row and covers nothing", {}, a
 	await expect(w.page.getByRole("tab", { name: "Isik" })).toBeVisible({ timeout: T });
 	// A folder that does not exist raises the notice; then the computer page opens under it.
 	// Inside the trusted project, so no trust dialog stands in front of the notice.
-	await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
+	await addFolderFromSearch(w, join(w.project, "no-such-folder"), { trust: false });
 	await expect(w.page.locator(".connection-error > *").first()).toContainText("That folder no longer exists", { timeout: T });
 	await w.page.getByRole("button", { name: /Open Isik’s computer/ }).click();
 	await expect(w.page.locator(".workspace[data-page=computer]")).toBeVisible({ timeout: T });

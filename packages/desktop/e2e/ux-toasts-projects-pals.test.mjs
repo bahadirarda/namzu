@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/hygiene-20261010/toasts-projects-pals");
@@ -86,6 +86,13 @@ const CHATS = ["one", "two", "three", "four", "five", "six", "seven"].map((word)
 	steps: [{ text: `Reply ${word}.` }],
 }));
 
+// A project opens on its own conversation, which has no row in the sidebar; the ones listed there are beside it.
+async function openConversation(w) {
+	await openProject(w);
+	await w.page.getByRole("button", { name: "New conversation tab" }).click();
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+}
+
 async function chat(w, word) {
 	await send(w, `${word} chat`);
 	await expect(w.page.getByText(`Reply ${word}.`, { exact: true }).first()).toBeVisible({
@@ -96,7 +103,7 @@ async function chat(w, word) {
 const overlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 flow("archiving three conversations leaves one toast and one Undo that restores all three", { rules: CHATS }, async (w) => {
-	await openProject(w);
+	await openConversation(w);
 	await chat(w, "one");
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await chat(w, "two");
@@ -255,7 +262,7 @@ flow("picking a folder that is already a project opens it, says so and asks noth
 	await openProject(w);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1, { timeout: T });
 	// A folder that is already a project opens it and asks nothing.
-	await addExistingFolder(w, w.project, { trust: false });
+	await addFolderFromSearch(w, w.project, { trust: false });
 	await expect(w.page.getByText(/is already in your projects/)).toBeVisible({ timeout: T });
 	assert.equal(await w.page.getByRole("dialog", { name: /Trust|Work in/ }).count(), 0, "no second prompt");
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
@@ -263,11 +270,11 @@ flow("picking a folder that is already a project opens it, says so and asks noth
 });
 
 flow("a project whose folder is gone shares the grid and type size of the other rows", { rules: CHATS }, async (w) => {
-	await openProject(w);
+	await openConversation(w);
 	await chat(w, "one");
 	const extra = join(w.root, "second-project");
 	mkdirSync(extra, { recursive: true });
-	await addExistingFolder(w, extra);
+	await addFolderFromSearch(w, extra);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(2, { timeout: T });
 	// The row appears when the project connects; the list a restart reads (projects.json) is written once the pick
 	// returns, a moment later. Closing before that would restart with one project.
@@ -324,7 +331,7 @@ flow("many tabs: the overflow control says how many are hidden and no tab is cut
 });
 
 flow("the row and the hover card read the same relative time", { rules: CHATS }, async (w) => {
-	await openProject(w);
+	await openConversation(w);
 	await chat(w, "one");
 	const row = sidebar(w).locator("li[data-thread-item]", { hasText: "one chat" });
 	const card = w.page.locator('[data-slot="thread-hover-card"]');

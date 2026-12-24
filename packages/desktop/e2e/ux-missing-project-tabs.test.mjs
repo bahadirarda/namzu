@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, picture, repoRoot, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/hygiene-20261010/t4-desktop");
@@ -37,7 +37,8 @@ test("the untitled draft of a project whose folder is gone", { timeout: 280000 }
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		// The project opens on its own chat, which keeps a tab; the untitled conversation is made beside it.
+		await openProjectHome(world);
 		let page = world.page;
 		const box = page.getByRole("textbox", { name: "Message Namzu" });
 		// A project keeps one unsent draft: New conversation, the tab strip's plus and the chord all go back to a draft that
@@ -79,10 +80,11 @@ test("the untitled draft of a project whose folder is gone", { timeout: 280000 }
 		}
 		await expect(page.getByText(/could not be loaded|couldn’t be loaded/i)).toHaveCount(0);
 		await expect(page.getByRole("alert")).toHaveCount(0);
-		// One tab for the project's page, and nothing hidden behind an overflow control.
-		await expect(page.getByRole("tab")).toHaveCount(1, { timeout: T });
+		// The project's own chat and the one draft, and nothing hidden behind an overflow control.
+		await expect(page.getByRole("tab")).toHaveCount(2, { timeout: T });
+		await expect(page.getByRole("tab")).toContainText(["project", "New conversation"]);
 		await expect(page.getByRole("button", { name: /Show all tabs/ })).toHaveCount(0);
-		assert.equal(before, 1, `the project\u2019s one draft was open before the restart (${before})`);
+		assert.equal(before, 2, `the project\u2019s chat and its one draft were open before the restart (${before})`);
 		assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

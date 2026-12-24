@@ -44,6 +44,17 @@ async function size(w, width, height = 820) {
 }
 
 const panel = (w) => w.page.getByTestId("session-panel");
+
+/** A conversation of the open project that is not its own chat. The project's chat opens with its panel
+ * showing; closing it there is remembered for the conversations after it. */
+async function besideProjectChat(w) {
+	const toggle = w.page.getByTestId("session-panel-toggle");
+	await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: T });
+	await toggle.click();
+	await expect(toggle).toHaveAttribute("aria-pressed", "false");
+	await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+}
 const sections = (w) => w.page.locator(".session-section").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
 
 test("the session panel says where, how full, which servers, what changed and what runs", { timeout: 280000 }, async () => {
@@ -74,6 +85,7 @@ test("the session panel says where, how full, which servers, what changed and wh
 		await openProject(world);
 		const w = world;
 		await size(w, 1280);
+		await besideProjectChat(w);
 		await send(w, "tell me hello");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		// Off until asked for.
@@ -83,7 +95,7 @@ test("the session panel says where, how full, which servers, what changed and wh
 		await toggle.click();
 		await expect(panel(w)).toBeVisible({ timeout: T });
 		await expect(toggle).toHaveAttribute("aria-pressed", "true");
-		assert.deepEqual(await sections(w), ["Environment", "Context", "Tool servers", "Sources", "Changes", "Background tasks"]);
+		assert.deepEqual(await sections(w), ["Environment", "Context", "Connectors", "Sources", "Changes", "Background tasks"]);
 		// Environment: the host, the folder, the branch.
 		const env = panel(w).locator('[aria-label="Environment"]');
 		await expect(env).toContainText("This computer");
@@ -91,8 +103,8 @@ test("the session panel says where, how full, which servers, what changed and wh
 		await expect(env).toContainText("trunk", { timeout: T });
 		// Context is never a made-up zero.
 		await expect(panel(w).locator('[aria-label="Context"]')).toContainText(/hasn’t counted this conversation yet|\d+% used/);
-		// Tool servers: the heading carries the word and a count line.
-		await expect(panel(w).locator('[aria-label="Tool servers"]')).toContainText(/None|connected|Checking|Trust/, { timeout: T });
+		// Connectors: the heading carries the word and a count line.
+		await expect(panel(w).locator('[aria-label="Connectors"]')).toContainText(/None|connected|Checking|Trust/, { timeout: T });
 		// Changes: none yet.
 		await expect(panel(w).locator('[aria-label="Changes"]')).toContainText("No file changes yet");
 		// Background tasks: none.
@@ -101,9 +113,9 @@ test("the session panel says where, how full, which servers, what changed and wh
 
 		// A scripted edit shows in the totals.
 		await send(w, "edit the notes");
-		const accept = w.page.getByRole("region", { name: "Permission to act" }).getByRole("button", { name: "Accept", exact: true });
+		const accept = w.page.getByRole("region", { name: "Permission to act" }).getByRole("button", { name: "Allow once", exact: true });
 		await accept.click({ timeout: T }).catch(() => {});
-		await expect(w.page.getByText("Edited the notes.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Edited the notes.", { exact: true }).first()).toBeVisible({ timeout: T });
 		// The kernel may ask once whether the files were checked; the turn is over when its stop button is gone.
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(panel(w).locator(".session-added")).toHaveText(/^\+(Added )?2$/, { timeout: T });
@@ -112,7 +124,7 @@ test("the session panel says where, how full, which servers, what changed and wh
 		// A background job: a running row with its own time and a stop square, then it finishes.
 		await send(w, "start the job");
 		await accept.click({ timeout: 20000 }).catch(() => {});
-		await expect(w.page.getByText("The job runs.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The job runs.", { exact: true })).toBeVisible({ timeout: T });
 		const row = panel(w).locator('[data-state="running"]');
 		await expect(row).toHaveCount(1, { timeout: T });
 		await expect(row.getByTestId("session-job-time")).toHaveText(/^\d+(s|m \d+s)$/);
@@ -144,7 +156,7 @@ test("the session panel says where, how full, which servers, what changed and wh
 		await shot(w, "panel-narrow-folded");
 		await size(w, 1280);
 		await expect(panel(w)).toBeVisible();
-		await panel(w).getByRole("button", { name: "Close the session panel" }).click();
+		await panel(w).getByRole("button", { name: "Close the details panel" }).click();
 		await expect(panel(w)).toHaveCount(0);
 		await w.page.reload();
 		await expect(w.page.getByTestId("session-panel-toggle")).toHaveAttribute("aria-pressed", "false", { timeout: T });
@@ -163,8 +175,9 @@ test("the panel reads in the dark theme too", { timeout: 200000 }, async () => {
 		await openProject(world);
 		const w = world;
 		await size(w, 1280);
+		await besideProjectChat(w);
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello.", { exact: true })).toBeVisible({ timeout: T });
 		await w.page.getByTestId("session-panel-toggle").click();
 		await expect(panel(w)).toBeVisible({ timeout: T });
 		await w.page.evaluate(() => document.documentElement.classList.add("dark"));

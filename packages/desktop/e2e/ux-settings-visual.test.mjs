@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, openProjectHome, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261009/settings-visual");
@@ -84,7 +84,8 @@ const pageText = (w) => w.page.locator("#settings-content").innerText();
 
 // The sidebar band holds the plain word Namzu (a text span since #1222), not the pixel lettering.
 flow("the welcome screen has one wordmark, in the sidebar", {}, async (w) => {
-	await expect(w.page.getByRole("heading", { level: 1, name: "What would you like to work on?" })).toBeVisible({
+	// The first screen with no project greets by the clock.
+	await expect(w.page.getByRole("heading", { level: 1, name: /^(Good (morning|afternoon|evening)|Working late\?)$/ })).toBeVisible({
 		timeout: T,
 	});
 	await expect(w.page.locator("[data-sidebar-wordmark]")).toHaveText("Namzu");
@@ -166,7 +167,10 @@ flow("About says versions and system in plain words, with paths only under Data 
 	await openSettings(w, "About");
 	await expect(w.page.getByText("Namzu command line (bundled with this app)", { exact: true })).toBeVisible();
 	await expect(w.page.getByText("Namzu engine", { exact: true })).toBeVisible();
-	await expect(w.page.getByText("Linux (64-bit Intel or AMD)")).toBeVisible();
+	// The system and the chip in words, as this computer's are.
+	const system = { win32: "Windows", darwin: "macOS", linux: "Linux" }[process.platform];
+	const chip = { x64: "64-bit Intel or AMD", arm64: "ARM" }[process.arch];
+	await expect(w.page.getByText(`${system} (${chip})`, { exact: true })).toBeVisible();
 	const text = await pageText(w);
 	const beforeFolders = text.slice(0, text.indexOf("Data folders"));
 	assert.doesNotMatch(beforeFolders, /linux x64/);
@@ -184,7 +188,8 @@ flow("Speech before the download says what it does and offers one Download voice
 	await openProject(w);
 	await openSettings(w, "Desktop app");
 	// The read-aloud card; the Voice input card below it says the same in a longer line.
-	await expect(w.page.getByText("Available in Turkish for now.", { exact: true })).toBeVisible();
+	await expect(w.page.getByRole("heading", { level: 3, name: "Read replies aloud", exact: true })).toBeVisible();
+	await expect(w.page.getByText("Choose a voice in the local model library.", { exact: true })).toBeVisible();
 	const text = await pageText(w);
 	for (const jargon of ["Not measured", "EMA Lightning", "worker", "RAM", "VRAM", "Enable voice", "Free memory when idle"])
 		assert.ok(!text.includes(jargon), `the Speech page does not say "${jargon}" before a download`);
@@ -269,6 +274,8 @@ function updateFlow(name, body) {
 		const registry = await startRegistry();
 		const world = await createWorld({
 			pathPrefix: bin,
+			// The programs installed on this computer are not seen: the two in the flow are its own.
+			mainPreload: resolve(repoRoot, "packages/desktop/e2e/hide-installed-engines.cjs"),
 			env: {
 				UX_CONTROL_DIR: control,
 				NAMZU_ENGINE_REGISTRY: registry.url,
@@ -371,7 +378,8 @@ const box = (locator) => locator.evaluate((el) => {
 });
 
 flow("the row under the composer shares the box's edges, and the empty-state heading balances", {}, async (w) => {
-	await openProject(w);
+	// The project's own chat opens on its welcome card; another conversation of it carries the heading.
+	await openProjectHome(w);
 	for (const [width, height] of [[1440, 900], [900, 720]]) {
 		await resize(w, width, height);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible();
@@ -403,7 +411,7 @@ const LONG = {
 flow("times read one way, the composer's edge is solid, and the Changes panel does not crush the chat at 900px", { rules: [WRITE, LONG, { match: /hello/, steps: [{ text: "Scripted hello back." }] }] }, async (w) => {
 	await openProject(w);
 	await send(w, "hello");
-	await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 	// A message's time reads as a relative word, never a clock,
 	// and its accessible name keeps the full time in the same clock style as the day header.
 	const header = (await w.page.locator(".transcript time").first().textContent()) ?? "";
@@ -430,10 +438,10 @@ flow("times read one way, the composer's edge is solid, and the Changes panel do
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
 	await expect(card).toBeVisible({ timeout: T });
-	await expect(card.getByRole("button", { name: "Accept", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
-	await card.getByRole("button", { name: "Accept", exact: true }).click();
+	await expect(card.getByRole("button", { name: "Allow once", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
+	await card.getByRole("button", { name: "Allow once", exact: true }).click();
 	// The engine's own check on written files makes the scripted model say its last line twice.
-	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 	await resize(w, 900, 720);
 	await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 	const panel = w.page.getByRole("region", { name: "Changes", exact: true });
@@ -452,7 +460,7 @@ flow("times read one way, the composer's edge is solid, and the Changes panel do
 	if (covers) {
 		await w.page.getByRole("toolbar", { name: "Panes" }).getByRole("button", { name: "Back to conversation" }).click();
 		await expect(panel).toBeHidden();
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible();
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible();
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible();
 	}
 });

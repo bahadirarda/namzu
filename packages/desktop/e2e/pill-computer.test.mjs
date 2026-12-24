@@ -9,7 +9,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { computerStub } from "./computer-stub.mjs";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 60000;
@@ -47,7 +47,8 @@ function flow(name, options, body) {
 					return original.call(this, value);
 				};
 			});
-			await openProject(world);
+			// A conversation of its own: its details list the applications it was allowed to use.
+			await openProjectHome(world);
 			await body(world);
 			assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 			failed = false;
@@ -122,7 +123,10 @@ flow(
 		await expect(screenCard(w)).toBeVisible({ timeout: T });
 		const pill = await pillPage(w);
 		await expect(pill.locator("#title")).toHaveText("Namzu is using your computer", { timeout: T });
-		await expect(pill.locator("#q")).toHaveText("Let Namzu look at your screen?");
+		// The question names the step, and says what a yes shares.
+		await expect(pill.locator("#q")).toHaveText("Allow Namzu to take a screenshot?");
+		await expect(pill.locator("#d")).toContainText("The screenshot can include the whole screen.");
+		await expect(pill.locator("#d")).toContainText("lets Namzu look at your screen and list your windows for the rest of this conversation");
 		await expect(pill.locator("#once")).toBeHidden();
 		// It is a window of its own that stays on top, near the top centre, and never takes focus.
 		const placed = await pillWindow(w);
@@ -152,7 +156,7 @@ flow(
 		await expect(appCard(w).getByRole("heading")).toHaveText(
 			"Allow Namzu to use the screen in this conversation?",
 		);
-		await expect(pill.locator("#q")).toHaveText("Allow Namzu to use the screen in this conversation?");
+		await expect(pill.locator("#q")).toHaveText("Allow Namzu to use the whole screen in this conversation?");
 		await expect(pill.locator("#once")).toBeVisible();
 		await shot(w, "pill-asking-about-an-app", pill);
 		await shot(w, "window-asking-about-an-app");
@@ -171,11 +175,11 @@ flow(
 	async (w) => {
 		await send(w, "Please use the screen");
 		await expect(screenCard(w)).toBeVisible({ timeout: T });
-		await screenCard(w).getByRole("button", { name: "Accept", exact: true }).click();
+		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click();
 		await expect(appCard(w)).toBeVisible({ timeout: T });
 		const pill = await pillPage(w);
 		// The pill has drawn the question about the application, not the earlier one about the screen.
-		await expect(pill.locator("#q")).toHaveText("Allow Namzu to use the screen in this conversation?", { timeout: T });
+		await expect(pill.locator("#q")).toHaveText("Allow Namzu to use the whole screen in this conversation?", { timeout: T });
 		await expect(pill.locator("#ask")).toBeVisible();
 		// A No is not the end of the turn: the script's next step acts on the screen again, so the pill asks a
 		// new question moments after the old one goes. Looking for the question to be absent would depend on
@@ -252,7 +256,7 @@ flow(
 	async (w) => {
 		await send(w, "Please click a lot");
 		await expect(screenCard(w)).toBeVisible({ timeout: T });
-		await screenCard(w).getByRole("button", { name: "Accept", exact: true }).click();
+		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click();
 		await expect(appCard(w)).toBeVisible({ timeout: T });
 		await appCard(w).getByRole("button", { name: "Allow", exact: true }).click();
 		await expect(w.page.getByText("Clicked a lot.").first()).toBeVisible({ timeout: T });
@@ -291,7 +295,7 @@ flow(
 	{ rules: [LOOK_AND_CLICK] },
 	async (w) => {
 		await send(w, "Please use the screen");
-		await screenCard(w).getByRole("button", { name: "Accept", exact: true }).click({ timeout: T });
+		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await appCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await expect(w.page.getByText("Done with the screen.").first()).toBeVisible({ timeout: T });
 		// The conversation's details are the Session pane, opened from the bar of panes.
@@ -317,7 +321,7 @@ flow(
 	{ rules: [LOOK_AND_CLICK] },
 	async (w) => {
 		await send(w, "Please use the screen");
-		await screenCard(w).getByRole("button", { name: "Accept", exact: true }).click({ timeout: T });
+		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await expect(appCard(w)).toBeVisible({ timeout: T });
 		await appCard(w).getByRole("button", { name: "Allow once" }).click();
 		// The second click is asked about too: nothing was kept.
@@ -377,7 +381,7 @@ flow(
 	async (w) => {
 		await watchRaise(w);
 		await send(w, "Please use the screen and ask");
-		await screenCard(w).getByRole("button", { name: "Accept", exact: true }).click({ timeout: T });
+		await screenCard(w).getByRole("button", { name: "Allow", exact: true }).click({ timeout: T });
 		await expect(w.page.getByText("Which window should I use?").first()).toBeVisible({ timeout: T });
 		await expect
 			.poll(() => w.app.evaluate(() => globalThis.__raised.filter((entry) => entry === "moveTop").length), {

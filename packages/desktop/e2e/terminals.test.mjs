@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createWorld, desktopRoot, dispose, enableTerminalDebug, expect, launch, openModelMore, openProject, picture, relaunch, repoRoot } from "./harness.mjs";
+import { createWorld, desktopRoot, dispose, enableTerminalDebug, expect, launch, openModelMore, openProject, openProjectHome, picture, relaunch, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/terminal-20261008");
@@ -236,7 +236,8 @@ flow(
 	"the CLI side of the engine switch opens the Namzu terminal app with the composer's choices",
 	{},
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		const saved = () => readFileSync(join(w.home, "preferences.json"), "utf8");
 		const before = saved();
@@ -267,7 +268,8 @@ flow(
 	"a message typed in the Namzu CLI tab is sent and the scripted reply reaches the screen",
 	{ rules: [{ match: /hello there/, steps: [{ text: "Scripted terminal reply." }] }] },
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		await openPicker(w);
 		await w.page.getByRole("radio", { name: "OpenAI gpt-e2e-0" }).click();
@@ -289,7 +291,7 @@ flow(
 		await type(w, "hello there");
 		await expect.poll(() => screen(w), { timeout: T }).toContain("Scripted terminal reply.");
 		// Ctrl+F opens a find overlay inside the terminal; Escape closes it and returns the keyboard.
-		await w.page.keyboard.press("Control+f");
+		await w.page.keyboard.press("ControlOrMeta+f");
 		const find = pane(w).getByRole("searchbox", { name: "Find in terminal" });
 		await expect(find).toBeVisible();
 		await w.page.keyboard.press("Escape");
@@ -301,7 +303,8 @@ flow(
 	"the composer's text is the first message of the Namzu CLI tab, sent without typing in the terminal",
 	{ rules: [{ match: /test message/, steps: [{ text: "Scripted first reply." }] }] },
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		await openPicker(w);
 		await w.page.getByRole("radio", { name: "OpenAI gpt-e2e-0" }).click();
@@ -322,7 +325,8 @@ flow(
 		assert.match(shown, /test message/, "the first message is the first user row");
 		assert.equal(shown.split("Scripted first reply.").length, 2, "it was sent exactly once");
 		// The composer was cleared once the tab opened and the message was handed over.
-		await w.page.locator("[data-tab-id]").first().getByRole("tab").click();
+		await w.page.locator("[data-tab-id]").last().getByRole("tab").click();
+		await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("", {
 			timeout: T,
 		});

@@ -1,5 +1,5 @@
 // The Plugins page's details against the real Electron app, the real CLI host and the scripted model:
-// a skill's page (Overview, Contents, the switch, Try in chat), a plugin's page and a connector's failure,
+// a skill's page (Overview, Contents, the switch, Try in a conversation), a plugin's page and a connector's failure,
 // reached from the one list. The list itself is in ux-plugins-page.test.mjs.
 // Pictures go to $NAMZU_UX_OUT (default e2e-pictures/ux-plugins-details/), at 1440x960 and 900x900, in both themes.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-plugins-details.test.mjs
@@ -163,7 +163,7 @@ const nav = (w) => w.page.getByRole("navigation", { name: "Main navigation" });
 flow("Plugins: a skill's page, a plugin's page and a failing connector", async (w) => {
 	await openProject(w);
 	await send(w, "Please greet me politely");
-	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
 
 	// The way in: the Plugins row in the sidebar.
 	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
@@ -177,7 +177,7 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	// Skill detail: Overview.
 	await page(w).getByRole("button", { name: "Open trip-planner" }).click();
 	await expect(page(w).getByRole("heading", { name: "trip-planner" })).toBeVisible({ timeout: T });
-	await expect(page(w).getByRole("button", { name: "Try in chat" })).toBeVisible();
+	await expect(page(w).getByRole("button", { name: "Try in a conversation" })).toBeVisible();
 	await expect(page(w).getByRole("switch", { name: "Use trip-planner" })).toBeChecked();
 	await expect(page(w).getByText("~/.namzu/skills/trip-planner")).toBeVisible();
 	await noOverflow(w, "skill overview");
@@ -202,8 +202,8 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	await page(w).getByRole("switch", { name: "Use trip-planner" }).click();
 	await expect(page(w).getByRole("switch", { name: "Use trip-planner" })).toBeChecked({ timeout: T });
 
-	// Try in chat starts a new conversation with /name in the box, unsent.
-	await page(w).getByRole("button", { name: "Try in chat" }).click();
+	// Try in a conversation starts a new conversation with /name in the box, unsent.
+	await page(w).getByRole("button", { name: "Try in a conversation" }).click();
 	const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 	await expect(box).toHaveValue("/trip-planner ", { timeout: T });
 	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
@@ -215,9 +215,10 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	await w.page.keyboard.press("Escape");
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
-	// Plugins. A plugin is switched in a conversation that is running, so go back to the first one.
-	await w.page.getByRole("button", { name: "Please greet me politely", exact: true }).first().click();
-	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
+	// Plugins. A plugin is switched in a conversation that is running, so go back to the first one: the
+	// first message of a new project is in the project's own chat, which the project's row opens.
+	await w.page.getByRole("button", { name: "Open project", exact: true }).click();
+	await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
 	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
 	await expect(page(w).getByRole("button", { name: "Open acme-tools" })).toBeVisible({ timeout: T });
 	// A plugin a project carries starts off until the person turns it on, so both rows begin as Off.
@@ -238,7 +239,7 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	await expect(page(w).getByRole("heading", { name: "acme-tools" })).toBeVisible({ timeout: T });
 	await page(w).getByRole("tab", { name: /^Skills/ }).click();
 	await expect(page(w).getByText("/acme-tools__deploy").or(page(w).getByText("/deploy"))).toBeVisible({ timeout: T });
-	await expect(page(w).getByText("Use them by typing / in chat")).toBeVisible();
+	await expect(page(w).getByText("Use them by typing / in a conversation")).toBeVisible();
 	await noOverflow(w, "plugin skills");
 	await shoot(w, "5-plugin-skills");
 	await page(w).getByRole("tab", { name: /^Connectors/ }).click();

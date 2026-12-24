@@ -12,7 +12,7 @@ import { cpSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { createWorld, desktopRoot, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, desktopRoot, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = 60000;
@@ -104,27 +104,23 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 			if (launched > 0) await w.app.close();
 			await launch(w);
 			if (launched === 0) await openProject(w);
-			else await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			// A conversation beside the project's own, which has no row of its own.
+			await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			made += 1;
 			await send(w, `chat number ${made}`);
 			await expect(w.page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
-			await expect(w.page.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(made, { timeout: T });
+			await expect(w.page.locator("[data-project-group]").locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(made, { timeout: T });
 		}
 		// A second project, added the way a person adds one, becomes the open one; it keeps three conversations.
 		const open = join(w.root, "open");
 		mkdirSync(join(open, ".git"), { recursive: true });
-		await w.app.evaluate((_e, path) => {
-			globalThis.__e2eDialog.open = [path];
-		}, open);
-		// With a project in the sidebar the header carries a folder button for this choice.
-		await w.page.getByRole("button", { name: "Use an existing folder" }).click();
-		const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
-		// The dialog opens at once for a chosen folder; wait for its button (isVisible does not wait).
-		await consent.getByRole("button", { name: "Trust this folder" }).click({ timeout: T });
+		await addFolderFromSearch(w, open);
 		const group = w.page.locator("[data-project-group]").filter({ hasText: "open" });
 		await expect(group).toHaveCount(1, { timeout: T });
 		for (let i = 0; i < OPEN_ROWS; i++) {
-			if (i > 0) await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, `chat number ${made + i + 1}`);
 			await expect(group.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(i + 1, { timeout: T });
 		}

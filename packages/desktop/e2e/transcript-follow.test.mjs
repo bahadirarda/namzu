@@ -39,8 +39,8 @@ const rules = [
 /** Sends the held request and answers its approval, so the step is live. */
 async function sendHeld(world) {
 	await send(world, "hold go");
-	// A command's card has no region name; Accept ignores a click for its first 400 ms.
-	const accept = world.page.getByRole("button", { name: "Accept", exact: true });
+	// A command's card has no region name; Allow once ignores a click for its first 400 ms.
+	const accept = world.page.getByRole("button", { name: "Allow once", exact: true });
 	await expect(accept).toBeVisible({ timeout: T });
 	await expect(accept).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
 	await accept.click();

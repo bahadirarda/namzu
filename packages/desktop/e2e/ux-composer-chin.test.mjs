@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renameSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createWorld, dispose, expect, launch, openModelMore, openProject, showProvider } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openModelMore, openProjectHome, showProvider } from "./harness.mjs";
 
 const T = 60000;
 
@@ -29,7 +29,7 @@ test("the composer chin is quiet, one line holds project and computer, starters 
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const page = world.page;
 		const box = page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(box).toBeVisible({ timeout: T });
@@ -64,12 +64,14 @@ test("the composer chin is quiet, one line holds project and computer, starters 
 		assert.equal((await permission.boundingBox()).width, rest.width, "the control does not grow on hover");
 		await page.mouse.move(5, 5);
 
-		// Starters: three 40px rows; a click fills and focuses the box and sends nothing.
+		// Starters: three 32px pills in one row under the box; a click fills and focuses it and sends nothing.
 		const starters = page.locator(".starter-actions button");
 		await expect(starters).toHaveCount(3);
-		for (const row of await starters.all()) assert.equal(Math.round((await row.boundingBox()).height), 40);
+		const pills = await Promise.all((await starters.all()).map((starter) => starter.boundingBox()));
+		for (const pill of pills) assert.equal(Math.round(pill.height), 32);
+		assert.equal(new Set(pills.map((pill) => Math.round(pill.y))).size, 1, "the three stand in one row");
 		await starters.first().click();
-		await expect(box).toHaveValue(/^Explore this project/);
+		await expect(box).toHaveValue("Give me a tour of this project: what it does, how it is laid out and where to start.");
 		await expect(box).toBeFocused();
 		assert.equal(world.model.requests.length, 0, "a starter spent no tokens");
 		await box.fill("");
@@ -140,7 +142,7 @@ test("the effort control belongs to the model in use: it is left out beside anot
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const page = world.page;
 		await expect(page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 

@@ -238,12 +238,12 @@ test("search, filter, sort and the hidden completed line", { skip: PHASE === "be
 		await expect(page.locator("li.schedule-card")).toHaveCount(1);
 		await page.getByRole("button", { name: "Close search" }).click();
 		await expect(page.locator("li.schedule-card")).toHaveCount(5);
-		await page.getByRole("button", { name: "Filter" }).click();
+		await page.getByRole("button", { name: "Filter scheduled tasks" }).click();
 		await page.getByRole("menuitem", { name: "Needs attention" }).click();
 		await expect(page.locator("li.schedule-card")).toHaveCount(3);
-		await page.getByRole("button", { name: "Filter" }).click();
+		await page.getByRole("button", { name: "Filter scheduled tasks" }).click();
 		await page.getByRole("menuitem", { name: "All tasks" }).click();
-		await page.getByRole("button", { name: "Sort" }).click();
+		await page.getByRole("button", { name: "Sort scheduled tasks" }).click();
 		await page.getByRole("menuitem", { name: "Name" }).click();
 		const names = await page.locator(".schedule-card-name").allTextContents();
 		assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)));
@@ -266,7 +266,7 @@ test("the detail page: runs, history, instructions and the details column", { sk
 		await expect(detail.getByRole("heading", { name: "morning-pr-digest" })).toBeVisible();
 		await expect(detail.getByRole("heading", { name: "Runs" })).toBeVisible();
 		await expect(detail.getByText("Posted a digest of 6 open pull requests").first()).toBeVisible({ timeout: T });
-		await expect(detail.getByRole("button", { name: "Open session" })).toBeVisible();
+		await expect(detail.getByRole("button", { name: "Open conversation" })).toBeVisible();
 		await expect(detail.getByText("Gate was silent, no model call")).toBeVisible();
 		await expect(detail.getByText("Summarise the open pull requests")).toBeVisible();
 		for (const label of ["When", "Folder", "Permissions", "Gate", "Budget", "If it keeps failing", "Tell me when", "Model", "Made"])
@@ -306,15 +306,16 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 		await digest.getByRole("switch").click();
 		await expect(digest.getByText("Paused by you")).toBeVisible({ timeout: T });
 		await expect(digest.getByRole("switch")).toHaveAttribute("aria-checked", "false");
-		// The paused task's page says nothing extra under the header: the greyed Run now explains itself in its tooltip.
+		// The paused task's page says nothing extra under the header, and Run now stays on: it runs a task that
+		// is off once, and the task stays off.
 		await page.getByRole("button", { name: "Open morning-pr-digest" }).click();
 		const paused = page.getByRole("region", { name: "morning-pr-digest details" });
 		await expect(paused.getByRole("heading", { name: "morning-pr-digest" })).toBeVisible({ timeout: T });
 		await expect(page.getByText(/Run now is off/)).toHaveCount(0);
 		await expect(page.locator("[data-schedule-run-why]")).toHaveCount(0);
 		const runNow = paused.getByRole("button", { name: /^Run .* now$/ });
-		await expect(runNow).toBeDisabled();
-		await expect(runNow).toHaveAttribute("title", "Turn the task on to run it.");
+		await expect(runNow).toBeEnabled();
+		await expect(runNow).toHaveAttribute("title", "Run now");
 		await shoot(world, "detail-paused", 1280, 800);
 		await page.getByRole("button", { name: "Scheduled tasks", exact: true }).click();
 		await digest.getByRole("switch").click();
@@ -359,7 +360,7 @@ test("edit, New task and the templates open a conversation with Namzu and show n
 	}
 });
 
-test("the empty state: stopwatch, Create with Namzu, six templates, the New task button", { skip: PHASE === "before", timeout: 600000 }, async () => {
+test("the empty state: stopwatch, six templates, and the New task button with both ways", { skip: PHASE === "before", timeout: 600000 }, async () => {
 	const world = await createWorld(emptyOpts());
 	let failed = true;
 	try {
@@ -368,12 +369,17 @@ test("the empty state: stopwatch, Create with Namzu, six templates, the New task
 		await open(world);
 		const page = world.page;
 		await expect(page.getByText("No scheduled tasks yet.")).toBeVisible({ timeout: T });
-		await expect(page.getByRole("button", { name: "Set up manually" })).toBeVisible();
+		// The empty page makes no second button for a new task: "New task" in the header offers both ways.
+		await expect(page.getByRole("button", { name: "Set up manually" })).toHaveCount(0);
 		await expect(page.locator("ul.schedule-templates li")).toHaveCount(6);
 		// No task, nothing waiting: no mark on the sidebar button.
 		await expect(page.locator("[data-schedule-mark]")).toHaveCount(0);
 		await shoot(world, "empty", 1440, 960);
-		await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
+		await page.getByRole("button", { name: "New task" }).click();
+		await expect(page.getByRole("menuitem", { name: "Create with Namzu" })).toBeVisible();
+		await expect(page.getByRole("menuitem", { name: "Set up manually" })).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.getByRole("menu")).toHaveCount(0);
 		await clean(world, "empty 1440");
 		await size(world, 900, 900);
 		await shoot(world, "empty", 900, 900);

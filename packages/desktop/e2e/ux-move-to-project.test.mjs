@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONVERSATION_ITEM, addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send, watchText } from "./harness.mjs";
+import { CONVERSATION_ITEM, addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send, watchText } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_MOVE_SHOTS, "e2e-pictures/move-to-project");
@@ -42,6 +42,8 @@ async function audit(w, tag) {
 }
 
 const rowIn = (scope, title) => scope.locator(CONVERSATION_ITEM).filter({ hasText: title });
+/** The rows under the projects. Recents lists the same conversations again, so the page is not counted. */
+const listed = (page) => page.locator("[data-project-group]").locator(CONVERSATION_ITEM);
 
 test("Move to project: one, several, a running reply, and a restart", { timeout: 900000 }, async () => {
 	const w = await createWorld({ rules: RULES, tabs: "hidden", env: { SHELL: "/bin/sh" } });
@@ -53,15 +55,19 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await size(w, 1280);
 		const first = page.locator("[data-project-group]").first();
 		for (const [i, name] of ["alpha chat", "beta chat", "gamma chat"].entries()) {
-			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
+			// Every one is a conversation beside the project's own, which has no row of its own.
+			await page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, name);
-			await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(i + 1, { timeout: T });
+			await expect(listed(page)).toHaveCount(i + 1, { timeout: T });
 		}
 		const other = join(w.root, "second-folder");
 		mkdirSync(join(other, ".git"), { recursive: true });
-		await addExistingFolder(w, other);
+		await addFolderFromSearch(w, other);
 		const second = page.locator("[data-project-group]").filter({ hasText: "second-folder" });
 		await expect(second).toHaveCount(1, { timeout: T });
+		await page.getByRole("button", { name: "New conversation" }).first().click();
+		await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 		await send(w, "delta chat");
 		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(1, { timeout: T });
 		const mine = page.locator("[data-project-group]").filter({ hasNotText: "second-folder" }).first();
@@ -98,7 +104,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 
 		// The moved conversation still reads: its history came along.
 		await rowIn(second, "alpha chat").locator(".sidebar-conversation-button").click();
-		await expect(page.locator(".normal-transcript").getByText("Noted.").first()).toBeVisible({ timeout: T });
+		await expect(page.locator(".normal-transcript").getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
 
 		// Several at once. The box was ticked, so there is no confirmation this time.
 		const modifier = process.platform === "darwin" ? "Meta" : "Control";
@@ -122,7 +128,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "slow reply chat");
 		await expect(page.getByRole("button", { name: "Stop" }).first()).toBeVisible({ timeout: T });
-		const running = page.locator(CONVERSATION_ITEM).filter({ hasText: "slow reply chat" });
+		const running = listed(page).filter({ hasText: "slow reply chat" });
 		await running.locator(".sidebar-conversation-button").click({ button: "right" });
 		const blocked = page.getByRole("menuitem", { name: "Move to project…" });
 		await expect(blocked).toHaveAttribute("aria-disabled", "true");
@@ -130,7 +136,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await picture(page, { path: join(shots, "8-menu-running-1280.png") });
 		await page.keyboard.press("Escape");
 		await running.locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
-		await rowIn(page, "delta chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
+		await rowIn(page.locator("[data-project-group]"), "delta chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
 		await page.getByRole("group", { name: "Selected conversations" }).getByRole("button", { name: "Move to project" }).click();
 		await expect(dialog).toBeVisible();
 		const targets = dialog.getByRole("list", { name: "Available projects" });
@@ -141,11 +147,11 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await picture(page, { path: join(shots, "10-partial-notice-1280.png") });
 		await expect(running).toHaveCount(1);
 		w.model.release("slow");
-		await expect(page.getByText("Slow answer.").first()).toBeVisible({ timeout: T });
+		await expect(page.getByText("Slow answer.", { exact: true }).first()).toBeVisible({ timeout: T });
 
 		// A narrow window: the picker and its confirmation still fit.
 		await size(w, 900);
-		await rowIn(page, "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
+		await rowIn(page.locator("[data-project-group]"), "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Move to project…" }).click();
 		await expect(dialog).toBeVisible();
 		await audit(w, "picker at 900");
@@ -154,7 +160,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await expect(dialog).toHaveCount(0);
 
 		// "Don’t work in a project" moves it to a chat of its own.
-		await rowIn(page, "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
+		await rowIn(page.locator("[data-project-group]"), "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Move to project…" }).click();
 		const movedOut = await watchText(page, /Moved to No project\./);
 		await dialog.getByRole("button", { name: "Don’t work in a project" }).click();

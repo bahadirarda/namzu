@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { addExistingFolder, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.PROJECT_RENAME_SHOTS, resolve(repoRoot, "e2e-pictures/project-folder-rename"));
@@ -55,7 +55,7 @@ const namzuMade = (w, name) => {
 	return folder;
 };
 async function createProject(w, name) {
-	await addExistingFolder(w, join(w.userData, "projects", name));
+	await addFolderFromSearch(w, join(w.userData, "projects", name));
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
 }
 

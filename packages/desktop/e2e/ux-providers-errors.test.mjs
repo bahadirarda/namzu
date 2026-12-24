@@ -3,6 +3,7 @@
 // Pictures go to e2e-pictures/ux-20261009/providers-errors/.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -99,6 +100,8 @@ flow(
 	{
 		noKey: true,
 		noPrefs: true,
+		// Nothing is connected: a model server running on this computer would count as a ready model.
+		env: { NAMZU_E2E_NO_LOCAL_MODELS: "1" },
 		rules: [{ match: /hello/i, steps: [{ text: "Scripted hello back." }] }],
 		allow: allowing(NOT_CONFIGURED),
 	},
@@ -159,7 +162,7 @@ flow(
 			w.page.getByRole("heading", { name: "Connect a model to start" }),
 		).toHaveCount(0, { timeout: T });
 		await sendText(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(
 			JSON.stringify(w.model.requests).includes(KEY),
 			false,
@@ -274,7 +277,7 @@ flow(
 		const before = w.model.requests.length;
 		w.model.rules[0].steps = [{ text: "The provider is back." }];
 		await region.getByRole("button", { name: "Retry", exact: true }).click();
-		await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 		assert.ok(w.model.requests.length > before, "the retry reached the model as a new request");
 		await expect(w.page.locator(".turn-recovery")).toHaveCount(0);
 		await expect(w.page.getByText("Working").locator("visible=true")).toHaveCount(0, { timeout: T });
@@ -341,7 +344,7 @@ flow(
 		const sent = w.model.requests.length;
 		w.model.rules[0].steps = [{ text: "The provider is back." }];
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 		assert.ok(w.model.requests.length > sent);
 		assert.equal(await w.page.getByRole("tab").count(), tabs, "the same conversation took it");
 		// The closed turn is not history: the provider receives the person's message once (the
@@ -422,9 +425,23 @@ flow("a project folder deleted while open says so, with the two ways forward", {
 	await shots(w, "20-folder-deleted");
 });
 
+/** A Mac has no /proc: the command lines are read from ps, and each one's folder from lsof. */
+function macHostPid(want) {
+	for (const line of execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }).split("\n")) {
+		const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+		if (!match?.[2].includes("--desktop")) continue;
+		try {
+			const open = execFileSync("lsof", ["-a", "-p", match[1], "-d", "cwd", "-Fn"], { encoding: "utf8" });
+			if (open.split("\n").includes(`n${want}`)) return Number(match[1]);
+		} catch {}
+	}
+	throw new Error("no host for the project");
+}
+
 /** The process id of the CLI host serving this project's folder. */
 function projectHostPid(w) {
 	const want = realpathSync(w.project);
+	if (process.platform === "darwin") return macHostPid(want);
 	for (const entry of readdirSync("/proc")) {
 		if (!/^\d+$/.test(entry)) continue;
 		try {
@@ -445,7 +462,7 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await sendText(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		const before = projectHostPid(w);
 		process.kill(before, "SIGKILL");
 		// The reconnect is a new host process for the same folder; its arrival is what is awaited.
@@ -462,13 +479,13 @@ flow(
 		// Never a second recovery surface, and never the word "folder" for a connection.
 		assert.equal(await w.page.getByRole("heading", { name: /open this folder/i }).count(), 0);
 		await expect(w.page.getByText("Conversation could not be loaded.")).toHaveCount(0);
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible();
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible();
 		await expect(box(w)).toBeEnabled({ timeout: T });
 		await expect(w.page.locator(".inline-error, .turn-recovery")).toHaveCount(0);
 		await shots(w, "30-host-crash-recovered");
 		// The conversation works again.
 		await sendText(w, "hello again");
-		await expect(w.page.getByText("Scripted hello back.")).toHaveCount(2, { timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toHaveCount(2, { timeout: T });
 	},
 );
 

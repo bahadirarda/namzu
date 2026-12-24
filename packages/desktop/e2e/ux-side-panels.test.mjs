@@ -151,15 +151,20 @@ async function world() {
 async function prepare(w, width = 1280, height = 820) {
 	await launch(w);
 	await openProject(w);
+	// A project's own chat opens with its details beside it, which is not one of the panes measured here.
+	const details = w.page.getByTestId("session-panel-toggle");
+	await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+	await details.click();
+	await expect(details).toHaveAttribute("aria-pressed", "false");
 	await size(w, width, height);
 	await w.page.getByRole("button", { name: /^Permissions/ }).click();
 	await w.page.getByRole("menuitemradio", { name: /Full access/ }).click();
 	await w.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 	await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 	await send(w, "Please write the files");
-	await expect(w.page.getByText("Wrote the files.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Wrote the files.", { exact: true })).toBeVisible({ timeout: T });
 	await send(w, "arka plan");
-	await expect(w.page.getByText("Arka planda.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Arka planda.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator('[data-pane-button="tasks"]')).toBeVisible({ timeout: T });
 }

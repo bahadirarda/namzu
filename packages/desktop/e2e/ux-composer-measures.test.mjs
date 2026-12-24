@@ -1,15 +1,16 @@
-// The input box and the home screen obey the layout numbers, measured in the real app: the empty box is
-// one row 44 high with 12 corners, the send control exists only when there is something to send, the row
-// is 24 high, sits 8 under the box and ends 8 above the window's edge with its first and last content 10
-// inside the column's edges and no chevron drawn, the box does not move by a pixel when the first message
-// is sent, the heading and the starters are one block centred above the dock and the heading does not move
-// when the box grows, and the column keeps 32 on each side of the pane (16 in a pane narrower than 560).
-// Scripted model, no paid call, no owner data.
+// The input box and the new conversation obey the layout numbers, measured in the real app. A new
+// conversation's box is two parts, 104 high with 12 corners, in a 656 column, its middle on the middle of the
+// pane: the words over a row of the plus and the send control, which is always there and disabled until there
+// is something to send. The heading is 24 above it, the row of names 8 under it, the ideas are one row of
+// 32-high pills 8 under that, and a longer draft grows the box downward. A conversation's box is one row of 44
+// in a 768 column, its row 24 high, 8 under it and ending 8 above the window's edge, with the first and last
+// content 10 inside the column's edges and no chevron drawn. The column keeps 32 on each side of the pane (16
+// in a pane narrower than 560). Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-composer-measures.test.mjs
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const RULES = [
@@ -41,6 +42,9 @@ const settled = (w) =>
 		Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))),
 	);
 
+/** Two frames on: what a change of size has set off (a resize observer) is drawn. */
+const painted = (w) => w.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 const MEASURE = () => {
 	const rect = (el) => {
 		if (!el) return null;
@@ -62,6 +66,7 @@ const MEASURE = () => {
 		home: rect(q(".composer-home")),
 		plus: rect(q(".composer-add")),
 		sends: [...document.querySelectorAll('[data-chat-composer-main-surface] button[aria-label="Send message"]')].map(rect),
+		sendDisabled: [...document.querySelectorAll('[data-chat-composer-main-surface] button[aria-label="Send message"]')].map((b) => b.disabled || b.getAttribute("aria-disabled") === "true"),
 		text: rect(q(".composer-input textarea")),
 		stack: rect(q("[data-chat-composer-stack]")),
 		lane: rect(q(".conversation-lane")),
@@ -77,12 +82,12 @@ const MEASURE = () => {
 	};
 };
 
-test("the box is one row of 44 with 12 corners; send appears with text; the home keeps the box where a conversation has it", { timeout: 280000 }, async () => {
+test("a new conversation's box is two parts in the middle of the pane; a conversation's is one row of 44 at its foot", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden", rules: RULES });
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		const input = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(input).toBeVisible({ timeout: T });
@@ -90,32 +95,37 @@ test("the box is one row of 44 with 12 corners; send appears with text; the home
 		await settled(w);
 
 		const home = await w.page.evaluate(MEASURE);
-		assert.equal(home.box.h, 44, "the empty box is 44 high");
+		assert.equal(home.box.h, 104, "the empty box is 104 high");
 		assert.equal(home.radius, "12px", "its corners are 12");
-		assert.equal(home.sends.length, 0, "an empty box has no send control");
+		assert.equal(home.box.w, 656, "the column is 656");
+		assert.equal(Math.round(home.box.x - home.lane.x), Math.round(home.lane.right - home.box.right), "the column is centred");
+		assert.ok(Math.abs(home.box.y + home.box.h / 2 - (home.main.y + home.main.h / 2)) <= 1, "the box's middle is the middle of the pane");
+		assert.equal(home.sends.length, 1, "the send control is there with nothing to send");
+		assert.deepEqual(home.sendDisabled, [true], "and it is disabled");
 		assert.equal(home.plus.w, 28, "the plus is 28 wide");
 		assert.equal(home.plus.h, 28, "the plus is 28 high");
 		assert.equal(home.plus.x - home.box.x, 8, "the plus sits 8 inside the box");
-		assert.equal(home.plus.y - home.box.y, 8, "and 8 below its top");
+		assert.equal(home.box.bottom - home.plus.bottom, 8, "and 8 above its bottom");
+		assert.equal(home.box.right - home.sends[0].right, 8, "the send control sits 8 inside the right edge");
+		assert.equal(home.box.bottom - home.sends[0].bottom, 8, "and 8 above the bottom");
+		assert.ok(home.text.bottom <= home.plus.y, "the words stand above the controls");
+		assert.equal(home.box.y, home.dock.y, "the box is the top of the dock");
 		assert.equal(home.row.y - home.box.bottom, 8, "the row's top is 8 under the box");
-		assert.equal(home.row.h, 24, "the row is 24 high");
-		assert.equal(home.window.h - home.row.bottom, 8, "the row ends 8 above the window's edge");
+		assert.equal(home.row.h, 28, "the row is 28 high");
 		assert.equal(home.chevrons, 0, "no chevron is drawn in the row, so none keeps room at rest");
 		assert.ok(home.rowControls.length >= 2, "the row has its controls");
-		const first = home.rowControls[0];
-		const last = home.rowControls[home.rowControls.length - 1];
-		assert.equal(first.left - home.box.x, 10, "the first control's content starts 10 inside the column's left edge");
-		assert.equal(home.box.right - last.right, 10, "the last control's content ends 10 inside the column's right edge");
-		for (const c of home.rowControls) assert.equal(c.box.h, 24, "a control of the row is 24 high");
-		assert.equal(home.box.y, home.dock.y, "the box is the top of the dock");
-		assert.equal(home.dock.bottom, home.window.h, "the dock rests on the bottom of the window");
-		assert.equal(home.box.w, 768, "the column is 768");
-		assert.equal(Math.round(home.box.x - home.lane.x), Math.round(home.lane.right - home.box.right), "the column is centred");
-		assert.equal(home.stack.w, 768, "the box, its row and what is docked with them share the column");
+		for (const c of home.rowControls) assert.equal(c.box.h, 28, "a control of the row is 28 high");
+		assert.ok(home.heading, "the heading is drawn");
+		assert.equal(home.heading.font, "28px");
+		assert.ok(Math.abs(home.box.y - home.heading.bottom - 24) <= 0.5, "the heading is 24 above the box");
+		assert.ok(Math.abs(home.heading.x + home.heading.w / 2 - (home.lane.x + home.lane.w / 2)) <= 1, "the heading is centred across the pane");
 
-		// The three starters: 320 by 40, 12 apart, 12 corners, a 1px edge at 8 percent of the text colour, no fill
-		// at rest, a 16 icon 12 inside the edge and the label 8 after it in 14/20.
-		const rows = await w.page.evaluate(() =>
+		// The three ideas: pills 32 high in one row under the row of names, 12 corners, a 1px edge at 8 percent of
+		// the text colour, no fill at rest, a 16 icon 10 inside the edge and the label 8 after it in 13/18.
+		assert.ok(home.startersVisible, "the ideas are drawn");
+		assert.equal(home.starters.y - home.row.bottom, 8, "the ideas are 8 under the row");
+		assert.ok(Math.abs(home.starters.x + home.starters.w / 2 - (home.lane.x + home.lane.w / 2)) <= 1, "the ideas are centred across the pane");
+		const pills = await w.page.evaluate(() =>
 			[...document.querySelectorAll(".starter-actions button")].map((b) => {
 				const r = b.getBoundingClientRect();
 				const cs = getComputedStyle(b);
@@ -130,57 +140,40 @@ test("the box is one row of 44 with 12 corners; send appears with text; the home
 				const edge = getComputedStyle(probe).color;
 				probe.remove();
 				return {
-					x: r.left, y: r.top, w: r.width, h: r.height, bottom: r.bottom,
+					x: r.left, right: r.right, y: r.top, h: r.height,
 					radius: cs.borderTopLeftRadius, border: cs.borderTopWidth, edge: cs.borderTopColor, wantEdge: edge,
 					fill: cs.backgroundColor, iconX: icon.left - r.left - 1, iconW: icon.width, iconH: icon.height,
 					labelX: text.left - icon.right, font: cs.fontSize, lh: cs.lineHeight,
 				};
 			}),
 		);
-		assert.equal(rows.length, 3);
-		rows.forEach((r, i) => {
-			assert.equal(r.w, 320, `starter ${i} is 320 wide`);
-			assert.equal(r.h, 40, `starter ${i} is 40 high`);
-			assert.equal(r.radius, "12px", `starter ${i} has 12 corners`);
-			assert.equal(r.border, "1px", `starter ${i} has a 1px edge`);
-			assert.equal(r.edge, r.wantEdge, `starter ${i}'s edge is 8 percent of the text colour`);
-			assert.equal(r.fill, "rgba(0, 0, 0, 0)", `starter ${i} has no fill at rest`);
-			assert.equal(r.iconX, 12, `starter ${i}'s icon is 12 inside the edge`);
+		assert.equal(pills.length, 3);
+		pills.forEach((r, i) => {
+			assert.equal(r.h, 32, `idea ${i} is 32 high`);
+			assert.equal(r.radius, "12px", `idea ${i} has 12 corners`);
+			assert.equal(r.border, "1px", `idea ${i} has a 1px edge`);
+			assert.equal(r.edge, r.wantEdge, `idea ${i}'s edge is 8 percent of the text colour`);
+			assert.equal(r.fill, "rgba(0, 0, 0, 0)", `idea ${i} has no fill at rest`);
+			assert.equal(r.iconX, 10, `idea ${i}'s icon is 10 inside the edge`);
 			assert.equal([r.iconW, r.iconH].join("x"), "16x16");
-			assert.equal(r.labelX, 8, `starter ${i}'s label is 8 after the icon`);
-			assert.equal(`${r.font}/${r.lh}`, "14px/20px");
-			assert.equal(r.x, rows[0].x, "the three are on one left edge");
-			if (i > 0) assert.equal(r.y - rows[i - 1].bottom, 12, "12 apart");
+			assert.equal(r.labelX, 8, `idea ${i}'s label is 8 after the icon`);
+			assert.equal(`${r.font}/${r.lh}`, "13px/18px");
+			assert.equal(r.y, pills[0].y, "the three are in one row");
+			if (i > 0) assert.ok(Math.abs(r.x - pills[i - 1].right - 8) <= 0.5, "8 apart");
 		});
 		await w.page.locator(".starter-actions button").first().hover();
-		const hovered = await w.page.evaluate(() => getComputedStyle(document.querySelector(".starter-actions button")).backgroundColor);
-		assert.notEqual(hovered, "rgba(0, 0, 0, 0)", "a starter has a faint fill under the pointer");
+		await expect.poll(() => w.page.evaluate(() => getComputedStyle(document.querySelector(".starter-actions button")).backgroundColor), { timeout: T }).not.toBe("rgba(0, 0, 0, 0)"); // a faint fill under the pointer
 		await w.page.mouse.move(0, 0);
 
-		// The heading and the starters are one block, centred in the free area above the dock, 16 apart.
-		assert.ok(home.heading, "the heading is drawn");
-		assert.ok(home.startersVisible, "the starters are drawn");
-		// A project's home carries the folder chip between them (8bc19125f, projects without a folder):
-		// 12 under the heading and 28 high, and the starters are 24 under whatever is above them.
-		if (home.strip) assert.equal(home.strip.y - home.heading.bottom, 12, "the folder chip is 12 under the heading");
-		const above = home.strip ?? home.heading;
-		assert.equal(home.starters.y - above.bottom, 24, "the starters are 24 under the heading, or under the folder chip when there is one");
-		const blockTop = home.heading.y;
-		const blockBottom = home.starters.bottom;
-		const free = { top: home.lane.y, bottom: home.dock.y };
-		assert.ok(Math.abs(blockTop - free.top - (free.bottom - blockBottom)) <= 1, "the block is centred vertically in the free area");
-		const lane = home.lane;
-		assert.ok(Math.abs(home.heading.x + home.heading.w / 2 - (lane.x + lane.w / 2)) <= 1, "the heading is centred across the pane");
-		assert.ok(Math.abs(home.starters.x + home.starters.w / 2 - (lane.x + lane.w / 2)) <= 1, "the starters are centred across the pane");
-
-		// One letter brings the send control: 28, at the right, and nothing else moves.
+		// One letter makes the send control live, and nothing moves.
 		await input.pressSequentially("x");
-		await expect(w.page.getByRole("button", { name: "Send message" })).toHaveCount(1, { timeout: T });
+		await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
 		await settled(w);
 		const typed = await w.page.evaluate(MEASURE);
 		assert.equal(typed.sends.length, 1, "one send control is in the box");
 		assert.equal(typed.sends[0].w, 28);
 		assert.equal(typed.sends[0].h, 28);
+		assert.deepEqual(typed.sends[0], home.sends[0], "it stands where it stood");
 		const sendLook = await w.page.evaluate(() => {
 			const b = document.querySelector('[data-chat-composer-main-surface] button[aria-label="Send message"]');
 			const cs = getComputedStyle(b);
@@ -188,52 +181,68 @@ test("the box is one row of 44 with 12 corners; send appears with text; the home
 		});
 		assert.equal(sendLook.radius, "8px", "Send has 8 corners, it is not round");
 		assert.notEqual(sendLook.fill, "rgba(0, 0, 0, 0)", "Send is filled");
-		assert.equal(typed.box.right - typed.sends[0].right, 8, "it sits 8 inside the right edge");
 		assert.deepEqual(typed.box, home.box, "typing a letter does not move the box");
 		assert.deepEqual(typed.heading, home.heading, "nor the heading");
 		await input.fill("");
-		await expect(w.page.getByRole("button", { name: "Send message" })).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByRole("button", { name: "Send message" })).toBeDisabled({ timeout: T });
 
-		// Each line of text adds one line (22): two lines make a box 66 high, three 88; the plus and the send
-		// control stay on the last line, at the bottom corners, and the box grows upward.
+		// The box holds two lines as it is; each line more adds one (22), downward, and the plus and the send
+		// control stay in the bottom corners.
+		const height = () => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height);
 		await input.fill("a line\nand another");
-		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBe(66);
+		await settled(w);
+		assert.equal(await height(), 104, "two lines fit the box");
 		await input.fill("one\ntwo\nthree");
-		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBe(88);
+		await expect.poll(height, { timeout: T }).toBe(126);
 		await settled(w);
 		const three = await w.page.evaluate(MEASURE);
-		assert.equal(three.box.h, 44 + 2 * 22, "three lines make an 88 box");
-		assert.equal(three.box.bottom, home.box.bottom, "the box grows upward: its bottom stays");
+		assert.equal(three.box.y, home.box.y, "the box grows downward: its top stays");
 		assert.equal(three.box.bottom - three.plus.bottom, 8, "the plus is pinned 8 above the box's bottom");
 		assert.equal(three.plus.x - three.box.x, 8, "and 8 in from its left edge");
 		assert.equal(three.box.bottom - three.sends[0].bottom, 8, "the send control is pinned 8 above the bottom");
 		assert.equal(three.box.right - three.sends[0].right, 8, "and 8 in from the right edge");
-		assert.ok(three.text.x >= three.plus.right && three.text.right <= three.sends[0].x, "the text runs between the plus and the slot");
-		assert.equal(three.text.h, 3 * 22 + 6, "the text is three lines with 3 of air above and below");
+		assert.ok(three.text.bottom <= three.plus.y, "the words stand above the controls");
 		await input.fill("");
-		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBe(44);
+		await expect.poll(height, { timeout: T }).toBe(104);
 
-		// The first message does not move the box by a pixel.
+		// The first message takes the box to the foot of the pane: one row of 44 in the conversation's column.
 		await input.fill("hello there");
 		await input.press("Enter");
-		await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
+		await expect.poll(height, { timeout: T }).toBe(44);
 		await settled(w);
 		const after = await w.page.evaluate(MEASURE);
-		assert.deepEqual(after.box, home.box, "the box's rectangle is the same after the first message");
-		assert.deepEqual(after.row, home.row, "so is the row's");
 		assert.equal(after.heading, null, "the heading is gone");
+		assert.equal(after.radius, "12px", "its corners are 12");
+		assert.equal(after.box.w, 768, "the column is 768");
+		assert.equal(after.stack.w, 768, "the box, its row and what is docked with them share the column");
+		assert.equal(Math.round(after.box.x - after.lane.x), Math.round(after.lane.right - after.box.right), "the column is centred");
+		assert.equal(after.box.y, after.dock.y, "the box is the top of the dock");
+		assert.equal(after.dock.bottom, after.window.h, "the dock rests on the bottom of the window");
+		assert.equal(after.plus.x - after.box.x, 8, "the plus sits 8 inside the box");
+		assert.equal(after.plus.y - after.box.y, 8, "and 8 below its top");
+		assert.equal(after.row.y - after.box.bottom, 8, "the row's top is 8 under the box");
+		assert.equal(after.row.h, 24, "the row is 24 high");
+		assert.equal(after.window.h - after.row.bottom, 8, "the row ends 8 above the window's edge");
+		assert.equal(after.chevrons, 0, "no chevron is drawn in the row, so none keeps room at rest");
+		assert.ok(after.rowControls.length >= 2, "the row has its controls");
+		const first = after.rowControls[0];
+		const last = after.rowControls[after.rowControls.length - 1];
+		assert.equal(first.left - after.box.x, 10, "the first control's content starts 10 inside the column's left edge");
+		assert.equal(after.box.right - last.right, 10, "the last control's content ends 10 inside the column's right edge");
+		for (const c of after.rowControls) assert.equal(c.box.h, 24, "a control of the row is 24 high");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
 	}
 });
 
-test("a short window gives up the starters, then the heading steps down; the column keeps 32 on each side and closes to 16 under a 560 pane", { timeout: 280000 }, async () => {
+test("a short pane gives up the ideas and steps the heading down, then keeps it only for readers; the column keeps 32 on each side and closes to 16 under a 560 pane", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden", rules: RULES });
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await expect(w.page.locator(".starter-actions button")).toHaveCount(3, { timeout: T });
 
@@ -254,25 +263,28 @@ test("a short window gives up the starters, then the heading steps down; the col
 		assert.equal(m.lane.right - m.box.right, 16, "on both sides");
 		assert.ok(m.box.bottom <= m.window.h, "the box is inside the window");
 
-		// A short pane (the window cannot be shorter than 460, a stacked pane can): the lane is made
-		// that high. The block never overlaps the dock; the starters go first, then the heading steps down.
+		// A short pane (the window cannot be shorter than 460, a stacked pane can): the main area is made that
+		// high. Under 420 the ideas are left out and the heading is the smaller one; where the heading and the
+		// box no longer fit together, the heading is kept only as the input's description.
 		await size(w, 1280, 820);
-		for (const lane of [340, 300, 260, 160, 140]) {
+		for (const pane of [600, 420, 419, 300, 200, 180]) {
 			await w.page.evaluate((h) => {
-				const el = document.querySelector(".conversation-lane");
+				const el = document.querySelector(".workspace");
 				el.style.flex = "none";
 				el.style.height = `${h}px`;
-			}, lane);
+			}, pane);
+			await painted(w);
 			await settled(w);
 			m = await w.page.evaluate(MEASURE);
-			const tag = `a pane ${lane} high (free area ${m.home.h})`;
-			const bottom = m.startersVisible ? m.starters.bottom : m.heading ? m.heading.bottom : m.home.y;
-			assert.ok(bottom <= m.dock.y, `${tag}: nothing of the block reaches the dock`);
-			if (m.heading) assert.ok(m.heading.y >= m.home.y, `${tag}: the heading is whole inside the free area`);
-			assert.equal(m.startersVisible, m.home.h >= 236, `${tag}: the starters go first`);
-			if (m.heading) assert.equal(m.heading.font, m.home.h >= 68 ? "28px" : "20px", `${tag}: the heading steps down`);
-			assert.equal(m.heading !== null, m.home.h >= 60, `${tag}: the heading is dropped only with no room`);
-			assert.equal(m.box.h, 44, `${tag}: the box is still 44`);
+			const tag = `a pane ${pane} high`;
+			assert.equal(m.startersVisible, pane >= 420, `${tag}: the ideas go first`);
+			assert.ok(m.heading, `${tag}: the heading is still on the page`);
+			if (pane > 200) {
+				assert.equal(m.heading.font, pane >= 420 ? "28px" : "20px", `${tag}: the heading steps down`);
+				assert.ok(m.heading.h > 1, `${tag}: the heading is drawn`);
+				assert.ok(m.heading.y >= m.main.y && m.heading.bottom <= m.box.y, `${tag}: the heading is whole above the box`);
+			} else assert.equal(m.heading.h, 1, `${tag}: the heading is kept only for readers`);
+			assert.equal(m.box.h, 104, `${tag}: the box is still 104`);
 		}
 		failed = false;
 	} finally {
@@ -285,7 +297,7 @@ test("the column follows a window that shrinks in the same frame the pane grid a
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await expect(w.page.locator(".starter-actions button")).toHaveCount(3, { timeout: T });
 		await size(w, 1280, 820);
 		await settled(w);
@@ -325,10 +337,10 @@ test("the column follows a window that shrinks in the same frame the pane grid a
 		// first frames may still be the whole old layout (main area, conversation and box all at the old
 		// width). What must never be drawn is a mixture: in every frame the conversation is as wide as the
 		// main area of that frame, and the box sits where the column rule puts it for that width (centred
-		// in a 768 column, 32 from the edge when the area is narrower than 832).
+		// in a 656 column, 32 from the edge when the area is narrower than 720).
 		for (const [i, f] of frames.entries()) {
 			assert.equal(f.stage, f.main, `frame ${i}: the conversation is as wide as the main area`);
-			assert.equal(f.boxX, Math.max(32, (f.main - 768) / 2), `frame ${i}: the box is where the column rule puts it for a main area ${f.main} wide`);
+			assert.equal(f.boxX, Math.max(32, (f.main - 656) / 2), `frame ${i}: the box is where the column rule puts it for a main area ${f.main} wide`);
 		}
 		const last = frames[frames.length - 1];
 		assert.ok(last.main < 832, "the layout reached the new window size");
@@ -344,7 +356,7 @@ test("the home heading does not move when the box grows", { timeout: 280000 }, a
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		const input = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(input).toBeVisible({ timeout: T });
@@ -353,7 +365,7 @@ test("the home heading does not move when the box grows", { timeout: 280000 }, a
 		const rest = await w.page.evaluate(MEASURE);
 		assert.ok(rest.heading, "the heading is drawn");
 
-		// A wrapped, multi-line draft grows the box upward; the heading stays where it was, in every painted
+		// A wrapped, multi-line draft grows the box downward; the heading stays where it was, in every painted
 		// frame: the browser reports a layout shift of the heading if any frame drew it elsewhere.
 		await w.page.evaluate(() => {
 			window.__headingShifts = 0;
@@ -368,7 +380,7 @@ test("the home heading does not move when the box grows", { timeout: 280000 }, a
 			window.__flushHeadingShifts = () => count(window.__headingObserver.takeRecords());
 		});
 		await input.fill("one\ntwo\nthree\nfour");
-		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBeGreaterThan(100);
+		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBeGreaterThan(104);
 		await settled(w);
 		const lines = await w.page.evaluate(MEASURE);
 		assert.ok(lines.box.h > rest.box.h, "the box grew");
@@ -378,7 +390,7 @@ test("the home heading does not move when the box grows", { timeout: 280000 }, a
 		await w.page.evaluate(() => window.__flushHeadingShifts());
 		assert.equal(await w.page.evaluate(() => window.__headingShifts), 0, "and no painted frame drew it anywhere else while the box grew");
 		await input.fill("");
-		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBe(44);
+		await expect.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="composer-host"]').getBoundingClientRect().height), { timeout: T }).toBe(104);
 
 		// An attachment grows it too.
 		await w.app.evaluate((_electron, path) => {
@@ -392,14 +404,20 @@ test("the home heading does not move when the box grows", { timeout: 280000 }, a
 		assert.ok(attached.box.h > rest.box.h, "the box grew with the attachment");
 		assert.equal(attached.heading.y, rest.heading.y, "the heading did not move when an attachment was added");
 
-		// In a short window the box would touch the block: then the starters go first and the heading steps down.
+		// In a short pane the ideas go first and the heading steps down, still above the box.
 		await size(w, 1280, 460);
-		await expect.poll(() => w.page.evaluate(() => document.querySelector(".workspace").getBoundingClientRect().height), { timeout: T }).toBeLessThanOrEqual(460); // the main area fills the window from its top
+		await w.page.evaluate(() => {
+			const el = document.querySelector(".workspace");
+			el.style.flex = "none";
+			el.style.height = "400px";
+		});
+		await painted(w);
 		await settled(w);
 		const short = await w.page.evaluate(MEASURE);
-		assert.ok(short.heading, "the heading is still drawn");
-		assert.ok(short.heading.bottom <= short.dock.y, "the heading never reaches the dock");
-		assert.equal(short.startersVisible, false, "the starters went first");
+		assert.ok(short.heading && short.heading.h > 1, "the heading is still drawn");
+		assert.equal(short.heading.font, "20px", "stepped down");
+		assert.ok(short.heading.bottom <= short.box.y, "the heading never reaches the box");
+		assert.equal(short.startersVisible, false, "the ideas went first");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -411,7 +429,7 @@ test("Stop is 28 by 28 with no fill and a 12 square of 2 corners in the text col
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		const input = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await input.fill("slow request");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, relaunch } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, relaunch } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 test("closed conversation tabs reopen in order and in their pane across restarts", { timeout: 240000 }, async () => {
@@ -12,14 +12,14 @@ test("closed conversation tabs reopen in order and in their pane across restarts
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const pane = (index) => world.page.getByRole("region", { name: `Conversation group ${index}` });
 		const title = (index, name) => pane(index).getByRole("tab", { name: new RegExp(`${name} chat`) });
 		const send = async (index, name) => {
 			const group = pane(index);
 			await group.getByRole("textbox", { name: "Message Namzu" }).fill(`${name} chat`);
 			await group.getByRole("button", { name: "Send message" }).click();
-			await expect(group.getByText(`Reply to ${name}.`)).toBeVisible({ timeout: 60000 });
+			await expect(group.getByText(`Reply to ${name}.`, { exact: true })).toBeVisible({ timeout: 60000 });
 		};
 		const close = async (index, name) => {
 			// A narrow pane folds its tab strip into a count menu, so the tab is chosen from the sidebar.

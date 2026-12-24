@@ -61,12 +61,18 @@ const measure = (w) =>
 			await openProject(w);
 			await enableTerminalDebug(w);
 			await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
+			// A project's own chat opens with its details panel, which floats over the panes in a narrow window: it is
+			// closed, so that the panel this flow opens and closes is the Changes one.
+			const details = w.page.getByTestId("session-panel-toggle");
+			await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+			await details.click();
+			await expect(details).toHaveAttribute("aria-pressed", "false");
 			await resize(w, 1440, 800);
 			// A change to review gives the right-hand Changes panel something to show.
 			await send(w, "Please write the file");
 			const card = w.page.getByRole("region", { name: "Permission to act" });
 			await expect(card).toBeVisible({ timeout: T });
-			await card.getByRole("button", { name: "Accept", exact: true }).click();
+			await card.getByRole("button", { name: "Allow once", exact: true }).click();
 			await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
 			// Changes is a pane tile (a labelled region) that the top bar opens.
 			await w.page.getByRole("button", { name: /^Changes/ }).first().click();
@@ -107,7 +113,7 @@ const measure = (w) =>
 			const setPanel = async (wanted) => {
 				await expect(async () => {
 					// The pane buttons belong to a conversation: with a terminal in front the first tab is fronted first.
-					await w.page.keyboard.press("Control+1");
+					await w.page.keyboard.press("ControlOrMeta+1");
 					const pressed = await w.page.evaluate(
 						() => document.querySelector('button[data-pane-button="changes"]')?.getAttribute("aria-pressed") ?? null,
 					);

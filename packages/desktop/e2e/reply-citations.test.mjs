@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const SHOTS = pictureDir(process.env.NAMZU_E2E_CITATION_SHOTS, resolve(repoRoot, "e2e-pictures/reply-citations"));
 
@@ -43,7 +43,7 @@ test("a reply shows its sources, copies with them, and holds at 900 px", { timeo
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const { page } = world;
 		mkdirSync(SHOTS, { recursive: true });
 		await send(world, "when does the park open");

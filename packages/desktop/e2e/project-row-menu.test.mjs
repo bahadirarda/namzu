@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const CHATS = [
@@ -43,12 +43,12 @@ const card = (w) => w.page.locator('[data-slot="project-hover-card"]');
 const menu = (w) => w.page.getByRole("menu", { name: /^Actions for / });
 
 async function twoChats(w) {
-	await openProject(w);
+	await openProjectHome(w);
 	await send(w, "alpha chat");
-	await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await send(w, "beta chat");
-	await expect(w.page.getByText("Reply beta.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Reply beta.", { exact: true })).toBeVisible({ timeout: T });
 }
 
 async function openMenu(w) {
@@ -84,7 +84,8 @@ flow("the menu lists Pin, Edit, Project settings, Open, Archive chats and Remove
 			"Pin",
 			"Edit",
 			"Project settings",
-			"Open in File Manager",
+			// Named after the computer's own file manager.
+			process.platform === "darwin" ? "Reveal in Finder" : "Open in File Manager",
 			"Archive chats",
 			"Archived conversations",
 			"Restart engine",

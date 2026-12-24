@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -39,7 +39,7 @@ test("a message sent into a running reply and one sent right after it each sit a
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await box(w).fill("ilk-mesaj");
 		await w.page.getByRole("button", { name: "Send message" }).click();
 		await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ilk cevap bir." })).toBeVisible({ timeout: T });

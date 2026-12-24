@@ -111,8 +111,10 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(w.page.locator("[data-project-welcome]")).toContainText("run in parallel as threads");
 		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible();
 		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0, "a project's header has no folder chip");
+		// Folders are listed in Project settings, Environment alone: the Context tab holds the project's own files.
 		await w.page.getByRole("tab", { name: "Context" }).click();
-		await expect(w.page.locator("[data-context-no-folder]")).toContainText("No folder yet", { timeout: T });
+		await expect(w.page.locator("[data-project-context][data-project-files]")).toContainText("All files", { timeout: T });
+		await expect(w.page.locator("[data-context-no-folder]")).toHaveCount(0);
 		await w.page.getByRole("tab", { name: "Threads" }).click();
 		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet. Ask for some work and it will show up here.", { timeout: T });
 		// The header's icon buttons are one group at the right edge, the standard 4 apart, level with the tabs.
@@ -140,7 +142,7 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		}
 		await shot(w, "1-empty-overview");
 
-		// Three pieces of work, three threads. One "Allow for this conversation" covers all three.
+		// Three pieces of work, three threads. Starting a thread asks no approval of its own.
 		await expect
 			.poll(
 				async () => {
@@ -151,8 +153,8 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 			)
 			.toBeGreaterThan(0);
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
 		await expect(w.page.getByText("Started three threads: weeding, watering and composting.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("region", { name: "Permission to act" })).toHaveCount(0);
 
 		// The Threads tab lists them: the held one is working, the other two are done.
 		await expect(panel.locator("[data-thread-id]")).toHaveCount(3, { timeout: T });
@@ -163,26 +165,26 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(panel.locator('[data-thread-group="working"]')).toContainText("Working · 1");
 		await expect(panel.locator('[data-thread-group="done"]')).toContainText("Done · 2");
 		await expect(panel.locator("[data-threads-foot]")).toHaveText("1 running");
-		// The project's row says how many run.
-		await expect(group.locator("[data-project-running]")).toHaveText("1 running", { timeout: T });
+		// The project's row carries the running mark.
+		await expect(group.locator("[data-project-running]")).toHaveAttribute("title", "A thread is running", { timeout: T });
 		await shot(w, "2-three-threads");
 
-		// A thread opens in the main area with its own transcript and a way back; the panel stays where it is.
+		// A thread opens beside the project chat, in the panel's place, with its own transcript and a way back.
 		await card("Weed the beds").getByRole("button", { name: "Open thread Weed the beds" }).click();
-		const main = w.page.locator("[data-project-thread-main]");
-		await expect(main.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
-		await expect(panel).toBeVisible();
-		// The thread fills the space left of the panel and does not run under it.
-		const edges = await w.page.evaluate(() => ({
-			main: document.querySelector("[data-project-thread-main]").getBoundingClientRect().right,
-			panel: document.querySelector("[data-project-threads-panel]").getBoundingClientRect().left,
-		}));
-		assert.ok(edges.main <= edges.panel + 1, `the thread (right ${edges.main}) stays left of the panel (left ${edges.panel})`);
+		const thread = w.page.locator(".pane-session .subagent-pane");
+		await thread.getByRole("button", { name: "Instructions from the project chat" }).click({ timeout: T });
+		await expect(thread.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		await expect(panel).toHaveCount(0);
+		// The project chat stays on screen left of the thread, which does not run over it.
+		await expect(composer).toBeVisible();
+		const chat = await composer.boundingBox();
+		const beside = await thread.boundingBox();
+		assert.ok(chat.x + chat.width <= beside.x + 1, `the chat (right ${chat.x + chat.width}) stays left of the thread (left ${beside.x})`);
 		// Threads never enter the sidebar.
 		await expect(w.page.locator("aside.sidebar").getByText("Weed the beds")).toHaveCount(0);
 		await shot(w, "3-thread-open");
-		await main.getByRole("button", { name: "Back to the project chat" }).click();
-		await expect(main).toHaveCount(0);
+		await thread.getByRole("button", { name: "Back", exact: true }).click();
+		await expect(thread).toHaveCount(0);
 		await expect(w.page.getByText("Started three threads: weeding, watering and composting.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(panel).toBeVisible({ timeout: T });
 
@@ -193,24 +195,32 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(group.locator("[data-project-running]")).toHaveCount(0, { timeout: T });
 		w.model.release("compost");
 
-		// Context, mockup 3b: the project has no folder yet.
+		// Context, with no folder: the instructions, the project's own files and the memory, and no folder list.
 		await panel.getByRole("tab", { name: "Context" }).click();
 		const context = panel.locator("[data-project-context]");
 		await expect(context.locator("[data-context-card='instructions']")).toBeVisible({ timeout: T });
 		await expect(context.locator("[data-context-card='memory']")).toContainText("notes", { timeout: T });
-		await expect(context.locator("[data-context-no-folder]")).toContainText("Give access to a folder when threads should change code");
+		await expect(context).toContainText("All files");
+		await expect(context.getByRole("button", { name: "Give access to a folder" })).toHaveCount(0);
 		await shot(w, "4-context-no-folder");
 
-		// Mockup 3: a folder given from the tab, with the same consent, shows in the list.
+		// A folder is given in Project settings, Environment, with its consent, and listed there.
+		await group.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
+		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+		const settings = w.page.locator("[data-project-settings]");
+		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
+		await expect(settings.locator("[data-project-folders-empty]")).toHaveText("No folder yet.", { timeout: T });
 		await pick(w, field);
-		await context.getByRole("button", { name: "Give access to a folder" }).click();
+		await settings.getByRole("button", { name: "Give access to a folder" }).click();
 		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
 		await expect(consent).toBeVisible({ timeout: T });
 		await consent.getByRole("button", { name: "Give access" }).click();
-		await expect(context.locator(".context-folders")).toContainText("field", { timeout: T });
-		// The header of a project has no folder chip: the folder shows in this tab's list alone.
+		await expect(settings.locator(".project-folders li").first()).toContainText("field", { timeout: T });
+		await w.page.keyboard.press("Escape");
+		await expect(settings).toHaveCount(0, { timeout: T });
+		// The project chat shows the folder nowhere: no chip in its header, no list in its Context tab.
 		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0);
-		await expect(context.locator("[data-context-no-folder]")).toHaveCount(0);
+		await expect(context.locator(".context-folders")).toHaveCount(0);
 		await shot(w, "5-context-folder");
 
 		for (const width of [1280, 900]) {
@@ -245,7 +255,7 @@ test("with the setting off there is no panel, no greeting and no folder chip in 
 		await launch(w);
 		await createFolderless(w, "Garden");
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(w.page.getByRole("heading", { name: "What should we work on in Garden?" })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-composer-heading]")).toHaveText("What’s next in Garden?", { timeout: T });
 		await settled(w);
 		assert.equal(await w.page.locator("[data-project-threads-panel]").count(), 0);
 		assert.equal(await w.page.locator("[data-project-welcome]").count(), 0);

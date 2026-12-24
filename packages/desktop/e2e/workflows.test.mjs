@@ -99,7 +99,7 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	await expect(card.getByText(/Up to \d+ agents? at a time, \d+ in all\./)).toBeVisible()
 	await expect(card.getByText(/runs in the background/)).toBeVisible()
 	// No standing yes: every start is asked about.
-	await expect(card.getByRole('button', { name: 'Allow for this conversation' })).toHaveCount(0)
+	await expect(card.getByRole('button', { name: /^(Allow|Always)/ })).toHaveCount(0)
 	await card.getByText('Show script', { exact: true }).click()
 	await expect(card.getByText('AGENT-SCAN', { exact: false }).first()).toBeVisible()
 	await audit(w, 'review card')
@@ -118,7 +118,7 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 		'Background workflow completed · Check two areas, then write one summary · took',
 		{ timeout: T },
 	)
-	await expect(w.page.getByText('The check finished: both areas are fine.')).toBeVisible({ timeout: T })
+	await expect(w.page.getByText('The check finished: both areas are fine.', { exact: true })).toBeVisible({ timeout: T })
 	await expect(w.page.getByText('Workflow "check-three"')).toHaveCount(0)
 	await expect(w.page.locator('[data-testid="workflow-dots"] .wf-dot[data-kind="done"]')).toHaveCount(3)
 	await audit(w, 'finished')
@@ -127,9 +127,9 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	const box = async (locator) => locator.first().boundingBox()
 	const rowY = await top(w.page.getByText('check-three', { exact: true }))
 	const cardY = await top(w.page.getByTestId('workflow-card'))
-	const launchY = await top(w.page.getByText('The check is running in the background.'))
+	const launchY = await top(w.page.getByText('The check is running in the background.', { exact: true }))
 	const endBox = await box(w.page.getByTestId('workflow-end-line'))
-	const reportBox = await box(w.page.getByText('The check finished: both areas are fine.'))
+	const reportBox = await box(w.page.getByText('The check finished: both areas are fine.', { exact: true }))
 	assert.ok(rowY < cardY && cardY < launchY && launchY < endBox.y && endBox.y < reportBox.y, 'row, card, launch text, end line, report: in that order')
 	// The report follows the end line with ordinary paragraph spacing, no empty block between them.
 	const spacing = await w.page.evaluate(() => {
@@ -182,7 +182,7 @@ flow('a second run is stopped from its card and says so', async (w) => {
 	await shot(w, '6-second-running')
 	await runCard.getByRole('button', { name: 'Stop workflow wait-two' }).click()
 	await expect(w.page.getByTestId('workflow-end-line')).toContainText('Background workflow stopped', { timeout: T })
-	await expect(w.page.getByText('The second run was stopped.')).toBeVisible({ timeout: T })
+	await expect(w.page.getByText('The second run was stopped.', { exact: true })).toBeVisible({ timeout: T })
 	await expect(runCard.getByRole('button', { name: /Stop workflow/ })).toHaveCount(0)
 	await shot(w, '7-second-stopped')
 })
@@ -191,11 +191,11 @@ flow('a run left going when the app closes offers Continue after the restart', a
 	await send(w, 'Please run a third workflow that waits')
 	await approval(w).getByRole('button', { name: 'Start workflow' }).click({ timeout: T })
 	await expect(w.page.getByTestId('workflow-card')).toBeVisible({ timeout: T })
-	await expect(w.page.getByText('The third run is waiting.')).toBeVisible({ timeout: T })
+	await expect(w.page.getByText('The third run is waiting.', { exact: true })).toBeVisible({ timeout: T })
 	await relaunch(w)
 	const note = w.page.getByTestId('workflow-interrupted')
 	await expect(note).toContainText('was stopped when Namzu closed', { timeout: T })
 	await shot(w, '8-after-restart')
 	await note.getByRole('button', { name: 'Continue it' }).click()
-	await expect(w.page.getByText('I would continue it.')).toBeVisible({ timeout: T })
+	await expect(w.page.getByText('I would continue it.', { exact: true })).toBeVisible({ timeout: T })
 })

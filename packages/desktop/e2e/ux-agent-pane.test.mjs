@@ -13,7 +13,7 @@ import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, openProjectHome, send } from "./harness.mjs";
 
 const T = 120000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -147,7 +147,7 @@ const relay = (w, name, input) =>
 async function conversationId(w) {
 	return w.page.evaluate(async () => {
 		const project = (await window.namzu.projects())[0];
-		return (await window.namzu.conversations(project.id))[0].id;
+		return (await window.namzu.conversations(project.id)).find((item) => item.title === "hello").id;
 	});
 }
 
@@ -165,22 +165,29 @@ test("the pane shows by itself for Namzu's tab, marks it, shows a call, and hand
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		// A conversation of its own, beside the project's chat.
+		await openProjectHome(world);
 		await send(world, "hello");
 		await expect(world.page.getByText("Hello. I will look at a page for you.").first()).toBeVisible({ timeout: T });
 		const id = await conversationId(world);
 		await size(world, 1280, 833);
+		// The details stay shut: the project's chat had its threads panel open, which stays beside the
+		// next conversation and takes the room of the panes in a narrow window.
+		const details = world.page.getByTestId("session-panel-toggle");
+		await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+		await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false");
 		await appearance(world, "dark");
 
 		// Before: today's pane, opened by hand, holds no tab of Namzu's and says nothing about it.
-		await world.page.keyboard.press("Control+Shift+B");
+		await world.page.keyboard.press("ControlOrMeta+Shift+B");
 		await expect(pane(world)).toBeVisible({ timeout: T });
 		assert.equal(await world.page.locator(".agent-mark, .browser-agent-bar").count(), 0);
 		await shot(world, "before-pane-today");
 		await size(world, 700, 700);
 		await shot(world, "before-pane-today-700");
 		await size(world, 1280, 833);
-		await world.page.keyboard.press("Control+Shift+B");
+		await world.page.keyboard.press("ControlOrMeta+Shift+B");
 		await expect(pane(world)).toHaveCount(0, { timeout: T });
 
 		// Namzu opens its first tab: the pane shows by itself and the message box keeps the focus.
@@ -342,7 +349,7 @@ test("a sign-in in the Browser pane says so, shows no terminal command, and Show
 		await launch(world);
 		await openProject(world);
 		await send(world, "open the login page");
-		await world.page.getByRole("button", { name: /Accept/ }).first().click({ timeout: T });
+		await world.page.getByRole("button", { name: "Allow once", exact: true }).first().click({ timeout: T });
 		const card = world.page.getByRole("region", { name: "Namzu is waiting for you" });
 		await expect(card).toBeVisible({ timeout: T });
 		await expect(card).toContainText(`Sign in to ${fixture.host} in the Browser pane, then choose Continue.`);
@@ -354,7 +361,7 @@ test("a sign-in in the Browser pane says so, shows no terminal command, and Show
 		const opened = await relay(world, "open", { conversationId: id });
 		assert.equal(opened.ok, true, JSON.stringify(opened));
 		await expect(pane(world)).toBeVisible({ timeout: T });
-		await world.page.keyboard.press("Control+Shift+B");
+		await world.page.keyboard.press("ControlOrMeta+Shift+B");
 		await expect(pane(world)).toHaveCount(0, { timeout: T });
 		await size(world, 1280, 833);
 		await appearance(world, "dark");

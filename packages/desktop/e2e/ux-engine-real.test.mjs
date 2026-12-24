@@ -44,7 +44,7 @@ import { assembleManifest, manifestBytes, parseManifest, reissueManifest } from 
 import { packKernel } from "../scripts/kernel/pack.mjs";
 import { makeKeyPair, privateKeyFromText, signManifest } from "../scripts/kernel/signing.mjs";
 import { stageKernel } from "../scripts/kernel/stage.mjs";
-import { addExistingFolder, createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.ENGINE_REAL_SHOTS;
@@ -71,18 +71,20 @@ async function variant(from, to, version, mode) {
 	const pj = join(to, "package.json");
 	writeFileSync(pj, `${JSON.stringify({ ...JSON.parse(readFileSync(pj, "utf8")), version }, null, "\t")}\n`);
 	if (mode === "epoch2") {
+		// Spaced or not: the shipped bundle carries no more spaces than it needs.
+		const epoch = /\b(DATA_EPOCH\s*=\s*)1;/u;
 		const found = [];
 		const walk = (dir) => {
 			for (const entry of readdirSync(dir, { withFileTypes: true })) {
 				const full = join(dir, entry.name);
 				if (entry.isDirectory()) walk(full);
-				else if (/\.js$/u.test(entry.name) && /\bDATA_EPOCH = 1;/u.test(readFileSync(full, "utf8"))) found.push(full);
+				else if (/\.js$/u.test(entry.name) && epoch.test(readFileSync(full, "utf8"))) found.push(full);
 			}
 		};
 		walk(join(to, "dist"));
 		walk(join(to, "node_modules", "@namzu", "sdk", "dist", "constants"));
 		assert.ok(found.length >= 2, "the data epoch is found in the bundle and in the engine package");
-		for (const file of found) writeFileSync(file, readFileSync(file, "utf8").replace(/\bDATA_EPOCH = 1;/u, "DATA_EPOCH = 2;"));
+		for (const file of found) writeFileSync(file, readFileSync(file, "utf8").replace(epoch, "$12;"));
 	}
 	if (mode === "extra") writeFileSync(join(to, "ADDED.txt"), "a file the older build did not have\n");
 	if (mode === "noproject") {
@@ -342,7 +344,7 @@ function holdUntilHost(feed, world, engine) {
 /** The scripted conversation with a tool call, on whatever engine the open project runs. */
 async function conversation(w) {
 	await send(w, "please write the file");
-	await w.page.getByRole("button", { name: "Accept", exact: true }).click({ timeout: T });
+	await w.page.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: T });
 	// The tool call's effect on disk is the proof; the closing line shows the turn ended.
 	const out = join(w.cwdOfOpen ?? w.project, "out.txt");
 	await expect.poll(() => existsSync(out), { timeout: T }).toBe(true);
@@ -360,7 +362,7 @@ function secondProject(w) {
 }
 async function openAnotherProject(w, folder) {
 	// Every chosen folder asks "Trust this folder?".
-	await addExistingFolder(w, folder);
+	await addFolderFromSearch(w, folder);
 	await expect(w.page.getByText("What should we work on in project-two?")).toBeVisible({ timeout: T });
 }
 
