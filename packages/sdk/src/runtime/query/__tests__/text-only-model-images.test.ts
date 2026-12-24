@@ -9,6 +9,7 @@ import { withProviderFallback } from '../../../provider/fallback.js'
 import type { SessionId, TenantId } from '../../../types/ids/index.js'
 import {
 	createAssistantMessage,
+	createRuntimeContextMessage,
 	createToolMessage,
 	createUserMessage,
 } from '../../../types/message/index.js'
@@ -190,6 +191,19 @@ describe('a text-only model inside a conversation that holds images', () => {
 		await expect(run(provider, 'beam', undefined, withPicture())).rejects.toMatchObject({
 			code: 'capability_unavailable',
 			message: expect.stringContaining("Model 'beam' does not accept image input"),
+		})
+		expect(provider.requests).toHaveLength(0)
+	})
+
+	it('refuses it all the same when the host put its own context after that message', async () => {
+		const provider = new ModelAwareProvider(new Set(['beam']))
+		const messages = [
+			...history(),
+			createUserMessage('and this one?', [image]),
+			createRuntimeContextMessage('notes.txt says so', 'host-observation'),
+		]
+		await expect(run(provider, 'beam', undefined, messages)).rejects.toMatchObject({
+			code: 'capability_unavailable',
 		})
 		expect(provider.requests).toHaveLength(0)
 	})
