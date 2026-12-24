@@ -14,7 +14,6 @@ import {
 	type TurnExecutionStatus,
 	asSessionId,
 	readSessionLog,
-	turnHolder,
 } from '@namzu/sdk'
 
 import {
@@ -217,33 +216,16 @@ export async function replaySavedChildren(
 /**
  * The turn a child's log holds open with nobody writing it: its process ended
  * before it did. A turn that is running, or paused and waiting for an answer,
- * is not one.
- *
- * A process that was killed gave no lease back. When the holder is provably gone
- * the lease is taken as of its expiry and given back, so the turn reads as cut
- * now, and the agent can be continued now, not minutes later.
+ * is not one. A writer that was killed holds nothing (`isLeaseLive`), so its
+ * turn reads as cut at once.
  */
 export async function unfinishedTurn(child: SavedChild): Promise<string | undefined> {
 	try {
-		const log = new DiskSessionLog({
+		const open = await new DiskSessionLog({
 			sessionId: child.sessionId,
 			file: child.logPath,
 			sessionDir: child.logPath.replace(/\.jsonl$/, ''),
-		})
-		let open = await log.activeTurn()
-		if (open?.state === 'running') {
-			const held = await log.lease()
-			const { holderIsGone } = await import('../../commands/acp-provider-retry.js')
-			if (held && holderIsGone(held.holder, String(open.turnId))) {
-				const lease = await log.claim({
-					holder: turnHolder(child.sessionId),
-					ttlMs: 30_000,
-					now: held.expiresAt,
-				})
-				if (lease) await log.release(lease)
-				open = await log.activeTurn()
-			}
-		}
+		}).activeTurn()
 		return open?.state === 'interrupted' ? String(open.turnId) : undefined
 	} catch {
 		return undefined
