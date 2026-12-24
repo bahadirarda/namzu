@@ -102,8 +102,10 @@ export function queueModifierName(mac: boolean): string {
 }
 
 /**
- * The empty message box's hint. It is one short line that never wraps, so the box stays one line
- * high; while a reply runs it names the queue chord, and `composerPlaceholderTitle` has the rest.
+ * The empty message box's invitation: one short line that never wraps, so the box stays one line
+ * high. Only while a reply runs that takes messages does it name the key that holds one for later;
+ * the other keys are on the send and stop tooltips, and `composerBoxDescription` says to a screen
+ * reader what else the box does.
  */
 export function composerPlaceholder(input: {
 	compact: boolean
@@ -112,8 +114,10 @@ export function composerPlaceholder(input: {
 	/** A waiting message can be taken back with the up arrow. */
 	editableQueued: boolean
 	hasDraft: boolean
-	/** A question waits for the person; the bar says so. */
+	/** A request waits for the person; its card is above the box. */
 	waitingOnPerson?: boolean
+	/** The request that waits is a plan. */
+	planPending?: boolean
 	running: boolean
 	/** Enter reaches the running reply instead of waiting behind it. */
 	liveInputSupported: boolean
@@ -122,17 +126,37 @@ export function composerPlaceholder(input: {
 	slashMenu?: boolean
 }): string {
 	if (input.cliMode) return `Optional first message for ${input.cliLabel} in a terminal`
-	if (input.editableQueued && !input.hasDraft) return 'Press ↑ to edit queued messages'
-	if (input.waitingOnPerson && !input.hasDraft)
-		return input.liveInputSupported
-			? 'Waiting for you. A message here closes the request.'
-			: 'Waiting for you. A message here queues; the request stays open.'
-	if (input.running)
-		return input.liveInputSupported
-			? `${queueModifierName(input.mac)}+Enter to queue`
-			: 'Enter sends after this reply'
+	if (input.planPending && input.liveInputSupported) return 'Tell Namzu what to change'
+	// While a card waits, its keys are the card's, so the queue key is not offered.
+	if (input.running && input.liveInputSupported && !input.waitingOnPerson)
+		return `${queueModifierName(input.mac)}+Enter to queue`
 	if (input.slashMenu) return 'Type / for commands'
 	return input.compact ? 'Send a message' : 'Ask Namzu anything'
+}
+
+/**
+ * What a screen reader hears with the box, beyond its invitation: that a message waits for the
+ * reply to end, what it does to an open request, and how a waiting one is taken back.
+ */
+export function composerBoxDescription(input: {
+	cliMode: boolean
+	editableQueued: boolean
+	hasDraft: boolean
+	waitingOnPerson?: boolean
+	running: boolean
+	liveInputSupported: boolean
+}): string | undefined {
+	if (input.cliMode) return undefined
+	const lines: string[] = []
+	if (input.waitingOnPerson)
+		lines.push(
+			input.liveInputSupported
+				? 'A message here closes the request.'
+				: 'A message here queues; the request stays open.',
+		)
+	else if (input.running && !input.liveInputSupported) lines.push('Enter sends after this reply.')
+	if (input.editableQueued && !input.hasDraft) lines.push('Press ↑ to edit queued messages.')
+	return lines.join(' ') || undefined
 }
 
 /** The full hint, for the box's tooltip, when the short one leaves something out. */

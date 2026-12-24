@@ -255,8 +255,6 @@ export function ComposerQuestion({
 	const ready = answeredCount(draft, items) > 0
 	const label = questionLabel(item, step, total)
 	const hasText = typed && isAnswered(draft, item)
-	// A single choice goes on by itself; the footer is for a multiple choice and for the last question.
-	const showFooter = !typed && (item.multiSelect || last)
 	const otherRow = item.options.length
 	return (
 		<section
@@ -371,30 +369,6 @@ export function ComposerQuestion({
 								</span>
 							</span>
 						)}
-						<div className="question-typed-actions">
-							<button
-								type="button"
-								className="question-skip"
-								data-action="skip"
-								title="Skip · Esc. The agent carries on without an answer."
-								onClick={skip}
-							>
-								Skip
-							</button>
-							<button
-								ref={submit}
-								type="button"
-								className="question-send"
-								data-action={last ? 'submit' : 'next'}
-								aria-label={last ? 'Submit' : 'Next'}
-								title={last ? `Submit · ${submitKey()}` : 'Next question'}
-								data-held={guarding || undefined}
-								disabled={!hasText}
-								onClick={() => (last ? send() : goTo(step + 1))}
-							>
-								{last ? <ArrowUpIcon aria-hidden="true" /> : <ArrowRightIcon aria-hidden="true" />}
-							</button>
-						</div>
 					</div>
 				)}
 				{!typed && (
@@ -468,15 +442,6 @@ export function ComposerQuestion({
 										setDraft((current) => writeOther(current, item, event.target.value))
 									}
 								/>
-								<button
-									type="button"
-									className="question-skip"
-									data-action="skip"
-									title="Skip · Esc. The agent carries on without an answer."
-									onClick={skip}
-								>
-									Skip
-								</button>
 							</div>
 						)}
 					</div>
@@ -486,44 +451,66 @@ export function ComposerQuestion({
 						{preview}
 					</pre>
 				)}
-				{showFooter && (
-					<footer className="approval-footer">
-						<div className="approval-actions">
-							{last ? (
-								<button
-									ref={submit}
-									type="button"
-									className="approval-button"
-									data-action="submit"
-									data-tone="accept"
-									data-held={guarding || undefined}
-									aria-disabled={guarding || !ready || undefined}
-									disabled={!ready}
-									title={`Send your answers · ${submitKey()}`}
-									aria-keyshortcuts="Control+Enter"
-									onClick={send}
-								>
-									Send
-									<span className="approval-key" aria-hidden="true">
-										{submitKey()}
-									</span>
-								</button>
-							) : (
-								<button
-									ref={submit}
-									type="button"
-									className="approval-button"
-									data-action="next"
-									data-tone="accept"
-									title="Next question · Right arrow"
-									onClick={() => goTo(step + 1)}
-								>
-									Next
-								</button>
-							)}
-						</div>
-					</footer>
-				)}
+				<footer className="approval-footer">
+					{/* A single choice goes on by itself, so before the last question only a multiple choice has Next. */}
+					<div className="approval-actions question-actions">
+						<button
+							type="button"
+							className="question-skip"
+							data-action="skip"
+							title="Skip · Esc. The agent carries on without an answer."
+							onClick={skip}
+						>
+							Skip
+						</button>
+						{typed ? (
+							<button
+								ref={submit}
+								type="button"
+								className="question-send"
+								data-action={last ? 'submit' : 'next'}
+								aria-label={last ? 'Submit' : 'Next'}
+								title={last ? `Submit · ${submitKey()}` : 'Next question'}
+								data-held={guarding || undefined}
+								disabled={!hasText}
+								onClick={() => (last ? send() : goTo(step + 1))}
+							>
+								{last ? <ArrowUpIcon aria-hidden="true" /> : <ArrowRightIcon aria-hidden="true" />}
+							</button>
+						) : last ? (
+							<button
+								ref={submit}
+								type="button"
+								className="approval-button"
+								data-action="submit"
+								data-tone="accept"
+								data-held={guarding || undefined}
+								aria-disabled={guarding || !ready || undefined}
+								disabled={!ready}
+								title={`Send your answers · ${submitKey()}`}
+								aria-keyshortcuts="Control+Enter"
+								onClick={send}
+							>
+								Send
+								<span className="approval-key" aria-hidden="true">
+									{submitKey()}
+								</span>
+							</button>
+						) : item.multiSelect ? (
+							<button
+								ref={submit}
+								type="button"
+								className="approval-button"
+								data-action="next"
+								data-tone="accept"
+								title="Next question · Right arrow"
+								onClick={() => goTo(step + 1)}
+							>
+								Next
+							</button>
+						) : null}
+					</div>
+				</footer>
 			</div>
 		</section>
 	)
