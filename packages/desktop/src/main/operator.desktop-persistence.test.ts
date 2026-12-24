@@ -475,3 +475,55 @@ it('seeds the context ring of a reopened conversation from the figure the log ho
 	const calls = await requests(log)
 	expect(calls.some((item) => item.method === 'session/prompt')).toBe(false)
 })
+
+it('shows a stored conversation when a reply starts while its history is being read', async () => {
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'busy-project'
+	const view = {
+		id: 'busy-ui-session',
+		projectId,
+		title: 'Older conversation',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'busy-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	const request = RuntimeClient.prototype.request
+	let release!: () => void
+	const held = new Promise<void>((done) => {
+		release = done
+	})
+	let entered!: () => void
+	const asked = new Promise<void>((done) => {
+		entered = done
+	})
+	let first = true
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/conversations/history' && first) {
+			first = false
+			entered()
+			await held
+		}
+		return request.call(this, method, params, timeout)
+	})
+	const opening = owner.openConversation(projectId, view.id)
+	await asked
+	await owner.send(view.id, 'Sent while it was being read')
+	release()
+	expect((await opening).messages).toContainEqual(
+		expect.objectContaining({ role: 'user', text: 'Sent while it was being read' }),
+	)
+})

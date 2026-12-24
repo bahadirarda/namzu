@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { WorkspaceSessionCache } from './workspace-session-cache.js'
+import {
+	OPENING_ATTEMPTS,
+	OpeningOverflowError,
+	WorkspaceSessionCache,
+	admitOpening,
+} from './workspace-session-cache.js'
 
 interface Metadata {
 	provider: string
@@ -214,5 +219,106 @@ describe('warm conversation metadata admission', () => {
 		expect(cache.mutating('changed')).toBe(false)
 		expect(cache.remember(oldTicket, native)).toBe(false)
 		expect(cache.read('changed', 'project')).toBe(sdk)
+	})
+})
+
+describe('opening while something changes under the read', () => {
+	function opening(projectId: string) {
+		const cache = new WorkspaceSessionCache<Metadata>()
+		cache.synchronizeMembers(['owned'])
+		let elsewhere = false
+		return {
+			cache,
+			leave: () => {
+				elsewhere = true
+			},
+			of: { sessionId: 'owned', projectId, wanted: () => !elsewhere },
+		}
+	}
+
+	it('reads again when the engine of a chat without a project says it is ready mid-opening', async () => {
+		const f = opening('chat')
+		const read = vi.fn(async () => {
+			if (read.mock.calls.length > 1) return sdk
+			f.cache.invalidateProject('chat')
+			return native
+		})
+		expect(await admitOpening(f.cache, f.of, read)).toBe(sdk)
+		expect(f.cache.read('owned', 'chat')).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+
+	it('reads again when the wake of a project engine makes a stored conversation read fail', async () => {
+		const f = opening('project')
+		const read = vi.fn(async () => {
+			if (read.mock.calls.length > 1) return sdk
+			f.cache.invalidateProject('project')
+			throw new Error('answered by the engine that was replaced')
+		})
+		expect(await admitOpening(f.cache, f.of, read)).toBe(sdk)
+		expect(f.cache.read('owned', 'project')).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+
+	it('waits for a changed engine choice before it reads again', async () => {
+		const f = opening('project')
+		const choice = deferred<void>()
+		const read = vi.fn(async () => {
+			if (read.mock.calls.length > 1) return sdk
+			const finish = f.cache.beginMutation('owned')
+			void choice.promise.then(finish)
+			return native
+		})
+		const admission = admitOpening(f.cache, f.of, read)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(read).toHaveBeenCalledTimes(1)
+		choice.resolve()
+		expect(await admission).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+
+	it('stops at the bound, and says which change was in the way', async () => {
+		const f = opening('project')
+		const stale = vi.fn(async () => {
+			f.cache.invalidateProject('project')
+			return native
+		})
+		await expect(admitOpening(f.cache, f.of, stale)).rejects.toThrow('changed while it was opening')
+		expect(stale).toHaveBeenCalledTimes(OPENING_ATTEMPTS)
+		const flooded = vi.fn(async (): Promise<Metadata> => {
+			throw new OpeningOverflowError()
+		})
+		await expect(admitOpening(f.cache, f.of, flooded)).rejects.toThrow('latest history')
+		expect(flooded).toHaveBeenCalledTimes(OPENING_ATTEMPTS)
+		expect(f.cache.read('owned', 'project')).toBeUndefined()
+	})
+
+	it('reports the failure of a current read at once', async () => {
+		const f = opening('project')
+		const read = vi.fn(async (): Promise<Metadata> => {
+			throw new Error('the journal could not be read')
+		})
+		await expect(admitOpening(f.cache, f.of, read)).rejects.toThrow('journal could not be read')
+		expect(read).toHaveBeenCalledTimes(1)
+	})
+
+	it('says nothing and reads no more once the person has gone or the conversation has', async () => {
+		const gone = opening('project')
+		const left = vi.fn(async (): Promise<Metadata> => {
+			gone.cache.invalidateProject('project')
+			gone.leave()
+			throw new Error('nobody is waiting for this')
+		})
+		expect(await admitOpening(gone.cache, gone.of, left)).toBeUndefined()
+		expect(left).toHaveBeenCalledTimes(1)
+
+		const removed = opening('project')
+		const closed = vi.fn(async () => {
+			removed.cache.synchronizeMembers([])
+			return native
+		})
+		expect(await admitOpening(removed.cache, removed.of, closed)).toBeUndefined()
+		expect(closed).toHaveBeenCalledTimes(1)
 	})
 })

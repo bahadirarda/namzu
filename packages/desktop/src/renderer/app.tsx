@@ -614,7 +614,11 @@ import {
 	readWorkspacePresentation,
 	writeWorkspacePresentation,
 } from './workspace-presentation.js'
-import { WorkspaceSessionCache } from './workspace-session-cache.js'
+import {
+	OpeningOverflowError,
+	WorkspaceSessionCache,
+	admitOpening,
+} from './workspace-session-cache.js'
 
 const errorText = plainErrorText
 const conversationIsGone = (error: unknown) =>
@@ -5544,19 +5548,8 @@ export function App({
 				if (generation !== navigation.current) return
 				openingHistory.current = generation
 				const remembered = warmSessions.current.read(view.id, view.projectId)
-				const ticket = warmSessions.current.ticket(view.id, view.projectId)
-				const previousHistory = loadedHistory.current.get(view.id)
-				const retained =
-					previousHistory?.projectId === view.projectId &&
-					previousHistory.connection === ticket.connection
-				const read = {
-					generation,
-					sessionId: view.id,
-					events: [] as DesktopEvent[],
-					characters: 0,
-					overflow: false,
-				}
-				snapshotRead.current = remembered ? null : read
+				let read: NonNullable<typeof snapshotRead.current> | undefined
+				if (remembered) snapshotRead.current = null
 				let shown = false
 				const showConversation = () => {
 					if (shown) return
@@ -5604,90 +5597,112 @@ export function App({
 				try {
 					let status = remembered?.providers
 					if (!remembered) {
-						// Retained messages are a saved display, never admission. Main's
-						// current history and all metadata must still succeed before actions.
-						setRestoringTabs(true)
-						hydratedSession.current = null
-						setProviderOwner('')
-						setHistoryDisplay({
-							sessionId: view.id,
-							saved: retained,
-							refreshing: true,
-							pending: !retained,
-						})
-						showConversation()
-						const readMetadata = () =>
-							Promise.all([
-								api.providers(view.projectId, view.id),
-								api.draft(view.id).then((savedDraft) => {
-									// The owned local draft can be displayed while model readiness
-									// is pending. Publishing it does not enable the composer.
-									if (
-										generation === navigation.current &&
-										(restoring || draftsRef.current[view.id] === undefined)
-									) {
-										draftsRef.current[view.id] = savedDraft
-										setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
+						const admitted = await admitOpening(
+							warmSessions.current,
+							{
+								sessionId: view.id,
+								projectId: view.projectId,
+								wanted: () =>
+									generation === navigation.current &&
+									!removedConversations.current.has(view.id) &&
+									!removedProjects.current.has(view.projectId),
+							},
+							async (ticket, attempt) => {
+								const previousHistory = loadedHistory.current.get(view.id)
+								const retained =
+									previousHistory?.projectId === view.projectId &&
+									previousHistory.connection === ticket.connection
+								const arriving = {
+									generation,
+									sessionId: view.id,
+									events: [] as DesktopEvent[],
+									characters: 0,
+									overflow: false,
+								}
+								read = arriving
+								snapshotRead.current = arriving
+								// Retained messages are a saved display, never admission. Main's
+								// current history and all metadata must still succeed before actions.
+								setRestoringTabs(true)
+								hydratedSession.current = null
+								setProviderOwner('')
+								// A read that starts over keeps what the last one showed, as being read.
+								setHistoryDisplay((current) =>
+									attempt > 1 && current?.sessionId === view.id
+										? { ...current, refreshing: true }
+										: {
+												sessionId: view.id,
+												saved: retained,
+												refreshing: true,
+												pending: !retained,
+											},
+								)
+								showConversation()
+								const readMetadata = () => {
+									// Words put in the box after the stored draft was asked for, carried
+									// from another box, are newer than what was stored.
+									const boxed = draftsRef.current[view.id]
+									return Promise.all([
+										api.providers(view.projectId, view.id),
+										api.draft(view.id).then((savedDraft) => {
+											// The owned local draft can be displayed while model readiness
+											// is pending. Publishing it does not enable the composer.
+											if (
+												generation === navigation.current &&
+												draftsRef.current[view.id] === boxed &&
+												(restoring || boxed === undefined)
+											) {
+												draftsRef.current[view.id] = savedDraft
+												setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
+											}
+										}),
+										savedSettings.refresh(view.id),
+										attached.reload(view.id),
+									])
+								}
+								// A retained session already exists in main. Its independent metadata
+								// can overlap history; first opens wait for main registration.
+								const metadata = retained ? readMetadata() : undefined
+								void metadata?.catch(() => {})
+								const history = await api.openConversation(view.projectId, view.id)
+								if (generation !== navigation.current) return
+								if (arriving.overflow) throw new OpeningOverflowError()
+								const replay = [...arriving.events]
+								if (snapshotRead.current === arriving) snapshotRead.current = null
+								setThreads((all) => {
+									let restored: ThreadState = {
+										...emptyThread(),
+										...history.thread,
+										messages: history.messages,
+										partial: history.partial,
 									}
-									return savedDraft
-								}),
-								savedSettings.refresh(view.id),
-								attached.reload(view.id),
-							])
-						// A retained session already exists in main. Its independent metadata
-						// can overlap history; first opens wait for main registration.
-						const metadata = retained ? readMetadata() : undefined
-						void metadata?.catch(() => {})
-						const history = await api.openConversation(view.projectId, view.id)
-						if (generation !== navigation.current) return
-						if (read.overflow)
-							throw new Error(
-								'This conversation changed while opening. Open it again for its latest history.',
-							)
-						const replay = [...read.events]
-						if (snapshotRead.current === read) snapshotRead.current = null
-						setThreads((all) => {
-							let restored: ThreadState = {
-								...emptyThread(),
-								...history.thread,
-								messages: history.messages,
-								partial: history.partial,
-							}
-							if (!history.thread) {
-								restored = restoreMessages(restored, history.messages)
-								for (const event of replay) restored = applyEvent(restored, event)
-							} else restored = rebase(restored, undefined, replay)
-							return (all[view.id]?.revision ?? 0) > restored.revision
-								? all
-								: { ...all, [view.id]: restored }
-						})
-						loadedHistory.current.set(view.id, {
-							projectId: view.projectId,
-							connection: ticket.connection,
-						})
-						setHistoryDisplay({
-							sessionId: view.id,
-							saved: false,
-							refreshing: false,
-						})
-						showConversation()
-						const [[available, savedDraft]] = await Promise.all([
-							metadata ?? readMetadata(),
-							api.readyConversation?.(view.projectId, view.id),
-						])
-						if (generation !== navigation.current) return
-						status = available
-						if (restoring || draftsRef.current[view.id] === undefined) {
-							draftsRef.current[view.id] = savedDraft
-							setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
-						}
-						if (
-							!warmSessions.current.remember(ticket, {
-								providers: available,
-								modelSettings: new Map(),
-							})
+									if (!history.thread) {
+										restored = restoreMessages(restored, history.messages)
+										for (const event of replay) restored = applyEvent(restored, event)
+									} else restored = rebase(restored, undefined, replay)
+									return (all[view.id]?.revision ?? 0) > restored.revision
+										? all
+										: { ...all, [view.id]: restored }
+								})
+								loadedHistory.current.set(view.id, {
+									projectId: view.projectId,
+									connection: ticket.connection,
+								})
+								setHistoryDisplay({
+									sessionId: view.id,
+									saved: false,
+									refreshing: false,
+								})
+								showConversation()
+								const [[available]] = await Promise.all([
+									metadata ?? readMetadata(),
+									api.readyConversation?.(view.projectId, view.id),
+								])
+								return { providers: available, modelSettings: new Map() }
+							},
 						)
-							throw new Error('This conversation changed while it was opening. Try again.')
+						if (!admitted) return
+						status = admitted.providers
 					}
 					if (!status) return
 					hydratedSession.current = view.id
@@ -5710,7 +5725,7 @@ export function App({
 						throw failure
 					}
 				} finally {
-					if (snapshotRead.current === read) snapshotRead.current = null
+					if (read && snapshotRead.current === read) snapshotRead.current = null
 					if (openingHistory.current === generation) openingHistory.current = null
 				}
 			})()

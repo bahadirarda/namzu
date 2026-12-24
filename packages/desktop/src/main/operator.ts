@@ -10066,7 +10066,19 @@ export class Operator {
 				thread: { ...record.projection, turnLedger: record.turn.snapshot() },
 			}
 		}
-		await this.restoreConversationHistory(existing)
+		const executionRevision = existing.executionRevision ?? 0
+		try {
+			await this.restoreConversationHistory(existing)
+		} catch (error) {
+			// A reply that started meanwhile reads the history itself before it draws on it, so
+			// the conversation can still be shown: wait for that read.
+			if (
+				(existing.executionRevision ?? 0) === executionRevision ||
+				(existing.needsHistory && !existing.historyRead)
+			)
+				throw error
+			await this.restoreConversationHistory(existing, true)
+		}
 		this.assertConversationAvailable(sessionId)
 		this.attachmentPreviews.touch(sessionId)
 		this.trackBackgroundWork(sessionId)
