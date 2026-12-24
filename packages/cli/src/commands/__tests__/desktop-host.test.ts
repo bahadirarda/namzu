@@ -18,6 +18,7 @@ import {
 	ACPServer,
 	DiskSessionLog,
 	DiskTaskStore,
+	FileTaskStore,
 	type HarnessAdapter,
 	HostCommandRegistry,
 	type MCPJsonRpcMessage,
@@ -57,6 +58,7 @@ import {
 import * as sessionStorage from '../../integrations/sessions/store.js'
 import { namzuHomePath } from '../../integrations/state/home.js'
 import { LogWriter } from '../../integrations/subagents/__fixtures__/session-logs.js'
+import { teamNameFor } from '../../integrations/teams/runner.js'
 import { threadBrief } from '../../integrations/threads/prompt.js'
 import { claimPalConversation } from '../../pals/conversations.js'
 import * as palConversations from '../../pals/conversations.js'
@@ -167,6 +169,43 @@ it('authorizes and reads tasks through the same state if the application home ch
 		expect(opened).toHaveBeenCalledTimes(1)
 	} finally {
 		vi.stubEnv('NAMZU_HOME', state.root)
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('reads the plan from the team list a conversation with teammates on writes it to', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		vi.setSystemTime(new Date('2026-11-01T10:00:00Z'))
+		const team = new FileTaskStore({
+			listId: teamNameFor(sessionId),
+			rootDir: join(state.root, 'tasks'),
+		})
+		const planned = await team.create({
+			sessionId,
+			turnId: generateTurnId(),
+			subject: 'Planned with teammates on',
+		})
+		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
+			tasks: [expect.objectContaining({ taskId: planned.id, status: 'pending' })],
+		})
+		// A later plan in the conversation's own folder (teammates turned off since) is the plan.
+		vi.setSystemTime(new Date('2026-11-01T11:00:00Z'))
+		const own = await new DiskTaskStore({
+			paths: state.paths,
+			session: { sessionId },
+			tenantId: state.tenantId,
+		}).create({ sessionId, turnId: generateTurnId(), subject: 'Planned alone, later' })
+		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
+			tasks: [expect.objectContaining({ taskId: own.id })],
+		})
+	} finally {
+		vi.useRealTimers()
 		closeSessions(state)
 		await owner.close()
 	}

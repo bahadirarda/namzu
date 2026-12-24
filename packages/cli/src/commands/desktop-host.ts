@@ -10,7 +10,6 @@ import {
 	type AcpTurnFailure,
 	type AssistantTextPart,
 	type Citation,
-	DiskTaskStore,
 	EDIT_COMPACTION_STRATEGY,
 	type MessageId,
 	type PalComputerInput,
@@ -109,6 +108,7 @@ import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
+import { readConversationTasks } from '../integrations/teams/conversation-tasks.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { linkedThreadSession } from '../integrations/threads/link.js'
 import {
@@ -3919,27 +3919,25 @@ export function createDesktopHostExtensions(
 		'namzu/tasks/list': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				const store = new DiskTaskStore({
-					paths: state.paths,
-					session: { sessionId: id },
-					tenantId: state.tenantId,
-				})
-				let records: Awaited<ReturnType<DiskTaskStore['listStrict']>>
+				let records: Awaited<ReturnType<typeof readConversationTasks>>
 				try {
-					records = await store.listStrict({ sessionId: id })
+					records = await readConversationTasks({
+						root: state.root,
+						paths: state.paths,
+						tenantId: state.tenantId,
+						sessionId: id,
+					})
 				} catch {
 					throw new Error('Task list unavailable; its records could not be read completely.')
 				}
-				const tasks = records
-					.filter((task) => task.sessionId === id && task.tenantId === state.tenantId)
-					.map((task) => ({
-						taskId: task.id,
-						subject: task.subject,
-						status: task.status,
-						blockedBy: [...task.blockedBy],
-						...(task.owner === undefined ? {} : { owner: task.owner }),
-						...(task.activeForm ? { activeForm: task.activeForm } : {}),
-					}))
+				const tasks = records.map((task) => ({
+					taskId: task.id,
+					subject: task.subject,
+					status: task.status,
+					blockedBy: [...task.blockedBy],
+					...(task.owner === undefined ? {} : { owner: task.owner }),
+					...(task.activeForm ? { activeForm: task.activeForm } : {}),
+				}))
 				return { tasks }
 			})
 		},
