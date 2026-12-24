@@ -3532,43 +3532,56 @@ private func requireNoSecureInput(_ keyboard: pid_t, exclude: [pid_t]) throws {
 }
 
 /// The checks that follow the lookup of the target, which an app can be slow to answer: what can have changed while
-/// it did, read from the system only. The request's own deadline counts, so that a slow app is not refused. While
-/// this input's modifiers are down (`holding`) they are not read as the person's.
-private func liveInputStill(_ request: LiveInputRequest, keyboard: pid_t, since mark: PersonMark)
-    -> (_ holding: Bool) throws -> Void {
+/// it did, read from the system only. The request's own deadline counts, so that a slow app is not refused, until
+/// the input is `underWay`. While this input's modifiers are down (`holding`) they are not read as the person's.
+private func liveInputStill(_ request: LiveInputRequest, keyboard: pid_t, since mark: PersonMark,
+                            underWay: @escaping () -> Bool = { false }) -> (_ holding: Bool) throws -> Void {
     return { holding in
         try inputOwner.requireGoing()
         try requireNoSecureInput(keyboard, exclude: request.exclude)
-        guard mark.escapes == escapeWatcher.count, liveActionRevision() == mark.actions,
-              holding || (inputClearForPress() && !personHoldsKey())
-        else { throw visualFailure("visual_input") }
-        guard Date().timeIntervalSince1970 * 1000 < request.expires else { throw visualFailure("visual_frame") }
+        guard mark.escapes == escapeWatcher.count, liveActionRevision() == mark.actions else {
+            throw visualFailure("visual_input")
+        }
+        guard holding || (inputClearForPress() && !personHoldsKey()) else {
+            throw visualFailure(sessionOnConsole() ? "visual_input" : "visual_locked")
+        }
+        guard underWay() || Date().timeIntervalSince1970 * 1000 < request.expires else {
+            throw visualFailure("visual_frame")
+        }
     }
 }
 
 /// Checks shared by the live inputs. The person's own key, button or wheel input, now or a moment ago, an Escape
-/// or a held key stops one. The deadline is short. `keyboard` is the process that a key or text goes to: a secure
-/// field there, such as a password, stops it with a cause of its own, so that nobody is told the person is typing.
-/// Secure input guards the keyboard alone, so a click, drag or wheel input does not ask about it.
-private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil,
-                            since: PersonMark? = nil) throws -> () throws -> Void {
+/// or a held key stops one. The deadline is short, and it is one for starting: an input that is `underWay`, as a
+/// text whose first character is out, is not cut by time, which would leave it half done. `keyboard` is the process
+/// that a key or text goes to: a secure field there, such as a password, stops it with a cause of its own, so that
+/// nobody is told the person is typing. Secure input guards the keyboard alone, so a click, drag or wheel input does
+/// not ask about it.
+private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil, since: PersonMark? = nil,
+                            underWay: @escaping () -> Bool = { false }) throws -> () throws -> Void {
     let remaining = request.expires / 1000 - Date().timeIntervalSince1970
     guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
     try requireAccessibility()
     let mark = since ?? personMarkNow()
     let actions = mark.actions, escapes = mark.escapes
     let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
+    let untouched = { mark.escapes == escapeWatcher.count && liveActionRevision() == mark.actions }
+    let inTime = { underWay() || Date().timeIntervalSince1970 * 1000 < request.expires }
     // The same baseline is asked again under the owner's lock, after whatever a check waited for.
-    inputOwner.accepted {
-        mark.escapes == escapeWatcher.count && liveActionRevision() == mark.actions
-            && Date().timeIntervalSince1970 * 1000 < request.expires
-    }
+    inputOwner.accepted { untouched() && inTime() }
     return {
+        // Out of time and nothing else: said as that, since the owner's gate knows one word for both.
+        guard inTime() || !untouched() else { throw visualFailure("visual_frame") }
         try inputOwner.requireGoing()
         if let keyboard { try requireNoSecureInput(keyboard, exclude: request.exclude) }
-        guard liveActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle),
-              inputClearForPress(), !personHoldsKey() else { throw visualFailure("visual_input") }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+        guard liveActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle) else {
+            throw visualFailure("visual_input")
+        }
+        // A locked screen, or a session that left the console, is not the person's input.
+        guard inputClearForPress(), !personHoldsKey() else {
+            throw visualFailure(sessionOnConsole() ? "visual_input" : "visual_locked")
+        }
+        guard underWay() || ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
 }
 
@@ -3896,9 +3909,11 @@ private func liveScrollReply(_ req: Json) throws -> Json {
 /// carries the character itself, so that every layout and language types the same. Where the selected layout has a
 /// key for it, the event names that key and the shift or option it needs, which go down before it and come up after
 /// it, so that an app that reads keys gets them too. Any other character goes with key code 0. The checks of a live key run
-/// before each character, and a secure field, such as a password, refuses it. The reply counts the UTF-16
-/// units that went out, so a stop partway is never reported as nothing sent. With `app`, the window must also
-/// belong to the app of that name, compared as a draft compares it, or nothing is typed.
+/// before each character, and a secure field, such as a password, refuses it. Once the first character is out,
+/// typing follows the active field of the same window and has no time limit of its own. The reply counts the UTF-16
+/// units that went out, so a stop partway is never reported as nothing sent, and names in `stopped` the check that
+/// made it. With `app`, the window must also belong to the app of that name, compared as a draft compares it, or
+/// nothing is typed.
 private func liveTextReply(_ req: Json) throws -> Json {
     func integer(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
@@ -3925,22 +3940,26 @@ private func liveTextReply(_ req: Json) throws -> Json {
     let legacy = version != liveKeyboardVersion
     let mark = personMarkNow()
     if let chosen = request.chosen, chosen != personActionRevision() { throw visualFailure("visual_input") }
-    var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
-    let still = liveInputStill(request, keyboard: pid, since: mark)
+    var sent = 0
+    let underWay = { sent > 0 }
+    var inputs = try liveInputGuard(request, keyboard: pid, since: mark, underWay: underWay)
+    let still = liveInputStill(request, keyboard: pid, since: mark, underWay: underWay)
     if take, pid != getpid(), !exclude.contains(pid) {
         try inputs()
         try takeKeyboard(id, pid, passing: exclude, legacy: legacy, unchanged: inputs)
         // Nothing from the person since the request came in, also while the window came forward. A slow app may use
         // up the first deadline: what goes out now has a deadline of its own, within the request's.
-        inputs = try liveInputGuard(request, keyboard: pid, since: mark)
+        inputs = try liveInputGuard(request, keyboard: pid, since: mark, underWay: underWay)
         try inputs()
     }
     /// The person first, then the target, and then what can have changed while the app answered for it.
     var held: TypingTarget?
+    var replaces = false
     func check() throws -> KeyTarget {
         try inputs()
-        // The window and the control that had the keyboard before the first character.
-        guard held?.stands() != false else { throw visualFailure("visual_owner") }
+        // Text that takes the place of a selection starts only in the control it was made in. Otherwise it follows
+        // the active field of the same window, never into a password field.
+        if let held, !(replaces && sent == 0 ? held.stands() : held.follows()) { throw visualFailure("visual_owner") }
         let target = try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
         try still(false)
         try target.require()
@@ -3952,6 +3971,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
     // Text that takes the place of a selection goes only where it was made.
     let chosen = continues ? nil : liveSelection.target()
     if let chosen, chosen.pid != pid { throw visualFailure("visual_owner") }
+    replaces = chosen != nil
     held = (continues ? liveTypingMemory.target(for: pid) : chosen) ?? TypingTarget(pid)
     let aim = try check()
     // A window's app never changes, so once before the first character is enough.
@@ -3966,7 +3986,12 @@ private func liveTextReply(_ req: Json) throws -> Json {
         let mask = flagsOf(key.flags)
         return key.option || systemHotKeys.contains { isHotKey($0, key.code, mask) } ? nil : key
     }
-    var sent = 0
+    /// Why a key could not go down: what the checks say now, else the event itself.
+    func refusal() -> String {
+        do { _ = try check() } catch { return (error as? HelperError)?.code ?? "visual_event" }
+        return "visual_event"
+    }
+    var stopped: String?
     for character in text {
         let units = Array(String(character).utf16)
         let key = keyFor(String(character))
@@ -3976,6 +4001,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
         let needed = flagsOf(key?.flags ?? [])
         guard events.count == 2, let chord = modifierKeys(needed, held: inputOwner.sessionFlags.intersection(needed)) else {
             if sent == 0 { throw visualFailure("visual_event") }
+            stopped = "visual_event"
             break
         }
         // A keypad key carries flags of its own.
@@ -3991,6 +4017,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
         // take the keyboard while the window stays the focused one.
         do { guard try check() == aim else { throw visualFailure("visual_owner") } } catch {
             if sent == 0 { throw error }
+            stopped = (error as? HelperError)?.code
             break
         }
         var pressed: [CGEvent] = []
@@ -4013,14 +4040,18 @@ private func liveTextReply(_ req: Json) throws -> Json {
         }
         if aim.route == .system, !chord.keys.isEmpty { awaitReleased(code) }
         guard whole else {
-            if sent == 0 { throw visualFailure("visual_event") }
+            let why = refusal()
+            if sent == 0 { throw visualFailure(why) }
+            stopped = why
             break
         }
         sent += units.count
     }
     liveTypingMemory.keep(held)
     liveSelection.keep(nil)
-    return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
+    var reply: Json = ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
+    if let stopped { reply["stopped"] = stopped }
+    return reply
 }
 
 /// One click at a point for the window a person sees there, for `computer.click`: no control name
@@ -5154,6 +5185,14 @@ struct TypingTarget {
         if let window, focusedWindowId(pid: pid) != window { return false }
         if let field, let now = TypingTarget.focused(pid), !CFEqual(now, field) { return false }
         return true
+    }
+
+    /// Whether text that is going out can go on: the app's keyboard is in the same window, and where it moved to
+    /// another control, that is not a password field. A page or a form moves it on its own as text arrives.
+    func follows() -> Bool {
+        if let window, focusedWindowId(pid: pid) != window { return false }
+        guard let field, let now = TypingTarget.focused(pid), !CFEqual(now, field) else { return true }
+        return cfString(attr(now, "AXSubrole")) != "AXSecureTextField"
     }
 }
 
