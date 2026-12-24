@@ -517,7 +517,9 @@ export class ControlBarVoiceController {
 	}
 
 	resetFeedback() {
-		this.current?.feedback?.reset()
+		// Only a shared screen shows what was heard. Without one it is kept for a mute, and a reply
+		// or a result on the bar does not write it down.
+		if (this.current?.shareScreen) this.current.feedback?.reset()
 	}
 
 	cancel = (): void => this.end('endCancel')
