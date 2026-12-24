@@ -20,6 +20,38 @@ export function rowBeside(from: number, key: string, count: number): number | un
 	return step && from >= 0 && to >= 0 && to < count ? to : undefined
 }
 
+/** The rows as they were last numbered, and the one Tab stopped at. */
+export type NumberedRows = { rows: Element[]; stop: number }
+
+/** Numbers `all`, writing only what differs from `before`: a transcript draws far more often than
+ * its messages change. */
+export function numberRows(all: Element[], stop: number, before: NumberedRows): NumberedRows {
+	const same =
+		before.rows.length === all.length && all.every((row, index) => row === before.rows[index])
+	// The same rows in the same places: only the one Tab stops at can have changed.
+	if (same) {
+		if (before.stop !== stop) {
+			all[before.stop]?.setAttribute('tabindex', '-1')
+			all[stop]?.setAttribute('tabindex', '0')
+		}
+	} else
+		all.forEach((row, index) => {
+			row.setAttribute('role', 'article')
+			row.setAttribute('aria-posinset', String(index + 1))
+			row.setAttribute('aria-setsize', String(all.length))
+			row.setAttribute('tabindex', index === stop ? '0' : '-1')
+		})
+	return { rows: all, stop }
+}
+
+/** Takes the keyboard from message `row` to `next`, and the reading with it. */
+export function moveToRow(row: Element, next: HTMLElement) {
+	// Said first, so neither the following nor a saved place moves the row away again.
+	row.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
+	next.focus({ preventScroll: true })
+	next.scrollIntoView({ block: 'nearest' })
+}
+
 /**
  * Makes each message of a conversation a numbered article the keyboard can move between: Tab stops
  * at one of them, and Up and Down go to its neighbour while a message itself has the focus. Keys
@@ -29,27 +61,11 @@ export function rowBeside(from: number, key: string, count: number): number | un
 export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: boolean) {
 	const held = useRef<Element | null>(null)
 	const rows = () => [...(ref.current?.parentElement?.querySelectorAll(messageRows) ?? [])]
-	const numbered = useRef<{ rows: Element[]; stop: number }>({ rows: [], stop: -1 })
+	const numbered = useRef<NumberedRows>({ rows: [], stop: -1 })
 	const number = () => {
 		const all = rows()
 		const stop = tabStop(all.length, held.current ? all.indexOf(held.current) : -1)
-		const before = numbered.current
-		const same =
-			before.rows.length === all.length && all.every((row, index) => row === before.rows[index])
-		numbered.current = { rows: all, stop }
-		// The same rows in the same places: only the one Tab stops at can have changed.
-		if (same) {
-			if (before.stop === stop) return
-			all[before.stop]?.setAttribute('tabindex', '-1')
-			all[stop]?.setAttribute('tabindex', '0')
-			return
-		}
-		all.forEach((row, index) => {
-			row.setAttribute('role', 'article')
-			row.setAttribute('aria-posinset', String(index + 1))
-			row.setAttribute('aria-setsize', String(all.length))
-			row.setAttribute('tabindex', index === stop ? '0' : '-1')
-		})
+		numbered.current = numberRows(all, stop, numbered.current)
 	}
 	const latest = useRef({ rows, number })
 	latest.current = { rows, number }
@@ -82,10 +98,7 @@ export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: bool
 			const next = to === undefined ? undefined : all[to]
 			if (!(next instanceof HTMLElement)) return
 			event.preventDefault()
-			// Said first, so neither the following nor a saved place moves the row away again.
-			row.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
-			next.focus({ preventScroll: true })
-			next.scrollIntoView({ block: 'nearest' })
+			moveToRow(row, next)
 		}
 		node.addEventListener('focusin', onFocus)
 		node.addEventListener('focusout', leave)
