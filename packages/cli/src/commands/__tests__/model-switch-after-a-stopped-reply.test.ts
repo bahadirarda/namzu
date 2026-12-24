@@ -262,12 +262,22 @@ describe.skipIf(!existsSync(BIN) || process.platform === 'win32')(
 			})
 			// The service answers again.
 			if (messagesWire) messagesWire.script = [{ text: 'Back again.' }]
+			// A reply's requests carry the tools; the one that names the conversation carries none.
+			const replies = () => (messagesWire?.requests ?? []).filter((r: any) => r.tools?.length)
+			const asked = replies().length
+			const elsewhere = chatWire?.requests.length
 			const repeated = await second.request('namzu/sessions/retry', {
 				sessionId,
 				turnId: retry?.turnId,
 				checkpointId: retry?.checkpointId,
 			})
 			expect(repeated.stopReason).toBe('end_turn')
+			// Once, to the same service and model, with the words that were written.
+			expect(replies()).toHaveLength(asked + 1)
+			expect(chatWire?.requests.length).toBe(elsewhere)
+			const sent = replies().at(-1) as Record<string, any>
+			expect(sent.model).toBe('claude-sonnet-5-5')
+			expect(lastText(sent)).toMatch(/^\[Sent at \d\d:\d\d, UTC[+-]\d\d:\d\d[^\]]*\]\nhello there$/)
 		}, 60_000)
 	},
 )
