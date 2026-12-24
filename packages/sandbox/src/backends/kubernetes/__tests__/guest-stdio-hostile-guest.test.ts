@@ -37,8 +37,14 @@ afterEach(async () => {
 	server = undefined
 })
 
-/** A guest that advertises guest-stdio and, for `stdio`, plays `script` after `ready`. */
-async function hostileGuest(script: (socket: Socket) => void): Promise<KubernetesAgentTransport> {
+/**
+ * A guest that advertises guest-stdio and, for `stdio`, plays `script` after `ready`.
+ * Bytes in `withReady` go out in the same write as `ready`.
+ */
+async function hostileGuest(
+	script: (socket: Socket) => void,
+	withReady: Buffer = Buffer.alloc(0),
+): Promise<KubernetesAgentTransport> {
 	server = createServer((socket) => {
 		open.add(socket)
 		socket.on('error', () => {})
@@ -51,7 +57,7 @@ async function hostileGuest(script: (socket: Socket) => void): Promise<Kubernete
 				if (request.op === 'healthz') {
 					socket.end(encodeFrame(JSON.stringify({ ok: true, features: ['guest-stdio'] })))
 				} else if (request.op === 'stdio') {
-					socket.write(encodeFrame(JSON.stringify({ type: 'ready' })))
+					socket.write(Buffer.concat([encodeFrame(JSON.stringify({ type: 'ready' })), withReady]))
 					script(socket)
 				}
 			}
@@ -111,9 +117,9 @@ describe('a guest that misbehaves on the wire', () => {
 	})
 
 	it('fails the open itself when the oversized frame arrives with ready', async () => {
-		const transport = await hostileGuest((socket) => {
-			socket.write(Buffer.from('7fffffff\n{"type":"data"', 'ascii'))
-		})
+		// One write: two could reach the host in two reads, and the open would
+		// then resolve before the oversized frame was seen.
+		const transport = await hostileGuest(() => {}, Buffer.from('7fffffff\n{"type":"data"', 'ascii'))
 		await expect(openKubernetesGuestStdio(hostFor(transport), 'x', [])).rejects.toThrow(
 			/byte limit/,
 		)
