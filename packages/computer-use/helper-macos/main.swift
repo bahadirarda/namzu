@@ -9972,7 +9972,10 @@ func testExactPointMode() {
     // The button of a sheet: window 7 is the sheet, window 8 is the one it is attached to.
     precondition(owns(7, 8) && owns(nil, 8, top: 7) && !owns(nil, 7, top: 8))
     // Web content that an app draws in a hidden window of its own.
-    precondition(owns(8, 7, top: 7) && owns(8, 7, false, top: 7) && !owns(7, 7, top: 8))
+    precondition(owns(8, 7, top: 7) && owns(8, 7, false, top: 7))
+    // A popover's controls are drawn in the pressed window and name the one that opened it at the top. A control
+    // drawn in neither of the two is still another window's.
+    precondition(owns(7, 7, top: 8) && owns(7, nil, false, top: 8) && !owns(9, 7, top: 8))
 
     precondition(sameLabel("  Open\u{a0} File ", "open file") && sameLabel("Cafe\u{301}", "CAF\u{e9}"))
     precondition(!sameLabel("Open File", "Open") && !sameLabel("OpenFile", "Open File") && !sameLabel(" ", " "))

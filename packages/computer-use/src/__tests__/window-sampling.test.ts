@@ -167,7 +167,7 @@ describe('macOS latest-frame sampling', () => {
 		intervene?.()
 		expect(onIntervention).toHaveBeenCalledOnce()
 		expect(host.interventionRevision).toBe(1)
-		await expect(host.captureWindow('7')).rejects.toThrow('user took control')
+		await expect(host.captureWindow('7')).rejects.toThrow('pressed Escape')
 		expect(capture).toHaveBeenCalledOnce()
 		await vi.advanceTimersByTimeAsync(1_500)
 		expect(sample).not.toHaveBeenCalled()

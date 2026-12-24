@@ -112,14 +112,20 @@ describe('live panel display geometry', () => {
 		const geometry = { width: 3360, height: 2100, scaleFactor: 2 }
 		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
 		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
-		expect(list).toHaveBeenCalledTimes(1)
+		// The adapter keeps nothing of its own: the helper's client holds what the helper announced.
+		expect(list).toHaveBeenCalledTimes(2)
 		expect(spawn.commands).toEqual([])
 	})
-	it('keeps ordinary Computer Use on its existing geometry path', async () => {
+	it('gives ordinary Computer Use the display of the helper too, not the system report', async () => {
 		const { ax, list } = helper()
+		list.mockResolvedValue([primary])
 		const adapter = await DarwinAdapter.create({ ax })
-		await expect(adapter.getDisplayGeometry()).resolves.toMatchObject({ width: 2880 })
-		expect(list).not.toHaveBeenCalled()
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual({
+			width: 3360,
+			height: 2100,
+			scaleFactor: 2,
+		})
+		expect(spawn.commands).toEqual([])
 	})
 	it.each(['missing', 'duplicate', 'invalid', 'unsupported'])(
 		'falls back on %s geometry',

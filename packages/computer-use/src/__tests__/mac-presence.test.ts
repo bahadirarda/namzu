@@ -230,7 +230,7 @@ describe('a press or an input on a Mac waits for the person', () => {
 })
 
 describe('the helper source', () => {
-	it('answers presence from the system counters without an event tap', () => {
+	it('answers presence from the system counters and taps keys only to listen, for live voice', () => {
 		const source = readFileSync(
 			join(dirname(fileURLToPath(import.meta.url)), '../../helper-macos/main.swift'),
 			'utf8',
@@ -238,6 +238,10 @@ describe('the helper source', () => {
 		expect(source).toContain('case "presence": return presenceReply()')
 		expect(source).toContain('secondsSinceLastEventType(.hidSystemState')
 		expect(source).toContain('CGEventSource.keyState(.combinedSessionState')
-		expect(source).not.toContain('CGEvent.tapCreate')
+		// One tap, which cannot change or hold back what it sees, and only a live voice command starts it.
+		expect(source.match(/CGEvent\.tapCreate\([^)]*\)?/g)).toHaveLength(1)
+		expect(source).toMatch(/CGEvent\.tapCreate\([^\n]*options: \.listenOnly,/)
+		expect(source.match(/keyListener\.live\(\)/g)).toHaveLength(1)
+		expect(source).toMatch(/liveVoiceCommands\.contains\(cmd\)[^\n]*keyListener\.live\(\)/)
 	})
 })

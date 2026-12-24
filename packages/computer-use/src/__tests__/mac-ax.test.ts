@@ -18,7 +18,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock(import('node:fs'), async (importOriginal) => {
 	const fs = await importOriginal()
@@ -68,6 +68,7 @@ import {
 	type MacPointerPreview,
 } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
+import { ComputerUseOffError } from '../errors.js'
 import {
 	focusMacDraftAtPoint,
 	prepareMacClearDraft,
@@ -76,6 +77,7 @@ import {
 	readMacHelperPermissions,
 } from '../index.js'
 import type { LiveButton, LiveInput, LiveModifier } from '../live-input.js'
+import { PERSON_USED_TEXT } from '../presence/notice.js'
 import { inCallScope } from '../util/call-scope.js'
 import * as spawn from '../util/spawn.js'
 import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
@@ -89,7 +91,15 @@ class ScriptedHelper implements A11yProcess {
 	/** Requests of these commands wait for `answer`, as a helper still busy with them would. */
 	private readonly held = new Map<string, Record<string, unknown>[]>()
 	private readonly arrivals = new Map<string, (request: Record<string, unknown>) => void>()
-	constructor(private readonly handlers: Record<string, Handler>) {}
+	constructor(
+		private readonly handlers: Record<string, Handler>,
+		/** What the greeting says besides hello. */
+		private readonly greeted: Record<string, unknown> = {},
+	) {}
+	/** A line with no id: what the helper says of itself. */
+	say(message: Record<string, unknown>): void {
+		this.line?.(JSON.stringify(message))
+	}
 	hold(cmd: string): void {
 		this.held.set(cmd, [])
 	}
@@ -141,7 +151,7 @@ class ScriptedHelper implements A11yProcess {
 	}
 	onLine(handler: (line: string) => void): void {
 		this.line = handler
-		queueMicrotask(() => handler(JSON.stringify({ ok: true, hello: true, version: 1 })))
+		queueMicrotask(() => this.say({ ok: true, hello: true, version: 1, ...this.greeted }))
 	}
 	disconnect?: () => void
 	onExit(handler: () => void): void {
@@ -299,7 +309,14 @@ describe('verified macOS helper connection', () => {
 					return true
 				})
 				Object.assign(receipt, { value: 'private' })
-				await expect(run()).resolves.toEqual({ ...point, ...summary, pressed: press })
+				await expect(run()).resolves.toEqual({
+					...point,
+					...summary,
+					pressed: press,
+					// The window the check verified: the text goes to no other.
+					hwnd: target.hwnd,
+					pid: target.pid,
+				})
 				expect(socket).toHaveBeenCalledOnce()
 				expect(preview).toHaveBeenCalledTimes(press ? 1 : 0)
 				expect(helper.asked).toEqual([
@@ -320,6 +337,8 @@ describe('verified macOS helper connection', () => {
 				y: target.y,
 				pressed: false,
 				review: true,
+				hwnd: target.hwnd,
+				pid: target.pid,
 			})
 		})
 
@@ -722,8 +741,14 @@ describe('verified macOS helper connection', () => {
 				expect.any(Object),
 			)
 			expect(helper.asked.filter((r) => r.cmd === 'focus')).toEqual([
-				{ id: expect.any(Number), cmd: 'focus', hwnd: target.hwnd },
-				{ id: expect.any(Number), cmd: 'focus', hwnd: target.hwnd, verifyOnly: true },
+				{ id: expect.any(Number), cmd: 'focus', hwnd: target.hwnd, token: expect.any(Number) },
+				{
+					id: expect.any(Number),
+					cmd: 'focus',
+					hwnd: target.hwnd,
+					verifyOnly: true,
+					token: expect.any(Number),
+				},
 			])
 			expect(helper.asked.at(-1)).toEqual({
 				id: expect.any(Number),
@@ -1336,7 +1361,7 @@ describe('live keys and wheel input from a voice session', () => {
 		// One character is left to the helper, which finds it on the layout selected when it presses.
 		expect(sent('live_key')).toEqual([
 			expect.objectContaining({
-				version: 1,
+				version: 3,
 				hwnd: 501,
 				pid: 42,
 				character: 't',
@@ -1437,9 +1462,9 @@ describe('live keys and wheel input from a voice session', () => {
 		[
 			'an app that takes no keys',
 			() => key({ refuseApp: (app: string) => app === 'Notes' }),
-			'owner',
+			'app_keys',
 		],
-		['no answer on which apps take keys', () => key({ refuseApp: undefined }), 'owner'],
+		['no answer on which apps take keys', () => key({ refuseApp: undefined }), 'app_keys'],
 		['an unknown key', () => key({ key: 'warp' }), 'key'],
 		['two characters', () => key({ key: 'ab' }), 'key'],
 		['a control character', () => key({ key: '\n' }), 'key'],
@@ -1472,100 +1497,41 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'uncertain' })
 	})
 
+	// Input held up by the person was aimed before they used the computer. It is not waited for and sent
+	// afterwards: one refusal, and whoever asked looks again.
 	describe("while the person's own key, button or wheel is in use", () => {
 		const inUse = () => {
 			throw Object.assign(new Error('no'), { code: 'visual_input' })
 		}
-		// The clock stands still, so that only the helper's answers decide.
-		beforeEach(() => {
-			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
-			onTestFinished(() => clock.mockRestore())
-		})
-		/** Refused once for the person, who is still busy for one more look. */
+		/** Refused for the person the first time only: a second try would go out. */
 		const busyOnce = (then: Handler): Handler => {
 			let asked = 0
 			return (call) => (asked++ ? then(call) : inUse())
 		}
-		const doneSoon = (): Handler => {
-			let looks = 0
-			return () => ({ acting: looks++ < 1, escaped: false })
-		}
-
-		it('waits until they are done, then sends the input once', async () => {
-			const { computer, sent } = await prepare({
-				live_key: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
-				live_person: doneSoon(),
-			})
-			expect(await computer.liveInput(key(), signal())).toEqual({ status: 'sent' })
-			expect(sent('live_person')).toHaveLength(2)
-			expect(sent('live_key')).toHaveLength(2)
-		})
-
-		it('never sends it to another window than the one it was for', async () => {
-			let id = 501
-			const { computer, sent } = await prepare({
-				presence: () => ({ idleMs: 5000, escapes: 0, front: { ...front, windowId: id } }),
-				live_key: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
-				live_person: () => {
-					id = 777
-					return { acting: false, escaped: false }
-				},
-			})
-			expect(await computer.liveInput(key(), signal())).toEqual({
-				status: 'refused',
-				cause: 'visual_owner',
-			})
-			expect(sent('live_key')).toHaveLength(1)
-		})
+		const done = () => ({ acting: false, escaped: false })
 
 		it.each([
-			['Escape was pressed', { acting: false, escaped: true }],
-			['the answer cannot be read', {}],
-		])('sends nothing when %s', async (_, reply) => {
-			const { computer, sent } = await prepare({ live_key: inUse, live_person: () => reply })
-			expect(await computer.liveInput(key(), signal())).toEqual({
+			['a key', 'live_key', () => key()],
+			['text', 'live_text', () => text()],
+		])('refuses %s once and never sends it later', async (_, cmd, input) => {
+			const { computer, sent } = await prepare({
+				[cmd]: busyOnce(({ hwnd }) => ({ done: true, typed: 1, hwnd })),
+				live_person: done,
+			})
+			expect(await computer.liveInput(input(), signal())).toEqual({
 				status: 'refused',
 				cause: 'visual_input',
 			})
-			expect(sent('live_person')).toHaveLength(1)
-			expect(sent('live_key')).toHaveLength(1)
+			expect(sent(cmd)).toHaveLength(1)
+			expect(sent('live_person')).toHaveLength(0)
 		})
 
-		it('gives up when the time of the input runs out, and when it is stopped', async () => {
-			let now = 1000
-			vi.mocked(Date.now).mockImplementation(() => now)
-			const { computer, sent } = await prepare({
-				live_key: inUse,
-				live_person: () => {
-					now += 600
-					return { acting: true, escaped: false }
-				},
-			})
-			expect(await computer.liveInput(key(), signal())).toMatchObject({ status: 'refused' })
-			// Too little of its two seconds is left after the third look to send it again.
-			expect(sent('live_person')).toHaveLength(3)
-			expect(sent('live_key')).toHaveLength(1)
-
-			const stop = new AbortController()
-			const other = await prepare({
-				live_key: inUse,
-				live_person: () => {
-					stop.abort()
-					return { acting: true, escaped: false }
-				},
-			})
-			expect(await other.computer.liveInput(key(), stop.signal)).toMatchObject({
-				status: 'refused',
-			})
-			expect(other.sent('live_key')).toHaveLength(1)
-		})
-
-		it('asks for a claimed click only once', async () => {
+		it('claims a click once and does not send it again', async () => {
 			const claim = vi.fn(() => true)
 			const { computer, sent } = await prepare({
 				live_target: () => ({ window: menuBarItem }),
 				live_click: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
-				live_person: doneSoon(),
+				live_person: done,
 			})
 			computer.beginTurn('turn')
 			const press = {
@@ -1577,9 +1543,12 @@ describe('live keys and wheel input from a voice session', () => {
 				refuseApp: () => false,
 				claim,
 			}
-			expect(await computer.pressLiveSurface(press, signal())).toEqual({ status: 'sent' })
+			expect(await computer.pressLiveSurface(press, signal())).toEqual({
+				status: 'refused',
+				cause: 'visual_input',
+			})
 			expect(claim).toHaveBeenCalledOnce()
-			expect(sent('live_click')).toHaveLength(2)
+			expect(sent('live_click')).toHaveLength(1)
 		})
 	})
 
@@ -1621,10 +1590,18 @@ describe('live keys and wheel input from a voice session', () => {
 	})
 
 	it.each([
-		['an app that takes no wheel input', { refuseApp: () => true }],
-		['an excluded app', { exclude: [WINDOWS[0]?.pid ?? 0] }],
-		['a point no window covers', { x: 60_000, y: 60_000 }],
-	])('sends no wheel input to %s', async (_, extra) => {
+		['an app that takes no wheel input', { refuseApp: () => true }, { cause: 'app' }],
+		[
+			'an excluded app',
+			{ exclude: [WINDOWS[0]?.pid ?? 0] },
+			{ cause: 'owner', check: 'host_own_window' },
+		],
+		[
+			'a point no window covers',
+			{ x: 60_000, y: 60_000 },
+			{ cause: 'owner', check: 'host_no_window' },
+		],
+	])('sends no wheel input to %s', async (_, extra, why) => {
 		const { computer, sent } = await prepare()
 		const input = {
 			kind: 'scroll' as const,
@@ -1638,7 +1615,7 @@ describe('live keys and wheel input from a voice session', () => {
 			refuseApp: () => false,
 			...extra,
 		}
-		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause: 'owner' })
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', ...why })
 		expect(sent('live_scroll')).toHaveLength(0)
 	})
 	const text = (extra: Record<string, unknown> = {}) => ({
@@ -1664,7 +1641,7 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(typed.text).toBe(input.text)
 		expect(sent('live_text')).toEqual([
 			expect.objectContaining({
-				version: 1,
+				version: 3,
 				hwnd: 501,
 				pid: 42,
 				expiresAt: input.expiresAt,
@@ -1677,7 +1654,7 @@ describe('live keys and wheel input from a voice session', () => {
 		['a Return, which would submit', { text: 'hi\n' }, 'text'],
 		['a Tab, which would move focus', { text: 'a\tb' }, 'text'],
 		['nothing to type', { text: '' }, 'text'],
-		['an app that takes no text', { refuseApp: (app: string) => app === 'Notes' }, 'owner'],
+		['an app that takes no text', { refuseApp: (app: string) => app === 'Notes' }, 'app_keys'],
 		['an excluded app in front', { exclude: [42] }, 'owner'],
 	])('types nothing for %s', async (_, extra, cause) => {
 		const input = text(extra)
@@ -1692,7 +1669,7 @@ describe('live keys and wheel input from a voice session', () => {
 		const { computer } = await prepare({
 			live_text: ({ hwnd }) => ({ done: false, typed: 3, hwnd }),
 		})
-		expect(await computer.liveInput(text(), signal())).toEqual({ status: 'uncertain' })
+		expect(await computer.liveInput(text(), signal())).toEqual({ status: 'uncertain', typed: 3 })
 	})
 
 	it('types text only into the window it names, while that window has the keyboard', async () => {
@@ -1884,7 +1861,7 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(sent('live_click')[0]).not.toHaveProperty('button')
 		const refused = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
 		expect(await refused.computer.liveInput({ ...input, refuseApp: () => true }, signal())).toEqual(
-			{ status: 'refused', cause: 'owner' },
+			{ status: 'refused', cause: 'app' },
 		)
 		expect(refused.sent('live_click')).toHaveLength(0)
 	})
@@ -1928,11 +1905,19 @@ describe('live keys and wheel input from a voice session', () => {
 	})
 
 	it.each([
-		['a denied app behind a menu bar item', { refuseApp: (app: string) => app === 'Vault' }],
-		['an excluded app behind a menu bar item', { exclude: [7624] }],
-		['an excluded owner', { exclude: [673] }],
-		['no answer on which apps may be clicked', { refuseApp: undefined }],
-	])('clicks nothing for %s', async (_, extra) => {
+		[
+			'a denied app behind a menu bar item',
+			{ refuseApp: (app: string) => app === 'Vault' },
+			{ cause: 'app' },
+		],
+		[
+			'an excluded app behind a menu bar item',
+			{ exclude: [7624] },
+			{ cause: 'owner', check: 'host_own_window' },
+		],
+		['an excluded owner', { exclude: [673] }, { cause: 'owner', check: 'host_own_window' }],
+		['no answer on which apps may be clicked', { refuseApp: undefined }, { cause: 'app' }],
+	])('clicks nothing for %s', async (_, extra, why) => {
 		const { computer, sent } = await prepare({
 			live_target: () => ({ window: menuBarItem }),
 			live_click: ({ hwnd }) => ({ done: true, hwnd }),
@@ -1941,7 +1926,7 @@ describe('live keys and wheel input from a voice session', () => {
 		const input = { kind: 'click' as const, modifiers: [], ...point, refuseApp: () => false }
 		expect(await computer.liveInput({ ...input, ...extra } as LiveInput, signal())).toEqual({
 			status: 'refused',
-			cause: 'owner',
+			...why,
 		})
 		expect(sent('live_click')).toHaveLength(0)
 	})
@@ -1956,17 +1941,18 @@ describe('live keys and wheel input from a voice session', () => {
 			exclude: [],
 			refuseApp: () => false,
 		}
-		for (const [reply, cause] of [
-			[{ window: null }, 'owner'],
-			[{}, 'read'],
-			[{ window: { ...menuBarItem, apps: [] } }, 'read'],
-			[{ window: { ...menuBarItem, apps: [1] } }, 'read'],
-			[{ window: { ...menuBarItem, hwnd: 0 } }, 'read'],
-			[{ window: { ...menuBarItem, appPid: 'x' } }, 'read'],
-			[{ window: { ...menuBarItem, surface: 1 } }, 'read'],
+		const unread = { cause: 'read' }
+		for (const [reply, why] of [
+			[{ window: null }, { cause: 'owner', check: 'host_no_window' }],
+			[{}, unread],
+			[{ window: { ...menuBarItem, apps: [] } }, unread],
+			[{ window: { ...menuBarItem, apps: [1] } }, unread],
+			[{ window: { ...menuBarItem, hwnd: 0 } }, unread],
+			[{ window: { ...menuBarItem, appPid: 'x' } }, unread],
+			[{ window: { ...menuBarItem, surface: 1 } }, unread],
 		] as const) {
 			const { computer, sent } = await prepare({ live_target: () => reply })
-			expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause })
+			expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', ...why })
 			expect(sent('live_click')).toHaveLength(0)
 		}
 	})
@@ -2180,12 +2166,13 @@ describe('live keys and wheel input from a voice session', () => {
 	})
 
 	it.each([
-		['an excluded app', () => drag({ exclude: [WINDOWS[0]?.pid ?? 0] })],
+		['an excluded app', () => drag({ exclude: [WINDOWS[0]?.pid ?? 0] }), 'owner'],
 		[
 			'an app that takes no live input',
 			() => drag({ refuseApp: (app: string) => app === 'TextEdit' }),
+			'app',
 		],
-		['no answer on which apps take it', () => drag({ refuseApp: undefined })],
+		['no answer on which apps take it', () => drag({ refuseApp: undefined }), 'app'],
 		[
 			'a first point no window covers',
 			() =>
@@ -2196,13 +2183,11 @@ describe('live keys and wheel input from a voice session', () => {
 					],
 					durations: [0],
 				}),
+			'owner',
 		],
-	])('sends no drag to %s', async (_, input) => {
+	])('sends no drag to %s', async (_, input, cause) => {
 		const { computer, helper } = await prepare({ live_drag: done })
-		expect(await computer.liveInput(input(), signal())).toEqual({
-			status: 'refused',
-			cause: 'owner',
-		})
+		expect(await computer.liveInput(input(), signal())).toEqual({ status: 'refused', cause })
 		expect(inputCommands(helper.asked)).toHaveLength(0)
 	})
 
@@ -2422,6 +2407,91 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(inputCommands(helper.asked)).toHaveLength(0)
 		// Nothing went out, so there is nothing to stop.
 		expect(helper.asked.filter(({ cmd }) => cmd === 'live_drag_stop')).toHaveLength(0)
+	})
+})
+
+// A task in the control bar is not ended by the person's own keys and clicks: its input is held.
+describe('a task while the person uses the computer', () => {
+	async function prepare() {
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+		onTestFinished(() => clock.mockRestore())
+		const person = { actions: 5, acting: 0, escape: false }
+		const monitor = new FakeMonitor()
+		let escapes = 0
+		monitor.state_ = () => ({ ...baseState, escapes })
+		const { ladder } = makeLadder({ monitor })
+		const allowed = { value: true }
+		const { helper, host } = setup({
+			displays: () => ({
+				displays: [{ x: 0, y: 0, width: 2000, height: 1200, scale: 2, primary: true }],
+			}),
+			permissions: () => ({ accessibility: true, screenCapture: true }),
+			presence: () => ({ idleMs: 5000, escapes: 0, actionRevision: person.actions, front: null }),
+			live_person: () => {
+				if (person.escape) escapes = 1
+				return { acting: person.acting-- > 0, escaped: person.escape }
+			},
+			key: () => ({}),
+		})
+		const computer = new SubprocessComputerUseHost({
+			platform: 'darwin',
+			macHelper: { host, prepare: async () => ({ ok: true }) },
+			foreground: { ladder },
+			onIntervention: () => {},
+			allowed: () => allowed.value,
+			ocr: false,
+		})
+		onTestFinished(() => computer.dispose())
+		await computer.initialize()
+		computer.beginTurn('task')
+		const press = () => computer.execute({ type: 'key', keys: 'a' })
+		/** Everything asked of the helper that could put input out. */
+		const sent = () =>
+			helper.asked.filter(({ cmd }) => /^(key|type|click|scroll|act|focus)$/.test(String(cmd)))
+		return { computer, helper, person, press, sent, allowed }
+	}
+	const held = {
+		type: 'ok',
+		delivery: 'not_delivered',
+		retrySafety: 'safe',
+		detail: PERSON_USED_TEXT,
+	}
+
+	it('sends an input while the person leaves the computer alone', async () => {
+		const { press, sent } = await prepare()
+		await press()
+		expect(sent()).toMatchObject([{ cmd: 'key' }])
+	})
+
+	it('waits until the person is done and answers the input as not delivered', async () => {
+		const { helper, person, press, sent } = await prepare()
+		person.acting = 2
+		expect(await press()).toEqual(held)
+		// Asked until they were done, and nothing of the input went out then or later.
+		expect(helper.asked.filter(({ cmd }) => cmd === 'live_person')).toHaveLength(3)
+		expect(sent()).toHaveLength(0)
+		// They have done something since the task last looked, so the next one is held too.
+		person.actions++
+		expect(await press()).toEqual(held)
+		expect(sent()).toHaveLength(0)
+	})
+
+	it('ends the turn on Escape while it waits, with nothing sent', async () => {
+		const { person, press, sent } = await prepare()
+		person.acting = 2
+		person.escape = true
+		await expect(press()).rejects.toThrow('pressed Escape')
+		await expect(press()).rejects.toThrow('pressed Escape')
+		expect(sent()).toHaveLength(0)
+	})
+
+	it('reads the switch at every action, and sends nothing once it is off', async () => {
+		const { press, sent, allowed, helper } = await prepare()
+		allowed.value = false
+		const before = helper.asked.length
+		await expect(press()).rejects.toThrow(ComputerUseOffError)
+		expect(helper.asked.slice(before)).toEqual([])
+		expect(sent()).toHaveLength(0)
 	})
 })
 
@@ -2721,6 +2791,38 @@ describe('the host speaking to the helper', () => {
 		expect(tree.selectedText).toBe('ell')
 		expect(helper.asked[0]).toMatchObject({ cmd: 'windows' })
 		expect(host.id).toBe('macos-ax')
+	})
+
+	const LAPTOP = { id: '1', x: 0, y: 0, width: 2880, height: 1800, scale: 2, primary: true }
+	/** A helper whose greeting lists the displays, as this release's does, or one that does not. */
+	function displayHelper(greeted: Record<string, unknown>) {
+		const helper = new ScriptedHelper({ displays: () => ({ displays: [LAPTOP] }) }, greeted)
+		const host = new MacA11yHost({ spawnHelper: () => helper })
+		onTestFinished(() => host.close())
+		const asked = () => helper.asked.filter(({ cmd }) => cmd === 'displays').length
+		const widths = async () => (await host.listDisplays()).map((d) => d.bounds.width)
+		return { host, helper, asked, widths }
+	}
+
+	it('takes the displays from the greeting and each announcement, without asking', async () => {
+		const { host, helper, asked, widths } = displayHelper({ displays: [LAPTOP] })
+		expect(await widths()).toEqual([2880])
+		helper.say({ displays: [{ ...LAPTOP, width: 3360 }] })
+		expect(await widths()).toEqual([3360])
+		// A picture that does not fit is no reason to ask a helper that announces every change.
+		host.forgetDisplays()
+		expect(await widths()).toEqual([3360])
+		expect(asked()).toBe(0)
+	})
+
+	it('asks an older helper once, and again when a picture no longer fits its answer', async () => {
+		const { host, asked, widths } = displayHelper({})
+		expect(await widths()).toEqual([2880])
+		expect(await widths()).toEqual([2880])
+		expect(asked()).toBe(1)
+		host.forgetDisplays()
+		await widths()
+		expect(asked()).toBe(2)
 	})
 
 	it('reports permissions and the steps a person must take', async () => {
@@ -4529,7 +4631,7 @@ describe('input to a captured window', () => {
 			expect(f.target.onPosted).not.toHaveBeenCalled()
 		})
 
-		it('waits for the person to be done, then sends the click it had claimed', async () => {
+		it('does not send a claimed click again once the person is done', async () => {
 			let asked = 0
 			const f = await named(
 				() => (asked++ ? { done: true, hwnd: 501 } : { ok: false, code: 'visual_input' }),
@@ -4537,12 +4639,13 @@ describe('input to a captured window', () => {
 				{ live_person: () => ({ acting: false, escaped: false }) },
 			)
 			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
-				delivery: 'delivered_unverified',
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
 			})
-			expect(f.since().filter((r) => r.cmd === 'press_point')).toHaveLength(2)
+			expect(f.since().filter((r) => r.cmd === 'press_point')).toHaveLength(1)
 			expect(f.target.claim).toHaveBeenCalledOnce()
-			expect(f.target.onPosted).toHaveBeenCalledExactlyOnceWith('sent')
-			expect(f.target.onRefused).not.toHaveBeenCalled()
+			expect(f.target.onPosted).not.toHaveBeenCalled()
+			expect(f.target.onRefused).toHaveBeenCalledExactlyOnceWith('input')
 		})
 
 		it.each([
