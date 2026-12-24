@@ -116,6 +116,7 @@ describe('the first paint (public/theme-boot.js)', () => {
 		transcriptTextSize: 'small',
 		transcriptWidth: 'medium',
 		motion: 'full',
+		homeScene: 'moon',
 		virtualizeConversations: false,
 		responseFont: 'family:IBM Plex Sans',
 	}
@@ -137,6 +138,17 @@ describe('the first paint (public/theme-boot.js)', () => {
 			})
 			expect(first.properties).toEqual(expected.properties)
 		}
+	})
+
+	it('keeps the chosen background for the first paint, and draws the default for one it does not know', () => {
+		for (const homeScene of ['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'] as const) {
+			const first = boot({
+				[APPEARANCE_PREFS_KEY]: JSON.stringify(mirrorOf({ ...defaults, homeScene })),
+			})
+			expect(first.attributes.get(PREF_ATTRIBUTES.homeScene)).toBe(homeScene)
+		}
+		const unknown = boot({ [APPEARANCE_PREFS_KEY]: JSON.stringify({ homeScene: 'aurora' }) })
+		expect(unknown.attributes.has(PREF_ATTRIBUTES.homeScene)).toBe(false)
 	})
 
 	it('changes nothing with no mirror, a broken one or a hostile font name', () => {

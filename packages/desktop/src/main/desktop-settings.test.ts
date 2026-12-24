@@ -57,6 +57,7 @@ it('starts on the documented defaults without writing anything', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -130,6 +131,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -222,6 +224,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		controlVoiceShortcut: '',
 		microphone: '',
 		voiceHistoryRecall: false,
+		homeScene: 'observatory',
 	})
 	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
 		startup: 'home',

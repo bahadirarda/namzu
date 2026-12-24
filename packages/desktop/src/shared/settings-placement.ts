@@ -67,7 +67,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [
-		{ heading: 'Theme and fonts', ids: ['theme', 'interface-font', 'response-font'] },
+		{
+			heading: 'Theme and fonts',
+			ids: ['theme', 'home-scene', 'interface-font', 'response-font'],
+		},
 		{
 			heading: 'Conversation',
 			ids: ['transcript-text-size', 'transcript-width', 'conversation-tabs'],

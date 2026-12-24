@@ -194,6 +194,29 @@ function fadingCopy(node: HTMLElement) {
 	return copy
 }
 
+/** The drawing behind the first screen goes away with the heading: it is put, where it stands, into
+ * the surface that fades. */
+export function takeScene(root: HTMLElement, surface: HTMLElement) {
+	const pane = root.closest<HTMLElement>('.workspace')
+	const scene = pane?.querySelector<HTMLElement>(':scope > .start-scene')
+	if (!pane || !scene) return
+	const above = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
+	const { offsetWidth: width, offsetHeight: height } = scene
+	// Sent while it was still arriving, it fades from where it had got to, not from full strength.
+	const { opacity } = getComputedStyle(scene)
+	scene.dataset.leaving = ''
+	Object.assign(scene.style, {
+		opacity,
+		top: `${-above}px`,
+		left: '0',
+		right: 'auto',
+		bottom: 'auto',
+		width: `${width}px`,
+		height: `${height}px`,
+	})
+	surface.append(scene)
+}
+
 /** Creating the first tab can unmount the project picker mid-close. Let an inert copy
  * complete the same exit in the row even when the conversation ID changes. */
 function closeProject(dock: HTMLElement, project: HTMLElement) {
@@ -292,6 +315,7 @@ export function useHomeTravel(
 		surface.className = 'home-leaving'
 		surface.inert = true
 		surface.setAttribute('aria-hidden', 'true')
+		takeScene(root, surface)
 		for (const { node, top: at, height } of before.leaving) {
 			const ghost = fadingCopy(node)
 			ghost.style.top = `${at}px`
