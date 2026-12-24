@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 import { terminalProviderRetry } from '../../../provider-retry.js'
+import { compactionConfigFor } from '../../../tui/agent.js'
 import { LOCAL_OLLAMA, localComputerProvider } from '../../computer-use/local-models.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
 import { type ComputerOperatorHost, PICTURE_WITHHELD, createSubagentRuntime } from '../runtime.js'
@@ -176,6 +177,20 @@ async function build(over: {
 }
 
 describe('a screen task on the fast model', () => {
+	it("holds the operator to the conversation's own compaction setting, off included", async () => {
+		const compaction = vi.fn(() => ({ ...compactionConfigFor(undefined), autoCompact: false }))
+		const { runtime, context } = await build({ host: { compaction } })
+		try {
+			await runtime.computerTaskTool?.execute(
+				{ goal: 'Press Save', done_when: 'Saved shows' },
+				context(),
+			)
+			expect(compaction).toHaveBeenCalled()
+		} finally {
+			await runtime.close()
+		}
+	})
+
 	it('runs a local Ollama operator with tool review, pairing the screenshot with the call', async () => {
 		const model = 'qwen3-vl:4b'
 		const chats: {

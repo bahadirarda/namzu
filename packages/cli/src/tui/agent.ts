@@ -6898,6 +6898,7 @@ export async function createAgentSession(
 			...(computerUseLive !== undefined
 				? {
 						computerOperator: {
+							compaction: () => compactionConfigFor(options.compaction),
 							buildProvider: (selection) =>
 								selection.provider === 'ollama'
 									? localComputerProvider(selection.model).then((client) =>

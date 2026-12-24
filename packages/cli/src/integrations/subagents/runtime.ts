@@ -778,6 +778,9 @@ export interface ComputerOperatorHost {
 	readonly tools: () => readonly Toolset[]
 	/** Said to the operator as its system prompt, on top of the sub-agent base. */
 	readonly prompt: string
+	/** The conversation's own compaction setting, off included, which the operator's long runs of
+	 * pictures are held to as well. */
+	readonly compaction?: () => NamzuCliAgentConfig['compactionConfig']
 	/** One fresh picture of the screen for the conversation model, taken when the operator is done. */
 	readonly finalPicture?: (context: ToolContext) => Promise<ToolResultContent | undefined>
 	/** Told when a screen task starts, before the operator runs. */
@@ -2761,6 +2764,10 @@ export async function createSubagentRuntime(
 				operator.prompt,
 				{
 					...opts,
+					// Read at each task: the setting can change within a conversation.
+					get compactionConfig() {
+						return opts.computerOperator?.compaction?.() ?? opts.compactionConfig
+					},
 					buildProvider: (owner, selection) =>
 						opts.computerOperator?.buildProvider?.(operator.selection) ??
 						opts.buildProvider(owner, selection),
