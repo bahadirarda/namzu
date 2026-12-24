@@ -249,6 +249,8 @@ describe('the feed with a probe', () => {
 		})
 		const view = await feed.refresh()
 		expect(view.providers[0]?.windows?.[0]?.label).toBe('5-hour limit')
-		expect(view.providers[0]?.unavailable).toBeUndefined()
+		// The numbers stay, dated by their own reading, and the failed ask is said beside them.
+		expect(view.providers[0]?.asOf).toBe(7)
+		expect(view.providers[0]?.unavailable).toEqual({ reason: 'offline' })
 	})
 })

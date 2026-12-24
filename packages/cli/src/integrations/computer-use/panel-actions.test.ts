@@ -22,12 +22,14 @@ it.each([true, false])(
 		const click = '{"type":"computer.click","button":"left"}'
 		const full = liveVoiceInstructions(edits, true)
 		expect(full).toContain(`send computer.move to its center, then ${click}`)
-		expect(full).toContain(
-			'Use select for anything with a visible name, and never name a click afterwards.',
-		)
+		expect(full).toContain('named or not, in any window that shows')
+		expect(full).toContain('Never send a click and a select for the same control in one reply.')
 		// What a click or drag that did not run calls for, since its answer carries only a code.
 		expect(full).toContain(
-			'If a click on a control that shows a name does not run, send one select with that exact name instead.',
+			'Click by name, for a control that needs "confirm", one whose place you cannot see, or one that a click did not press',
+		)
+		expect(full).toContain(
+			'take one different way, such as another place on the control, its name or a key',
 		)
 		expect(full).toContain(
 			'A drag that does not run is never sent again as a click: take the request once as a task.',
@@ -35,26 +37,20 @@ it.each([true, false])(
 		// What is not an app window is clicked the same way, and a setting behind an icon needs no task.
 		expect(full).toContain('the menu bar and the icons at its end, the Dock, an open menu')
 		expect(full).toContain(
-			'click the icon, then click the switch or row in the next picture that shows it, one command at a time, without a task.',
+			'click the icon, then click the switch or row in the next picture that shows it.',
 		)
-		// A drag inside one window: the button where the pointer is, moves as its points, then the
-		// release, which sends it all at once. Files and items between apps or windows stay a task.
+		// A drag inside one window: the button goes down where the pointer is and moves as the model
+		// sends it, until the release. Files and items between apps or windows stay a task.
 		expect(full).toContain(
 			'then {"type":"computer.drag","button":"left"}, one computer.move to where it ends or one for each point of a curved path, then {"type":"computer.release"}',
 		)
-		expect(full).toContain('the host sends nothing before the release')
-		expect(full).toContain('The host sets the pace.')
-		expect(full).not.toContain('"ms"')
-		// The host's own bounds, so that a long curve is not dropped whole.
-		expect(full).toContain('A drag has at most 31 moves and lasts at most 10 seconds in all')
+		expect(full).toContain('The button really is down and moves as you send these')
+		expect(full).toContain('"ms" up to 5000')
+		// What the host does on its own, and where the button comes up then.
+		expect(full).toContain(
+			'and then the button comes up where the drag began, so nothing is dropped.',
+		)
 		expect(full).toContain('Dragging files, or items between apps or windows, is a task.')
-		// Everything else is the same text.
-		expect(
-			full.replace(
-				/ For a visible target that has no readable name.*?between apps or windows, is a task\./su,
-				'',
-			),
-		).toBe(liveVoiceInstructions(edits, false))
 		expect(liveVoiceInstructions(edits, false)).not.toContain('computer.click')
 		expect(liveVoiceInstructions(edits, false)).not.toContain('computer.drag')
 		expect(liveVoiceInstructions(edits, false)).toBe(
@@ -99,10 +95,15 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 		// invites another way, and an unanswered command is checked on the picture before anything
 		// could repeat it.
 		expect(instructions).toContain(
-			'Each command is answered once its effect is known, by its status and, unless it succeeded, a code. One answered as succeeded ran: never send it again. Failed with execution_failed means nothing ran: if the request still stands, take one different way, such as a task, rather than the same command again.',
+			'Each command is answered once its effect is known, by its status and, unless it succeeded, a code. One answered as succeeded ran: never send it again. Failed with execution_failed means nothing ran: if the request still stands, look at the current picture and take one different way, such as a task, rather than the same command again.',
 		)
+		// An interrupted command says only that it did not end cleanly, never that the person stopped it.
 		expect(instructions).toContain(
-			"Interrupted with user_input means the person's own input or the end of the reply stopped it: do not send it again unless they ask. Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.",
+			'The code alone does not say the speaker did anything, so never tell them they stopped it.',
+		)
+		expect(instructions).toContain('do not send it again unless they ask.')
+		expect(instructions).toContain(
+			'Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
 		)
 	},
 )

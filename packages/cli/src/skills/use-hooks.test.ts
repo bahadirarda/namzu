@@ -41,6 +41,8 @@ describe('a skill the person ran by name', () => {
 				name: 'guarded',
 				dirPath: join(cwd, '.namzu', 'skills', 'guarded'),
 				hooksSource: 'hooks:\n  Stop: []',
+				// Where the skill is from, so a folder's own hooks are held for a yes.
+				source: 'project',
 			},
 		])
 		expect(said).toEqual([])
