@@ -15838,12 +15838,15 @@ function AppBody({
 					? await attachMentionedResources(
 							filesExpanded,
 							blankRanges(text, prompt.kind === 'human' ? prompt.pasted : undefined),
+							// A message stopped while an earlier one was read asks for and reads no more.
 							(server, uri) =>
-								session.mcpResources?.read(server, uri, appLifetime.signal, (request) =>
-									conversationGenRef.current === mcpGeneration
-										? onPermission(request)
-										: Promise.resolve({ kind: 'reject' as const }),
-								) ?? Promise.resolve(null),
+								(admissionRef.current === admission
+									? session.mcpResources?.read(server, uri, appLifetime.signal, (request) =>
+											conversationGenRef.current === mcpGeneration
+												? onPermission(request)
+												: Promise.resolve({ kind: 'reject' as const }),
+										)
+									: undefined) ?? Promise.resolve(null),
 						)
 					: filesExpanded
 			// Pictures and PDFs named with `@` go with the message itself. The prompt keeps
