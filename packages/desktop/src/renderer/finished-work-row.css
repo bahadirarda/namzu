@@ -22,13 +22,15 @@
 }
 
 /* One action that is its own work line: it starts where the reply's words do, not at the inset of a
-   row behind a line. */
+   row behind a line, and reads at the size of the other work lines. */
 .normal-transcript .turn-activity-lone .activity-block .tool-trigger {
-	padding-inline: 0;
+	padding-inline: var(--turn-prose-inset) 0;
 	min-height: var(--turn-row-height);
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
 }
 .normal-transcript .turn-activity-lone .activity-block .tool {
-	--tool-indent: 0px;
+	--tool-indent: var(--turn-prose-inset);
 }
 .normal-transcript .turn-activity-lone .activity-block .shell-cell {
 	margin-inline: 0;
