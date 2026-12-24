@@ -96,6 +96,7 @@ import {
 } from '../permissions/rules.js'
 import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { paragraphBreak, replyPiece } from '../reply-text.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
 import {
@@ -764,6 +765,7 @@ async function execPrint(
 	// Where the newest reply began in `text`, and where a cut one that is being written
 	// again began: its text stands until the new one starts.
 	let openReply: { readonly id: string | undefined; readonly start: number } | undefined
+	let shownPiece: string | undefined
 	let cutFrom: number | undefined
 	const measured: {
 		usage?: Extract<AgentEvent, { kind: 'usage' }>
@@ -888,6 +890,9 @@ async function execPrint(
 				}
 				if (!openReply || openReply.id !== event.messageId)
 					openReply = { id: event.messageId, start: text.length }
+				const piece = replyPiece(event)
+				if (piece !== shownPiece) text += paragraphBreak(text, event.text)
+				shownPiece = piece
 				text += event.text
 			} else if (event.kind === 'tool-start')
 				ctx.formatter.info(`Tool: ${event.toolName} ${event.summary}`)

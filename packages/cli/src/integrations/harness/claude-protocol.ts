@@ -8,6 +8,7 @@ import type {
 	ReasoningEffort,
 	ReviewMode,
 } from '@namzu/sdk'
+import { paragraphBreak } from '../../reply-text.js'
 
 export function claudeRecord(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -278,11 +279,17 @@ export class ClaudeTurnProjection {
 		})
 	}
 	private text(message: NativeMessage): string {
-		const text = [...message.blocks.entries()]
-			.sort(([left], [right]) => left - right)
-			.filter(([, block]) => block.type === 'text')
-			.map(([, block]) => block.text)
-			.join('')
+		// Text blocks that something else lay between are paragraphs of their own.
+		let text = ''
+		let parted = false
+		for (const [, block] of [...message.blocks.entries()].sort(([left], [right]) => left - right)) {
+			if (block.type !== 'text') {
+				parted = true
+				continue
+			}
+			text += (parted ? paragraphBreak(text, block.text) : '') + block.text
+			parted = false
+		}
 		if (text.length > 1_000_000) throw new Error('The native message is too large.')
 		return text
 	}

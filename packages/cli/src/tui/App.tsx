@@ -1095,6 +1095,7 @@ import { runAutoCompactCommand } from '../integrations/compaction/auto-compact-s
 import { IDLE_COMPACTION_NOTICE } from '../integrations/compaction/idle-compaction.js'
 import { ApprovalNotifier } from '../integrations/notifications/approval.js'
 import { IdleNotifier } from '../integrations/notifications/idle.js'
+import { paragraphBreak } from '../reply-text.js'
 import { startupMark, startupNow, startupReady, startupSpan } from '../startup-record.js'
 import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
 import {
@@ -1819,6 +1820,8 @@ type StreamState = {
 	/** Provider message boundary, independent of the parent session. */
 	sourceMessageId?: string
 	sourceTextPartId?: string
+	/** The next text comes from another message than the last: it starts a paragraph of `text`. */
+	paragraphDue?: boolean
 	text: string
 	/** Where the reply being streamed began in `text`, so a restarted stream can cut it back. */
 	messageTextStart?: number
@@ -8470,6 +8473,9 @@ function AppBody({
 			if (!st.pending || st.pending.length === 0) return
 			let id = st.assistantId
 			if (!id) {
+				// A row starts at its first line, whatever parted this text from the row before.
+				st.pending = st.pending.replace(/^\s*\n/, '')
+				if (!st.pending) return
 				id = pushMessage('assistant', '', true)
 				st.replyRows = [...(st.replyRows ?? []), id]
 			}
@@ -14835,7 +14841,11 @@ function AppBody({
 						(st.sourceMessageId !== event.messageId ||
 							(event.textPart && st.sourceTextPartId !== event.textPart.id))
 					) {
-						if (st.sourceMessageId !== undefined) closeAssistant()
+						if (st.sourceMessageId !== undefined) {
+							closeAssistant()
+							// A row of its own on screen, a paragraph of its own in the reply that is copied.
+							st.paragraphDue = true
+						}
 						st.sourceMessageId = event.messageId
 						st.sourceTextPartId = event.textPart?.id
 					}
@@ -14850,6 +14860,10 @@ function AppBody({
 					if (st.messageTextStart === undefined || st.messageEnded) {
 						st.messageTextStart = st.text.length
 						st.messageEnded = false
+					}
+					if (st.paragraphDue && event.text) {
+						st.text += paragraphBreak(st.text, event.text)
+						st.paragraphDue = false
 					}
 					st.text += event.text
 					// Arrived text is drawn at once when the last redraw was long enough ago,
@@ -16761,8 +16775,13 @@ function AppBody({
 									}
 								}
 							}
-						} else if (event.kind === 'delta') st.text += event.text
-						else if (event.kind === 'done' && event.text !== undefined) st.text = event.text
+						} else if (event.kind === 'delta') {
+							if (event.messageId && event.messageId !== st.sourceMessageId) {
+								st.text += paragraphBreak(st.text, event.text)
+								st.sourceMessageId = event.messageId
+							}
+							st.text += event.text
+						} else if (event.kind === 'done' && event.text !== undefined) st.text = event.text
 					}
 				} else {
 					st.outcome = 'cancelled'

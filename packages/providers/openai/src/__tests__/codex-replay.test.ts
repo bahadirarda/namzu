@@ -137,6 +137,34 @@ describe('Codex finalized output retention', () => {
 		}
 		expect(toCodexInput([modified], route)).not.toEqual([progress, answer])
 	})
+	it('keeps two messages without a phase apart, and replays them', async () => {
+		const first = {
+			...message,
+			id: 'first',
+			phase: undefined,
+			content: [{ type: 'output_text', text: 'Checking now.', annotations: [] }],
+		}
+		const second = {
+			...first,
+			id: 'second',
+			content: [{ type: 'output_text', text: 'Done.', annotations: [] }],
+		}
+		const chunks = await collect(
+			providerFor([
+				{ type: 'response.output_item.added', output_index: 0, item: first },
+				{ type: 'response.output_text.delta', item_id: first.id, delta: 'Checking ' },
+				{ type: 'response.output_text.delta', item_id: first.id, delta: 'now.' },
+				{ type: 'response.output_item.added', output_index: 1, item: second },
+				{ type: 'response.output_text.delta', item_id: second.id, delta: 'Done.' },
+				completed([first, second]),
+			]),
+		)
+		const live = chunks.map((c) => c.delta.content ?? '').join('')
+		expect(live).toBe('Checking now.\n\nDone.')
+		const saved = { ...assistant(chunks), toolCalls: [] }
+		expect(saved.content).toBe(live)
+		expect(toCodexInput(JSON.parse(JSON.stringify([saved])), route)).toHaveLength(2)
+	})
 	it.each([[], undefined])(
 		'replays completed items when the terminal output is %j',
 		async (output) => {

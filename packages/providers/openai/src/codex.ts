@@ -184,6 +184,14 @@ function replayItems(
 	return state.items
 }
 
+/** The line breaks that make `after` a paragraph of its own behind `before`. */
+function paragraphBreak(before: string, after: string): string {
+	const head = before.trimEnd()
+	if (!head || !after) return ''
+	const gap = before.slice(head.length) + after.slice(0, after.length - after.trimStart().length)
+	return '\n'.repeat(Math.max(0, 2 - (gap.split('\n').length - 1)))
+}
+
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 /**
@@ -872,6 +880,8 @@ export class CodexProvider implements LLMProvider {
 		// added items and deltas are not a complete native replay record.
 		const completedItems = new Map<number, ResponseOutputItem>()
 		const textItems = new Map<string, Omit<AssistantTextPart, 'text'>>()
+		// Messages without a phase join into one reply: each is a paragraph of its own.
+		let shown = { item: '', tail: '' }
 		// Reasoning summaries arrive in parts. What each part has already shown is
 		// kept so its closing event adds only what no delta carried, and the last
 		// part shown per item so a new one starts after a blank line.
@@ -909,10 +919,16 @@ export class CodexProvider implements LLMProvider {
 						break
 					case 'response.output_text.delta': {
 						const textPart = textItems.get(event.item_id)
+						let content = event.delta
+						if (!textPart && content) {
+							if (shown.item !== event.item_id)
+								content = paragraphBreak(shown.tail, content) + content
+							shown = { item: event.item_id, tail: (shown.tail + content).slice(-256) }
+						}
 						yield {
 							id: responseId,
 							delta: {
-								content: event.delta,
+								content,
 								...(textPart ? { textPart } : {}),
 							},
 						}
@@ -1064,7 +1080,10 @@ export class CodexProvider implements LLMProvider {
 						const phased = textParts.some((part) => part.phase !== undefined)
 						let content = phased
 							? selectAssistantText(textParts)
-							: textParts.map((part) => part.text).join('')
+							: textParts.reduce(
+									(all, part) => all + paragraphBreak(all, part.text) + part.text,
+									'',
+								)
 						const sources = new Map<string, string>()
 						for (const item of output) {
 							if (item.type !== 'message') continue

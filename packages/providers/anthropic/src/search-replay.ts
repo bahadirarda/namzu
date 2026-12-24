@@ -103,6 +103,7 @@ export class SearchBlocks {
 	private readonly blocks = new Map<number, Block>()
 	private readonly json = new Map<number, string>()
 	private readonly active = new Set<number>()
+	private readonly seams = new Map<number, string>()
 	readonly sources = new Set<string>()
 	hasSearch = false
 	start(index: number, block: Block) {
@@ -142,6 +143,10 @@ export class SearchBlocks {
 			this.cite(delta.citation)
 		}
 	}
+	/** What the reply put before this block's text, so the record reads as the reply does. */
+	seam(index: number, text: string) {
+		if (text) this.seams.set(index, text)
+	}
 	stop(index: number) {
 		const b = this.blocks.get(index)
 		if (b && this.json.has(index)) b.input = replayInput(this.json.get(index) ?? '')
@@ -161,10 +166,11 @@ export class SearchBlocks {
 		if (!this.hasSearch) return
 		if (this.active.size)
 			throw new Error('Anthropic search stream ended with incomplete content blocks.')
-		const blocks = [...this.blocks.entries()].sort(([a], [b]) => a - b).map(([, b]) => b)
-		const text = blocks
-			.filter((b) => b.type === 'text')
-			.map((b) => String(b.text ?? ''))
+		const ordered = [...this.blocks.entries()].sort(([a], [b]) => a - b)
+		const blocks = ordered.map(([, b]) => b)
+		const text = ordered
+			.filter(([, b]) => b.type === 'text')
+			.map(([index, b]) => (this.seams.get(index) ?? '') + String(b.text ?? ''))
 			.join('')
 		const missing = [...this.sources].filter((url) => !text.includes(url))
 		const appendix = missing.length
