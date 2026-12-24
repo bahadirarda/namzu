@@ -68,6 +68,7 @@ export function ComposerAddMenu({
 	onOpenChange,
 	inputRef,
 	hostRef,
+	below,
 	mac,
 	attach,
 	slash,
@@ -80,6 +81,8 @@ export function ComposerAddMenu({
 	inputRef: RefObject<HTMLTextAreaElement | null>
 	/** The box the menu sits flush on. */
 	hostRef: RefObject<HTMLElement | null>
+	/** The menu opens under the box; above it otherwise. It turns over where there is no room. */
+	below?: boolean
 	mac: boolean
 	attach: { disabled: boolean; onAttach: () => void } | null
 	slash: { onOpen: () => void } | null
@@ -121,7 +124,7 @@ export function ComposerAddMenu({
 			<Menu.Portal>
 				<Menu.Positioner
 					className="conversation-actions-positioner"
-					side="top"
+					side={below ? 'bottom' : 'top'}
 					align="start"
 					anchor={hostRef}
 					sideOffset={MENU_OFFSET}

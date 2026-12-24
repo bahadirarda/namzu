@@ -1,14 +1,14 @@
-// The display face's coverage module must say what the font file says. The ranges are read back out
+// The serif face's coverage module must say what the font file says. The ranges are read back out
 // of the module's text and compared with a fresh read of the file's character map.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { FONT_FILE, MODULE_FILE } from '../generate-display-coverage.mjs'
+import { FONT_FILE, MODULE_FILE } from '../generate-serif-coverage.mjs'
 import { coveredCodePoints, toRanges } from '../woff2-cmap.mjs'
 
 function moduleRanges() {
 	const text = readFileSync(MODULE_FILE, 'utf8')
-	const body = /DISPLAY_FACE_RANGES: readonly number\[\] = \[([^\]]*)\]/.exec(text)?.[1] ?? ''
+	const body = /SERIF_FACE_RANGES: readonly number\[\] = \[([^\]]*)\]/.exec(text)?.[1] ?? ''
 	const numbers = body
 		.split(',')
 		.map((part) => part.trim())
@@ -25,7 +25,7 @@ test('the coverage module matches the character map of the font file', () => {
 	assert.deepEqual(
 		moduleRanges(),
 		fresh,
-		'display-face-coverage.ts is stale: run node scripts/generate-display-coverage.mjs and format it',
+		'serif-face-coverage.ts is stale: run node scripts/generate-serif-coverage.mjs and format it',
 	)
 })
 
@@ -34,5 +34,5 @@ test('the reader finds the letters the app depends on', () => {
 	for (const char of 'abcxyzABCXYZ0189-_. ç ğ ı İ ş ö ü Ç Ğ Ş Ö Ü'.replace(/ /g, '')) {
 		assert.ok(covered.has(char.codePointAt(0)), `${char} is covered`)
 	}
-	for (const char of 'Ж中😀') assert.ok(!covered.has(char.codePointAt(0)), `${char} is not`)
+	for (const char of 'Ж中😀₺') assert.ok(!covered.has(char.codePointAt(0)), `${char} is not`)
 })

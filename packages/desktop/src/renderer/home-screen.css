@@ -1,7 +1,6 @@
 /* The field is the anchor: resting, its middle is the middle of the whole pane, the top bar and any
-   banner counted. A draft uses the space below it first. With less than one resting dock to spare,
-   share further growth above and below. Flex shrink keeps the settings clear of the bottom even
-   after the 80px lift runs out. */
+   banner counted. A draft grows into the space below it; only where that runs out does the space
+   above give way and the field rise. */
 .composer-wrap[data-home],
 .composer-wrap:has(> .home-leaving) {
 	container: home-pane / size;
@@ -20,27 +19,18 @@
 	--home-target: calc(50cqh - (var(--home-offset) + var(--frame-input-height)) / 2);
 	--home-gap: var(--start-heading-gap);
 	--home-notices: 0px;
-	--home-bar: var(--frame-below-height);
-	--home-room: max(0px, 100cqh - var(--home-target) - 2 * var(--frame-dock-rest));
-	--home-growth: calc(
-		var(--composer-dock, var(--frame-dock-rest)) -
-		var(--frame-dock-rest) -
-		var(--home-notices) -
-		var(--home-bar) +
-		var(--frame-below-height)
-	);
-	--home-lift: clamp(0px, (var(--home-growth) - var(--home-room)) / 2, 80px);
-	flex: 0 1 calc(var(--home-target) - var(--home-notices) - var(--home-lift));
+	flex: 0 1 calc(var(--home-target) - var(--home-notices));
 	min-height: min-content;
 	display: flex;
 	flex-direction: column;
 	justify-content: flex-end;
 	align-items: center;
-	padding: 16px var(--frame-column-side) var(--home-gap);
+	padding: 16px 0 var(--home-gap);
 }
+/* The heading is in the face of the word at the top of the sidebar, and as wide as the box
+   (`composer-column`). One line, or two with the name and what follows it on the second. */
 .home-heading {
-	width: min(100%, var(--frame-column-width));
-	margin: 0;
+	margin-block: 0;
 	min-height: var(--leading-display);
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
@@ -50,26 +40,37 @@
 	pointer-events: auto;
 	text-align: center;
 	color: var(--foreground);
+	font-family: var(--font-brand);
+	font-style: normal;
 	font-size: var(--text-display);
 	font-weight: var(--weight-text);
 	line-height: var(--leading-display);
+	letter-spacing: -0.01em;
 }
-/* The name can take the second line. Keep room for the question mark in either face. */
+.home-heading-tail {
+	white-space: nowrap;
+}
 .home-heading .home-heading-name {
 	display: inline-block;
-	max-width: min(100% - 1em, 40ch);
+	max-width: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	unicode-bidi: plaintext;
 	vertical-align: bottom;
 }
-.home-heading .home-heading-name[data-face="display"] {
-	font-family: var(--font-display);
+/* A name with a letter the serif lacks is drawn whole in the interface face. */
+.home-heading .home-heading-name[data-face="interface"] {
+	font-family: var(--font-sans);
 }
-:root:not([data-interface-font="system"]) .home-heading-name[data-face="display"] {
-	letter-spacing: 0;
-	word-spacing: -0.08em;
+/* A short pane (`data-compact`, set in home-screen.tsx). */
+.home-above[data-compact] {
+	--home-gap: 16px;
+}
+.home-above[data-compact] .home-heading {
+	min-height: var(--leading-title);
+	font-size: var(--text-title);
+	line-height: var(--leading-title);
 }
 .composer-wrap[data-home] > [data-composer-dock] {
 	flex: none;
@@ -170,27 +171,17 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-@container home-pane (max-height: 359.98px) {
-	.home-above {
-		--home-gap: 16px;
-	}
-	.home-heading {
-		min-height: var(--leading-title);
-		font-size: var(--text-title);
-		line-height: var(--leading-title);
-	}
-}
-@container home-pane (max-height: 319.98px) {
-	.home-options .home-ideas.starter-actions-strip {
-		display: none;
-	}
+/* A short pane leaves the ideas out. */
+.home-below[data-short] .home-ideas.starter-actions-strip {
+	display: none;
 }
 /* A pane too short for the heading and the box together keeps the heading only as the
    description of the input (`data-crowded`, measured in home-screen.tsx). */
 .composer-wrap[data-home] .home-above[data-crowded] {
 	--home-gap: 0px;
-	flex-basis: 8px;
-	min-height: 0;
+	/* The space stays as it was and only shrinks as the box needs it, so hiding the heading moves
+	   nothing by itself. */
+	min-height: 8px;
 	padding-block: 0;
 }
 .composer-wrap[data-home] .home-above[data-crowded] .home-heading {

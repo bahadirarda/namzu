@@ -35,6 +35,7 @@ import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
+import { useBoxFocus } from './composer-box-focus.js'
 import type { BranchControl } from './composer-branch-menu.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
@@ -96,6 +97,7 @@ import {
 import { ComposerSkillSave } from './composer-skill-save.js'
 import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
+import { useTwoPartDock } from './composer-two-part.js'
 import { listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
@@ -852,6 +854,16 @@ export function Composer({
 	useLayoutEffect(() => {
 		hostRef.current = inputRef.current?.closest<HTMLElement>('[data-slot="composer-host"]') ?? null
 	})
+	useBoxFocus(hostRef, inputRef, !compact)
+	// The first screen's box has the words above and the controls under them; the docked one takes
+	// that shape once it holds more than words that fit beside the controls.
+	const dockedTwoParts = useTwoPartDock(
+		inputRef,
+		!compact && !centered,
+		draft,
+		attachments.length > 0 || (references.length > 0 && Boolean(onOpenReference)),
+	)
+	const twoParts = !compact && (centered || dockedTwoParts)
 	// The layer behind the box takes the box's type, padding and size, and follows its scroll. It is
 	// laid out again whenever the box's own width changes (a side pane opening, a window resized), not
 	// only when the text does, so a long suggestion never runs past the composer.
@@ -1229,6 +1241,8 @@ export function Composer({
 			}}
 			inputRef={inputRef}
 			hostRef={hostRef}
+			// The first screen's box stands high in its pane, so its menu opens under it.
+			below={centered}
 			mac={mac}
 			triggerClassName="composer-add"
 			attach={attachmentsSupported ? { disabled: importDisabled, onAttach } : null}
@@ -1273,18 +1287,11 @@ export function Composer({
 		if (!node || !stage || !bottom) return
 		// The transcript and the toasts keep clear of the dock, so they read its height.
 		const update = () => {
+			// While the box travels to its place the height on screen is not the one it rests at.
+			if (bottom.hasAttribute('data-travelling')) return
 			const height = `${bottom.getBoundingClientRect().height}px`
 			if (stage.style.getPropertyValue('--composer-height') !== height)
 				stage.style.setProperty('--composer-height', height)
-		}
-		// The home screen's block keeps its place while the dock grows, so it reads the height in the
-		// frame the dock changes in: written in the observer's own delivery, before the next paint, it
-		// never shows the block moved for a frame. It changes only the size of a sibling the observer
-		// does not watch, so it cannot feed back into it.
-		const syncDock = () => {
-			const height = `${bottom.getBoundingClientRect().height}px`
-			if (stage.style.getPropertyValue('--composer-dock') !== height)
-				stage.style.setProperty('--composer-dock', height)
 		}
 		let resizeFrame: number | undefined
 		const scheduleResize = () => {
@@ -1296,13 +1303,9 @@ export function Composer({
 				update()
 			})
 		}
-		const observer = new ResizeObserver(() => {
-			syncDock()
-			scheduleResize()
-		})
+		const observer = new ResizeObserver(scheduleResize)
 		observer.observe(bottom)
 		update()
-		syncDock()
 		return () => {
 			observer.disconnect()
 			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
@@ -1478,7 +1481,10 @@ export function Composer({
 						className={compact ? 'pal-composer-shell' : 'normal-composer-shell'}
 					>
 						<ComposerSurface.Host>
-							<ComposerSurface.Main className={waiting ? 'composer-waiting' : undefined}>
+							<ComposerSurface.Main
+								className={waiting ? 'composer-waiting' : undefined}
+								data-two-part={twoParts || undefined}
+							>
 								{compact && plusControl}
 								<div
 									data-chat-composer-body

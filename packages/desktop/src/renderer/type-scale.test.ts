@@ -185,86 +185,32 @@ describe('type scale', () => {
 	})
 })
 
-// The display face (Geist Pixel, shape Square) is a voice for a few large words: the project's name in
-// the home heading. It is never used for a sentence, for text a person or a model wrote, or small. The
-// token and the face are named in a stylesheet only where this list allows, and a rule that uses them
-// may set no size below the title size.
+// The display face (Geist Pixel, shape Square) is declared and drawn nowhere: the home heading, its
+// one place, is in the serif face. Its token and face are named in theme.css alone.
 const DISPLAY_USE = /--font-display|Geist Pixel/
-const DISPLAY_ALLOW: { file: string; selector: RegExp; reason: string }[] = [
-	{
-		file: 'theme.css',
-		selector: /^:root$|^:root\[data-interface-font="system"\]$|^@font-face$/,
-		reason: 'The token, its device fallback and the face are defined once, in theme.css.',
-	},
-	{
-		file: 'home-screen.css',
-		selector: /^\.home-heading \.home-heading-name\[data-face="display"\]$/,
-		reason: 'The project name inside the home heading, drawn only when the face covers all of it.',
-	},
-]
-const TEXT_OF_PEOPLE_AND_MODELS =
-	/chat-markdown|markdown|message|transcript|prose|textarea|input|prompt|reply|user-|assistant|tool-|code|terminal|diff/i
-const TITLE_PX = 20
-const px = (value: string) => {
-	if (value === 'var(--text-title)') return 20
-	if (value === 'var(--text-display)') return 28
-	const m = /^(\d+(?:\.\d+)?)px$/.exec(value)
-	return m ? Number(m[1]) : undefined
-}
 
 describe('the display face', () => {
 	const uses = all.filter((d) => DISPLAY_USE.test(d.prop) || DISPLAY_USE.test(d.value))
 
-	it('finds the places it checks', () => {
-		expect(uses.length).toBeGreaterThan(3)
-		expect(uses.some((d) => d.file === 'home-screen.css')).toBe(true)
-	})
-
-	it('is named only in the allow-list of places', () => {
+	it('is named only in theme.css', () => {
+		expect(uses.length).toBeGreaterThan(2)
 		const bad = uses
-			.filter((d) => !allowed(d, DISPLAY_ALLOW))
+			.filter(
+				(d) =>
+					!(
+						d.file === 'theme.css' &&
+						/^:root$|^:root\[data-interface-font="system"\]$|^@font-face$/.test(d.selector)
+					),
+			)
 			.map((d) => `${d.file}: ${d.selector} { ${d.prop}: ${d.value} }`)
 		expect(bad).toEqual([])
 	})
 
 	it('is never named in a component, which would style it with no size to check', () => {
-		const bad: string[] = []
-		for (const file of files(dir, /\.tsx?$/)) {
-			if (file.endsWith('display-face-coverage.ts')) continue
-			const text = readFileSync(file, 'utf8')
-			if (DISPLAY_USE.test(text)) bad.push(file.slice(dir.length))
-		}
+		const bad = files(dir, /\.tsx?$/)
+			.filter((file) => DISPLAY_USE.test(readFileSync(file, 'utf8')))
+			.map((file) => file.slice(dir.length))
 		expect(bad).toEqual([])
-	})
-
-	it('is never on a rule that styles text a person or a model wrote', () => {
-		const bad = uses
-			.filter((d) => d.file !== 'theme.css')
-			.filter((d) => TEXT_OF_PEOPLE_AND_MODELS.test(d.selector))
-			.map((d) => `${d.file}: ${d.selector}`)
-		expect(bad).toEqual([])
-	})
-
-	it('is never drawn below the title size', () => {
-		// A rule that names the face may set a size, and then it is the title size or larger.
-		const selectors = new Set(
-			uses.filter((d) => d.file !== 'theme.css').map((d) => `${d.file} ${d.selector}`),
-		)
-		const small = all
-			.filter((d) => d.prop === 'font-size' && selectors.has(`${d.file} ${d.selector}`))
-			.filter((d) => (px(d.value) ?? 0) < TITLE_PX)
-			.map((d) => `${d.file}: ${d.selector} { font-size: ${d.value} }`)
-		expect(small).toEqual([])
-		// Where it names no size, it inherits the heading's, which is the display size.
-		// The heading is the new conversation screen's (home-screen.tsx), sized by its stylesheet.
-		const heading = readFileSync(join(dir, 'home-screen.tsx'), 'utf8')
-		expect(heading).toMatch(/data-composer-heading\s+className="home-heading"/)
-		const sizes = all
-			.filter((d) => d.prop === 'font-size' && /(^|[\s,])\.home-heading$/.test(d.selector))
-			.map((d) => px(d.value))
-		expect(sizes.length).toBeGreaterThan(0)
-		for (const size of sizes) expect(size).toBeGreaterThanOrEqual(TITLE_PX)
-		expect(sizes).toContain(28)
 	})
 
 	it('falls back to the interface face, and to the device font with the setting', () => {
@@ -286,7 +232,8 @@ describe('the display face', () => {
 })
 
 // The serif face (Geist Serif) draws the word Namzu at the top of the sidebar (at the title size), the
-// titles of Customize and Scheduled and the headings of a document page. It is named in a stylesheet only where this
+// heading of a new conversation, the titles of Customize and Scheduled and the headings of a document
+// page. It is named in a stylesheet only where this
 // list allows, and never in a component.
 describe('the serif face', () => {
 	const SERIF_USE = /--font-brand|--font-document|--font-serif-system|Geist Serif/
@@ -294,7 +241,7 @@ describe('the serif face', () => {
 	const DOCUMENT_HEADINGS =
 		/^\.document-page-sheet \.document-markdown h[1-4](, \.document-page-sheet \.document-markdown h[1-4])*$/
 
-	it('is named only in theme.css, on the sidebar wordmark, the Customize and Scheduled titles, the document headings and the new-project heading', () => {
+	it('is named only in theme.css, on the sidebar wordmark, the home heading, the Customize and Scheduled titles, the document headings and the new-project heading', () => {
 		const bad = uses
 			.filter(
 				(d) =>
@@ -302,6 +249,7 @@ describe('the serif face', () => {
 						(d.file === 'theme.css' &&
 							/^:root$|^:root\[data-interface-font="system"\]$|^@font-face$/.test(d.selector)) ||
 						(d.file === 'style.css' && d.selector === '.sidebar-wordmark') ||
+						(d.file === 'home-screen.css' && d.selector === '.home-heading') ||
 						(d.file === 'customize-page.css' && d.selector === '.customize-title') ||
 						(d.file === 'projects-page.css' && d.selector === '.projects-title') ||
 						(d.file === 'schedule-page.css' &&
@@ -332,6 +280,27 @@ describe('the serif face', () => {
 		expect(get('font-size')).toBe('var(--text-title)')
 		expect(get('font-weight')).toBe('400')
 		expect(get('color')).toBe('var(--foreground)')
+	})
+
+	it('draws the home heading as the sidebar word is drawn, at the display or the title size', () => {
+		const get = (file: string, selector: string, prop: string) =>
+			all.find((d) => d.file === file && d.selector === selector && d.prop === prop)?.value
+		for (const prop of ['font-family', 'letter-spacing'])
+			expect(get('home-screen.css', '.home-heading', prop), prop).toBe(
+				get('style.css', '.sidebar-wordmark', prop),
+			)
+		expect(get('home-screen.css', '.home-heading', 'font-weight')).toBe('var(--weight-text)')
+		expect(get('home-screen.css', '.home-heading', 'font-size')).toBe('var(--text-display)')
+		expect(get('home-screen.css', '.home-above[data-compact] .home-heading', 'font-size')).toBe(
+			'var(--text-title)',
+		)
+		expect(
+			get(
+				'home-screen.css',
+				'.home-heading .home-heading-name[data-face="interface"]',
+				'font-family',
+			),
+		).toBe('var(--font-sans)')
 	})
 
 	it('is drawn only at weights 400 and 500, which the variable file covers', () => {

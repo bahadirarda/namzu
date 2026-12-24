@@ -4,6 +4,7 @@
  * `use-home.ts` and `home-place.ts`.
  */
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
+import { SHORT_PANE } from './composer-two-part.js'
 import { HomeHeadingName } from './home-heading-name.js'
 import { reducedMotion } from './motion-setting.js'
 import './home-screen.css'
@@ -20,12 +21,11 @@ export function HomeHeading({
 }) {
 	return (
 		<div className="home-above" data-composer-home>
-			<h1 id={id} data-composer-heading className="home-heading" dir="auto">
+			<h1 id={id} data-composer-heading className="home-heading composer-column" dir="auto">
 				{parts ? (
 					<>
 						{parts.before}
-						<HomeHeadingName name={parts.name} />
-						{parts.after}
+						<HomeHeadingName name={parts.name} after={parts.after} />
 					</>
 				) : (
 					text
@@ -93,12 +93,16 @@ export function HomeNotice({
 
 interface HomeLayout {
 	top: number
+	height: number
+	/** The width of the column the box and its row share. */
+	width: number
 	project: HTMLElement | null
 	leaving: { node: HTMLElement; top: number; height: number }[]
 }
 
-/** A notice takes space above the field. Only the field and the model card count as growth.
- * Observe their inputs, never the two spaces the calculation sizes. */
+/** The space above the field and how far a draft may grow. Every number is read from what does not
+ * depend on the answer (the notices, what stands under the box, the controls, what is attached), and
+ * the heading is decided afresh each time, so nothing this hides or resizes can undo it. */
 function measureHome(
 	root: HTMLElement,
 	dock: HTMLElement,
@@ -112,40 +116,60 @@ function measureHome(
 	if (!above || !below || !options || !row) return
 	const heading = above.querySelector('h1')
 	const pane = root.closest('.workspace')
-	/** The heading with the space round it, as last shown. */
-	let headingRoom = 0
+	const surface = box.querySelector<HTMLElement>('[data-chat-composer-main-surface]')
+	const body = box.querySelector<HTMLElement>('[data-chat-composer-body]')
+	const words = body?.querySelector<HTMLElement>('.composer-input-stack')
 	const measure = () => {
 		const notices = box.offsetTop
-		const bar = row.offsetHeight
-		// Read only while it is shown, so that hiding it cannot undo itself.
-		if (heading && !above.hasAttribute('data-crowded')) {
-			const spaces = getComputedStyle(above)
-			headingRoom =
-				heading.offsetHeight +
-				Number.parseFloat(spaces.paddingTop) +
-				Number.parseFloat(spaces.paddingBottom)
-		}
-		above.toggleAttribute(
-			'data-crowded',
-			root.clientHeight < 200 || headingRoom + dock.offsetHeight > root.clientHeight,
-		)
+		const boxRect = box.getBoundingClientRect()
+		const rootRect = root.getBoundingClientRect()
 		// The top bar and any banner are part of the pane the field stands in the middle of, so a
 		// banner that comes or goes leaves the field where it is.
-		if (pane) {
-			const offset = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
-			above.style.setProperty('--home-offset', `${offset}px`)
-		}
+		const offset = pane ? rootRect.top - pane.getBoundingClientRect().top : 0
+		const height = pane?.clientHeight || root.clientHeight
+		if (pane) above.style.setProperty('--home-offset', `${offset}px`)
 		above.style.setProperty('--home-notices', `${notices}px`)
-		above.style.setProperty('--home-bar', `${bar}px`)
+		if (surface && body && words && height > 0) {
+			// What the box holds besides its words: its own padding, the gap and the controls.
+			const frame = surface.offsetHeight - body.offsetHeight
+			const under = dock.getBoundingClientRect().bottom - boxRect.bottom
+			const most = Math.max(52, Math.min(384, height - offset - 8 - notices - under - frame))
+			const held = Math.max(0, body.scrollHeight - words.offsetHeight)
+			// The words themselves stop at two fifths of the pane; the box's own inset is 8 of it.
+			const text = Math.max(44, Math.min(height * 0.4, most - held) - 8)
+			root.style.setProperty('--home-body-max', `${most}px`)
+			root.style.setProperty('--home-text-cap', `${text}px`)
+		}
+		// A short pane takes the smaller heading first; where even that has no room, it stays only as
+		// the box's description.
+		const compact = height < SHORT_PANE
+		above.removeAttribute('data-crowded')
+		above.toggleAttribute('data-compact', compact)
+		const short = () => {
+			if (!heading) return false
+			const spaces = getComputedStyle(above)
+			return (
+				heading.offsetHeight +
+					Number.parseFloat(spaces.paddingTop) +
+					Number.parseFloat(spaces.paddingBottom) +
+					dock.offsetHeight >
+				root.clientHeight
+			)
+		}
+		if (!compact && short()) above.setAttribute('data-compact', '')
+		above.toggleAttribute('data-crowded', root.clientHeight < 200 || short())
+		below.toggleAttribute('data-short', height < SHORT_PANE)
 		// A wrapped strip either fits in full or yields to the note. Its measured height stays put.
 		below.toggleAttribute('data-tight', options.offsetHeight > below.clientHeight)
-		const origin = root.getBoundingClientRect().top
+		const shown = box.getBoundingClientRect()
 		save({
-			top: box.getBoundingClientRect().top - origin,
+			top: shown.top - rootRect.top,
+			height: shown.height,
+			width: shown.width,
 			project: row.querySelector('.composer-row-project'),
 			leaving: [above, below].map((node) => {
 				const rect = node.getBoundingClientRect()
-				return { node, top: rect.top - origin, height: rect.height }
+				return { node, top: rect.top - rootRect.top, height: rect.height }
 			}),
 		})
 	}
@@ -186,9 +210,9 @@ function closeProject(dock: HTMLElement, project: HTMLElement) {
 
 /**
  * The first message: the box, its row and anything docked with it travel straight down to their
- * usual place, while the heading and the ideas fade where they were. Only a send travels; opening a
- * conversation, New, a tab or a picked place change at once. The box stays mounted throughout, so
- * the cursor is not lost.
+ * usual place while the box takes its docked height and width, and the heading and the ideas fade where
+ * they were. Only a send travels; opening a conversation, New, a tab or a picked place change at
+ * once. The box stays mounted throughout, so the cursor is not lost.
  */
 export function useHomeTravel(
 	home: boolean,
@@ -197,7 +221,7 @@ export function useHomeTravel(
 	dock: RefObject<HTMLDivElement | null>,
 ): void {
 	const last = useRef<HomeLayout>(undefined)
-	const travel = useRef<Animation>(undefined)
+	const travel = useRef<Animation[]>([])
 	useLayoutEffect(() => {
 		const root = wrap.current
 		const stack = dock.current
@@ -208,8 +232,9 @@ export function useHomeTravel(
 		if (!box) return
 		if (home) {
 			// New can return to this pane before the previous send has settled.
-			travel.current?.cancel()
-			travel.current = undefined
+			for (const animation of travel.current) animation.cancel()
+			travel.current = []
+			stack.removeAttribute('data-travelling')
 			for (const copy of root.querySelectorAll('.home-leaving, .composer-row-project[inert]'))
 				copy.remove()
 			return measureHome(root, stack, box, (layout) => {
@@ -222,23 +247,44 @@ export function useHomeTravel(
 		const style = getComputedStyle(root)
 		const fade = { duration: 120, easing: style.getPropertyValue('--ease-out').trim() }
 		if (before.project) closeProject(stack, before.project)
-		const top = box.getBoundingClientRect().top - root.getBoundingClientRect().top
-		const distance = top - before.top
-		if (distance > 0) {
-			// Match the steady part of the descent to the initial slope of the
-			// landing curve. The last quarter of the time covers the last 13%.
-			travel.current = stack.animate(
-				[
-					{ transform: `translateY(${-distance}px)` },
-					{
-						offset: 0.75,
-						transform: `translateY(${-distance * 0.13}px)`,
-						easing: style.getPropertyValue('--ease-snap').trim(),
-					},
-					{ transform: 'none' },
-				],
-				{ duration: 200 },
+		const rect = box.getBoundingClientRect()
+		const top = rect.top - root.getBoundingClientRect().top
+		// The dock is held by its bottom edge: it moves by the change of the box's bottom edge, and
+		// the box's height closes on the same curve, so both edges travel to their places.
+		const distance = top + rect.height - (before.top + before.height)
+		const field = box.querySelector<HTMLElement>('[data-chat-composer-main-surface]')
+		const column = box.closest<HTMLElement>('.composer-column')
+		const widens = column !== null && before.width !== rect.width
+		if (distance !== 0 || before.height !== rect.height || widens) {
+			const timing =
+				distance < 0
+					? { duration: 120, easing: style.getPropertyValue('--ease-snap').trim() }
+					: { duration: 200, easing: style.getPropertyValue('--ease-out').trim() }
+			// The transcript keeps clear of the dock as it will rest, not as it is in mid-air.
+			const stage = root.parentElement
+			const settled = `${stack.getBoundingClientRect().height}px`
+			stage?.style.setProperty('--composer-height', settled)
+			stack.setAttribute('data-travelling', '')
+			const moving = stack.animate(
+				[{ transform: `translateY(${-distance}px)` }, { transform: 'none' }],
+				timing,
 			)
+			travel.current = [moving]
+			if (field && before.height !== rect.height)
+				travel.current.push(
+					field.animate([{ height: `${before.height}px` }, { height: `${rect.height}px` }], timing),
+				)
+			// The conversation's column is wider than the first screen's; it stays centred as it opens.
+			if (widens)
+				travel.current.push(
+					column.animate([{ width: `${before.width}px` }, { width: `${rect.width}px` }], timing),
+				)
+			const landed = () => {
+				stack.removeAttribute('data-travelling')
+				// Whatever changed on the way (a card arriving) is read now.
+				stage?.style.setProperty('--composer-height', `${stack.getBoundingClientRect().height}px`)
+			}
+			void moving.finished.then(landed, landed)
 		}
 		// Dissolve the home surface as a whole behind the moving dock, so the
 		// first message never paints through a fully visible heading.

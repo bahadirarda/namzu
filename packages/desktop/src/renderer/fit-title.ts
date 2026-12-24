@@ -1,3 +1,5 @@
+const segmenter = new Intl.Segmenter()
+
 /**
  * Picks the text a tab or row shows in the room it has, never cutting through a letter of a word
  * that could be kept whole. `candidates` run from the most to the least informative (for
@@ -27,7 +29,8 @@ export function fitTitle(
 			break
 		}
 	}
-	const letters = [...last]
+	// A letter is what a person reads as one: an emoji or an accented letter is never halved.
+	const letters = Array.from(segmenter.segment(last), (part) => part.segment)
 	for (let count = letters.length - 1; count >= 1; count--) {
 		const head = letters.slice(0, count).join('').trimEnd()
 		if (measure(`${head}…`) <= room) return `${head}…`

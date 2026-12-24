@@ -60,13 +60,14 @@ describe('the @font-face rules', () => {
 
 	it('are started loading by index.html before the bundle runs, and the policy needs no change', () => {
 		// A preload link does not match the font request on file: addresses (the browser warns and
-		// fetches twice), so three hidden letters in the three faces do the early request instead.
+		// fetches twice), so hidden letters in the faces that are drawn do the early request instead.
 		expect(html).not.toMatch(/rel="preload"/)
 		const prime = /<div aria-hidden="true"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? ''
 		expect(prime).toContain('<span>a</span>')
 		expect(prime).toContain('<span style="font-style:italic">a</span>')
 		expect(prime).toContain('<span style="font-family:var(--font-mono)">a</span>')
-		expect(prime).toContain('<span style="font-family:var(--font-display)">a</span>')
+		// The display face is drawn nowhere, so nothing asks for its file at startup.
+		expect(prime).not.toContain('--font-display')
 		expect(prime).toContain('<span style="font-family:var(--font-brand)">a</span>')
 		expect(html.indexOf('aria-hidden="true"')).toBeLessThan(html.indexOf('id="root"'))
 		const policy = /Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? ''
