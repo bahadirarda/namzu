@@ -636,9 +636,18 @@ export const drainCommand: CommandDef = {
 		}
 
 		// The turn keeps the tool list it was started with, as the run that started it had. A
-		// turn already settled lends its list to none.
-		const turnId = (await log.activeTurn().catch(() => null))?.turnId
-		const turnTools = turnId ? readTurnTools(sessionPaths, scope.sessionId, turnId) : undefined
+		// turn already settled lends its list to none. A log that cannot be read stops the pass:
+		// going on could continue the turn without its list.
+		let toolsTurnId: TurnId | undefined
+		try {
+			toolsTurnId = (await log.activeTurn())?.turnId
+		} catch (error) {
+			ctx.formatter.error({ message: errorText(error) })
+			return EXIT_FAIL
+		}
+		const turnTools = toolsTurnId
+			? readTurnTools(sessionPaths, scope.sessionId, toolsTurnId)
+			: undefined
 
 		const session = await createAgentSession(prefs, probe.detected, {
 			cwd,
@@ -683,17 +692,22 @@ export const drainCommand: CommandDef = {
 				claim: () => claimSession(scope.sessionId, { holder, ttlMs, log }),
 				release: (lease) => releaseSession(scope.sessionId, lease, { log }),
 				resume: async (turnId, lease) => {
+					// The session was built with the tool list of the turn read above; another turn
+					// would borrow it.
+					if (turnId !== toolsTurnId) {
+						throw new Error(
+							'another turn became active while this pass was starting; run namzu drain again',
+						)
+					}
 					// The turn goes on under the mode it was running under, with nobody to ask, as
 					// `exec` runs in that mode. A mode the settings or the root guard now refuse
-					// is not taken up.
+					// is not taken up, and neither is the wider one the drain itself runs under:
+					// only preapproved calls run.
 					const recorded = await recordedPermissionMode(log, turnId)
 					const mode =
-						recorded &&
-						!launchRefusal(recorded, {
-							settings: ctx.config.permissionSettings,
-						})
-							? recorded
-							: undefined
+						recorded && launchRefusal(recorded, { settings: ctx.config.permissionSettings })
+							? 'strict'
+							: recorded
 					return session.resumeDurable({
 						entry: {
 							tenantId: scope.tenantId,

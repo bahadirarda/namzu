@@ -23,6 +23,7 @@ import {
 } from '../__fixtures__/package-builder.js'
 import { ExtensionHost } from '../host.js'
 import { ownerLive } from '../proc-start.js'
+import { LAUNCH_LABEL } from '../signin/registrar.js'
 import { ctlAddress, ctlRequest, startCtlServer } from './ctl.js'
 import { ensureRunner, runDaemon } from './daemon.js'
 import {
@@ -275,7 +276,20 @@ describe('the runner', () => {
 		return h
 	}
 	const engine = { exe: process.execPath, args: ['/x/bin.js'], env: {} }
-	const env = () => ({ XDG_CONFIG_HOME: join(home, 'xdg'), HOME: home })
+	// Dry: the Mac and Windows sign-in entries are registered with the system itself, which a test
+	// must never reach on whatever computer runs it. Dry writes the file and runs nothing.
+	const env = () => ({
+		XDG_CONFIG_HOME: join(home, 'xdg'),
+		HOME: home,
+		NAMZU_EXT_SIGNIN_DRY: '1',
+	})
+	/** The file this system's sign-in entry is, all of them under the test's own folder. */
+	const signinEntry = () =>
+		process.platform === 'darwin'
+			? join(root, '_signin-dry', 'LaunchAgents', `${LAUNCH_LABEL}.plist`)
+			: process.platform === 'win32'
+				? join(root, '_signin-dry', 'signin-task.xml')
+				: join(home, 'xdg', 'autostart', 'namzu-extension-runner.desktop')
 
 	it('takes the lock, runs only background extensions, answers on its channel, and stops them cleanly', async () => {
 		prepare()
@@ -295,12 +309,8 @@ describe('the runner', () => {
 			const st = await ctlRequest(root, { op: 'status' })
 			expect(st).toMatchObject({ ok: true, pid: process.pid })
 			expect((st?.extensions as { id: string }[]).map((e) => e.id)).toEqual([ID])
-			// The sign-in entry exists because the runner reconciled it, under the temp config folder only.
-			await vi.waitFor(() =>
-				expect(existsSync(join(home, 'xdg', 'autostart', 'namzu-extension-runner.desktop'))).toBe(
-					true,
-				),
-			)
+			// The sign-in entry exists because the runner reconciled it, under the temp folder only.
+			await vi.waitFor(() => expect(existsSync(signinEntry())).toBe(true))
 		} finally {
 			await d.stop()
 		}

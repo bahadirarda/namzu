@@ -5,13 +5,23 @@
  */
 
 import { render } from 'ink-testing-library'
-import { expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it } from 'vitest'
 
 import { PermissionOverlay } from '../PermissionOverlay.js'
 import type { PermissionToolCall } from '../agent.js'
 import { buildPermissionReview, buildPermissionSummary } from '../permission-review.js'
 import { sedPreviewLines, sedReviewLines } from '../sed-review.js'
 import { renderToScreen } from './support/screen.js'
+
+// The commands below are GNU `sed`. The preview reads a command in the dialect of the machine
+// it would run on, and a Mac's `sed -i` takes the next word as a suffix, so say which machine.
+const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+beforeAll(() => {
+	Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+})
+afterAll(() => {
+	Object.defineProperty(process, 'platform', platform)
+})
 
 const CWD = '/work/app'
 const files: Record<string, string> = {

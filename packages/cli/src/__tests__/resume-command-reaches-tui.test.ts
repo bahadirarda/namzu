@@ -10,6 +10,9 @@ import type { TuiContext } from '../tui/types.js'
 const launchTui = vi.hoisted(() => vi.fn(async (_ctx: TuiContext) => {}))
 
 vi.mock('../tui/index.js', () => ({ launchTui }))
+// The real one opens /dev/tty and takes over descriptor 0, which a test must not.
+const takePipedInput = vi.hoisted(() => vi.fn())
+vi.mock('../tui/console-input.js', () => ({ takePipedInput }))
 
 const { runCli } = await import('../cli.js')
 
@@ -19,6 +22,7 @@ describe('namzu resume <conversation-id>', () => {
 
 	afterEach(() => {
 		launchTui.mockClear()
+		takePipedInput.mockReset()
 		vi.restoreAllMocks()
 		if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 		else Reflect.deleteProperty(process.stdout, 'isTTY')
@@ -45,16 +49,35 @@ describe('namzu resume <conversation-id>', () => {
 		)
 	})
 
-	it.skipIf(process.platform === 'win32')(
-		'returns 1 when only the output is a terminal',
-		async () => {
-			Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false })
-			Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
-			vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-			expect(await runCli({ argv: ['node', 'namzu', '-c'] })).toBe(1)
-			expect(launchTui).not.toHaveBeenCalled()
-		},
-	)
+	it('continues at the terminal after reading what was piped in', async () => {
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false })
+		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+		// Reading the pipe leaves the terminal as standard input.
+		takePipedInput.mockImplementation(async () => {
+			Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
+			return { text: 'a diff' }
+		})
+		await expect(
+			runCli({ argv: ['node', 'namzu', 'resume', '4aba553c-4222-48f2-8047-62a22f1f21d7'] }),
+		).resolves.toBe(0)
+		expect(launchTui).toHaveBeenCalledOnce()
+		expect(launchTui.mock.calls[0]?.[0]).toMatchObject({
+			initialConversationId: '4aba553c-4222-48f2-8047-62a22f1f21d7',
+			launchSettings: { piped: 'a diff' },
+		})
+	})
+
+	it('refuses, and opens nothing, when there is no terminal to read keys from', async () => {
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false })
+		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+		takePipedInput.mockResolvedValue({ error: 'there is no terminal to read your keys from' })
+		const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+		await expect(runCli({ argv: ['node', 'namzu', '-c'] })).resolves.toBe(64)
+		expect(launchTui).not.toHaveBeenCalled()
+		expect(stderr.mock.calls.map((call) => String(call[0])).join('')).toContain(
+			'no terminal to read your keys from',
+		)
+	})
 
 	it('names the folder of a scheduled run resumed from elsewhere, instead of "not found"', async () => {
 		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })

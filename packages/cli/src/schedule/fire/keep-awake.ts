@@ -95,7 +95,9 @@ function inhibitor(platform: NodeJS.Platform, onBattery: boolean): KeepAwakeHold
 	return {
 		release: () => {
 			child.stdin?.end()
-			child.kill()
+			// A program that never started has no process id, and killing it before Node has said
+			// so sends the signal to id 0: every process in this one's group.
+			if (child.pid !== undefined) child.kill()
 		},
 	}
 }

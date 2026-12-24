@@ -73,9 +73,18 @@ it('resumes a measured durable provider pause through the actual SDK kernel with
 		const facts = await readConversationRecords(state, f.sessionId)
 		expect(facts?.activeTurn).toBeUndefined()
 		expect(facts?.records.filter((row) => row.type === 'turn_started')).toHaveLength(1)
-		expect(
-			facts?.records.filter((row) => row.type === 'message' && row.role === 'user'),
-		).toHaveLength(1)
+		// The one message that is not the host's own note to the model is the prompt that was there:
+		// the resumed reply is told what a new one is told, and nothing is sent in the person's name.
+		const asked = facts?.records.flatMap((row) =>
+			row.type === 'message' && row.role === 'user'
+				? [(row as { content: { content: string; source?: unknown } }).content]
+				: [],
+		)
+		const [prompt, ...notes] = asked ?? []
+		expect(prompt?.content).toBe('Continue the original robot task')
+		expect(prompt).not.toHaveProperty('source')
+		for (const note of notes)
+			expect(note.source).toMatchObject({ type: 'runtime-context', kind: 'reminder' })
 		expect(facts?.records.find((row) => row.type === 'turn_resuming')).toMatchObject({
 			turnId: f.turnId,
 			fromCheckpointId: f.checkpointId,

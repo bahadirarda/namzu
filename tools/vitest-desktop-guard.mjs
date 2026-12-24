@@ -8,7 +8,9 @@ import { promisify } from "node:util";
  * mounts it and opens pages in the browser, `@namzu/browser` — do it by
  * starting programs: `cua-driver.exe`, `powershell.exe` (the computer-use
  * fallback, the WSL browser opener, Windows toasts), `xdg-open`, `open`,
- * `osascript`, `cliclick`, `xdotool`. Under WSL every one of them acts on
+ * `osascript`, `cliclick`, `xdotool`. The same list holds what would hold the
+ * computer awake, change its login services, read its keychain or build and
+ * sign the Mac helper. Under WSL every one of them acts on
  * the Windows desktop of the person running the tests. Measured before this
  * file existed, on WSL: a CLI test that opened a session started
  * `powershell.exe` to read the display for computer use, and another opened
@@ -56,6 +58,14 @@ const DESKTOP_PROGRAMS = new Set([
 	"paplay",
 	"pw-play",
 	"aplay",
+	// Holding off sleep: a scheduled run starts one of these for itself.
+	"caffeinate",
+	"systemd-inhibit",
+	// The person's login services and keychain, and what builds and signs the Mac helper.
+	"launchctl",
+	"security",
+	"swiftc",
+	"codesign",
 ]);
 
 const REFUSED_PATH = "/nonexistent/namzu-test-desktop-guard";

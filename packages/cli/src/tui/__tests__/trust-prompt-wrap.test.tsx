@@ -179,7 +179,7 @@ describe('hooks the folder declares are said before the choice', () => {
 		expect(lines).toContain('  pre_tool_use: ./guard-0.sh')
 		expect(lines).toContain('  pre_tool_use: ./guard-7.sh')
 		expect(lines).not.toContain('  pre_tool_use: ./guard-8.sh')
-		expect(lines).toContain('  and 2 more')
+		expect(lines).toContain('  and 2 more, which stay waiting for your approval')
 		expect(lines.join(' ')).toContain('These will apply without asking.')
 	})
 

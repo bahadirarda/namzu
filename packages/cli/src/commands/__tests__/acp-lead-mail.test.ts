@@ -118,7 +118,11 @@ describe('a report to the lead reaches the conversation with no window showing i
 			expect(f.listeners).toHaveLength(1)
 			f.announce.mockClear()
 			f.listeners[0]?.(report)
-			expect(f.announce).toHaveBeenCalledWith(WORK_ENDED_NOTIFICATION, { sessionId: f.sessionId })
+			// Named for the application's notice: who wrote, not what.
+			expect(f.announce).toHaveBeenCalledWith(WORK_ENDED_NOTIFICATION, {
+				sessionId: f.sessionId,
+				news: { title: 'herb-poem', event: 'note' },
+			})
 			await f.prompt(WORK_WAKE_PREFIX)
 			const last = f.sent.at(-1)?.messages.at(-1)
 			expect(text(last)).toContain('The herb poem is done')

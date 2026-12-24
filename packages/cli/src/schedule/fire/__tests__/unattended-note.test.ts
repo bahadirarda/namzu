@@ -20,9 +20,12 @@ describe('unattendedNote', () => {
 		expect(note).toMatch(/wake-gate script ran before this turn/)
 	})
 
-	it('overrides any rule to ask first, so the doctrine ask-rules never apply to an unattended run', () => {
+	it('tells the run not to ask, and to leave undone what needs a yes from a person', () => {
 		const note = unattendedNote('nightly')
-		expect(note).toContain('do not ask the user anything; decide.')
-		expect(note).toContain('This overrides any other rule to ask or to quote and ask first.')
+		expect(note).toContain(
+			'do not ask the user anything; decide what can be undone, and leave undone what needs a yes from a person, set out in your final answer.',
+		)
+		// Deciding never covers that: the note no longer sets every rule about asking aside.
+		expect(note).not.toContain('This overrides any other rule to ask')
 	})
 })

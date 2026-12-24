@@ -31,6 +31,22 @@ const desktop = vi.hoisted(() => ({
 vi.mock('@namzu/computer-use', () => ({
 	// The step trail keeps nothing in these tests.
 	createTrailStore: () => ({ record: async () => undefined }),
+	// What the machine is expected to have, for the definition shown before the helper starts.
+	planComputerUseHost: async () => ({
+		id: 'planned-desktop',
+		capabilities: {
+			displayServer: 'win32' as const,
+			screenshot: true,
+			mouse: true,
+			keyboard: true,
+			cursorPosition: true,
+			clipboard: true,
+			windowCapture: false,
+			windows: false,
+		},
+		getDisplayGeometry: vi.fn(),
+		execute: vi.fn(),
+	}),
 	SubprocessComputerUseHost: class {
 		readonly id = 'test-desktop'
 		readonly capabilities = {
@@ -70,6 +86,10 @@ vi.mock('@namzu/computer-use', () => ({
 
 let queryToolNames: readonly string[] = []
 let queryPrompt = ''
+// What a test does from inside a turn.
+const queryHook = vi.hoisted(() => ({
+	run: undefined as ((params: { toolsets: readonly unknown[] }) => Promise<void>) | undefined,
+}))
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
@@ -78,7 +98,10 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			queryPrompt = params.systemPrompt ?? ''
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			queryToolNames = manager.toLLMTools().map((tool) => tool.function.name)
-			return (async function* () {})()
+			return (async function* () {
+				await queryHook.run?.(params)
+				yield* []
+			})()
 		},
 	}
 })
@@ -118,6 +141,7 @@ beforeEach(() => {
 	desktop.fallbackReason = undefined
 	desktop.started = 0
 	desktop.approvers = []
+	queryHook.run = undefined
 })
 
 afterEach(async () => {
@@ -181,6 +205,29 @@ async function make(options: {
 	return session
 }
 
+/** One turn in which the model looks at the screen: the first such call starts the helper. */
+async function lookAtScreen(session: Awaited<ReturnType<typeof make>>): Promise<string> {
+	let said = ''
+	queryHook.run = async (params) => {
+		const tool = params.toolsets
+			.flatMap((ts) => (ts as Toolset).tools())
+			.find((candidate) => candidate.name === 'computer_use')
+		const result = await tool
+			?.execute(
+				{ type: 'screenshot' } as never,
+				{ abortSignal: new AbortController().signal } as never,
+			)
+			// There is no screen here: the call may fail once the helper is up.
+			.catch(() => undefined)
+		said = result ? String(result.error ?? result.output) : ''
+	}
+	for await (const _ of session.send([{ role: 'user', content: 'look' } as never])) {
+		// drain into the mocked query boundary
+	}
+	queryHook.run = undefined
+	return said
+}
+
 describe('the start line names the real state of computer use', () => {
 	it('says off when the setting is off, the default: no tool, and the desktop is never started', async () => {
 		const seen = await startLine({ enableComputerUse: true, computerUseSwitch: () => false })
@@ -201,8 +248,11 @@ describe('the start line names the real state of computer use', () => {
 			computerUseSwitch: () => true,
 			computerUseUnattended: true,
 		})
-		expect(seen.line).toBe('computer-use on')
+		expect(seen.line).toBe('computer-use on (starts when first used)')
 		expect(seen.tools).toContain('computer_use')
+		// No message waits for the helper, and none starts it.
+		expect(desktop.started).toBe(0)
+		await lookAtScreen(seen.session)
 		expect(desktop.started).toBe(1)
 	})
 
@@ -214,21 +264,31 @@ describe('the start line names the real state of computer use', () => {
 				enableComputerUse: true,
 				computerUseSwitch: () => true,
 			})
-			expect(
-				session.configNotices.filter((notice) => notice.startsWith('Computer use is using')),
-			).toEqual(reason ? [`Computer use is using powershell. ${reason}`] : [])
+			await lookAtScreen(session)
+			// The helper started inside a turn, so a turn is what says it.
+			const said: string[] = []
+			for await (const event of session.send([{ role: 'user', content: 'again' } as never])) {
+				if (event.kind === 'computer-backend-notice') said.push(event.text)
+			}
+			expect(said).toEqual(reason ? [`Computer use is using powershell. ${reason}`] : [])
 		},
 	)
 
-	it('says unavailable, with the reason, when the setting is on and the desktop did not start', async () => {
+	it('says why in the first call when the desktop does not start, and then drops the tool', async () => {
 		desktop.failInitialize = true
 		const seen = await startLine({
 			enableComputerUse: true,
 			computerUseSwitch: () => true,
 			computerUseUnattended: true,
 		})
-		expect(seen.line).toBe('computer-use unavailable (no display answered)')
-		expect(seen.tools).not.toContain('computer_use')
+		expect(seen.line).toBe('computer-use on (starts when first used)')
+		expect(await lookAtScreen(seen.session)).toContain(
+			'the computer helper could not start: no display answered',
+		)
+		for await (const _ of seen.session.send([{ role: 'user', content: 'again' } as never])) {
+			// drain into the mocked query boundary
+		}
+		expect(queryToolNames).not.toContain('computer_use')
 	})
 
 	it('says not in this run for a host that does not offer it, whatever the setting', async () => {
@@ -243,11 +303,13 @@ describe('a run with nobody to ask', () => {
 	const subject = { app: 'Editor' }
 
 	it('refuses a screen question at once, in plain words', async () => {
-		await startLine({
+		const { session } = await startLine({
 			enableComputerUse: true,
 			computerUseSwitch: () => true,
 			computerUseUnattended: true,
 		})
+		// The host, and with it who answers a screen question, is built by the first call.
+		await lookAtScreen(session)
 		const approve = desktop.approvers[0]
 		expect(approve).toBeTypeOf('function')
 		await expect(approve?.(subject)).resolves.toEqual({
@@ -259,7 +321,11 @@ describe('a run with nobody to ask', () => {
 	})
 
 	it('still lets a host with a person answer the question: nothing changes for the terminal', async () => {
-		await startLine({ enableComputerUse: true, computerUseSwitch: () => true })
+		const { session } = await startLine({
+			enableComputerUse: true,
+			computerUseSwitch: () => true,
+		})
+		await lookAtScreen(session)
 		await expect(desktop.approvers[0]?.(subject)).resolves.toBe('unavailable')
 	})
 })
@@ -280,9 +346,10 @@ describe('a one-turn run through the options the exec host produces', () => {
 		const seen = await startLine(
 			capabilityOptionsFromConfig({ computerUse: { enabled: true } } as never, HOSTS.exec),
 		)
-		expect(seen.line).toBe('computer-use on')
+		expect(seen.line).toBe('computer-use on (starts when first used)')
 		expect(seen.tools).toContain('computer_use')
 		expect(queryPrompt).toContain(OFFER)
+		await lookAtScreen(seen.session)
 		await expect(desktop.approvers[0]?.(subject)).resolves.toEqual({
 			kind: 'refused',
 			reason: SCREEN_NEEDS_PERSON,

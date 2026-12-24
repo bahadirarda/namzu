@@ -148,8 +148,9 @@ describe('a reply whose host went away in its first instant', () => {
 			stillHeld: true,
 			holder: (turnId) => turnHolder(turnId, { pid }),
 		})
-		// The killed host gave nothing back: its lease reads as live, and so as running.
-		expect((await f.log.activeTurn())?.state).toBe('running')
+		// The killed host gave nothing back, and its lease has not run out. The kernel reads a lease
+		// whose process on this machine is gone as held by nobody, so the reply reads as interrupted.
+		expect((await f.log.activeTurn())?.state).toBe('interrupted')
 		const host = runtime()
 		try {
 			expect(await host.providerRetryStatus?.(f.sessionId, root)).toEqual({})
@@ -240,8 +241,6 @@ describe('a reply whose host went away in its first instant', () => {
 		it('is free again as soon as the next host asks, not after the lease runs out', async () => {
 			const pid = await deadPid()
 			const f = await finishedButHeld((turnId) => turnHolder(turnId, { pid }))
-			// Before: the killed host's lease reads as live, so the next writer is refused.
-			expect(await f.log.claim({ holder: 'next-host', ttlMs: 60_000 })).toBeNull()
 			const host = runtime()
 			try {
 				expect(await host.providerRetryStatus?.(f.sessionId, root)).toEqual({})

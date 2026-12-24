@@ -100,7 +100,9 @@ function script(requests: ChatCompletionParams[]): (params: ChatCompletionParams
 
 interface Asked {
 	readonly request: Parameters<PermissionFn>[0]
-	readonly teammate: { team: string; name: string } | undefined
+	readonly teammate:
+		| { team: string; name: string; instance: string; signal?: AbortSignal }
+		| undefined
 	readonly answer: (value: Awaited<ReturnType<PermissionFn>>) => void
 }
 
@@ -270,8 +272,18 @@ it('puts a teammate’s ask to the lead’s person under the member’s name, an
 		// Two calls with the same id from two sessions: each is named for the teammate that raised it.
 		const bob = t.asked.find((entry) => entry.teammate?.name === 'bob')
 		const alice = t.asked.find((entry) => entry.teammate?.name === 'alice')
-		expect(bob?.teammate).toEqual({ team: t.team, name: 'bob' })
-		expect(alice?.teammate).toEqual({ team: t.team, name: 'alice' })
+		// With each asker: which conversation it is, for a standing yes, and the signal that takes
+		// the question back when its turn stops.
+		const asker = (name: string) => ({
+			team: t.team,
+			name,
+			instance: expect.any(String),
+			signal: expect.any(AbortSignal),
+		})
+		expect(bob?.teammate).toEqual(asker('bob'))
+		expect(alice?.teammate).toEqual(asker('alice'))
+		expect(bob?.teammate?.instance).not.toBe(alice?.teammate?.instance)
+		expect(bob?.teammate?.signal?.aborted).toBe(false)
 		expect(bob?.request.toolCalls.map((call) => call.id)).toEqual(['c1'])
 		expect(alice?.request.toolCalls.map((call) => call.id)).toEqual(['c1'])
 		// Nothing runs while the person has not answered.
@@ -392,7 +404,12 @@ it('sends a teammate’s plan to the person in the lead, never approves it, and 
 		await t.runtime.agentTool.execute(spawnCall('bob', 'Plan it'), t.context)
 		await t.asks(1)
 		const ask = t.asked[0]
-		expect(ask?.teammate).toEqual({ team: t.team, name: 'bob' })
+		expect(ask?.teammate).toEqual({
+			team: t.team,
+			name: 'bob',
+			instance: expect.any(String),
+			signal: expect.any(AbortSignal),
+		})
 		expect(ask?.request.toolCalls.map((call) => call.name)).toEqual(['exit_plan_mode'])
 		expect(JSON.stringify(ask?.request.toolCalls[0]?.input)).toContain('Step 1: read the parser')
 		// The lead sees it as a row too, and the files keep a plan request from bob.

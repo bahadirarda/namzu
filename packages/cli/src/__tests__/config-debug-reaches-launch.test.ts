@@ -18,6 +18,7 @@ const { runCli } = await import('../cli.js')
 
 describe('configuration provenance reaches the TUI launch', () => {
 	const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+	const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 	let cwd = ''
 
 	afterEach(() => {
@@ -28,6 +29,8 @@ describe('configuration provenance reaches the TUI launch', () => {
 		cwd = ''
 		if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 		else Reflect.deleteProperty(process.stdout, 'isTTY')
+		if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+		else Reflect.deleteProperty(process.stdin, 'isTTY')
 	})
 
 	it('retains the selected profile and attributes exact CLI overrides', async () => {
@@ -42,6 +45,8 @@ describe('configuration provenance reaches the TUI launch', () => {
 			}),
 		)
 		vi.spyOn(process, 'cwd').mockReturnValue(cwd)
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
 		await expect(
@@ -139,6 +144,8 @@ describe('configuration provenance reaches the TUI launch', () => {
 		)
 		vi.spyOn(process, 'cwd').mockReturnValue(cwd)
 		vi.stubEnv('NAMZU_PROFILE', 'debug_env_profile')
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
 		await expect(runCli({ argv: ['node', 'namzu'] })).resolves.toBe(0)
@@ -161,6 +168,8 @@ describe('configuration provenance reaches the TUI launch', () => {
 		cwd = mkdtempSync(join(tmpdir(), 'namzu-config-debug-untrusted-'))
 		writeFileSync(join(cwd, 'namzu.config.json'), '{ "format": ')
 		vi.spyOn(process, 'cwd').mockReturnValue(cwd)
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
 		await expect(runCli({ argv: ['node', 'namzu'] })).resolves.toBe(0)
@@ -175,6 +184,8 @@ describe('configuration provenance reaches the TUI launch', () => {
 		cwd = mkdtempSync(join(tmpdir(), 'namzu-config-debug-empty-profile-'))
 		vi.spyOn(process, 'cwd').mockReturnValue(cwd)
 		vi.stubEnv('NAMZU_PROFILE', '')
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
 		await expect(runCli({ argv: ['node', 'namzu'] })).resolves.toBe(0)

@@ -145,7 +145,7 @@ describe('a project Overview conversation', () => {
 		})
 		await say(session, 'Hello.')
 		const request = requests[0] as ChatCompletionParams
-		expect(stepContext(request)).toContain('project chat of the project "Website"')
+		expect(stepContext(request)).toContain('project conversation of the project "Website"')
 		expect(toolNames(request)).toEqual(expect.arrayContaining(THREAD_TOOLS))
 	})
 
@@ -184,10 +184,10 @@ describe('a project Overview conversation', () => {
 		on = false
 		await say(session, 'Two.')
 		expect(stepContext(requests[0] as ChatCompletionParams)).toContain(
-			'project chat of the project',
+			'project conversation of the project',
 		)
 		expect(stepContext(requests[1] as ChatCompletionParams)).not.toContain(
-			'project chat of the project',
+			'project conversation of the project',
 		)
 	})
 })

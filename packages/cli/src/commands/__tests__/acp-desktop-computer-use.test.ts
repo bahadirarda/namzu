@@ -250,6 +250,9 @@ it('signals only an open screen session with the same subscription account', asy
 				reasoningEffort: 'xhigh',
 				keys: process.platform === 'darwin' ? expect.arrayContaining(['f1', 'f12']) : [],
 				extensions: ['hangup'],
+				// An app that did not say it draws ink is offered only the way to clear the drawings.
+				drawing: ['annotations.clear'],
+				previews: ['label_text'],
 			},
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
@@ -269,7 +272,10 @@ it('signals only an open screen session with the same subscription account', asy
 		expect(instructions).not.toContain('A new action needs its own spoken instruction')
 		expect(instructions).toContain('Never guess a point in a view that has not opened')
 		expect(instructions).toContain('language of the latest spoken request')
-		expect(instructions).toContain('Keep spoken requests separate from typed questions')
+		expect(instructions).toContain("Typed words are the speaker's request, exactly as speech")
+		expect(instructions).toContain(
+			'A typed message that says it is a question only is answered with a reply or a clarify',
+		)
 		expect(instructions).toMatch(/follow-up questions.*never to repeat or authorize an action/)
 		expect(instructions).toMatch(/After a gap or interruption, only a new, complete utterance/)
 		expect(instructions).toMatch(/Do not act on a superseded request or replay delayed speech/)
@@ -1757,6 +1763,7 @@ it('sends a live key or wheel input only in a Full access session with its own l
 		expect(liveKeys).toHaveBeenCalledExactlyOnceWith(
 			{ ...input(), expiresAt: expect.any(Number), exclude: [4242, process.pid] },
 			expect.any(AbortSignal),
+			expect.any(AbortSignal),
 		)
 		const wheel = {
 			kind: 'scroll',
@@ -1790,6 +1797,7 @@ it('sends a live key or wheel input only in a Full access session with its own l
 		expect(liveKeys).toHaveBeenLastCalledWith(
 			{ ...click, expiresAt: expect.any(Number), exclude: [process.pid] },
 			expect.any(AbortSignal),
+			expect.any(AbortSignal),
 		)
 		// A right click with a held key, fn held, and one character for the helper's layout lookup.
 		for (const extra of [
@@ -1800,6 +1808,7 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			await expect(send({ input: extra })).resolves.toEqual({ status: 'sent' })
 			expect(liveKeys).toHaveBeenLastCalledWith(
 				{ ...extra, expiresAt: expect.any(Number), exclude: [process.pid] },
+				expect.any(AbortSignal),
 				expect.any(AbortSignal),
 			)
 		}
@@ -1867,6 +1876,7 @@ it('holds live text to the window a click named, exactly as the desktop sends it
 			expect(liveKeys).toHaveBeenLastCalledWith(
 				{ ...input, expiresAt: expect.any(Number), exclude: [process.pid] },
 				expect.any(AbortSignal),
+				expect.any(AbortSignal),
 			)
 		}
 		// A click that went out names its window and process for the text after it.
@@ -1905,6 +1915,43 @@ it('holds live text to the window a click named, exactly as the desktop sends it
 			}),
 		).rejects.toThrow()
 		expect(liveKeys).not.toHaveBeenCalled()
+	} finally {
+		await close()
+	}
+})
+
+it('gives an input that is no drag a stop of its own, which holds it back and ends nothing under way', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const send = (input: Record<string, unknown>) =>
+		host['namzu/computer/live-input']({ sessionId, screenId: 'connection', input })
+	const stop = (expiresAt: number, screenId = 'connection') =>
+		host['namzu/computer/live-stop']({ sessionId, screenId, expiresAt })
+	const signals = () => liveKeys.mock.lastCall as unknown as [unknown, AbortSignal, AbortSignal?]
+	const at = Date.now() + 4000
+	const key = { kind: 'key', key: 't', modifiers: [], exclude: [] }
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		// While it is out: only the input's own stop fires, and another screen's stop does nothing.
+		liveKeys.mockImplementationOnce(async () => {
+			const [, signal, cancel] = signals()
+			await stop(at, 'another')
+			expect(cancel?.aborted).toBe(false)
+			await stop(at)
+			expect(cancel?.aborted).toBe(true)
+			expect(signal.aborted).toBe(false)
+			return { status: 'sent' }
+		})
+		await expect(send({ ...key, expiresAt: at })).resolves.toEqual({ status: 'sent' })
+		// Stopped before it arrived.
+		await stop(at + 1)
+		await send({ ...key, expiresAt: at + 1 })
+		expect(signals()[2]?.aborted).toBe(true)
+		expect(liveKeys).toHaveBeenCalledTimes(2)
 	} finally {
 		await close()
 	}

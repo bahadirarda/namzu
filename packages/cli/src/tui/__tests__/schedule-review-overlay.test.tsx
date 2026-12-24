@@ -10,6 +10,7 @@ import {
 	scheduleReviewSummary,
 } from '../ScheduleReviewOverlay.js'
 import { ViewportBound } from '../ViewportBound.js'
+import { APPROVAL_SETTLE_MS } from '../consent-timing.js'
 
 const preview: ScheduleJobPreview = {
 	name: 'issue-notifier',
@@ -80,6 +81,7 @@ describe('schedule review overlay', () => {
 
 	it('shows changes and only saves after a deliberate choice', async () => {
 		let answer: ScheduleReviewAnswer | undefined
+		let clock = 1_000
 		const update: ScheduleReviewRequest = {
 			...request,
 			action: 'update',
@@ -91,6 +93,7 @@ describe('schedule review overlay', () => {
 				request={update}
 				columns={80}
 				rows={24}
+				now={() => clock}
 				onAnswer={(value) => {
 					answer = value
 				}}
@@ -99,6 +102,10 @@ describe('schedule review overlay', () => {
 		expect(screen.lastFrame()).toContain('Permissions change from the next run.')
 		screen.stdin.write('2')
 		await flush()
+		// A yes right after the choice is a key already in flight: it saves nothing.
+		screen.stdin.write('\r')
+		expect(answer).toBeUndefined()
+		clock += APPROVAL_SETTLE_MS + 1
 		screen.stdin.write('\r')
 		expect(answer).toBe('save')
 		screen.unmount()
@@ -106,12 +113,14 @@ describe('schedule review overlay', () => {
 
 	it('labels a saved job as Confirm and requires reviewing the whole source', async () => {
 		let answer: ScheduleReviewAnswer | undefined
+		let clock = 1_000
 		const confirm: ScheduleReviewRequest = { ...request, action: 'confirm' }
 		const screen = render(
 			<ScheduleReviewOverlay
 				request={confirm}
 				columns={80}
 				rows={24}
+				now={() => clock}
 				onAnswer={(value) => {
 					answer = value
 				}}
@@ -124,10 +133,12 @@ describe('schedule review overlay', () => {
 		expect(first).toContain('3 Confirm')
 		screen.stdin.write('3')
 		await flush()
+		clock += APPROVAL_SETTLE_MS + 1
 		screen.stdin.write('\r')
 		expect(answer).toBeUndefined()
 		screen.stdin.write('G')
 		await flush()
+		clock += APPROVAL_SETTLE_MS + 1
 		screen.stdin.write('\r')
 		expect(answer).toBe('create')
 		screen.unmount()
@@ -227,11 +238,13 @@ describe('schedule review overlay', () => {
 
 	it('does not apply a selected creation until the full proposal has been reached', async () => {
 		let answer: ScheduleReviewAnswer | undefined
+		let clock = 1_000
 		const screen = render(
 			<ScheduleReviewOverlay
 				request={request}
 				columns={80}
 				rows={24}
+				now={() => clock}
 				onAnswer={(value) => {
 					answer = value
 				}}
@@ -239,10 +252,12 @@ describe('schedule review overlay', () => {
 		)
 		screen.stdin.write('3')
 		await flush()
+		clock += APPROVAL_SETTLE_MS + 1
 		screen.stdin.write('\r')
 		expect(answer).toBeUndefined()
 		screen.stdin.write('G')
 		await flush()
+		clock += APPROVAL_SETTLE_MS + 1
 		screen.stdin.write('\r')
 		expect(answer).toBe('create')
 		screen.unmount()

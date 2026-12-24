@@ -404,10 +404,11 @@ it('requires exact affirmative folder trust before reading conversations', async
 	await expect(
 		host['namzu/conversations/history']({ sessionId: generateSessionId() }),
 	).rejects.toThrow('Trust this folder')
-	expect(() => host['namzu/project/trust']({ confirmed: true, cwd: root })).toThrow(
+	await expect(host['namzu/project/trust']({ confirmed: true, cwd: root })).rejects.toThrow(
 		'does not match',
 	)
-	expect(host['namzu/project/trust']({ confirmed: true, cwd })).toMatchObject({
+	await expect(host['namzu/conversations/list']()).rejects.toThrow('Trust this folder')
+	expect(await host['namzu/project/trust']({ confirmed: true, cwd })).toMatchObject({
 		trusted: true,
 	})
 	expect(await host['namzu/conversations/list']()).toEqual([])
@@ -1518,12 +1519,16 @@ it('reads fresh retry eligibility without an index or a model runtime', async ()
 				turnId: f.turnId,
 				fromCheckpointId: f.checkpointId,
 			})
+			// While something writes it, the continued reply is one to wait for.
+			expect(await host['namzu/sessions/retry-status']!({ sessionId: f.sessionId })).toEqual({
+				notice: expect.stringContaining('active turn to settle'),
+			})
 		} finally {
 			await f.log.release(lease)
 		}
-		expect(await host['namzu/sessions/retry-status']!({ sessionId: f.sessionId })).toEqual({
-			notice: expect.stringContaining('active turn to settle'),
-		})
+		// Cut off with nobody writing it, it is closed like any other cut reply.
+		expect(await host['namzu/sessions/retry-status']!({ sessionId: f.sessionId })).toEqual({})
+		expect(await f.log.activeTurn()).toBeNull()
 		expect(indexed).not.toHaveBeenCalled()
 	} finally {
 		closeSessions(state)
@@ -2087,7 +2092,18 @@ it('searches beyond recents by evidence and title, and pages only owned matching
 			hits: [{ sessionId: oldest, archived: false, excerpt: expect.stringContaining('cobalt') }],
 		})
 		expect(await host['namzu/conversations/search']({ query: 'lighthouse' })).toEqual({
-			hits: [{ sessionId: oldest, archived: false, excerpt: 'Remembered lighthouse' }],
+			hits: [
+				{
+					sessionId: oldest,
+					archived: false,
+					excerpt: 'Remembered lighthouse',
+					// Enough for a row of its own when the list does not hold the conversation. The words
+					// are its title, so there is no place in its messages to go to.
+					title: 'Remembered lighthouse',
+					updatedAt: expect.any(String),
+					findable: false,
+				},
+			],
 		})
 		const other = await startConversation({ ...state, projectId: generateProjectId() })
 		await recordTurn(state, other, [], {
@@ -2291,7 +2307,7 @@ it('refuses to delete an unarchived conversation that has background work, and k
 	}
 })
 
-it('refuses to delete a conversation that is still working, a sub-agent conversation or a Pal conversation', async () => {
+it('refuses to delete a conversation that is being written, a sub-agent conversation or a Pal conversation', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
 	host['namzu/project/trust']({ confirmed: true, cwd })
@@ -2307,9 +2323,9 @@ it('refuses to delete a conversation that is still working, a sub-agent conversa
 			userMessageId: generateMessageId(),
 			config: { model: 'mock', tokenBudget: 1000, timeoutMs: 1000 },
 		})
-		await log.release(lease)
 		await state.index.sync(state.root)
-		await expect(remove(sessionId)).rejects.toThrow('still working')
+		// The lease says a reply is at work.
+		await expect(remove(sessionId)).rejects.toThrow('still has a writer')
 		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(true)
 
 		const childId = generateSessionId()
@@ -2335,6 +2351,11 @@ it('refuses to delete a conversation that is still working, a sub-agent conversa
 		await state.index.sync(state.root)
 		await expect(remove(childId)).rejects.toThrow()
 		expect(existsSync(state.paths.subagentLog({ sessionId }, childId))).toBe(true)
+
+		// Cut off, with the turn still open in its log and nobody writing it, it can be deleted.
+		await log.release(lease)
+		await expect(remove(sessionId)).resolves.toEqual({ sessionId, deleted: true })
+		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(false)
 	} finally {
 		closeSessions(state)
 		await owner.close()

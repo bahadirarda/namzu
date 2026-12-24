@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Message, PromptContributionRegistry, ReminderSource } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 
 import { loadConfig } from '../config/load.js'
@@ -180,6 +181,7 @@ describe('a tool server declared in namzu.config.json', () => {
 			JSON.stringify({ mcpServers: { tickets: { command: 'node', args: ['x.js'] } } }),
 		)
 
+		approveFolder({ cwd: work, home: work, env: {} })
 		const cfg = loadConfig({ cwd: work, home: work, env: {} })
 
 		expect(cfg.mcpServers?.tickets?.command).toBe('node')
@@ -196,6 +198,7 @@ describe('a tool server declared in namzu.config.json', () => {
 			}),
 		)
 
+		approveFolder({ cwd: work, home: work, env: {} })
 		const cfg = loadConfig({ cwd: work, home: work, env: {} })
 		const { createAgentSession } = await import('../tui/agent.js')
 		const session = await createAgentSession(prefs, detectedAnthropic(), {

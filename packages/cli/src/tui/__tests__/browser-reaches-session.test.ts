@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type LLMToolSchema, ToolManager, type Toolset } from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { BROWSER_TOOL_NOTES } from '../../context/system-prompt.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
 
 const browser = vi.hoisted(() => ({
@@ -126,6 +127,7 @@ beforeEach(() => {
 	queryToolNames = []
 	queryTools = []
 	enforcedToolNames = []
+	querySystemPrompt = ''
 	browser.built.length = 0
 	browser.disposed.length = 0
 	browser.observed.length = 0
@@ -206,6 +208,22 @@ describe('browser session reachability', () => {
 		// Flat provider schemas, like computer_use.
 		const schema = queryTools.find((t) => t.function.name === 'browser_act')?.function.parameters
 		expect(schema).not.toHaveProperty('anyOf')
+	})
+
+	it('tells the model the web-task rules in the prompt and how to work each tool on the tool', async () => {
+		const session = await createSession(true)
+		for await (const _ of session.send([{ role: 'user', content: 'browse' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+		expect(querySystemPrompt).toContain('Passwords and one-time codes are typed by the person')
+		expect(querySystemPrompt).toContain(
+			'before buying, show the item and the total and wait for a yes',
+		)
+		expect(querySystemPrompt).toContain('(sending, posting, submitting personal data, deleting,')
+		const described = (name: string) =>
+			queryTools.find((tool) => tool.function.name === name)?.function.description ?? ''
+		expect(described('browser')).toContain(BROWSER_TOOL_NOTES.browser)
+		expect(described('browser_act')).toContain(BROWSER_TOOL_NOTES.browserAct)
 	})
 
 	it('switches profile by disposing the old host and building the next, and disposes on close', async () => {
@@ -368,7 +386,8 @@ describe('headless surfaces never ask for the browser', () => {
 	it('acp asks for it only for the desktop application, never for a bare client', () => {
 		const text = readFileSync(new URL('../../commands/acp.ts', import.meta.url), 'utf8')
 		expect(text).toMatch(/runtimeOptions\.computerUse === true && !palEnvironment/)
-		expect(text).toMatch(/\.\.\.\(browserSites\s*\?\s*\{\s*browser:/)
+		// The private computer bar offers only the computer tools, so it loads no browser driver.
+		expect(text).toMatch(/\.\.\.\(browserSites\s*&&\s*!computer\s*\?\s*\{\s*browser:/)
 	})
 
 	it('the TUI does', () => {

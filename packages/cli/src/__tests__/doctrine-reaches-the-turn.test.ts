@@ -37,6 +37,9 @@ import {
 	AgentRegistry,
 	type Message,
 	type PrepareStep,
+	type ReminderSource,
+	ToolManager,
+	type Toolset,
 	createTurnContextEntry,
 } from '@namzu/sdk'
 
@@ -131,10 +134,16 @@ const DOCTRINE_SENTENCES = [
 	'Report outcomes faithfully:',
 	'A plain question (what, why, how, where, how much) gets the answer first',
 	'Never push, force-push, reset, rebase, clean',
-	'For work that takes several calls, say one short line before the first call',
 ]
 
-const DELEGATION_SENTENCES = ['A task list is optional.', 'When the `Agent` tool is available']
+/** Said to the person's own session alone: how a message to the person reads. */
+const REPLY_SENTENCE = 'Before your first tool call, say in one short sentence'
+
+/** What only the parent is told about delegating, on the tool that delegates. */
+const DELEGATION_SENTENCES = [
+	'Do small work or work with a known target yourself.',
+	'tell the person what each agent found',
+]
 
 async function subagentSystemPrompt(): Promise<string> {
 	const registered: AgentDefinition[] = []
@@ -157,8 +166,15 @@ describe('the working doctrine', () => {
 		const call = await drive(repo)
 		const systemPrompt = String(call.systemPrompt ?? '')
 
-		for (const sentence of [...DOCTRINE_SENTENCES, ...DELEGATION_SENTENCES]) {
+		for (const sentence of [...DOCTRINE_SENTENCES, REPLY_SENTENCE]) {
 			expect(systemPrompt).toContain(sentence)
+		}
+		const tools = new ToolManager({
+			toolsets: call.toolsets as readonly Toolset[],
+			messages: () => [],
+		})
+		for (const sentence of DELEGATION_SENTENCES) {
+			expect(tools.get('Agent')?.description).toContain(sentence)
 		}
 		expect(
 			systemPrompt.indexOf('You are Namzu'),
@@ -171,12 +187,10 @@ describe('the working doctrine', () => {
 
 		// Every working rule but the one about narrating to the person: a
 		// sub-agent reports to its parent, and says so in its own section.
-		for (const sentence of DOCTRINE_SENTENCES.filter(
-			(s) => !s.startsWith('For work that takes several calls'),
-		)) {
+		for (const sentence of DOCTRINE_SENTENCES) {
 			expect(prompt).toContain(sentence)
 		}
-		expect(prompt).not.toContain('say one short line before the first call')
+		expect(prompt).not.toContain(REPLY_SENTENCE)
 		expect(prompt).toContain('### Your final report')
 	})
 
@@ -271,17 +285,22 @@ describe('the task tools', () => {
 })
 
 describe('plan mode', () => {
-	it('adds the plan-mode block to the prompt only for a turn run under plan', async () => {
+	it('tells a turn run under plan so in a note, and leaves the system prompt as it was', async () => {
 		const session = await openSessionIn(repo)
 		const messages: Message[] = [{ role: 'user', content: 'hi', timestamp: 0 }]
-		for await (const _ of session.send(messages, { permissionMode: 'plan' })) {
-			// drain
-		}
-		for await (const _ of session.send(messages, { permissionMode: 'prompt' })) {
-			// drain
+		const notes: string[] = []
+		for (const permissionMode of ['plan', 'prompt'] as const) {
+			for await (const _ of session.send(messages, { permissionMode })) {
+				// drain
+			}
+			const remind = queryCalls.at(-1)?.reminders as ReminderSource
+			notes.push(((await remind({ messages, iteration: 1 } as never)) ?? []).join('\n'))
 		}
 		expect(queryCalls.length).toBe(2)
-		expect(String(queryCalls[0]?.systemPrompt ?? '')).toContain('## Plan mode')
-		expect(String(queryCalls[1]?.systemPrompt ?? '')).not.toContain('## Plan mode')
+		expect(queryCalls[1]?.systemPrompt).toBe(queryCalls[0]?.systemPrompt)
+		expect(String(queryCalls[0]?.systemPrompt ?? '')).not.toContain('## Plan mode')
+		// This session has no plan approval screen, so the note is the plan permission mode's.
+		expect(notes[0]).toContain('kind="mode-plan"')
+		expect(notes[1]).not.toContain('kind="mode-plan"')
 	})
 })

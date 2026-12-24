@@ -40,7 +40,7 @@ import { runFire } from '../../schedule/fire/fire.js'
 import { plannedScratchFolder } from '../../schedule/folder.js'
 import { appendHistory, foldHistory, readHistory } from '../../schedule/store/history.js'
 import { confirmationHolds, listJobs, readJob, updateJob } from '../../schedule/store/jobs.js'
-import { addNote } from '../../schedule/store/notes.js'
+import { addNote, readNotes } from '../../schedule/store/notes.js'
 import { writePendingEdit } from '../../schedule/store/pending-edit.js'
 import { readState, writeState } from '../../schedule/store/state.js'
 import {
@@ -131,8 +131,10 @@ function handoffProbe() {
 }
 
 /** Run the job once until it parks, as the daemon would, and record the park in its state. */
-async function parkedRun(marker: string) {
-	const job = confirmedJob(sb, { permissions: { preset: 'edit-in-folder' } })
+async function parkedRun(marker: string, rules?: Record<string, 'deny'>) {
+	const job = confirmedJob(sb, {
+		permissions: { preset: 'edit-in-folder', ...(rules ? { rules } : {}) },
+	})
 	responses.push(() => completion({ name: 'bash', input: { command: `touch ${marker}` } }))
 	return await runUntilParked(job, agent)
 }
@@ -227,12 +229,18 @@ describe('answering a parked scheduled run', () => {
 
 		// After the parked batch's result, the model asks for two more commands.
 		const requestedModels: unknown[] = []
+		const offeredTools: string[][] = []
 		vi.stubGlobal(
 			'fetch',
 			answerModelsListing(
 				vi.fn<typeof fetch>(async (_input, init) => {
 					const body = String(init?.body ?? '')
 					requestedModels.push((JSON.parse(body) as { model?: unknown }).model)
+					offeredTools.push(
+						(JSON.parse(body) as { tools?: { function: { name: string } }[] }).tools?.map(
+							(tool) => tool.function.name,
+						) ?? [],
+					)
 					if (!body.includes('call_2'))
 						return completion({
 							name: 'bash',
@@ -289,6 +297,11 @@ describe('answering a parked scheduled run', () => {
 		// Every request of the resumed turn went to the job's model, not the session's.
 		expect(requestedModels.length).toBeGreaterThan(0)
 		expect(new Set(requestedModels)).toEqual(new Set(['deepseek-chat']))
+		// Offered what the run was: the job's own tool, and none only an attended session has.
+		for (const tools of offeredTools) {
+			expect(tools).toContain('schedule_self')
+			expect(tools).not.toContain('monitor')
+		}
 		// Every prompt was put to the screen as batch-only: no "allow all" on it.
 		expect(asked.every((request) => request.batchOnly === true)).toBe(true)
 
@@ -298,6 +311,85 @@ describe('answering a parked scheduled run', () => {
 		)
 		expect(record).toMatchObject({ status: 'completed' })
 	})
+
+	it.each([false, true])(
+		'gives a continued run the tool for its own job, unless a job rule denies it (denied: %s)',
+		async (denied) => {
+			const marker = join(sb.project, 'marker')
+			const { job, run } = await parkedRun(marker, denied ? { schedule_self: 'deny' } : undefined)
+			const other = confirmedJob(sb, { name: 'other' })
+			const asked: ScreenPermissionRequest[] = []
+			const scheduled = (await prepareScheduledResume({
+				home: sb.home,
+				sessionId: run.sessionId as string,
+				operatorMode: 'auto',
+				environment: { cwd: sb.project, roots: [], sandboxed: false },
+				ask: async (request) => {
+					asked.push(request)
+					return { kind: 'approve' }
+				},
+				say: () => {},
+			})) as ScheduledResumeParams
+
+			const offered: string[][] = []
+			responses.length = 0
+			vi.stubGlobal(
+				'fetch',
+				answerModelsListing(
+					vi.fn<typeof fetch>(async (_input, init) => {
+						const body = String(init?.body ?? '')
+						offered.push(
+							(JSON.parse(body) as { tools?: { function: { name: string } }[] }).tools?.map(
+								(tool) => tool.function.name,
+							) ?? [],
+						)
+						return !denied && offered.length === 1
+							? completion({
+									name: 'schedule_self',
+									input: { action: 'note', text: 'kept for the next run' },
+									id: 'call_2',
+								})
+							: completion()
+					}),
+				),
+			)
+			const sessions = await openSessions(sb.project, { stateRoot: sb.home })
+			const session = await createAgentSession(
+				{ version: 3, providers: [{ id: 'deepseek' }], subagents: { active: [] } },
+				[DEEPSEEK],
+				{
+					cwd: sb.project,
+					stateRoot: sb.home,
+					conversationSessions: sessions,
+					scope: {
+						sessionId: run.sessionId as never,
+						topicId: sessions.topicId,
+						projectId: sessions.projectId,
+						tenantId: sessions.tenantId,
+					},
+				},
+			)
+			try {
+				for await (const event of session.resumePaused({
+					turnId: run.turnId as string,
+					...scheduled,
+				})) {
+					if (event.kind === 'error') throw new Error(event.message)
+				}
+			} finally {
+				await session.close()
+			}
+
+			expect(offered.length).toBeGreaterThan(0)
+			for (const tools of offered) expect(tools.includes('schedule_self')).toBe(!denied)
+			// Bound to the job that was continued, and allowed: nothing more was asked.
+			expect(readNotes(sb.paths, job.id).map((note) => note.text)).toEqual(
+				denied ? [] : ['kept for the next run'],
+			)
+			expect(readNotes(sb.paths, other.id)).toEqual([])
+			expect(asked).toHaveLength(1)
+		},
+	)
 
 	it('offers Continue or Abandon for a run a tool paused for a person, and Continue calls the model with the results', async () => {
 		const { job, run, daemon } = await handoffParkedRun()

@@ -24,6 +24,7 @@ const PREFS: Preferences = {
 const sends: (SendOptions | undefined)[] = []
 /** The last message of each send, as the model received it. */
 const lastMessages: { text: string; source: unknown }[] = []
+const sentTexts: string[] = []
 const contextAt = (index: number) => sends[index]?.hostContext?.().join('\n\n') ?? ''
 let announce: ((job: BackgroundJob) => void) | undefined
 let acknowledgeFirstExit = true
@@ -97,6 +98,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 			},
 			send: async function* (messages, opts?: SendOptions): AsyncIterable<AgentEvent> {
 				sends.push(opts)
+				sentTexts.push(messages.map((message) => String(message.content)).join('\n\n'))
 				const last = messages.at(-1)
 				lastMessages.push({
 					text: String(last?.content),
@@ -132,6 +134,7 @@ afterEach(async () => {
 	mounted = null
 	sends.length = 0
 	lastMessages.length = 0
+	sentTexts.length = 0
 	announce = undefined
 	acknowledgeFirstExit = true
 	acknowledgeBeforeListener = false
@@ -255,15 +258,17 @@ it('does not requeue an exit acknowledged before the CLI exit listener runs', as
 	).toHaveLength(1)
 })
 
-it('answers a finished `!` command by itself, with the command and output as the message', async () => {
-	const screen = await renderToScreen(<App ctx={{ ...ctx, cwd: process.cwd() }} />, {
-		cols: 120,
-		rows: 40,
-		scrollback: 200,
-	})
+it('with replies to shell commands on, answers a finished `!` command by itself', async () => {
+	const screen = await renderToScreen(
+		<App ctx={{ ...ctx, cwd: process.cwd(), tui: { respondToShellCommands: true } }} />,
+		{ cols: 120, rows: 40, scrollback: 200 },
+	)
 	mounted = screen
 	await waitUntil(screen, () => screen.scrollback().join('\n').includes('a-model'))
-	screen.press('!printf SHELL_OBSERVATION')
+	// Typed, not pasted: a pasted line that starts with `!` is sent as text.
+	screen.press('!')
+	await screen.waitForRender()
+	screen.press('printf SHELL_OBSERVATION')
 	await screen.waitForRender()
 	screen.press('\r')
 	await waitUntil(screen, () => sends.length === 1)
@@ -277,19 +282,24 @@ it('answers a finished `!` command by itself, with the command and output as the
 	expect(screen.scrollback().join('\n')).not.toContain('<shell-input>')
 })
 
-it('with the setting off, hands the output to the model with the next message only', async () => {
-	const screen = await renderToScreen(
-		<App ctx={{ ...ctx, cwd: process.cwd(), tui: { respondToShellCommands: false } }} />,
-		{ cols: 120, rows: 40, scrollback: 200 },
-	)
+it('by default hands the output of a `!` command to the model with the next message only', async () => {
+	const screen = await renderToScreen(<App ctx={{ ...ctx, cwd: process.cwd() }} />, {
+		cols: 120,
+		rows: 40,
+		scrollback: 200,
+	})
 	mounted = screen
 	await waitUntil(screen, () => screen.scrollback().join('\n').includes('a-model'))
-	screen.press('!printf SHELL_OBSERVATION')
+	// Typed, not pasted: a pasted line that starts with `!` is sent as text.
+	screen.press('!')
+	await screen.waitForRender()
+	screen.press('printf SHELL_OBSERVATION')
 	await screen.waitForRender()
 	screen.press('\r')
 	await waitUntil(screen, () => screen.scrollback().join('\n').includes('SHELL_OBSERVATION'))
 	expect(sends).toHaveLength(0)
 	await say(screen, 'what happened', 1)
-	expect(contextAt(0)).toContain('SHELL_OBSERVATION')
+	expect(sentTexts[0]).toContain('<shell-output>SHELL_OBSERVATION</shell-output>')
+	expect(lastMessages[0]?.text).toBe('what happened')
 	expect(sends[0]?.extraSystem ?? '').not.toContain('SHELL_OBSERVATION')
 })

@@ -205,7 +205,7 @@ it('opens a side chat during a main reply, keeps follow-ups there, and discards 
 		await waitUntil(screen, () => sent.length === 1, 'the main turn did not start')
 		await typeAndPress(screen, '/btw private question', '\r')
 		await waitUntil(screen, () => visible('Temporary answer'), 'side reply was not rendered')
-		expect(visible('Temporary side chat')).toBe(true)
+		expect(visible('Temporary side conversation')).toBe(true)
 		await typeAndPress(screen, 'private follow-up', '\r')
 		await waitUntil(screen, () => sideRequests.length === 2, 'follow-up never reached the model')
 		expect(sideRequests[1]?.body).toContain('Person: private question')
@@ -220,7 +220,7 @@ it('opens a side chat during a main reply, keeps follow-ups there, and discards 
 			vi.useRealTimers()
 		}
 		await screen.waitForRender()
-		expect(visible('Temporary side chat')).toBe(false)
+		expect(visible('Temporary side conversation')).toBe(false)
 		expect(visible('private question')).toBe(false)
 		expect(visible('private follow-up')).toBe(false)
 		expect(sent).toHaveLength(1)
@@ -871,7 +871,8 @@ describe('the two composer destinations', () => {
 
 	it('keeps a new paste chip when Alt+Up arrives before a render', async () => {
 		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 110, rows: 28 })
-		const pasted = 'first pasted line\nsecond pasted line\nthird\nfourth'
+		// Past ten lines, so that it is held as a chip.
+		const pasted = `first pasted line\nsecond pasted line\nthird${'\nfourth'.repeat(9)}`
 		try {
 			await waitUntil(
 				screen,
@@ -931,7 +932,7 @@ describe('the two composer destinations', () => {
 		}
 	})
 
-	it('Esc on an empty box takes every waiting message back and the reply goes on; a second Esc stops it', async () => {
+	it('one Esc on an empty box stops the reply and takes every waiting message back', async () => {
 		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 110, rows: 28 })
 		try {
 			await waitUntil(
@@ -955,27 +956,24 @@ describe('the two composer destinations', () => {
 			screen.press('\x1b[27u')
 			await waitUntil(
 				screen,
+				() => screen.scrollback().join('\n').includes('Interrupted'),
+				'Esc did not interrupt the active turn',
+			)
+			await waitUntil(
+				screen,
 				() => !screen.viewport().join('\n').includes('Queued · ctrl+x'),
 				'Esc did not take the waiting messages back',
 			)
 			const taken = screen.viewport().join('\n')
 			expect(taken).toContain('interrupt with image')
 			expect(taken).not.toContain('ctrl+x ctrl+s to send now')
-			expect(screen.scrollback().join('\n')).not.toContain('Interrupted')
 			// The box holds them in the order they were sent, one per line.
 			expect(taken.indexOf('interrupt with image')).toBeLessThan(
 				taken.indexOf('after interruption'),
 			)
-
-			screen.press('\x1b[27u')
-			await waitUntil(
-				screen,
-				() => screen.scrollback().join('\n').includes('Interrupted'),
-				'a second Esc did not interrupt the active turn',
-			)
 			releaseFirstTurn()
 			await screen.waitForRender()
-			// Nothing waiting was left to run: the reply stopped and the box kept the text.
+			// Nothing is sent by itself: the box keeps the text.
 			expect(sent).toHaveLength(1)
 			expect(delivered[0]).toEqual([])
 		} finally {
@@ -1201,7 +1199,8 @@ describe('the two composer destinations', () => {
 			)
 			await typeAndPress(screen, 'active work', '\r')
 			await waitUntil(screen, () => sent.length === 1, 'active turn did not start')
-			await typeAndPress(screen, 'held follow-up', '\t')
+			// A waiting command stays in the list, held; a waiting message would come back to the box.
+			await typeAndPress(screen, '/init ', '\t')
 			screen.press('x')
 			await screen.waitForRender()
 			screen.press('\x1b[27u')
@@ -1219,7 +1218,7 @@ describe('the two composer destinations', () => {
 			await waitUntil(screen, () => sent.length === 3, 'fresh instruction and held queue never ran')
 			expect(sent.slice(1).map((messages) => messages.at(-1)?.content)).toEqual([
 				'urgent new instruction',
-				'held follow-up',
+				initPrompt([]),
 			])
 		} finally {
 			releaseFirstTurn()

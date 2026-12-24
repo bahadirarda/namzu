@@ -16,7 +16,7 @@ const rule = (id: string) => OVERVIEW_RULES.find((item) => item.id === id)?.text
 // rewrite that drops or inverts one fails here by name.
 describe('the Overview prompt', () => {
 	it('names the project and says the conversation coordinates', () => {
-		expect(prompt).toContain('project chat of the project "Website"')
+		expect(prompt).toContain('project conversation of the project "Website"')
 		expect(prompt).toContain('You coordinate')
 	})
 
@@ -95,7 +95,7 @@ describe('the brief a thread gets', () => {
 		expect(text).toContain('"Speed up search"')
 		expect(text).toContain('Launch in May')
 		expect(text).toContain('Profile it.')
-		expect(text).toContain('The project chat started you')
+		expect(text).toContain('The project conversation started you')
 		expect(text).not.toMatch(/Overview/u)
 	})
 

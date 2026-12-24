@@ -2374,7 +2374,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'diff',
 		modelRun: 'run',
 		immediate: true,
-		description: 'Show what is uncommitted here, or what the last reply changed (/diff turn).',
+		// The picker shows up to the `;`.
+		description: 'Show what is uncommitted here; /diff turn shows what the last reply changed.',
 		argumentSpec: { choices: ['turn'] },
 		action: (_ctx, args) =>
 			args.length === 0 || (args.length === 1 && args[0] === 'turn')

@@ -50,6 +50,30 @@ const desktop = vi.hoisted(() => ({
 vi.mock('@namzu/computer-use', () => ({
 	// The step trail keeps nothing in these tests.
 	createTrailStore: desktop.createTrailStore,
+	// What the machine is expected to have, for the definition shown before the helper starts.
+	planComputerUseHost: async () => ({
+		id: 'planned-desktop',
+		capabilities: {
+			displayServer: 'win32' as const,
+			screenshot: true,
+			mouse: true,
+			keyboard: true,
+			cursorPosition: true,
+			clipboard: true,
+			windowCapture: true,
+			windows: true,
+		},
+		getDisplayGeometry: async () => {
+			throw new Error('the planned host runs nothing')
+		},
+		execute: async () => {
+			throw new Error('the planned host runs nothing')
+		},
+		captureWindow: desktop.windowMethods ? async () => undefined : undefined,
+		executeWindow: desktop.windowMethods ? async () => undefined : undefined,
+		listWindows: desktop.windowDiscovery ? async () => [] : undefined,
+		focusWindow: desktop.windowDiscovery ? async () => undefined : undefined,
+	}),
 	SubprocessComputerUseHost: class {
 		readonly id = 'test-desktop'
 		constructor(options?: { trail?: TrailRecorderOptions }) {
@@ -384,6 +408,42 @@ async function createSession(
 	return session
 }
 
+type Session = Awaited<ReturnType<typeof createSession>>
+
+/**
+ * One turn in which the model looks at the screen, if it has the tool. The computer helper starts
+ * at the first call that needs it, so this is what starts it. Answers what the call said.
+ */
+async function lookAtScreen(session: Session, content = 'see the desktop'): Promise<string> {
+	let said = ''
+	queryHook.run = async (params) => {
+		const tool = params.toolsets
+			.flatMap((ts) => (ts as Toolset).tools())
+			.find((candidate) => candidate.name === 'computer_use')
+		const result = await tool
+			?.execute(
+				{ type: 'screenshot' } as never,
+				{ abortSignal: new AbortController().signal } as never,
+			)
+			// There is no screen here: the call may fail once the helper is up.
+			.catch(() => undefined)
+		said = result ? String(result.error ?? result.output) : ''
+	}
+	for await (const _ of session.send([{ role: 'user', content } as never])) {
+		// drain into the mocked query boundary
+	}
+	queryHook.run = undefined
+	return said
+}
+
+async function send(session: Session, content = 'see the desktop') {
+	const events: Array<{ kind: string; text?: string }> = []
+	for await (const event of session.send([{ role: 'user', content } as never])) {
+		events.push(event as never)
+	}
+	return events
+}
+
 describe('computer use session reachability', () => {
 	it('forwards text steps from ephemeral computer sessions without creating a trail store', async () => {
 		const { createAgentSession } = await import('../agent.js')
@@ -400,6 +460,7 @@ describe('computer use session reachability', () => {
 		open.push(session)
 		const row = { at: '2026-12-16T00:00:00.000Z', action: 'looked', verdict: 'looked' as const }
 
+		await lookAtScreen(session)
 		expect(desktop.trail?.mode()).toBe('text')
 		await desktop.trail?.sink.record(row)
 		expect(onComputerStep).toHaveBeenCalledExactlyOnceWith(expect.any(String), row)
@@ -427,6 +488,8 @@ describe('computer use session reachability', () => {
 		querySystemPrompt = ''
 		desktop.failInitialize = true
 		const unavailable = await createSession(true, 'anthropic', true)
+		await lookAtScreen(unavailable, 'my open browser window')
+		querySystemPrompt = ''
 		for await (const _ of unavailable.send([
 			{ role: 'user', content: 'my open browser window' } as never,
 		])) {
@@ -466,10 +529,11 @@ describe('computer use session reachability', () => {
 		}
 		expect(querySystemPrompt).not.toContain('Keep the desktop browser window that is already open')
 	})
-	it('mounts the initialized host into the registry used by a real send and owns its cleanup', async () => {
+	it('offers the tool before the helper runs, starts it at the first call and owns its cleanup', async () => {
 		const session = await createSession(true)
 
-		expect(desktop.initialize).toHaveBeenCalledTimes(1)
+		// No message waits for the helper, and none starts it.
+		expect(desktop.initialize).not.toHaveBeenCalled()
 		expect(session.toolNames()).toContain('computer_use')
 		expect(session.promptExemptTools()).not.toContain('computer_use')
 
@@ -517,11 +581,14 @@ describe('computer use session reachability', () => {
 		expect(computerUse).not.toHaveProperty('oneOf')
 		expect(computerUse).not.toHaveProperty('allOf')
 		expect(enforcedToolNames).not.toContain('computer_use')
+		expect(desktop.initialize).not.toHaveBeenCalled()
+		await lookAtScreen(session)
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		await session.close()
 		expect(desktop.dispose).toHaveBeenCalledTimes(1)
 	})
 
-	it('keeps an adapter that cannot initialize on the roster, out of the request, and says why to the operator', async () => {
+	it('says in the first call why an adapter could not start, then leaves it on the roster and out of the request', async () => {
 		// The roster still names it (so `/tools` and the notices can say what
 		// happened), but a tool that can only refuse is not sent to the model:
 		// its schema is ~900 tokens on every request.
@@ -532,13 +599,16 @@ describe('computer use session reachability', () => {
 		// (`tools/builtins/__tests__/computer-use.test.ts`); this proves it is
 		// on the roster at all.
 		expect(session.toolNames()).toContain('computer_use')
-		expect(session.configNotices).toContain(
-			'Computer use is unavailable on this device. Run with --debug for details.',
+		expect(await lookAtScreen(session)).toContain(
+			'the computer helper could not start: desktop bridge unavailable',
 		)
-		for await (const _ of session.send([{ role: 'user', content: 'see the desktop' } as never])) {
-			// drain into the mocked kernel boundary
-		}
+		const events = await send(session)
+		expect(events.filter((e) => e.kind === 'computer-backend-notice').map((e) => e.text)).toEqual([
+			'Computer use is unavailable on this device. Run with --debug for details.',
+		])
 		expect(queryToolNames).not.toContain('computer_use')
+		expect(session.toolNames()).toContain('computer_use')
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		expect(desktop.dispose).toHaveBeenCalledTimes(1)
 	})
 
@@ -563,6 +633,8 @@ describe('computer use session reachability', () => {
 		desktop.noControl = true
 		const session = await createSession(true)
 		expect(session.toolNames()).toContain('computer_use')
+		// Until the helper has started, the tool is offered on what the machine should have.
+		await lookAtScreen(session)
 		for await (const _ of session.send([{ role: 'user', content: 'a' } as never])) {
 			// drain into the mocked kernel boundary
 		}
@@ -694,6 +766,7 @@ describe('the picture format the session gives the computer tool', () => {
 			...(read ? { readComputerSmallScreenshots: read } : {}),
 		})
 		open.push(session)
+		await lookAtScreen(session)
 		return computerTools.options.at(-1)?.screenshotFormat?.()
 	}
 
@@ -753,12 +826,12 @@ describe('computer use follows its switch in an open conversation', () => {
 		const session = await createSwitched(() => on)
 		expect(desktop.initialize).not.toHaveBeenCalled()
 
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).not.toContain('computer_use')
 		expect(desktop.initialize).not.toHaveBeenCalled()
 
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 
@@ -768,33 +841,36 @@ describe('computer use follows its switch in an open conversation', () => {
 
 		// Back on: the host that already started is reused, not started again.
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 	})
 
-	it('starts at build when the switch is already on, as before', async () => {
+	it('offers the tool from the first request when the switch is already on, and starts it once', async () => {
 		const session = await createSwitched(() => true)
-		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		await sendOnce(session)
 		expect(queryToolNames).toContain('computer_use')
+		expect(desktop.initialize).not.toHaveBeenCalled()
+		await lookAtScreen(session)
+		await lookAtScreen(session)
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 	})
 
 	it('leaves a host that did not start suspended and tries again only after off and on', async () => {
 		desktop.failInitialize = true
 		let on = true
 		const session = await createSwitched(() => on)
+		await lookAtScreen(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).not.toContain('computer_use')
-		await sendOnce(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 
 		on = false
 		await sendOnce(session)
 		desktop.failInitialize = false
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(2)
 		expect(queryToolNames).toContain('computer_use')
 	})
@@ -1395,8 +1471,9 @@ describe('computer use on the fast model', () => {
 		// The person chose the model, so there is nothing to suggest.
 		expect(questions).toHaveLength(0)
 		expect(events).toEqual(['computer_task ran'])
-		// The kernel holds the tool to no deadline of its own: the wrapper counts it from the answer.
-		expect(task?.timeoutMs).toBe(0)
+		// Nothing waits on a question any more, so the tool keeps the deadline it declares (the
+		// stub declares none) instead of one counted from the answer.
+		expect(task?.timeoutMs).toBeUndefined()
 	})
 
 	it('says before the first step that screenshots go to another provider, wherever the setting was made', async () => {

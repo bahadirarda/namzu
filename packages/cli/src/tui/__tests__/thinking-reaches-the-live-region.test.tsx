@@ -118,7 +118,7 @@ describe('the model thinking', () => {
 		harness.stdin.write('\r')
 
 		await frameShows(harness.lastFrame, 'thinking · first, weigh the REASONING-SENTINEL options')
-		expect(harness.lastFrame() ?? '').toContain('Thinking')
+		expect(harness.lastFrame() ?? '').toContain('Working')
 
 		releaseReply()
 		await frameShows(harness.lastFrame, 'The reply, after thinking.')

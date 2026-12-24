@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { terminalProviderRetry } from '../../../provider-retry.js'
 import { LOCAL_OLLAMA, localComputerProvider } from '../../computer-use/local-models.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
 import { type ComputerOperatorHost, PICTURE_WITHHELD, createSubagentRuntime } from '../runtime.js'
@@ -94,6 +95,8 @@ async function build(over: {
 	providerFor?: (selection: { provider: string; model: string }) => MockLLMProvider
 	/** No review channel at all, as in a run with nobody to ask. */
 	noReviewHandler?: boolean
+	/** Leave a failed call to the runtime's own policy instead of one try. */
+	ownRetries?: boolean
 }) {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-screen-task-'))
 	workdirs.push(cwd)
@@ -140,6 +143,13 @@ async function build(over: {
 		authorizationGate: gate,
 		resolveResumeHandler: (turnId) =>
 			turnId === TURN && !over.noReviewHandler ? handler : undefined,
+		// The same policy with one retry and no wait: the ten, with their waits, are not what is
+		// tested here. (None at all would leave the provider unwrapped, unlike any host.)
+		...(over.ownRetries
+			? {}
+			: {
+					childRetry: () => ({ ...terminalProviderRetry(true), maxRetries: 1, initialDelayMs: 0 }),
+				}),
 		resolveReviewAllowedCalls: (turnId) => (turnId === TURN ? () => false : undefined),
 		...(over.host === null
 			? {}
@@ -509,6 +519,33 @@ describe('the picture that comes back with a screen task', () => {
 			expect(asked.filter((name) => name === 'computer_use')).toEqual([])
 			expect(result?.content).toBeUndefined()
 		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('a delegated agent whose provider fails', () => {
+	it('goes on past the few tries the engine would give it, as the main reply does', async () => {
+		const failure = { error: { message: 'the service had a problem', status: 500 } }
+		const provider = new MockLLMProvider({
+			turns: [failure, failure, failure, failure, failure, { text: 'Done. The page is open.' }],
+		})
+		const { runtime, context } = await build({ provider, ownRetries: true })
+		// Only the waits are faked: the conversation's writer lease keeps real time.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		try {
+			let settled = false
+			const running = runtime.computerTaskTool
+				?.execute({ goal: 'g', done_when: 'd' }, context())
+				.finally(() => {
+					settled = true
+				})
+			// The waits between tries are passed on the fake clock; a hang is the test's own timeout.
+			while (!settled) await vi.advanceTimersByTimeAsync(1_000)
+			expect((await running)?.success).toBe(true)
+			expect(provider.requests).toHaveLength(6)
+		} finally {
+			vi.useRealTimers()
 			await runtime.close()
 		}
 	})

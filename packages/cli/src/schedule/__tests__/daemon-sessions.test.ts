@@ -1,7 +1,7 @@
 /**
  * The daemon against real run sessions: a parked run skips the job's next
  * occurrences until someone answers it; an answer nobody gives in time
- * abandons the turn and records `approval-expired`, after which the job runs
+ * declines the calls, the same run goes on without them, and the job runs
  * again; a run answered and finished in the TUI is finalised from its
  * session log; old completed runs are archived, parked and failed ones never.
  */
@@ -48,10 +48,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	__resetCliLoggerForTests()
 	sb.cleanup()
 })
+
+/** The runs on their way, to be awaited rather than polled for. */
+const spawned: Promise<unknown>[] = []
 
 function inProcessSpawn(req: FireSpawnRequest): SpawnedRun {
 	const exited = runFire(
@@ -64,6 +68,8 @@ function inProcessSpawn(req: FireSpawnRequest): SpawnedRun {
 			revision: req.job.revision,
 			trigger: req.trigger,
 			...(req.scheduledFor ? { scheduledFor: req.scheduledFor } : {}),
+			// Carries the waiting run on, as the daemon's real spawn says it with --resume.
+			...(req.resume ? { resume: true } : {}),
 		},
 		{
 			keepLogging: true,
@@ -78,6 +84,7 @@ function inProcessSpawn(req: FireSpawnRequest): SpawnedRun {
 			},
 		},
 	).then((code) => code)
+	spawned.push(exited)
 	return { exited, terminate: () => {} }
 }
 
@@ -98,17 +105,22 @@ function daemon() {
 	})
 }
 
-async function waitForRun(jobId: string): Promise<void> {
-	for (let i = 0; i < 400; i++) {
-		const state = readState(sb.paths, jobId)
-		if (state.activeRun?.status !== 'running' && !state.queued) return
-		await new Promise((r) => setTimeout(r, 10))
-	}
-	throw new Error('run did not settle')
+/** Every run started so far has ended and the daemon has written down how. */
+async function runsDone(d: ScheduleDaemon): Promise<void> {
+	await Promise.all(spawned.splice(0))
+	await d.settled()
+}
+
+/** The daemon's clock and the times written into the conversation are one clock. */
+function pass(ms: number): void {
+	clock += ms
+	vi.setSystemTime(clock)
 }
 
 describe('a parked scheduled run', () => {
-	it('skips the next occurrence, then expires, abandons the turn, and lets the job run again', async () => {
+	it('skips the next occurrence, declines what nobody answered in time, and lets the job run again', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		vi.setSystemTime(clock)
 		const marker = join(sb.project, 'marker')
 		const job = confirmedJob(
 			sb,
@@ -118,27 +130,33 @@ describe('a parked scheduled run', () => {
 		responses.push(() => completion({ name: 'bash', input: { command: `touch ${marker}` } }))
 		const d = daemon()
 		await d.claimOwnership()
-		clock += 60_000
+		pass(60_000)
 		await d.tick()
-		await waitForRun(job.id)
+		await runsDone(d)
 		const parked = readState(sb.paths, job.id).activeRun
 		expect(parked?.status).toBe('awaiting-approval')
 		expect(existsSync(marker)).toBe(false)
+		const runRecord = () =>
+			foldHistory(readHistory(sb.paths, job.id)).find(
+				(r) => r.kind === 'run' && r.runId === parked?.runId,
+			)
 
-		clock += 60_000
+		pass(60_000)
 		await d.tick()
 		expect(
 			readHistory(sb.paths, job.id).some(
 				(r) => r.kind === 'skip' && r.reason === 'previous-run-awaiting-approval',
 			),
 		).toBe(true)
+		// Short of the job's own time it still waits.
+		expect(readState(sb.paths, job.id).activeRun?.status).toBe('awaiting-approval')
 
-		clock += 5 * 60_000
+		pass(5 * 60_000)
 		await d.tick()
-		const runs = foldHistory(readHistory(sb.paths, job.id)).filter((r) => r.kind === 'run')
-		expect(runs.find((r) => r.kind === 'run' && r.runId === parked?.runId)).toMatchObject({
-			status: 'approval-expired',
-		})
+		await runsDone(d)
+		// Nothing is approved by waiting: the call was declined and the same run finished.
+		expect(runRecord()).toMatchObject({ status: 'completed', sessionId: parked?.sessionId })
+		expect(existsSync(marker)).toBe(false)
 		const sessions = await openSessions(sb.project, { stateRoot: sb.home })
 		try {
 			const facts = await readConversationFacts(sessions, asSessionId(parked?.sessionId as string))
@@ -146,15 +164,56 @@ describe('a parked scheduled run', () => {
 		} finally {
 			closeSessions(sessions)
 		}
-		// The same tick that expired it ran the occurrence that was due.
-		await waitForRun(job.id)
-		await d.settled()
+
+		pass(60_000)
+		await d.tick()
+		await runsDone(d)
 		expect(readState(sb.paths, job.id).activeRun).toBeUndefined()
-		expect(
-			foldHistory(readHistory(sb.paths, job.id)).filter((r) => r.kind === 'run')[0],
-		).toMatchObject({
+		const later = foldHistory(readHistory(sb.paths, job.id)).filter(
+			(r) => r.kind === 'run' && r.runId !== parked?.runId,
+		)
+		expect(later.at(-1)).toMatchObject({ status: 'completed' })
+	})
+})
+
+describe('a parked run with no time set for it', () => {
+	it('is declined at the job’s next time, and that time runs once', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		vi.setSystemTime(clock)
+		const marker = join(sb.project, 'marker')
+		const job = confirmedJob(
+			sb,
+			{ when: 'every 1m', permissions: { preset: 'edit-in-folder' } },
+			new Date(clock),
+		)
+		responses.push(() => completion({ name: 'bash', input: { command: `touch ${marker}` } }))
+		const d = daemon()
+		await d.claimOwnership()
+		pass(60_000)
+		await d.tick()
+		await runsDone(d)
+		const parked = readState(sb.paths, job.id).activeRun
+		expect(parked?.status).toBe('awaiting-approval')
+
+		// A minute on, far short of the two hours a wait lasts by itself.
+		pass(60_000)
+		await d.tick()
+		await runsDone(d)
+		await d.tick()
+		await runsDone(d)
+
+		const runs = foldHistory(readHistory(sb.paths, job.id)).filter((r) => r.kind === 'run')
+		expect(runs.find((r) => r.runId === parked?.runId)).toMatchObject({
 			status: 'completed',
+			sessionId: parked?.sessionId,
 		})
+		expect(runs.filter((r) => r.runId !== parked?.runId)).toMatchObject([{ status: 'completed' }])
+		expect(existsSync(marker)).toBe(false)
+		expect(
+			readHistory(sb.paths, job.id).some(
+				(r) => r.kind === 'skip' && r.reason === 'previous-run-awaiting-approval',
+			),
+		).toBe(false)
 	})
 })
 

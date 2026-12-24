@@ -1397,7 +1397,7 @@ describe('publishing a picker selection', () => {
 	})
 
 	it.each([
-		['#STAGING_IS_READ_ONLY', undefined],
+		['/memory add STAGING_IS_READ_ONLY', undefined],
 		['/memory add --type feedback STAGING_IS_READ_ONLY', 'feedback'],
 	] as const)(
 		'writes %s as a typed memory through the session, not the curated file',
@@ -1577,7 +1577,30 @@ describe('publishing a picker selection', () => {
 		})
 	})
 
-	it.each(['/memory add NEW_NOTE', '#NEW_NOTE', '/memory add --type feedback NEW_NOTE'])(
+	it('sends a line that starts with # to the model as written, and says once where notes go', async () => {
+		const remember = vi.spyOn(memoryStore, 'appendMemoryWithStatus')
+		const rememberNote = vi.fn(async () => ({ saved: false }) as never)
+		const sent: unknown[] = []
+		createSession = async () => ({
+			...sessionFixture(),
+			rememberNote,
+			send: async function* (messages): AsyncIterable<AgentEvent> {
+				sent.push(messages.at(-1)?.content)
+				yield { kind: 'done', stopReason: 'end_turn' }
+			},
+		})
+		const harness = render(<App ctx={ctx} />)
+		mounted.push(harness)
+		await frameShows(harness.lastFrame, 'Type a message')
+		await tick(80)
+		await submit(harness, '# NEW_NOTE')
+		await frameShows(harness.lastFrame, '# no longer saves a note · /memory add')
+		await vi.waitFor(() => expect(sent).toEqual(['# NEW_NOTE']))
+		expect(rememberNote).not.toHaveBeenCalled()
+		expect(remember).not.toHaveBeenCalled()
+	})
+
+	it.each(['/memory add NEW_NOTE', '/memory add --type feedback NEW_NOTE'])(
 		'never writes %s into the repository file when the session has no stored memory',
 		async (command) => {
 			const remember = vi.spyOn(memoryStore, 'appendMemoryWithStatus')

@@ -606,12 +606,12 @@ it('says what is sent before the first call when it connects without asking', as
 	await shows(screen, 'Connected · answered in')
 	const text = screen.viewport().join('\n')
 	const said = text.indexOf(
-		'Short excerpts of your chats are sent to your ChatGPT plan to answer quick',
+		'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick',
 	)
 	expect(said).toBeGreaterThan(-1)
 	expect(said).toBeLessThan(text.indexOf('Connected · answered in'))
 	// Said once, not again after the connection.
-	expect(text.split('Short excerpts of your chats are sent').length).toBe(2)
+	expect(text.split('Short excerpts of your conversations are sent').length).toBe(2)
 })
 
 it('saves nothing when the plan does not answer the test, and shows no raw provider text', async () => {

@@ -8845,9 +8845,11 @@ export async function createAgentSession(
 			const jobTools = continuation?.asScheduledRun?.tools
 			if (turnWithheld.size > 0 || jobTools) {
 				runToolsets = runToolsets.map((ts) => filtered(ts, (tool) => !turnWithheld.has(tool.name)))
-				// The job's own tool is held to the tool lists this terminal and turn were given.
+				// The job's own tool is held to what the job's run was refused, and to the tool lists
+				// this terminal and turn were given.
 				const offered = jobTools?.filter(
 					(tool) =>
+						!turnWithheld.has(tool.name) &&
 						!withheldTools.has(tool.name) &&
 						toolOnOffer(options.onlyTools, tool.name) &&
 						toolOnOffer(turnOnlyTools, tool.name),

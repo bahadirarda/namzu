@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import {
 	hookConfigProblems,
 	loadConfig,
@@ -16,7 +17,7 @@ function project(hooks: unknown, user?: string) {
 	if (user !== undefined) writeFileSync(join(home, '.namzu', 'config.yaml'), user)
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-common-cwd-'))
 	writeFileSync(join(cwd, 'namzu.config.json'), JSON.stringify({ hooks }))
-	return { home, cwd, env: {} }
+	return approveFolder({ home, cwd, env: {} })
 }
 
 // `source` (the file an entry came from) is not what these tests are about.

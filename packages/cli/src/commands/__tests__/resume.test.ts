@@ -21,6 +21,8 @@ import { resolveResume, resolveTuiResume } from '../resume.js'
 vi.mock('../../integrations/sessions/store.js', () => ({
 	listRecent: vi.fn(),
 	loadResumableConversation: vi.fn(),
+	// Where a conversation's kept model and effort would be read from: none here.
+	conversationDir: vi.fn(() => '/projects/foo/.no-such-conversation'),
 }))
 
 const sessions = {} as CliSessions

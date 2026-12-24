@@ -158,11 +158,14 @@ describe('by default the CLI runs tools on the host', () => {
 		expect(String(params.systemPrompt)).not.toMatch(/the user is asked to approve that call/)
 	})
 
-	it('with the setting absent, leaves outside paths a question and adds no refusal text', async () => {
+	it('with the setting absent, leaves outside paths a question and refuses none', async () => {
 		const { params } = await turn({})
 
+		// The refusal's words travel with every reply, so that a refusal chosen while it runs
+		// has them; the kernel says them only when a path is refused.
 		expect(params.outsideRootAccess).toBe('review')
-		expect(params.outsideRootRefusal).toBeUndefined()
+		expect((params.outsideRootRefused as () => boolean)()).toBe(false)
+		expect(String(params.systemPrompt)).not.toMatch(/refused without asking, in every mode/)
 	})
 
 	it('with no sandbox, and both boundary crossings routed to review', async () => {

@@ -13,7 +13,11 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	vi.restoreAllMocks()
 })
-function harness(mode = 'eligible', fixture = 'rpc-retry-process.mjs') {
+function harness(
+	mode = 'eligible',
+	fixture = 'rpc-retry-process.mjs',
+	env: Record<string, string> = {},
+) {
 	const events = new EventEmitter()
 	const recorded: DesktopEvent[] = []
 	const log = join(mkdtempSync(join(tmpdir(), 'namzu-retry-')), 'requests.jsonl')
@@ -21,7 +25,7 @@ function harness(mode = 'eligible', fixture = 'rpc-retry-process.mjs') {
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL(`./__fixtures__/${fixture}`, import.meta.url))],
-			env: { ...process.env, FIXTURE_RETRY_MODE: mode, FIXTURE_REQUEST_LOG: log },
+			env: { ...process.env, ...env, FIXTURE_RETRY_MODE: mode, FIXTURE_REQUEST_LOG: log },
 		},
 		(event) => {
 			recorded.push(event)
@@ -611,4 +615,27 @@ it('keeps an older connection usable without inventing an unsupported retry rout
 	expect(requests().filter((request) => request.method.startsWith('namzu/sessions/retry'))).toEqual(
 		[],
 	)
+})
+
+it('keeps a message written during a retried reply that never read it', async () => {
+	const { owner, wait } = harness('eligible', 'rpc-retry-process.mjs', { FIXTURE_LIVE_INPUT: '1' })
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const stopped = wait(settled)
+	await owner.send(session.id, 'Build')
+	await stopped
+	const review = wait((event) => event.kind === 'permission')
+	const retried = owner.retryTurn(session.id, 'original-turn', 'original-checkpoint')
+	const pending = await review
+	if (pending.kind !== 'permission') throw new Error('Missing approval')
+	owner.saveDraft(session.id, 'Also check the second page')
+	expect(await owner.sendCurrent(session.id, 'Also check the second page')).toBe('accepted')
+	expect(owner.draft(session.id)).toBe('')
+	const finished = wait(settled)
+	owner.respondPermission(session.id, pending.request.id, { outcome: 'approve' })
+	await finished
+	await retried
+	// Handed back to be sent, not dropped with the reply that ended without it.
+	expect(owner.draft(session.id)).toBe('Also check the second page')
+	expect((await owner.openConversation(project.id, session.id)).thread?.liveInputs).toEqual([])
 })

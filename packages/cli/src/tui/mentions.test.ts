@@ -90,7 +90,25 @@ describe('expandFileMentions', () => {
 
 		const result = expandFileMentions('read @linked.txt', root)
 
-		expect(result).toEqual({ sendText: 'read @linked.txt', attached: [] })
+		// Nothing of the file goes, and the person is told why.
+		expect(result).toEqual({
+			sendText: 'read @linked.txt',
+			attached: [],
+			notes: [
+				'linked.txt is a link that leads outside the working folder, so only its path was sent. Mention the file it points to if you mean to attach that.',
+			],
+		})
+	})
+
+	it('names a mentioned binary file to the model instead of inlining its bytes', () => {
+		const root = mkdtempSync(join(tmpdir(), 'namzu-mention-binary-'))
+		tempDirs.push(root)
+		writeFileSync(join(root, 'blob.bin'), Buffer.from([0x41, 0x00, 0x01, 0x42]))
+
+		const result = expandFileMentions('read @blob.bin', root)
+
+		expect(result.sendText).toContain('(not included: this is a binary file')
+		expect(result.sendText).not.toContain('\u0000')
 	})
 })
 

@@ -12,6 +12,7 @@ import { composeEnvironmentPrompt } from '../environment.js'
 import { AGENT_LAUNCH_TOOL } from '../identity.js'
 import {
 	ASK_USER_QUESTION_GUIDANCE,
+	BROWSER_TOOL_NOTES,
 	BROWSER_WEB_TASK_GUIDANCE,
 	DEFERRED_TOOL_GUIDANCE,
 	SHELL_ESCAPE_GUIDANCE,
@@ -79,24 +80,28 @@ describe('the session system prompt', () => {
 	const withoutLoadNotes = (text: string) =>
 		text.replace(/\n[^\n]*are deferred: load [^\n]*before the first call\./g, '')
 
-	it.each([
-		['nothing is deferred', { anyToolDeferred: false }, DEFERRED_TOOL_GUIDANCE],
-		[
-			'there are no conversation sessions',
-			{ conversationSessions: undefined },
-			CONVERSATION_EVIDENCE_GUIDANCE,
-		],
-	] as const)('drops one section when %s, and only that section', (_name, change, gone) => {
+	it('drops one section when nothing is deferred, and only that section', () => {
 		const full = fromFacts()
-		const less = fromFacts(change)
-		expect(full).toContain(gone)
-		expect(less).not.toContain(gone)
+		const less = fromFacts({ anyToolDeferred: false })
+		expect(full).toContain(DEFERRED_TOOL_GUIDANCE)
+		expect(less).not.toContain(DEFERRED_TOOL_GUIDANCE)
 		expect(less.length).toBeLessThan(full.length)
 		expect(
 			withoutLoadNotes(full)
-				.replace(gone, '')
+				.replace(DEFERRED_TOOL_GUIDANCE, '')
 				.replace(/\n{3,}/g, '\n\n'),
 		).toBe(withoutLoadNotes(less))
+	})
+
+	it('holds the history rules apart from the prompt, for a session that has conversations', () => {
+		expect(fromFacts()).not.toContain(CONVERSATION_EVIDENCE_GUIDANCE)
+		expect(sessionPromptInput(facts, newTurn).conversationEvidence).toContain(
+			CONVERSATION_EVIDENCE_GUIDANCE,
+		)
+		expect(
+			sessionPromptInput({ ...facts, conversationSessions: undefined }, newTurn)
+				.conversationEvidence,
+		).toBeUndefined()
 	})
 
 	it('says how to go about a web task only when the browser tools were mounted, and the same on a resumed turn', () => {
@@ -109,26 +114,31 @@ describe('the session system prompt', () => {
 		expect(fromFacts({ browserWebTask: BROWSER_WEB_TASK_GUIDANCE })).toBe(withTask)
 	})
 
-	it('tells the web-task paragraph what a small model needs: search, one action then read, change approach, web_fetch first then the browser, no shell fetch, page values, no credentials, confirm', () => {
+	it('tells the web-task rules and the browser tools’ notes what a small model needs: search, one action then read, change approach, web_fetch first then the browser, no shell fetch, page values, no credentials, confirm', () => {
+		const said = [
+			BROWSER_WEB_TASK_GUIDANCE,
+			BROWSER_TOOL_NOTES.browser,
+			BROWSER_TOOL_NOTES.browserAct,
+		].join('\n')
 		for (const part of [
 			"site's own search",
-			'one action',
-			'Say a page is open only when the browser result for this step confirms the requested page loaded',
-			'If the call failed or the page is unconfirmed, report that, give the error if available, and do not ask the person to sign in',
+			'Do one action and read what came back before the next',
+			'Say a page is open only when a result of this step confirms the requested page loaded',
+			'If the call failed or the page is unconfirmed, report that with the error and do not ask the person to sign in',
 			'changed nothing twice',
 			'use web_fetch first',
-			'If web_fetch returns 403, an empty page or only script, use the browser instead',
-			'do not fetch a public page with curl or wget',
-			'Do not repeat a search query or reopen a page',
-			'a code displayed in another tab',
-			'Passwords and one-time codes are never typed',
+			'a 403 or an empty result',
+			'Never fetch a public page with curl or wget',
+			'Do not repeat a search or reopen a page',
+			'a code in another tab',
+			'Passwords and one-time codes are typed by the person, never by you',
 			'cannot be done or confirmed',
-			'carry on with every other step the page lets you do',
-			'report which step was left and why',
-			'say so in your report instead of looking for it',
-			'report what the page showed',
+			'still try every other step the page allows',
+			'report which was left and why',
+			'instead of looking for it with other tools or a delegate',
+			'report what it showed',
 		]) {
-			expect(BROWSER_WEB_TASK_GUIDANCE).toContain(part)
+			expect(said).toContain(part)
 		}
 	})
 
@@ -141,7 +151,10 @@ describe('the session system prompt', () => {
 		expect(deferring).toContain(
 			'The memory tools (save_memory, update_memory, search_memory, read_memory, delete_memory) are deferred',
 		)
-		expect(deferring).toContain('search_conversation and read_conversation are deferred')
+		// The history rules carry their own line, to the reminder that says them.
+		expect(sessionPromptInput(facts, newTurn).conversationEvidence).toContain(
+			'search_conversation and read_conversation are deferred',
+		)
 		const eager = fromFacts({ ...sections, anyToolDeferred: false, toolLoading: 'eager' })
 		expect(eager).not.toContain('search_tools')
 	})
@@ -234,8 +247,10 @@ describe('the session system prompt', () => {
 	})
 
 	it('offers delegation only with the Agent tool', () => {
-		expect(compose()).toContain(NAMZU_DELEGATION_DOCTRINE)
-		expect(compose({ delegationAvailable: false })).not.toContain(NAMZU_DELEGATION_DOCTRINE)
+		expect(compose()).toContain(`\`${AGENT_LAUNCH_TOOL}\``)
+		expect(compose({ delegationAvailable: false })).not.toContain(`\`${AGENT_LAUNCH_TOOL}\``)
+		// How to delegate is read from that tool's description, not from the prompt.
+		expect(compose()).not.toContain(NAMZU_DELEGATION_DOCTRINE)
 	})
 
 	it('leaves out the deferred-tool guidance when nothing is deferred', () => {
@@ -256,7 +271,8 @@ describe('the session system prompt', () => {
 		]) {
 			expect(source, name).not.toContain(name)
 		}
-		expect(source.match(/composeSessionSystemPrompt\(/g)).toHaveLength(2)
+		// A resumed turn is built where a new one is, so there is one call.
+		expect(source.match(/composeSessionSystemPrompt\(/g)).toHaveLength(1)
 	})
 })
 
@@ -309,9 +325,17 @@ describe('the question guidance', () => {
 })
 
 it('teaches the package runner and leaves project approval to the person', () => {
-	const prompt = compose({ delegationAvailable: false, toolsDeferred: false })
+	const prompt = compose({
+		delegationAvailable: false,
+		toolsDeferred: false,
+		shellEscapeGuidance: SHELL_ESCAPE_GUIDANCE,
+	})
 	expect(prompt).toContain('namzu mcp add <name> -- npx -y <package> <args>')
 	expect(prompt).toContain('Prefer `-s local`')
 	expect(prompt).toContain('Use `-s project` only when they want to share it')
 	expect(prompt).toContain('The person answers project server approvals')
+	// A terminal command, so it is left out where nobody types at a terminal session.
+	expect(compose({ delegationAvailable: false, toolsDeferred: false })).not.toContain(
+		'namzu mcp add',
+	)
 })

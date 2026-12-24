@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { hookSwitch, hooksBySource } from './hook-layers.js'
 import { loadBootstrapConfigWithProvenance, loadConfig, takeConfigWarnings } from './load.js'
 
@@ -22,7 +23,8 @@ function folder(files: Files, env: NodeJS.ProcessEnv = {}) {
 	if (files.local) writeFileSync(join(cwd, 'namzu.config.local.json'), JSON.stringify(files.local))
 	const managedPath = join(cwd, 'managed.json')
 	if (files.managed) writeFileSync(managedPath, JSON.stringify(files.managed))
-	return { home, cwd, env, managedPath }
+	// A yes for what the folder's files declare, as the person gives it before any of it runs.
+	return approveFolder({ home, cwd, env, managedPath })
 }
 
 const userYaml = (command: string, event = 'pre_tool_use') =>

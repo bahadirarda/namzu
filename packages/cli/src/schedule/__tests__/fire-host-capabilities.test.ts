@@ -5,6 +5,8 @@
  * budget.
  */
 
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerModelsListing } from '../../__fixtures__/models-endpoint.js'
 import { SCHEDULED_EXCLUSIONS, oneTurnSessionOptions } from '../../config/session-options.js'
@@ -22,6 +24,8 @@ import {
 } from './fixtures.js'
 
 let sb: Sandbox
+/** The exit code of the run {@link optionsFor} last made. */
+let exitCode: number | undefined
 beforeEach(() => {
 	sb = sandbox()
 	vi.stubGlobal('fetch', answerModelsListing(vi.fn<typeof fetch>(async () => completion())))
@@ -33,7 +37,10 @@ afterEach(() => {
 	sb.cleanup()
 })
 
-async function optionsFor(config: object): Promise<Record<string, unknown>> {
+async function optionsFor(
+	config: object,
+	awake?: NonNullable<Parameters<typeof runFire>[3]>['keepAwake'],
+): Promise<Record<string, unknown>> {
 	let seen: Record<string, unknown> = {}
 	const job = confirmedJob(sb)
 	const runId = crypto.randomUUID()
@@ -45,7 +52,7 @@ async function optionsFor(config: object): Promise<Record<string, unknown>> {
 		daemonEpoch: 'test',
 		at: new Date().toISOString(),
 	})
-	await runFire(
+	exitCode = await runFire(
 		recordingContext(config),
 		sb.paths,
 		{
@@ -71,6 +78,7 @@ async function optionsFor(config: object): Promise<Record<string, unknown>> {
 			},
 			keepLogging: true,
 			env: { HOME: sb.osHome },
+			...(awake ? { keepAwake: awake } : {}),
 		},
 	)
 	return seen
@@ -78,6 +86,10 @@ async function optionsFor(config: object): Promise<Record<string, unknown>> {
 
 describe('a scheduled run and the saved settings', () => {
 	it('runs the saved hooks and mounts computer use when the person turned it on', async () => {
+		// The switch is also read from the person's file (JSON is YAML) while the run goes on.
+		const saved = (computerUse: object) =>
+			writeFileSync(join(sb.home, 'config.yaml'), JSON.stringify({ computerUse }))
+		saved({ enabled: true })
 		const seen = await optionsFor({
 			hooks: { turn_end: [] },
 			outputStyle: 'plain sentences',
@@ -89,7 +101,33 @@ describe('a scheduled run and the saved settings', () => {
 			enableComputerUse: true,
 			computerUseUnattended: true,
 		})
-		expect((seen.computerUseSwitch as () => boolean)()).toBe(true)
+		const on = seen.computerUseSwitch as () => boolean
+		expect(on()).toBe(true)
+		// Turned off while the run goes: what it was launched with no longer holds.
+		saved({ enabled: false })
+		expect(on()).toBe(false)
+	})
+
+	it('holds the computer awake while it works, as the settings say, and lets go when it ends', async () => {
+		const release = vi.fn()
+		const awake = vi.fn((_choice: { enabled: boolean; onBattery: boolean }) => ({ release }))
+		/** How often the hold had been let go each time the run was working. */
+		const releasedWhileWorking: number[] = []
+		vi.stubGlobal(
+			'fetch',
+			answerModelsListing(
+				vi.fn<typeof fetch>(async () => {
+					releasedWhileWorking.push(release.mock.calls.length)
+					return completion()
+				}),
+			),
+		)
+		await optionsFor({ keepAwake: { onBattery: false } }, awake)
+		expect(exitCode).toBe(0)
+		expect(awake.mock.calls.map((call) => call[0])).toEqual([{ enabled: true, onBattery: false }])
+		expect(releasedWhileWorking.length).toBeGreaterThan(0)
+		expect(new Set(releasedWhileWorking)).toEqual(new Set([0]))
+		expect(release).toHaveBeenCalledTimes(1)
 	})
 
 	it("hands the session every resolver key it does not exclude with a reason, with the resolver's own value", async () => {

@@ -1011,7 +1011,7 @@ describe('through your subscription', () => {
 				route: 'codex',
 				label: 'ChatGPT plan',
 				privacy:
-					'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+					'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 			},
 		])
 		const none = (await methods({ subscriptions: async () => [] })['namzu/decision/read']({})) as {

@@ -83,6 +83,7 @@ const { opensSessions, runCli } = await import('../cli.js')
 
 describe('the launch starts a background Zen catalogue refresh', () => {
 	const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+	const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 	const originalRefresh = process.env.NAMZU_MODEL_CATALOGUE_REFRESH
 
 	beforeEach(() => {
@@ -90,6 +91,8 @@ describe('the launch starts a background Zen catalogue refresh', () => {
 		atLaunch.started = 0
 		atLaunch.settled = 0
 		vi.spyOn(process, 'cwd').mockReturnValue(mkdtempSync(join(tmpdir(), 'namzu-zen-launch-')))
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 	})
 
@@ -98,6 +101,8 @@ describe('the launch starts a background Zen catalogue refresh', () => {
 		vi.restoreAllMocks()
 		if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 		else Reflect.deleteProperty(process.stdout, 'isTTY')
+		if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+		else Reflect.deleteProperty(process.stdin, 'isTTY')
 		if (originalRefresh === undefined)
 			Reflect.deleteProperty(process.env, 'NAMZU_MODEL_CATALOGUE_REFRESH')
 		else process.env.NAMZU_MODEL_CATALOGUE_REFRESH = originalRefresh

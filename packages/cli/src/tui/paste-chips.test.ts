@@ -24,14 +24,17 @@ describe('paste chips', () => {
 		expect(pasteChip(2, 'a\nb\nc\nd')).toBe('[Pasted text #2 +3 lines]')
 	})
 
-	it('holds a paste as a chip past 800 characters or min(rows - 10, 2) newlines', () => {
-		expect(pasteChipLines(40)).toBe(2)
-		expect(pasteChipLines(11)).toBe(1)
-		expect(isChipPaste('a\nb\nc', 40)).toBe(false)
-		expect(isChipPaste('a\nb\nc\nd', 40)).toBe(true)
-		expect(isChipPaste('a\nb\nc', 11)).toBe(true)
-		expect(isChipPaste('x'.repeat(800), 40)).toBe(false)
-		expect(isChipPaste('x'.repeat(801), 40)).toBe(true)
+	it('keeps up to ten lines and 1000 characters in the box, fewer lines only in a short window', () => {
+		const lines = (count: number) => Array.from({ length: count }, () => 'a').join('\n')
+		expect(pasteChipLines(40)).toBe(9)
+		expect(pasteChipLines(19)).toBe(9)
+		expect(pasteChipLines(18)).toBe(8)
+		expect(pasteChipLines(11)).toBe(2)
+		expect(isChipPaste(lines(10), 40)).toBe(false)
+		expect(isChipPaste(lines(11), 40)).toBe(true)
+		expect(isChipPaste(lines(4), 11)).toBe(true)
+		expect(isChipPaste('x'.repeat(1000), 40)).toBe(false)
+		expect(isChipPaste('x'.repeat(1001), 40)).toBe(true)
 	})
 
 	it('puts the pasted text back, and leaves a chip it does not know', () => {

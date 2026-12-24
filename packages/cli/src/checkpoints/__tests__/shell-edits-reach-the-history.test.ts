@@ -18,6 +18,9 @@ let root: string
 let cwd: string
 let store: FileCheckpointStore
 const turnId = 'sed-turn'
+// The sed that ships with macOS reads the word after -i as a backup suffix, so
+// an edit in place with no backup is written with an empty one there.
+const sedInPlace = process.platform === 'darwin' ? "sed -i ''" : 'sed -i'
 
 beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'namzu-shell-edit-')))
@@ -52,7 +55,7 @@ async function undoAll() {
 it('records and restores a sed -i in a Git project', async () => {
 	git(cwd, 'init', '-q')
 	await writeFile(join(cwd, 'a.txt'), 'hello\n')
-	await run("sed -i 's/hello/bye/' a.txt")
+	await run(`${sedInPlace} 's/hello/bye/' a.txt`)
 	await expect(readFile(join(cwd, 'a.txt'), 'utf8')).resolves.toBe('bye\n')
 	const preview = await undoAll()
 	expect(preview.files.map((f) => f.rel)).toEqual(['a.txt'])
@@ -64,7 +67,7 @@ it('records and restores a sed -i in a folder that is not a Git checkout', async
 	await writeFile(join(cwd, 'a.txt'), 'hello\n')
 	await mkdir(join(cwd, 'node_modules'))
 	await writeFile(join(cwd, 'node_modules', 'dep.js'), 'dep')
-	await run("sed -i 's/hello/bye/' a.txt; echo changed > node_modules/dep.js")
+	await run(`${sedInPlace} 's/hello/bye/' a.txt; echo changed > node_modules/dep.js`)
 	const preview = await undoAll()
 	expect(preview.files.map((f) => f.rel)).toEqual(['a.txt'])
 	expect(preview.uncoveredShell).toBe(false)
@@ -75,7 +78,7 @@ it('records a sed -i made through workdir', async () => {
 	git(cwd, 'init', '-q')
 	await mkdir(join(cwd, 'sub'))
 	await writeFile(join(cwd, 'sub', 'a.txt'), 'hello\n')
-	await run("sed -i 's/hello/bye/' a.txt", { workdir: 'sub' })
+	await run(`${sedInPlace} 's/hello/bye/' a.txt`, { workdir: 'sub' })
 	const preview = await undoAll()
 	expect(preview.files.map((f) => f.rel)).toEqual(['sub/a.txt'])
 	await expect(readFile(join(cwd, 'sub', 'a.txt'), 'utf8')).resolves.toBe('hello\n')
@@ -84,6 +87,6 @@ it('records a sed -i made through workdir', async () => {
 it('says so when a sed -i ran in a sandbox', async () => {
 	git(cwd, 'init', '-q')
 	await writeFile(join(cwd, 'a.txt'), 'hello\n')
-	await run("sed -i 's/hello/bye/' a.txt", {}, { sandbox: {} })
+	await run(`${sedInPlace} 's/hello/bye/' a.txt`, {}, { sandbox: {} })
 	expect(await store.previewUndo(turnId)).toMatchObject({ files: [], uncoveredShell: true })
 })

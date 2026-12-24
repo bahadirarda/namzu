@@ -8,23 +8,22 @@ import {
 	resolveModelSelectionIntent,
 } from './model-selection-intent.js'
 
-it('recognizes only standalone selection commands and requests', () => {
-	for (const text of [
-		'modeli opus-5 yapar mısın',
-		'/model opus-5',
-		'change model to opus-5',
-		'Could you switch the model to opus-5?',
-	]) {
+it('reads only the /model command: a sentence that asks for a model is sent as written', () => {
+	for (const text of ['/model opus-5', '  /MODEL opus-5  ']) {
 		expect(parseModelSelectionIntent(text)).toEqual({ query: 'opus-5' })
 	}
 	for (const text of [
 		'/model',
+		'modeli opus-5 yapar mısın',
+		'change model to opus-5',
+		'Could you switch the model to opus-5?',
+		'gpt-5.6-luna’ya geç',
 		'modeli opus-5 yapar mısın ve testleri çalıştır',
 		'switch model to opus-5 and fix the bug',
 		'Explain how to change model to opus-5',
-		'modeli opus-5 yapar mısın\nthen fix it',
+		'/model opus-5\nthen fix it',
 	]) {
-		expect(parseModelSelectionIntent(text)).toBeUndefined()
+		expect(parseModelSelectionIntent(text), text).toBeUndefined()
 	}
 })
 
@@ -80,14 +79,7 @@ it('resolves only authenticated exact IDs, family aliases or unique complete ver
 	})
 })
 
-it('recognizes Turkish dative requests and resolves catalogue IDs before suffix removal', async () => {
-	for (const text of [
-		'gpt-5.6 lunaya geçer misin',
-		'gpt-5.6-luna’ya geç',
-		'gpt-5.6-luna’ya geçer misin',
-	])
-		expect(parseModelSelectionIntent(text)).toBeDefined()
-	expect(parseModelSelectionIntent('gpt-5.6 lunaya geçer misin ve kodu düzelt')).toBeUndefined()
+it('resolves catalogue IDs before taking a Turkish dative ending off', async () => {
 	const options = {
 		currentProvider: 'codex' as const,
 		detected: [
@@ -147,15 +139,8 @@ it('prefers exact current-provider IDs and accepts explicit provider selection',
 	expect(await resolveModelSelectionIntent('opus-5', options)).toMatchObject({ kind: 'rejected' })
 })
 
-it('captures Auto from the same phrasings and reads it as the reserved choice', () => {
-	for (const text of [
-		'/model auto',
-		'/model AUTO',
-		"auto'ya geç",
-		'modeli auto yap',
-		'switch model to auto',
-		'/model otomatik',
-	]) {
+it('reads auto and its Turkish spelling after /model as the reserved choice', () => {
+	for (const text of ['/model auto', '/model AUTO', '/model otomatik']) {
 		const intent = parseModelSelectionIntent(text)
 		expect(intent, text).toBeDefined()
 		expect(isAutoQuery(intent?.query ?? ''), text).toBe(true)

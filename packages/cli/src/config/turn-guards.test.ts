@@ -4,7 +4,12 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import { loadConfig, takeConfigWarnings } from './load.js'
-import { DEFAULT_MAX_HOOK_REFUSALS, resolveTurnGuards, turnConfigFields } from './turn-guards.js'
+import {
+	DEFAULT_MAX_HOOK_REFUSALS,
+	ranMs,
+	resolveTurnGuards,
+	turnConfigFields,
+} from './turn-guards.js'
 
 const roots: string[] = []
 
@@ -96,6 +101,18 @@ it('reads and clamps the configured compact window the same way', () => {
 
 afterEach(() => {
 	for (const root of roots.splice(0)) removeTempDir(root)
+})
+
+it('does not count what is written after a pause as time the turn ran', () => {
+	const record = (type: string, seconds: number) =>
+		({ type, turnId: 't1', ts: new Date(seconds * 1000).toISOString() }) as never
+	// Paused after ten seconds, closed an hour later: ten seconds ran.
+	expect(
+		ranMs(
+			[record('turn_started', 0), record('turn_paused', 10), record('turn_completed', 3610)],
+			't1',
+		),
+	).toBe(10_000)
 })
 
 function fixture(limits: Record<string, unknown>) {
@@ -201,6 +218,8 @@ it('leaves both at the kernel default when nothing sets them, and lets a later l
 		maxIterations: 0,
 		timeoutMs: 0,
 		maxHookRefusals: DEFAULT_MAX_HOOK_REFUSALS,
+		// A service that still sends events is at work, so it is not cut for sending no output.
+		streamIdleCountsServiceEvents: true,
 	})
 	expect(
 		turnConfigFields(resolveTurnGuards({ maxReasoningTokens: 9000 }, { maxReasoningTokens: 0 }))

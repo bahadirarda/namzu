@@ -4,7 +4,11 @@ import { join } from 'node:path'
 
 import type { CostInfo } from '@namzu/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import { discoverUserCommands, expandHeadlessCommand } from '../user-commands/store.js'
+import {
+	type UserCommand,
+	discoverUserCommands,
+	expandHeadlessCommand,
+} from '../user-commands/store.js'
 
 import {
 	CLI_LOCAL_COMMANDS,
@@ -22,6 +26,7 @@ import {
 	renderCost,
 	renderPermissions,
 	renderStatus,
+	resolveSlashCommand,
 	runSlash,
 	slashTiming,
 	statusRows,
@@ -499,12 +504,12 @@ describe('runSlash', () => {
 		})
 	})
 
-	it('/exit produces an exit action, and the old /quit spelling is gone', () => {
+	it('/exit and /quit both leave, and a command of your own named quit runs instead', () => {
 		expect(runSlash('/exit', ctx)).toEqual({ kind: 'exit' })
-		expect(runSlash('/quit', ctx)).toMatchObject({ kind: 'message' })
-		expect((runSlash('/quit', ctx) as { content: string }).content).toContain(
-			'Unknown command: /quit',
-		)
+		expect(runSlash('/quit', ctx)).toEqual({ kind: 'exit' })
+		const own = { name: 'quit', body: 'say goodbye' } as unknown as UserCommand
+		expect(resolveSlashCommand('quit', CLI_LOCAL_COMMANDS, [own])).toEqual({ user: own })
+		expect(resolveSlashCommand('exit', CLI_LOCAL_COMMANDS, [own]).builtin?.name).toBe('exit')
 	})
 
 	it('/status tools reports "no tools" when registry is empty', () => {

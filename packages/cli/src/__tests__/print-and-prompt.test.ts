@@ -9,6 +9,9 @@ import type { TuiContext } from '../tui/types.js'
 const launchTui = vi.hoisted(() => vi.fn(async (_ctx: TuiContext) => {}))
 const execHandler = vi.hoisted(() => vi.fn(async (_ctx: { rawArgs?: readonly string[] }) => 0))
 vi.mock('../tui/index.js', () => ({ launchTui }))
+// The real one opens /dev/tty and takes over descriptor 0, which a test must not.
+const takePipedInput = vi.hoisted(() => vi.fn())
+vi.mock('../tui/console-input.js', () => ({ takePipedInput }))
 vi.mock('../commands/exec.js', async (importOriginal) => {
 	const original = await importOriginal<typeof import('../commands/exec.js')>()
 	return { ...original, execCommand: { ...original.execCommand, handler: execHandler } }
@@ -17,6 +20,7 @@ const { runCli } = await import('../cli.js')
 
 const roots: string[] = []
 const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 let stderr = ''
 let writeStderr: typeof process.stderr.write
 
@@ -35,6 +39,8 @@ beforeEach(() => {
 	mkdirSync(cwd)
 	vi.stubEnv('NAMZU_HOME', home)
 	vi.spyOn(process, 'cwd').mockReturnValue(cwd)
+	// A person at a terminal types as well as reads; a launch with piped input takes another path.
+	Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 	Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 })
 
@@ -42,10 +48,13 @@ afterEach(() => {
 	process.stderr.write = writeStderr
 	launchTui.mockClear()
 	execHandler.mockClear()
+	takePipedInput.mockReset()
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
 	if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 	else Reflect.deleteProperty(process.stdout, 'isTTY')
+	if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+	else Reflect.deleteProperty(process.stdin, 'isTTY')
 	for (const root of roots.splice(0)) removeTempDir(root)
 })
 
@@ -56,6 +65,16 @@ const firstMessage = () => launchTui.mock.calls[0]?.[0].launchSettings?.message
 it('sends a positional prompt as the first message of the session', async () => {
 	await expect(runCli({ argv: argv('fix the failing test') })).resolves.toBe(0)
 	expect(firstMessage()).toBe('fix the failing test')
+})
+
+it('keeps what was piped in apart from the message typed beside it', async () => {
+	Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false })
+	takePipedInput.mockResolvedValue({ text: 'diff --git a b' })
+	await expect(runCli({ argv: argv('review this') })).resolves.toBe(0)
+	expect(launchTui.mock.calls[0]?.[0].launchSettings).toMatchObject({
+		message: 'review this',
+		piped: 'diff --git a b',
+	})
 })
 
 it('keeps a slash at the start of the prompt as text and takes options around it', async () => {

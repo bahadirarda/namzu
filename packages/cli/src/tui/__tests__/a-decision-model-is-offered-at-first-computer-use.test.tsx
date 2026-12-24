@@ -560,8 +560,9 @@ it('with a ChatGPT plan signed in, asks about the plan: no machine check, no dow
 	await shows(screen, PLAN_OFFER)
 	const text = screen.viewport().join('\n')
 	expect(text).toContain('Small calls, no extra key, no download.')
-	expect(text).toContain(
-		'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+	// The row above the card may wrap the sentence.
+	expect(text.replace(/\s+/g, ' ')).toContain(
+		'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 	)
 	expect(text).not.toContain(OFFER)
 	expect(text).not.toContain('Looking for a model server')
