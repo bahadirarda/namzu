@@ -684,7 +684,6 @@ function TurnActivity({
 					className="activity-trigger"
 					aria-label={[
 						elapsed ? `${label} for ${elapsed}` : took ? `${label} · ${took}` : label,
-						...(indicator?.tail ? [indicator.tail] : []),
 						...(run?.outcome ? [run.outcome] : []),
 						...flags.map((flag) => flag.text),
 					].join('. ')}
@@ -707,7 +706,6 @@ function TurnActivity({
 						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
 						    step has no clock of its own. */}
 						{elapsed && <span className="turn-activity-elapsed">· {elapsed}</span>}
-						{indicator?.tail && <span className="turn-activity-thought">· {indicator.tail}</span>}
 						{fold?.duration && (
 							<span className="turn-activity-elapsed" aria-hidden="true">
 								· {fold.duration}
@@ -842,7 +840,7 @@ function LiveStatus({
 			? elapsedLabel(total)
 			: undefined
 	// The row keeps its last look while its room closes.
-	const look = { words, elapsed, tail: indicator.tail, mark: indicator.mark }
+	const look = { words, elapsed, mark: indicator.mark }
 	const last = useRef(look)
 	if (indicator.present) last.current = look
 	const shown = last.current
@@ -875,11 +873,6 @@ function LiveStatus({
 			{shown.elapsed && !hidden && (
 				<span className="working-elapsed" aria-hidden="true">
 					{shown.elapsed}
-				</span>
-			)}
-			{shown.tail && !hidden && (
-				<span className="working-thought" aria-hidden="true">
-					{shown.elapsed ? `· ${shown.tail}` : shown.tail}
 				</span>
 			)}
 		</output>

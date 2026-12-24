@@ -179,14 +179,12 @@ export function SideChatPanel({
 						</Message>
 					))}
 					{pending && (
-						<output className="working" aria-live="polite" data-words={slow ? '' : undefined}>
+						<output className="working" aria-live="polite" data-words="">
 							<WorkMark state="running" />
 							<span className="sr-only">{slow ? SLOW_REPLY : 'Working'}</span>
-							{slow && (
-								<span className="working-label" aria-hidden="true">
-									{SLOW_REPLY}
-								</span>
-							)}
+							<span className="working-label" aria-hidden="true">
+								{slow ? SLOW_REPLY : 'Working'}
+							</span>
 							{waited >= SHOWN_ELAPSED_MS && (
 								<span className="working-elapsed" aria-hidden="true">
 									{elapsedLabel(waited)}

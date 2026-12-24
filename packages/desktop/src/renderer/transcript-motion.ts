@@ -91,11 +91,10 @@ export const SLOW_REPLY = 'Still waiting for a reply'
 export const STEP_DWELL_MS = 2_000
 
 export interface LiveIndicator {
-	/** Something is under way; separate from the words, which are often none. */
+	/** Something is under way. */
 	present: boolean
 	words?: string
-	/** A thought is open: one word, said after the time and never in place of a named cause. */
-	tail?: typeof THINKING
+	/** What is going on, in one word or phrase, said before the time. Unset only with nothing under way. */
 	mark: 'running' | 'waiting'
 	clock: boolean
 	/** What a screen reader hears. */
@@ -111,9 +110,9 @@ const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, 
 
 /**
  * The one place the live status is decided: the mark, the clock and the words of the work header,
- * of the row under the conversation and of the other chats. Words are for a named cause, and stand
- * before the time; an open thought is one word after it. Nothing is guessed for a model that
- * reports no thinking.
+ * of the row under the conversation and of the other chats. There is always one word or phrase and
+ * then the time: a named cause or the running step, else "Thinking" while a thought is open, else
+ * "Working". No thought is guessed for a model that reports no thinking.
  */
 export function liveIndicator(
 	thread: ThreadState,
@@ -134,20 +133,21 @@ export function liveIndicator(
 	const sending = sendingSince(thread) !== undefined
 	if (phase === 'idle' && !sending) return nothing
 	const quiet = sending ? 'Sending' : 'Working'
-	const say = (words: string | undefined, rest: Partial<LiveIndicator> = {}): LiveIndicator => ({
+	const say = (words: string, rest: Partial<LiveIndicator> = {}): LiveIndicator => ({
 		present: true,
-		...(words ? { words } : {}),
+		words,
 		mark: 'running',
 		clock: true,
-		spoken: words ?? quiet,
+		spoken: words,
 		...rest,
 	})
 	const still = { mark: 'waiting', clock: false } as const
 	const { step, slow } = input
 	const thinking = phase === 'thinking'
-	if (sending) return say(slow ? SLOW_REPLY : undefined)
+	if (sending) return say(slow ? SLOW_REPLY : quiet)
 	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
-	if (thread.activity?.phase === 'computer-paused') return say(engineActivityLabel(thread), still)
+	if (thread.activity?.phase === 'computer-paused')
+		return say(engineActivityLabel(thread) ?? quiet, still)
 	if (thread.compaction) return say(compactionText(thread.compaction))
 	if (thread.providerWait) {
 		const name = input.provider ?? 'the provider'
@@ -155,7 +155,7 @@ export function liveIndicator(
 			spoken: providerWaitAnnouncement(thread.providerWait, name),
 		})
 	}
-	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread))
+	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread) ?? quiet)
 	// An agent whose call has returned works on beside the reply: its own row names it, not this
 	// line, whose words would otherwise change with every short thought of the reply.
 	if (step && !step.detached)
@@ -163,8 +163,7 @@ export function liveIndicator(
 	if (slow && phase === 'working') return say(SLOW_REPLY)
 	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
 	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
-	if (thinking && !stopping) return say(undefined, { tail: THINKING, spoken: THINKING })
-	return say(undefined)
+	return say(thinking && !stopping ? THINKING : quiet)
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
