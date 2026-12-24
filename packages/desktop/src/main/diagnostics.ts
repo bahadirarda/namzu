@@ -26,6 +26,7 @@ import {
 	serverCodeWord,
 } from '../shared/screen-command-types.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
+import { TEXT_FORMS } from './live-typing.js'
 import { type MainActivity, mainActivity } from './main-activity.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 
@@ -237,6 +238,7 @@ const OPERATIONS = new Set([
 	...SCREEN_INPUT_AGES.map((age) => `errorAge.${age}`),
 	'screenReplay',
 	'screenCommandType',
+	...TEXT_FORMS.map((form) => `screenTextForm.${form}`),
 	'screenCommandId',
 	'screenCommandState',
 	'screenPointerClick',

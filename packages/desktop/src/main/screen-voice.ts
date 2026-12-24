@@ -3667,13 +3667,16 @@ export class ScreenVoice {
 			if (this.closed) return false
 			if (piece === DROPPED || this.host.working?.()) {
 				note(sent ? 'Uncertain' : 'Unsent')
-				// Part of the words may be there: said as an interruption, which is not sent again.
-				if (sent)
+				// Part of the words may be there: said as an interruption, which is not sent again. Where
+				// the command itself was at fault and nothing stopped it, it failed.
+				if (sent) {
+					const fault = !!typing.told && epoch === this.nativeEpoch && !waiting.aborted
 					return answer(
-						'interrupted',
-						'user_input',
+						fault ? 'failed' : 'interrupted',
+						fault ? 'invalid_command' : 'user_input',
 						[partial(sent), typing.told].filter(Boolean).join(' '),
 					)
+				}
 				if (piece !== DROPPED) {
 					const refusal = nativeRefusal('busy')
 					return answer(refusal.status, refusal.code, refusal.output)
