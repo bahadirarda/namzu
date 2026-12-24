@@ -86,7 +86,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 			shell.showItemInFolder = (path) => globalThis.__opened.push(["folder", path]);
 		});
 		await send(w, "hand me the files");
-		await expect(w.page.getByText("Both files are ready for you.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Both files are ready for you.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(2, { timeout: T });
@@ -120,7 +120,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		await shot(w, "chips-wide-hover");
 		// A file inside the project opens beside the conversation.
 		await send(w, "hand me the notes");
-		await expect(w.page.getByText("The notes are in your folder.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The notes are in your folder.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(cards).toHaveCount(3, { timeout: T });
 		await cards.nth(2).locator(".output-chip-main").click();
 		await expect(w.page.getByText("Revenue grew in every region.").first()).toBeVisible({ timeout: T });
@@ -137,7 +137,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		// The reply names the file in its first paragraph: the chip follows that paragraph, and the name in
 		// the next paragraph is a link besides.
 		await send(w, "hand me the word file");
-		await expect(w.page.getByText("Tell me if anything should change.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Tell me if anything should change.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(cards).toHaveCount(4, { timeout: T });
 		const word = w.page.locator('[data-output-chip$="ornek-dokuman.docx"]');
@@ -154,7 +154,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		await shot(w, "chips-word-file");
 		// A folder is refused: no card, and the row says so.
 		await send(w, "hand me a folder");
-		await expect(w.page.getByText("That was a folder, so nothing was shared.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("That was a folder, so nothing was shared.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(cards).toHaveCount(4);
 		// Layout audit: no chip is wider than the column, none overlaps the next, no page scroll.

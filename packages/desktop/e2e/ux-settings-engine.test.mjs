@@ -88,7 +88,8 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await shot(w, "projects");
 
 		await openSettings(w, "Terminal");
-		await expect(w.page.locator(".settings-page-header p")).toHaveText(/terminal app/);
+		// The page holds only this app's terminal tabs; what changes only the terminal app is not listed.
+		await expect(w.page.locator(".settings-page-header p")).toHaveText("The terminal tabs in this app.");
 		await shot(w, "terminal");
 
 		// Search finds an engine setting among the rest.

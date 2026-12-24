@@ -108,7 +108,7 @@ async function continueAndSendAgain(w, shotName) {
 	await shots(w, `${shotName}-continued`);
 	w.model.rules[0].steps = [{ text: "The provider is back." }];
 	await w.page.getByRole("button", { name: "Send message" }).click();
-	await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(bubbles(w, MESSAGE)).toHaveCount(1);
 	await expect(w.page.getByText(NOTE)).toHaveCount(0);
 	const seen = historySeenBy(w.model.requests.at(-1), MESSAGE);
@@ -128,7 +128,7 @@ flow(
 		await continueAndSendAgain(w, "pal");
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /^Kiro/ }).first().click();
-		await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(bubbles(w, MESSAGE)).toHaveCount(1);
 		await expect(w.page.getByText(NOTE)).toHaveCount(0);
 		await shots(w, "pal-restarted");
@@ -155,7 +155,7 @@ flow(
 		await expect(bubbles(w, MESSAGE)).toHaveCount(1);
 		await continueAndSendAgain(w, "project");
 		await relaunch(w);
-		await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(bubbles(w, MESSAGE)).toHaveCount(1);
 		await expect(w.page.getByText(NOTE)).toHaveCount(0);
 		await shots(w, "project-restarted");
@@ -178,7 +178,7 @@ flow(
 		await w.page.reload();
 		await expect(region.getByRole("button", { name: "Continue without this reply" })).toBeVisible({ timeout: T });
 		await send(w, "something different");
-		await expect(w.page.getByText("Answered differently.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Answered differently.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(bubbles(w, MESSAGE)).toHaveCount(1);
 		await expect(w.page.getByText(NOTE)).toHaveCount(1);
 	},
