@@ -285,6 +285,7 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 		await first
 		expect(await owner.runtime.liveInputStatus?.(id, input.scopeId)).toEqual({
 			available: false,
+			pasted: true,
 			scopeId: input.scopeId,
 			inputs: [
 				{ id: 'first', status: 'delivered' },
@@ -449,6 +450,7 @@ it.each<Extract<AgentEvent, { kind: 'done' | 'error' | 'paused' }>>([
 			await cleaningUp.promise
 			expect(await owner.runtime.liveInputStatus?.(id, status.scopeId)).toEqual({
 				available: false,
+				pasted: true,
 				scopeId: status.scopeId,
 				inputs: [{ id: input.inputId, status: 'pending' }],
 			})
