@@ -458,9 +458,6 @@ export interface ControlBarVoiceApi {
 	voiceStart(continuous?: boolean): Promise<void>
 	voiceAudio(samples: Float32Array): Promise<void>
 	voiceStop(): Promise<string>
-	/** The person muted, or no longer does: what was said up to the mute and is not yet written
-	 * down is not sent. */
-	voiceDiscard?(muted: boolean): Promise<void>
 	/** Whether nothing that voice asked for is still under way in the app, typing and clicks
 	 * included. A muted voice asks before it ends by itself. */
 	voiceAtRest?(): Promise<boolean>

@@ -333,9 +333,9 @@ export class ControlBarVoiceController {
 		this.rest(run)
 	}
 
-	/** Something of a muted session happened: what comes of it is waited for again. */
+	/** Something came of the session: what is still to come of it is waited for again. */
 	private stirred(run: CaptureRun): void {
-		if (this.current !== run || !run.muted) return
+		if (this.current !== run) return
 		run.answerBy = undefined
 		this.rest(run)
 	}
@@ -475,6 +475,7 @@ export class ControlBarVoiceController {
 			const run = this.current
 			if (!run?.peer || !run.listening || run.shareScreen) return
 			run.peer.transcriptProgress(final === true || final === 'handled')
+			if (final) run.feedback?.written()
 			if (final === true) this.callbacks.onRepeat?.()
 		})
 		const unsubscribeText = this.api.onVoiceTranscript?.((text, dictation) => {
@@ -482,12 +483,15 @@ export class ControlBarVoiceController {
 				!this.current?.continuous ||
 				!this.current.listening ||
 				this.current.shareScreen ||
-				// What was said just before the mute is not sent either.
-				this.current.muted ||
 				!text.trim()
 			)
 				return
-			this.current.peer?.transcriptProgress(true)
+			// Also one that ends after a mute: it was said before it, nothing of the microphone is
+			// sent from the press on.
+			const run = this.current
+			run.peer?.transcriptProgress(true)
+			run.feedback?.written()
+			this.stirred(run)
 			this.callbacks.onTranscript(text.trim(), dictation)
 		})
 		return () => {
@@ -1074,9 +1078,25 @@ export class ControlBarVoiceController {
 		if (!screen) {
 			run.meter?.abort()
 			run.meter = new AbortController()
+			// Heard as a shared screen's microphone is, with nothing shown: at a mute it says whether
+			// something was said that is not written down yet.
+			const heard = new ScreenVoiceFeedback(
+				() => this.current === run && !this.held(run),
+				() => {},
+			)
+			run.feedback = heard
 			level = prepareMicrophoneObserver(
 				run.meter.signal,
-				{ sample: (rms) => this.drawLevel(run, rms), reset: () => this.drawLevel(run, 0) },
+				{
+					sample: (rms, at) => {
+						this.drawLevel(run, rms)
+						heard.sample(rms, at)
+					},
+					reset: () => {
+						this.drawLevel(run, 0)
+						heard.reset()
+					},
+				},
 				undefined,
 				undefined,
 				undefined,
@@ -1613,11 +1633,8 @@ export class ControlBarVoiceController {
 			run.muted = !run.muted
 			run.carried = undefined
 			// Read before the hold resets the meter: was something said that may still be answered?
-			run.answerBy =
-				run.muted && run.feedback?.awaiting ? performance.now() + MUTED_ANSWER_MS : undefined
-			// The sentence under way is still to be written down: it goes too. A screen session's
-			// service is told by the hold itself.
-			if (!run.shareScreen) void this.api.voiceDiscard?.(run.muted).catch(() => {})
+			// What an earlier press found stays owed, also through an unmute and another press.
+			if (run.muted && run.feedback?.awaiting) run.answerBy = performance.now() + MUTED_ANSWER_MS
 			this.applyHold(run)
 			this.callbacks.onMuted?.(run.muted)
 			this.rest(run)

@@ -145,13 +145,6 @@ export class PlanVoiceReplies {
 		}, QUIET_MS)
 	}
 
-	/** A question offered and not yet claimed is not going to be: the person muted over it. */
-	drop(): boolean {
-		if (this.phase !== 'offered') return false
-		this.skip()
-		return true
-	}
-
 	/** A locally handled offer can have an early or a pending assistant final. */
 	skip() {
 		// A quiet wait already under way goes on: nothing else would end it.

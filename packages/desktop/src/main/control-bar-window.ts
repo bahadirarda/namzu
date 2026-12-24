@@ -480,8 +480,6 @@ interface Panel {
 		connected: boolean
 		/** The last things said, for a successor when the connection is lost. */
 		said: string[]
-		/** Takes back what was noted of a sentence offered to the bar, for a mute that drops it. */
-		unsaid?: () => void
 		/** The sign-in they were said under, which a successor has to run under too. */
 		account?: string
 	}
@@ -890,18 +888,6 @@ export class ControlBar {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
 		})
 		call('voice-stop', (p) => p.voice.stop())
-		// The person muted, or no longer does.
-		call('voice-discard', (p, muted) => {
-			if (muted !== false) p.voice.discard()
-			if (!p.plan) return
-			p.plan.input.mute(muted !== false)
-			// A question already offered is not claimed: its reply is let pass.
-			if (muted !== false && p.plan.replies.drop()) {
-				p.dictation.clear()
-				p.plan.unsaid?.()
-				p.plan.unsaid = undefined
-			}
-		})
 		call('voice-cancel', (p, done) => this.cancelVoice(p, done === true))
 		call('voice-at-rest', (p) => {
 			const { running, approval } = p.session.state
@@ -911,6 +897,9 @@ export class ControlBar {
 				p.question ||
 				p.live?.working ||
 				p.shared?.unfinished ||
+				// Said and not yet written down, as just before a mute.
+				p.voice.unfinished ||
+				p.plan?.input.unfinished ||
 				p.plan?.replies.view?.running
 			)
 		})
@@ -1287,8 +1276,6 @@ export class ControlBar {
 				p.session.state.approval
 			)
 				throw new ExpectedHostAnswer('Voice input stopped. Try again.')
-			// Claimed: it was said to be sent, and stays noted.
-			if (p.plan) p.plan.unsaid = undefined
 		}
 		if (!p.window.isVisible() || (p.voice.active && !p.voice.continuous))
 			throw new ExpectedHostAnswer('Finish speaking before sending your task.')
@@ -1364,14 +1351,12 @@ export class ControlBar {
 			return
 		const correction = p.session.state.running && isControlCorrection(text)
 		// A correction is put in the person's box, to be sent once the work has stopped.
-		const unwritten = this.options.history?.add('said', text, correction)
+		this.options.history?.add('said', text, correction)
 		if (correction) p.session.stop()
 		const dictation = correction
 			? -1
 			: p.dictation.offer(text, review || p.session.state.running || !!p.session.state.approval)
 		p.window.webContents.send('control-bar:voice-transcript', { text, dictation })
-		// Offered and not yet taken up: what takes its line out of the history again.
-		return dictation > 0 ? (unwritten ?? (() => {})) : undefined
 	}
 
 	private canShare(p: Panel) {
@@ -2281,10 +2266,6 @@ export class ControlBar {
 			const line = `${who}: ${text.replace(/\s+/gu, ' ').slice(0, 300)}`
 			said.push(line)
 			if (said.length > 6) said.shift()
-			return () => {
-				const at = said.lastIndexOf(line)
-				if (at >= 0) said.splice(at, 1)
-			}
 		}
 		const input = new PlanVoiceInput(
 			(final = false) => {
@@ -2292,15 +2273,8 @@ export class ControlBar {
 					p.window.webContents.send('control-bar:plan-progress', final === true)
 			},
 			(text, review) => {
-				const unnoted = note('Person', text)
-				const unwritten = this.transcript(p, text, review)
-				if (p.plan)
-					p.plan.unsaid = unwritten
-						? () => {
-								unnoted()
-								unwritten()
-							}
-						: undefined
+				note('Person', text)
+				this.transcript(p, text, review)
 			},
 			language,
 			() => this.spokenStop(p),

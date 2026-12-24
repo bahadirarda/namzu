@@ -134,8 +134,6 @@ export class UtteranceEndpointer {
 	private intervals: Interval[] = []
 	/** Transcripts that arrived before the end of the speech they belong to. */
 	private early: number[] = []
-	/** Speech that began before this, on the audio timeline, was taken back: nothing waits for it. */
-	private cutMs = 0
 	private speaking = false
 	private recognizing = false
 	private lastEnd = Number.NEGATIVE_INFINITY
@@ -159,6 +157,10 @@ export class UtteranceEndpointer {
 	get hearing(): boolean {
 		return this.speaking
 	}
+	/** Something was heard and is not reported yet, also while only the pause after it runs. */
+	get unfinished(): boolean {
+		return this.speaking || this.busy || this.segments.length > 0
+	}
 
 	speechStart(): void {
 		if (this.disposed) return
@@ -171,11 +173,6 @@ export class UtteranceEndpointer {
 		if (this.disposed) return
 		this.speaking = false
 		this.lastEnd = this.now()
-		if (startMs < this.cutMs) {
-			this.options.onChange?.()
-			this.check()
-			return
-		}
 		const answered = this.early.findIndex((at) => at >= startMs - 1 && at <= endMs + 1)
 		if (answered >= 0) {
 			this.early.splice(answered, 1)
@@ -219,19 +216,6 @@ export class UtteranceEndpointer {
 		}
 		this.options.onChange?.()
 		if (!active) this.check()
-	}
-	/** Lets go of what was collected and not yet reported, and answers it: what comes next is a
-	 * message of its own. `cutMs`: where the audio stands now. Speech that began before it is not
-	 * waited for, so that it does not hold back what is said next. */
-	take(cutMs = 0): string {
-		const text = this.segments.join(' ')
-		this.segments = []
-		this.cutMs = cutMs
-		this.intervals = []
-		this.early = []
-		this.cancelTimer()
-		this.options.onChange?.()
-		return text
 	}
 	dispose(): void {
 		this.disposed = true
