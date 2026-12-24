@@ -410,7 +410,12 @@ function ToolRun({
 				</CollapsibleTrigger>
 			)}
 			<CollapsiblePanel keepMounted instant={bare} className={bare ? 'contents' : undefined}>
-				<div className="tool-group-entries" data-sole={bare || undefined}>
+				<div
+					className="tool-group-entries"
+					data-sole={bare || undefined}
+					// Steps of one kind of work are one card; a list of subagents or background commands is not.
+					data-card={(!groupRows && entries.length > 1) || undefined}
+				>
 					{entries.map((entry) => (
 						<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
 					))}

@@ -224,7 +224,7 @@
 	padding: var(--turn-block-gap) 0;
 	border-left: 0;
 }
-/* The open steps: indented lines, with no box around them and no rules between them. A row is
+/* The open steps: lines under their work line; a group of them is one card (below). A row is
    --turn-block-row high and its text starts --turn-block-inset in. The verb is muted and what it acted on
    is the text colour. */
 .normal-transcript .activity-block .tool-trigger {
@@ -273,6 +273,28 @@
 }
 .normal-transcript .tool-group {
 	margin-bottom: 0;
+}
+/* An opened group of steps is one card: a ring round it and a line between its steps. Nothing is
+   clipped, so the focus ring of its first and last row stays whole. */
+.normal-transcript .tool-group-entries[data-card] {
+	gap: 0;
+	margin: 8px 0 6px;
+	padding: 0;
+	border-radius: var(--radius-card);
+	box-shadow: inset 0 0 0 1px var(--turn-edge);
+}
+.normal-transcript .tool-group-entries[data-card] > * + * {
+	border-top: 1px solid var(--turn-edge);
+}
+.normal-transcript .tool-group-entries[data-card] .tool-trigger {
+	min-height: var(--turn-block-row);
+	padding: 8px 12px;
+}
+@media (forced-colors: active) {
+	.normal-transcript .tool-group-entries[data-card] {
+		border: 1px solid CanvasText;
+		box-shadow: none;
+	}
 }
 .normal-transcript .tool-list > .tool {
 	min-width: 0;

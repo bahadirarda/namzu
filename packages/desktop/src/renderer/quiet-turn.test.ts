@@ -151,7 +151,7 @@ describe('the look of a finished turn, as the styles say it', () => {
 	}
 
 	// The open steps are indented lines (.changeset/one-object-one-surface.md; turn-tokens.test.ts).
-	it('neither the closed fold nor the open one draws a rule or a box', () => {
+	it('neither the closed fold nor the block it opens draws a rule or a box', () => {
 		const motion = css('transcript-motion.css')
 		expect(block(motion, '.normal-transcript .activity-trigger')).toContain('border-bottom: 0')
 		expect(motion).not.toMatch(/\.normal-transcript \.activity-block \{[^}]*(border|background)/)

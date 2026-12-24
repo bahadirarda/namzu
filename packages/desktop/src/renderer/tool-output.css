@@ -396,3 +396,15 @@
 .tool-card[data-failed] > :is(.tool-card-output, .tool-card-note) {
 	color: var(--error-foreground);
 }
+
+/* Inside a group's card a step's detail keeps to the cell, and a command's output has no frame of
+   its own: a ground is enough inside the ring. */
+.normal-transcript .tool-group-entries[data-card] .shell-cell[data-structured] {
+	margin: 0 12px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--muted);
+}
+.normal-transcript .tool-group-entries[data-card] .tool-card {
+	margin: 0 12px 8px;
+}

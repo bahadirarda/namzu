@@ -163,3 +163,15 @@ describe('one thing said once', () => {
 		expect(html).not.toContain('reasoning-head')
 	})
 })
+
+describe('an opened group of steps', () => {
+	it('is one card, with rings and dividers from the theme', () => {
+		const two = act(act(begin(), 'a', 'bash', shell('ls')), 'b', 'bash', shell('pwd'))
+		expect(page(finished(two))).toContain('data-card="true"')
+		expect(page(finished(act(begin(), 'a', 'bash', shell('ls'))))).not.toContain('data-card')
+		const motion = css('transcript-motion.css')
+		expect(motion).toContain('box-shadow: inset 0 0 0 1px var(--turn-edge)')
+		expect(motion).toContain('border: 1px solid CanvasText')
+		expect(css('tool-output.css')).toContain('background: var(--muted);')
+	})
+})
