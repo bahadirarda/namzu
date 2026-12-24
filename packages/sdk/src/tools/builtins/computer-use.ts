@@ -946,6 +946,9 @@ function liveRemoteDesktop(app: string): boolean {
 /** Keys that only move between fields or cancel: pressing them in a password field types nothing. */
 const FIELD_NAVIGATION_KEYS = /^\s*(tab|shift\+tab|esc(ape)?)\s*$/i
 
+/** Keys that only move the caret or the page, which write nothing either. */
+const CARET_KEYS = /^\s*(page_?(up|down)|home|end|(arrow_?)?(up|down|left|right))\s*$/i
+
 /**
  * Browser windows, by the process name a host reports in `WindowInfo.app` (on
  * Windows without `.exe`). The tool only looks at these: a page is worked
@@ -2361,12 +2364,40 @@ function applicationName(name: string): string {
 		: bare
 }
 
+/** A control its application marks as holding a secret. */
+function isMarkedSecret(element: UiElement): boolean {
+	return (element.states ?? [])
+		.map((state) => state.toLowerCase())
+		.some((state) => state === 'password' || state === 'protected' || state === 'secure')
+}
+
 /** A control that takes a secret: a password field, by its state, role or name. */
 function isSecretElement(element: UiElement): boolean {
-	const states = (element.states ?? []).map((state) => state.toLowerCase())
-	if (states.some((state) => state === 'password' || state === 'protected' || state === 'secure'))
-		return true
+	if (isMarkedSecret(element)) return true
 	return /password|passcode|passwort|parola|şifre|sifre/i.test(`${element.role} ${element.name}`)
+}
+
+function holdsFocus(element: UiElement): boolean {
+	return element.states?.includes('focused') === true || element.children?.some(holdsFocus) === true
+}
+
+/** Whether a control in focus takes a secret, or is inside one that `covers` what it holds. */
+function focusInSecret(
+	element: UiElement,
+	covers: (element: UiElement) => boolean,
+	inside = false,
+): boolean {
+	if ((inside || isSecretElement(element)) && element.states?.includes('focused') === true)
+		return true
+	const held = inside || covers(element)
+	return element.children?.some((child) => focusInSecret(child, covers, held)) === true
+}
+
+/** Whether a step puts something into the field in focus: text, or a key that writes. */
+function writesIntoFocus(type: string, keys: unknown): boolean {
+	if (type === 'type_text') return true
+	if (type !== 'key' || typeof keys !== 'string') return false
+	return !FIELD_NAVIGATION_KEYS.test(keys) && !CARET_KEYS.test(keys)
 }
 
 /** Words that make a control's name or an intent one a person should answer for. */
@@ -2526,6 +2557,8 @@ export function createComputerUseTool(
 	}
 	// Whether the control in focus in the latest ui_snapshot is a secret field (a password).
 	let focusedSecret = false
+	// The window whose focus that still says, until something is done that can move it.
+	let focusReadOf: string | undefined
 
 	// The controls of the latest ui_snapshot, by the ref the model was shown.
 	// A ref names a control, not one reading of it: the same host ref keeps the
@@ -3754,12 +3787,13 @@ export function createComputerUseTool(
 						action: item.action,
 						...(item.value !== undefined ? { value: item.value } : {}),
 					}
-					// With no window to choose in, only the chosen control says what would take this.
-					if (windowId === undefined && callContext) {
-						const nothing = 'This action was not sent.'
+					// The tool chose the control here, so what it chose is judged here, before anything is
+					// sent. With no window to choose in, it also says which application would take this.
+					if (callContext) {
 						const refused =
-							(await deniedAppRefusal(act, callContext, nothing)) ??
-							(await appTierRefusal(act, callContext))
+							(windowId === undefined
+								? await deniedAppRefusal(act, callContext, 'This action was not sent.')
+								: undefined) ?? (await appTierRefusal(act, callContext))
 						if (refused) throw new StepFailure(refused)
 					}
 					const ran = await plan(act, undefined).run(signal)
@@ -3867,7 +3901,6 @@ export function createComputerUseTool(
 			readonly text: string
 		}[] = []
 		let focusedLine: string | undefined
-		let focusedSecretNow = false
 		const rows: ControlRow[] | undefined = mode.callId && options.onControlTree ? [] : undefined
 		let incomplete = false
 		const visit = (element: UiElement, depth: number, secretParent = false): void => {
@@ -3935,10 +3968,8 @@ export function createComputerUseTool(
 						hostRef: actionable ? element.ref : undefined,
 						text: line.trim(),
 					})
-					if (focusedLine === undefined && element.states?.includes('focused') === true) {
+					if (focusedLine === undefined && element.states?.includes('focused') === true)
 						focusedLine = line.trim()
-						focusedSecretNow = isSecretElement(element)
-					}
 					chars += line.length + 1
 					shown += 1
 					if (ref) {
@@ -3962,7 +3993,6 @@ export function createComputerUseTool(
 		// Refs shown now replace what they name; the rest stay as they were, so a
 		// region opened by itself leaves the refs outside it usable.
 		for (const [ref, entry] of refs) uiRefs.set(ref, entry)
-		focusedSecret = focusedSecretNow
 		if (uiRefs.size > MAX_HELD_UI_REFS) {
 			for (const ref of [...uiRefs.keys()].slice(0, uiRefs.size - MAX_HELD_UI_REFS)) {
 				const gone = uiRefs.get(ref)
@@ -3971,6 +4001,13 @@ export function createComputerUseTool(
 			}
 		}
 		uiSnapshotWindowId = snapshot.windowId ?? requestedWindowId
+		// The whole tree is judged, not only the lines listed. A part of it that holds no control in
+		// focus says nothing about where the focus is, so what was known stays and is read again.
+		const part = snapshot.region || snapshot.outline || snapshot.truncated || mode.filter
+		if (!part || holdsFocus(snapshot.root)) {
+			focusedSecret = focusInSecret(snapshot.root, isMarkedSecret)
+			focusReadOf = windowKey(uiSnapshotWindowId)
+		} else focusReadOf = undefined
 		unboundSnapshotApp = uiSnapshotWindowId === undefined ? named : undefined
 		if (named && uiSnapshotWindowId !== undefined)
 			snapshotApps.set(windowKey(uiSnapshotWindowId), named)
@@ -4921,31 +4958,6 @@ export function createComputerUseTool(
 						`${prior} Verify the focused window and field before sending the remaining input in a new call.`,
 					)
 				}
-				// Visual frames don't publish controls. Keep the protected-field check
-				// local and current even if a preceding click changed the focused field.
-				if (
-					keyboard &&
-					visualWindow &&
-					actionFrame?.window &&
-					available.has('ui_snapshot') &&
-					host.uiSnapshot
-				) {
-					const id = actionFrame.window.window.id
-					const tree = await readForCheck(
-						async () => await host.uiSnapshot?.(id, undefined, signal),
-					)
-					if (!tree || (tree.windowId !== undefined && tree.windowId !== id))
-						throw new StepFailure('The input target changed. Nothing was typed.')
-					const protectedFocus = (node: UiElement, protectedParent = false): boolean => {
-						const secret = protectedParent || isSecretElement(node)
-						return (
-							(secret && node.states?.includes('focused') === true) ||
-							node.children?.some((child) => protectedFocus(child, secret)) === true
-						)
-					}
-					if (protectedFocus(tree.root))
-						throw new StepFailure('The focused field is protected. Nothing was typed.')
-				}
 				if (keyboard && !actionFrame?.window && !frontChecked) {
 					await refuseTerminalInFront(step.item)
 					frontChecked = true
@@ -4960,6 +4972,32 @@ export function createComputerUseTool(
 						'This action was not sent.',
 					)
 					if (keptOut) throw new StepFailure(keptOut)
+				}
+				// Visual frames don't publish controls, and elsewhere a click, a key or a control action
+				// may have moved the focus since the last read: the protected field is looked for again,
+				// right before the keys go.
+				const visual = keyboard && visualWindow && actionFrame?.window !== undefined
+				if (visual || writesIntoFocus(step.item.type, 'keys' in step.item && step.item.keys)) {
+					const id = actionFrame?.window?.window.id
+					const target = windowKey(
+						id ?? knownWindows.find((window) => window.focused && !window.minimized)?.id,
+					)
+					if (!visual && focusReadOf === target) {
+						if (focusedSecret)
+							throw new StepFailure('The focused field is protected. Nothing was typed.')
+					} else if (available.has('ui_snapshot') && host.uiSnapshot) {
+						const tree = await readForCheck(
+							async () => await host.uiSnapshot?.(id, undefined, signal),
+						).catch((error) => {
+							if (visual || signal?.aborted) throw error
+							// A window whose controls cannot be read says nothing about its fields.
+							return undefined
+						})
+						if (visual && (!tree || (tree.windowId !== undefined && tree.windowId !== id)))
+							throw new StepFailure('The input target changed. Nothing was typed.')
+						if (tree && focusInSecret(tree.root, visual ? isSecretElement : isMarkedSecret))
+							throw new StepFailure('The focused field is protected. Nothing was typed.')
+					}
 				}
 				// An earlier step may have brought an application that is off limits under these points
 				// of the display, so what takes them is judged again.
@@ -4979,6 +5017,9 @@ export function createComputerUseTool(
 					)
 					if (tiered) throw new StepFailure(tiered)
 				}
+				// Only text without a tab or a line break leaves the focus where it was read.
+				if (step.item.type !== 'type_text' || /[\t\r\n]/.test(step.item.text))
+					focusReadOf = undefined
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
 				if (step.mutating) lastInputAt = Date.now()
@@ -5945,7 +5986,10 @@ export function createComputerUseTool(
 				const app = judgedApp(window)
 				const tier = appTier(app)
 				const name = applicationName(window.app)
-				if (tier === 'view' && type === 'key' && onlyScrollKeys(item.keys)) continue
+				const writes = writesIntoFocus(type, item.keys)
+				if (tier === 'view' && type === 'key' && onlyScrollKeys(item.keys)) {
+					if (!focusedSecret || !writes) continue
+				}
 				if (TYPING_ACTIONS.has(type) && appIs(REMOTE_DESKTOP_APPS, app))
 					return `computer_use does not type or press keys in ${name}: they would go to another computer this tool cannot see. Nothing was done. Ask the person to do this step in that window themselves.`
 				// A password field takes nothing typed by the tool, in any application: the person types it.
@@ -5963,14 +6007,15 @@ export function createComputerUseTool(
 					if (noControl && readBrowserSetting() === 'ask') continue
 					const refused = await checkBrowserWindowAccess(window, context)
 					if (refused) return refused
-					// A granted browser still never gets a secret typed by the tool: the person types it.
-					const ref = typeof item.ref === 'string' ? uiRefs.get(item.ref) : undefined
-					if (
-						(type === 'type_text' && focusedSecret) ||
-						(setsValue && ref !== undefined && isSecretElement(ref.element))
-					)
-						return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue.`
 				}
+				// A granted browser still never gets a secret typed by the tool: the person types it.
+				// A value set into a password field is a secret typed, in any application.
+				const ref = typeof item.ref === 'string' ? uiRefs.get(item.ref) : undefined
+				if (
+					(tier === 'view' && focusedSecret && writes) ||
+					(setsValue && ref !== undefined && isSecretElement(ref.element))
+				)
+					return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue.`
 				if (
 					tier === 'click' &&
 					!appIs(TERMINAL_APPS, app) &&
@@ -5994,6 +6039,8 @@ export function createComputerUseTool(
 			samplingTurn = context.turnId
 			sampledWindowId = undefined
 			lastInputAt = undefined
+			// Between turns the person may have moved the focus.
+			focusReadOf = undefined
 		}
 		host.beginTurn?.(context.turnId)
 		callSignal = context.abortSignal
