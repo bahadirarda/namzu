@@ -38,6 +38,11 @@ export interface StateKeyDef {
 	readonly maxEntries?: number
 	/** For a `conversation` key: the id its name carries, so it can be pruned with the conversation. */
 	readonly ownerOf?: (key: string) => string | undefined
+	/**
+	 * A key Desktop 0.8.105 does not know. It drops such a key when it rewrites the state file, so
+	 * the key is kept in a file beside it.
+	 */
+	readonly apart?: true
 }
 
 const after = (prefix: string) => (key: string) => key.slice(prefix.length) || undefined
@@ -53,6 +58,7 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
 		// The place the person used last: a project's id, or `none` for no project.
 		id: 'ui.home.place',
+		apart: true,
 		scope: 'app',
 		match: { exact: 'namzu.home-place' },
 		maxBytes: 512,
@@ -67,6 +73,7 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 	},
 	{
 		id: 'ui.code.wrap',
+		apart: true,
 		scope: 'app',
 		match: { exact: 'namzu.code-wrap' },
 		maxBytes: 8,
@@ -185,6 +192,7 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
 		// The reverts of a project that can still be taken back from Changes.
 		id: 'changes.undo',
+		apart: true,
 		scope: 'project',
 		match: { prefix: 'namzu.changes.undo.' },
 		maxBytes: 64 * KIB,
@@ -194,6 +202,7 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
 		// What each review asked from the app compared against, so its links open in Changes.
 		id: 'changes.reviews',
+		apart: true,
 		scope: 'project',
 		match: { prefix: 'namzu.review.' },
 		maxBytes: 16 * KIB,
