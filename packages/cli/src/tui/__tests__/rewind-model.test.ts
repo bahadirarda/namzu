@@ -69,6 +69,15 @@ describe('placing checkpoint turns on prompts', () => {
 		expect(placed.get('t2')).toBe(2)
 	})
 
+	it('keeps a turn whose message was replaced by an edit where it was sent', () => {
+		const { history, editable } = conversation('one', 'two, reworded')
+		const turns = [turn(1, 'one', 0, []), turn(2, 'two', 1)]
+		// Its words are gone from the history, so only the log can still place it.
+		expect(placeTurns(turns, durableUsers(history)).has('t2')).toBe(false)
+		const rows = buildRewindRows(editable, turns, history, new Set(['t2']))
+		expect(rows[1]?.files).toMatchObject({ kind: 'changes', restoreFrom: 2, paths: ['/w/a.ts'] })
+	})
+
 	it('leaves out a turn that cannot be placed', () => {
 		const { history } = conversation('one')
 		expect(placeTurns([turn(1, 'gone')], durableUsers(history)).size).toBe(0)
