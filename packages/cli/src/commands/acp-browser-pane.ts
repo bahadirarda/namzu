@@ -24,7 +24,8 @@
  *
  * - `namzu/browser/pane/event` `{ sessionId, kind, tabId, ... }`: a page event (`cdp`, with
  *   `method`, `params` and the child `cdpSessionId`), a tab a page opened (`tab-added`), a tab that
- *   is gone (`tab-closed`) or whose debugger was taken away (`detached`).
+ *   is gone (`tab-closed`), a file a tab offered that the application did not save
+ *   (`download-refused`, with its `name`) or whose debugger was taken away (`detached`).
  * - `namzu/browser/pane/state` `{ sessionId, tabId, state }`: `agent` or `person` holds the tab.
  *
  * An application that did not name the capability is never asked anything, and the host opens its
@@ -102,6 +103,7 @@ export function createAcpPaneLink(connection: PaneConnection): AcpPaneLink {
 		private readonly added = new Set<(tab: PaneTabRef) => void>()
 		private readonly gone = new Set<(tabId: string) => void>()
 		private readonly closes = new Set<(reason?: string) => void>()
+		private readonly refused = new Set<(name: string) => void>()
 		private opened: Promise<void> | undefined
 		readonly openTab?: NonNullable<PaneChannel['openTab']>
 		private primary: string | undefined
@@ -204,6 +206,11 @@ export function createAcpPaneLink(connection: PaneConnection): AcpPaneLink {
 			return () => this.gone.delete(listener)
 		}
 
+		onDownloadRefused(listener: (name: string) => void): () => void {
+			this.refused.add(listener)
+			return () => this.refused.delete(listener)
+		}
+
 		onClose(listener: (reason?: string) => void): () => void {
 			this.closes.add(listener)
 			return () => this.closes.delete(listener)
@@ -274,6 +281,11 @@ export function createAcpPaneLink(connection: PaneConnection): AcpPaneLink {
 					}
 					this.forget(tabId)
 					return
+				case 'download-refused': {
+					const name = text(body.name) ?? 'a file'
+					for (const listener of [...this.refused]) listener(name)
+					return
+				}
 				case 'detached':
 					this.forget(tabId)
 			}

@@ -74,7 +74,7 @@ describe('search', () => {
 		const found = searchSettings('  THEME!! ').map((e) => e.id)
 		expect(found.slice(0, 3)).toEqual(['theme', 'code-theme-light', 'code-theme-dark'])
 		// The rows under the heading "Theme and fonts" follow the three that have it in their label.
-		expect(found.slice(3).sort()).toEqual(['interface-font', 'response-font'])
+		expect(found.slice(3).sort()).toEqual(['home-scene', 'interface-font', 'response-font'])
 	})
 
 	it('finds a Turkish word typed with a capital İ or a dotless ı, and a lone İ is not a word', () => {

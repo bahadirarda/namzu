@@ -39,7 +39,6 @@ import { PillWindow, showChooser } from './windows.js'
 export interface RecordingHostSettings {
 	screenRecording: boolean
 	screenRecordingVoice: boolean
-	voiceInputAccepted: boolean
 }
 
 export interface RecordingHostDeps {
@@ -187,11 +186,6 @@ export class RecordingHost {
 		const state = await this.deps.listening.state()
 		if (state.installation !== 'ready')
 			return { ready: false, missing: RECORDING_WORDS.listeningMissing }
-		if (!this.deps.settings().voiceInputAccepted)
-			return {
-				ready: false,
-				missing: 'Turn on voice input in Settings to use your voice.',
-			}
 		return {
 			ready: true,
 			language: narrationLanguageName(LISTENING_LANGUAGE),

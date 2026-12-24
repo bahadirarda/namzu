@@ -16,7 +16,7 @@ import { type AgentPaneRelay, RelayError, type RelayEvent } from './agent-pane-r
  * - `namzu/browser/pane/close` `{ tabId?, release? }` answers `{}`; `release` detaches and keeps the tabs.
  *
  * Notifications the app sends: `namzu/browser/pane/event` (`kind` is `cdp`, `tab-added`,
- * `tab-closed` or `detached`) and `namzu/browser/pane/state` (`agent` or `person` holds the tab).
+ * `tab-closed`, `download-refused` or `detached`) and `namzu/browser/pane/state` (`agent` or `person` holds the tab).
  * A refused or failed request is answered with an error whose message is plain words and whose
  * `data.code` is the relay's code.
  */
@@ -201,6 +201,11 @@ export function paneNotification(
 			return {
 				method: AGENT_PANE_NOTIFICATIONS.event,
 				params: { sessionId, kind: 'tab-closed', tabId: event.tabId },
+			}
+		case 'download-refused':
+			return {
+				method: AGENT_PANE_NOTIFICATIONS.event,
+				params: { sessionId, kind: 'download-refused', tabId: event.tabId, name: event.name },
 			}
 		case 'detached':
 			return {

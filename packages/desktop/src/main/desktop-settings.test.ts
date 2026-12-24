@@ -27,7 +27,6 @@ it('starts on the documented defaults without writing anything', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -57,6 +56,7 @@ it('starts on the documented defaults without writing anything', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -100,7 +100,6 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -130,6 +129,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -165,7 +165,6 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -222,6 +221,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		controlVoiceShortcut: '',
 		microphone: '',
 		voiceHistoryRecall: false,
+		homeScene: 'observatory',
 	})
 	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
 		startup: 'home',
@@ -396,4 +396,27 @@ it('reads a new setting an earlier build left in the settings file and moves it 
 		microphone: 'USB',
 		attentionSignals: false,
 	})
+})
+
+it('reads an older file that still holds the voice agreement, and drops it at the next change', () => {
+	writeFileSync(file, JSON.stringify({ version: 1, voiceInputAccepted: false, startup: 'home' }))
+	writeFileSync(
+		file.replace(/\.json$/, '-more.json'),
+		JSON.stringify({
+			version: 1,
+			screenTaskVoiceSource: 'local',
+			microphone: 'Studio Microphone',
+		}),
+	)
+	const onDamaged = vi.fn()
+	const store = new DesktopSettingsStore({ file, onDamaged })
+	expect(store.get()).toEqual({
+		...DEFAULT_DESKTOP_SETTINGS,
+		startup: 'home',
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
+	})
+	expect(onDamaged).not.toHaveBeenCalled()
+	store.set({ startup: 'continue' })
+	expect(readFileSync(file, 'utf8')).not.toContain('voiceInputAccepted')
 })

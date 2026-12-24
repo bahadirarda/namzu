@@ -39,6 +39,7 @@ import {
 	screen,
 	session,
 	shell,
+	systemPreferences,
 } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
@@ -59,6 +60,7 @@ import { exportFileName, isExportRange } from '../shared/export-protocol.js'
 import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/extension-ui.js'
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
 import type { TrustScannedResult } from '../shared/first-run-protocol.js'
+import type { LocalListeningState } from '../shared/local-listening-protocol.js'
 import type { ProjectFolderChoice } from '../shared/new-project-form.js'
 import { type OsState, trayName } from '../shared/os-state.js'
 import type {
@@ -133,7 +135,13 @@ import {
 	ownAppNamesWith,
 } from './brand.js'
 import { BringBack } from './bring-back.js'
-import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import {
+	AGENT_PERSISTENT_PARTITION,
+	BrowserPaneHost,
+	pageUserAgent,
+	pageViewPreferences,
+	partitionOf,
+} from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
@@ -144,6 +152,7 @@ import { ComputerGlow } from './computer-glow.js'
 import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
+import { voiceSourceToStart } from './control-bar-voice.js'
 import { ControlBar } from './control-bar-window.js'
 import { bothDenied, ownDeniedApps, projectDeniedApps } from './control-screen-denied.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
@@ -356,6 +365,7 @@ import {
 import { type StorageLayout, clearStorage, measureStorage } from './storage-usage.js'
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
+import { microphoneSettingsAddress, systemMicrophone } from './system-microphone.js'
 import { SystemNotices } from './system-notices.js'
 import {
 	HISTORY_BACK_MENU_ID,
@@ -444,6 +454,7 @@ import {
 	windowChromeOptions,
 } from './window-chrome.js'
 import { clickWindowMenuItem, windowMenuItem, windowMenuModel } from './window-menu.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 import { WindowRecovery } from './window-recovery.js'
 import { pickWindowTarget } from './window-target.js'
 import { createPillSurface } from './working-pill-window.js'
@@ -540,6 +551,8 @@ if (!app.requestSingleInstanceLock()) {
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('ai.namzu.desktop')
+// Set before the first session, so every page, frame and worker reads the same identity.
+app.userAgentFallback = pageUserAgent(app.userAgentFallback)
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.
@@ -868,6 +881,20 @@ function observeListeningFailure(message: string | undefined, operation: string)
 	if (message && observedListeningFailure !== message)
 		diagnostics.record('local_listening_failed', { operation })
 	observedListeningFailure = message
+}
+/** Whether the listening model is downloaded, as last heard; unknown until it has said. */
+let listeningInstallation: LocalListeningState['installation'] | undefined
+function noteListeningInstallation(installation: LocalListeningState['installation']): void {
+	if (listeningInstallation === installation) return
+	listeningInstallation = installation
+	// The bar offers the two voices again where the remembered one cannot start.
+	working.bar?.refresh()
+}
+/** What the system says of the app and the microphone, asking the person where it has not. */
+const askMicrophone = () => systemMicrophone(process.platform, systemPreferences)
+async function openMicrophoneSettings(): Promise<void> {
+	const address = microphoneSettingsAddress(process.platform)
+	if (address) await shell.openExternal(address)
 }
 function discardAbortedWindows(): void {
 	const current = new Set(workspace.snapshot().windows.map((item) => item.id))
@@ -2164,7 +2191,6 @@ const settingsStore = new DesktopSettingsStore({
 			settings.microphone !== previous.microphone
 		)
 			working.bar?.refresh()
-		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
 		if (settings.keepEngineUpToDate !== previous.keepEngineUpToDate)
@@ -2482,8 +2508,6 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 	}
 }
 const pendingEntries = new PendingQueue()
-/** Until when a window may open a microphone only to learn the devices' names. */
-let microphoneNamingUntil = 0
 let quickEntryWindow: BrowserWindow | undefined
 function closeQuickEntry(): void {
 	const window = quickEntryWindow
@@ -2579,8 +2603,7 @@ function openQuickEntry(): void {
 	quickEntryWindow = window
 	window.setMenuBarVisibility(false)
 	// Brought back where the person is now, not where it was left.
-	if (process.platform !== 'win32')
-		window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
+	if (process.platform !== 'win32') showOnEveryDesktop(window, { overFullScreen: false })
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
 	window.webContents.on('preferred-size-changed', (_event, size) => {
@@ -2842,7 +2865,6 @@ const voiceInput = new VoiceInputManager({
 		if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
 			window.webContents.send('namzu:voice-input-event', event)
 	},
-	consentAccepted: () => settingsStore.get().voiceInputAccepted,
 	engineState: () => localListening.state(),
 	record: (operation, error) => diagnostics.record('ipc_failed', { operation, error }),
 })
@@ -2854,8 +2876,14 @@ localListening.subscribe((event) => {
 	for (const [, window] of windows.entries())
 		if (!window.isDestroyed()) window.webContents.send('namzu:local-listening-event', event)
 	voiceInput.noteEngine(event.state)
+	noteListeningInstallation(event.state.installation)
 	if (event.state.installation !== 'ready') working.bar?.interruptVoice(true)
 })
+// Changes are told above. This is what is there at the start; a failure leaves the choice as saved.
+void localListening.state().then(
+	(state) => noteListeningInstallation(state.installation),
+	() => undefined,
+)
 /**
  * Record your screen. A recording lives in this process's memory: the pictures, the controls the
  * person used and their words reach no file, and no window sees them until Send on the review sheet.
@@ -3565,10 +3593,7 @@ function register(): void {
 		return view
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
-	handle('setMicrophoneNaming', (on: unknown) => {
-		// Ended by the window itself; the time limit is for one that never does.
-		microphoneNamingUntil = on === true ? Date.now() + 60_000 : 0
-	})
+	handle('openMicrophoneSettings', openMicrophoneSettings)
 	handleWindow('takePendingEntries', ({ id }, only: unknown) =>
 		pendingEntries.take(Date.now(), id, only === 'computerUse'),
 	)
@@ -3744,10 +3769,10 @@ function register(): void {
 		listening: localListening,
 		continuous: () => settingsStore.get().screenTaskContinuousVoice,
 		voiceSounds: () => settingsStore.get().screenTaskVoiceSounds !== false,
-		voiceSource: () => {
-			const source = settingsStore.get().screenTaskVoiceSource
-			return source === 'ask' ? undefined : source
-		},
+		voiceSource: () =>
+			voiceSourceToStart(settingsStore.get().screenTaskVoiceSource, listeningInstallation),
+		askMicrophone,
+		openMicrophoneSettings: () => void openMicrophoneSettings(),
 		rememberVoiceSource: (source) => {
 			if (settingsStore.get().screenTaskVoiceSource === source) return
 			try {
@@ -3787,11 +3812,18 @@ function register(): void {
 				diagnostics.record('screen_voice_check', { operation, ...detail })
 		},
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
-		accepted: () => settingsStore.get().voiceInputAccepted,
 		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),
 		helperPermissions: helper ? () => helper.permissions() : undefined,
 		opened: holdHelperDock,
 		mainWindow: showMainWindow,
+		openVoiceSettings: (window) => {
+			pendingEntries.addSettings({ section: 'desktop', focusId: 'voice-input' })
+			pendingEntries.aim(windows.entries().find(([, item]) => item === window)?.[0])
+			if (!window) return
+			window.show()
+			window.focus()
+			window.webContents.send('namzu:event', { kind: 'pending-entry' })
+		},
 		running: (active) => {
 			controlBarRunning = active
 			syncShortcuts()
@@ -5361,8 +5393,8 @@ function register(): void {
 		await operator.rereadCurrent(id, () => operator.readyConversation(project, id))
 		workspace.assertReadable(windowId, id)
 	})
-	handle('providers', (id: string, sessionId?: string) =>
-		operator.rereadCurrent(sessionId, () => operator.providers(id, sessionId)),
+	handle('providers', (id: string, sessionId?: string, lookAgain?: boolean) =>
+		operator.rereadCurrent(sessionId, () => operator.providers(id, sessionId, lookAgain === true)),
 	)
 	handle('models', (id: string, provider: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.models(id, provider, sessionId)),
@@ -5642,18 +5674,52 @@ async function createWindow(
 	applyWindowMode(window, readWindowMode(viewState, windowId))
 	const paneHost = new BrowserPaneHost({
 		window,
-		createView: (partition) =>
-			new WebContentsView({
-				webPreferences: {
-					partition,
-					nodeIntegration: false,
-					contextIsolation: true,
-					sandbox: true,
-					webSecurity: true,
-					allowRunningInsecureContent: false,
-					safeDialogs: true,
-				},
-			}),
+		createView: (partition, popup) =>
+			new WebContentsView(
+				popup ? { webContents: popup } : { webPreferences: pageViewPreferences(partition) },
+			),
+		// The dialog is the engine's way to get an answer before the page is left or kept.
+		askToLeave: () =>
+			!window.isDestroyed() &&
+			window.isVisible() &&
+			dialog.showMessageBoxSync(window, {
+				type: 'question',
+				message: 'Leave site?',
+				detail: 'Changes you made may not be saved',
+				buttons: ['Stay', 'Leave'],
+				defaultId: 0,
+				cancelId: 0,
+				noLink: true,
+			}) === 1,
+		shortcuts: () => settingsStore.get().commandShortcuts,
+		popupMenu: (items) => {
+			if (!window.isDestroyed()) Menu.buildFromTemplate(items).popup({ window })
+		},
+		copyText: (text) => clipboard.writeText(text),
+		openOutside: (url) => {
+			try {
+				// A computer with no working handler for web links refuses; there is nothing to undo.
+				void shell.openExternal(externalSourceUrl(url)).catch(() => undefined)
+			} catch {
+				// Only web links open; anything else stays unopened.
+			}
+		},
+		saving: {
+			folder: () => app.getPath('downloads'),
+			ask: (item, suggested) => item.setSaveDialogOptions({ defaultPath: suggested }),
+			show: (path) => shell.showItemInFolder(path),
+			finished: (path) => app.dock?.downloadFinished(path),
+			picture: async (name, png) => {
+				if (window.isDestroyed()) return undefined
+				const picked = await dialog.showSaveDialog(window, {
+					defaultPath: join(app.getPath('downloads'), name),
+					filters: [{ name: 'PNG image', extensions: ['png'] }],
+				})
+				if (picked.canceled || !picked.filePath) return undefined
+				await writeFile(picked.filePath, png)
+				return picked.filePath
+			},
+		},
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',
@@ -6955,8 +7021,7 @@ void app
 					.entries()
 					.some(([, window]) => !window.isDestroyed() && window.webContents === webContents),
 			page: () => page,
-			accepted: () => settingsStore.get().voiceInputAccepted,
-			naming: () => Date.now() < microphoneNamingUntil,
+			system: askMicrophone,
 		})
 		// What the system says wins over what was saved: a startup entry removed in the system's own
 		// list is not turned back on, and the saved wish follows it.

@@ -196,7 +196,6 @@ export interface VoiceInputManagerOptions extends EndpointOptions {
 	/** Throws unless the window still owns the conversation. */
 	assertOwner(windowId: string, sessionId: string): void
 	deliver(windowId: string, event: VoiceInputEvent): void
-	consentAccepted(): boolean
 	engineState(): Promise<LocalListeningState>
 	record?(operation: string, error: unknown): void
 }
@@ -213,7 +212,6 @@ interface Open {
 }
 
 const NOT_READY = 'Voice input isn’t downloaded yet. Download it in Settings first.'
-const NEEDS_CONSENT = 'Turn on voice input first. Namzu asks once before it uses the microphone.'
 
 /** Spoken input for every window: ownership, limits, lifecycle, and what a finished message does. */
 export class VoiceInputManager {
@@ -228,7 +226,6 @@ export class VoiceInputManager {
 	async start(windowId: string, sessionId: unknown): Promise<void> {
 		if (typeof sessionId !== 'string' || !sessionId) throw new Error('Invalid voice conversation.')
 		this.options.assertOwner(windowId, sessionId)
-		if (!this.options.consentAccepted()) throw new ExpectedHostAnswer(NEEDS_CONSENT)
 		const state = await this.options.engineState()
 		if (state.installation !== 'ready') throw new ExpectedHostAnswer(NOT_READY)
 		// The wait above is the only gap in which the window could have moved on.

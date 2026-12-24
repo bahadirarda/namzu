@@ -131,28 +131,3 @@
 	margin-top: 2px;
 	color: var(--muted-foreground);
 }
-.voice-consent {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	padding: 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-control);
-	background: var(--card);
-	color: var(--foreground);
-}
-.voice-consent h3 {
-	margin: 0;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-	font-weight: var(--weight-control);
-}
-.voice-consent ul {
-	margin: 0;
-	padding-left: 18px;
-	color: var(--muted-foreground);
-}
-.voice-consent-actions {
-	display: flex;
-	gap: 8px;
-}

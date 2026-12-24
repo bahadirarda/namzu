@@ -1115,7 +1115,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						!target.apps.some((app) => sameAppName(app, window.app)))
 				)
 					return refused('visual_owner')
-				const typed = await helper.liveText(
+				const { typed, stopped: cause } = await helper.liveText(
 					{
 						windowId: target.windowId,
 						pid: target.pid,
@@ -1136,7 +1136,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The first text or key after a click uses up what it said, also where its window has the keyboard.
 				live.clicked = undefined
 				live.typed = { pid: target.pid, windowId: target.windowId }
-				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain', typed }
+				if (typed === input.text.length) return { status: 'sent' }
+				return { status: 'uncertain', typed, ...(cause ? { cause } : {}) }
 			}
 			if (input.kind === 'hotkey') {
 				if (!LIVE_HOTKEYS.includes(input.name) || flags.length) return refused('key')

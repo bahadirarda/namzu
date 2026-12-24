@@ -67,7 +67,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [
-		{ heading: 'Theme and fonts', ids: ['theme', 'interface-font', 'response-font'] },
+		{
+			heading: 'Theme and fonts',
+			ids: ['theme', 'home-scene', 'interface-font', 'response-font'],
+		},
 		{
 			heading: 'Conversation',
 			ids: ['transcript-text-size', 'transcript-width', 'conversation-tabs'],
@@ -365,7 +368,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Updates', ids: ['version', 'auto-download', 'pause-on-metered'] },
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
-		{ heading: 'Voice', ids: ['voice-consent', 'microphone', 'voice', 'voice-input'] },
+		{ heading: 'Voice', ids: ['microphone', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
 			ids: [
@@ -492,7 +495,6 @@ export const ENGINE_SECTION_OLD_NAME: Readonly<Record<string, string>> = {
 
 /** Old section names for Desktop rows that moved, kept as search words (`Agent`, `Tools`, `Speech`, `Updates`). */
 export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
-	'voice-consent': ['Speech'],
 	voice: ['Speech'],
 	'voice-input': ['Speech'],
 	standingInstructions: ['Agent'],

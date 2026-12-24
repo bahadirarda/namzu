@@ -104,6 +104,8 @@ export interface RecordingDelivery {
 
 export class RecordingController {
 	private session: RecordingSession | undefined
+	/** The microphone narration of the running recording was asked with. */
+	private microphone: string | undefined
 	private choosing = false
 	private chosenDisplay: string | undefined
 
@@ -225,6 +227,7 @@ export class RecordingController {
 	): RecordingSession {
 		const watch = this.deps.createWatch()
 		const denied = this.deps.denied?.(display.info.id)
+		this.microphone = microphone
 		let narrating = false
 		const noticeState = (state: SessionState) => {
 			if (microphone !== undefined) {
@@ -279,8 +282,14 @@ export class RecordingController {
 		if (!session) return
 		if (action === 'pause') session.pause()
 		else if (action === 'resume') session.resume()
-		else if (action === 'reconnect') session.reconnectNarration()
-		else if (action === 'done') await session.done('done')
+		else if (action === 'reconnect') {
+			session.reconnectNarration()
+			// The window's microphone is opened again too: it is what was refused or lost. A paused
+			// recording asks when it goes on.
+			const microphone = this.microphone
+			if (session.state === 'running' && microphone !== undefined)
+				this.deps.notify({ type: 'narration', on: true, microphone })
+		} else if (action === 'done') await session.done('done')
 		else await session.discard()
 	}
 

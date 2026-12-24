@@ -82,12 +82,8 @@ test(
 			const mic = w.page.getByRole("button", { name: "Turn on voice input", exact: true });
 			await expect(mic).toBeVisible({ timeout: T });
 			await shot(w, "1-mic-off");
+			// The first press listens: there is no agreement of the app's own to give.
 			await mic.click();
-
-			const consent = w.page.getByRole("region", { name: "Turn on voice input?" });
-			await expect(consent).toBeVisible({ timeout: T });
-			await shot(w, "2-consent");
-			await consent.getByRole("button", { name: "Turn on voice input", exact: true }).click();
 
 			await expect(w.page.locator(".voice-listening")).toBeVisible({ timeout: T });
 			await shot(w, "3-listening");
@@ -105,7 +101,7 @@ test(
 			await expect(w.page.locator(".voice-listening")).toBeHidden({ timeout: T });
 			await shot(w, "5-mic-off-again");
 
-			// The installed engine's card in Settings, Speech, in both themes.
+			// The installed engine's card in Settings, under Voice, in both themes.
 			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 			const sections = w.page.getByRole("navigation", { name: "Settings sections" });
 			await expect(sections).toBeVisible({ timeout: T });
@@ -154,8 +150,6 @@ test(
 			await expect(stop).toBeVisible({ timeout: T });
 
 			await w.page.getByRole("button", { name: "Turn on voice input", exact: true }).click();
-			const consent = w.page.getByRole("region", { name: "Turn on voice input?" });
-			await consent.getByRole("button", { name: "Turn on voice input", exact: true }).click();
 
 			// The spoken stop ends the reply the way the Stop button does, and is not a message.
 			await expect(stop).toBeHidden({ timeout: T });
@@ -208,8 +202,6 @@ test(
 			await expect(card).toBeVisible({ timeout: T });
 
 			await w.page.getByRole("button", { name: "Turn on voice input", exact: true }).click();
-			const consent = w.page.getByRole("region", { name: "Turn on voice input?" });
-			await consent.getByRole("button", { name: "Turn on voice input", exact: true }).click();
 
 			// What was heard is shown back with the reason it was not sent; the question still waits.
 			await expect(w.page.getByText(/A question is waiting on the screen/)).toBeVisible({ timeout: T });

@@ -22,7 +22,7 @@ export interface VoiceInputRendererApi {
 	voiceInputStop?(): Promise<void>
 	onVoiceInputEvent?(listener: (event: VoiceInputEvent) => void): () => void
 	settings?(): Promise<DesktopSettings>
-	setSettings?(patch: Partial<DesktopSettings>): Promise<{ settings: DesktopSettings }>
+	openMicrophoneSettings?(): Promise<void>
 	onEvent?(listener: (event: DesktopEvent) => void): () => void
 }
 
@@ -34,14 +34,12 @@ export interface VoiceNotice {
 	text: string
 	/** What was heard, for a message that was not sent. */
 	heard?: string
+	/** The system refused the microphone: the notice leads to the page where access is given. */
+	settings?: true
 }
 export interface VoiceInputSnapshot {
 	supported: boolean
 	phase: VoiceMicPhase
-	/** The first press asks before the microphone is opened. */
-	consentOpen: boolean
-	/** Whether the person has agreed to voice input; unknown until main answers. */
-	accepted: boolean | undefined
 	notice?: VoiceNotice
 }
 
@@ -98,8 +96,6 @@ export class VoiceInputController {
 				api.onVoiceInputEvent
 			),
 			phase: 'off',
-			consentOpen: false,
-			accepted: undefined,
 		}
 	}
 
@@ -118,18 +114,13 @@ export class VoiceInputController {
 		const events = this.api.onVoiceInputEvent?.((event) => live() && this.event(event))
 		if (events) stops.push(events)
 		const settings = this.api.onEvent?.((event) => {
-			if (live() && event.kind === 'settings') {
-				this.microphone = event.settings.microphone
-				this.update({ accepted: event.settings.voiceInputAccepted })
-			}
+			if (live() && event.kind === 'settings') this.microphone = event.settings.microphone
 		})
 		if (settings) stops.push(settings)
 		void this.api
 			.settings?.()
 			.then((value) => {
-				if (!live()) return
-				this.microphone = value.microphone
-				this.update({ accepted: value.voiceInputAccepted })
+				if (live()) this.microphone = value.microphone
 			})
 			.catch(() => undefined)
 		this.unsubscribe = stops
@@ -146,9 +137,9 @@ export class VoiceInputController {
 	setOwner(sessionId: string | undefined): void {
 		if (sessionId === this.sessionId) return
 		this.sessionId = sessionId
-		if (this.snapshot.phase !== 'off' || this.snapshot.consentOpen || this.snapshot.notice) {
+		if (this.snapshot.phase !== 'off' || this.snapshot.notice) {
 			this.teardown(true)
-			this.update({ phase: 'off', consentOpen: false, notice: undefined })
+			this.update({ phase: 'off', notice: undefined })
 		}
 	}
 
@@ -160,29 +151,12 @@ export class VoiceInputController {
 			return
 		}
 		if (!this.sessionId) return
-		if (this.snapshot.accepted !== true) {
-			this.update({ consentOpen: true, notice: undefined })
-			return
-		}
 		void this.start()
 	}
 
-	acceptConsent = async (): Promise<void> => {
-		if (!this.api.setSettings) return
-		this.update({ consentOpen: false })
-		try {
-			const result = await this.api.setSettings({ voiceInputAccepted: true })
-			if (!this.connected) return
-			this.update({ accepted: result.settings.voiceInputAccepted })
-			if (result.settings.voiceInputAccepted) await this.start()
-		} catch (error) {
-			if (this.connected)
-				this.update({
-					notice: { kind: 'error', text: plainErrorText(error, 'turn on voice input') },
-				})
-		}
+	openMicrophoneSettings = (): void => {
+		void this.api.openMicrophoneSettings?.().catch(() => undefined)
 	}
-	declineConsent = (): void => this.update({ consentOpen: false })
 	dismissNotice = (): void => this.update({ notice: undefined })
 
 	private async start(): Promise<void> {
@@ -232,8 +206,13 @@ export class VoiceInputController {
 	private fail(error: unknown): void {
 		const text =
 			error instanceof CaptureError ? error.message : plainErrorText(error, 'turn on voice input')
+		const refused =
+			error instanceof CaptureError && error.kind === 'denied' && !!this.api.openMicrophoneSettings
 		this.teardown(true)
-		this.update({ phase: 'off', notice: { kind: 'error', text } })
+		this.update({
+			phase: 'off',
+			notice: { kind: 'error', text, ...(refused ? { settings: true as const } : {}) },
+		})
 	}
 
 	/** Closes the microphone; `tellMain` also ends the listening session there. */
@@ -300,8 +279,7 @@ export class VoiceInputController {
 
 export interface VoiceInputControls extends VoiceInputSnapshot {
 	toggle(): void
-	acceptConsent(): Promise<void>
-	declineConsent(): void
+	openMicrophoneSettings(): void
 	dismissNotice(): void
 }
 
@@ -330,8 +308,7 @@ export function useVoiceInput(
 	return {
 		...snapshot,
 		toggle: controller.toggle,
-		acceptConsent: controller.acceptConsent,
-		declineConsent: controller.declineConsent,
+		openMicrophoneSettings: controller.openMicrophoneSettings,
 		dismissNotice: controller.dismissNotice,
 	}
 }

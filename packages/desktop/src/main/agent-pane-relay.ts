@@ -98,6 +98,7 @@ export type RelayEvent =
 			targetInfo: unknown
 	  }
 	| { kind: 'tab-closed'; conversationId: string; tabId: string }
+	| { kind: 'download-refused'; conversationId: string; tabId: string; name: string }
 	| { kind: 'detached'; conversationId: string; tabId: string; reason: string }
 	| { kind: 'state'; conversationId: string; tabId: string; state: BrowserTabControl }
 
@@ -1072,6 +1073,17 @@ export class AgentPaneRelay {
 				const opener = this.find(event.sessionId, event.openerTabId)
 				if (!opener || opener.host !== host) return
 				return this.announcePopup(host, event)
+			}
+			case 'download-refused': {
+				// Only the engine that drives the tab is told of what its page offered.
+				if (this.find(event.sessionId, event.tabId)?.host !== host) return
+				this.emit({
+					kind: 'download-refused',
+					conversationId: event.sessionId,
+					tabId: event.tabId,
+					name: event.name,
+				})
+				return
 			}
 			case 'closed': {
 				const record = this.find(event.sessionId, event.tabId)

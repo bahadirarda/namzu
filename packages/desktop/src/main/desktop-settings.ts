@@ -32,6 +32,7 @@ const KEPT_APART = [
 	'controlVoiceShortcut',
 	'microphone',
 	'voiceHistoryRecall',
+	'homeScene',
 ] as const satisfies readonly (keyof DesktopSettings)[]
 
 const apartFile = (file: string): string => file.replace(/\.json$/, '-more.json')

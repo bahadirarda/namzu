@@ -43,3 +43,34 @@ it('reads the person’s take-over and hand-back of an agent tab', () => {
 	})
 	expect(() => readBrowserRequest({ kind: 'takeover' })).toThrow()
 })
+
+describe('the requests of the tab keys, the menus and the files', () => {
+	it('reads them', () => {
+		for (const request of [
+			{ kind: 'stop' },
+			{ kind: 'reload', hard: true },
+			{ kind: 'key', chord: { do: 'close' } },
+			{ kind: 'key', chord: { do: 'select', number: 9 } },
+			{ kind: 'move', tabId: 't', to: 1 },
+			{ kind: 'close-others', tabId: 't' },
+			{ kind: 'mute', tabId: 't', muted: true },
+			{ kind: 'open-outside', tabId: 't' },
+			{ kind: 'copy-link' },
+			{ kind: 'screenshot' },
+			{ kind: 'print' },
+			{ kind: 'download', id: 'd', action: 'stop' },
+		])
+			expect(readBrowserRequest(request)).toEqual(request)
+	})
+
+	it('refuses a key or an action that is not one of them', () => {
+		for (const request of [
+			{ kind: 'key', chord: { do: 'quit' } },
+			{ kind: 'key', chord: { do: 'select', number: 10 } },
+			{ kind: 'key' },
+			{ kind: 'move', tabId: 't', to: 1.5 },
+			{ kind: 'download', id: 'd', action: 'open' },
+		])
+			expect(() => readBrowserRequest(request)).toThrow('Invalid browser request.')
+	})
+})

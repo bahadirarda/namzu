@@ -109,7 +109,11 @@ const api: DesktopApi = {
 		},
 	},
 	openExternal: (url) => invoke('openExternal', url),
-	setMicrophoneNaming: (on) => invoke('setMicrophoneNaming', on),
+	// The two systems with a page for it.
+	...(typeof process !== 'undefined' &&
+	(process.platform === 'darwin' || process.platform === 'win32')
+		? { openMicrophoneSettings: () => invoke('openMicrophoneSettings') }
+		: {}),
 	copyText: (text) => invoke('copyText', text),
 	copyRich: (payload) => invoke('copyRich', payload),
 	pasteTerminal: () => invoke('pasteTerminal'),
@@ -479,7 +483,7 @@ const api: DesktopApi = {
 	wholeMessage: (id, messageId) => invoke('wholeMessage', id, messageId),
 	deleteConversation: (id, options) => invoke('deleteConversation', id, options),
 	restoreConversation: (sessionId) => invoke('restoreConversation', sessionId),
-	providers: (id, sessionId) => invoke('providers', id, sessionId),
+	providers: (id, sessionId, lookAgain) => invoke('providers', id, sessionId, lookAgain),
 	modelMemory: () => invoke('modelMemory'),
 	setModelMemory: (kind, model, enabled) => invoke('setModelMemory', kind, model, enabled),
 	models: (id, provider, sessionId) => invoke('models', id, provider, sessionId),

@@ -3,8 +3,12 @@
  *
  * A web address (http or https) is open to the whole web, as in any browser. A local file is open
  * only when it sits inside the conversation's work folder, so a page the conversation wrote can be
- * shown, and a page cannot be used to read the rest of the disk. Everything else is refused.
+ * shown, and a page cannot be used to read the rest of the disk. Words typed into the address bar
+ * are searched for. Everything else is refused.
  */
+
+import { findSecretShape } from '@namzu/sdk'
+import { looksLikeSecretToken } from './recording/scrubber.js'
 
 export type AddressResult = { ok: true; url: string } | { ok: false; reason: string }
 
@@ -93,14 +97,86 @@ export function fileAllowed(url: string, rules: AddressRules): boolean {
 	return Boolean(path && rules.workFolder && isInside(rules.workFolder, path, rules.caseless))
 }
 
+const SEARCH_PAGE = 'https://www.google.com/search'
+
+/** Whether a host name, as `URL` writes it, is this computer. */
+export function isThisComputer(hostname: string): boolean {
+	const host = hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.$/, '')
+	if (host === 'localhost' || host.endsWith('.localhost')) return true
+	return host === '::1' || host === '0.0.0.0' || /^127(\.\d+){3}$/.test(host)
+}
+
+/** Whether a host is this computer or one on the local network, which is reached over http. */
+function isLocalHost(hostname: string): boolean {
+	if (isThisComputer(hostname)) return true
+	const host = hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.$/, '')
+	// An IPv6 address of the link or of a private range. All four digits of the first group: `URL`
+	// drops leading zeros, and `fd::1` is 00fd, which is neither.
+	if (host.includes(':')) return /^(fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):/.test(host)
+	if (/^(10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))(\.\d+){2,3}$/.test(host)) return true
+	// A name with no dot, or under `.local`, is one only the local network knows.
+	return !host.includes('.') || host.endsWith('.local')
+}
+
+/**
+ * Whether typed text reads as an address rather than words: a dotted name, `localhost`, a
+ * bracketed address, a name with a port, or one name closed by a slash.
+ */
+function readsAsAddress(text: string): boolean {
+	return (
+		!/\s/.test(text) &&
+		/^(?:(?:localhost|[^/\s]+\.[^/\s]+)(?::\d+)?|\[[0-9A-Fa-f:.]+\](?::\d+)?|[^/\s.:]+:\d+|[^/\s.:]+(?=\/$))(?:[/?#].*)?$/i.test(
+			text,
+		)
+	)
+}
+
+/** A path on a disk, in any of the ways one is written. */
+function looksLikePath(word: string): boolean {
+	const bare = word.replace(/^[("'`<[{]+/, '')
+	if (/^file:/i.test(bare) || /^[A-Za-z]:[\\/]/.test(bare) || bare.includes('\\')) return true
+	if (/^(~|\.{1,2})?\/+[^/\s]/.test(bare)) return true
+	// From a folder below: several folders, or a folder and a file name with an ending.
+	if (/^https?:\/\//i.test(bare) || !/[A-Za-z]/.test(bare)) return false
+	return /^[^/]+(\/[^/]+){2,}\/?$/.test(bare) || /^[^/]+\/[^/]*\.[A-Za-z0-9]{1,8}$/.test(bare)
+}
+
+/**
+ * Whether typed words may be sent to the search service. Text that looks like a key, a sign-in, a
+ * file path or an address with a user name stays on this computer. The match is on shape only.
+ */
+export function mayBeSearched(text: string): boolean {
+	if (findSecretShape(text, { entropy: true })) return false
+	if (/\b(password|passwd|pwd|token|secret|api[_-]?key)[=:]\S/i.test(text)) return false
+	// One word with an @ inside it reads as a user at a host.
+	if (/^[^\s@]+@[^\s@]/.test(text) && !/\s/.test(text)) return false
+	return !text.split(/\s+/).some(
+		(word) =>
+			looksLikeSecretToken(word) ||
+			looksLikePath(word) ||
+			// name:password@host, or a user at a host name or number.
+			/[^\s@/]:[^\s@/]*@/.test(word) ||
+			/[^\s@]@(localhost\b|\[|(\d{1,3}\.){3}\d{1,3}\b|([\p{L}\p{N}-]+\.)+\p{L}{2,}|[\p{L}\p{N}-]+:)/iu.test(
+				word,
+			),
+	)
+}
+
 /**
  * Reads what a person typed, or a path a turn wrote (`relative` allows a path from the work folder).
+ * `search` is for the address bar: words that are not an address are then searched for.
  * Returns the address to load, or the words to tell the person.
  */
 export function resolveAddress(
 	input: string,
 	rules: AddressRules,
-	options: { relative?: boolean } = {},
+	options: { relative?: boolean; search?: boolean } = {},
 ): AddressResult {
 	const text = input.trim()
 	if (!text || text.length > 4096) return { ok: false, reason: REFUSED_KIND }
@@ -114,7 +190,9 @@ export function resolveAddress(
 	const drivePath = DRIVE.test(text.replace(/\\/g, '/'))
 	// "localhost:3000" has a colon but no scheme: a port follows it.
 	const hostWithPort = /^[^/\s:]+:\d+([/?#]|$)/.test(text)
-	if (scheme && !drivePath && !hostWithPort) {
+	// "error: not found" typed into the bar is words, not an address of the kind "error".
+	const words = options.search === true && /\s/.test(text) && !/^https?:\/\//i.test(text)
+	if (scheme && !drivePath && !hostWithPort && !words) {
 		if (!/^https?$/i.test(scheme)) return { ok: false, reason: REFUSED_KIND }
 		try {
 			const parsed = new URL(text)
@@ -133,13 +211,19 @@ export function resolveAddress(
 		return fileAllowed(url, rules) ? { ok: true, url } : { ok: false, reason: REFUSED_FILE }
 	}
 	// A bare host such as "example.com" or "localhost:3000" is a web address without its scheme.
-	if (!/\s/.test(text) && /^(localhost|[^/\s]+\.[^/\s]+)(:\d+)?([/?#].*)?$/i.test(text)) {
+	if (readsAsAddress(text)) {
 		try {
-			return { ok: true, url: new URL(`https://${text}`).href }
+			const secure = new URL(`https://${text}`)
+			return {
+				ok: true,
+				url: isLocalHost(secure.hostname) ? new URL(`http://${text}`).href : secure.href,
+			}
 		} catch {
 			return { ok: false, reason: REFUSED_KIND }
 		}
 	}
+	if (options.search && mayBeSearched(text))
+		return { ok: true, url: `${SEARCH_PAGE}?${new URLSearchParams({ q: text })}` }
 	return { ok: false, reason: REFUSED_KIND }
 }
 

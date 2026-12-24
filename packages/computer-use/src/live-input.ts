@@ -297,8 +297,9 @@ export type LiveInputOutcome =
 	  }
 	| {
 			readonly status: 'uncertain'
-			/** A fixed code word for what stopped a drag partway, when it is known, or `unchanged` for a
-			 * desktop shortcut that surely moved nothing, as past the last desktop. */
+			/** A fixed code word for what stopped a drag or a text partway, when it is known, or
+			 * `unchanged` for a desktop shortcut that surely moved nothing, as past the last desktop. A
+			 * text names the check as a refusal does, such as `visual_input` for the person's own input. */
 			readonly cause?: string
 			/** For a text that stopped partway: how many of its UTF-16 units went out. */
 			readonly typed?: number

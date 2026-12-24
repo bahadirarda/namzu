@@ -1561,6 +1561,9 @@ export function createCliAcpRuntime(
 	const CLAIMED_INPUT_MS = 1_000
 	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
 	const LIVE_DRAG_GRACE_MS = 4_000
+	/** A text's expiry bounds only when its typing may start. Once out, it has as long as the helper gives an
+	 * input, so that it is not left half typed. */
+	const LIVE_TEXT_GRACE_MS = 12_000
 	/** The stop of each live input under way, or stopped before it arrived, by conversation and by the
 	 * expiry the desktop gave it, which names it: one input of a session at a time is out. */
 	const liveInputStops = new Map<string, Map<number, AbortController>>()
@@ -4815,6 +4818,7 @@ export function createCliAcpRuntime(
 				throw markNotSent(new Error('Invalid or expired live input.'))
 			// The desktop can stop any input. A drag's expiry bounds only when it may start: once out, it runs
 			// for its legs, and its signal ending then stops it partway, so its limit leaves room for its legs.
+			// A text is stopped partway the same way, so its limit leaves room for its characters.
 			// Any other input is only kept from going out; one that went out is answered as it comes.
 			const stopper = liveInputStop(sessionId, parsed.expiresAt)
 			const drag = parsed.kind === 'drag' || (parsed.kind === 'move' && parsed.lease !== undefined)
@@ -4824,7 +4828,8 @@ export function createCliAcpRuntime(
 					parsed.expiresAt -
 						now +
 						CLAIMED_INPUT_MS +
-						(drag ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0),
+						(drag ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0) +
+						(parsed.kind === 'text' ? LIVE_TEXT_GRACE_MS : 0),
 				),
 				...(drag ? [stopper.signal] : []),
 			])
@@ -5694,10 +5699,15 @@ export function createCliAcpRuntime(
 		providerStatus: async (sessionId) => {
 			const probe = await sharedProbe()
 			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
+			const ran = !(sessionId && selections.has(sessionId))
+				? scheduledRunModel(sessionId)
+				: undefined
 			const replacedId =
 				probe.preferences &&
 				runtimeOptions.computerUse === true &&
-				!(sessionId && selections.has(sessionId))
+				!(sessionId && selections.has(sessionId)) &&
+				// A scheduled run that goes on with its own model has had nothing replaced.
+				!(ran && hasProvider(probe, ran.provider))
 					? savedProviderGone(probe, probe.preferences)
 					: undefined
 			const replaced = replacedId
@@ -5720,9 +5730,6 @@ export function createCliAcpRuntime(
 				: false
 			const auto = autoAvailable(bootstrapCtx.config, pal)
 				? { active: autoIsActive(sessionId, bootstrapCtx.config, pal) }
-				: undefined
-			const ran = !(sessionId && selections.has(sessionId))
-				? scheduledRunModel(sessionId)
 				: undefined
 			const runSignedOut =
 				ran && !hasProvider(probe, ran.provider)

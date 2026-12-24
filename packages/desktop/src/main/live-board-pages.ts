@@ -1,14 +1,13 @@
 /**
- * The pages of the live board: the drawing surface itself, the script that puts ink on it, and the
- * two small controls of a panel. Everything in them is made here; nothing of the model's is read as
+ * The pages of the live board: the drawing surface itself, the script that puts ink on it, what lies
+ * over a panel and the close mark. Everything in them is made here; nothing of the model's is read as
  * markup or script.
  */
 
 import { TEXT_FONT, liveColor } from './live-drawing.js'
 
-/** The close button is a square of this side, this far in from the panel's top left corner. */
+/** The close mark is a round button in a square of this side, which is also what takes its press. */
 export const CONTROL_SIZE = 20
-export const CONTROL_INSET = 6
 
 /**
  * From the bottom up: panels, the highlighter, shapes and labels, pen ink and written words, then
@@ -35,6 +34,9 @@ const MOST_WAITING = 32
 /** Ink closer than this, in points, is one drawing: the letters of a word, the strokes of a sketch. */
 const INK_JOIN = 24
 
+/** The longest side, in pixels, of the copy a drawing's corner is looked for in. */
+const MARK_COPY = 48
+
 /** How hand text looks: each row this many letter sizes under the one before. */
 const LINE_PITCH = 1.08
 /** The room a background leaves around the words, and its soft shadow below, all in letter sizes. */
@@ -57,7 +59,7 @@ const DARK_LETTERS_FROM = 0.179
  * One drawing of ink is what is painted close together, kept as the small rectangles of its parts: a
  * ring around other drawings is not one with them, and `__eraseInk` wipes one drawing's parts and leaves
  * the rest. `__ink`, `__stopInk` and `__eraseInk` answer with the drawings there are, each as its number,
- * the rectangle around it and the rectangles of its parts. What a command still has to draw of a drawing
+ * the rectangle around it, the rectangles of its parts and the point painted nearest its top left corner. What a command still has to draw of a drawing
  * that was erased does not come.
  */
 export const INK_SCRIPT = String.raw`(()=>{
@@ -82,9 +84,34 @@ const near=(a,part,gap)=>meets(a.box,part,gap)&&a.parts.findLast((p)=>meets(p,pa
 const claim=(part)=>{const joined=areas.filter((a)=>near(a,part,${INK_JOIN}))
 const into=joined.reduce((a,b)=>b.parts.length>a.parts.length?b:a,joined[0])??{id:++drawn,box:part,parts:[]}
 for(const a of joined)if(a!==into){into.id=Math.min(into.id,a.id);into.box=span(into.box,a.box);for(const p of a.parts)into.parts.push(p)}
-into.box=span(into.box,part);into.parts.push(part)
+into.box=span(into.box,part);into.parts.push(part);into.mark=undefined
 areas=areas.filter((a)=>!joined.includes(a));areas.push(into)}
-const report=()=>areas.map((a)=>[a.id,...a.box,a.parts])
+// The point painted nearest to the top left corner of a drawing, which its close mark is placed from:
+// looked for in a small copy of the drawing's own parts, the distance counted in shares of its sides.
+const probeSheet=document.createElement('canvas')
+probeSheet.width=probeSheet.height=${MARK_COPY}
+const corner=(a)=>{
+const r=window.devicePixelRatio||1
+const left=Math.max(0,a.box[0]),top=Math.max(0,a.box[1]),wide=Math.min(innerWidth,a.box[2])-left,tall=Math.min(innerHeight,a.box[3])-top
+if(!(wide>0&&tall>0))return
+const w=Math.max(1,Math.min(${MARK_COPY},Math.round(wide*r))),h=Math.max(1,Math.min(${MARK_COPY},Math.round(tall*r)))
+const g=probeSheet.getContext('2d',{willReadFrequently:true})
+g.save()
+g.clearRect(0,0,${MARK_COPY},${MARK_COPY})
+g.imageSmoothingQuality='high'
+g.beginPath()
+for(const p of a.parts)g.rect((p[0]-left)*w/wide,(p[1]-top)*h/tall,(p[2]-p[0])*w/wide,(p[3]-p[1])*h/tall)
+g.clip()
+for(const id of ['marker','ink'])if(sheets[id])g.drawImage(sheets[id].canvas,left*r,top*r,wide*r,tall*r,0,0,w,h)
+g.restore()
+const dots=g.getImageData(0,0,w,h).data
+let best,least=Infinity
+for(let y=0;y<h;y++)for(let x=0;x<w;x++){if(!dots[(y*w+x)*4+3])continue
+const u=(x+.5)/w,v=(y+.5)/h,far=u*u+v*v
+if(far<least){least=far;best=[left+u*wide,top+v*tall]}}
+return best}
+// Looked for once for each shape a drawing takes: claiming a part and erasing ink ask for it again.
+const report=()=>areas.map((a)=>[a.id,...a.box,a.parts,a.mark??=corner(a)])
 // The pixels of a rectangle, on a canvas whose own units are points.
 const dots=(a)=>{const r=window.devicePixelRatio||1,x=Math.max(0,Math.floor(a[0]*r)),y=Math.max(0,Math.floor(a[1]*r))
 return [x,y,Math.max(1,Math.ceil(a[2]*r)-x),Math.max(1,Math.ceil(a[3]*r)-y)]}
@@ -244,6 +271,7 @@ window.__eraseInk=(id)=>{
 const gone=areas.find((a)=>a.id===id)
 if(!gone)return report()
 areas=areas.filter((a)=>a!==gone)
+for(const a of areas)a.mark=undefined
 for(const part of gone.parts){
 if(part.of!==undefined)erased.add(part.of)
 for(const name of ['marker','ink'])if(sheets[name])unpaint(sheets[name],part)
@@ -255,21 +283,28 @@ if(erased.has(commandOf(op))||near(gone,[x,y,x,y],${INK_JOIN}))jobs.splice(i,1)[
 return report()}
 })()`
 
-const controlPage = (
-	title: string,
-	style = '',
-) => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;user-select:none;cursor:grab}
+const controlPage = (body: string, style: string) =>
+	`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;user-select:none}
 html{background:transparent}
 body{background:rgba(127,127,127,.004);color-scheme:light dark}
-i{position:fixed;left:max(0px,min(${CONTROL_INSET}px,calc(100vw - ${CONTROL_SIZE}px)));top:max(0px,min(${CONTROL_INSET}px,calc(100vh - ${CONTROL_SIZE}px)));cursor:default;width:min(${CONTROL_SIZE}px,100vmin);height:min(${CONTROL_SIZE}px,100vmin);border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center;visibility:hidden}
-${style}</style><i title="${title}">&#215;</i>`
+${style}</style>${body}`
 
 /**
- * What lies over a panel: its close button, drawn while the person's pointer is on it, and the rest
- * of it to drag it by. The all but clear background is what takes the press.
+ * What lies over a panel: all of it, to drag it by. The all but clear background is what takes the
+ * press.
  */
-export const CONTROLS_PAGE = controlPage('Close panel')
+export const CONTROLS_PAGE = controlPage('', 'html,body{cursor:grab}')
+
+/** The close mark: a small x in the secondary text color on a round button, filling its window. */
+const markPage = (title: string) =>
+	controlPage(
+		`<i title="${title}"><svg viewBox="0 0 10 10" width="10" height="10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg></i>`,
+		'html,body{cursor:default}i{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#00000080,#ffffff8c)}svg{display:block}',
+	)
+
+/** The button that closes the panel the person's pointer is on, in a window of its own size. */
+export const CLOSE_PAGE = markPage('Close panel')
 
 /** The button that erases one drawing, in a window of its size that is there only while it is drawn. */
-export const ERASE_PAGE = controlPage('Erase this drawing', 'i{visibility:visible;cursor:default}')
+export const ERASE_PAGE = markPage('Erase this drawing')

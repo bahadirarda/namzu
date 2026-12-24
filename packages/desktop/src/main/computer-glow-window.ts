@@ -4,6 +4,7 @@ import { glowPage } from './computer-glow-page.js'
 import type { GlowSurface } from './computer-glow.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 /** How long a window outlives `off`, so the fade-out (320 ms) plays. */
 const FADE_OUT_GRACE_MS = 450
@@ -12,6 +13,7 @@ const FADE_OUT_GRACE_MS = 450
 function makeWindow(display: Display): BrowserWindow {
 	const b = display.bounds
 	const window = new BrowserWindow({
+		...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 		show: false,
 		x: b.x,
 		y: b.y,
@@ -37,8 +39,7 @@ function makeWindow(display: Display): BrowserWindow {
 		},
 	})
 	window.setAlwaysOnTop(true, 'screen-saver')
-	if (process.platform !== 'linux')
-		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	if (process.platform !== 'linux') showOnEveryDesktop(window)
 	// Clicks go through to what is under it, and it never takes focus.
 	window.setIgnoreMouseEvents(true, { forward: true })
 	// Left out of screenshots and recordings where the system offers it (Windows 10 2004 and later,

@@ -1,7 +1,7 @@
 import { BrowserWindow, type Display, screen, systemPreferences } from 'electron'
 import {
+	CLOSE_PAGE,
 	CONTROLS_PAGE,
-	CONTROL_INSET,
 	CONTROL_SIZE,
 	ERASE_PAGE,
 	INK_SCRIPT,
@@ -16,6 +16,7 @@ import {
 } from './live-drawing.js'
 import type { InkOp } from './live-ink.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 /** The most drawings on screen at once. The oldest makes room for a new one. */
 const MAX_DRAWINGS = 64
@@ -33,6 +34,16 @@ const DRAG_FROM = 3
 const MAX_DRAG_MS = 30_000
 /** How near a drawing, in points, the person's pointer counts as on it. */
 const NEAR = 6
+/** A button inside its own window. */
+const ON_BUTTON = { x: 0, y: 0, width: CONTROL_SIZE, height: CONTROL_SIZE }
+/** A close mark that is up stays while the pointer is this near it. */
+const MARK_REACH = 3
+/** How far up and left of the first point painted of ink its close mark is centred. */
+const INK_MARK_OUT = 10
+/** The close mark of ink is centred at least this far inside the screen's usable part. */
+const INK_MARK_MARGIN = 22
+/** Where the 45 degree point of a rounded corner lies, in radii from the corner along each side. */
+const ON_THE_ARC = 1 - Math.SQRT1_2
 
 /** What the person did with a panel or a drawing. A place is in pixels of the picture it was drawn on. */
 export type PanelChange =
@@ -70,6 +81,53 @@ const inside = (point: Point, rect: Rect) =>
 const sameRect = (a: Rect, b: Rect) =>
 	a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
+const grown = (rect: Rect, by: number): Rect => ({
+	x: rect.x - by,
+	y: rect.y - by,
+	width: rect.width + 2 * by,
+	height: rect.height + 2 * by,
+})
+
+/** The window of a close mark centred here. */
+const markAt = (x: number, y: number): Rect => ({
+	x: Math.round(x - CONTROL_SIZE / 2),
+	y: Math.round(y - CONTROL_SIZE / 2),
+	width: CONTROL_SIZE,
+	height: CONTROL_SIZE,
+})
+
+/** A panel's close mark is centred on its top left corner, where the arc is at 45 degrees. So a part
+ * of it stands out beyond the panel. All of it stays inside the usable part of the screen, also for a
+ * panel that reaches past an edge. */
+function panelMark(origin: Point, area: Rect, frame: Rect, radius: number): Rect {
+	const inset = radius * ON_THE_ARC
+	const mark = markAt(origin.x + frame.x + inset, origin.y + frame.y + inset)
+	const within = (at: number, start: number, size: number) =>
+		Math.max(start, Math.min(at, start + size - CONTROL_SIZE))
+	return {
+		...mark,
+		x: within(mark.x, area.x, area.width),
+		y: within(mark.y, area.y, area.height),
+	}
+}
+
+/** Ink's close mark stands up and left of the point painted nearest its top left corner, and stays
+ * inside the usable part of the screen. */
+function inkMark(origin: Point, area: Rect, painted: Point): Rect {
+	const within = (at: number, start: number, size: number) =>
+		Math.max(start + INK_MARK_MARGIN, Math.min(at, start + size - INK_MARK_MARGIN))
+	return markAt(
+		within(origin.x + painted.x - INK_MARK_OUT, area.x, area.width),
+		within(origin.y + painted.y - INK_MARK_OUT, area.y, area.height),
+	)
+}
+
+/** A close button that is up, and the panel or drawing it closes. */
+interface Mark {
+	readonly at: Rect
+	readonly of: string | Thing
+}
+
 /** A panel or a label: what the person can close or move. In points of the display. */
 interface Item {
 	readonly name: string
@@ -93,6 +151,8 @@ interface Thing {
 	readonly revision: number
 	/** The rectangles ink is painted in, each left, top, right and bottom. Without them all of `rect` is. */
 	parts?: readonly (readonly number[])[]
+	/** The point of ink painted nearest its top left corner. Without it, that corner. */
+	painted?: Point
 }
 
 /** How far a point is from what is painted of a drawing. */
@@ -118,11 +178,24 @@ interface Eraser {
 	pressed?: boolean
 }
 
+/** The window of the close button of a panel. */
+interface Closer {
+	readonly window: BrowserWindow
+	/** Where it lies, in points of the screen, while it is shown. */
+	at?: Rect
+	/** Its page is there: a button that is not drawn yet cannot have been aimed at. */
+	drawn?: true
+	/** The person's button is down on it. `close`: letting go on it closes the panel. */
+	pressed?: 'close' | 'other'
+}
+
 interface Board {
 	readonly window: BrowserWindow
 	readonly display: number
 	readonly origin: Point
 	readonly size: PictureSize
+	/** The part of the display no system bar covers, in points of the screen. */
+	readonly usable: Rect
 	readonly ready: Promise<boolean>
 	/** Told once when the window is let go of. Each takes itself out when it no longer waits. */
 	readonly closing: Set<() => void>
@@ -160,10 +233,7 @@ interface Controls {
 	readonly key: string
 	/** Where it lies, in points of the screen. */
 	at?: Rect
-	pressed?: 'close' | 'handle' | 'other'
-	/** The close button is drawn, as the person's pointer is on the panel: the name of that style,
-	 * once the page has taken it. */
-	shown?: Promise<string | undefined>
+	pressed?: 'handle' | 'other'
 }
 
 interface Drag {
@@ -203,8 +273,7 @@ const webPreferences = () => ({
 /** Above other apps, on every desktop, left out of pictures, and able to open nothing. */
 function overlay(window: BrowserWindow, level: number): void {
 	window.setAlwaysOnTop(true, 'screen-saver', level)
-	if (process.platform !== 'linux')
-		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	if (process.platform !== 'linux') showOnEveryDesktop(window)
 	window.setContentProtection(true)
 	markProtectedByDefault(window)
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -245,10 +314,10 @@ function arriving(key: string): boolean {
  * model clears it or the session ends, and one with the name of an earlier one takes its place. The
  * drawing window takes no input, never has focus and is left out of the picture the model gets. Only
  * a panel takes the person's pointer: a window of its own over each one lets them drag it from
- * anywhere on it and shows its close button while their pointer is on it, so that nothing of a
- * press reaches what lies beneath. Any other drawing has a button at its corner while their pointer
- * is on it, which erases that one; its window is no larger than the button, so that the drawing never
- * takes a press from what it is drawn on.
+ * anywhere on it, so that nothing of a press reaches what lies beneath, and while their pointer is on
+ * it its close button stands on its top left corner. Any other drawing has a button at its corner
+ * while their pointer is on it, which erases that one. Each button's window is no larger than the
+ * button, so that neither takes a press from what lies around it.
  */
 export class LiveBoard {
 	private board?: Board
@@ -260,6 +329,7 @@ export class LiveBoard {
 	private readonly controls = new Map<string, Controls>()
 	/** The panel whose close button is shown. */
 	private hovered?: Controls
+	private closer?: Closer
 	private eraser?: Eraser
 	private drag?: Drag
 	private hover?: ReturnType<typeof setInterval>
@@ -268,6 +338,8 @@ export class LiveBoard {
 	private pointed = 0
 	/** Where a close button was just used by the model, until its pointer is placed again. */
 	private used?: Rect
+	/** The close buttons that were up when the model's pointer was last placed. */
+	private seen: readonly Mark[] = []
 
 	constructor(
 		private readonly changed?: (change: PanelChange) => void,
@@ -477,6 +549,11 @@ export class LiveBoard {
 			const same = board.inkAreas.find((old) => old.ink === ink && sameRect(old.rect, rect))
 			const thing: Thing = same ?? { ink, rect, revision: ++this.revision }
 			thing.parts = Array.isArray(parts) ? (parts as number[][]) : undefined
+			const painted: unknown = area[6]
+			thing.painted =
+				Array.isArray(painted) && painted.length === 2 && painted.every(Number.isFinite)
+					? { x: painted[0] as number, y: painted[1] as number }
+					: undefined
 			return [thing]
 		})
 		this.watch()
@@ -556,6 +633,16 @@ export class LiveBoard {
 	point(): void {
 		this.pointed = this.revision
 		this.used = undefined
+		this.seen = this.marks()
+	}
+
+	/** The close buttons that are up, the one that lies on top first. */
+	private marks(): readonly Mark[] {
+		const { eraser, closer, hovered } = this
+		return [
+			...(eraser?.thing && eraser.at ? [{ at: eraser.at, of: eraser.thing }] : []),
+			...(closer?.at && hovered ? [{ at: closer.at, of: hovered.key }] : []),
+		]
 	}
 
 	/**
@@ -566,6 +653,10 @@ export class LiveBoard {
 	 */
 	press(at: Point, plain: boolean): 'closed' | 'erased' | 'refused' | 'changed' | undefined {
 		if (this.used && inside(at, this.used)) return 'changed'
+		// A button comes and goes with the person's pointer: one that did so at this place since the model
+		// looked would send its click to something else than it meant.
+		const under = (marks: readonly Mark[]) => marks.find((mark) => inside(at, mark.at))?.of
+		if (under(this.seen) !== under(this.marks())) return 'changed'
 		// The button of a drawing lies over everything else.
 		const eraser = this.eraser
 		if (eraser?.thing && eraser.at && inside(at, eraser.at)) {
@@ -579,11 +670,8 @@ export class LiveBoard {
 		// A panel on its way to being another one is not the one the model looked at.
 		for (const { frame } of this.board?.replaced ?? []) if (inside(at, frame)) return 'changed'
 		const key = this.hovered?.key
-		const shown = this.hovered?.at
-		if (key === undefined || !shown) return
-		const button = closeIn(shown)
-		const close = { ...button, x: shown.x + button.x, y: shown.y + button.y }
-		if (!inside(at, close)) return
+		const close = this.closer?.at
+		if (key === undefined || !close || !inside(at, close)) return
 		const item = this.board?.items.get(key)
 		if (!item || item.revision > this.pointed) return 'changed'
 		if (!plain) return 'refused'
@@ -725,10 +813,30 @@ export class LiveBoard {
 			)
 		const [best] = near
 		// Off every line, the button that is up stays, so that the way to its corner does not lose it.
-		const kept = best?.gap ? near.find(({ thing }) => thing === shown?.thing) : undefined
-		const over = (kept ?? best)?.thing
+		let kept = best?.gap ? near.find(({ thing }) => thing === shown?.thing)?.thing : undefined
+		// The button of ink can stand away from it, as at an edge of the screen: it stays on the way there.
+		if (!kept && (!best || best.gap) && this.onTheWay(board, cursor)) kept = shown?.thing
+		const over = kept ?? best?.thing
 		if (over) this.showEraser(board, over)
 		else this.hideEraser()
+	}
+
+	/** Whether the pointer is by the button that is up for ink, or between it and the ink. */
+	private onTheWay(board: Board, cursor: Point): boolean {
+		const { thing, at } = this.eraser ?? {}
+		if (!thing || thing.ink === undefined || !at || !this.there(thing)) return false
+		const painted = thing.painted ?? thing.rect
+		const x = board.origin.x + painted.x
+		const y = board.origin.y + painted.y
+		const left = Math.min(at.x, x)
+		const top = Math.min(at.y, y)
+		const way = {
+			x: left,
+			y: top,
+			width: Math.max(at.x + at.width, x) - left,
+			height: Math.max(at.y + at.height, y) - top,
+		}
+		return inside(cursor, grown(way, MARK_REACH))
 	}
 
 	private showEraser(board: Board, thing: Thing): void {
@@ -737,12 +845,15 @@ export class LiveBoard {
 		const corner = (from: number, origin: number, room: number) =>
 			origin +
 			Math.max(0, Math.min(Math.round(from - NEAR - CONTROL_SIZE / 2), room - CONTROL_SIZE))
-		const at = {
-			x: corner(thing.rect.x, board.origin.x, board.size.width),
-			y: corner(thing.rect.y, board.origin.y, board.size.height),
-			width: CONTROL_SIZE,
-			height: CONTROL_SIZE,
-		}
+		const at =
+			thing.ink === undefined
+				? {
+						x: corner(thing.rect.x, board.origin.x, board.size.width),
+						y: corner(thing.rect.y, board.origin.y, board.size.height),
+						width: CONTROL_SIZE,
+						height: CONTROL_SIZE,
+					}
+				: inkMark(board.origin, board.usable, thing.painted ?? thing.rect)
 		eraser.thing = thing
 		if (!eraser.at || !sameRect(eraser.at, at)) {
 			eraser.at = at
@@ -771,24 +882,34 @@ export class LiveBoard {
 			})
 	}
 
-	private openEraser(): Eraser | undefined {
+	/** The window of a close mark, its own size and above the windows over the panels. */
+	private openButton(): BrowserWindow | undefined {
 		let window: BrowserWindow
 		try {
 			window = new BrowserWindow({
 				...WINDOW,
 				width: CONTROL_SIZE,
 				height: CONTROL_SIZE,
-				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+				// A mark on the corner of a panel at an edge of the screen lies partly off it.
+				...(process.platform === 'darwin'
+					? { type: 'panel' as const, roundedCorners: false, enableLargerThanScreen: true }
+					: {}),
 				acceptFirstMouse: true,
 				webPreferences: { ...webPreferences(), javascript: false },
 			})
 		} catch {
 			return
 		}
-		const eraser: Eraser = { window }
-		this.eraser = eraser
 		overlay(window, 2)
 		window.setIgnoreMouseEvents(false)
+		return window
+	}
+
+	private openEraser(): Eraser | undefined {
+		const window = this.openButton()
+		if (!window) return
+		const eraser: Eraser = { window }
+		this.eraser = eraser
 		window.webContents.on('input-event', (_event, input) => {
 			if (this.eraser !== eraser) return
 			if (input.type === 'mouseDown') {
@@ -801,7 +922,7 @@ export class LiveBoard {
 				const { x, y } = input as Electron.MouseInputEvent
 				// Let go off the button, nothing happens, as with any button.
 				const thing = eraser.thing
-				if (thing && eraser.at && this.there(thing) && inside({ x, y }, closeIn(eraser.at)))
+				if (thing && eraser.at && this.there(thing) && inside({ x, y }, ON_BUTTON))
 					this.changed?.({ kind: 'erased', keys: this.erase(thing) })
 			}
 		})
@@ -809,6 +930,85 @@ export class LiveBoard {
 			if (this.eraser === eraser) this.dropEraser()
 		})
 		return eraser
+	}
+
+	private openCloser(): Closer | undefined {
+		const window = this.openButton()
+		if (!window) return
+		const closer: Closer = { window }
+		this.closer = closer
+		window.webContents.on('input-event', (_event, input) => {
+			if (this.closer !== closer) return
+			if (input.type === 'mouseDown') {
+				if (!closer.at) return
+				// A release that was never seen ends here.
+				this.endDrag(false)
+				this.pressed?.(true)
+				const { button } = input as Electron.MouseInputEvent
+				closer.pressed = button === 'left' && closer.drawn ? 'close' : 'other'
+			} else if (input.type === 'mouseUp' && closer.pressed) {
+				const pressed = closer.pressed
+				closer.pressed = undefined
+				this.pressed?.(false)
+				const { x, y } = input as Electron.MouseInputEvent
+				const key = this.hovered?.key
+				// Let go off the button, nothing happens, as with any button.
+				if (pressed === 'close' && key !== undefined && inside({ x, y }, ON_BUTTON))
+					this.changed?.({ kind: 'closed', keys: this.close(key) })
+			}
+		})
+		void window
+			.loadURL(page(CLOSE_PAGE))
+			.then(() => {
+				closer.drawn = true
+				// The pointer may already be on a panel.
+				if (this.closer === closer) this.placeCloser()
+			})
+			.catch(() => {
+				if (this.closer === closer) this.dropCloser()
+			})
+		return closer
+	}
+
+	/** Stands the close button on the corner of the panel the pointer is on, wherever that now is. */
+	private placeCloser(): void {
+		const board = this.board
+		const key = this.hovered?.key
+		const item = key === undefined ? undefined : board?.items.get(key)
+		if (!board || item?.place.kind !== 'platter') {
+			this.hideCloser()
+			return
+		}
+		const closer = this.closer ?? this.openCloser()
+		if (!closer || closer.window.isDestroyed()) return
+		// Not a button until it is drawn: nothing that cannot be seen takes a press.
+		if (!closer.drawn) return
+		const at = panelMark(board.origin, board.usable, this.rect(item), item.place.radius)
+		if (!closer.at || !sameRect(closer.at, at)) {
+			closer.at = at
+			closer.window.setBounds(at)
+		}
+		if (!closer.window.isVisible()) closer.window.showInactive()
+	}
+
+	private hideCloser(): void {
+		const closer = this.closer
+		if (!closer?.at) return
+		closer.at = undefined
+		if (closer.pressed) this.pressed?.(false)
+		closer.pressed = undefined
+		if (!closer.window.isDestroyed()) closer.window.hide()
+	}
+
+	private dropCloser(): void {
+		const window = this.closer?.window
+		this.hideCloser()
+		this.closer = undefined
+		// Not while the window is telling of the release that closed its panel.
+		if (window && !window.isDestroyed())
+			setImmediate(() => {
+				if (!window.isDestroyed()) window.destroy()
+			})
 	}
 
 	/** Puts a window over every panel there is, and reads the person's pointer while there is something
@@ -824,6 +1024,8 @@ export class LiveBoard {
 			return
 		}
 		if (!panels.length) this.endDrag(false)
+		// Loaded before the pointer comes, so that it is drawn when it is first stood on a panel.
+		else if (!this.closer) this.openCloser()
 		if (this.eraser?.thing && !this.there(this.eraser.thing)) this.hideEraser()
 		// Where a panel still is while it moves has a window of its own.
 		const left = [...board.replaced].filter(({ key, frame }) => {
@@ -846,6 +1048,7 @@ export class LiveBoard {
 		this.endDrag(false)
 		for (const key of [...this.controls.keys()]) this.dropControls(key, faded)
 		this.dropEraser()
+		this.dropCloser()
 		this.used = undefined
 	}
 
@@ -873,33 +1076,32 @@ export class LiveBoard {
 			if (pressed.at && !inside(cursor, pressed.at)) this.pressed?.(false)
 			return
 		}
+		const closer = this.closer
+		if (closer?.pressed) {
+			if (closer.at && !inside(cursor, closer.at)) this.pressed?.(false)
+			return
+		}
 		const local = { x: cursor.x - board.origin.x, y: cursor.y - board.origin.y }
-		// The panel drawn last lies on top.
-		const over = [...board.items]
-			.reverse()
-			.find(([, item]) => item.place.kind === 'platter' && inside(local, this.rect(item)))
-		this.showClose(over && this.controls.get(over[0]))
+		// By the close button that is up it stays, also beyond its panel, where a part of it stands.
+		const kept = !!closer?.at && inside(cursor, grown(closer.at, MARK_REACH))
+		if (!kept) {
+			// The panel drawn last lies on top.
+			const over = [...board.items]
+				.reverse()
+				.find(([, item]) => item.place.kind === 'platter' && inside(local, this.rect(item)))
+			this.showClose(over && this.controls.get(over[0]))
+		}
+		// On the close button no other button comes to lie over it.
+		if (closer?.at && inside(cursor, closer.at) && !(eraser?.at && inside(cursor, eraser.at)))
+			return this.hideEraser()
 		this.followDrawings(board, cursor)
 	}
 
-	/** Draws the close button of one panel and no other. A style, as the page runs no script. */
+	/** Shows the close button of one panel and no other. */
 	private showClose(next?: Controls) {
-		const last = this.hovered
-		if (last === next) return
+		if (this.hovered === next) return
 		this.hovered = next
-		const shown = last?.shown
-		if (last && shown) {
-			last.shown = undefined
-			void shown
-				.then(async (style) => {
-					if (style) await last.window.webContents.removeInsertedCSS(style)
-				})
-				.catch(() => {})
-		}
-		if (!next) return
-		next.shown = Promise.resolve()
-			.then(() => next.window.webContents.insertCSS('i{visibility:visible}'))
-			.catch(() => undefined)
+		this.placeCloser()
 	}
 
 	/** False where the panel is on the screen and no window can take its presses. */
@@ -916,17 +1118,18 @@ export class LiveBoard {
 		if (width <= 0 || height <= 0) {
 			// The window a panel is dragged by gets the release too, wherever it is made: it stays until then.
 			if (this.drag?.key !== key) this.dropControls(key)
+			else if (this.hovered?.key === key) this.placeCloser()
 			return true
 		}
 		const controls = this.controls.get(key) ?? this.openControls(key, panel)
 		if (!controls || controls.window.isDestroyed()) return false
 		const bounds = { x: board.origin.x + left, y: board.origin.y + top, width, height }
-		const at = controls.at
-		if (at && at.x === bounds.x && at.y === bounds.y && at.width === width && at.height === height)
-			return true
-		controls.at = bounds
-		controls.window.setBounds(bounds)
-		if (!controls.window.isVisible()) controls.window.showInactive()
+		if (!controls.at || !sameRect(controls.at, bounds)) {
+			controls.at = bounds
+			controls.window.setBounds(bounds)
+			if (!controls.window.isVisible()) controls.window.showInactive()
+		}
+		if (this.hovered === controls) this.placeCloser()
 		return true
 	}
 
@@ -935,7 +1138,10 @@ export class LiveBoard {
 		const controls = this.controls.get(key)
 		if (!controls) return
 		this.controls.delete(key)
-		if (this.hovered === controls) this.hovered = undefined
+		if (this.hovered === controls) {
+			this.hovered = undefined
+			this.hideCloser()
+		}
 		if (controls.pressed) this.pressed?.(false)
 		controls.pressed = undefined
 		const { window } = controls
@@ -979,7 +1185,7 @@ export class LiveBoard {
 		window.webContents.on('input-event', (_event, input) => {
 			if (this.controls.get(key) !== controls) return
 			if (input.type === 'mouseDown') {
-				const { x, y, button } = input as Electron.MouseInputEvent
+				const { button } = input as Electron.MouseInputEvent
 				// A release that was never seen ends here.
 				this.endDrag(false)
 				this.pressed?.(true)
@@ -988,19 +1194,13 @@ export class LiveBoard {
 				if (button !== 'left' || !controls.at) return
 				// Where a panel only still is, the press is taken and does nothing.
 				if (panel !== key) return
-				// A button that is not drawn yet cannot have been aimed at.
-				controls.pressed =
-					this.hovered === controls && inside({ x, y }, closeIn(controls.at)) ? 'close' : 'handle'
-				if (controls.pressed === 'handle') this.startDrag(key)
+				controls.pressed = 'handle'
+				this.startDrag(key)
 			} else if (input.type === 'mouseUp') {
 				this.pressed?.(false)
 				const pressed = controls.pressed
 				controls.pressed = undefined
-				if (pressed === 'handle') return this.endDrag(true)
-				const { x, y } = input as Electron.MouseInputEvent
-				// Let go off the button, nothing happens, as with any button.
-				if (pressed === 'close' && controls.at && inside({ x, y }, closeIn(controls.at)))
-					this.changed?.({ kind: 'closed', keys: this.close(key) })
+				if (pressed === 'handle') this.endDrag(true)
 			}
 		})
 		void window.loadURL(page(CONTROLS_PAGE)).catch(() => {
@@ -1103,6 +1303,7 @@ export class LiveBoard {
 				y,
 				width,
 				height,
+				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 				webPreferences: webPreferences(),
 			})
 		} catch {
@@ -1122,6 +1323,7 @@ export class LiveBoard {
 			display: display.id,
 			origin: { x, y },
 			size: { width, height },
+			usable: display.workArea ?? display.bounds,
 			ready,
 			closing,
 			drawings: new Map(),
@@ -1162,14 +1364,6 @@ function rectOf(value: unknown): Rect | undefined {
 	if (!Array.isArray(value) || value.length !== 4 || !value.every(Number.isFinite)) return
 	const [x, y, width, height] = value as [number, number, number, number]
 	return width > 0 || height > 0 ? { x, y, width, height } : undefined
-}
-
-/** The close button inside a controls' window of this size, as its page draws it: with its margin
- * where there is room, and smaller in a window smaller than itself. */
-function closeIn(size: { readonly width: number; readonly height: number }): Rect {
-	const side = Math.min(CONTROL_SIZE, size.width, size.height)
-	const from = (room: number) => Math.max(0, Math.min(CONTROL_INSET, room - CONTROL_SIZE))
-	return { x: from(size.width), y: from(size.height), width: side, height: side }
 }
 
 /**

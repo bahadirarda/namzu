@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
 import type { ControlBarApi } from '../shared/control-bar.js'
 import { LiveInputNotSent } from '../shared/expected-host-answer.js'
+import { ControlBarVoice } from './control-bar-voice.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
@@ -156,6 +157,91 @@ it('accepts one allowlisted voice health stage only from a visible authorized sh
 	panel.shared.signaled = false
 	report(event, 'input')
 	expect(voiceHealth).toHaveBeenCalledTimes(2)
+})
+
+/** The bar with its real dictation over a stand-in for the downloaded model, and no voice yet. */
+function localVoiceBar(installation: 'ready' | 'missing') {
+	const rememberVoiceSource = vi.fn()
+	const openMicrophoneSettings = vi.fn()
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		continuous: () => true,
+		rememberVoiceSource,
+		openMicrophoneSettings,
+	} as unknown as ConstructorParameters<typeof ControlBar>[0])
+	const senderFrame = { url: 'file:///app/control-bar.html' }
+	const sender = { mainFrame: senderFrame }
+	const stream = {
+		feed: async () => ({ detected: false, segments: [] }),
+		flush: async () => ({ detected: false, segments: [] }),
+		close: () => {},
+	}
+	const voice = new ControlBarVoice({
+		service: {
+			state: async () => ({ installation }),
+			openVad: async () => stream,
+			transcribe: async () => '',
+		},
+		failed: vi.fn(),
+		transcript: vi.fn(),
+	})
+	Object.assign(bar, {
+		panel: {
+			window: {
+				isDestroyed: () => false,
+				isVisible: () => true,
+				isFocused: () => true,
+				webContents: sender,
+			},
+			session: { state: { running: false }, prepare: vi.fn() },
+			dictation: new DictationGate(),
+			visible: true,
+			voice,
+		},
+	})
+	const event = { sender, senderFrame }
+	return {
+		bar,
+		voice,
+		rememberVoiceSource,
+		openMicrophoneSettings,
+		start: () => handlers.get('control-bar:voice-start')!(event, true),
+		listening: () => listeners.get('control-bar:voice-listening')!(event),
+		settings: () => listeners.get('control-bar:microphone-settings')!(event),
+	}
+}
+
+it('keeps "on this device" as the choice only once its microphone listens', async () => {
+	const missing = localVoiceBar('missing')
+	await expect(missing.start()).resolves.toEqual({
+		problem: 'Download voice input in Settings → Desktop app to use the microphone.',
+	})
+	missing.listening()
+	expect(missing.rememberVoiceSource).not.toHaveBeenCalled()
+
+	const ready = localVoiceBar('ready')
+	await expect(ready.start()).resolves.toEqual({ value: undefined })
+	// The recognizer runs; the page has yet to open its microphone, which may be refused.
+	expect(ready.rememberVoiceSource).not.toHaveBeenCalled()
+	ready.listening()
+	expect(ready.rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('local')
+	ready.voice.cancel()
+})
+
+it('keeps the subscription as the choice once the page says its microphone listens', () => {
+	const { bar, rememberVoiceSource, listening } = localVoiceBar('missing')
+	listening()
+	expect(rememberVoiceSource).not.toHaveBeenCalled()
+	Object.assign((bar as unknown as { panel: object }).panel, { plan: { connected: true } })
+	listening()
+	expect(rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('plan')
+})
+
+it('opens the system’s microphone page only when the bar asks for it', () => {
+	const bar = localVoiceBar('ready')
+	expect(bar.openMicrophoneSettings).not.toHaveBeenCalled()
+	bar.settings()
+	expect(bar.openMicrophoneSettings).toHaveBeenCalledOnce()
 })
 
 function planVoiceBar() {
@@ -1790,12 +1876,12 @@ describe('screen and microphone on a private panel', () => {
 			if (!verified) {
 				// The peer learns that nothing was pressed, once, instead of guessing.
 				// Never told as done, and each command once: an approved step that is not confirmed is
-				// an interruption, which the peer does not send again unless asked.
+				// failed with what to look at, and is not said to be the person's doing.
 				expect(receipts().slice(1)).toHaveLength(2)
 				expect(receipts().slice(1)).toEqual(
 					expect.arrayContaining([
-						answered('press', 'interrupted', 'user_input'),
-						answered('name', 'interrupted', 'user_input'),
+						answered('press', 'failed', 'execution_failed'),
+						answered('name', 'failed', 'execution_failed'),
 					]),
 				)
 				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
@@ -2327,7 +2413,7 @@ describe('screen and microphone on a private panel', () => {
 		['the helper refused after the preview', 'focus_timeout'],
 		['the receipt changed after the preview', 'after_press'],
 	])(
-		'never clicks a draft point again once its press was shown, and answers it only as interrupted: %s',
+		'never clicks a draft point again once its press was shown, and answers it as one to look at: %s',
 		async (_, check) => {
 			const { start, wire, focus, computerLiveInput, screenIssue, event } = focusSetup()
 			focus.mockImplementationOnce(async ({ preview }) => {
@@ -2344,7 +2430,9 @@ describe('screen and microphone on a private panel', () => {
 			expect(screenIssue).toHaveBeenCalledWith(`voiceDraftCheck.${check}`)
 			expect(screenIssue).toHaveBeenCalledWith('voiceDraftPressUncertain')
 			expect(screenIssue).toHaveBeenCalledWith('voiceDraftUnanswered')
-			// Not done and not failed, either of which could be sent again: interrupted.
+			// The press may have gone out: the answer says to look before doing it again.
+			const unseen =
+				'It may or may not have happened: check the next picture before you do it again.'
 			expect(
 				event.sender.send.mock.calls.filter(
 					([channel]) => channel === 'control-bar:screen-click-result',
@@ -2352,7 +2440,14 @@ describe('screen and microphone on a private panel', () => {
 			).toEqual([
 				[
 					'control-bar:screen-click-result',
-					{ sessionId: 'private', commandId: 'c', status: 'interrupted', code: 'user_input' },
+					{
+						sessionId: 'private',
+						commandId: 'c',
+						status: 'failed',
+						code: 'execution_failed',
+						output: unseen,
+						reason: unseen,
+					},
 				],
 			])
 			expect(JSON.stringify(screenIssue.mock.calls)).not.toContain('private')

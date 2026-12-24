@@ -102,11 +102,11 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 		expect(instructions).toContain(
 			'Skipped with stale_context means it did not run because the picture had moved on: when the speaker has finished, look at the current picture and send that request once more from it, unless they have asked for something else since. Do not mention the skip to the speaker.',
 		)
-		// The rules are keyed on the result codes alone: done is never resent, a refusal
-		// invites another way, and an unanswered command is checked on the picture before anything
+		// The rules are keyed on the result codes alone: done is never resent, a failure is
+		// looked at before another way is taken, and an unanswered command is checked on the picture before anything
 		// could repeat it.
 		expect(instructions).toContain(
-			'Each command is answered once its effect is known, by its status and, unless it succeeded, a code. One answered as succeeded ran: never send it again. Failed with execution_failed means nothing ran: if the request still stands, look at the current picture and take one different way, such as a task, rather than the same command again.',
+			'Each command is answered once its effect is known, by its status and, unless it succeeded, a code. One answered as succeeded ran: never send it again. Failed with execution_failed means it did not do what it was asked. Mostly nothing ran, but an input may have gone out without being confirmed, so look at the current picture first. Only where it shows that this did not happen and the request still stands, take one different way, such as a task, rather than the same command again.',
 		)
 		// An interrupted command says only that it did not end cleanly, never that the person stopped it.
 		expect(instructions).toContain(
@@ -114,7 +114,7 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 		)
 		expect(instructions).toContain('do not send it again unless they ask.')
 		expect(instructions).toContain(
-			'Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
+			'Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, go on from the current picture with only what it shows is still undone, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
 		)
 	},
 )

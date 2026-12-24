@@ -141,6 +141,14 @@
 .browser-options-row:disabled {
 	color: var(--muted-foreground);
 }
+/* Forced colours flatten the fill that marks the focused row; the system's own colour stands in. */
+@media (forced-colors: active) {
+	.browser-options-row:focus-visible,
+	.conversation-actions-popup[data-browser-keys] .conversation-actions-item[data-highlighted] {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+}
 .browser-options-note {
 	margin: 0;
 	padding: 4px var(--menu-text-inset);
@@ -170,6 +178,18 @@
 }
 .browser-empty p {
 	margin: 0;
+}
+/* A host name can be long with no place to break. */
+.browser-error p {
+	max-width: min(100%, 440px);
+	overflow-wrap: anywhere;
+}
+.browser-error-title {
+	color: var(--foreground);
+	font-weight: 600;
+}
+.browser-error-code {
+	font-size: var(--text-caption);
 }
 
 /* The mark of a tab Namzu opened: a small dot; it breathes while a call is on the page. */
@@ -217,4 +237,50 @@
 }
 .browser-agent-bar[data-control="person"] .agent-mark {
 	background: var(--muted-foreground);
+}
+
+.browser-favicon {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	object-fit: contain;
+}
+.browser-sound {
+	display: inline-flex;
+	flex: none;
+	color: var(--muted-foreground);
+}
+.browser-sound svg {
+	width: 12px;
+	height: 12px;
+}
+/* Many files at once scroll here, so the page under the list keeps its room. */
+.browser-downloads {
+	flex: 0 1 auto;
+	min-height: 0;
+	max-height: 10.5rem;
+	overflow-y: auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.browser-download {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px 4px 12px;
+	border-bottom: 1px solid var(--border);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.browser-download-words {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.browser-download[data-state="failed"] .browser-download-words {
+	color: var(--error);
 }

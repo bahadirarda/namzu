@@ -22,6 +22,9 @@ import type {
 /** A menu or tray row that no window took in this long is dropped, so it never acts later by itself. */
 export const MENU_COMMAND_KEPT_MS = 60_000
 
+/** How long a press of the voice shortcut waits for a window: it never opens a microphone later. */
+export const VOICE_PRESS_KEPT_MS = 10_000
+
 /** The longest Quick Entry text Namzu starts a conversation from: what the message box holds. */
 export const QUICK_ENTRY_MAX_LENGTH = 50_000
 
@@ -137,7 +140,7 @@ export type PendingSettings = Pick<
  */
 export class PendingQueue {
 	private lines: (string | QuickEntryItem)[] = []
-	private voice = false
+	private voice: number | undefined
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
 	private settings: (PendingSettings & { at: number }) | undefined
@@ -161,7 +164,11 @@ export class PendingQueue {
 
 	/** That window closed: the next to ask takes what waited for it and what it still had. */
 	release(windowId: string): boolean {
-		if (this.owner === windowId) this.owner = undefined
+		if (this.owner === windowId) {
+			this.owner = undefined
+			// The press was for this window: another does not start listening for it.
+			this.voice = undefined
+		}
 		return this.leave(windowId)
 	}
 
@@ -197,8 +204,8 @@ export class PendingQueue {
 		return this.lines.length > 0 || this.held.size > 0 || this.unsent.length > 0
 	}
 
-	addVoice(): void {
-		this.voice = true
+	addVoice(now = Date.now()): void {
+		this.voice = now
 	}
 
 	addComputerUse(): void {
@@ -231,13 +238,13 @@ export class PendingQueue {
 			...(at !== undefined && now - at < MENU_COMMAND_KEPT_MS ? { settings } : {}),
 			...(commands.length ? { commands } : {}),
 			quickEntries: this.lines,
-			voice: this.voice,
+			voice: this.voice !== undefined && now - this.voice < VOICE_PRESS_KEPT_MS,
 			...(this.computerUse ? { computerUse: true as const } : {}),
 			...(this.unsent.length ? { unsent: this.unsent } : {}),
 		}
 		this.unsent = []
 		this.lines = []
-		this.voice = false
+		this.voice = undefined
 		this.computerUse = false
 		this.commands = []
 		this.settings = undefined

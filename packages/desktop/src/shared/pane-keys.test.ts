@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isTerminalAppChord } from '../renderer/terminal-keys.js'
-import { paneChord, paneFocusChord } from './pane-keys.js'
+import { browserChord, paneChord, paneFocusChord } from './pane-keys.js'
 
 const key = (over: Partial<Parameters<typeof paneChord>[0]>) => ({
 	key: '',
@@ -71,5 +71,46 @@ describe('pane focus chords', () => {
 			paneFocusChord({ ...chord, getModifierState: (name) => name === 'AltGraph' }, false),
 		).toBeUndefined()
 		expect(paneFocusChord(key({ code: 'KeyJ' }), false)).toBeUndefined()
+	})
+})
+
+describe('the keys of the Browser pane', () => {
+	const on = (over: Partial<Parameters<typeof browserChord>[0]>, mac = true) =>
+		browserChord(key(over), mac)
+
+	it('reads the address, tab and reload keys', () => {
+		expect(on({ metaKey: true, key: 'l', code: 'KeyL' })).toEqual({ do: 'address' })
+		expect(on({ metaKey: true, key: 't', code: 'KeyT' })).toEqual({ do: 'new-tab' })
+		expect(on({ metaKey: true, key: 'w', code: 'KeyW' })).toEqual({ do: 'close' })
+		expect(on({ metaKey: true, shiftKey: true, key: 't', code: 'KeyT' })).toEqual({
+			do: 'reopen',
+		})
+		expect(on({ metaKey: true, key: 'r', code: 'KeyR' })).toEqual({ do: 'reload' })
+		expect(on({ metaKey: true, shiftKey: true, key: 'r', code: 'KeyR' })).toEqual({
+			do: 'hard-reload',
+		})
+		expect(on({ key: 'F5', code: 'F5' }, false)).toEqual({ do: 'reload' })
+		expect(on({ ctrlKey: true, key: 'r', code: 'KeyR' }, false)).toEqual({ do: 'reload' })
+		// The strip is reordered by dragging; the window's move-tab keys stay the window's.
+		expect(
+			on({ ctrlKey: true, shiftKey: true, key: 'PageUp', code: 'PageUp' }, false),
+		).toBeUndefined()
+		expect(on({ ctrlKey: true, key: 'Tab', code: 'Tab' })).toEqual({ do: 'next' })
+		expect(on({ ctrlKey: true, shiftKey: true, key: 'Tab', code: 'Tab' })).toEqual({
+			do: 'previous',
+		})
+		expect(on({ metaKey: true, key: '3', code: 'Digit3' })).toEqual({ do: 'select', number: 3 })
+	})
+
+	it('leaves typing alone and follows the keys the person chose', () => {
+		expect(on({ key: 'l', code: 'KeyL' })).toBeUndefined()
+		expect(on({ metaKey: true, key: 'k', code: 'KeyK' })).toBeUndefined()
+		const chosen = { 'browser-address': 'Super+G' }
+		expect(browserChord(key({ metaKey: true, key: 'g', code: 'KeyG' }), true, chosen)).toEqual({
+			do: 'address',
+		})
+		expect(
+			browserChord(key({ metaKey: true, key: 'l', code: 'KeyL' }), true, chosen),
+		).toBeUndefined()
 	})
 })

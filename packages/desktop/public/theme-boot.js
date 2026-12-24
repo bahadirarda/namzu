@@ -39,9 +39,10 @@ try {
 		root.style.setProperty('--font-sans', '"' + face.slice(7).trim() + '", var(--font-sans-app)')
 	}
 } catch (error) {}
-// The rest of Settings > Appearance: text size, width, motion, drawing off-screen turns and the
-// response font. renderer/appearance-prefs.ts writes the values here (namzu.appearance-prefs) and
-// sets the same attributes; absent or unreadable means the values Namzu has always had.
+// The rest of Settings > Appearance: text size, width, motion, the drawing behind a new
+// conversation, drawing off-screen turns and the response font. renderer/appearance-prefs.ts writes
+// the values here (namzu.appearance-prefs) and sets the same attributes; absent or unreadable means
+// the values Namzu has always had.
 try {
 	var prefs = JSON.parse(readSaved('namzu.appearance-prefs') || '{}')
 	var html = document.documentElement
@@ -51,6 +52,8 @@ try {
 		html.setAttribute('data-transcript-width', prefs.transcriptWidth)
 	if (prefs.motion === 'reduce' || prefs.motion === 'full')
 		html.setAttribute('data-motion', prefs.motion)
+	if (['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'].indexOf(prefs.homeScene) !== -1)
+		html.setAttribute('data-home-scene', prefs.homeScene)
 	if (prefs.virtualizeConversations === false) html.setAttribute('data-virtualize', 'off')
 	var response = prefs.responseFont
 	var stack

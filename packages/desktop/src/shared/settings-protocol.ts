@@ -25,6 +25,8 @@ export type BrowserCookieScope = 'quit' | 'restarts' | 'conversation'
 /** Where the agent's own browser work happens: a tab of the Browser pane, or a browser window of its own. */
 export type AgentBrowserPlace = 'pane' | 'window'
 export type MotionChoice = 'system' | 'reduce' | 'full'
+/** The drawing behind a new conversation; `off` leaves it empty. */
+export type HomeScene = 'observatory' | 'snow' | 'moon' | 'sprout' | 'frost' | 'exposure' | 'off'
 /** `badge` is the count on the app icon only; `banner` is a system notification (and the count, while the icon count is on). */
 export type NoticeLevel = 'off' | 'badge' | 'banner'
 export type BannerLevel = 'off' | 'banner'
@@ -48,8 +50,6 @@ export interface DesktopSettings {
 	terminalShell: ShellChoice
 	/** Restore terminal tabs after a restart, as ended terminals showing their last screen. */
 	restoreTerminals: boolean
-	/** The person agreed to voice input once: the microphone may be opened by Namzu's own windows. */
-	voiceInputAccepted: boolean
 	/**
 	 * Scheduled tasks run in the background, even when Namzu is closed. On by default: the first task
 	 * created turns it on by itself. Turning it off on the Schedule page keeps it off.
@@ -113,6 +113,8 @@ export interface DesktopSettings {
 	transcriptWidth: TranscriptWidth
 	/** `system` follows the device's reduce-motion flag; `reduce` and `full` decide on their own. */
 	motion: MotionChoice
+	/** The drawing behind a new conversation. */
+	homeScene: HomeScene
 	/** Notices leave by themselves after a few seconds. Off, each stays until it is closed. */
 	autoDismissPopups: boolean
 	/** Conversations and the conversation list leave what is off screen undrawn. */

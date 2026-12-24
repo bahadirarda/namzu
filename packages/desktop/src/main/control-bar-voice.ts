@@ -16,7 +16,6 @@ interface ControlBarVoiceOptions {
 		state(): Promise<Pick<LocalListeningState, 'installation'>>
 		warmRecognizer?(signal: AbortSignal): Promise<void>
 	}
-	accepted(): boolean
 	failed(message: string): void
 	stopTask?(): void
 	transcript?(text: string, review: boolean): void
@@ -37,6 +36,19 @@ interface Dictation {
 	failure?: string
 }
 
+/**
+ * The voice the next press of the microphone starts again. "On this device" without its downloaded
+ * model cannot start, so it does not stand as the choice: the bar asks which voice, as before one
+ * was made. Unknown yet is left as saved.
+ */
+export function voiceSourceToStart(
+	saved: 'ask' | 'plan' | 'local' | undefined,
+	listening: LocalListeningState['installation'] | undefined,
+): 'plan' | 'local' | undefined {
+	if (saved === 'local') return listening && listening !== 'ready' ? undefined : 'local'
+	return saved === 'plan' ? 'plan' : undefined
+}
+
 /** Dictation for just the bar. Neither mode can choose or send to a chat. */
 export class ControlBarVoice {
 	private current: Dictation | undefined
@@ -46,9 +58,7 @@ export class ControlBarVoice {
 
 	get active(): boolean {
 		const run = this.current
-		return (
-			!!(run?.narration?.running || run?.session?.open) && !run.finishing && this.options.accepted()
-		)
+		return !!(run?.narration?.running || run?.session?.open) && !run.finishing
 	}
 
 	get continuous(): boolean {
@@ -70,7 +80,6 @@ export class ControlBarVoice {
 
 	async start(continuous = false): Promise<void> {
 		if (this.current) throw new ExpectedHostAnswer(messages.busy)
-		if (!this.options.accepted()) throw new ExpectedHostAnswer(messages.consent)
 		const run: Dictation = {
 			samples: 0,
 			busyThrough: 0,
@@ -86,7 +95,6 @@ export class ControlBarVoice {
 		try {
 			const state = await service.state()
 			if (this.current !== run) throw new ExpectedHostAnswer(messages.ended)
-			if (!this.options.accepted()) throw new ExpectedHostAnswer(messages.consent)
 			if (state.installation !== 'ready') throw new ExpectedHostAnswer(messages.setup)
 			if (continuous === true && !this.options.transcript)
 				throw new ExpectedHostAnswer(messages.ended)
@@ -160,7 +168,6 @@ export class ControlBarVoice {
 			onFailure: () => this.fail(run, messages.offline),
 			onUtterance: (text) => {
 				if (this.current !== run) return
-				if (!this.options.accepted()) return this.fail(run, messages.consent)
 				if (text.length > MAX_SPOKEN_MESSAGE_CHARS) return this.fail(run, messages.limit)
 				const first = run.firstSample
 				const review = this.taskRunning || first < run.busyThrough
@@ -179,10 +186,6 @@ export class ControlBarVoice {
 		const run = this.current
 		const receiver = run?.session ?? run?.narration
 		if (!run || !receiver || run.finishing) throw new ExpectedHostAnswer(messages.ended)
-		if (!this.options.accepted()) {
-			this.cancel()
-			throw new ExpectedHostAnswer(messages.consent)
-		}
 		try {
 			const chunk = readVoiceChunk(samples)
 			if (run.rate.take(chunk.length)) {
@@ -205,15 +208,10 @@ export class ControlBarVoice {
 			return ''
 		}
 		if (!run?.narration?.running || run.finishing) throw new ExpectedHostAnswer(messages.ended)
-		if (!this.options.accepted()) {
-			this.cancel()
-			throw new ExpectedHostAnswer(messages.consent)
-		}
 		run.finishing = true
 		try {
 			await run.narration.stop()
 			if (this.current !== run) throw new ExpectedHostAnswer(run.failure ?? messages.ended)
-			if (!this.options.accepted()) throw new ExpectedHostAnswer(messages.consent)
 			if (!run.text) throw new ExpectedHostAnswer(messages.silence)
 			return run.text
 		} finally {

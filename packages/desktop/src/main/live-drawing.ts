@@ -273,10 +273,28 @@ function escapeText(text: string): string {
 	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-/** What the person can act on: a platter's frame, and the point a label was placed at. In points of
+/** A platter's corner radius, never more than half a side: `scale` is the smaller of the two from
+ * the picture's pixels to the points its sides are in. */
+function platterCorner(
+	radius: number | undefined,
+	scale: number,
+	width: number,
+	height: number,
+): number {
+	return Math.max(0, Math.min((radius ?? PLATTER_RADIUS) * scale, width / 2, height / 2))
+}
+
+/** What the person can act on: a platter's frame and the radius of its corners, and the point a label was placed at. In points of
  * the display. */
 export type DrawingPlace =
-	| { readonly kind: 'platter'; x: number; y: number; width: number; height: number }
+	| {
+			readonly kind: 'platter'
+			x: number
+			y: number
+			width: number
+			height: number
+			readonly radius: number
+	  }
 	| { readonly kind: 'label'; x: number; y: number }
 
 export function drawingPlace(
@@ -290,12 +308,15 @@ export function drawingPlace(
 		return { kind: 'label', x: drawing.at[0] * sx, y: drawing.at[1] * sy }
 	if (drawing.kind !== 'platter') return
 	const { from, to } = drawing
+	const width = Math.abs(to[0] - from[0]) * sx
+	const height = Math.abs(to[1] - from[1]) * sy
 	return {
 		kind: 'platter',
 		x: Math.min(from[0], to[0]) * sx,
 		y: Math.min(from[1], to[1]) * sy,
-		width: Math.abs(to[0] - from[0]) * sx,
-		height: Math.abs(to[1] - from[1]) * sy,
+		width,
+		height,
+		radius: platterCorner(drawing.radius, Math.min(sx, sy), width, height),
 	}
 }
 
@@ -348,10 +369,7 @@ export function liveDrawingSvg(
 			const h = n(Math.abs(by - ay))
 			const frame = `x="${Math.min(ax, bx)}" y="${Math.min(ay, by)}" width="${w}" height="${h}"`
 			if (drawing.kind === 'platter') {
-				const corner = Math.max(
-					0,
-					Math.min((drawing.radius ?? PLATTER_RADIUS) * smaller, w / 2, h / 2),
-				)
+				const corner = platterCorner(drawing.radius, smaller, w, h)
 				// A material that follows the appearance, lifted from what lies under it.
 				const paint = look.fill ?? look.color ?? either('#f6f6f8', '#1e2026')
 				return `<rect ${frame} rx="${n(corner)}" ${css({ fill: paint, filter: 'drop-shadow(0 5px 16px rgba(0,0,0,.22))' })} fill-opacity=".86" stroke="#ffffff" stroke-opacity=".18"/>`

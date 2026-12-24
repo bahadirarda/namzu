@@ -832,8 +832,18 @@ export interface ProviderView {
 	auto?: { active: boolean }
 	/** Set only on a list kept from the last run: the engine has not answered yet, so no send may use it. */
 	checking?: true
-	/** Set on a live list that no longer has a provider the kept list had: what the person should be told. */
-	dropped?: { id: string; label: string; reason?: string; freeRemoved?: true }[]
+	/**
+	 * Providers seen to go since the app started and still missing. Never shown by itself: a
+	 * conversation on one of them says why it cannot send.
+	 */
+	dropped?: {
+		id: string
+		label: string
+		/** How it had been found, when the kept list said. */
+		via?: 'sign-in' | 'key' | 'local' | 'free'
+		reason?: string
+		freeRemoved?: true
+	}[]
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
@@ -1832,8 +1842,8 @@ export interface DesktopApi {
 	readonly viewState?: ViewStateBridge
 	/** Open a user-selected HTTP(S) source in the system browser. */
 	openExternal?(url: string): Promise<void>
-	/** Lets this window open a microphone to learn the devices' names, without accepting voice input. */
-	setMicrophoneNaming?(on: boolean): Promise<void>
+	/** Opens the system's page where microphone access is given; absent where it has none. */
+	openMicrophoneSettings?(): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
 	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
@@ -2670,7 +2680,8 @@ export interface DesktopApi {
 		/** `stop`: the person asked to stop the running reply first. */
 		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
-	providers(projectId: string, sessionId?: string): Promise<ProviderView>
+	/** `lookAgain` has the engine look at the computer's services anew before it answers. */
+	providers(projectId: string, sessionId?: string, lookAgain?: boolean): Promise<ProviderView>
 	modelMemory?(): Promise<ModelMemory>
 	setModelMemory?(
 		kind: 'favourites' | 'hidden',

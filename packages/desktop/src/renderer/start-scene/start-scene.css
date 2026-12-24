@@ -1,0 +1,46 @@
+/* The drawing behind a new conversation: under everything in its pane, never pressed or read. It
+   stays clear of a side pane, so it is composed round the box. */
+.start-scene {
+	position: absolute;
+	inset: 0;
+	right: var(--pane-reserved, 0px);
+	overflow: clip;
+	pointer-events: none;
+	user-select: none;
+	animation: start-scene-arrive var(--dur-base) steps(5, end);
+}
+.workspace[data-side-chat] > .start-scene {
+	right: calc(var(--pane-reserved, 0px) + var(--side-chat-width));
+}
+/* What stands in the pane's flow is painted above the drawing. */
+.workspace > .start-scene ~ :is(.topbar, .connection-error) {
+	position: relative;
+}
+/* A failure or a notice outside the first screen's column stands on its own paper. */
+.workspace > .start-scene ~ .chat-stage :is(.inline-error, [data-provider-dropped]) {
+	background: var(--background);
+}
+/* A side pane that takes the conversation's place takes the drawing's too. */
+.workspace[data-session-fill] > .start-scene,
+.workspace:is([data-pane-mode="overlay"], [data-pane-mode="maximised"]) > .start-scene {
+	visibility: hidden;
+}
+/* It arrives once; carried off with the heading by the first message, it does not arrive again. */
+.start-scene:is([data-arrived], [data-leaving]) {
+	animation: none;
+}
+@keyframes start-scene-arrive {
+	from {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .start-scene {
+		animation: none;
+	}
+}
+@media (forced-colors: active) {
+	.start-scene {
+		display: none;
+	}
+}

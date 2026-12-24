@@ -5,6 +5,7 @@ import type { MotionChoice } from '../shared/settings-protocol.js'
 import { brandName } from './brand.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 /**
  * Use the pointer's display in desktop points. A computer-frame click is relative to
@@ -123,6 +124,7 @@ function openReply(
 ) {
 	const compact = text.length > 32
 	const note = new BrowserWindow({
+		...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 		...place.bounds,
 		show: false,
 		frame: false,
@@ -157,6 +159,7 @@ function openReply(
 	}
 	try {
 		note.setAlwaysOnTop(true, 'floating')
+		if (process.platform !== 'linux') showOnEveryDesktop(note)
 		note.setIgnoreMouseEvents(true)
 		note.setContentProtection(true)
 		markProtectedByDefault(note)

@@ -51,10 +51,10 @@ export function markAnnounced(key: string): void {
 	announced.add(key)
 }
 
-/** Dismissals whose service is no longer replaced are dropped: the next expiry is news again. */
-export function pruneDismissed(
-	dismissed: readonly string[],
-	activeKey: string | undefined,
-): string[] {
-	return dismissed.filter((key) => key === activeKey)
+/**
+ * A dismissal ends when its service is on a live list again, so the next expiry is news. A
+ * conversation that merely does not show the notice says nothing about that.
+ */
+export function pruneDismissed(dismissed: readonly string[], listed: readonly string[]): string[] {
+	return dismissed.filter((key) => !listed.includes(key.split('|')[0] ?? ''))
 }

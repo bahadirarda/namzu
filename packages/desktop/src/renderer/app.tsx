@@ -41,10 +41,13 @@ import {
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
+	BROWSER_PANE_ADDRESS_EVENT,
 	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
 	PANE_FOCUS_ACTIONS,
 	type PaneFocusAction,
+	browserChord,
+	keyIsForTyping,
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -274,6 +277,7 @@ import {
 	ArrowUpIcon,
 	ChevronDownIcon,
 	FolderIcon,
+	LoaderCircleIcon,
 	PanelLeftIcon,
 	PlusIcon,
 	RefreshIcon,
@@ -319,15 +323,16 @@ import {
 	modelCatalogueDisplayCacheForApi,
 } from './model-catalogue-display-cache.js'
 import {
-	choiceGone,
+	ModelUnavailableRefusal,
+	blockedService,
 	effortToSend,
 	followsPalModel,
-	goneServiceName,
 	isUnchosen,
-	modelUnavailableText,
+	modelRefusal,
 	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
+	runUnavailableNotice,
 	staleEffort,
 } from './model-choice.js'
 import {
@@ -516,6 +521,7 @@ import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
 import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
+import { StartScene, bootHomeScene } from './start-scene/start-scene.js'
 import {
 	launchSeed,
 	rememberSidebar,
@@ -1279,18 +1285,6 @@ export function App({
 	})
 	const [providerOwner, setProviderOwner] = useState('')
 	const [homeRead, setHomeRead] = useState<ProviderView>()
-	// A provider the engine's live answer no longer has: named, so it does not just vanish from the list.
-	const providerDropNotice = providers.dropped?.length
-		? providers.dropped
-				.map((row) =>
-					row.freeRemoved
-						? 'The free models were removed. Connect a model to continue.'
-						: row.reason
-							? `${row.reason}. ${row.label} is not available until you sign in again.`
-							: `${row.label} is not available on this computer right now.`,
-				)
-				.join(' ')
-		: undefined
 	const providerKey = JSON.stringify([projectId, sessionId])
 	const providerReadOwner = useRef(providerKey)
 	providerReadOwner.current = providerKey
@@ -1594,6 +1588,11 @@ export function App({
 	// What detection of a signed-out engine reads: the cleaned original, since its sentence is the clue.
 	const rawError = errorDetails && errorDetails.text === error ? errorDetails.details : error
 	const showError = useCallback((failure: unknown, context?: string) => {
+		// The line above the box already says why: no error card over the conversation for it.
+		if (failure instanceof ModelUnavailableRefusal) {
+			notify(failure.message, { tone: 'warning' })
+			return
+		}
 		const plain = plainError(failure, context)
 		setError(plain.text)
 		setErrorDetails(plain.details ? { text: plain.text, details: plain.details } : undefined)
@@ -3231,13 +3230,24 @@ export function App({
 		readDismissed(viewState),
 	)
 	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
+	const autoRouting = resolveAutoRouting({
+		providers: activeProviders,
+		saved: savedSettings.value.autoRouting,
+		palConversation: Boolean(pal),
+		engine: permissionEngine,
+	})
 	const replacedNotice =
-		providerReady && !pal && permissionEngine === 'namzu'
+		providerReady &&
+		!savedSettings.loading &&
+		!pal &&
+		permissionEngine === 'namzu' &&
+		// Auto picks for itself: a saved model it does not use stops nothing.
+		!autoRouting.active
 			? replacedModelNotice(
 					activeProviders,
-					// Auto picks for itself: a saved model it does not use stops nothing.
-					savedSettings.value.autoRouting === true ? undefined : savedSettings.value.choice,
+					savedSettings.value.choice,
 					choice,
+					thread.messages.length > 0 || thread.running,
 				)
 			: undefined
 	const replacedShown = Boolean(
@@ -3253,28 +3263,15 @@ export function App({
 				})),
 	)
 	useEffect(() => {
-		if (!providerReady || pal || permissionEngine !== 'namzu') return
-		const pruned = pruneDismissed(replacedDismissed, replacedNotice?.key)
+		if (!providerReady) return
+		const pruned = pruneDismissed(
+			replacedDismissed,
+			activeProviders.available.map((row) => row.id),
+		)
 		if (pruned.length === replacedDismissed.length) return
 		setReplacedDismissed(pruned)
 		writeDismissed(viewState, pruned)
-	}, [providerReady, pal, permissionEngine, replacedNotice?.key, replacedDismissed])
-	const replacedKey = replacedNotice?.key
-	useEffect(() => {
-		if (!replacedKey || !replacedShown) return
-		markAnnounced(replacedKey)
-		setReplacedHere((now) =>
-			now?.key === replacedKey && now.sessionId === sessionId
-				? now
-				: { key: replacedKey, sessionId },
-		)
-	}, [replacedKey, replacedShown, sessionId])
-	const autoRouting = resolveAutoRouting({
-		providers: activeProviders,
-		saved: savedSettings.value.autoRouting,
-		palConversation: Boolean(pal),
-		engine: permissionEngine,
-	})
+	}, [providerReady, activeProviders, replacedDismissed])
 	/** The settings to save with a change: the person's Auto choice rides along unless it is being set. */
 	const keepAuto = (value: DraftSettings): DraftSettings => ({
 		...(savedSettings.value.autoRouting !== undefined
@@ -3290,14 +3287,47 @@ export function App({
 		auto: boolean,
 	): Promise<void> => {
 		if (auto && api.selectAuto) return api.selectAuto(target)
-		// The saved model's service is not on this computer's list: say so instead of asking the
-		// engine for it, and never put another in its place.
-		if (!pal && !externalHarness && choiceGone(activeProviders, route))
-			return Promise.reject(
-				new Error(`${modelUnavailableText(goneServiceName(route.provider))} Your message is kept.`),
-			)
-		return api.selectProvider(target, route.provider, route.model)
+		const select = () => api.selectProvider(target, route.provider, route.model)
+		// A model that cannot be reached is not asked of the engine, and no other is put in its place.
+		const blocked = blockedFor(route)
+		if (!blocked) return select()
+		return lookAgain(blocked).then((back) => {
+			// A scheduled run's service being back does not make another model the run's.
+			if (!back || blocked !== route.provider) throw new ModelUnavailableRefusal(activeProviders)
+			return select()
+		})
 	}
+	/** The service that keeps this conversation from sending on `route`, if one does. */
+	const blockedFor = (route: { provider: string }) =>
+		pal || externalHarness
+			? undefined
+			: blockedService(activeProviders, savedSettings.value.choice, route)
+	/**
+	 * Reads this conversation's services after the engine has looked at the computer anew: a program
+	 * started or a sign-in made outside the app is there then. True when `provider` is back.
+	 */
+	const lookAgain = async (provider: string): Promise<boolean> => {
+		if (!project) return false
+		const owner = providerKey
+		const epoch = providerGeneration.current
+		const view = await api
+			.providers(project.id, sessionId || undefined, true)
+			.catch(() => undefined)
+		if (!view || providerReadOwner.current !== owner || providerGeneration.current !== epoch)
+			return false
+		setProviders(view)
+		setProviderOwner(owner)
+		return view.available.some((row) => row.id === provider)
+	}
+	// Coming back to the app is when a program may have been started: look, while one is missing.
+	const missingService = blockedFor(choice)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the read is this conversation's.
+	useEffect(() => {
+		if (!missingService) return
+		const look = () => void lookAgain(missingService)
+		window.addEventListener('focus', look)
+		return () => window.removeEventListener('focus', look)
+	}, [missingService, providerKey, project?.id])
 	const choiceUnchosen =
 		!pal &&
 		isUnchosen({
@@ -9057,6 +9087,13 @@ export function App({
 					: words.trim() && !attached.loaded
 						? 'Still getting ready. Press Enter again in a moment.'
 						: undefined
+			// A terminal opened with words would take them out of the box to a model that cannot answer.
+			const unreachable = !wait && words.trim() && !autoRouting.active && blockedFor(choice)
+			if (unreachable) {
+				void lookAgain(unreachable)
+				notify(`${modelRefusal(activeProviders)} Your message is kept.`, { tone: 'warning' })
+				return
+			}
 			if (wait) {
 				notify(wait, { tone: 'warning' })
 				return
@@ -9096,6 +9133,15 @@ export function App({
 		const boxFiles = ownWords
 			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
 			: []
+		// Words added to the running reply stay on its model; only a new message needs the chosen one.
+		const addsToReply =
+			delivery === 'current' &&
+			thread.running &&
+			thread.liveInputSupported &&
+			boxFiles.length === 0 &&
+			!palConversation
+		const blocked = addsToReply || autoRouting.active ? undefined : blockedFor(choice)
+		const unreachable = blocked && `${modelRefusal(activeProviders)} Your message is kept.`
 		// An Enter that cannot send says why; an empty box has nothing to say.
 		const refusal =
 			!words.trim() && boxFiles.length === 0
@@ -9108,12 +9154,20 @@ export function App({
 							? 'Still getting ready. Press Enter again in a moment.'
 							: attached.isBusy(draftOwner)
 								? 'Files are still being added. Press Enter again in a moment.'
-								: !choice.provider
-									? 'Choose a model first. Your message is kept.'
-									: undefined
+								: (unreachable ??
+									(!choice.provider ? 'Choose a model first. Your message is kept.' : undefined))
+		let back = false
 		if (refusal && !loading && !restoringTabs) {
-			notify(refusal, { tone: 'warning' })
-			return
+			// The program may have been started since the list was read: one look before saying no.
+			if (blocked && refusal === unreachable) {
+				const owner = draftOwner
+				sendingRef.current.add(owner)
+				back = await lookAgain(blocked).finally(() => sendingRef.current.delete(owner))
+			}
+			if (!back || blocked !== choice.provider) {
+				notify(refusal, { tone: 'warning' })
+				return
+			}
 		}
 		if (
 			loading ||
@@ -9125,7 +9179,7 @@ export function App({
 			!choice.provider ||
 			!providerReady ||
 			// Free keyless models are offered, not a connection; the composer says what to do.
-			usableProviders(activeProviders).length === 0 ||
+			(!back && usableProviders(activeProviders).length === 0) ||
 			!attached.loaded ||
 			savedSettings.loading ||
 			harnessBusy ||
@@ -10082,7 +10136,9 @@ export function App({
 				!dictationPressed(dictationChoice, event, macPlatform)
 			)
 				return
-			if (!(event.target instanceof Element) || !event.target.closest('.composer-input')) return
+			// Every pane of a split listens: only the one the keys were pressed in answers.
+			if (!(event.target instanceof Element) || !paneRoot.current?.contains(event.target)) return
+			if (!event.target.closest('.composer-input')) return
 			event.preventDefault()
 			const { voice: controls, listening: engine, hasConversation } = voiceRef.current
 			if (controls.phase !== 'off' || micAvailable({ voice: controls, engine, hasConversation }))
@@ -10223,21 +10279,23 @@ export function App({
 	const sendRefusal = () =>
 		!choice.provider || !providerReady
 			? 'No model is connected. Connect one first.'
-			: context.current.frozen ||
-					loading ||
-					restoringTabs ||
-					!attached.loaded ||
-					savedSettings.loading ||
-					harnessBusy ||
-					sendingRef.current.has(draftOwner)
-				? 'This conversation is not ready yet. Try again in a moment.'
-				: holdsSend({
-							online,
-							providerVia: activeProviders.available.find((item) => item.id === choice.provider)
-								?.via,
-						})
-					? 'There is no connection. Try again when it is back.'
-					: undefined
+			: !autoRouting.active && blockedFor(choice)
+				? modelRefusal(activeProviders)
+				: context.current.frozen ||
+						loading ||
+						restoringTabs ||
+						!attached.loaded ||
+						savedSettings.loading ||
+						harnessBusy ||
+						sendingRef.current.has(draftOwner)
+					? 'This conversation is not ready yet. Try again in a moment.'
+					: holdsSend({
+								online,
+								providerVia: activeProviders.available.find((item) => item.id === choice.provider)
+									?.via,
+							})
+						? 'There is no connection. Try again when it is back.'
+						: undefined
 	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
 	const sendWords = async (words: string) => {
 		if (!thread.running) return retryReply(words, { again: true })
@@ -10830,6 +10888,23 @@ export function App({
 		runPaneFocus,
 	])
 
+	const focusBrowserAddress = useCallback(() => {
+		const field = paneRoot.current?.querySelector<HTMLInputElement>(
+			'.pane-tile[data-pane="browser"] .browser-address',
+		)
+		field?.focus()
+		field?.select()
+	}, [])
+	// A key pressed in a page of the Browser pane that asks for the address bar.
+	useEffect(() => {
+		const onAddress = () => {
+			if (context.current.focused && !context.current.frozen && !settingsOpenRef.current)
+				focusBrowserAddress()
+		}
+		window.addEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+		return () => window.removeEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+	}, [focusBrowserAddress])
+
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
@@ -10867,6 +10942,25 @@ export function App({
 				runPaneFocus(paneFocus, document.activeElement)
 			) {
 				event.preventDefault()
+				return
+			}
+			// With the keyboard in the Browser pane, the browser keys and the tab keys are its own.
+			const inBrowser = target?.closest('.pane-tile[data-pane="browser"], [data-browser-keys]')
+			// In a text box a letter put on a command is still a letter.
+			const chord =
+				inBrowser && !(typing && keyIsForTyping(event))
+					? browserChord(event, macPlatform, commandShortcuts)
+					: undefined
+			if (chord) {
+				event.preventDefault()
+				if (event.repeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return
+				if (chord.do !== 'address') {
+					browserActRef.current?.({ kind: 'key', chord })
+					// A tab that closes may take the focused button with it; the keyboard stays here.
+					if (chord.do !== 'new-tab' && !target?.matches('.browser-address'))
+						paneRoot.current?.querySelector<HTMLElement>('.pane-tile[data-pane="browser"]')?.focus()
+				}
+				if (chord.do === 'address' || chord.do === 'new-tab') focusBrowserAddress()
 				return
 			}
 			if (pressed('toggle-sidebar')) {
@@ -10985,6 +11079,7 @@ export function App({
 		window.addEventListener('keydown', onKey)
 		return () => window.removeEventListener('keydown', onKey)
 	}, [
+		focusBrowserAddress,
 		sideOpen,
 		detailsOpen,
 		paneLayout.maximised,
@@ -11726,6 +11821,57 @@ export function App({
 		setConnectorFocus(name)
 		openCustomize('connectors')
 	}
+	const runNotice =
+		!pal && permissionEngine === 'namzu' && !replacedNotice?.own
+			? runUnavailableNotice(activeProviders, savedSettings.value.choice)
+			: undefined
+	const boxNotice = runNotice ?? (replacedNotice && replacedShown ? replacedNotice : undefined)
+	const anotherModel = usableProviders(activeProviders).length > 0
+	/** Above the box, where the model is chosen; the error card's own sign-in speaks first. */
+	const modelNotice = boxNotice && !accountCard && (
+		<ModelReplacedNotice
+			text={boxNotice.text}
+			onSignIn={boxNotice.signIn ? () => openSettings('models', 'models') : undefined}
+			onSwitch={anotherModel ? () => setModelMenuRequest((count) => count + 1) : undefined}
+			// Said once per run of the app, and only counted as said once it is on screen.
+			shownAs={!runNotice && replacedNotice ? `${replacedNotice.key}\n${sessionId}` : undefined}
+			onShown={() => {
+				if (!replacedNotice) return
+				markAnnounced(replacedNotice.key)
+				setReplacedHere({ key: replacedNotice.key, sessionId })
+			}}
+			onDismiss={
+				runNotice || !replacedNotice || replacedNotice.own
+					? undefined
+					: () => {
+							const next = [...replacedDismissed, replacedNotice.key]
+							setReplacedDismissed(next)
+							writeDismissed(viewState, next)
+						}
+			}
+		/>
+	)
+	const toolServersNotice = serversMissingShown &&
+		stillMissing &&
+		stillMissing.length > 0 &&
+		!pal && (
+			<ToolServersNotice
+				// What Retry found holds until the next message, which reports the servers again.
+				key={`${missingKey}\n${thread.turn}`}
+				missing={stillMissing}
+				view={missingRead.view}
+				signIn={missingRead.rowActions}
+				{...(missingRead.rowActions
+					? {
+							onTest: (name: string) =>
+								missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+							onRetried: () => missingRead.reload?.(),
+						}
+					: {})}
+				onManage={openConnectors}
+				onDismiss={() => setDismissedServers(missingKey)}
+			/>
+		)
 	const plusServers: AddMenuToolServers | undefined =
 		!connectorProjectId || externalHarness || !api.mcpServers
 			? undefined
@@ -13504,47 +13650,6 @@ export function App({
 					/>
 				)}
 
-				{!error && !pal && permissionEngine === 'namzu' && activeProviders.runSignedOut && (
-					<ModelReplacedNotice
-						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => setModelMenuRequest((count) => count + 1)}
-					/>
-				)}
-				{serversMissingShown && stillMissing && stillMissing.length > 0 && !pal && (
-					<ToolServersNotice
-						// What Retry found holds until the next message, which reports the servers again.
-						key={`${missingKey}\n${thread.turn}`}
-						missing={stillMissing}
-						view={missingRead.view}
-						signIn={missingRead.rowActions}
-						{...(missingRead.rowActions
-							? {
-									onTest: (name: string) =>
-										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
-									onRetried: () => missingRead.reload?.(),
-								}
-							: {})}
-						onManage={openConnectors}
-						onDismiss={() => setDismissedServers(missingKey)}
-					/>
-				)}
-				{replacedNotice && !error && replacedShown && (
-					<ModelReplacedNotice
-						text={replacedNotice.text}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => setModelMenuRequest((count) => count + 1)}
-						onDismiss={
-							replacedNotice.own
-								? undefined
-								: () => {
-										const next = [...replacedDismissed, replacedNotice.key]
-										setReplacedDismissed(next)
-										writeDismissed(viewState, next)
-									}
-						}
-					/>
-				)}
 				{focused && (
 					<QuickEntryUnsent
 						entries={unsentQuickEntries}
@@ -13815,22 +13920,23 @@ export function App({
 							</header>
 						)}
 						<div className="conversation-lane">
-							{historyPending && (
-								<output className="notice conversation-refresh" aria-live="polite">
-									{historyDisplay?.refreshing
-										? 'Opening conversation…'
-										: 'Conversation could not be loaded.'}
-								</output>
-							)}
+							{historyPending &&
+								(historyDisplay?.refreshing ? (
+									<output className="conversation-loading" aria-live="polite">
+										<LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+										<span className="sr-only">Opening conversation…</span>
+									</output>
+								) : (
+									// The error card, when up, already says why and offers the retry.
+									!error && (
+										<output className="notice conversation-failed">
+											Conversation could not be loaded.
+										</output>
+									)
+								))}
 							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
-								<output className="notice conversation-refresh">
+								<output className="sr-only">
 									{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
-								</output>
-							)}
-							{providerDropNotice && (
-								<output className="notice" data-provider-dropped="true">
-									{providerDropNotice} Choose another model, or sign in again in Settings, under
-									Models.
 								</output>
 							)}
 							{find && find.sessionId === sessionId && (
@@ -14446,7 +14552,9 @@ export function App({
 											}
 										: undefined
 								}
+								noticeSlot={toolServersNotice || undefined}
 								topSlot={
+									modelNotice ||
 									homeNotice ||
 									(emptyStage && offlineLine) ||
 									subagentChip ||
@@ -14455,6 +14563,7 @@ export function App({
 									scheduledDock ||
 									editBar ? (
 										<>
+											{modelNotice}
 											{homeNotice}
 											{emptyStage && offlineLine}
 											{editBar}
@@ -14579,6 +14688,17 @@ export function App({
 								onQueue={() => void act(() => send('queue'))}
 								onStop={() => stopReply(draftOwner)}
 								stoppable={sendingHere}
+							/>
+							{/* After the composer: a first message takes the drawing with the heading first. */}
+							<StartScene
+								pane={paneRoot}
+								// Before main answers, what it handed this page at the launch says which.
+								scene={
+									desktopSettings.settings?.homeScene ?? seed?.settings.homeScene ?? bootHomeScene()
+								}
+								shown={emptyStage && !pageOpen && !palsPage && !computerPage && !newProjectOpen}
+								held={!focused || frozen}
+								covered={settingsOpen || paneHidesChat}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">

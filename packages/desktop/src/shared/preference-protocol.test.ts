@@ -44,7 +44,6 @@ describe('the engine asking for a preference change', () => {
 			'autoDownloadUpdates',
 			'hardwareAcceleration',
 			'terminalShell',
-			'voiceInputAccepted',
 			'quickEntryShortcut',
 			'autoOpenFiles',
 		])

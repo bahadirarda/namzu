@@ -51,8 +51,13 @@ const panel: ControlBarApi = {
 	answer: (id, choice) => call('answer', id, choice),
 	settings: () => ipcRenderer.send('control-bar:settings'),
 	history: () => ipcRenderer.send('control-bar:history'),
+	// The two systems with a page for it.
+	...(process.platform === 'darwin' || process.platform === 'win32'
+		? { microphoneSettings: () => ipcRenderer.send('control-bar:microphone-settings') }
+		: {}),
 	voiceAskTaken: (id) => ipcRenderer.send('control-bar:voice-ask-taken', id),
 	voiceShareDeclined: () => ipcRenderer.send('control-bar:voice-share-declined'),
+	voiceListening: () => ipcRenderer.send('control-bar:voice-listening'),
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),
 	onPlanProgress: (listener) => listen('control-bar:plan-progress', listener),

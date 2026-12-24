@@ -31,6 +31,8 @@ interface LiveHost {
 	sameTarget(): boolean
 	busy(): boolean
 	reviewing(): boolean
+	/** Settles once no words of this session's voice are going out. Nothing where none are. */
+	textOut?(): Promise<void> | undefined
 	run(task: string, point?: LiveScreenPoint): Promise<void>
 	halt(): void
 	expired(): void
@@ -158,6 +160,10 @@ export function namedRoute(start: unknown, app: unknown, steps: unknown) {
 		return task
 }
 
+/** What the model is told of a task that ended with no result and was not stopped by the person. */
+const UNFINISHED =
+	'The task did not finish. Some of it may have happened: check the next picture before you do it again.'
+
 interface Navigation {
 	/** Absent until a launch has yielded a verified foreground name. */
 	app?: string
@@ -176,6 +182,8 @@ export class LiveScreenSession {
 	/** Of the task at hand. */
 	private asked: Asked = { at: 0, begunAt: 0 }
 	private running = false
+	/** The task is taken but not handed over: words are still going out. */
+	private holding = false
 	private closed = false
 	private revision = 0
 	private path?: Navigation
@@ -228,6 +236,25 @@ export class LiveScreenSession {
 			return false
 		const plan = navigation(task)
 		if (plan && (point || (!this.host.navigation && plan.labels.length > 1))) return false
+		// Nothing of a task still waiting for the words going out has started: a correction takes its
+		// place, and that of one queued behind it.
+		if (this.holding && replace) {
+			const queued = this.next
+			this.next = undefined
+			if (queued) this.withdraw(queued)
+			const held = this.path?.command ?? this.command
+			this.finishNavigation(false, true)
+			if (this.click) this.tell({ ...this.click, status: 'skipped', code: 'stale_context' })
+			if (held) this.never(held)
+			const route = plan && this.host.navigation ? plan : undefined
+			this.asked = asked
+			void this.begin(
+				route ? this.start(route, command) : task,
+				point,
+				route ? undefined : command,
+			).catch(() => undefined)
+			return true
+		}
 		if (this.running) {
 			// The task may already have ended while its terminal receipt waits for
 			// host idle. Stopping now would discard that receipt, not cancel work.
@@ -251,7 +278,7 @@ export class LiveScreenSession {
 			if (replace || this.path?.remaining.length) this.finishNavigation(false)
 			// What waited in the slot never ran. A correction withdrew it; otherwise its time passed.
 			if (expiredPending) this.withdraw(expiredPending)
-			else if (pending?.command) this.cut(pending.command)
+			else if (pending?.command) this.never(pending.command)
 			this.next = {
 				task,
 				named: !!plan && this.host.navigation,
@@ -336,6 +363,16 @@ export class LiveScreenSession {
 		// run() paints running synchronously. Its promise acknowledges dispatch,
 		// never completion or success. Only the private host can settle this turn.
 		const token = ++this.revision
+		// Words still going out are finished first: a task's turn takes the computer over, which would
+		// leave them halfway.
+		const words = this.host.textOut?.()
+		this.holding = !!words
+		if (words) {
+			await words
+			// Stopped, or another task took its place, while it waited.
+			if (this.revision !== token) return
+			this.holding = false
+		}
 		try {
 			await (point ? this.host.run(task, point) : this.host.run(task))
 		} catch (error) {
@@ -355,7 +392,7 @@ export class LiveScreenSession {
 
 	/** Called by the host on task completion, including cancellation and failure. */
 	settled(outcome: TaskOutcome, activatedApp?: string) {
-		if (!this.running || this.host.busy()) return
+		if (!this.running || this.holding || this.host.busy()) return
 		const located = this.located
 		this.running = false
 		this.located = false
@@ -410,11 +447,14 @@ export class LiveScreenSession {
 		// The text command is answered the same way, and an app it opened counts as done. A route
 		// answers once it completes, or as failed when its very first step was refused.
 		const done = status ?? (outcome === 'activated' && !path ? 'succeeded' : undefined)
+		// A task the person stopped, as by Escape that the engine read, is interrupted by them. A
+		// correction of this session's own is not that.
+		const byPerson = cancelled || (outcome === 'cancelled' && !next?.replace)
 		if (command && done) this.answer(command, done)
-		else if (command && !outdated) this.cut(command)
-		// What may have run only in part is an interruption, which is not sent again unasked.
+		else if (command && !outdated) this.cut(command, byPerson)
+		// What may have run only in part is never said to be unrun.
 		if (click && !status && !outdated) {
-			if (outcome !== 'activated') this.cut(click)
+			if (outcome !== 'activated') this.cut(click, byPerson)
 			else if (this.host.sameTarget()) this.tell({ ...click, status: 'succeeded' })
 		}
 		if (path?.first && outcome === 'refused' && path.command) {
@@ -444,7 +484,7 @@ export class LiveScreenSession {
 						this.host.reviewing() ||
 						this.host.busy()
 					) {
-						this.finishNavigation(false)
+						this.finishNavigation(false, false, byPerson)
 						return this.host.expired()
 					}
 					const [label, ...remaining] = path.remaining
@@ -459,7 +499,7 @@ export class LiveScreenSession {
 				})
 				return
 			}
-			this.finishNavigation(verified)
+			this.finishNavigation(verified, false, byPerson)
 		}
 		if (!next) return
 		// Keep the slot revocable through handoff. A pause, permission prompt
@@ -490,8 +530,8 @@ export class LiveScreenSession {
 			if ((outcome === 'cancelled' || cancelled) && !next.replace) {
 				const queued = next.point
 				if (queued?.clickId && !queued.following)
-					this.cut({ sessionId: queued.screenId, commandId: queued.clickId })
-				if (next.command) this.cut(next.command)
+					this.cut({ sessionId: queued.screenId, commandId: queued.clickId }, true)
+				if (next.command) this.cut(next.command, true)
 				return this.host.expired()
 			}
 			// It was asked for on its own: where it cannot go on, the person is told, not only the model.
@@ -516,14 +556,14 @@ export class LiveScreenSession {
 		}
 	}
 
-	private finishNavigation(complete: boolean, silent = false) {
+	private finishNavigation(complete: boolean, silent = false, byPerson = false) {
 		const path = this.path
 		if (!path) return
 		this.path = undefined
 		this.stage(complete ? 'complete' : 'stopped')
 		if (!path.command || silent) return
 		if (complete) this.answer(path.command, 'succeeded')
-		else this.cut(path.command)
+		else this.cut(path.command, byPerson)
 	}
 
 	/** A queued request that never started. */
@@ -540,11 +580,22 @@ export class LiveScreenSession {
 		this.tell({ sessionId, commandId, status: 'skipped', code: 'stale_context' })
 	}
 
-	/** Stopped, or ended with no result: it may have run in part, so it is answered as interrupted,
-	 * which the model does not send again unless asked. */
-	private cut({ sessionId, commandId }: TextCommand) {
+	/** Stopped, or ended with no result: it may have run in part, so it is never said to be unrun.
+	 * Interrupted only where the person stopped it; otherwise failed, with what to look at. */
+	private cut({ sessionId, commandId }: TextCommand, byPerson = false) {
 		if (this.closed || !this.host.sameTarget()) return
-		this.tell({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
+		this.tell(
+			byPerson
+				? { sessionId, commandId, status: 'interrupted', code: 'user_input' }
+				: {
+						sessionId,
+						commandId,
+						status: 'failed',
+						code: 'execution_failed',
+						output: UNFINISHED,
+						reason: UNFINISHED,
+					},
+		)
 	}
 
 	/** A command answered here is not answered again by an Escape read a moment later. */
@@ -555,8 +606,8 @@ export class LiveScreenSession {
 
 	/** One result for the text command, only while the same screen is shared. A refused step is
 	 * failed with execution_failed: nothing went out, so another way is safe to try. A command one of
-	 * whose inputs went out before its task (`inputSent`) is answered as interrupted instead. Only a
-	 * step that ran has a clock. */
+	 * whose inputs went out before its task (`inputSent`) is failed too, and says so. Only a step
+	 * that ran has a clock. */
 	private answer(command: TextCommand, status: 'succeeded' | 'failed') {
 		if (this.closed || !this.host.sameTarget()) return
 		if (status === 'failed' && command.inputSent) return this.cut(command)
@@ -641,8 +692,9 @@ export class LiveScreenSession {
 	}
 
 	/** `silent` when the caller answers the commands itself, or nobody is left to hear. */
-	private reset(silent = false) {
-		const { click, command } = this
+	private reset(silent = false, byPerson = false) {
+		const { click, command, holding } = this
+		this.holding = false
 		this.revision++
 		this.located = false
 		this.click = undefined
@@ -650,22 +702,37 @@ export class LiveScreenSession {
 		this.running = false
 		const next = this.next
 		this.next = undefined
+		// One that was never handed over did nothing, unless the person stopped it.
+		const unstarted = holding && !byPerson
 		if (!silent) {
-			if (click) this.cut(click)
-			if (command) this.cut(command)
-			// The queued one never ran, but what stopped this asks for nothing again.
+			if (unstarted) {
+				const own = command ?? this.path?.command
+				if (click) this.tell({ ...click, status: 'skipped', code: 'stale_context' })
+				if (own) this.never(own)
+			} else {
+				if (click) this.cut(click, byPerson)
+				if (command) this.cut(command, byPerson)
+			}
+			// The queued one never ran: stopped by the person it is not asked for again, and otherwise
+			// it is stale.
 			const queued = next?.point
-			if (queued?.clickId && !queued.following)
-				this.cut({ sessionId: queued.screenId, commandId: queued.clickId })
-			if (next?.command) this.cut(next.command)
+			if (queued?.clickId && !queued.following) {
+				const click = { sessionId: queued.screenId, commandId: queued.clickId }
+				if (byPerson) this.cut(click, true)
+				else if (!this.closed && this.host.sameTarget())
+					this.tell({ ...click, status: 'skipped', code: 'stale_context' })
+			}
+			if (next?.command && byPerson) this.cut(next.command, true)
+			else if (next?.command) this.never(next.command)
 		}
-		this.finishNavigation(false, silent)
+		this.finishNavigation(false, silent || unstarted, byPerson)
 		this.wakeIdle()
 	}
 
-	interrupt(silent = false) {
+	/** `byPerson`: they stopped it, as by Stop or by saying so. */
+	interrupt(silent = false, byPerson = false) {
 		const owned = this.running
-		this.reset(silent)
+		this.reset(silent, byPerson)
 		if (owned && this.host.busy()) this.host.halt()
 	}
 
