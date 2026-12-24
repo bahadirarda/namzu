@@ -326,6 +326,12 @@ export async function dispose(world, { failed = false, allow } = {}) {
 	if (logError) console.error(logError.message);
 }
 
+/** Whether the world's settings turn a project's own chat off (`coordinator.enabled: false`). */
+function projectChatOff(world) {
+	const file = join(world.home, "config.yaml");
+	return existsSync(file) && /^coordinator:\n[ \t]+enabled: false$/m.test(readFileSync(file, "utf8"));
+}
+
 /** Open the stubbed project through the real "Add new project" menu. */
 export async function openProject(world) {
 	const { page } = world;
@@ -341,6 +347,11 @@ export async function openProject(world) {
 	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(consent).toBeVisible({ timeout: 30000 });
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
+	// A new project's home is drawn, and its box takes words, while the project connects; the screen
+	// then moves onto the project's own chat, and words typed before that stay behind. Wait for the
+	// chat, unless the world's settings turn it off.
+	if (!projectChatOff(world))
+		await expect(page.locator("[data-project-welcome]")).toBeVisible({ timeout: 60000 });
 	// Typing starts only once the box accepts it: the app holds sending while the project's first
 	// conversation is made.
 	await expect(
