@@ -9,7 +9,13 @@
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type Message, createUserMessage, generateMessageId, generateTurnId } from '@namzu/sdk'
+import {
+	type Message,
+	createUserMessage,
+	generateMessageId,
+	generateScheduleRunId,
+	generateTurnId,
+} from '@namzu/sdk'
 import { render } from 'ink-testing-library'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -21,9 +27,11 @@ import {
 	readConversationRecords,
 	startConversation,
 } from '../../integrations/sessions/store.js'
+import { confirmedJob, sandbox } from '../../schedule/__tests__/fixtures.js'
+import { readState, writeState } from '../../schedule/store/state.js'
 import { fakeAgentSession } from '../__fixtures__/agent-session.js'
 import type { AgentEvent } from '../agent.js'
-import { CUT_REPLY_CONTINUATION } from '../unfinished-reply.js'
+import { CUT_REPLY_CONTINUATION, continuationOf } from '../unfinished-reply.js'
 
 const PREFS: Preferences = { version: 3, providers: [{ id: 'openai' }], subagents: { active: [] } }
 const OFFER = 'The last reply did not finish. Press Enter'
@@ -58,11 +66,8 @@ afterEach(() => {
 
 const flat = (frame: string | undefined) => (frame ?? '').replace(/\s+/g, ' ')
 
-/** Open a conversation that holds one turn with the person's message and no end. */
-async function openCutConversation() {
-	const cwd = await mkdtemp(join(tmpdir(), 'namzu-cut-reply-'))
-	roots.push(cwd)
-	const sessions = await openSessions(cwd)
+/** A conversation that holds one turn with the person's message and no end. */
+async function cutTurn(sessions: Awaited<ReturnType<typeof openSessions>>) {
 	const sessionId = await startConversation(sessions)
 	const log = openConversationLog(sessions, sessionId)
 	const lease = await log.claim({ holder: 'fixture', ttlMs: 30_000 })
@@ -83,6 +88,15 @@ async function openCutConversation() {
 		content: createUserMessage('write the report'),
 	})
 	await log.release(lease)
+	return { sessionId, turnId }
+}
+
+/** Open the terminal on such a conversation. */
+async function openCutConversation() {
+	const cwd = await mkdtemp(join(tmpdir(), 'namzu-cut-reply-'))
+	roots.push(cwd)
+	const sessions = await openSessions(cwd)
+	const { sessionId, turnId } = await cutTurn(sessions)
 
 	const harness = render(
 		<App ctx={{ cwd, version: '0.0.0-test', initialConversationId: sessionId }} />,
@@ -127,5 +141,37 @@ describe('a reply that did not finish', () => {
 		expect(sends).toHaveLength(1)
 		expect(sends[0]?.at(-1)?.content).toBe('something else')
 		expect(JSON.stringify(sends[0])).not.toContain(CUT_REPLY_CONTINUATION.slice(0, 40))
+	})
+})
+
+describe('a reply a scheduled run is still on', () => {
+	it('is left to the scheduler, not continued under this terminal', async () => {
+		const sb = sandbox()
+		roots.push(sb.root)
+		const sessions = await openSessions(sb.project, { stateRoot: sb.home })
+		const { sessionId, turnId } = await cutTurn(sessions)
+		// A run waiting out its service reads as paused.
+		const turn = { turnId, paused: true }
+		// With no run on it, such a reply goes on from its saved step.
+		expect(await continuationOf(sessions, sessionId, turn)).toEqual({ from: 'saved-step' })
+
+		const job = confirmedJob(sb)
+		writeState(sb.paths, {
+			...readState(sb.paths, job.id),
+			activeRun: {
+				runId: generateScheduleRunId(),
+				key: 'manual-test',
+				trigger: 'manual',
+				startedAt: new Date().toISOString(),
+				daemonEpoch: 'test',
+				status: 'running',
+				sessionId,
+			},
+		})
+
+		expect(await continuationOf(sessions, sessionId, turn)).toEqual({
+			from: 'nowhere',
+			why: 'This reply belongs to a scheduled run, so it is left to its task. /schedule shows it.',
+		})
 	})
 })
