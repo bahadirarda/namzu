@@ -13,7 +13,7 @@ import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, openProjectHome, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 120000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -144,11 +144,12 @@ const relay = (w, name, input) =>
 		}
 	}, [name, input]);
 
-async function conversationId(w) {
-	return w.page.evaluate(async () => {
+/** The conversation named by its first message (the project's own chat is listed beside it). */
+async function conversationId(w, title) {
+	return w.page.evaluate(async (wanted) => {
 		const project = (await window.namzu.projects())[0];
-		return (await window.namzu.conversations(project.id)).find((item) => item.title === "hello").id;
-	});
+		return (await window.namzu.conversations(project.id)).find((item) => item.title === wanted).id;
+	}, title);
 }
 
 const pane = (w) => w.page.locator("[data-browser-pane]");
@@ -169,7 +170,7 @@ test("the pane shows by itself for Namzu's tab, marks it, shows a call, and hand
 		await openProjectHome(world);
 		await send(world, "hello");
 		await expect(world.page.getByText("Hello. I will look at a page for you.").first()).toBeVisible({ timeout: T });
-		const id = await conversationId(world);
+		const id = await conversationId(world, "hello");
 		await size(world, 1280, 833);
 		// The details stay shut: the project's chat had its threads panel open, which stays beside the
 		// next conversation and takes the room of the panes in a narrow window.
@@ -347,7 +348,8 @@ test("a sign-in in the Browser pane says so, shows no terminal command, and Show
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		// A conversation of its own, beside the project's chat.
+		await openProjectHome(world);
 		await send(world, "open the login page");
 		await world.page.getByRole("button", { name: "Allow once", exact: true }).first().click({ timeout: T });
 		const card = world.page.getByRole("region", { name: "Namzu is waiting for you" });
@@ -357,7 +359,7 @@ test("a sign-in in the Browser pane says so, shows no terminal command, and Show
 		await expect(card.getByRole("button", { name: /^Continue/ })).toBeEnabled();
 		await expect(card.getByRole("button", { name: /^Stop/ })).toBeEnabled();
 		// Namzu's tab (opened here through the relay, as the engine's wiring will) is behind the button.
-		const id = await conversationId(world);
+		const id = await conversationId(world, "open the login page");
 		const opened = await relay(world, "open", { conversationId: id });
 		assert.equal(opened.ok, true, JSON.stringify(opened));
 		await expect(pane(world)).toBeVisible({ timeout: T });
