@@ -324,7 +324,9 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 		await page.locator(".toast-close").click({ force: true });
 		await expect(page.getByText("Namzu started without extensions.")).toBeHidden({ timeout: T });
 		await digest.getByRole("button", { name: /^Run .* now$/ }).click();
-		await expect(page.getByText(/No schedule service is answering/)).toBeVisible({ timeout: T });
+		// The app says what the person can do, never a terminal command.
+		await expect(page.getByText("Nothing is running scheduled tasks right now. Try again in a moment; if it stays like this, restart Namzu.")).toBeVisible({ timeout: T });
+		await expect(page.getByText(/namzu schedule run/)).toHaveCount(0);
 		// Delete asks first, and Cancel leaves the task.
 		const disk = cardOf(world, "disk-watch");
 		await disk.getByRole("button", { name: "Delete disk-watch" }).click();
