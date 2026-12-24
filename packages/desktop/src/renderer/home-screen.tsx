@@ -111,6 +111,7 @@ function measureHome(
 	const row = dock.querySelector<HTMLElement>('[data-composer-row]')
 	if (!above || !below || !options || !row) return
 	const heading = above.querySelector('h1')
+	const pane = root.closest('.workspace')
 	/** The heading with the space round it, as last shown. */
 	let headingRoom = 0
 	const measure = () => {
@@ -128,6 +129,12 @@ function measureHome(
 			'data-crowded',
 			root.clientHeight < 200 || headingRoom + dock.offsetHeight > root.clientHeight,
 		)
+		// The top bar and any banner are part of the pane the field stands in the middle of, so a
+		// banner that comes or goes leaves the field where it is.
+		if (pane) {
+			const offset = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
+			above.style.setProperty('--home-offset', `${offset}px`)
+		}
 		above.style.setProperty('--home-notices', `${notices}px`)
 		above.style.setProperty('--home-bar', `${bar}px`)
 		// A wrapped strip either fits in full or yields to the note. Its measured height stays put.
