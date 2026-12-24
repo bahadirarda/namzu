@@ -317,6 +317,8 @@ export class CheckpointManager {
 	private turnCreatedAt?: string
 	/** The turn where its iteration loop began; see {@link markLoopStart}. */
 	private loopStart?: CheckpointState
+	/** The turn since something was last added that no checkpoint holds; see {@link mark}. */
+	private marked?: CheckpointState
 	private firstRequestCovered = false
 
 	constructor(recorder: CheckpointRecords, store: SessionCheckpointStore, scope: CheckpointScope) {
@@ -462,6 +464,23 @@ export class CheckpointManager {
 		return this.write(recorder, state.guards.iteration, state)
 	}
 
+	/**
+	 * Remember the turn as it stands, after something was added for the next
+	 * request that no checkpoint holds. Nothing is written: a turn that pauses
+	 * before its next checkpoint commits it with {@link createAtMark}.
+	 */
+	async mark(recorder: TurnRecorder): Promise<void> {
+		this.marked = await this.captureState(recorder)
+	}
+
+	/** A checkpoint of the turn as {@link mark} found it; `undefined` when none is newer. */
+	async createAtMark(recorder: TurnRecorder): Promise<CreatedCheckpoint | undefined> {
+		const state = this.marked
+		if (!state) return undefined
+		await recorder.budget?.flush()
+		return this.write(recorder, state.guards.iteration, state)
+	}
+
 	/** The part of a checkpoint document that describes the turn at one instant. */
 	private async captureState(recorder: TurnRecorder): Promise<CheckpointState | undefined> {
 		const startedAt = recorder.getTurn().startedAt
@@ -543,6 +562,7 @@ export class CheckpointManager {
 			...receipt,
 		})
 		this.lastCreatedId = document.checkpointId
+		this.marked = undefined
 		return { id: document.checkpointId, document }
 	}
 

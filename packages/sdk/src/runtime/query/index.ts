@@ -2101,8 +2101,12 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			// that fails before writing one (a 429 on its first request)
 			// commits the state its loop began from, so it pauses like any
 			// later failure rather than failing with nothing to resume.
+			// What a reply was asked since its last checkpoint is committed first; a
+			// store that cannot take it leaves the older one.
 			resumeCheckpointId: async () =>
-				checkpointMgr.lastCheckpointId ?? (await checkpointMgr.createAtLoopStart(ctx.recorder))?.id,
+				(await checkpointMgr.createAtMark(ctx.recorder).catch(() => undefined))?.id ??
+				checkpointMgr.lastCheckpointId ??
+				(await checkpointMgr.createAtLoopStart(ctx.recorder))?.id,
 			// Read only to recover WHY a cancellation happened. The turn loop
 			// already knows THAT it was cancelled; the origin lives on the abort
 			// reason and nothing else carries it this far.
@@ -2537,7 +2541,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 							sessionId: params.sessionId,
 							prompt:
 								unrecorded && !arrivedMessage
-									? (recordedHooks?.prompt ?? '')
+									? ((await recordedHooks?.readPrompt()) ?? '')
 									: lastPromptText(initialMessages),
 							signal: ctx.abortController.signal,
 						},
