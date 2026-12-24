@@ -254,11 +254,6 @@ export function limitWords(row: ThreadRow, locale?: string): string {
 	return `Continues ${when}`
 }
 
-/** What the sidebar adds after the project's name while threads run. */
-export function runningLabel(count: number): string | undefined {
-	return count > 0 ? `${count} running` : undefined
-}
-
 /** What the tab says when nothing was started. */
 export const NO_THREADS_TEXT = 'No threads yet. Ask for some work and it will show up here.'
 
@@ -293,7 +288,7 @@ export function projectWelcome(
 		...(oneLine ? { goal: oneLine } : {}),
 		lines: [
 			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this conversation.',
-			`${added} you add in the Context tab are used by every thread. More options are behind the gear.`,
+			`${added} you add in the Context tab are used by every thread. More options are in Project settings.`,
 		],
 	}
 }

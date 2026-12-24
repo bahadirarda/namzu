@@ -219,39 +219,24 @@
 }
 
 /*
- * What the project's conversations need, said on the project row so it shows with the project folded.
- * Waiting for the person wears the warning colour; the words stay so it never rests on colour alone.
+ * The project row's one mark, for what has no row on screen: a conversation's own mark, standing on
+ * the same line at the row's end.
  */
-.sidebar-project-attention {
-	display: inline-flex;
-	/* Gives way before the project's name, down to its mark and the start of its words. */
-	min-width: min(40%, 5rem);
-	max-width: 50%;
-	flex: 0 999999 auto;
-	align-items: center;
-	gap: 4px;
-	margin-inline-start: 6px;
-	padding: 0 6px;
-	border-radius: var(--radius-chip);
-	background: color-mix(in srgb, var(--sidebar-muted-foreground) 14%, transparent);
+.sidebar-project-mark {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: var(--frame-icon-slot);
+	height: var(--frame-icon-slot);
+	margin-inline-end: -2px;
 	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	white-space: nowrap;
 }
-.sidebar-project-attention[data-kind="waiting"] {
-	background: color-mix(in srgb, var(--warning-foreground) 16%, transparent);
+.sidebar-project-mark[data-kind="waiting"] {
 	color: var(--warning-foreground);
 }
-.sidebar-project-attention svg {
-	width: 12px;
-	height: 12px;
-	flex: none;
-}
-.sidebar-project-attention-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
+.sidebar-project-mark svg:not(.thread-running-indicator) {
+	width: 14px;
+	height: 14px;
 }
 
 .sidebar-project-group > .sidebar-project-panel {
@@ -645,6 +630,19 @@
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
+/*
+ * The buttons on the Projects and Recents headings show when the heading is reached: under the
+ * pointer, on keyboard focus and while a menu of theirs is open. They keep their room, so nothing
+ * moves, and stay in the Tab order. One that stands for something switched on (a filter, a changed
+ * order, the archive) stays, and where there is no pointer to hover with they are all there.
+ */
+@media (hover: hover) {
+	.sidebar-section-heading:not(:hover, :has(:focus-visible)) .sidebar-add-project:not([data-keep]),
+	.sidebar-recents-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
+		> button:not([data-keep], [data-changed]) {
+		opacity: 0;
+	}
+}
 /* A note under a heading starts where the heading and the flat list's titles do. */
 .sidebar-empty-note {
 	margin: 0;
@@ -769,23 +767,4 @@
 	flex: none;
 	border-radius: var(--radius-chip);
 	background: color-mix(in srgb, var(--sidebar-icon-color) 14%, transparent);
-}
-
-/* Its words are whole: the project's name, which its card shows in full, gives way instead. */
-.sidebar-project-threads {
-	flex: none;
-	white-space: nowrap;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-}
-
-.sidebar-project-needs-you {
-	flex: none;
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	background: var(--warning-foreground, currentColor);
 }

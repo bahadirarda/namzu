@@ -28,6 +28,7 @@ import {
 	type PluginBadge,
 	type PluginFilter,
 	type PluginRow,
+	badgeSaidByOrigin,
 	includedLine,
 	kindWord,
 	shipsSubtitle,
@@ -180,7 +181,8 @@ export function PluginItem({
 	const rowBadge = row.status ? (
 		<Chip>{row.status}</Chip>
 	) : (
-		row.badge && (
+		row.badge &&
+		!badgeSaidByOrigin(row) && (
 			<Chip tone={row.badge === 'disabled' ? 'off' : undefined} title={row.note}>
 				{BADGE_WORDS[row.badge]}
 			</Chip>

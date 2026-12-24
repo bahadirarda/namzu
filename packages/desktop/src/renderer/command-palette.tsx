@@ -19,8 +19,8 @@ export interface CommandPaletteItem {
 	keywords?: readonly string[]
 	icon?: ReactNode
 	meta?: string
-	/** Shown instead of `meta` when only what was said matched: it adds when. */
-	foundMeta?: string
+	/** When it last changed, after `meta` once something is typed; a long name gives way to it. */
+	day?: string
 	/** Chords work while open; the application registers global shortcuts. */
 	shortcut?: readonly string[]
 	disabled?: boolean
@@ -154,7 +154,9 @@ function CommandResults({
 	const typed = query.trim()
 	// A row that cannot be chosen is not offered. Before anything is typed only the rows for going
 	// back to work are.
-	const offered = items.filter((item) => !item.disabled && (typed !== '' || item.atRest))
+	const offered = items
+		.filter((item) => !item.disabled && (typed !== '' || item.atRest))
+		.map((item) => (typed === '' ? { ...item, day: undefined } : item))
 	const named = (item: CommandPaletteItem) => matchesCommandQuery(item, typed, foldedIncludes)
 	// Matches found only in what was said arrive after the names do; they go last, under their own
 	// heading, so no row moves from under the highlight when they land.
@@ -165,7 +167,6 @@ function CommandResults({
 		...offered.filter((item) => !saidOnly(item)),
 		...offered.filter(saidOnly).map((item) => ({
 			...item,
-			meta: item.foundMeta ?? item.meta,
 			group: item.group === 'Archived' ? item.group : 'Found in conversations',
 		})),
 	]) {
@@ -250,7 +251,16 @@ function CommandResults({
 									) : (
 										<span className="command-palette-label">{item.label}</span>
 									)}
-									{item.meta && <span className="command-palette-meta">{item.meta}</span>}
+									{(item.meta || item.day) && (
+										<span className="command-palette-meta">
+											{item.meta && <span className="command-palette-place">{item.meta}</span>}
+											{item.day && (
+												<span className="command-palette-day">
+													{item.meta ? ` · ${item.day}` : item.day}
+												</span>
+											)}
+										</span>
+									)}
 									{item.shortcut?.length ? (
 										// The whole chord in one keycap, written as the menus write it.
 										<span className="command-palette-shortcut" aria-hidden="true">
