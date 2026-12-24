@@ -21,7 +21,6 @@ import {
 	MoreHorizontalIcon,
 	PanelRightIcon,
 	PencilIcon,
-	SettingsIcon,
 	SideChatIcon,
 	TerminalIcon,
 } from './icons.js'
@@ -288,8 +287,6 @@ export interface PaneButtonsProps {
 	disabled?: boolean
 	/** The conversation's own "…" menu, last in the row. */
 	viewOptions: Omit<ViewOptionsProps, 'mac' | 'paneItems'>
-	/** A gear first in the row that opens the project's settings; absent where there is no project. */
-	projectSettings?: { onOpen: () => void }
 }
 
 /**
@@ -383,7 +380,6 @@ export function PaneButtons({
 	mac,
 	disabled,
 	viewOptions,
-	projectSettings,
 }: PaneButtonsProps) {
 	const shortcuts = useCommandShortcuts()
 	const toolbar = useRef<HTMLDivElement>(null)
@@ -426,21 +422,6 @@ export function PaneButtons({
 			aria-label="Panes"
 			data-started={started || undefined}
 		>
-			{projectSettings && (
-				<PaneButtonTip tip="Project settings" plain={false}>
-					<Button
-						type="button"
-						variant="ghost-muted"
-						size="icon-sm"
-						className="pane-button"
-						aria-label="Project settings"
-						data-project-settings-button
-						onClick={projectSettings.onOpen}
-					>
-						<SettingsIcon aria-hidden="true" />
-					</Button>
-				</PaneButtonTip>
-			)}
 			{controls.map(({ kind, reason, running, name, Icon }) => (
 				<Fragment key={kind}>
 					<PaneButtonTip

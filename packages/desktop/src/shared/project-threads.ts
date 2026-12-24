@@ -293,7 +293,7 @@ export function projectWelcome(
 		...(oneLine ? { goal: oneLine } : {}),
 		lines: [
 			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this conversation.',
-			`${added} you add in the Context tab are used by every thread. More options are behind the gear.`,
+			`${added} you add in the Context tab are used by every thread. More options are in Project settings.`,
 		],
 	}
 }

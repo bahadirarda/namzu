@@ -12014,11 +12014,6 @@ export function App({
 								}),
 					}}
 					started={startedConversation && !pageOpen}
-					projectSettings={
-						project && !project.isChat && !project.palId && !project.missing
-							? { onOpen: () => openProjectSettings(project.id) }
-							: undefined
-					}
 					changes={{
 						files: totals.files,
 						added: totals.added,
