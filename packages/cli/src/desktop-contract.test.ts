@@ -32,6 +32,7 @@ import {
 	QUESTION_NOTIFICATION,
 } from './commands/acp-desktop-question.js'
 import {
+	RETRY_LIVE_INPUT_CAPABILITY,
 	acpCommand,
 	createCliAcpRuntime,
 	desktopServerExtensions,
@@ -355,6 +356,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			BROWSER_SIGN_IN_CAPABILITY,
 			COMPUTER_FRAME_JPEG_CAPABILITY,
 			TOOL_SERVERS_CAPABILITY,
+			RETRY_LIVE_INPUT_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),

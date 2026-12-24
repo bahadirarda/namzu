@@ -1533,7 +1533,7 @@ export interface CliAcpRuntimeOptions {
 // Computer routing offers the appropriate one of these two tools on each turn.
 const COMPUTER_SESSION_TOOLS = ['computer_use', 'computer_task'] as const
 /** Named at `initialize` by an app that settles the messages written during a retried reply. */
-const RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
+export const RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
 
 export function createCliAcpRuntime(
 	bootstrapCtx: CommandContext,
