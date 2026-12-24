@@ -5674,7 +5674,8 @@ async function createWindow(
 		copyText: (text) => clipboard.writeText(text),
 		openOutside: (url) => {
 			try {
-				void shell.openExternal(externalSourceUrl(url))
+				// A computer with no working handler for web links refuses; there is nothing to undo.
+				void shell.openExternal(externalSourceUrl(url)).catch(() => undefined)
 			} catch {
 				// Only web links open; anything else stays unopened.
 			}

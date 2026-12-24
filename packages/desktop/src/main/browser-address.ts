@@ -116,8 +116,9 @@ function isLocalHost(hostname: string): boolean {
 		.toLowerCase()
 		.replace(/^\[|\]$/g, '')
 		.replace(/\.$/, '')
-	// An IPv6 address of the link or of a private range.
-	if (host.includes(':')) return /^(fe[89ab]|f[cd])[0-9a-f]*:/.test(host)
+	// An IPv6 address of the link or of a private range. All four digits of the first group: `URL`
+	// drops leading zeros, and `fd::1` is 00fd, which is neither.
+	if (host.includes(':')) return /^(fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):/.test(host)
 	if (/^(10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))(\.\d+){2,3}$/.test(host)) return true
 	// A name with no dot, or under `.local`, is one only the local network knows.
 	return !host.includes('.') || host.endsWith('.local')
