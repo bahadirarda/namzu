@@ -849,3 +849,62 @@ describe('a tab a page opens or closes by itself', () => {
 		expect(pane.host.handle('a', { kind: 'state' }).active).toBe(first)
 	})
 })
+
+describe('the picture that stands in for a page under a menu', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	const picture = { isEmpty: () => false, toJPEG: () => Buffer.from('jpeg') }
+	function watched() {
+		const sent: { still?: string; active?: string }[] = []
+		const pane = setup({}, undefined, undefined, { send: (state) => sent.push(state) })
+		return { pane, sent }
+	}
+	function capturing(view: WebContentsView | undefined, capture: () => Promise<unknown>) {
+		Object.assign(view?.webContents ?? {}, { capturePage: capture })
+	}
+
+	it('goes when the tab it is of is closed, and never covers a page that failed', async () => {
+		const { pane, sent } = watched()
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		pane.host.handle('a', { kind: 'new', address: 'localhost:2' })
+		capturing(pane.views[1], () => Promise.resolve(picture))
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		await Promise.resolve()
+		expect(sent.at(-1)?.still).toBeDefined()
+		const second = sent.at(-1)?.active ?? ''
+		expect(pane.host.handle('a', { kind: 'close', tabId: second }).still).toBeUndefined()
+
+		capturing(pane.views[0], () => Promise.resolve(picture))
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		await Promise.resolve()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'crashed' })
+		expect(sent.at(-1)?.still).toBeUndefined()
+		sent.length = 0
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(sent.at(-1)).toBeDefined()
+		expect(sent.at(-1)?.still).toBeUndefined()
+	})
+
+	it('that arrives after its conversation was deleted brings nothing back', async () => {
+		const { pane, sent } = watched()
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		let arrive: (value: unknown) => void = () => undefined
+		capturing(
+			pane.views[0],
+			() =>
+				new Promise((resolve) => {
+					arrive = resolve
+				}),
+		)
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		pane.host.forgetConversation('a')
+		sent.length = 0
+		arrive(picture)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(sent).toEqual([])
+		expect(pane.host.knows('a')).toBe(false)
+	})
+})

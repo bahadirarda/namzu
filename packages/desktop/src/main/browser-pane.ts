@@ -723,7 +723,10 @@ export class BrowserPaneHost {
 			}),
 			...(browser.active ? { active: browser.active } : {}),
 			...(browser.notice ? { notice: browser.notice } : {}),
-			...(browser.still ? { still: browser.still } : {}),
+			// A picture of a page never lies over the card that says there is none.
+			...(browser.still && !browser.tabs.some((tab) => tab.id === browser.active && tab.error)
+				? { still: browser.still }
+				: {}),
 			...(browser.downloads?.length
 				? { downloads: browser.downloads.map((download) => ({ ...download.view })) }
 				: {}),
@@ -1133,7 +1136,7 @@ export class BrowserPaneHost {
 				path,
 			})
 		} catch {
-			this.refuse(sessionId, CANNOT_SAVE_PICTURE)
+			if (this.browsers.has(sessionId)) this.refuse(sessionId, CANNOT_SAVE_PICTURE)
 		}
 	}
 
@@ -1303,6 +1306,7 @@ export class BrowserPaneHost {
 	 * is placed again.
 	 */
 	private async freeze(sessionId: string): Promise<void> {
+		const browser = this.browser(sessionId)
 		const tab = this.activeTab(sessionId)
 		if (!tab || this.attached?.tab !== tab) return
 		const token = ++this.stillToken
@@ -1319,7 +1323,8 @@ export class BrowserPaneHost {
 		}
 		// A placing that arrived while the picture was taken says the page is wanted again.
 		if (this.disposed || token !== this.stillToken) return
-		const browser = this.browser(sessionId)
+		// The conversation or the tab may have gone too.
+		if (this.browsers.get(sessionId) !== browser || !browser.tabs.includes(tab)) return
 		if (still) browser.still = still
 		browser.frozen = picture ? { tabId: tab.id, image: picture } : undefined
 		this.placed = undefined
@@ -1329,8 +1334,10 @@ export class BrowserPaneHost {
 
 	private place(sessionId: string, bounds: BrowserBounds | null): void {
 		this.stillToken++
-		const stale = this.browser(sessionId).still !== undefined
-		if (stale) this.browser(sessionId).still = undefined
+		const browser = this.browser(sessionId)
+		const stale = browser.still !== undefined
+		browser.still = undefined
+		browser.frozen = undefined
 		this.placed = bounds ? { sessionId, bounds } : undefined
 		const tab = this.activeTab(sessionId)
 		if (
@@ -1342,6 +1349,8 @@ export class BrowserPaneHost {
 			bounds.height < 2
 		) {
 			this.detach()
+			// The window drops the picture only when it is told: a place request gets no answer.
+			if (stale) this.emit(sessionId)
 			return
 		}
 		if (this.attached?.tab !== tab) {
@@ -1493,6 +1502,10 @@ export class BrowserPaneHost {
 		if (tab.workingTimer) clearTimeout(tab.workingTimer)
 		if (this.attached?.tab === tab) this.detach()
 		browser.tabs.splice(at, 1)
+		if (browser.frozen?.tabId === tabId) {
+			browser.frozen = undefined
+			browser.still = undefined
+		}
 		if (browser.active === tabId) {
 			const opener = browser.tabs.find((other) => other.id === tab.opener)
 			browser.active = (opener ?? browser.tabs[at] ?? browser.tabs[at - 1])?.id
