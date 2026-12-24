@@ -385,9 +385,14 @@ export function Sidebar({
 	// Which rows Recents holds follows recency; the sort the person chose orders those rows.
 	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
-	// A conversation in the Pinned group is listed there only; its project still counts it. Where no
-	// such group is drawn, it stays under its project.
+	// A conversation in the Pinned group is listed there only. Where no such group is drawn, it stays
+	// under its project.
 	const pinnedApart = pinnedGroup && archiveView === 'recents'
+	// The ones that group really draws, so a project's row does not speak for them a second time. A
+	// project's own chat is not among them while the Overview is on, though it may be pinned.
+	const pinnedShown = new Set(
+		pinnedApart ? recent.filter((item) => item.pinned).map((item) => item.id) : [],
+	)
 	const previousView = useRef(archiveView)
 	const swapped = useRef(false)
 	if (previousView.current !== archiveView) swapped.current = true
@@ -503,7 +508,7 @@ export function Sidebar({
 			)
 		const listed = listRows(rows).filter((item) => !(pinnedApart && item.pinned))
 		// A conversation with a row on screen carries its own mark; the project's row speaks only for
-		// the others: all of them while folded, else those behind "Show more" or without a row here.
+		// the others: all but the pinned while folded, else those behind "Show more" or without a row.
 		const folded = collapsedProjects[project.id] !== false
 		const onScreen = new Set(
 			folded
@@ -512,9 +517,7 @@ export function Sidebar({
 					? listed
 					: visibleProjectRows(listed, { sessionId, threads, backgroundWork }),
 		)
-		const unseen = folded
-			? rows
-			: rows.filter((item) => !onScreen.has(item) && !(pinnedApart && item.pinned))
+		const unseen = rows.filter((item) => !onScreen.has(item) && !pinnedShown.has(item.id))
 		const mark = projectAttention(unseen, threads, unread, marksOn)
 		return (
 			<Collapsible

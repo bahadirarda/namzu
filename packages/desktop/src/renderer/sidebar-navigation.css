@@ -238,6 +238,19 @@
 	width: 14px;
 	height: 14px;
 }
+/* A dot drawn by its fill alone is lost in forced colours. A new reply stays a disc; an error is a
+   square outline. */
+@media (forced-colors: active) {
+	.sidebar-project-mark .thread-unread-dot {
+		background: CanvasText;
+	}
+	.sidebar-project-mark .connection-dot.error {
+		width: 8px;
+		height: 8px;
+		border: 2px solid CanvasText;
+		border-radius: 0;
+	}
+}
 
 .sidebar-project-group > .sidebar-project-panel {
 	opacity: 1;
