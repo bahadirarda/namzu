@@ -5369,8 +5369,8 @@ function register(): void {
 		await operator.rereadCurrent(id, () => operator.readyConversation(project, id))
 		workspace.assertReadable(windowId, id)
 	})
-	handle('providers', (id: string, sessionId?: string) =>
-		operator.rereadCurrent(sessionId, () => operator.providers(id, sessionId)),
+	handle('providers', (id: string, sessionId?: string, lookAgain?: boolean) =>
+		operator.rereadCurrent(sessionId, () => operator.providers(id, sessionId, lookAgain === true)),
 	)
 	handle('models', (id: string, provider: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.models(id, provider, sessionId)),

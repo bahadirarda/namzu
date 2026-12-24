@@ -962,19 +962,23 @@ pre {
 .thread-news .notice {
 	margin: 0;
 }
-.conversation-refresh {
+/* Opening a conversation is a spinner where it will be, after a moment; a failed one is said there too.
+   Both sit in the room above the box. */
+.conversation-loading,
+.conversation-failed {
 	position: absolute;
-	top: 8px;
-	left: 50%;
-	z-index: 2;
+	inset: 0 0 var(--composer-height, 200px);
+	display: flex;
+	align-items: center;
+	justify-content: center;
 	margin: 0;
-	padding: 4px 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-pill);
-	background: var(--background);
-	white-space: nowrap;
-	transform: translateX(-50%);
+	padding-inline: var(--turn-gutter-narrow);
+	color: var(--muted-foreground);
+	text-align: center;
 	pointer-events: none;
+}
+.conversation-loading {
+	animation: content-arrive var(--dur-quick) 300ms both;
 }
 .eyebrow {
 	color: var(--muted-foreground);
@@ -1301,7 +1305,18 @@ pre {
 	   covers the first row of the transcript at any width. */
 	position: relative;
 	flex: none;
-	padding: 12px 20px 4px;
+	padding: 12px var(--turn-gutter) 4px;
+}
+/* What stands up there stands on the conversation's column, never against the pane's edge. */
+.connection-error > * {
+	width: 100%;
+	max-width: var(--turn-column-width);
+	margin-inline: auto;
+}
+@container workspace (max-width: 599.98px) {
+	.connection-error {
+		padding-inline: var(--turn-gutter-narrow);
+	}
 }
 .section-heading {
 	display: flex;
