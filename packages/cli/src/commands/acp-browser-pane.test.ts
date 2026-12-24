@@ -96,6 +96,25 @@ describe('the Browser pane link', () => {
 		expect(asked).toHaveLength(3)
 	})
 
+	it('passes on the name of a file the application did not save', async () => {
+		const { connection, calls } = fakeConnection()
+		const link = createAcpPaneLink(connection)
+		const channel = link.channel('s1')
+		const names: string[] = []
+		channel.onDownloadRefused?.((name) => names.push(name))
+		const tabs = channel.listTabs()
+		await next(calls, 1)
+		calls[0]?.answer({ tabId: 'tab-1', targetInfo: {} })
+		await tabs
+		link.extensions[BROWSER_PANE_METHODS.event]?.({
+			sessionId: 's1',
+			kind: 'download-refused',
+			tabId: 'tab-1',
+			name: 'a.zip',
+		})
+		expect(names).toEqual(['a.zip'])
+	})
+
 	it('asks only once per listing when every open fails', async () => {
 		let opens = 0
 		const channel = createAcpPaneLink({

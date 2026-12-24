@@ -83,6 +83,73 @@ describe('resolveAddress', () => {
 		})
 		expect(resolveAddress('localhost:8080', posix).ok).toBe(true)
 	})
+	it('reaches this computer and the local network over http, everything else over https', () => {
+		const url = (text: string) => {
+			const found = resolveAddress(text, posix)
+			return found.ok ? found.url : found.reason
+		}
+		expect(url('localhost:3000')).toBe('http://localhost:3000/')
+		expect(url('app.localhost/x')).toBe('http://app.localhost/x')
+		expect(url('127.0.0.1:5173/a?b=1')).toBe('http://127.0.0.1:5173/a?b=1')
+		expect(url('[::1]:8080')).toBe('http://[::1]:8080/')
+		expect(url('[fd12::1]')).toBe('http://[fd12::1]/')
+		expect(url('[fe80::1]')).toBe('http://[fe80::1]/')
+		expect(url('[00fd::1]')).toBe('https://[fd::1]/')
+		expect(url('[0fe8::1234]')).toBe('https://[fe8::1234]/')
+		expect(url('192.168.1.20')).toBe('http://192.168.1.20/')
+		expect(url('10.0.0.5:8000')).toBe('http://10.0.0.5:8000/')
+		expect(url('172.20.1.1')).toBe('http://172.20.1.1/')
+		expect(url('printer.local')).toBe('http://printer.local/')
+		expect(url('nas:5000')).toBe('http://nas:5000/')
+		expect(url('router/')).toBe('http://router/')
+		expect(url('172.32.0.1')).toBe('https://172.32.0.1/')
+		expect(url('192.168.example.com')).toBe('https://192.168.example.com/')
+		expect(url('localhost.example.com')).toBe('https://localhost.example.com/')
+		expect(url('https://localhost:3000')).toBe('https://localhost:3000/')
+	})
+	it('searches for words typed into the bar, and only there', () => {
+		const typed = (text: string) => resolveAddress(text, posix, { search: true })
+		for (const [text, query] of [
+			['how to boil an egg', 'how+to+boil+an+egg'],
+			['weather', 'weather'],
+			['error: module not found', 'error%3A+module+not+found'],
+			['and / or', 'and+%2F+or'],
+			['install @types/node', 'install+%40types%2Fnode'],
+			['npm lodash@4.17.21', 'npm+lodash%404.17.21'],
+		] as const) {
+			expect(typed(text)).toEqual({ ok: true, url: `https://www.google.com/search?q=${query}` })
+			expect(resolveAddress(text, posix).ok).toBe(false)
+		}
+		expect(typed('example.com')).toEqual({ ok: true, url: 'https://example.com/' })
+	})
+	it('sends nothing that looks like a key, a sign-in, a path or a user’s address', () => {
+		const key = `ghp_${'a1B2'.repeat(9)}`
+		for (const text of [
+			key,
+			`why does ${key} fail`,
+			'sk-proj-abcdefgh12345678',
+			'a9F3kQ7pLm2Xr8Vt4Zn6Bc1Wd5Yh0Js',
+			'password=hunter2',
+			'open https://x.test/?token=abc123',
+			'admin:hunter2@db',
+			'me@example.com',
+			'mail me@example.com today',
+			'ssh deploy@10.0.0.4',
+			'root@box',
+			'src/main/index.ts',
+			'site/index.html',
+			'./notes',
+			'~/secrets',
+			'why is /home/me/work/a.ts red',
+			'C:\\Users\\me\\x open',
+			'see file:///etc/passwd',
+			'javascript:alert(1)',
+			'data:text/html,hi',
+		]) {
+			const found = resolveAddress(text, posix, { search: true })
+			expect(found.ok && found.url.startsWith('https://www.google.com/'), text).toBe(false)
+		}
+	})
 	it('refuses other kinds and plain words', () => {
 		for (const text of [
 			'javascript:alert(1)',

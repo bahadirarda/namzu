@@ -1,6 +1,6 @@
 import { type PressedKey, commandAccelerator } from './shortcuts.js'
 
-type Scope = 'Window' | 'Composer' | 'Composer menu' | 'Terminal'
+type Scope = 'Window' | 'Browser' | 'Composer' | 'Composer menu' | 'Terminal'
 interface Command {
 	label: string
 	scope: Scope
@@ -100,6 +100,24 @@ export const COMMANDS = {
 	'select-tab-7': command('Select seventh tab or conversation', 'Window', ['Primary+7'], true),
 	'select-tab-8': command('Select eighth tab or conversation', 'Window', ['Primary+8'], true),
 	'select-tab-9': command('Select last tab or conversation', 'Window', ['Primary+9'], true),
+	// Only while the Browser pane, or its page, has the keyboard. Its tabs take the window's tab keys.
+	'browser-address': {
+		...command('Focus address bar in browser', 'Browser', ['Primary+L']),
+		logicalDefault: true,
+	},
+	'browser-new-tab': {
+		...command('New browser tab', 'Browser', ['Primary+T']),
+		logicalDefault: true,
+	},
+	'browser-reload': {
+		...command('Reload page in browser', 'Browser', ['Primary+R']),
+		otherDefaults: ['Primary+R', 'F5'],
+		logicalDefault: true,
+	},
+	'browser-hard-reload': {
+		...command('Hard reload page in browser', 'Browser', ['Primary+Shift+R']),
+		logicalDefault: true,
+	},
 	'attach-files': { ...command('Attach files', 'Composer', ['Primary+U']), logicalDefault: true },
 	'composer-older': command('Recall older message or edit queued message', 'Composer', ['Up']),
 	'composer-newer': command('Recall newer message', 'Composer', ['Down']),
@@ -229,8 +247,13 @@ export function shortcutConflict(
 		if (other === id) return false
 		const target = COMMANDS[other]
 		const terminal = source.scope === 'Terminal' || target.scope === 'Terminal'
+		// The Browser pane's keys come before the window's while it has the keyboard.
+		const pane =
+			(source.scope === 'Browser' && target.scope === 'Window') ||
+			(target.scope === 'Browser' && source.scope === 'Window')
 		const overlaps =
 			source.scope === target.scope ||
+			pane ||
 			(source.terminal && target.scope === 'Terminal') ||
 			(target.terminal && source.scope === 'Terminal')
 		return (

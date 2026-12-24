@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { BrowserWindow, Session, WebContents, WebContentsView } from 'electron'
+import type { BrowserWindow, DownloadItem, Session, WebContents, WebContentsView } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	type BrowserPaneState,
@@ -130,6 +130,7 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 			const contents = {
 				id: page.id,
 				isDestroyed: () => false,
+				isAudioMuted: () => false,
 				debugger: page.dbg,
 				getURL: () => page.loaded.at(-1) ?? '',
 				on: () => undefined,
@@ -967,9 +968,12 @@ describe('the relay', () => {
 		const { tabId } = await pane.relay.open({ conversationId: 'a' })
 		pane.relay.takeOver('a', tabId)
 		const opener = pane.pages[0] as FakePage
-		expect(opener.openHandler?.({ url: 'http://127.0.0.1:9/popup' })).toMatchObject({
-			action: 'allow',
-		})
+		const answer = opener.openHandler?.({ url: 'http://127.0.0.1:9/popup' }) as {
+			action: string
+			createWindow: (options: object) => unknown
+		}
+		expect(answer.action).toBe('allow')
+		answer.createWindow({})
 		expect(pane.host.handle('a', { kind: 'state' }).tabs.map((tab) => tab.owner)).toEqual([
 			'agent',
 			'person',
@@ -1286,6 +1290,21 @@ describe('the relay', () => {
 		await expect(newTab()).rejects.toMatchObject({ code: 'tab-cap' })
 		pane.relay.close({ conversationId: 'a', tabId: second.tabId })
 		await expect(newTab()).resolves.toMatchObject({ tabId: expect.any(String) })
+	})
+
+	it('tells the driver the name of a file its page offered and was not given', async () => {
+		const pane = setup()
+		const { tabId } = await pane.relay.open({ conversationId: 'a' })
+		const item = { getFilename: () => 'a.zip' } as unknown as DownloadItem
+		expect(pane.host.judgeDownload(item, pane.pages[0]?.id)).toBe(false)
+		await vi.waitFor(() =>
+			expect(pane.events).toContainEqual({
+				kind: 'download-refused',
+				conversationId: 'a',
+				tabId,
+				name: 'a.zip',
+			}),
+		)
 	})
 
 	it('announces a popup of the agent’s page as an agent tab, attached before its address loads', async () => {

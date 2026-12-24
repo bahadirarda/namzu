@@ -133,7 +133,13 @@ import {
 	ownAppNamesWith,
 } from './brand.js'
 import { BringBack } from './bring-back.js'
-import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import {
+	AGENT_PERSISTENT_PARTITION,
+	BrowserPaneHost,
+	pageUserAgent,
+	pageViewPreferences,
+	partitionOf,
+} from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
@@ -540,6 +546,8 @@ if (!app.requestSingleInstanceLock()) {
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('ai.namzu.desktop')
+// Set before the first session, so every page, frame and worker reads the same identity.
+app.userAgentFallback = pageUserAgent(app.userAgentFallback)
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.
@@ -5642,18 +5650,52 @@ async function createWindow(
 	applyWindowMode(window, readWindowMode(viewState, windowId))
 	const paneHost = new BrowserPaneHost({
 		window,
-		createView: (partition) =>
-			new WebContentsView({
-				webPreferences: {
-					partition,
-					nodeIntegration: false,
-					contextIsolation: true,
-					sandbox: true,
-					webSecurity: true,
-					allowRunningInsecureContent: false,
-					safeDialogs: true,
-				},
-			}),
+		createView: (partition, popup) =>
+			new WebContentsView(
+				popup ? { webContents: popup } : { webPreferences: pageViewPreferences(partition) },
+			),
+		// The dialog is the engine's way to get an answer before the page is left or kept.
+		askToLeave: () =>
+			!window.isDestroyed() &&
+			window.isVisible() &&
+			dialog.showMessageBoxSync(window, {
+				type: 'question',
+				message: 'Leave site?',
+				detail: 'Changes you made may not be saved',
+				buttons: ['Stay', 'Leave'],
+				defaultId: 0,
+				cancelId: 0,
+				noLink: true,
+			}) === 1,
+		shortcuts: () => settingsStore.get().commandShortcuts,
+		popupMenu: (items) => {
+			if (!window.isDestroyed()) Menu.buildFromTemplate(items).popup({ window })
+		},
+		copyText: (text) => clipboard.writeText(text),
+		openOutside: (url) => {
+			try {
+				// A computer with no working handler for web links refuses; there is nothing to undo.
+				void shell.openExternal(externalSourceUrl(url)).catch(() => undefined)
+			} catch {
+				// Only web links open; anything else stays unopened.
+			}
+		},
+		saving: {
+			folder: () => app.getPath('downloads'),
+			ask: (item, suggested) => item.setSaveDialogOptions({ defaultPath: suggested }),
+			show: (path) => shell.showItemInFolder(path),
+			finished: (path) => app.dock?.downloadFinished(path),
+			picture: async (name, png) => {
+				if (window.isDestroyed()) return undefined
+				const picked = await dialog.showSaveDialog(window, {
+					defaultPath: join(app.getPath('downloads'), name),
+					filters: [{ name: 'PNG image', extensions: ['png'] }],
+				})
+				if (picked.canceled || !picked.filePath) return undefined
+				await writeFile(picked.filePath, png)
+				return picked.filePath
+			},
+		},
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',
