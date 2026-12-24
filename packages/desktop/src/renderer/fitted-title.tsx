@@ -3,7 +3,7 @@ import { fitTitle } from './fit-title.js'
 import { subscribeInterfaceFont } from './interface-font.js'
 
 /** Width of a text in the font an element uses; undefined where nothing can measure (a test DOM). */
-function measurer(element: HTMLElement): ((text: string) => number) | undefined {
+export function measurer(element: HTMLElement): ((text: string) => number) | undefined {
 	const context = document.createElement('canvas').getContext?.('2d')
 	if (!context) return undefined
 	const style = getComputedStyle(element)

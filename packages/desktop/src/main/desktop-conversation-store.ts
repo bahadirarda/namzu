@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, renameSync } from
 import { join } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
 import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-limits.js'
+import { NO_PROJECT_DRAFT } from '../shared/no-project.js'
 import type { AttachmentView, ConversationView, DraftSettings } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import {
@@ -378,7 +379,7 @@ function projectDraft(input: unknown, projectIds: ReadonlySet<string>): SavedDes
 	const item = record(input, DRAFT_KEYS)
 	const ownerId = id(item.ownerId)
 	const owner = projectDraftOwner(ownerId)
-	if (!owner || !projectIds.has(owner.projectId))
+	if (!owner || (owner.projectId !== NO_PROJECT_DRAFT && !projectIds.has(owner.projectId)))
 		throw new Error('Unknown saved project draft owner.')
 	return {
 		ownerId,
@@ -488,7 +489,7 @@ function validateOwners(snapshot: DesktopConversationSnapshot): void {
 		...snapshot.conversations.map((item) => item.view.id),
 		...(snapshot.archivedDrafts ?? []).map((item) => item.sessionId),
 	])
-	const projects = new Set(snapshot.projects.map((item) => item.id))
+	const projects = new Set([...snapshot.projects.map((item) => item.id), NO_PROJECT_DRAFT])
 	const ids = new Set<string>()
 	const batches = new Map<string, SavedDesktopAttachment[]>()
 	let bytes = 0
@@ -857,7 +858,7 @@ function readableAttachments(
 		...snapshot.conversations.map((item) => item.view.id),
 		...(snapshot.archivedDrafts ?? []).map((item) => item.sessionId),
 	])
-	const projects = new Set(snapshot.projects.map((item) => item.id))
+	const projects = new Set([...snapshot.projects.map((item) => item.id), NO_PROJECT_DRAFT])
 	const ids = new Set<string>()
 	const batches = new Map<string, SavedDesktopAttachment[]>()
 	const files: SavedDesktopAttachment[] = []
@@ -1227,10 +1228,13 @@ export class DesktopConversationStore {
 	/** The changes that bring the disk to `snapshot`, from what it holds when its turn comes. */
 	private *commit(snapshot: DesktopConversationSnapshot): Generator<FileStep, void, void> {
 		const { attachments: _attachments, ...all } = snapshot
-		const main =
-			all.projects.length > MAIN_PROJECTS
+		const main = new Set([
+			...(all.projects.length > MAIN_PROJECTS
 				? mainProjects(snapshot)
-				: new Set(all.projects.map((item) => item.id))
+				: all.projects.map((item) => item.id)),
+			// The box with no project is kept in the first file.
+			NO_PROJECT_DRAFT,
+		])
 		const rest = new Set(all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])))
 		const previous = [this.cachedAttachmentFile, this.moreAttachmentFile]
 		// Each file names only the attached files of the projects it holds.

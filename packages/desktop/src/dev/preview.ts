@@ -67,6 +67,7 @@ import {
 	resolveSampleLinks,
 	sampleFileIndex,
 } from './preview-files.js'
+import { applyPreviewHome } from './preview-home.js'
 import { planMessages, planSavedTasks, planSteps, planWork } from './preview-plan.js'
 import { createStressStream, stressConversationId, stressMessages } from './preview-stress.js'
 
@@ -605,6 +606,8 @@ function conversation(id: string): ConversationView {
 function owner(value: string): void {
 	// Pane drafts are keyed `project:<id>:workspace:<window>:<group>`.
 	const id = value.replace(/:workspace:.*$/, '')
+	// The box of a new conversation with no project.
+	if (id === 'project:none') return
 	if (id.startsWith('project:')) project(id.slice('project:'.length))
 	else conversation(id)
 }
@@ -1263,11 +1266,13 @@ const api: DesktopApi = {
 	},
 	newConversation: async (id) => {
 		project(id)
+		while (conversations.some((item) => item.id === `sample-thread-${nextConversation}`))
+			nextConversation++
 		const view: ConversationView = {
 			id: `sample-thread-${nextConversation++}`,
 			projectId: id,
 			palId: project(id).palId,
-			title: 'Sample draft',
+			title: 'New conversation',
 			updatedAt: sampleDate,
 		}
 		conversations.unshift(view)
@@ -1527,8 +1532,10 @@ const api: DesktopApi = {
 		selections.delete(id)
 		return { selected: engine, locked: started(id), engines: clone(engines) }
 	},
+	homeModels: async (provider) => api.models('', provider),
+	homeModelSettings: async (provider, model) => api.modelSettings('', provider, model),
 	models: async (projectId, provider) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		for (const engine of Object.values(engineProviders))
 			if (engine.provider.id === provider) return { models: clone(engine.models), notice: null }
 		if (!available.some((item) => item.id === provider))
@@ -1610,7 +1617,7 @@ const api: DesktopApi = {
 		}
 	},
 	modelSettings: async (projectId, _provider, model) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		const engine = engineEffort[model]
 		if (engine) return clone(engine)
 		return {
@@ -1689,7 +1696,7 @@ const api: DesktopApi = {
 	removeAttachment: async () => nativeOnly('Changing device files'),
 	moveAttachments: async (from, to) => {
 		owner(from)
-		conversation(to)
+		owner(to)
 		return []
 	},
 	send: async () => {
@@ -1823,6 +1830,17 @@ const api: DesktopApi = {
 	},
 }
 
+applyPreviewHome(api, {
+	projects,
+	pals,
+	conversations,
+	messages,
+	workspace,
+	available,
+	emit: (event) => {
+		for (const listener of listeners) listener(event)
+	},
+})
 window.namzu = api
 const banner = document.createElement('aside')
 banner.setAttribute('role', 'status')

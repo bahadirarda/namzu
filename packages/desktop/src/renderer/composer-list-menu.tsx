@@ -6,7 +6,9 @@ export interface ListMenuPlace {
 	/** The menu's left edge, in window pixels. */
 	left: number
 	/** The window height minus the menu's bottom edge, so it grows upward from there. */
-	bottom: number
+	bottom?: number
+	/** The menu's top edge, when it opens downward instead. */
+	top?: number
 	width: number
 	/** The tallest the menu may be before its list scrolls. */
 	maxHeight: number
@@ -69,12 +71,12 @@ export function ComposerListMenu<T>({
 		setTip((current) =>
 			current && current.top === top && current.flip === flip ? current : { top, flip },
 		)
-	}, [highlight, items, tipText, place.left, place.bottom])
+	}, [highlight, items, tipText, place.left, place.bottom, place.top])
 	return createPortal(
 		<div
 			ref={frame}
 			className={`composer-list-frame${className ? ` ${className}` : ''}`}
-			style={{ left: place.left, bottom: place.bottom, width: place.width }}
+			style={{ left: place.left, top: place.top, bottom: place.bottom, width: place.width }}
 			data-composer-list-menu
 		>
 			<div
@@ -131,15 +133,22 @@ export function ComposerListMenu<T>({
 
 /**
  * Where a list sits: the left at a given x, the bottom on a given y, held 8 px from the window's
- * edges and as tall as the room above it allows, up to 384.
+ * edges and as tall as the room above it allows, up to 384. A box that stands high in its pane
+ * also names `topEdge`: with more room under it than between the top bar and the list, the list
+ * opens downward from there.
  */
 export function placeListMenu(input: {
 	left: number
 	bottomEdge: number
+	topEdge?: number
 	width: number
 }): ListMenuPlace {
 	const width = Math.min(input.width, window.innerWidth - 16)
 	const left = Math.max(8, Math.min(input.left, window.innerWidth - 8 - width))
+	const under = input.topEdge === undefined ? 0 : window.innerHeight - input.topEdge - 8
+	// 44 is the top bar and the margin under it.
+	if (input.topEdge !== undefined && under > input.bottomEdge - 44)
+		return { left, width, top: input.topEdge, maxHeight: Math.max(96, Math.min(384, under)) }
 	return {
 		left,
 		width,

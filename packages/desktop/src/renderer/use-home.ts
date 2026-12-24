@@ -1,0 +1,96 @@
+/** What a new conversation needs from the pane: a greeting, the cursor, and its place made ready. */
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ProjectView } from '../shared/protocol.js'
+import { homeGreeting } from './project-home.js'
+
+/**
+ * The greeting of the new conversation on screen (`shown` names it). Picked when it is shown and
+ * again only when the window comes back to the front, so it never changes under the eyes.
+ */
+export function useGreeting(shown: string | undefined): string {
+	const [greeting, setGreeting] = useState(() => homeGreeting(new Date()))
+	useLayoutEffect(() => {
+		if (shown !== undefined) setGreeting(homeGreeting(new Date()))
+	}, [shown])
+	useEffect(() => {
+		const pick = () => setGreeting(homeGreeting(new Date()))
+		window.addEventListener('focus', pick)
+		return () => window.removeEventListener('focus', pick)
+	}, [])
+	return greeting
+}
+
+const WRITING = 'input, textarea, select, [contenteditable="true"]'
+const ABOVE = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
+
+/**
+ * Puts the cursor in the box each time a new conversation comes to the pane, as soon as the box
+ * can take it. It is never taken from a dialog, a menu, another field or an unfocused pane.
+ */
+export function useArrivalFocus(
+	arrival: string | undefined,
+	input: RefObject<HTMLTextAreaElement | null>,
+	allowed: () => boolean,
+): void {
+	const seen = useRef<string | undefined>(undefined)
+	const pending = useRef(false)
+	useEffect(() => {
+		if (seen.current !== arrival) {
+			seen.current = arrival
+			pending.current = arrival !== undefined
+		}
+		const field = input.current
+		if (!pending.current || !field || field.disabled || !allowed()) return
+		if (document.querySelector(ABOVE)) return
+		pending.current = false
+		const held = document.activeElement
+		if (held !== field && held?.matches(WRITING)) return
+		field.focus()
+	})
+}
+
+/**
+ * The folder and engine of a conversation with no project, made on the person's first act and only
+ * once. Nothing is listed: the conversation itself is made by the first message.
+ */
+export function useReadyChat(
+	open: (() => Promise<ProjectView>) | undefined,
+	arrived: (chat: ProjectView) => void,
+): { ready: () => void; failed: boolean; retry: () => void } {
+	const flight = useRef(false)
+	const [failed, setFailed] = useState(false)
+	const latest = useRef({ open, arrived })
+	latest.current = { open, arrived }
+	const start = useCallback(() => {
+		const make = latest.current.open
+		if (flight.current || !make) return
+		flight.current = true
+		setFailed(false)
+		void make()
+			.then((chat) => {
+				if (chat.status !== 'ready' || !chat.trusted) setFailed(true)
+				else latest.current.arrived(chat)
+			})
+			.catch(() => setFailed(true))
+			.finally(() => {
+				flight.current = false
+			})
+	}, [])
+	// A failure waits for "Try again": typing on does not ask over and over.
+	const failedRef = useRef(failed)
+	failedRef.current = failed
+	const ready = useCallback(() => {
+		if (!failedRef.current) start()
+	}, [start])
+	return { ready, failed, retry: start }
+}
+
+/** The controls of the box that need the place made ready before they can open with their lists. */
+export function opensHomeMenu(target: EventTarget | null): boolean {
+	return (
+		target instanceof Element &&
+		target.closest(
+			'.composer-add, .composer-selected-model, .composer-row-start button:not(.composer-project-control)',
+		) !== null
+	)
+}

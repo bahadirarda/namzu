@@ -8,76 +8,6 @@
 .composer-dock-foot {
 	height: var(--frame-below-bottom);
 }
-/*
- * The home screen. The overlay covers the conversation lane; the dock (the box, its row and anything
- * above them) sits at its bottom edge, exactly where an open conversation has it. The free area above
- * the dock holds one block, centred both ways: the heading and, 16px under it, the starters. The block
- * is centred in the area as it is while the box is one line: when the dock grows (an attachment, a
- * wrapped or longer draft) the area gives up exactly that growth at its bottom and the block is moved
- * down by it, so the heading stays where it is until the box would touch the block. Then the starters
- * go first, and the heading steps down from the display size to the title size; only a pane with no
- * room for either drops the heading. Nothing is ever drawn over the dock.
- */
-.composer-home {
-	--home-growth: max(
-		0px,
-		calc(var(--composer-dock, var(--frame-dock-rest)) - var(--frame-dock-rest))
-	);
-	container: composer-home / size;
-	flex: 1 1 0;
-	min-height: 0;
-	margin-bottom: var(--home-growth);
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	padding-inline: var(--frame-column-side);
-}
-.composer-home-block {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	width: 100%;
-	max-width: var(--chat-max-width);
-	position: relative;
-	top: var(--home-growth);
-	pointer-events: auto;
-}
-.composer-home .provider-auto-note {
-	margin-top: 8px;
-}
-/* heading 36 + 24 + three 40px starters 12 apart = 204, with 16 clear above and below. */
-@container composer-home (max-height: 235.98px) {
-	.composer-home .starter-actions,
-	.composer-home .provider-auto-note {
-		display: none;
-	}
-}
-/* The heading alone at the title size (28 high) with 16 clear above and below. */
-@container composer-home (max-height: 67.98px) {
-	[data-composer-heading] {
-		font-size: var(--text-title);
-		line-height: var(--leading-title);
-	}
-}
-@container composer-home (max-height: 59.98px) {
-	[data-composer-heading] {
-		visibility: hidden;
-	}
-}
-/* The one place the display face is used on the home screen: the project's name in the heading, at
-   the display size. A name the face cannot draw whole keeps the interface face (data-face="interface"). */
-[data-composer-heading] .home-heading-name[data-face="display"] {
-	font-family: var(--font-display);
-}
-/* The pixel letters are drawn untracked. With "Your device's" the name is in the platform sans and
-   keeps the heading's own tracking, like the sentence beside it. */
-:root:not([data-interface-font="system"])
-	[data-composer-heading]
-	.home-heading-name[data-face="display"] {
-	letter-spacing: 0;
-}
-
 /* One control treatment for project, permission, model and engine selectors. */
 .composer-control {
 	transition: background-color 140ms var(--motion-ease), color 140ms var(--motion-ease), box-shadow
@@ -964,6 +894,204 @@
 }
 .composer-pr[data-review="draft"] {
 	color: var(--muted-foreground);
+}
+
+/* Home has no transcript behind the field. Use one solid surface and one edge,
+   keeping the composer's own light-theme shadow. */
+.composer-wrap[data-home] [data-composer-dock]::before,
+.composer-wrap[data-home] .normal-composer-shell::before,
+.composer-wrap[data-home] [data-chat-composer-main-surface]::after {
+	content: none;
+}
+.composer-wrap[data-home] [data-slot="composer-host"] {
+	background: var(--surface-raised);
+	backdrop-filter: none;
+}
+.composer-wrap[data-home] [data-slot="composer-host"]::after {
+	border-color: var(--ink-3);
+	box-shadow: none;
+}
+.composer-wrap[data-home] [data-slot="composer-host"]:focus-within::after {
+	border-color: var(--ink-4);
+}
+.composer-wrap[data-home] .composer-send:disabled {
+	background: var(--ink-2);
+	color: var(--muted-foreground);
+	opacity: 1;
+}
+/* Above the text, files can use the space over the plus button as well. */
+.composer-wrap[data-home]
+	[data-chat-composer-body]
+	> :has(> :is(.attachment-tray, .attachment-list)) {
+	margin-inline-start: calc(-1 * var(--box-send) - 8px);
+	padding-bottom: 8px;
+}
+
+/* Within the 150ms close, the intact label fades first, then its space closes. */
+.composer-row-project[inert][data-leaving] {
+	--label-fade: 40ms;
+	animation-delay: var(--label-fade);
+	animation-duration: calc(150ms - var(--label-fade));
+	animation-timing-function: ease-in-out;
+}
+.composer-row-project[inert][data-leaving] > .composer-project-control {
+	animation: home-project-fade var(--label-fade) var(--ease-out) both;
+}
+@keyframes home-project-fade {
+	to {
+		opacity: 0;
+	}
+}
+.composer-row:has(.composer-row-project[inert])
+	:is(.composer-row-inner, .composer-control, .composer-footer-chip) {
+	transition: padding-inline 150ms var(--motion-ease);
+}
+
+/* Keep the same row through the project chip's exit. Each control takes its own
+   space on the line. Only branch and model trade space, down to a readable minimum. */
+.composer-wrap[data-home] .composer-row,
+.composer-row:has(.composer-row-project[inert]) {
+	/* Keep the live picker out of the inert copy's way while its own animation ends. */
+	.composer-row-project[inert] ~ .composer-row-project[data-leaving] {
+		position: absolute;
+		visibility: hidden;
+	}
+	.composer-row-inner {
+		flex-wrap: wrap;
+		justify-content: flex-start;
+		column-gap: 2px;
+	}
+	.composer-row-start,
+	.composer-branch {
+		display: contents;
+	}
+	.composer-row-project {
+		flex: none;
+		max-width: 100%;
+	}
+	.composer-project-text .composer-project-title {
+		max-width: clamp(96px, 18cqi, 180px);
+		unicode-bidi: plaintext;
+	}
+	.composer-project-place {
+		max-width: 16ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.composer-footer-chip {
+		height: var(--frame-below-height);
+		max-width: 100%;
+		padding-inline: var(--row-control-padding);
+		border: 0;
+		font-weight: var(--weight-text);
+	}
+	.composer-branch-name {
+		flex: 1 0 64px;
+		max-width: max-content;
+	}
+	.composer-branch-text {
+		min-width: 0;
+		max-width: 160px;
+		unicode-bidi: plaintext;
+	}
+	/* Only the number carries the colour. Keep the explanation at the same
+	   weight and contrast as the rest of the settings. */
+	.composer-pr-checks {
+		color: var(--muted-foreground);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.composer-pr:has([data-tone="failed"]) {
+		color: var(--ansi-red);
+	}
+	.composer-pr:has([data-tone="waiting"]) {
+		color: var(--ansi-yellow);
+	}
+	.composer-pr:has([data-tone="passed"]) {
+		color: var(--ansi-green);
+	}
+	.composer-permission-control {
+		max-width: 100%;
+		overflow: hidden;
+	}
+	.composer-row-end {
+		flex: 2 0 min(100%, 120px);
+		max-width: max-content;
+		margin: 0;
+		margin-inline-start: auto;
+		padding-inline-start: var(--frame-below-gap);
+	}
+	.composer-row-end:has(.context-readout, .model-speed-trigger) {
+		flex-basis: min(100%, 164px);
+	}
+
+	.model-picker-trigger-level:only-child {
+		margin-inline-end: 0;
+	}
+
+	/* Keep the names before repeating details available in the two pickers.
+	   Without status colours the words are still needed. */
+	@container composer-row (max-width: 767.98px) {
+		@media (forced-colors: none) {
+			.composer-pr-checks {
+				display: none;
+			}
+		}
+	}
+	@container composer-row (max-width: 719.98px) {
+		.composer-project-place {
+			display: none;
+		}
+	}
+	@container composer-row (max-width: 559.98px) {
+		.composer-row-inner {
+			--text-small: var(--text-caption);
+			--leading-small: var(--leading-caption);
+			--row-control-padding: 4px;
+		}
+	}
+	@container composer-row (max-width: 519.98px) {
+		/* The panel also offers Fix. A browser-only link needs its own action. */
+		.composer-pr[aria-haspopup] ~ .composer-pr-fix {
+			display: none;
+		}
+	}
+	@container composer-row (min-width: 464px) {
+		.composer-branch:has(.composer-pr) .composer-branch-text {
+			display: block;
+		}
+	}
+	@container composer-row (max-width: 463.98px) {
+		.composer-branch:has(.composer-pr) .composer-branch-name {
+			flex: none;
+			justify-content: center;
+			min-width: var(--frame-below-height);
+		}
+		.composer-row-end {
+			flex-basis: min(100%, 112px);
+		}
+	}
+	@container composer-row (max-width: 359.98px) {
+		.composer-row-inner .composer-row-end {
+			flex: 0 0 100%;
+			max-width: 100%;
+		}
+	}
+}
+/* Tighten the spaces only where the longer labels have just come back. */
+@container composer-row (min-width: 768px) and (max-width: 815.98px) {
+	.composer-wrap[data-home] .composer-row-inner:has(.composer-pr-checks) {
+		--row-control-padding: 4px;
+	}
+	.composer-wrap[data-home] .composer-pr-checks {
+		font-size: var(--text-caption);
+	}
+}
+@container composer-row (min-width: 560px) and (max-width: 599.98px) {
+	.composer-wrap[data-home] .composer-row-inner:has(.composer-pr) {
+		--row-control-padding: 4px;
+	}
 }
 
 /* While a question waits for the person the box stays one row: the plus, the waiting words, Stop.

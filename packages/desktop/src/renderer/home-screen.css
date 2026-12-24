@@ -1,0 +1,223 @@
+/* The field is the anchor. A draft uses the space below it first. With less than one
+   resting dock to spare, share further growth above and below. Flex shrink keeps the
+   settings clear of the bottom even after the 80px lift runs out. */
+.composer-wrap[data-home],
+.composer-wrap:has(> .home-leaving) {
+	container: home-pane / size;
+}
+.composer-wrap[data-home] {
+	justify-content: flex-start;
+	overflow-y: auto;
+}
+.composer-wrap[data-home] > div {
+	transition: none;
+}
+.home-above {
+	--home-target: 38cqh;
+	--home-gap: var(--start-heading-gap);
+	--home-notices: 0px;
+	--home-bar: var(--frame-below-height);
+	--home-room: max(0px, 100cqh - var(--home-target) - 2 * var(--frame-dock-rest));
+	--home-growth: calc(
+		var(--composer-dock, var(--frame-dock-rest)) -
+		var(--frame-dock-rest) -
+		var(--home-notices) -
+		var(--home-bar) +
+		var(--frame-below-height)
+	);
+	--home-lift: clamp(0px, (var(--home-growth) - var(--home-room)) / 2, 80px);
+	flex: 0 1 calc(min(var(--home-target), 100cqh - 132px) - var(--home-notices) - var(--home-lift));
+	min-height: min-content;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	align-items: center;
+	padding: 16px var(--frame-column-side) var(--home-gap);
+}
+.home-heading {
+	width: min(100%, var(--frame-column-width));
+	margin: 0;
+	min-height: var(--leading-display);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	flex: none;
+	pointer-events: auto;
+	text-align: center;
+	color: var(--foreground);
+	font-size: var(--text-display);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-display);
+}
+/* The name can take the second line. Keep room for the question mark in either face. */
+.home-heading .home-heading-name {
+	display: inline-block;
+	max-width: min(100% - 1em, 40ch);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	unicode-bidi: plaintext;
+	vertical-align: bottom;
+}
+.home-heading .home-heading-name[data-face="display"] {
+	font-family: var(--font-display);
+}
+:root:not([data-interface-font="system"]) .home-heading-name[data-face="display"] {
+	letter-spacing: 0;
+	word-spacing: -0.08em;
+}
+.composer-wrap[data-home] > [data-composer-dock] {
+	flex: none;
+}
+.home-below {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: clip;
+}
+.home-options {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+.starter-actions.starter-actions-strip.home-ideas {
+	min-width: 0;
+	margin: 8px 0 0;
+	padding: 0;
+	border: 0;
+	transition: opacity var(--dur-quick) var(--ease-out);
+}
+.starter-actions.home-ideas[data-quiet] {
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-quick) var(--ease-out), visibility 0s var(--dur-quick);
+}
+.home-ideas.starter-actions-strip button {
+	padding-inline: 10px 12px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	text-align: start;
+	transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick)
+		var(--ease-out);
+}
+.home-ideas.starter-actions-strip button:hover {
+	background: var(--box-hover);
+	color: var(--foreground);
+}
+.home-ideas.starter-actions-strip svg {
+	color: inherit;
+}
+.home-ideas.starter-actions-strip button:focus-visible,
+.home-notice button:focus-visible {
+	background: var(--focus-tint);
+	color: var(--foreground);
+}
+.home-below[data-tight] .home-ideas {
+	visibility: hidden;
+	order: 1;
+}
+.home-below .provider-auto-note {
+	margin-top: 8px;
+}
+.home-leaving {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: var(--background);
+	pointer-events: none;
+}
+.home-leaving > div {
+	position: absolute;
+	inset-inline: 0;
+}
+.home-notice,
+.composer-wrap[data-home] .composer-offline {
+	position: static;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 4px 8px;
+	/* A notice stands on the field; the heading moves up by its height and keeps its own gap. */
+	margin: 0 0 8px;
+	padding: 0;
+	text-align: center;
+	overflow-wrap: anywhere;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.home-notice button {
+	min-height: var(--frame-below-height);
+	border-radius: var(--radius-control);
+	color: var(--foreground);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+.home-model-opening {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: var(--frame-below-height);
+	padding-inline: var(--row-control-padding);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+@container home-pane (min-height: 864px) {
+	.home-above {
+		--home-target: 42cqh;
+	}
+}
+@container home-pane (max-height: 359.98px) {
+	.home-above {
+		--home-gap: 16px;
+	}
+	.home-heading {
+		min-height: var(--leading-title);
+		font-size: var(--text-title);
+		line-height: var(--leading-title);
+	}
+}
+@container home-pane (max-height: 319.98px) {
+	.home-options .home-ideas.starter-actions-strip {
+		display: none;
+	}
+}
+/* A pane too short for the heading and the box together keeps the heading only as the
+   description of the input (`data-crowded`, measured in home-screen.tsx). */
+.composer-wrap[data-home] .home-above[data-crowded] {
+	--home-gap: 0px;
+	flex-basis: 8px;
+	min-height: 0;
+	padding-block: 0;
+}
+.composer-wrap[data-home] .home-above[data-crowded] .home-heading {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	min-height: 0;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) :is(.home-ideas, .home-ideas button) {
+		transition: none;
+	}
+}
+@media (forced-colors: active) {
+	.composer-wrap[data-home] :focus-visible:not(textarea) {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+	/* The words show their focus on the box's edge, not as a second box inside it. */
+	.composer-wrap[data-home] [data-slot="composer-host"]:focus-within::after {
+		border-width: 2px;
+		border-color: Highlight;
+	}
+	.home-ideas.starter-actions-strip button {
+		border-color: ButtonText;
+	}
+}
