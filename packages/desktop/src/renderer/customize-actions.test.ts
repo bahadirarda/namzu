@@ -1,4 +1,4 @@
-import { type ReactElement, createElement } from 'react'
+import { type ReactElement, type ReactNode, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { SkillStageItemView } from '../shared/customize-protocol.js'
@@ -10,6 +10,24 @@ import {
 } from './customize-actions.js'
 import { type SkillRowModel, groupSkills } from './customize-model.js'
 import { SkillsList, skillCanBeRemoved } from './customize-skills.js'
+
+// The dialog draws through a portal: here it is drawn in place, with the words it was given.
+vi.mock('./settings-dialog.js', () => ({
+	SettingsDialog: (props: {
+		title: string
+		description: string
+		submitLabel: string
+		canSubmit: boolean
+		children: ReactNode
+	}) =>
+		createElement(
+			'form',
+			{ 'aria-label': props.title },
+			createElement('p', null, props.description),
+			props.children,
+			createElement('button', { disabled: !props.canSubmit }, props.submitLabel),
+		),
+}))
 
 const html = (node: ReactElement) => renderToStaticMarkup(node)
 const none = () => {}
@@ -156,23 +174,19 @@ describe('the Create a skill form', () => {
 describe('the Add custom connector form', () => {
 	const form = () =>
 		html(createElement(AddConnectorForm, { save: vi.fn(), onClose: none, onSaved: none }))
-	it('shows the design words', () => {
+	// .changeset/connectors-one-place-desktop.md: one dialog adds a program or a web address.
+	it('is the one dialog for a connector, and adds nothing until it is named', () => {
 		const markup = form()
 		for (const text of [
-			'Connect Namzu to your data and tools with an MCP server address.',
+			'aria-label="Add a connector"',
+			'A connector gives Namzu more tools: a program it starts, or a web address it connects to.',
 			'Name',
-			'Shown in the connectors list.',
-			'MCP server URL',
-			'The https address where the server accepts MCP requests, for example https://mcp.example.com/mcp.',
-			'Authentication',
-			'No sign-in',
-			'Sign in when asked',
-			'Header',
+			'A program to run',
+			'A web address',
 			'Only use connectors from developers you trust. Namzu cannot verify what their tools do or that they will not change.',
-			'Cancel',
 		])
 			expect(markup).toContain(text)
-		expect(markup).not.toContain('Header name')
+		expect(markup).toContain('<button disabled="">Add connector</button>')
 	})
 })
 
