@@ -149,7 +149,8 @@ const CodeBlockContext = createContext(false)
 /** Whether the code blocks of this part of a reply are settled, so they may be coloured. */
 const SettledBlockContext = createContext(false)
 
-/** One choice for every code block, kept across restarts: long lines wrap, or scroll sideways. */
+/** One choice for every code block, kept across restarts: long lines wrap unless the person turned that
+    off, and then they scroll sideways. */
 const CODE_WRAP_KEY = 'namzu.code-wrap'
 
 function MarkdownPre({
@@ -162,37 +163,44 @@ function MarkdownPre({
 	// Coloured spans spell the same text as the plain code, so copying and selecting are unchanged.
 	const coloured = useHighlightedCode(code?.text, code?.language ?? '', settled && !!code)
 	const [saved, setSaved] = useStateKey(CODE_WRAP_KEY)
-	const wrap = saved === 'true'
+	const wrap = saved !== 'false'
+	const actions = code && (
+		<span className="chat-markdown-codeblock-actions">
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<Button
+							size="icon-xs"
+							variant="ghost-muted"
+							className="size-6"
+							aria-label="Wrap long lines"
+							aria-pressed={wrap}
+							onClick={() => setSaved(wrap ? 'false' : null)}
+						/>
+					}
+				>
+					<WrapText aria-hidden="true" />
+				</TooltipTrigger>
+				<TooltipPopup>{wrap ? 'Stop wrapping lines' : 'Wrap long lines'}</TooltipPopup>
+			</Tooltip>
+			<CopyButton text={code.text} label="Copy code" />
+		</span>
+	)
 	return (
 		<div
 			className="chat-markdown-codeblock"
 			data-highlighted={coloured ? 'true' : undefined}
 			data-wrap={wrap || undefined}
 		>
-			{code && (
+			{/* A block that names its language has a row for the name; one that does not has its buttons over
+			    the top end of the code. */}
+			{code?.language ? (
 				<div className="chat-markdown-codeblock-header">
-					<span className="chat-markdown-codeblock-language">{code.language || 'Code'}</span>
-					<span className="chat-markdown-codeblock-actions">
-						<Tooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										size="icon-xs"
-										variant="ghost-muted"
-										className="size-6"
-										aria-label="Wrap long lines"
-										aria-pressed={wrap}
-										onClick={() => setSaved(wrap ? null : 'true')}
-									/>
-								}
-							>
-								<WrapText aria-hidden="true" />
-							</TooltipTrigger>
-							<TooltipPopup>{wrap ? 'Stop wrapping lines' : 'Wrap long lines'}</TooltipPopup>
-						</Tooltip>
-						<CopyButton text={code.text} label="Copy code" />
-					</span>
+					<span className="chat-markdown-codeblock-language">{code.language}</span>
+					{actions}
 				</div>
+			) : (
+				actions
 			)}
 			<CodeBlockContext.Provider value={true}>
 				<pre {...props}>
@@ -546,6 +554,14 @@ interface ElementNode {
 	children?: ElementNode[]
 }
 
+/** The blocks of the scripts written right to left, Hebrew to Arabic's presentation forms. */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+
+function holdsRightToLeft(node: ElementNode): boolean {
+	if (node.type === 'text') return RIGHT_TO_LEFT.test(node.value ?? '')
+	return !!node.children?.some(holdsRightToLeft)
+}
+
 /**
  * A list, a quote or a later item of a list takes the direction of its own first letter, so its
  * markers and its bar stand on the side it is read from. What begins a list or a quote is what
@@ -568,7 +584,11 @@ function rehypeDirection() {
 					? !next.directed || begun
 					: name === 'li' && next.directed && begun
 				begun = true
-				if (takes) child.properties = { ...child.properties, dir: 'auto' }
+				// A top-level paragraph or heading written with right-to-left letters takes its direction too, so
+				// the space a reply leaves before and after its prose stands on the sides it is read from.
+				const prose =
+					next.node.type === 'root' && /^(p|h[1-6])$/.test(name) && holdsRightToLeft(child)
+				if (takes || prose) child.properties = { ...child.properties, dir: 'auto' }
 				else if (next.directed && (name === 'pre' || name === 'code'))
 					child.properties = { ...child.properties, dir: 'ltr' }
 				// A table takes its direction where it is drawn.

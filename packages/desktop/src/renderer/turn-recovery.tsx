@@ -114,9 +114,19 @@ export function TurnRecovery({
 	const retryText = networkFailure ? 'Try again' : 'Retry'
 	const retryLabel = model ? `${retryText} with ${model}` : retryText
 	return (
-		<div className="turn-recovery" role={failures.length ? 'alert' : undefined} aria-live="polite">
-			{failures.map((failure) => (
-				<p key={failure.text} className="turn-recovery-text">
+		<div
+			className="turn-recovery"
+			// A failure that can be tried again stands as one card; any other stays plain words.
+			data-card={canRetry || retrySavedMessage ? '' : undefined}
+			role={failures.length ? 'alert' : undefined}
+			aria-live="polite"
+		>
+			{failures.map((failure, index) => (
+				<p
+					key={failure.text}
+					className="turn-recovery-text"
+					data-headline={index === 0 ? '' : undefined}
+				>
 					{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
 				</p>
 			))}

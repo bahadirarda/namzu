@@ -85,3 +85,22 @@ it('says the format of a document, not just "File"', () => {
 	expect(line('blob', 'application/octet-stream')).toBe('File')
 	expect(attachmentTypeLine({ name: 'a.png', kind: 'image', mediaType: 'image/png' })).toBe('Image')
 })
+
+it('puts the files and pictures of a sent message in one row, files first', () => {
+	const file: AttachmentView = {
+		id: 'file',
+		name: 'notes.md',
+		kind: 'text',
+		size: 10,
+		mediaType: 'text/markdown',
+	}
+	const html = renderToStaticMarkup(
+		createElement(AttachmentList, {
+			attachments: [{ ...image, preview }, file],
+			layout: 'cards',
+		}),
+	)
+	expect(html.match(/<ul/g)).toHaveLength(1)
+	expect(html).toContain('class="attachment-list attachment-cards attachment-grid"')
+	expect(html.indexOf('notes.md')).toBeLessThan(html.indexOf('Reference.png'))
+})

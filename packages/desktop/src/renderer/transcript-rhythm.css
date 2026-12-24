@@ -4,7 +4,7 @@
  * rule in style.css; the working row, the folded row and the open block of steps are in transcript-motion.css.
  */
 
-/* The person's message: a bubble on the column's right edge, 80 percent of the column at most. Its hover row
+/* The person's message: a bubble on the column's right edge, 85 percent of the column at most. Its hover row
    (the clock) takes no height: it is drawn inside the gap under the bubble, so from the bubble's bottom edge to
    the top of whatever follows is --turn-message-gap, shown or not. */
 .normal-transcript .message.user {
@@ -71,6 +71,42 @@
 .normal-transcript .chat-markdown > :last-child {
 	margin-bottom: 0;
 }
+/* A reply's prose has a measure of its own. Only the reply's own top-level blocks: a list item, a quote, a cell
+   and an open block of steps keep the width of what holds them, and code, tables and cards the column's. */
+.normal-transcript
+	.message.assistant
+	.message-body:not(.activity-block *)
+	> .chat-markdown
+	> :is(p, h1, h2, h3, h4, h5, h6, ul, ol, dl) {
+	margin-inline-start: var(--turn-prose-inset);
+	padding-inline-end: var(--turn-prose-stop);
+}
+/* A reply's headings show their level: the first is no larger than the second, and the space above grows with
+   the level. The first block of a reply has no space above it, and what follows a heading adds none. */
+.normal-transcript :where(.message.assistant) .chat-markdown h1 {
+	margin-block: var(--turn-heading-1-before) var(--turn-heading-after);
+	font-size: var(--text-heading);
+	line-height: var(--leading-heading);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown h2 {
+	margin-block: var(--turn-heading-2-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown h3 {
+	margin-block: var(--turn-heading-3-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown :is(h4, h5, h6) {
+	margin-block: var(--turn-heading-4-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown :is(h1, h2, h3, h4, h5, h6) + * {
+	margin-top: 0;
+}
+.normal-transcript
+	:where(.message.assistant)
+	.chat-markdown
+	:is(h1, h2, h3, h4, h5, h6)
+	+ .chat-markdown-table {
+	margin-top: 0;
+}
 /* A list: the marker of every item starts --turn-list-marker-inset in, the text at the same x on every item, and
    items are 4 apart. A bullet is a small muted square; a numbered list draws its number (the list's own counter,
    so a list that starts at another number keeps it) in the muted colour on the same x. */
@@ -96,6 +132,35 @@
 	position: absolute;
 	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
 	color: var(--muted-foreground);
+}
+/* A nested list shows its level: an outlined square, then a smaller filled one; numbers, then letters, then
+   roman numerals. */
+.normal-transcript .chat-markdown :is(ul, ol) ul > li:not(.task-list-item)::before {
+	border: 1px solid var(--muted-foreground);
+	background: transparent;
+}
+.normal-transcript .chat-markdown :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item)::before {
+	top: calc(
+		var(--turn-list-marker-top) +
+		(var(--turn-list-marker) - var(--turn-list-marker-small)) /
+		2
+	);
+	inset-inline-start: calc(
+		var(--turn-list-marker-inset) -
+		var(--turn-list-text-inset) +
+		(var(--turn-list-marker) - var(--turn-list-marker-small)) /
+		2
+	);
+	width: var(--turn-list-marker-small);
+	height: var(--turn-list-marker-small);
+	border: 0;
+	background: var(--muted-foreground);
+}
+.normal-transcript .chat-markdown ol ol > li::before {
+	content: counter(list-item, lower-alpha) ".";
+}
+.normal-transcript .chat-markdown ol ol ol > li::before {
+	content: counter(list-item, lower-roman) ".";
 }
 .normal-transcript .chat-markdown li + li {
 	margin-top: var(--turn-list-gap);

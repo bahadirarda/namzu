@@ -12,6 +12,28 @@
 	line-height: var(--leading-small);
 	overflow-wrap: anywhere;
 }
+/* A failure the person can try again: one card with what happened, what trying again will do, and the
+   actions. */
+.turn-recovery[data-card] {
+	box-sizing: border-box;
+	gap: 8px;
+	width: fit-content;
+	min-width: min(480px, 100%);
+	max-width: 100%;
+	margin-top: 12px;
+	padding: 16px;
+	border: 1px solid var(--turn-edge);
+	border-radius: var(--radius-card);
+}
+.turn-recovery[data-card] .turn-recovery-text {
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.turn-recovery[data-card] .turn-recovery-text[data-headline] {
+	color: var(--foreground);
+	font-weight: var(--weight-control);
+}
 .turn-recovery-details-text {
 	align-self: stretch;
 	color: var(--muted-foreground);

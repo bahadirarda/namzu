@@ -166,7 +166,7 @@ describe('the look of a finished turn, as the styles say it', () => {
 		expect(style).toContain('code:has(.message-file-link:hover)')
 	})
 
-	it("the person's message has 10 px corners and may take 80% of the column", () => {
+	it("the person's message has 12 px corners and may take 85% of the column", () => {
 		const bubble = block(
 			css('transcript-rhythm.css'),
 			'.normal-transcript .message.user > .message-bubble',

@@ -197,8 +197,13 @@
 .normal-transcript .activity-trigger[data-sentence] {
 	width: max-content;
 	max-width: 100%;
-	font-size: var(--text-interface);
-	line-height: var(--leading-interface);
+}
+/* The turn's own lines (the work line, the working row, a question's or a step's row) start where the reply's
+   prose does. */
+.normal-transcript .turn-activity > .activity-trigger,
+.normal-transcript .working:not(.transcript-status-only),
+.normal-transcript .reply-column > .tool-list > .tool > .tool-trigger {
+	padding-inline-start: var(--turn-prose-inset);
 }
 /* On a screen with no pointer there is no hover to show the time, so it is always drawn. */
 @media (hover: none) {
