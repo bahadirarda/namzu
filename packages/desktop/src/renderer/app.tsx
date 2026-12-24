@@ -260,6 +260,7 @@ import {
 import { type GapRetry, createGapRetry } from './gap-retry.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
+import { type HistoryPlace, historyPlace } from './history-place.js'
 import {
 	HOME_PLACE_KEY,
 	NO_CHAT_LINE,
@@ -1180,45 +1181,51 @@ export function App({
 		'spaces' | 'customize' | 'scheduled' | 'projects' | null
 	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
-		entries: (
-			| { view: 'conversation'; projectId: string; sessionId: string }
-			| { view: 'scheduled' }
-		)[]
+		entries: HistoryPlace[]
 		index: number
 	}>({ entries: [], index: -1 })
 	const historyReplay = useRef<string | null>(null)
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
-	const historyProjectId = scheduledVisible ? '' : projectId
-	const historySessionId = scheduledVisible ? '' : sessionId
+	const shownPlace = historyPlace({
+		scheduled: scheduledVisible,
+		projectId,
+		sessionId,
+		chatProject: Boolean(projects.find((item) => item.id === projectId)?.isChat),
+		settled: projectsLoaded && !restoringTabs,
+	})
+	const placeKind = shownPlace?.view
+	const historyProjectId = shownPlace?.view === 'conversation' ? shownPlace.projectId : ''
+	const historySessionId = shownPlace?.view === 'conversation' ? shownPlace.sessionId : ''
 	useEffect(() => {
-		if (!scheduledVisible && !historyProjectId) return
-		const key = scheduledVisible ? 'scheduled' : `${historyProjectId}/${historySessionId}`
+		if (!placeKind) return
+		const key = placeKind === 'scheduled' ? 'scheduled' : `${historyProjectId}/${historySessionId}`
 		const replay = historyReplay.current === key
 		historyReplay.current = null
 		setNavigationHistory((previous) => {
 			const current = previous.entries[previous.index]
 			if (replay) return previous
 			if (
-				scheduledVisible
+				placeKind === 'scheduled'
 					? current?.view === 'scheduled'
 					: current?.view === 'conversation' &&
 						current.projectId === historyProjectId &&
 						current.sessionId === historySessionId
 			)
 				return previous
-			const entry = scheduledVisible
-				? { view: 'scheduled' as const }
-				: {
-						view: 'conversation' as const,
-						projectId: historyProjectId,
-						sessionId: historySessionId,
-					}
+			const entry: HistoryPlace =
+				placeKind === 'scheduled'
+					? { view: 'scheduled' }
+					: {
+							view: 'conversation',
+							projectId: historyProjectId,
+							sessionId: historySessionId,
+						}
 			const entries = [...previous.entries.slice(0, previous.index + 1), entry].slice(-100)
 			return { entries, index: entries.length - 1 }
 		})
-	}, [scheduledVisible, historyProjectId, historySessionId])
+	}, [placeKind, historyProjectId, historySessionId])
 	const [threads, setThreads] = useState<Record<string, ThreadState>>({})
 	// A request that was answered or taken back takes what was written on its card with it.
 	const openRequests = useRef(new Set<string>())
