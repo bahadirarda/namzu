@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { type ThreadState, withWholeText } from '../shared/projection.js'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
-import { createReaderInput, earlierThreshold } from './scroll-follow.js'
+import { createReaderInput, wantsEarlier } from './scroll-follow.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
 
@@ -196,10 +196,7 @@ function useLoadOnTheWayUp(end: { current: HTMLDivElement | null }, earlier: Ear
 		const reader = createReaderInput()
 		let lastTop = scroller.scrollTop
 		const near = () => {
-			const { remaining, loading, failed, load } = latest.current
-			if (remaining <= 0 || loading || failed) return
-			if (scroller.scrollTop < earlierThreshold(scroller.scrollHeight, scroller.clientHeight))
-				void load()
+			if (wantsEarlier(latest.current, scroller)) void latest.current.load()
 		}
 		const onScroll = () => {
 			const top = scroller.scrollTop

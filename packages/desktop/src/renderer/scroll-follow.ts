@@ -139,6 +139,22 @@ export function earlierThreshold(scrollHeight: number, clientHeight: number): nu
 	return Math.max(1200, Math.min(6000, (scrollHeight - clientHeight) * 0.4))
 }
 
+/**
+ * Whether going up should read the page before now: there is one, none is on its way, the last read
+ * did not fail (the retry is the reader's) and the view is near enough the top.
+ */
+export function wantsEarlier(
+	history: { remaining: number; loading: boolean; failed?: string },
+	view: { scrollTop: number; scrollHeight: number; clientHeight: number },
+): boolean {
+	return (
+		history.remaining > 0 &&
+		!history.loading &&
+		!history.failed &&
+		view.scrollTop < earlierThreshold(view.scrollHeight, view.clientHeight)
+	)
+}
+
 /** A row of the conversation: a message, a step, or anything else a turn draws. */
 export const transcriptRows =
 	'.message, .pal-chat-message, [data-transcript-entry-key], .transcript-turn'
