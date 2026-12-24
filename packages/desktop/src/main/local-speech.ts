@@ -41,6 +41,8 @@ import { speechVoice } from './local-speech-voices.js'
 
 const voices = Object.keys(LOCAL_SPEECH_LANGUAGES).map(localSpeechEngine)
 const MAX_WORKER_FRAME = 32_768
+/** The chosen voice when it is not the Turkish one (`writeSettings`). */
+const VOICE_FILE = 'voice.json'
 const MAX_PCM_BYTES = (LOCAL_SPEECH_SAMPLE_RATE / 5) * 2
 const MAX_REQUEST_AUDIO_BYTES = LOCAL_SPEECH_SAMPLE_RATE * 2 * 15 * 60
 
@@ -111,17 +113,59 @@ export class LocalSpeechService {
 		if (options.onEvent) this.listeners.add(options.onEvent)
 		this.initialized = this.initialize()
 	}
+	/** A saved preferences file read over `base`; `undefined` when there is none. */
+	private async storedSettings(
+		name: string,
+		base?: LocalSpeechSettings,
+	): Promise<LocalSpeechSettings | undefined> {
+		try {
+			const source = await readFile(join(this.options.directory, name), 'utf8')
+			if (source.length > 4_096) throw new Error('Invalid local speech preferences.')
+			return localSpeechSettings(JSON.parse(source), base)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+			throw error
+		}
+	}
+	private async readSettings(): Promise<void> {
+		const main = await this.storedSettings('settings.json')
+		if (main) this.current.settings = main
+		if (this.current.settings.engine !== 'ema-lightning') return
+		const voice = await this.storedSettings(VOICE_FILE, this.current.settings).catch(
+			() => undefined,
+		)
+		// Speech turned on in an older app, for the voice it has, stays on.
+		if (voice) this.current.settings = { ...voice, enabled: voice.enabled || !!main?.enabled }
+	}
+	/**
+	 * Desktop 0.8.105 reads only the Turkish voice in `settings.json` and refuses the whole file for
+	 * another one. Another voice is therefore kept beside it, with speech off in the file it reads.
+	 */
+	private async writeSettings(settings: LocalSpeechSettings): Promise<void> {
+		const replace = async (name: string, value: object) => {
+			const temporary = join(this.options.directory, `settings-${randomUUID()}.tmp`)
+			await writeFile(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+			await renameResilient(temporary, join(this.options.directory, name), { cleanup: true })
+		}
+		const { enabled, language, engine, idleUnloadSeconds } = settings
+		if (engine === 'ema-lightning') {
+			await rm(join(this.options.directory, VOICE_FILE), { force: true })
+			await replace('settings.json', settings)
+			return
+		}
+		await replace(VOICE_FILE, { enabled, language, engine })
+		await replace('settings.json', {
+			...DEFAULT_LOCAL_SPEECH_SETTINGS,
+			idleUnloadSeconds,
+		})
+	}
 	private async initialize(): Promise<void> {
 		try {
-			const source = await readFile(join(this.options.directory, 'settings.json'), 'utf8')
-			if (source.length > 4_096) throw new Error('Invalid local speech preferences.')
-			this.current.settings = localSpeechSettings(JSON.parse(source))
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-				this.preferencesWarning =
-					'Saved speech preferences could not be read. Speech remains disabled.'
-				this.current.error = this.preferencesWarning
-			}
+			await this.readSettings()
+		} catch {
+			this.preferencesWarning =
+				'Saved speech preferences could not be read. Speech remains disabled.'
+			this.current.error = this.preferencesWarning
 		}
 		await Promise.all(
 			voices.map(async (id) => {
@@ -232,11 +276,7 @@ export class LocalSpeechService {
 			if (!selecting && settings.engine !== this.current.settings.engine)
 				throw new ExpectedHostAnswer('Choose an installed voice in Models.')
 			await mkdir(this.options.directory, { recursive: true, mode: 0o700 })
-			const temporary = join(this.options.directory, `settings-${randomUUID()}.tmp`)
-			await writeFile(temporary, JSON.stringify(settings), { flag: 'wx', mode: 0o600 })
-			await renameResilient(temporary, join(this.options.directory, 'settings.json'), {
-				cleanup: true,
-			})
+			await this.writeSettings(settings)
 			this.current.settings = settings
 			if (this.current.error === this.preferencesWarning) this.current.error = undefined
 			this.preferencesWarning = undefined
@@ -373,6 +413,7 @@ export class LocalSpeechService {
 				for (const name of names) {
 					if (
 						name === 'settings.json' ||
+						name === VOICE_FILE ||
 						/^settings-.*\.tmp$/.test(name) ||
 						name.startsWith('piper-')
 					)

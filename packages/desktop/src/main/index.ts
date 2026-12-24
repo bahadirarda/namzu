@@ -6336,6 +6336,7 @@ const updates: UpdateController = new UpdateController({
 		snapshotStateFiles(
 			[
 				join(updateAttemptDir, 'desktop-settings.json'),
+				join(updateAttemptDir, 'desktop-settings-more.json'),
 				join(updateAttemptDir, 'trusted-folders.json'),
 				join(updateAttemptDir, 'terminal-tabs.json'),
 			],

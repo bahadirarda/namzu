@@ -12,4 +12,4 @@
 - Starting a thread no longer asks for its own approval in the Ask and accept-edits modes. `start_thread: ask` under `permissions` in your settings keeps it.
 - Cards no longer offer "Allow for this conversation".
 - With computer use on: some input allowed before is now refused, a decision model may pick the model for a screen task, and the new Computer Use bar **starts with Full access on**. If you build the app for macOS yourself, also allow "Namzu Computer Use" in Accessibility, or typing and keys do not work.
-- **Before you go back to 0.8.105**, read "If you go back to the version before (Desktop app 0.8.105)": unsent words, attached files and pins can be lost, and hooks or tool servers you turned off can run again.
+- **Before you go back to 0.8.105**, read "If you go back to the version before (Desktop app 0.8.105)": some things do not show or are not used there, and hooks or tool servers you turned off can run again.

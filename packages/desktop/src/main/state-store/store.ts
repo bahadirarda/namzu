@@ -3,6 +3,9 @@
  * like when it comes back. The renderer reads a snapshot before its first paint and writes through
  * IPC, so a restored window is never first drawn with defaults.
  *
+ * The keys an older app does not know are in a second file, `view-state-more.json`, which it never
+ * opens.
+ *
  * Writes are atomic (a temporary file, then a rename), debounced, and flushed on quit and when a
  * renderer dies. How the last run ended is recorded: `cleanShutdown` is false from start until a
  * quit has flushed, so a crash or a kill is told from a quit. Facts about a conversation (its last
@@ -59,6 +62,8 @@ export class StateStore {
 	/** True once a quit has recorded a clean end: a late write is kept, but never says otherwise. */
 	private closed = false
 	private writes = 0
+	/** What the second file holds now, so it is written only when that changes. */
+	private apartWritten = '{}'
 	private readonly listeners = new Set<(change: StateChange) => void>()
 	/** How the previous run ended. */
 	readonly closeState: CloseState
@@ -93,9 +98,29 @@ export class StateStore {
 			}
 		}
 		this.closeState = closeState
+		if (!this.readOnly) this.readApart()
 		if (closeState === 'crash') this.resetSoftKeys()
 		// From here until a quit flushes, the file says the run is not over.
 		this.write(false)
+	}
+
+	/** Adds what the second file holds. A key still in the state file is the one that counts. */
+	private readApart(): void {
+		const { fs, file } = this.options
+		const apart = apartFile(file)
+		try {
+			const text = fs.read(apart)
+			if (text === undefined) return
+			const parsed = parseStateFile(text, this.options.now())
+			if (parsed.kind !== 'ok') {
+				fs.rename(apart, `${apart}.unreadable`)
+				return
+			}
+			this.apartWritten = JSON.stringify(parsed.file.entries)
+			this.entries = { ...parsed.file.entries, ...this.entries }
+		} catch (error) {
+			this.options.onError?.(error)
+		}
 	}
 
 	/** After a crash a selection made just before it may be what crashed: those keys start over. */
@@ -238,18 +263,31 @@ export class StateStore {
 			return
 		}
 		const { fs, file } = this.options
+		const main: Record<string, StateEntry> = {}
+		const apart: Record<string, StateEntry> = {}
+		for (const [key, entry] of Object.entries(this.entries))
+			(defineOf(key)?.apart ? apart : main)[key] = entry
 		const body: StateFile = {
 			...emptyStateFile(this.options.now()),
 			version: STATE_FILE_VERSION,
 			cleanShutdown: clean,
 			legacyImported: this.legacyImported,
-			entries: this.entries,
+			entries: main,
 		}
-		const temporary = `${file}.${this.writes++}.tmp`
+		const replace = (target: string, value: StateFile) => {
+			const temporary = `${target}.${this.writes++}.tmp`
+			fs.write(temporary, JSON.stringify(value))
+			fs.rename(temporary, target)
+		}
 		try {
 			fs.mkdirp(dirOf(file))
-			fs.write(temporary, JSON.stringify(body))
-			fs.rename(temporary, file)
+			// The second file first: a key leaves the state file only once it is on disk there.
+			const beside = JSON.stringify(apart)
+			if (beside !== this.apartWritten) {
+				replace(apartFile(file), { ...emptyStateFile(this.options.now()), entries: apart })
+				this.apartWritten = beside
+			}
+			replace(file, body)
 			this.dirty = false
 		} catch (error) {
 			// The old file is untouched; what is in memory is tried again at the next change.
@@ -257,6 +295,10 @@ export class StateStore {
 			this.options.onError?.(error)
 		}
 	}
+}
+
+function apartFile(file: string): string {
+	return file.replace(/\.json$/, '-more.json')
 }
 
 function dirOf(file: string): string {
