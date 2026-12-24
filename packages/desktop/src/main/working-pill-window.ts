@@ -6,6 +6,7 @@ import { readControlNotch } from './control-notch.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenTaskTop } from './screen-task-placement.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 import {
 	PILL_APPROVAL_HEIGHT,
 	PILL_COLLAPSED_HEIGHT,
@@ -54,6 +55,7 @@ export function createPillSurface(
 	notch: () => boolean = () => false,
 ): PillSurface {
 	const window = new BrowserWindow({
+		...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 		show: false,
 		width: PILL_WIDTH,
 		height: PILL_COLLAPSED_HEIGHT,
@@ -78,8 +80,7 @@ export function createPillSurface(
 		},
 	})
 	window.setAlwaysOnTop(true, 'screen-saver')
-	if (process.platform !== 'linux')
-		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	if (process.platform !== 'linux') showOnEveryDesktop(window)
 	// Left out of what the screen shows anything that captures it, including the agent's own look.
 	// `NAMZU_PILL_CAPTURABLE=1` leaves it in, only so a picture of the desktop can show the pill.
 	const capturable = process.env.NAMZU_PILL_CAPTURABLE === '1'

@@ -450,6 +450,7 @@ import {
 	windowChromeOptions,
 } from './window-chrome.js'
 import { clickWindowMenuItem, windowMenuItem, windowMenuModel } from './window-menu.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 import { WindowRecovery } from './window-recovery.js'
 import { pickWindowTarget } from './window-target.js'
 import { createPillSurface } from './working-pill-window.js'
@@ -2587,8 +2588,7 @@ function openQuickEntry(): void {
 	quickEntryWindow = window
 	window.setMenuBarVisibility(false)
 	// Brought back where the person is now, not where it was left.
-	if (process.platform !== 'win32')
-		window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
+	if (process.platform !== 'win32') showOnEveryDesktop(window, { overFullScreen: false })
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
 	window.webContents.on('preferred-size-changed', (_event, size) => {

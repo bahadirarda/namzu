@@ -82,6 +82,7 @@ import {
 } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { VoiceHistory } from './voice-history.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 // Recheck every local label form at acceptance, including the app-first and
@@ -3132,8 +3133,7 @@ export class ControlBar {
 		win.webContents.on('will-navigate', (event) => event.preventDefault())
 		win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 		win.setAlwaysOnTop(true, 'screen-saver')
-		if (process.platform !== 'linux')
-			win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+		if (process.platform !== 'linux') showOnEveryDesktop(win)
 		win.setContentProtection(true)
 		markProtectedByDefault(win)
 		panel.position.place(78)
