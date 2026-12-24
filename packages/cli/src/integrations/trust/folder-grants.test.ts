@@ -19,7 +19,14 @@ afterEach(() => {
 })
 
 /** A listed hook with what approving it covers: the same line, the file that declares it and its key. */
-function hook(root: string, file: string, unit: string, event: string, runs: string, listed = event) {
+function hook(
+	root: string,
+	file: string,
+	unit: string,
+	event: string,
+	runs: string,
+	listed = event,
+) {
 	return {
 		event: listed,
 		runs,
@@ -235,14 +242,7 @@ describe('what a folder’s own agent files run', () => {
 			].join('\n'),
 		)
 		const agentHook = (event: string, runs: string) =>
-			hook(
-				root,
-				'.namzu/agents/pguard.md',
-				'agent pguard',
-				event,
-				runs,
-				`${event} (agent pguard)`,
-			)
+			hook(root, '.namzu/agents/pguard.md', 'agent pguard', event, runs, `${event} (agent pguard)`)
 		expect(readFolderGrants(root).hooks).toEqual([
 			agentHook('pre_tool_use', 'node guard.mjs'),
 			// A Stop entry in an agent file is its end-of-agent hook.
