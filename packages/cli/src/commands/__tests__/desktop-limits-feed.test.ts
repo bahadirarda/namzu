@@ -281,7 +281,8 @@ describe('limits feed probe', () => {
 		time.advance(LIMITS_MIN_REFRESH_MS + 1)
 		const offline = await feed.refresh()
 		expect(offline.providers[0]?.windows?.[0]?.usedFraction).toBe(0.5)
-		expect(offline.providers[0]?.unavailable).toBeUndefined()
+		// The numbers stay, and the answer says why they are not newer ones.
+		expect(offline.providers[0]?.unavailable).toEqual({ reason: 'offline' })
 		time.advance(LIMITS_MIN_REFRESH_MS + 1)
 		const expired = await feed.refresh()
 		expect(expired.providers[0]?.windows).toBeUndefined()

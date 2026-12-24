@@ -175,7 +175,8 @@ it('offers the Microsoft 365 Copilot sign-in with the others', async () => {
 	expect(Object.keys(providerSignInDrivers)).toEqual(
 		expect.arrayContaining(['anthropic', 'codex', 'm365copilot']),
 	)
-	expect(Object.keys(providerSignOutDrivers)).toEqual(['m365copilot'])
+	// Each of the three sign-ins Namzu keeps itself can also be taken back in the app.
+	expect(Object.keys(providerSignOutDrivers).sort()).toEqual(['anthropic', 'codex', 'm365copilot'])
 })
 
 const microsoftDriver = async () => ({

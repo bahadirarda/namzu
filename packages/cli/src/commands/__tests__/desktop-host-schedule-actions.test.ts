@@ -88,14 +88,17 @@ describe('run now', () => {
 		endpoint.answer = { ok: true }
 		const answer = await call('namzu/schedule/run', { id: job.id })
 		expect(answer.ok).toBe(true)
-		expect(endpoint.calls.map((c) => [c[1], c[2]])).toEqual([['run-now', { jobId: job.id }]])
+		// The request carries the task as it was when asked, and a name to find the run by.
+		expect(endpoint.calls.map((c) => [c[1], c[2]])).toEqual([
+			['run-now', { jobId: job.id, revision: job.revision, runId: expect.any(String) }],
+		])
 	})
 
 	it('with no scheduler answering, says so and runs nothing here', async () => {
 		const job = confirmedJob(sb, {}, NOW)
 		const answer = await call('namzu/schedule/run', { id: job.id })
 		expect(answer.ok).toBe(false)
-		expect(answer.message).toContain('No schedule service is answering')
+		expect(answer.message).toContain('Nothing is running scheduled tasks right now')
 		expect(answer.message).not.toContain('namzu ')
 		expect(readHistory(sb.paths, job.id)).toEqual([])
 	})
@@ -175,7 +178,7 @@ describe('delete', () => {
 		const answer = await call('namzu/schedule/delete', { id: job.id })
 		expect(answer.ok).toBe(false)
 		expect(answer.message).not.toContain('namzu ')
-		expect(answer.message).toContain('Delete it once that has finished')
+		expect(answer.message).toContain('Delete it when the run has finished')
 		expect(existsSync(sb.paths.job(job.id))).toBe(true)
 	})
 })
