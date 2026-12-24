@@ -16,7 +16,7 @@ describe('provider replies', () => {
 		[
 			'openai (HTTP 403) — the provider rejected the request credentials: Project proj_abc123 does not have access to model gpt-5',
 			'model-access',
-			'Your OpenAI account can’t use gpt-5. Choose another model.',
+			'Your OpenAI account can’t use gpt-5. Switch model.',
 		],
 		[
 			'openai (HTTP 429) — rate limited by the provider: You exceeded your current quota, please check your plan and billing details.',
@@ -31,12 +31,13 @@ describe('provider replies', () => {
 		[
 			'test-provider — could not reach the provider: stream idle for 300s — aborting so the turn lifecycle can settle it',
 			'timeout',
-			'Test-provider took too long to answer. Try again.',
+			// Connected and then silent (.changeset/silence-is-named-on-the-card.md).
+			'No data arrived from Test-provider in time, so the reply did not finish. Try again.',
 		],
 		[
 			'openai (HTTP 404) — the provider rejected the request as invalid: The model gpt-9 does not exist',
 			'model-missing',
-			'OpenAI doesn’t offer that model to your account. Choose another model.',
+			'OpenAI doesn’t offer that model to your account. Switch model.',
 		],
 		[
 			'openai (HTTP 413) — the provider rejected the request as invalid: 413 Request Entity Too Large',
@@ -59,7 +60,8 @@ describe('provider replies', () => {
 			expect(failure).toMatchObject({
 				kind: 'out-of-credit',
 				text: 'This model requires usage credits. Add credits or choose another model.',
-				actions: ['settings'],
+				// .changeset/desktop-failure-cards.md: the model is changed in the message box.
+				actions: ['model', 'try-again'],
 			})
 		},
 	)
@@ -135,7 +137,7 @@ describe('describeFailure', () => {
 			'google (HTTP 400) — the request exceeded the model context window',
 			'too-long',
 			'This conversation is too long for the model. Try again, or choose a model with more room.',
-			['try-again', 'settings'],
+			['try-again', 'model'],
 		],
 	])('puts %j in plain words', (raw, kind, text, actions) => {
 		const failure = describeFailure(raw)
@@ -273,7 +275,7 @@ describe('provider reply edge cases', () => {
 
 	it('names the model without a trailing full stop', () => {
 		expect(failure(403, 'rejected the request credentials', 'No access to model gpt-5.').text).toBe(
-			'Your OpenAI account can’t use gpt-5. Choose another model.',
+			'Your OpenAI account can’t use gpt-5. Switch model.',
 		)
 	})
 	it('still blames the key when a 403 is about the key', () => {
@@ -453,7 +455,7 @@ describe('Details are the same labelled fields on every wire', () => {
 	})
 	it('keeps the OpenAI headline the same as before', () => {
 		expect(describeFailure(driver['openai.403'] ?? '').text).toBe(
-			'Your OpenAI account can’t use gpt-6-luna. Choose another model.',
+			'Your OpenAI account can’t use gpt-6-luna. Switch model.',
 		)
 		expect(describeFailure(driver['openai.quota'] ?? '').kind).toBe('out-of-credit')
 	})
@@ -536,5 +538,53 @@ describe('the engine’s own coded failures', () => {
 			expect(failure.actions).toEqual(['try-again'])
 			expect(failure.details).toContain(raw.slice(0, 5))
 		}
+	})
+})
+
+// .changeset/desktop-failure-cards.md: the engine's typed cause says what happened and about whom.
+describe('a failure the engine classified', () => {
+	const noon = new Date(2026, 11, 24, 12, 0).getTime()
+
+	it('says when a used-up allowance resets, and offers no retry before then', () => {
+		const card = describeFailure('rate limited', undefined, {
+			failure: { providerId: 'anthropic', code: 'usage_limit', retryAfterMs: 2 * 3_600_000 },
+			at: noon,
+			now: noon,
+		})
+		expect(card.kind).toBe('usage-limit')
+		expect(card.text).toBe(
+			'You’ve used up your Anthropic allowance. It resets at 14:00. Switch model to keep going.',
+		)
+		expect(card.actions).toEqual(['model'])
+	})
+
+	it('asks for the sign-in of the account that failed, not another one', () => {
+		const card = describeFailure('unauthorized', undefined, {
+			failure: { providerId: 'codex', code: 'auth', status: 401 },
+		})
+		expect(card.text).toContain('didn’t accept your sign-in')
+		expect(card.text).not.toContain('Claude')
+		expect(card.account).toEqual({ provider: 'codex', label: 'ChatGPT' })
+		expect(card.actions[0]).toBe('sign-in')
+	})
+
+	it('offers a retry of a declined request only once another model is chosen', () => {
+		const declined = (switched: boolean) =>
+			describeFailure('blocked', undefined, {
+				failure: { providerId: 'openai', code: 'content_filter' },
+				switched,
+			})
+		expect(declined(false)).toMatchObject({ kind: 'declined', actions: ['model'] })
+		expect(declined(true).actions).toEqual(['model', 'try-again'])
+	})
+
+	it('keeps the engine’s own word that it did not ask again beside the retry', () => {
+		const note = 'A web search may already have started, so Namzu did not ask again.'
+		const card = describeFailure(
+			`openai (HTTP 500) — the provider failed to complete the request: boom. ${note}`,
+		)
+		expect(card.text.endsWith(note)).toBe(true)
+		expect(card.details ?? '').not.toContain(note)
+		expect(card.actions).toContain('try-again')
 	})
 })
