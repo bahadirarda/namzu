@@ -18,10 +18,11 @@ const long = (tag, n) =>
 			`${tag} paragraph ${i + 1}. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.`,
 	).join("\n\n");
 
+// Anchored: a project's own chat carries notes of its own to the model, and these words are in them.
 const rules = [
-	{ match: /fill/i, steps: [{ text: long("Fill", 8) }] },
+	{ match: /^fill/i, steps: [{ text: long("Fill", 8) }] },
 	{
-		match: /first/i,
+		match: /^first/i,
 		steps: [
 			{ tool: "bash", args: { command: "echo one" } },
 			{ tool: "bash", args: { command: "echo two" } },
@@ -29,7 +30,7 @@ const rules = [
 		],
 	},
 	{
-		match: /hold/i,
+		match: /^hold/i,
 		// The command waits for a file the test writes, so the step lasts exactly as long as the test
 		// lets it, with no clock involved.
 		steps: [{ tool: "bash", args: { command: "__GATE__" } }, { text: long("Held final", 6) }],
