@@ -238,6 +238,94 @@ describe("the live service's memory kept here", () => {
 		memory.receive(update('u-1', 0, { upsert_tasks: [task(1)], upsert_items: [item(0, 1)] }))
 		memory.forget()
 		expect(snapshot(memory)).toMatchObject({ tasks: [], files: [], items: [] })
-		expect(memory.stored).toBe(false)
+	})
+
+	it('leaves out of the offer what was stopped or ended here and is still marked under way', () => {
+		const memory = new TaskMemory()
+		memory.receive(
+			update('u-1', 0, {
+				next_task_id: 4,
+				upsert_tasks: [task(1), task(2, 'queued'), task(3, 'done')],
+				upsert_files: [{ id: 'f', owner_task_id: 1 }, { id: 'g' }],
+			}),
+		)
+		memory.setAside()
+		memory.receive(update('u-2', 1, { upsert_tasks: [task(4)] }))
+		expect(snapshot(memory)).toMatchObject({
+			next_task_id: 5,
+			tasks: [task(3, 'done'), task(4)],
+			files: [{ id: 'g' }],
+		})
+		memory.settle(4)
+		expect(memory.open).toBe(0)
+		expect(snapshot(memory).tasks).toEqual([task(3, 'done')])
+		// The service's own record of the end is offered as it came.
+		memory.receive(update('u-3', 2, { upsert_tasks: [task(4, 'done')] }))
+		expect(snapshot(memory).tasks).toEqual([task(3, 'done'), task(4, 'done')])
+		expect(memory.newestTask).toBe(4)
+	})
+
+	it('keeps room for the record of an active task before the files of a queued one', () => {
+		const memory = new TaskMemory()
+		const big = 'x'.repeat(600_000)
+		memory.receive(
+			update('u-1', 0, {
+				upsert_tasks: [task(1, 'active', { note: big }), task(2, 'queued')],
+				upsert_files: [{ id: 'f', owner_task_id: 2, ciphertext: big }],
+			}),
+		)
+		expect(snapshot(memory).tasks.map((entry) => entry.id)).toEqual([1, 2])
+		expect(snapshot(memory).files).toEqual([])
+	})
+
+	it('names the newest item by its whole number, past the ninth window too', () => {
+		const memory = new TaskMemory()
+		memory.receive(
+			update('u-1', 0, {
+				upsert_items: [item(9, 9), { id: 'session1/window10/item1000010' }],
+			}),
+		)
+		expect(memory.offer().history.last_item_sequence).toBe(1_000_010)
+	})
+
+	it('answers a rejected update the same way again, and reads one made anew', () => {
+		const memory = new TaskMemory()
+		// Made on a revision the store has not reached, which it reaches before the retry.
+		const early = update('u-1', 1, { upsert_tasks: [task(1)] })
+		expect(memory.receive(early).answer).toMatchObject({ outcome: 'rejected', revision: 0 })
+		memory.receive(update('u-2', 0, { upsert_items: [item(0, 1)] }))
+		expect(memory.receive(early).answer).toMatchObject({ outcome: 'rejected', revision: 0 })
+		expect(snapshot(memory).tasks).toEqual([])
+		memory.receive(update('u-3', 1, { upsert_items: [item(0, 2)] }))
+		expect(memory.receive(update('u-1', 2, { upsert_tasks: [task(1)] })).answer).toMatchObject({
+			outcome: 'committed',
+		})
+	})
+
+	it('takes back what a session committed that did not restore its offer, and no stop', () => {
+		const memory = new TaskMemory()
+		memory.receive(update('u-1', 0, { upsert_tasks: [task(1), task(2, 'queued')] }))
+		const undo = memory.checkpoint()
+		memory.receive(update('u-2', 1, { delete_task_ids: [1] }))
+		memory.setAside()
+		undo()
+		expect(snapshot(memory)).toMatchObject({ revision: 1, last_update_id: 'u-1' })
+		expect(memory.has(1)).toBe(true)
+		// Task 2 was stopped meanwhile; task 1 was gone by then, and comes back as it was.
+		expect(memory.open).toBe(1)
+		expect(memory.receive(update('u-2', 1, { delete_task_ids: [2] })).answer).toMatchObject({
+			outcome: 'committed',
+		})
+		const dropped = memory.checkpoint()
+		memory.forget()
+		dropped()
+		expect(memory.has(1)).toBe(false)
+	})
+
+	it('says when a committed update changed tasks', () => {
+		const memory = new TaskMemory()
+		expect(memory.receive(update('u-1', 0, { upsert_items: [item(0, 1)] })).tasks).toBeUndefined()
+		expect(memory.receive(update('u-2', 1, { upsert_tasks: [task(1)] })).tasks).toBe(true)
+		expect(memory.receive(update('u-3', 2, { delete_task_ids: [1] })).tasks).toBe(true)
 	})
 })

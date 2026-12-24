@@ -371,7 +371,7 @@ interface ScreenVoiceEventsOptions {
 	readonly created?: (event: Record<string, unknown>) => boolean
 	/** A command about a task of the service's own memory: nothing on the screen is done for it, and it
 	 * has its own answer. */
-	readonly task?: (commandId: string, taskId: unknown) => void
+	readonly task?: (commandId: string, taskId: unknown, type: string) => void
 	readonly questionPending?: () => boolean
 	/** `resetsAt`: when a used-up allowance comes back, in ms, where the service said so. */
 	readonly failed: (reason: ScreenVoiceFailure, resetsAt?: number) => void

@@ -62,6 +62,8 @@ export interface MemoryReceived {
 	readonly answer?: MemoryAnswer
 	/** A committed history item is of a later window of the service than any before it. */
 	readonly window?: number
+	/** What was committed now changed tasks. */
+	readonly tasks?: true
 }
 
 interface Verdict {
@@ -107,6 +109,11 @@ function underWay(task: Record_): boolean {
 	return task.state === 'active' || task.state === 'queued'
 }
 
+/** How many of the tasks an offer holds are under way. */
+export function underWayCount(tasks: readonly Record_[]): number {
+	return tasks.filter(underWay).length
+}
+
 const ITEM_ID = /^session(\d+)\/window(\d+)\/item(\d+)$/u
 
 /** Where an item stands among the others, by its id. */
@@ -138,9 +145,13 @@ export class TaskMemory {
 	private assembly?: Assembly
 	/** The latest window of the service an item was committed from. */
 	private window?: number
+	/** How often everything was dropped. */
+	private dropped = 0
 
-	/** What a new session is offered. Tasks still under way and their files go first, then the other
-	 * tasks, then the newest items; the oldest are left out. */
+	/** What a new session is offered. A task that was stopped, finished or dismissed here while the
+	 * service still marks it as under way is left out, with its files: offered, it would read as one to
+	 * go on with. The records of the other tasks under way go first, active before queued, then their
+	 * files, then the other tasks, then the newest items; the oldest are left out. */
 	offer(): MemoryOffer {
 		let room =
 			MAX_SNAPSHOT_BYTES -
@@ -161,31 +172,51 @@ export class TaskMemory {
 			room -= size
 			return true
 		}
+		const owned = new Map<number, [string, Record_][]>()
+		const unowned: [string, Record_][] = []
+		for (const entry of this.files) {
+			const owner = entry[1].owner_task_id
+			if (!taskId(owner)) {
+				unowned.push(entry)
+				continue
+			}
+			const list = owned.get(owner)
+			if (list) list.push(entry)
+			else owned.set(owner, [entry])
+		}
 		const tasks = new Map<number, Record_>()
 		const files = new Map<string, Record_>()
-		const carry = (ids: readonly number[]) => {
-			for (const id of ids) {
-				const task = this.tasks.get(id) as Record_
-				if (!take(task)) continue
-				tasks.set(id, task)
-				for (const [fileId, file] of this.files)
-					if (file.owner_task_id === id && take(file)) files.set(fileId, file)
-			}
+		const carry = (id: number) => {
+			const task = this.tasks.get(id) as Record_
+			if (take(task)) tasks.set(id, task)
+		}
+		const carryFiles = (ids: readonly number[]) => {
+			for (const id of ids)
+				if (tasks.has(id))
+					for (const [fileId, file] of owned.get(id) ?? []) if (take(file)) files.set(fileId, file)
 		}
 		const newest = [...this.tasks.keys()].sort((a, b) => b - a)
-		carry(newest.filter((id) => underWay(this.tasks.get(id) as Record_)))
-		carry(newest.filter((id) => !underWay(this.tasks.get(id) as Record_)))
-		for (const [fileId, file] of this.files)
-			if (!taskId(file.owner_task_id) && take(file)) files.set(fileId, file)
+		const of = (state: string) =>
+			newest.filter((id) => this.tasks.get(id)?.state === state && !this.aside.has(id))
+		const live = [...of('active'), ...of('queued')]
+		for (const id of live) carry(id)
+		carryFiles(live)
+		for (const id of newest) {
+			if (underWay(this.tasks.get(id) as Record_)) continue
+			carry(id)
+			carryFiles([id])
+		}
+		for (const [fileId, file] of unowned) if (take(file)) files.set(fileId, file)
+		const stored = [...this.items.keys()].sort(newestFirst)
 		const items: Record_[] = []
-		for (const id of [...this.items.keys()].sort(newestFirst)) {
+		for (const id of stored) {
 			const item = this.items.get(id) as Record_
 			if (!take(item)) break
 			items.push(item)
 		}
 		items.reverse()
-		const last = [...this.items.keys()].sort().at(-1)
-		const sequence = last === undefined ? Number.NaN : Number(last.slice(-6))
+		const last = stored[0] === undefined ? null : ITEM_ID.exec(stored[0])
+		const sequence = last ? Number(last[3]) : Number.NaN
 		return {
 			history: {
 				id: this.id,
@@ -206,6 +237,35 @@ export class TaskMemory {
 				deferred_tasks: [],
 				deferred_files: [],
 			},
+		}
+	}
+
+	/** Returns how to take back what is committed from here on, for a session that turns out not to
+	 * have restored what it was offered. What the person stopped meanwhile stays stopped, and nothing
+	 * that was dropped meanwhile comes back. */
+	checkpoint(): () => void {
+		const tasks = new Map(this.tasks)
+		const files = new Map(this.files)
+		const items = new Map(this.items)
+		const aside = new Map(this.aside)
+		const answered = new Map(this.answered)
+		const { revision, nextTaskId, lastUpdateId, window, dropped } = this
+		return () => {
+			if (dropped !== this.dropped) return
+			const back = <K, V>(to: Map<K, V>, from: Map<K, V>) => {
+				to.clear()
+				for (const [key, value] of from) to.set(key, value)
+			}
+			back(this.tasks, tasks)
+			back(this.files, files)
+			back(this.items, items)
+			back(this.answered, answered)
+			for (const [id, activated] of aside) if (!this.aside.has(id)) this.aside.set(id, activated)
+			this.revision = revision
+			this.nextTaskId = nextTaskId
+			this.lastUpdateId = lastUpdateId
+			this.window = window
+			this.assembly = undefined
 		}
 	}
 
@@ -239,6 +299,7 @@ export class TaskMemory {
 		this.files.clear()
 		this.items.clear()
 		this.aside.clear()
+		this.dropped++
 		this.fresh()
 	}
 
@@ -308,10 +369,17 @@ export class TaskMemory {
 	private commit(update: Record<string, unknown>): MemoryReceived {
 		const updateId = update.update_id
 		if (!name(updateId)) return {}
-		const before = this.answered.get(updateId)
+		// The same update on the same revision: one that was rejected stays rejected, while one the
+		// service makes anew on a later revision is read.
+		const attempt = `${updateId}\n${String(update.base_revision)}`
+		const before = this.answered.get(updateId) ?? this.answered.get(attempt)
 		if (before) return { answer: this.answer(updateId, before) }
-		if (update.base_revision !== this.revision)
-			return { answer: this.answer(updateId, this.rejected('revision_conflict')) }
+		const reject = (reason: NonNullable<MemoryAnswer['reason']>): MemoryReceived => {
+			const verdict = this.rejected(reason)
+			this.remember(attempt, verdict)
+			return { answer: this.answer(updateId, verdict) }
+		}
+		if (update.base_revision !== this.revision) return reject('revision_conflict')
 		const tasks = list(update.upsert_tasks, taskRecord)
 		const files = list(update.upsert_files, namedRecord)
 		const items = list(update.upsert_items, namedRecord)
@@ -319,19 +387,19 @@ export class TaskMemory {
 		const goneFiles = list(update.delete_file_ids, name)
 		const goneItems = list(update.delete_item_ids, name)
 		if (!tasks || !files || !items || !goneTasks || !goneFiles || !goneItems)
-			return { answer: this.answer(updateId, this.rejected('storage_failure')) }
+			return reject('storage_failure')
 		const nextTasks = new Map(this.tasks)
 		const nextFiles = new Map(this.files)
-		for (const id of goneTasks) {
-			nextTasks.delete(id)
+		const gone = new Set<unknown>(goneTasks)
+		for (const id of goneTasks) nextTasks.delete(id)
+		if (gone.size)
 			for (const [fileId, file] of nextFiles)
-				if (file.owner_task_id === id) nextFiles.delete(fileId)
-		}
+				if (gone.has(file.owner_task_id)) nextFiles.delete(fileId)
 		for (const id of goneFiles) nextFiles.delete(id)
 		for (const task of tasks) nextTasks.set(task.id, task)
 		for (const file of files) nextFiles.set(file.id, file)
 		if (bytesOf([...nextTasks.values(), ...nextFiles.values()]) > MAX_STATE_BYTES)
-			return { answer: this.answer(updateId, this.rejected('storage_failure')) }
+			return reject('storage_failure')
 		for (const task of tasks) this.takenUp(task)
 		for (const id of goneTasks) this.aside.delete(id)
 		this.tasks.clear()
@@ -349,9 +417,7 @@ export class TaskMemory {
 				: 0
 		this.nextTaskId = Math.max(this.nextTaskId, allocated, ...tasks.map((task) => task.id + 1))
 		const verdict: Verdict = { outcome: 'committed', revision: this.revision }
-		this.answered.set(updateId, verdict)
-		if (this.answered.size > MAX_ANSWERS)
-			this.answered.delete(this.answered.keys().next().value as string)
+		this.remember(updateId, verdict)
 		let window: number | undefined
 		for (const item of items) {
 			const match = ITEM_ID.exec(item.id)
@@ -364,7 +430,14 @@ export class TaskMemory {
 		return {
 			answer: this.answer(updateId, verdict),
 			...(window === undefined ? {} : { window }),
+			...(tasks.length || goneTasks.length ? { tasks: true as const } : {}),
 		}
+	}
+
+	private remember(key: string, verdict: Verdict): void {
+		this.answered.set(key, verdict)
+		if (this.answered.size > MAX_ANSWERS)
+			this.answered.delete(this.answered.keys().next().value as string)
 	}
 
 	private trimItems(): void {
@@ -388,9 +461,9 @@ export class TaskMemory {
 		return taskId(id) && this.tasks.has(id)
 	}
 
-	/** Whether the service has kept tasks here at all: only then do they say what is unfinished. */
-	get stored(): boolean {
-		return this.tasks.size > 0
+	/** The number of the latest task the service has made here. */
+	get newestTask(): number {
+		return this.nextTaskId - 1
 	}
 
 	/** How many tasks are under way and are to be gone on with. */
@@ -402,6 +475,14 @@ export class TaskMemory {
 
 	get itemCount(): number {
 		return this.items.size
+	}
+
+	/** The service ended this task by a command of its own. Its record of that may never arrive, so the
+	 * task is not gone on with unless the service takes it up again. */
+	settle(id: unknown): void {
+		if (!taskId(id)) return
+		const task = this.tasks.get(id)
+		if (task && underWay(task)) this.aside.set(id, task.activated)
 	}
 
 	/** What is under way now is no longer gone on with by itself: the person stopped it, or starts

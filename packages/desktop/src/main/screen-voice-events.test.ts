@@ -3310,7 +3310,7 @@ describe("the service's own memory and what ends a session for it", () => {
 					ready(text, 'cmd-2'),
 				),
 			)
-			expect(task).toHaveBeenCalledExactlyOnceWith('cmd-1', 7)
+			expect(task).toHaveBeenCalledExactlyOnceWith('cmd-1', 7, type)
 			expect(result).toHaveBeenCalledExactlyOnceWith({
 				kind: 'task',
 				task: 'Open TextEdit',

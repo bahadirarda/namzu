@@ -4398,13 +4398,18 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(liveInput).toHaveBeenCalledTimes(going === 'none' ? 0 : 1)
 	})
 
-	it('answers a task command of the memory without a turn, and an unknown task as not runnable', () => {
+	it.each([
+		['computer.task.activate', 0],
+		['computer.task.finish', 1],
+		['computer.task.dismiss', 1],
+	])('answers %s without a turn, and an unknown task as not runnable', (type, settled) => {
 		const { voice, host, results, liveInput } = native()
 		voice.close()
 		const link = {
 			created: () => true,
 			receive: vi.fn(),
 			has: (id: unknown) => id === 3,
+			settle: vi.fn(),
 		}
 		const remembering = new ScreenVoice(host as never)
 		remembering.attach(session, link)
@@ -4415,7 +4420,7 @@ describe('native keyboard, wheel and timing commands', () => {
 			updates: [3, 4].map((task, i) => ({
 				op: 'ready',
 				command_id: `t-${i}`,
-				command: { type: 'computer.task.finish', task_id: task },
+				command: { type, task_id: task },
 			})),
 		})
 		expect(results).toEqual([

@@ -745,8 +745,8 @@ describe('screen and microphone on a private panel', () => {
 			state_snapshot: { tasks: unknown[] }
 		}
 		type Sent = { owner?: string; offer: Offer; fresh: Offer }
-		function remembering() {
-			const made = setup()
+		function remembering(direct = false) {
+			const made = setup(direct)
 			const sent: Sent[] = []
 			const resumes: ({ unfinished: boolean; stopped?: boolean } | undefined)[] = []
 			const answers: { owner: string; memory: string }[] = []
@@ -828,14 +828,115 @@ describe('screen and microphone on a private panel', () => {
 			expect(sent[1]?.offer.history.id).toBe(sent[0]?.offer.history.id)
 			expect(sent[1]?.offer.state_snapshot.tasks).toEqual([{ id: 1, state: 'active' }])
 			expect(resumes[1]?.unfinished).toBe(true)
+			// Reading a batch is not work: one with nothing in it says nothing about going on.
 			wire({ type: 'computer.commands', batch_seq: 1, updates: [] })
-			expect(marks()).toContain('screenWentOn')
+			expect(marks()).not.toContain('screenWentOn')
 			expect(screenIssue).toHaveBeenCalledWith('screenContextBytes', {
 				bytes: 900,
 			})
 			expect(screenIssue).toHaveBeenCalledWith('screenTasksCarried', {
 				count: 1,
 			})
+		})
+
+		it('marks that work went on at the first task the replacing session hands on', async () => {
+			const { open, update, lose, task, marks } = remembering(true)
+			await open()
+			update('u-1', 'active')
+			await lose()
+			await open()
+			expect(marks()).not.toContain('screenWentOn')
+			task(1)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(marks().filter((word) => word === 'screenWentOn')).toHaveLength(1)
+		})
+
+		it('does not rest a muted voice while a lost session with open work is replaced', async () => {
+			const { open, update, call, lose } = remembering()
+			await open()
+			update('u-1', 'active')
+			await lose()
+			await expect(call('voice-at-rest')).resolves.toEqual({ value: false })
+		})
+
+		it('keeps a task stopped that the service records only after the stop', async () => {
+			const { open, update, lose, resumes, sent, bar } = remembering()
+			await open()
+			bar['personStopped'](bar['panel'] as never)
+			update('u-1', 'active')
+			await lose()
+			await open()
+			expect(resumes[1]).toMatchObject({ unfinished: false, stopped: true })
+			expect(sent[1]?.offer.state_snapshot.tasks).toEqual([])
+		})
+
+		it('takes back what a session changed that did not restore its offer', async () => {
+			const { open, update, call, wire, lose, sent } = remembering()
+			await open()
+			update('u-1', 'active')
+			await lose()
+			await call('screen-voice-start', 'offer')
+			wire({
+				type: 'memory.update',
+				update: { update_id: 'u-2', base_revision: 1, delete_task_ids: [1] },
+			})
+			wire({ type: 'session.created', session: { id: 'private' } })
+			await lose()
+			await open()
+			expect(sent[2]?.offer.state_snapshot).toMatchObject({
+				revision: 1,
+				tasks: [{ id: 1, state: 'active' }],
+			})
+		})
+
+		it('offers a session started by hand nothing of earlier ones unless the person allows it', async () => {
+			for (const recall of [false, true]) {
+				const made = remembering()
+				Object.assign(made.bar['options'], { historyRecall: () => recall })
+				await made.open()
+				made.update('u-1', 'done')
+				await made.call('voice-cancel')
+				await made.open()
+				const [first, second] = made.sent
+				expect(second?.offer.history.id === first?.offer.history.id).toBe(recall)
+				expect(second?.offer.state_snapshot.tasks).toHaveLength(recall ? 1 : 0)
+				vi.unstubAllGlobals()
+				handlers.clear()
+				listeners.clear()
+			}
+		})
+
+		it('drops the record and the memory with the cleared voice history', async () => {
+			const made = remembering()
+			const history = {
+				generation: 0,
+				voice: vi.fn(),
+				add: vi.fn(),
+				account: vi.fn(),
+				end: vi.fn(),
+				recall: vi.fn(() => []),
+				abandoned: vi.fn(),
+			}
+			Object.assign(made.bar['options'], { history })
+			await made.open()
+			made.update('u-1', 'active')
+			made.bar['panel']?.recap?.requested('Send the private note.')
+			history.generation = 1
+			await made.lose()
+			await made.open()
+			expect(made.resumes[1]).not.toHaveProperty('request')
+			expect(made.resumes[1]?.unfinished).toBe(false)
+			expect(made.sent[1]?.offer.state_snapshot.tasks).toEqual([])
+		})
+
+		it('does not send the memory again to a service that refused it over the request', async () => {
+			const { open, lose, sent, answers, marks } = remembering()
+			answers.push({ memory: 'unsupported', owner: 'me' })
+			await open().catch(() => {})
+			await lose()
+			await open().catch(() => {})
+			expect(sent[1]).toBeUndefined()
+			expect(marks()).toContain('screenMemoryRefused')
 		})
 
 		it('does not rest a muted voice while the service holds a task as under way', async () => {
@@ -874,7 +975,8 @@ describe('screen and microphone on a private panel', () => {
 			expect(sent[2]?.owner).toBe('other')
 			expect(sent[2]?.offer.history.id).toBe(sent[1]?.fresh.history.id)
 			expect(sent[2]?.offer.state_snapshot.tasks).toEqual([])
-			expect(resumes[2]?.unfinished).toBe(true)
+			// Nothing of the first sign-in's record is told to the sessions of the other.
+			expect(resumes[2]).toMatchObject({ unfinished: false, done: [], unsure: [] })
 		})
 
 		it('starts another history after one that was not restored, and after two goes without', async () => {
@@ -898,6 +1000,10 @@ describe('screen and microphone on a private panel', () => {
 				'control-bar:voice-failed',
 				expect.anything(),
 			)
+			// Neither is it offered to a session they start anew, so voice does not drop twice each time.
+			await call('voice-cancel')
+			await open()
+			expect(sent[3]).toBeUndefined()
 		})
 	})
 

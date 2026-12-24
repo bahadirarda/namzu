@@ -23,8 +23,70 @@ describe('what a session that takes over is told', () => {
 	it('finds nothing unfinished where the service holds no task under way, just after a command', () => {
 		const { recap: record } = recap()
 		record.sending(click)('sent')
+		record.recorded()
 		record.lose(0)
 		expect(record.brief().unfinished).toBe(false)
+	})
+
+	it('goes by the last command where the service has recorded no task since it', () => {
+		const { recap: record, wait } = recap()
+		record.recorded()
+		record.sending(click)('sent')
+		wait(1000)
+		record.lose(0)
+		expect(record.brief().unfinished).toBe(true)
+		const typed = recap()
+		typed.recap.recorded()
+		typed.recap.requested('Rename the files.')
+		typed.recap.lose(0)
+		expect(typed.recap.brief().unfinished).toBe(true)
+	})
+
+	it('keeps what was typed before a remark, oldest first', () => {
+		const { recap: record } = recap()
+		record.requested('Rename the files but not the budget.')
+		record.requested('nice, you are fast')
+		expect(record.brief()).toMatchObject({
+			request: 'nice, you are fast',
+			before: ['Rename the files but not the budget.'],
+		})
+		for (let n = 0; n < 5; n++) record.requested(`message ${n}`)
+		expect(record.brief().before).toEqual(['message 1', 'message 2', 'message 3'])
+		record.requested('a'.repeat(4000))
+		record.requested('b'.repeat(4000))
+		record.requested('go')
+		expect(record.brief().before).toEqual(['b'.repeat(4000)])
+	})
+
+	it('drops the typed words of work the service has since marked done', () => {
+		let newest = 0
+		const record = new LiveRecap(
+			() => 0,
+			undefined,
+			undefined,
+			() => newest,
+		)
+		record.requested('Send the invoice.')
+		newest = 1
+		record.requested('nice, you are fast')
+		record.finished()
+		expect(record.brief().request).toBe('nice, you are fast')
+		expect(record.brief().before).toBeUndefined()
+	})
+
+	it('tells a successor nothing from before the person cleared the record', () => {
+		let cleared = 0
+		const record = new LiveRecap(
+			() => 0,
+			undefined,
+			() => cleared,
+		)
+		record.titled('Private work')
+		record.requested('Send the private note.')
+		record.sending(click)('sent')
+		cleared++
+		record.lose()
+		expect(record.brief()).toEqual({ done: [], unsure: [], unfinished: false })
 	})
 
 	it('goes by how recent the last command was where the service keeps no tasks here', () => {

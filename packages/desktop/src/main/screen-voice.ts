@@ -129,6 +129,9 @@ function endedByPerson(stop: AbortSignal): boolean {
 	return stop.aborted && (stop.reason === 'interrupted' || stop.reason === 'typed')
 }
 
+/** Task commands after which the service's task is over. */
+const ENDS_TASK: ReadonlySet<string> = new Set(['computer.task.finish', 'computer.task.dismiss'])
+
 /** How an input is answered that the person stopped. */
 const BY_PERSON = { status: 'interrupted', code: 'user_input' } as const
 
@@ -495,6 +498,8 @@ export interface ScreenMemory {
 	receive(event: Record<string, unknown>): void
 	/** Whether a task command names a task the memory holds. */
 	has(taskId: unknown): boolean
+	/** The service ended this task, as done or as dismissed. */
+	settle(taskId: unknown): void
 }
 
 /** One verified session and at most one automatic task per local microphone turn. */
@@ -799,7 +804,11 @@ export class ScreenVoice {
 						skipped: (ids, answer) => {
 							for (const id of ids) this.skipCommand(id, answer)
 						},
-						task: (commandId, taskId) => this.answerTask(commandId, memory?.has(taskId) === true),
+						task: (commandId, taskId, type) => {
+							const known = memory?.has(taskId) === true
+							if (known && ENDS_TASK.has(type)) memory?.settle(taskId)
+							this.answerTask(commandId, known)
+						},
 					}
 				: {}),
 			failed: (reason, resetsAt) => this.fail(reason, resetsAt),

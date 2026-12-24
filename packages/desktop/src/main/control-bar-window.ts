@@ -81,7 +81,7 @@ import {
 	ScreenVoice,
 	type VoiceTurnIssue,
 } from './screen-voice.js'
-import { type MemoryOffer, TaskMemory } from './task-memory.js'
+import { type MemoryOffer, TaskMemory, underWayCount } from './task-memory.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { VoiceHistory } from './voice-history.js'
 import { showOnEveryDesktop } from './window-on-every-desktop.js'
@@ -553,6 +553,8 @@ export class ControlBar {
 	private memoryCleared?: number
 	/** Sessions in a row that could not go on with it. */
 	private memoryFailures = 0
+	/** Sessions in a row that did not restore what they were offered, over starts of voice too. */
+	private restoreFailures = 0
 	/** The service would not take it. */
 	private memoryUnsupported = false
 	/** The last press of the key that starts talking, until the bar's page takes it. */
@@ -841,16 +843,6 @@ export class ControlBar {
 				this.watchWork(p)
 			// Before the command is read: what it was planned on may be from before the picture was back.
 			if (picture) p.shared.pictureSince(pictureBoundary(size))
-			if (
-				p.goingOn === p.shared &&
-				raw &&
-				typeof raw === 'object' &&
-				'type' in raw &&
-				raw.type === 'computer.commands'
-			) {
-				p.goingOn = undefined
-				this.screenMark('screenWentOn')
-			}
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
@@ -932,8 +924,10 @@ export class ControlBar {
 				p.question ||
 				p.live?.working ||
 				p.shared?.unfinished ||
-				// Work the service still holds as under way is not done because the microphone is off.
+				// Work the service still holds as under way is not done because the microphone is off, and
+				// neither is work a successor is still to take up.
 				(p.shared && p.remembering === p.shared && this.memory.open) ||
+				(p.reconnect && p.recap?.brief().unfinished) ||
 				// Said and not yet written down, as just before a mute.
 				p.voice.unfinished ||
 				p.plan?.input.unfinished ||
@@ -1147,8 +1141,11 @@ export class ControlBar {
 		const shared = p.shared
 		if (!shared) return
 		p.reconnect ??= { sessionId: p.sharedTaskTarget?.sessionId }
+		this.followCleared()
+		// The service can record a task only after the person stopped it.
+		if (p.recap?.stoppedByPerson) this.memory.setAside()
 		// First, so that what this stops is counted as unsure.
-		p.recap?.lose(p.remembering === shared && this.memory.stored ? this.memory.open : undefined)
+		p.recap?.lose(p.remembering === shared ? this.memory.open : undefined)
 		if (shared.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (this.panel === p) {
 			this.clearPresentation(p)
@@ -1189,18 +1186,41 @@ export class ControlBar {
 		sent: ScreenMemoryRequest,
 		spare: TaskMemory,
 	): MemoryOffer | undefined {
-		if (answer.memory === 'unsupported') this.screenMark('screenMemoryRefused')
+		if (answer.memory === 'unsupported') {
+			// Not asked again: each asking sends the whole memory and waits to be refused.
+			this.memoryUnsupported = true
+			this.screenMark('screenMemoryRefused')
+			if (answer.owner && this.memoryOwner && answer.owner !== this.memoryOwner) this.memory = spare
+			this.memoryOwner = answer.owner ?? this.memoryOwner
+		}
 		if (answer.memory !== 'offered' && answer.memory !== 'fresh') return
 		if (answer.memory === 'fresh') this.memory = spare
 		this.memoryOwner = answer.owner ?? this.memoryOwner
 		const offer = answer.memory === 'fresh' ? sent.fresh : sent.offer
 		this.screenMark('screenMemoryOffered')
-		this.screenMark('screenTasksCarried', { count: this.memory.open })
+		this.screenMark('screenTasksCarried', {
+			count: underWayCount(offer.state_snapshot.tasks),
+		})
 		this.screenMark('screenItemsCarried', { count: offer.state_snapshot.items.length })
 		this.screenMark('screenSnapshotBytes', {
 			bytes: Buffer.byteLength(JSON.stringify(offer.state_snapshot)),
 		})
 		return offer
+	}
+
+	/** Drops what is kept of the service's memory once the person has cleared their voice history. */
+	private followCleared() {
+		const generation = this.options.history?.generation
+		if (generation === undefined || generation === this.memoryCleared) return
+		if (this.memoryCleared !== undefined) this.memory.forget()
+		this.memoryCleared = generation
+	}
+
+	/** The first work of a session that was to go on with work the loss cut off. */
+	private wentOn(p: Panel, shared: ScreenVoice) {
+		if (p.goingOn !== shared) return
+		p.goingOn = undefined
+		this.screenMark('screenWentOn')
 	}
 
 	/** What one live session does with the memory it was offered. */
@@ -1211,10 +1231,17 @@ export class ControlBar {
 		offer: MemoryOffer,
 	): ScreenMemory {
 		const memory = this.memory
+		const undo = memory.checkpoint()
 		return {
 			created: (event) => {
-				if (!memory.restored(offer, event)) return false
+				if (!memory.restored(offer, event)) {
+					// What this session changed was made on something else than what is kept here.
+					undo()
+					if (++this.restoreFailures >= MOST_MEMORY_FAILURES) this.memoryUnsupported = true
+					return false
+				}
 				this.memoryFailures = 0
+				this.restoreFailures = 0
 				if (offer.history.resume) this.screenMark('screenMemoryResumed')
 				const window = event.window_index
 				if (typeof window === 'number' && Number.isSafeInteger(window) && window >= 0)
@@ -1222,16 +1249,22 @@ export class ControlBar {
 				return true
 			},
 			receive: (event) => {
-				const { answer, window } = memory.receive(event)
+				this.followCleared()
+				const { answer, window, tasks } = memory.receive(event)
 				if (window !== undefined) this.screenMark('screenWindowNew', { count: window })
 				if (!answer) return
 				if (answer.outcome === 'committed')
 					this.screenMark('screenMemoryCommitted', { count: answer.revision })
 				else this.screenMark('screenMemoryRejected')
+				if (tasks && p.shared === shared) {
+					p.recap?.recorded()
+					if (!memory.open) p.recap?.finished()
+				}
 				if (p.shared === shared && !p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-memory', { sessionId, answer })
 			},
 			has: (taskId) => memory.has(taskId),
+			settle: (taskId) => memory.settle(taskId),
 		}
 	}
 
@@ -1600,14 +1633,13 @@ export class ControlBar {
 		if (!p.reconnect) p.warning = undefined
 		const history = this.options.history
 		if (!p.reconnect) {
-			// A session they start anew has the memory to read, and goes on with nothing by itself.
-			this.memory.setAside()
+			// A session they start anew goes on with nothing by itself. It has the memory of earlier
+			// ones to read only where the person lets earlier sessions be sent.
+			if (this.options.historyRecall?.() === true) this.memory.setAside()
+			else this.memory = new TaskMemory()
 			this.memoryFailures = 0
 		}
-		if (history && history.generation !== this.memoryCleared) {
-			if (this.memoryCleared !== undefined) this.memory.forget()
-			this.memoryCleared = history.generation
-		}
+		this.followCleared()
 		if (!p.reconnect) history?.voice('shared')
 		const recap =
 			(p.reconnect && p.recap) ||
@@ -1615,6 +1647,7 @@ export class ControlBar {
 				undefined,
 				(kind, text) => void history?.add(kind, text),
 				() => history?.generation ?? 0,
+				() => this.memory.newestTask,
 			)
 		p.recap = recap
 		const resume = p.reconnect ? recap.brief() : undefined
@@ -1628,6 +1661,7 @@ export class ControlBar {
 				// clock; only a click's receipt has none of these.
 				const click =
 					result.held === undefined && result.code === undefined && result.timestamp === undefined
+				if (click && result.status === 'succeeded') this.wentOn(p, shared)
 				if (click && result.status === 'succeeded' && effectVerified)
 					this.voiceOperation(p, 'voiceClickVerified')
 				if (click && result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
@@ -1762,6 +1796,7 @@ export class ControlBar {
 			direct,
 			clickResult,
 			acted: (plannedAt) => {
+				this.wentOn(p, shared)
 				if (visible() && p.shared === shared && shared.signaled)
 					p.window.webContents.send('control-bar:screen-voice-acted', plannedAt)
 			},
@@ -2210,13 +2245,18 @@ export class ControlBar {
 			dispatch: (task, point) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				return live.submit(task, false, point, shared.answeringCommand)
+				const accepted = live.submit(task, false, point, shared.answeringCommand)
+				if (accepted) this.wentOn(p, shared)
+				return accepted
 			},
 			working: () => live.working,
 			typing: () => !!p.drafting,
 			steer: (task, replace, point) => {
 				const accepted = live.submit(task, replace, point, shared.answeringCommand)
-				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')
+				if (accepted) {
+					this.voiceOperation(p, 'voiceTaskQueued')
+					this.wentOn(p, shared)
+				}
 				return accepted
 			},
 			interrupt: (byPerson, takenBack) => {
@@ -2371,9 +2411,12 @@ export class ControlBar {
 			}
 			screenId = answer.id
 			draftsEnabled = answer.terminalDraft === true
+			// What the lost session was asked belongs to the sign-in it ran under.
+			const switched = !!answer.owner && !!this.memoryOwner && answer.owner !== this.memoryOwner
+			if (switched) recap.forget()
 			const offered = memory && this.takeOffered(answer, memory, spare)
 			p.remembering = offered ? shared : undefined
-			p.goingOn = resume?.unfinished ? shared : undefined
+			p.goingOn = resume?.unfinished && !switched ? shared : undefined
 			if (answer.context?.bytes !== undefined)
 				this.screenMark('screenContextBytes', { bytes: answer.context.bytes })
 			if (answer.context?.trimmed) this.screenMark('screenContextTrimmed')

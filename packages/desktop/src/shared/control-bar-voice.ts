@@ -546,7 +546,6 @@ export function refusalReset(refusal: unknown, now: number = Date.now()): number
 	return Number.isFinite(after) && after > 0 ? now + after * 1000 : undefined
 }
 
-/** What a live screen session that takes over is told about the one that was lost. */
 export interface ScreenMemoryReply {
 	/** The live session whose memory it is. */
 	readonly sessionId: string
@@ -560,9 +559,12 @@ export interface ScreenMemoryReply {
 	}
 }
 
+/** What a live screen session that takes over is told about the one that was lost. */
 export interface ScreenResume {
-	/** What the person typed for the live work, once the service had taken it. */
+	/** What the person typed for the live work, once the service had taken it: the newest message. */
 	readonly request?: string
+	/** What they typed before it, oldest first. */
+	readonly before?: readonly string[]
 	/** The last task the lost session was given, in the live model's words. */
 	readonly task?: string
 	/** The title the live model gave its work. */
