@@ -182,14 +182,18 @@ describe('a move on its own and a move of a drag', () => {
 			ms: 400,
 		})
 		expect(liveDragPoint(move, size, 0, undefined)?.ms).toBe(0)
-		for (const ms of [-1, 5001, 1.5, '400', null, Number.NaN]) {
+		// A null field counts as left out.
+		expect(liveDragPoint(timed(null), size, 0, undefined)?.ms).toBe(0)
+		for (const ms of [-1, 5001, 1.5, '400', Number.NaN]) {
 			expect(liveMovePoint(timed(ms), size, 0)).toBeUndefined()
 			expect(liveDragPoint(timed(ms), size, 0, undefined)).toBeUndefined()
 		}
-		// Another field is still not read.
-		expect(liveMovePoint({ ...move, command: { ...move.command, speed: 20 } }, size, 0)).toBe(
-			undefined,
-		)
+		// Another field is ignored: it moves neither the point nor its picture.
+		expect(liveMovePoint({ ...move, command: { ...move.command, speed: 20 } }, size, 0)).toEqual({
+			at,
+			capturedAt,
+			captureNtp,
+		})
 	})
 
 	it('takes an offset only in a drag, from a point measured on a picture of the same size', () => {
