@@ -224,14 +224,15 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	// A plugin a project carries starts off until the person turns it on, so both rows begin as Off.
 	const offChip = (name) => page(w).locator(".plugins-item", { hasText: name }).getByText("Off", { exact: true });
 	await expect(offChip("quiet-pack")).toBeVisible({ timeout: T });
+	// The menu just used may still be fading out, so each item is read in its own menu.
 	await page(w).getByRole("button", { name: "Actions for quiet-pack" }).click();
-	await w.page.getByRole("menuitem", { name: "Turn on" }).click();
+	await w.page.getByRole("menu", { name: "Actions for quiet-pack" }).getByRole("menuitem", { name: "Turn on" }).click();
 	await expect(offChip("quiet-pack")).toHaveCount(0, { timeout: T });
 	await page(w).getByRole("button", { name: "Actions for quiet-pack" }).click();
-	await w.page.getByRole("menuitem", { name: "Turn off" }).click();
+	await w.page.getByRole("menu", { name: "Actions for quiet-pack" }).getByRole("menuitem", { name: "Turn off" }).click();
 	await expect(offChip("quiet-pack")).toBeVisible({ timeout: T });
 	await page(w).getByRole("button", { name: "Actions for acme-tools" }).click();
-	await w.page.getByRole("menuitem", { name: "Turn on" }).click();
+	await w.page.getByRole("menu", { name: "Actions for acme-tools" }).getByRole("menuitem", { name: "Turn on" }).click();
 	await expect(offChip("acme-tools")).toHaveCount(0, { timeout: T });
 	await noOverflow(w, "plugins");
 	await shoot(w, "4-plugins-list");
@@ -246,11 +247,20 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	await expect(page(w).getByText("acme-api")).toBeVisible();
 	await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 
-	// A server that fails to list its tools fails the turn that reaches it; its row shows it as failed.
+	// A server that fails to list its tools no longer stops the message: the reply runs without it, a line
+	// above the box names it, and its row shows it as failed.
 	writeFileSync(join(w.project, "broken.flag"), "1");
 	await w.page.getByRole("button", { name: "New conversation" }).first().click();
 	await send(w, "Please greet me politely once more");
-	await expect(w.page.getByRole("alert").first()).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
+	// The project's own .mcp.json server is still asked about, and the line waits under that card.
+	const ask = w.page.getByText("Start tickets from this project’s .mcp.json?");
+	await expect(ask).toBeVisible({ timeout: T });
+	await w.page.getByRole("button", { name: "Skip", exact: true }).click();
+	await expect(ask).toHaveCount(0, { timeout: T });
+	const missing = w.page.locator("output", { hasText: "legacy-sync" });
+	await expect(missing).toContainText("“legacy-sync” isn’t connected, so Namzu is working without its tools.", { timeout: T });
+	await expect(missing.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
 
 	// Connectors: an Approve entry in the menu and a failure with its reason.
@@ -266,7 +276,11 @@ flow("Plugins: a skill's page, a plugin's page and a failing connector", async (
 	await noOverflow(w, "connectors");
 	await shoot(w, "6-connectors");
 
-	// A row opens Settings on the tool servers.
+	// Connectors are handled on this page: a row opens the connector's own page, saying where it stands.
 	await page(w).getByRole("button", { name: "Open notes-bridge", exact: true }).click();
-	await expect(w.page.getByRole("list", { name: "Tool server list" })).toBeVisible({ timeout: T });
+	await expect(page(w).getByRole("heading", { name: "notes-bridge" })).toBeVisible({ timeout: T });
+	await expect(page(w)).toContainText("Local connector · This project’s settings");
+	await expect(page(w)).toContainText("Connected");
+	await expect(page(w).getByRole("switch", { name: /notes-bridge/ })).toBeChecked();
+	await expect(page(w).getByRole("button", { name: "Test", exact: true })).toBeVisible();
 });
