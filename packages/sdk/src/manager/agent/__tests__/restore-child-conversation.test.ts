@@ -183,7 +183,12 @@ describe('restoring a saved child conversation', () => {
 			run: (input, config, listener) =>
 				agent.run(
 					input,
-					{ ...config, provider: unreachable, toolsets: [], retry: false } as typeof config,
+					{
+						...config,
+						provider: unreachable,
+						toolsets: [],
+						retry: false,
+					} as Parameters<typeof agent.run>[1],
 					listener,
 				),
 		})

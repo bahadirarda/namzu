@@ -19,7 +19,7 @@ import type { MCPJsonRpcMessage, MCPTransport } from '../../../types/connector/m
 import { keepsCommands } from '../../../types/session/cancel-cause.js'
 import type { SessionEvent } from '../../../types/session/events.js'
 import { TurnInProgressError } from '../../../types/session/turn.js'
-import { ACPServer, type ACPServerOptions, type AcpAgentGateway } from '../server.js'
+import { ACPServer, type AcpAgentGateway, type AcpServerOptions } from '../server.js'
 
 /**
  * The wire surface an editor or an orchestrator drives.
@@ -70,7 +70,7 @@ function build(
 		supportsPromptPasted?: boolean
 		supportsPromptCommands?: boolean
 		supportsPromptReplaces?: boolean
-		extensions?: (server: () => ACPServer) => ACPServerOptions['extensions']
+		extensions?: (server: () => ACPServer) => AcpServerOptions['extensions']
 		promptPermissionModes?: readonly ('bypass' | 'classify')[]
 	} = {},
 ) {

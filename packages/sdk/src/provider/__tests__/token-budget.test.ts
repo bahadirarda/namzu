@@ -270,6 +270,7 @@ describe('provider calls use the shared token account', () => {
 	it('does not count a request that never left the computer as unknown spend', async () => {
 		const budget = SessionTokenBudget.create(1_000, rootScope())
 		const offline = withTokenBudget(
+			// biome-ignore lint/correctness/useYield: it fails before producing anything
 			provider(async function* () {
 				throw Object.assign(new Error('getaddrinfo ENOTFOUND'), {
 					code: 'ENOTFOUND',
