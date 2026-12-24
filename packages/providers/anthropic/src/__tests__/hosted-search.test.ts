@@ -198,6 +198,7 @@ it.each([
 	['text with no space at the seam', 'Looking', 'Ready', '\n\n'],
 	['a line that already ended', 'Looking:\n', 'Ready', '\n'],
 	['a sentence that runs on', 'The answer is ', 'forty two', ''],
+	['a second text that begins its own line', 'Looking.', '\nReady', '\n'],
 ])('keeps texts around a search apart: %s', async (_name, before, after, seam) => {
 	const { provider, create } = answering([
 		{ type: 'message_start', message: { id: 'm' } },
@@ -232,6 +233,24 @@ it.each([
 	})
 	const sent = JSON.stringify((create.mock.calls[1] as unknown as [unknown])[0])
 	expect(sent).toContain('opaque-result')
+})
+
+it.each([
+	['a space in a delta of its own', 'The answer is', [' ', '42.'], 'The answer is 42.'],
+	['inside a code block', "```js\nconst a = 'he", ["llo'"], "```js\nconst a = 'hello'"],
+	['a blank line split over two deltas', 'Look.', ['\n', '\nDone.'], 'Look.\n\nDone.'],
+])('adds no break where none belongs: %s', async (_name, before, pieces, expected) => {
+	const { provider } = answering([
+		{ type: 'message_start', message: { id: 'm' } },
+		...textBlock(0, before),
+		...searchBlock(1),
+		...textBlock(3, ...pieces),
+		...ending,
+	])
+	const chunks = await collect(provider, request)
+	expect(chunks.map((c) => (c.delta.contentOrigin ? '' : (c.delta.content ?? ''))).join('')).toBe(
+		expected,
+	)
 })
 
 it('does not part two text blocks with nothing between them', async () => {

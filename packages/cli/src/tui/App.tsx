@@ -1095,7 +1095,7 @@ import { runAutoCompactCommand } from '../integrations/compaction/auto-compact-s
 import { IDLE_COMPACTION_NOTICE } from '../integrations/compaction/idle-compaction.js'
 import { ApprovalNotifier } from '../integrations/notifications/approval.js'
 import { IdleNotifier } from '../integrations/notifications/idle.js'
-import { paragraphBreak } from '../reply-text.js'
+import { joinText } from '../reply-text.js'
 import { startupMark, startupNow, startupReady, startupSpan } from '../startup-record.js'
 import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
 import {
@@ -14861,11 +14861,10 @@ function AppBody({
 						st.messageTextStart = st.text.length
 						st.messageEnded = false
 					}
-					if (st.paragraphDue && event.text) {
-						st.text += paragraphBreak(st.text, event.text)
+					if (st.paragraphDue && event.text.trim()) {
+						st.text = joinText(st.text, event.text)
 						st.paragraphDue = false
-					}
-					st.text += event.text
+					} else st.text += event.text
 					// Arrived text is drawn at once when the last redraw was long enough ago,
 					// and otherwise with the next one: at most about twelve a second however
 					// fast it arrives, one timer while something waits, nothing when nothing
@@ -16777,10 +16776,13 @@ function AppBody({
 							}
 						} else if (event.kind === 'delta') {
 							if (event.messageId && event.messageId !== st.sourceMessageId) {
-								st.text += paragraphBreak(st.text, event.text)
+								st.paragraphDue = true
 								st.sourceMessageId = event.messageId
 							}
-							st.text += event.text
+							if (st.paragraphDue && event.text.trim()) {
+								st.text = joinText(st.text, event.text)
+								st.paragraphDue = false
+							} else st.text += event.text
 						} else if (event.kind === 'done' && event.text !== undefined) st.text = event.text
 					}
 				} else {

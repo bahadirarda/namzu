@@ -2006,9 +2006,9 @@ export class AnthropicProvider implements LLMProvider {
 								break
 							}
 							if (delta?.type === 'text_delta' && delta.text) {
-								const seam = textSeams.before(delta.text)
-								searchBlocks.seam(idx, seam)
-								yield { id: messageId, delta: { content: seam + delta.text } }
+								const piece = textSeams.add(delta.text)
+								searchBlocks.seam(idx, piece.seam, delta.text.length - piece.at)
+								yield { id: messageId, delta: { content: piece.content } }
 							} else if (delta?.type === 'thinking_delta' && delta.thinking !== undefined) {
 								const native = nativeReasoning.get(idx)
 								if (native?.type === 'thinking') native.thinking += delta.thinking

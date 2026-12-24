@@ -35,6 +35,7 @@ import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { type FastTier, assertFastModeAccepted, servedSpeed } from './fast-mode.js'
 import { CODEX_DEFAULT_BASE_URL, codexRequestHeaders } from './images.js'
 import { subscriptionLimits } from './model-limits.js'
+import { joinText } from './text-seam.js'
 import type { CodexConfig } from './types.js'
 
 export const CODEX_CAPABILITIES: ProviderCapabilities = {
@@ -182,14 +183,6 @@ function replayItems(
 		return null
 	if (JSON.stringify(state.toolCalls) !== JSON.stringify(durableToolCalls(message))) return null
 	return state.items
-}
-
-/** The line breaks that make `after` a paragraph of its own behind `before`. */
-function paragraphBreak(before: string, after: string): string {
-	const head = before.trimEnd()
-	if (!head || !after) return ''
-	const gap = before.slice(head.length) + after.slice(0, after.length - after.trimStart().length)
-	return '\n'.repeat(Math.max(0, 2 - (gap.split('\n').length - 1)))
 }
 
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -881,7 +874,9 @@ export class CodexProvider implements LLMProvider {
 		const completedItems = new Map<number, ResponseOutputItem>()
 		const textItems = new Map<string, Omit<AssistantTextPart, 'text'>>()
 		// Messages without a phase join into one reply: each is a paragraph of its own.
-		let shown = { item: '', tail: '' }
+		let joined = ''
+		let item = ''
+		let parted = false
 		// Reasoning summaries arrive in parts. What each part has already shown is
 		// kept so its closing event adds only what no delta carried, and the last
 		// part shown per item so a new one starts after a blank line.
@@ -921,9 +916,15 @@ export class CodexProvider implements LLMProvider {
 						const textPart = textItems.get(event.item_id)
 						let content = event.delta
 						if (!textPart && content) {
-							if (shown.item !== event.item_id)
-								content = paragraphBreak(shown.tail, content) + content
-							shown = { item: event.item_id, tail: (shown.tail + content).slice(-256) }
+							if (item !== event.item_id) {
+								item = event.item_id
+								parted = true
+							}
+							if (parted && content.trim()) {
+								content = joinText(joined, content).slice(joined.length)
+								parted = false
+							}
+							joined += content
 						}
 						yield {
 							id: responseId,
@@ -1080,10 +1081,7 @@ export class CodexProvider implements LLMProvider {
 						const phased = textParts.some((part) => part.phase !== undefined)
 						let content = phased
 							? selectAssistantText(textParts)
-							: textParts.reduce(
-									(all, part) => all + paragraphBreak(all, part.text) + part.text,
-									'',
-								)
+							: textParts.reduce((all, part) => joinText(all, part.text), '')
 						const sources = new Map<string, string>()
 						for (const item of output) {
 							if (item.type !== 'message') continue

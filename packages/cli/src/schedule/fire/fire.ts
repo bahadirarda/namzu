@@ -73,7 +73,7 @@ import { hardStopReason } from '../../integrations/subagents/hard-stop.js'
 import { unattendedTeams } from '../../integrations/teams/unattended.js'
 import { cliLogger, createStderrSink, installCliLogging } from '../../logging.js'
 import { renewalsSaved } from '../../renewal-state.js'
-import { paragraphBreak, replyPiece } from '../../reply-text.js'
+import { joinText, replyPiece } from '../../reply-text.js'
 import type { AgentEvent, ResumePausedParams } from '../../tui/agent.js'
 import {
 	NOT_ASKED_AGAIN,
@@ -1053,6 +1053,7 @@ async function fireRun(
 
 	let text = ''
 	let shownPiece: string | undefined
+	let parted = false
 	let totalTokens: number | undefined
 	let costUsd: number | undefined
 	let paused: Extract<AgentEvent, { kind: 'paused' }> | null = null
@@ -1111,9 +1112,12 @@ async function fireRun(
 			switch (event.kind) {
 				case 'delta': {
 					const piece = replyPiece(event)
-					if (piece !== shownPiece) text += paragraphBreak(text, event.text)
+					if (piece !== shownPiece) parted = true
 					shownPiece = piece
-					text += event.text
+					if (parted && event.text.trim()) {
+						text = joinText(text, event.text)
+						parted = false
+					} else text += event.text
 					break
 				}
 				case 'usage':
