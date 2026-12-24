@@ -195,21 +195,25 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* The project name gives way, and the date keeps its full width however narrow the row gets. */
 .command-palette-meta {
-	display: flex;
+	display: grid;
+	grid-template-columns: minmax(0, max-content) max-content;
 	flex: 0 1 auto;
+	min-width: min-content;
 	max-width: 28%;
 	overflow: hidden;
 	color: var(--muted-foreground);
 	white-space: nowrap;
 }
 .command-palette-place {
+	grid-column: 1;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
 .command-palette-day {
-	flex: none;
+	grid-column: 2;
 	white-space: pre;
 }
 .command-palette-shortcut {
