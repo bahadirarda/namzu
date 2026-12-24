@@ -195,7 +195,6 @@ export const LIVE_REFUSAL_CHECKS = [
 	// The element at the point.
 	'element_unreadable',
 	'element_other_process',
-	'element_popover',
 	'element_other_window',
 	'element_protected',
 	'element_changing',

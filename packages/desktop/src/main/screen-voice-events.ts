@@ -24,7 +24,14 @@ import {
 	selectionCapture,
 } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
-import { LiveTyping, streamedTyping, typedText } from './live-typing.js'
+import {
+	LiveTyping,
+	type TextForm,
+	plainWords,
+	streamedTyping,
+	textForm,
+	typedText,
+} from './live-typing.js'
 import { MISAIMED } from './screen-native-commands.js'
 import {
 	type LiveIntent,
@@ -73,6 +80,7 @@ export type ScreenProtocolIssue =
 	| 'screenSequence'
 	| 'screenReplay'
 	| 'screenCommandType'
+	| `screenTextForm.${TextForm}`
 	| 'screenCommandId'
 	| 'screenPointerClick'
 	| 'screenPointerName'
@@ -272,11 +280,17 @@ function checkExplanation(value: unknown): string | undefined {
 	return lines.length ? lines.join('\n') : undefined
 }
 
+/** What the model is told of a typing command that is not completed after its words began to go out. */
+const DAMAGED =
+	'To type, send only the words themselves as the text of computer.text, with nothing around them.'
+const TOO_LONG =
+	'That is more than one command carries: send the text as several shorter computer.text commands.'
+
 /** Whether a text command's body is more than this host takes: a typing command by the bytes of its
- * words, anything else by its length. */
-function overLimit(body: string): boolean {
+ * words, anything else by its length. `bare`: words may come as they are. */
+function overLimit(body: string, bare: boolean): boolean {
 	if (body.length > MAX_BODY_LENGTH) return true
-	const typed = streamedTyping(body) ?? typedText(body)
+	const typed = streamedTyping(body) ?? (bare ? plainWords(body) : undefined) ?? typedText(body)
 	return typed === undefined
 		? body.length > MAX_TEXT_LENGTH
 		: Buffer.byteLength(typed) > MAX_TYPED_BYTES
@@ -1094,20 +1108,21 @@ export class ScreenVoiceEvents {
 		})
 	}
 
-	/** Types the words of a typing command as they come, instead of waiting for its end. */
+	/** Types the words of a typing command as they come, instead of waiting for its end. The body is the
+	 * words themselves, or the object that holds them. */
 	private streamTyping(active: ActiveCommand, batch: CommandBatch) {
 		// A whole envelope that would not run as a complete command, as one that names an app or a
 		// modifier, types nothing more.
 		const refused = typedText(active.text) !== undefined && !nativeInText(active.text)
 		if (active.typing) {
-			const text = streamedTyping(active.text)
+			const text = streamedTyping(active.text) ?? plainWords(active.text, true)
 			if (refused) active.typing.drop(MISAIMED)
 			else if (text !== undefined) active.typing.update(text)
 			return
 		}
 		if (active.type !== COMMAND_TYPE || active.discard || this.pointer || refused) return
 		if (!this.options.clicks || !this.runsNative('computer.type')) return
-		const text = streamedTyping(active.text)
+		const text = streamedTyping(active.text) ?? plainWords(active.text, true)
 		if (!text) return
 		active.typing = new LiveTyping(text)
 		this.notePlanned(active.id, active.captureNtp)
@@ -1120,9 +1135,8 @@ export class ScreenVoiceEvents {
 	}
 
 	/** A native command that came as the text of a text command. It is a complete command that says what
-	 * to do, so it runs exactly as it would have on its own, on its own picture. Words that came
-	 * unwrapped are not one: the same channel carries replies and questions, and typing those into the
-	 * focused app could send them. */
+	 * to do, so it runs exactly as it would have on its own, on its own picture. With Full access a body
+	 * that is no object is the words to type, and runs as a typing command. */
 	private runsWrapped(
 		active: NonNullable<ScreenVoiceEvents['active']>,
 		wrapper: Record<string, unknown>,
@@ -1138,7 +1152,9 @@ export class ScreenVoiceEvents {
 			(active.text && active.text !== text)
 		)
 			return false
-		const command = nativeInText(text)
+		const words = this.options.clicks ? plainWords(text) : undefined
+		const command =
+			words === undefined ? nativeInText(text) : { type: 'computer.type', text: words }
 		if (!command) return false
 		const own = {
 			op: 'ready',
@@ -1148,7 +1164,7 @@ export class ScreenVoiceEvents {
 		}
 		if (!this.runsNative(command.type)) return false
 		this.queueNative(active.id, command, batch, own)
-		this.diagnose('screenNativeInText')
+		if (words === undefined) this.diagnose('screenNativeInText')
 		return true
 	}
 
@@ -2018,8 +2034,9 @@ export class ScreenVoiceEvents {
 		if (update.op !== 'ready') return 'screenReplay'
 		const command = update.command
 		if (!record(command)) return 'screenEnvelope'
-		if (command.type !== expired.type) return 'screenCommandType'
-		if (expired.type === COMMAND_TYPE) {
+		// One that ends as another type than it began is noted, and only it is not run.
+		if (command.type !== expired.type) this.diagnose('screenCommandType')
+		else if (expired.type === COMMAND_TYPE) {
 			if (
 				typeof command.text === 'string' &&
 				expired.length &&
@@ -2030,8 +2047,8 @@ export class ScreenVoiceEvents {
 						.equals(createHash('sha256').update(command.text, 'utf16le').digest()))
 			)
 				this.diagnose('screenMismatch')
-		}
-		if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1) return 'screenEnvelope'
+		} else if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1)
+			return 'screenEnvelope'
 		this.seen.set(id, 'reserved')
 		batch.completed++
 		if (!expired.answeredElsewhere)
@@ -2367,11 +2384,13 @@ export class ScreenVoiceEvents {
 			// An empty piece adds nothing.
 			if (!update.append || active.oversized) return
 			const text = active.text + update.append
-			if (overLimit(text)) {
+			// A carriage return at the end is half of a line break, raw or as an object escapes it: the next
+			// piece says what it is.
+			if (overLimit(text.replace(/(?:\r|\\r)$/u, ''), !!this.options.clicks)) {
 				this.diagnose('screenTextTooLong')
 				active.oversized = true
 				active.text = ''
-				active.typing?.drop()
+				active.typing?.drop(TOO_LONG)
 				this.dropPreview(active)
 				return
 			}
@@ -2381,11 +2400,14 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (!record(update.command)) return 'screenEnvelope'
-		if (update.command.type !== active.type) return 'screenCommandType'
-		const body = active.type === COMMAND_TYPE ? update.command.text : undefined
-		const tooLong = typeof body === 'string' && overLimit(body)
-		if (tooLong || active.oversized) {
+		// A command that ends as another type than it began fails alone, as one that is too long does.
+		const other = update.command.type !== active.type
+		const body = !other && active.type === COMMAND_TYPE ? update.command.text : undefined
+		const tooLong = typeof body === 'string' && overLimit(body, !!this.options.clicks)
+		if (other || tooLong || active.oversized) {
+			if (other) this.diagnose('screenCommandType')
 			if (tooLong && !active.oversized) this.diagnose('screenTextTooLong')
+			active.typing?.drop(other ? DAMAGED : TOO_LONG)
 			this.clearActive()
 			batch.completed++
 			// Only this command fails. Words already on their way to the keyboard are answered by
@@ -2399,13 +2421,19 @@ export class ScreenVoiceEvents {
 		if (active.typing && !active.discard && active.text === update.command.text) {
 			// Its words are already on their way to the keyboard, so whoever types them answers it.
 			// The same rules as for a complete command decide, on the whole envelope.
-			const text = nativeInText(active.text)?.text
+			const words = plainWords(active.text)
+			const text = words ?? nativeInText(active.text)?.text
 			if (typeof text === 'string') active.typing.complete(text)
-			else active.typing.drop(typedText(active.text) === undefined ? undefined : MISAIMED)
+			else {
+				this.diagnose(`screenTextForm.${textForm(active.text)}`)
+				active.typing.drop(typedText(active.text) === undefined ? DAMAGED : MISAIMED)
+			}
 			this.clearActive()
-			this.diagnose('screenNativeInText')
+			if (words === undefined) this.diagnose('screenNativeInText')
 			return
 		}
+		// Any other end of words that are on their way, as one that differs from them, fails them.
+		if (!active.discard) active.typing?.drop(DAMAGED)
 		const runs = !!active.native && !active.discard && this.runsNative(active.type)
 		// A label or ink that now runs takes over its preview instead of losing it first.
 		if (runs && active.preview) active.preview.shown = false
@@ -2443,6 +2471,7 @@ export class ScreenVoiceEvents {
 		// No words, or none that can be read, fail this command alone. Words already on their way to the
 		// keyboard are answered by whoever types them.
 		if (typeof update.command.text !== 'string' || !update.command.text) {
+			this.diagnose('screenTextForm.empty')
 			if (!active.typing) this.failText(id, !!active.interrupted, batch)
 			return
 		}
@@ -2487,6 +2516,7 @@ export class ScreenVoiceEvents {
 			: parseLiveIntent(update.command.text)
 		if (!result) {
 			const cause = hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
+			this.diagnose(`screenTextForm.${textForm(update.command.text)}`)
 			// What could not be read may have been typing. Only an answer to the person surely was not.
 			if (
 				textSkip(cause) === 'invalid_command' &&

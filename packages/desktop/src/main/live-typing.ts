@@ -120,6 +120,67 @@ export function repairJson(raw: string): string {
 	)
 }
 
+/** A body that opens as an object or a code fence, or holds one of our objects, is never the words. */
+const OPENS_AS_DATA = /^\s*(?:\{|\[\s*\{|```)/u
+const OBJECT_MARK = /\{\s*"(?:kind|type)"\s*:/u
+/** The end of a body still being written that can yet become one of those marks. */
+const MARK_BEGINNING = /\{\s*(?:"(?:k(?:i(?:n(?:d)?)?)?|t(?:y(?:p(?:e)?)?)?)?(?:"\s*)?)?$/u
+
+/** Line breaks at the end of a body still being written. One typed is a press of Return, which can send
+ * what is there, and what follows can still show that the body is not the words. */
+const ENDING_BREAKS = /[\r\n]\s*$/u
+
+/**
+ * The words of a text command whose body is the words themselves, exactly as they came, or undefined
+ * when it is not one. Of a body that is still being written (`open`), an end that can still become an
+ * object is left for later, as are the line breaks before it, and nothing is said while its beginning
+ * cannot be told.
+ */
+export function plainWords(body: string, open = false): string | undefined {
+	if (open && /^\s*(?:\[\s*|`{1,2})?$/u.test(body)) return
+	if (OPENS_AS_DATA.test(body) || OBJECT_MARK.test(body)) return
+	const words = open ? body.replace(MARK_BEGINNING, '').replace(ENDING_BREAKS, '') : body
+	return words && typeable(words) ? words : undefined
+}
+
+/** What a refused text looked like, by its structure alone. For the log: it says nothing of the words. */
+export const TEXT_FORMS = [
+	'empty',
+	'fence',
+	'words',
+	'before',
+	'object',
+	'after',
+	'cut',
+	'malformed',
+] as const
+export type TextForm = (typeof TEXT_FORMS)[number]
+
+export function textForm(body: string): TextForm {
+	if (!body.trim()) return 'empty'
+	if (/^\s*```/u.test(body)) return 'fence'
+	if (!/^\s*[[{]/u.test(body)) return OBJECT_MARK.test(body) ? 'before' : 'words'
+	try {
+		JSON.parse(repairJson(body))
+		return 'object'
+	} catch {
+		// Which way it is not one is told below.
+	}
+	let depth = 0
+	let quoted = false
+	for (let at = 0; at < body.length; at++) {
+		const char = body[at]
+		if (quoted) {
+			if (char === '\\') at++
+			else if (char === '"') quoted = false
+		} else if (char === '"') quoted = true
+		else if (char === '{' || char === '[') depth++
+		else if ((char === '}' || char === ']') && --depth === 0)
+			return body.slice(at + 1).trim() ? 'after' : 'malformed'
+	}
+	return 'cut'
+}
+
 /** The text of a whole typing command, or undefined when it cannot be typed. A field that this host does
  * not know is ignored once the words are on their way: they are what the command asked for. */
 export function typedText(raw: string): string | undefined {
