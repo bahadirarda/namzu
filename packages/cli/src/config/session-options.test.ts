@@ -54,6 +54,7 @@ const FULL = {
 	disableHooks: true,
 	disableSkillShellExecution: true,
 	compaction: { clearStaleResultsAfterIdle: false },
+	autoCompactByModel: { 'anthropic/a-model': 400_000 },
 	memory: { recall: false },
 	limits: {
 		maxResponseTokens: 512,

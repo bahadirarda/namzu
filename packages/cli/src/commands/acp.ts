@@ -2721,6 +2721,9 @@ export function createCliAcpRuntime(
 						cwd,
 						additionalDirectories: [...launchFolders],
 					}),
+					// A size is picked while the conversation is open; the next reply follows it.
+					// A file that does not load leaves the picks last read, never a failed turn.
+					readAutoCompactByModel: () => liveConfig().autoCompactByModel ?? {},
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),

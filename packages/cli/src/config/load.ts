@@ -1025,6 +1025,9 @@ const PROJECT_DROPPED_KEYS = [
 	'routing',
 	'smallModel',
 	'effort',
+	// A size picked for a model is the person's own, never a repository's.
+	'autoCompactByModel',
+	'profiles.*.autoCompactByModel',
 	'fast',
 	'respectGitignore',
 	'outputStyle',
@@ -1049,6 +1052,8 @@ const PROJECT_DROPPED_KEYS = [
 
 /** Keys a local file cannot carry: the same limits, less the person's own taste. */
 const LOCAL_DROPPED_KEYS = [
+	'autoCompactByModel',
+	'profiles.*.autoCompactByModel',
 	'semanticSearch',
 	'profiles.*.semanticSearch',
 	LOCAL_MCP_KEY,
@@ -1865,6 +1870,39 @@ const CONFIG_READERS: ConfigReaders = {
 				? {}
 				: { identifierGrounding: v.identifierGrounding as boolean }),
 		}
+	},
+	autoCompactByModel: (v, context) => {
+		// A bad pick is said and left out: it is not worth refusing to start.
+		if (!isConfigMapping(v)) {
+			if (isStrictFile(context.source)) return invalidConfigValue(context, [], 'must be a mapping')
+			configWarnings.add('autoCompactByModel is not a mapping, so Namzu ignores it.')
+			return {}
+		}
+		const picks: [string, number | 'auto'][] = []
+		for (const [model, value] of Object.entries(v)) {
+			const size =
+				typeof value === 'number' || typeof value === 'string'
+					? value === 'auto'
+						? undefined
+						: resolveAutoCompactWindowSetting(value, 'autoCompactByModel')
+					: undefined
+			if (value === 'auto') picks.push([model, value])
+			else if (size?.tokens !== undefined && !(size.warning && isStrictFile(context.source))) {
+				if (size.warning) configWarnings.add(size.warning)
+				picks.push([model, size.tokens])
+			} else if (isStrictFile(context.source)) {
+				return invalidConfigValue(
+					context,
+					[model],
+					'must be `auto` or a token count between 100k and 1m',
+				)
+			} else {
+				configWarnings.add(
+					`autoCompactByModel: the entry for "${model.slice(0, 64).replace(/[^\w./:-]+/g, '?')}" is not a size or \`auto\`, so Namzu ignores it.`,
+				)
+			}
+		}
+		return Object.fromEntries(picks)
 	},
 	compaction: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
@@ -3975,6 +4013,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	tools: undefined,
 	// A strategy is a property of a project's runs, declared where they are reviewed.
 	compaction: 'NAMZU_AUTO_COMPACT_WINDOW',
+	// Picked in a conversation and written to the person's own file.
+	autoCompactByModel: undefined,
 	memory: undefined,
 	// Deliberately not env-settable. A `NAMZU_TELEMETRY_SESSION_EXPORT=/tmp/x`
 	// in a shell profile would start exporting conversation content with
@@ -4804,6 +4844,14 @@ function mergeConfigs(
 					key,
 					`${key} in ${describeSource(layer.sourceFor(key))} is ignored: only your own config file or the managed file can set it.`,
 				)
+				continue
+			}
+			if (key === 'autoCompactByModel') {
+				// Read from the person's own file alone: the app and the terminal write it there.
+				const source = layer.sourceFor(key)
+				if (source.kind !== 'user-file') continue
+				out.autoCompactByModel = layer.config.autoCompactByModel
+				provenance[key] = source
 				continue
 			}
 			if (key === 'semanticSearch') {

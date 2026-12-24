@@ -2053,7 +2053,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.autoCompactWindowTokens',
 		'agent',
 		'Shorten at this size',
-		'Shorten the conversation when it reaches this many tokens. Type a number or a short form such as 200k or 1m. Sizes under 100k or over 1m are treated as those limits.',
+		'Shorten the conversation when it reaches this many tokens. Type a number or a short form such as 200k or 1m. Sizes under 100k or over 1m are treated as those limits. A size picked for a model in a conversation wins for that model.',
 		num(100000, 1000000, 'tokens'),
 		{
 			group: 'long-conversations',
@@ -3491,6 +3491,10 @@ export const SETTING_DESCRIPTORS: readonly SettingDescriptor[] = byHeading(DECLA
 
 /** Top-level keys with no control, and why. */
 export const SETTING_EXCLUSIONS: readonly SettingExclusion[] = [
+	{
+		key: 'autoCompactByModel',
+		reason: 'A size per model, picked in the conversation that runs the model.',
+	},
 	{
 		key: 'permissionLayers',
 		reason: 'Worked out by the loader from the permission rules; it is not a setting.',

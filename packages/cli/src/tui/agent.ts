@@ -3,6 +3,11 @@ import { setUserConfigValue } from '../config/user-config.js'
 import { childScratchpadFact } from '../context/subagent-scratchpad-fact.js'
 import { debugRequested } from '../debug-requested.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
+import {
+	type AutoCompactByModel,
+	autoCompactChoice,
+	autoCompactModelKey,
+} from '../integrations/compaction/auto-compact-choice.js'
 import { autoCompactOverride } from '../integrations/compaction/auto-compact-switch.js'
 import { resolveIdleCompactionMinTokens } from '../integrations/compaction/idle-compaction.js'
 import {
@@ -392,6 +397,7 @@ import type {
 	WorkflowCliConfig,
 } from '../config/schema.js'
 import { computerScreenshotFormat } from '../config/session-options.js'
+import { fixedAutoCompactWindow } from '../config/setting-layers.js'
 import {
 	type ToolResultScreenConfig,
 	configuredPassthroughTools,
@@ -2114,6 +2120,15 @@ export interface AgentSession {
 	 */
 	readonly toolNames: () => readonly string[]
 	/**
+	 * The size this conversation is summarised at now, for the model of its
+	 * latest reply; undefined for the model's own window.
+	 */
+	readonly autoCompactSize?: () => number | undefined
+	/** `provider/model` of the latest reply, or of the session before its first. */
+	readonly autoCompactModel?: () => string | undefined
+	/** `structured` when a pick for the model changes the strategy; undefined otherwise. */
+	readonly pickedStrategy?: () => 'structured' | undefined
+	/**
 	 * What the host itself puts in front of the model, sized for `/context`:
 	 * the system prompt as the latest turn assembled it, and every tool
 	 * definition with its share of the request. Read at call time, like
@@ -3810,6 +3825,14 @@ export interface AgentSessionOptions {
 	readonly powershellTool?: 'auto' | 'on' | 'off'
 	/** See `NamzuCliConfig.compaction`. Absent means the kernel's structured strategy. */
 	readonly compaction?: CompactionCliConfig
+	/** The sizes picked per model, as the settings read when the session started. */
+	readonly autoCompactByModel?: AutoCompactByModel
+	/**
+	 * Reads the picks again, for a host where one is made while the conversation
+	 * is open: it applies from the next reply. A read that throws leaves what
+	 * the session started with.
+	 */
+	readonly readAutoCompactByModel?: () => AutoCompactByModel
 	readonly memory?: MemoryCliConfig
 	/** See `NamzuCliConfig.limits`: how many model calls and tokens one turn may spend. */
 	readonly limits?: TurnLimitsConfig
@@ -4441,6 +4464,34 @@ export async function createAgentSession(
 	const fallbackPlan = planFallbacks(prefs.providers, detected)
 
 	const model = primary.model ?? entry.defaultModel
+	// The size picked per model. The environment's or the administrator's size stands above it.
+	const fixedCompactSize = fixedAutoCompactWindow({ env: process.env, cwd })
+	const startedPicks = options.autoCompactByModel ?? {}
+	const autoCompactPicks = (): AutoCompactByModel => {
+		if (!options.readAutoCompactByModel) return startedPicks
+		try {
+			return options.readAutoCompactByModel()
+		} catch {
+			return startedPicks
+		}
+	}
+	const compactionFor = (providerId: string, modelId: string): CompactionConfig =>
+		compactionConfigFor(options.compaction, {
+			modelKey: autoCompactModelKey(providerId, modelId),
+			byModel: autoCompactPicks(),
+			fixedTokens: fixedCompactSize,
+		})
+	let latestTurnCompactKey: string | undefined
+	const compactModelKey = (): string | undefined =>
+		latestTurnCompactKey ?? autoCompactModelKey(primary.id, model)
+	const latestCompactChoice = () =>
+		autoCompactChoice({
+			saved: options.compaction,
+			byModel: autoCompactPicks(),
+			modelKey: compactModelKey(),
+			fixedTokens: fixedCompactSize,
+			override: autoCompactOverride(),
+		})
 	// One line naming the head and how many declared fallbacks are usable —
 	// `fallbackPlan.notices` already carries WHY each skipped member did (no
 	// credential, unknown id, not registered); this promotes that same
@@ -6619,7 +6670,13 @@ export async function createAgentSession(
 			...(options.compaction?.autoCompactWindowTokens !== undefined ||
 			options.compaction?.autoCompact === false ||
 			options.compaction?.autoCompactPercent !== undefined
-				? { compactionConfig: compactionConfigFor(options.compaction) }
+				? // A delegated agent keeps the saved settings: a size picked for this
+					// conversation's model is not its model's.
+					{
+						compactionConfig: compactionConfigFor(options.compaction, {
+							fixedTokens: fixedCompactSize,
+						}),
+					}
 				: {}),
 			maxIterations: options.limits?.maxIterations,
 			maxResponseTokens: options.limits?.maxResponseTokens,
@@ -9735,20 +9792,21 @@ export async function createAgentSession(
 						roots.push(directory)
 					}
 					let finished = true
+					const turnProviderId =
+						(smallTurn ? undefined : continuation?.model?.provider) ??
+						(autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id)
+					const turnModelId = autoRoute?.model ?? model
+					latestTurnCompactKey = autoCompactModelKey(turnProviderId, turnModelId)
 					for await (const event of runTurn({
-						retry: retryFor(
-							(smallTurn ? undefined : continuation?.model?.provider) ??
-								(autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id),
-							{
-								...terminalProviderRetry(opts?.restartableOutput === true),
-								...(opts?.connectionWait ? { connectionWait: opts.connectionWait } : {}),
-							},
-						),
+						retry: retryFor(turnProviderId, {
+							...terminalProviderRetry(opts?.restartableOutput === true),
+							...(opts?.connectionWait ? { connectionWait: opts.connectionWait } : {}),
+						}),
 						provider: textOnlyModels.informing(turnProvider),
 						...(computerCommandPrefix ? { computerCommandPrefix } : {}),
 						fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
 						compactionConfig: {
-							...compactionConfigFor(options.compaction),
+							...compactionFor(turnProviderId, turnModelId),
 							...(opts?.clearStaleToolResults
 								? { clearStaleToolResultsAtStart: opts.clearStaleToolResults }
 								: {}),
@@ -10128,7 +10186,7 @@ export async function createAgentSession(
 					.then((tasks) => checklistLines(tasks))
 					.catch(() => [] as string[])
 				const common = {
-					config: compactionConfigFor(options.compaction),
+					config: compactionFor(primary.id, model),
 					...(planNote ? { restoreNote: planNote } : {}),
 					...(checklist.length > 0 ? { checklist } : {}),
 					provider: providerForSession(sessionId),
@@ -10186,7 +10244,7 @@ export async function createAgentSession(
 				const sessions = options.conversationSessions
 				await prepareProviderCredential(signal)
 				const common = {
-					config: compactionConfigFor(options.compaction),
+					config: compactionFor(primary.id, model),
 					provider: providerForSession(sessionId),
 					model,
 					signal,
@@ -10247,6 +10305,10 @@ export async function createAgentSession(
 			liveManager()
 				.listNames()
 				.filter((name) => !goalToolNames.has(name)),
+		autoCompactModel: compactModelKey,
+		autoCompactSize: () => latestCompactChoice().sizeTokens,
+		pickedStrategy: () =>
+			latestCompactChoice().picked && !options.compaction?.strategy ? 'structured' : undefined,
 		contextInventory: () => {
 			const live = liveManager()
 			const withServer = (sized: readonly { name: string; tokens: number }[]) =>
@@ -12253,27 +12315,44 @@ const COMPACTION_CONFIG = {
  */
 export const DEFAULT_SOFT_TARGET_HEADROOM = 0.05
 
+/** The pick in force for one model, and the size nothing may change. */
+export interface PickedCompaction {
+	/** `provider/model` of the model that answers; absent for a delegated agent. */
+	readonly modelKey?: string | undefined
+	readonly byModel?: AutoCompactByModel | undefined
+	/** The size the environment or the administrator's file fixes. */
+	readonly fixedTokens?: number | undefined
+}
+
 /**
  * The shipped configuration with the strategy the project chose, if it chose
  * one, and the headroom: the project's own (zero included) or, for the
  * salience strategy only, {@link DEFAULT_SOFT_TARGET_HEADROOM}.
+ *
+ * A size picked for the model also sets the `structured` strategy, unless the
+ * project chose one, so that nothing is trimmed before the size picked.
  */
-export function compactionConfigFor(saved: CompactionCliConfig | undefined): CompactionConfig {
+export function compactionConfigFor(
+	saved: CompactionCliConfig | undefined,
+	pick?: PickedCompaction,
+): CompactionConfig {
 	// What `/autocompact` set for this conversation outranks the saved settings.
 	const now = autoCompactOverride()
 	const compaction: CompactionCliConfig | undefined =
-		now.autoCompact === undefined && now.autoCompactWindowTokens === undefined
+		now.autoCompact === undefined
 			? saved
 			: {
 					...saved,
-					...(now.autoCompact !== undefined ? { autoCompact: now.autoCompact } : {}),
-					...(now.autoCompactWindowTokens === null
-						? { autoCompactWindowTokens: undefined }
-						: now.autoCompactWindowTokens !== undefined
-							? { autoCompactWindowTokens: now.autoCompactWindowTokens }
-							: {}),
+					autoCompact: now.autoCompact,
 				}
-	const strategy = compaction?.strategy ?? COMPACTION_CONFIG.strategy
+	const { sizeTokens, picked } = autoCompactChoice({
+		saved,
+		byModel: pick?.byModel,
+		modelKey: pick?.modelKey,
+		fixedTokens: pick?.fixedTokens,
+		override: now,
+	})
+	const strategy = compaction?.strategy ?? (picked ? 'structured' : COMPACTION_CONFIG.strategy)
 	const headroom =
 		compaction?.softTargetHeadroom ??
 		(strategy === 'salience' ? DEFAULT_SOFT_TARGET_HEADROOM : undefined)
@@ -12287,9 +12366,7 @@ export function compactionConfigFor(saved: CompactionCliConfig | undefined): Com
 		...(compaction?.contextWindowTokens !== undefined
 			? { contextWindowTokens: compaction.contextWindowTokens }
 			: {}),
-		...(compaction?.autoCompactWindowTokens !== undefined
-			? { autoCompactWindowTokens: compaction.autoCompactWindowTokens }
-			: {}),
+		...(sizeTokens !== undefined ? { autoCompactWindowTokens: sizeTokens } : {}),
 		...(compaction?.autoCompact === false ? { autoCompact: false } : {}),
 		...(compaction?.autoCompactPercent !== undefined
 			? { triggerThreshold: compaction.autoCompactPercent / 100 }

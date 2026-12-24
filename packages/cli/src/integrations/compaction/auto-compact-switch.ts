@@ -56,18 +56,26 @@ function describe(state: AutoCompactState): string {
 /**
  * Run `/autocompact <args>`: `on`, `off`, `auto` (the saved settings' window),
  * or a size such as `200k`. Returns the line to show. `state` is what the
- * saved settings say, so `auto` and the report can name it.
+ * saved settings say, so `auto` and the report can name it. `sizeInForce`
+ * answers the size the running conversation summarises at, the override above
+ * included, where the caller knows more than the settings: a size picked for
+ * the model, or one the environment fixes.
  */
-export function runAutoCompactCommand(args: readonly string[], saved: AutoCompactState): string {
+export function runAutoCompactCommand(
+	args: readonly string[],
+	saved: AutoCompactState,
+	sizeInForce?: () => number | undefined,
+): string {
 	const effective = (): AutoCompactState => {
 		const now = autoCompactOverride()
+		const window = sizeInForce
+			? sizeInForce()
+			: now.autoCompactWindowTokens === null
+				? undefined
+				: (now.autoCompactWindowTokens ?? saved.windowTokens)
 		return {
 			autoCompact: now.autoCompact ?? saved.autoCompact,
-			...(now.autoCompactWindowTokens === null
-				? {}
-				: (now.autoCompactWindowTokens ?? saved.windowTokens) !== undefined
-					? { windowTokens: (now.autoCompactWindowTokens ?? saved.windowTokens) as number }
-					: {}),
+			...(window !== undefined ? { windowTokens: window } : {}),
 			...(saved.percent !== undefined ? { percent: saved.percent } : {}),
 		}
 	}

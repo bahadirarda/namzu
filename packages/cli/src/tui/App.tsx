@@ -5614,6 +5614,9 @@ function AppBody({
 	// Who is answering, read when a reply begins: the detailed transcript names it on each reply.
 	const replyModelRef = useRef<string | null>(null)
 	replyModelRef.current = session?.modelSummary ?? null
+	// The size the conversation is summarised at, a pick for its model included.
+	const autoCompactSizeRef = useRef<AgentSession['autoCompactSize']>(undefined)
+	autoCompactSizeRef.current = session?.autoCompactSize
 	const pushMessage = useCallback(
 		(
 			role: TranscriptMessage['role'],
@@ -10642,7 +10645,7 @@ function AppBody({
 			: {}),
 		compaction: session
 			? {
-					strategy: ctx.compaction?.strategy ?? 'salience',
+					strategy: session.pickedStrategy?.() ?? ctx.compaction?.strategy ?? 'salience',
 					softTarget: 0.5,
 					triggerThreshold: resolveTriggerThreshold(
 						undefined,
@@ -15138,7 +15141,9 @@ function AppBody({
 												windowTokens: event.contextWindowTokens,
 												...(event.windowSource ? { windowSource: event.windowSource } : {}),
 											},
-											ctxRef.current.compaction?.autoCompactWindowTokens,
+											autoCompactSizeRef.current
+												? autoCompactSizeRef.current()
+												: ctxRef.current.compaction?.autoCompactWindowTokens,
 										),
 									},
 								}
@@ -21030,15 +21035,19 @@ function AppBody({
 						const saved = ctxRef.current.compaction
 						pushMessage(
 							'system',
-							runAutoCompactCommand(slash.args, {
-								autoCompact: saved?.autoCompact !== false,
-								...(saved?.autoCompactWindowTokens !== undefined
-									? { windowTokens: saved.autoCompactWindowTokens }
-									: {}),
-								...(saved?.autoCompactPercent !== undefined
-									? { percent: saved.autoCompactPercent }
-									: {}),
-							}),
+							runAutoCompactCommand(
+								slash.args,
+								{
+									autoCompact: saved?.autoCompact !== false,
+									...(saved?.autoCompactWindowTokens !== undefined
+										? { windowTokens: saved.autoCompactWindowTokens }
+										: {}),
+									...(saved?.autoCompactPercent !== undefined
+										? { percent: saved.autoCompactPercent }
+										: {}),
+								},
+								session?.autoCompactSize,
+							),
 						)
 						return
 					}
