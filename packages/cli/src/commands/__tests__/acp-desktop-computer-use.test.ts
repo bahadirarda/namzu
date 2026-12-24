@@ -2186,6 +2186,39 @@ it('answers the keyboard Escape count only for the live screen it names, and bui
 	}
 })
 
+it('leaves a text that is out the time for its characters, beyond what a key gets', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		const send = (input: Record<string, unknown>) =>
+			host['namzu/computer/live-input']({ sessionId, screenId: 'connection', input })
+		const key = { kind: 'key', key: 'a', modifiers: [], exclude: [] }
+		// Builds the conversation, so that only the inputs' own limits are measured below.
+		await send({ ...key, expiresAt: Date.now() + 4000 })
+		const at = Date.now()
+		const now = vi.spyOn(Date, 'now').mockReturnValue(at)
+		const limit = vi.spyOn(AbortSignal, 'timeout')
+		try {
+			await send({ ...key, expiresAt: at + 4000 })
+			expect(limit.mock.calls).toContainEqual([5000])
+			limit.mockClear()
+			await send({ kind: 'text', text: 'hello', modifiers: [], expiresAt: at + 4000, exclude: [] })
+			expect(limit.mock.calls).toContainEqual([17_000])
+			expect(limit.mock.calls).not.toContainEqual([5000])
+		} finally {
+			limit.mockRestore()
+			now.mockRestore()
+		}
+	} finally {
+		await close()
+	}
+})
+
 it('sends no live input in a session opened without Full access', async () => {
 	liveKeys.mockClear()
 	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {

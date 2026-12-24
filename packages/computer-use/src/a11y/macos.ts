@@ -1265,7 +1265,8 @@ export class MacA11yHost extends WindowsA11yHost {
 		const reply = await this.stoppableInput(
 			'live_text',
 			{ version: LIVE_KEYBOARD_VERSION, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
-			10_000,
+			// As long as the helper gives an input, so that it is the one to stop a text it cannot finish.
+			12_000,
 			signal,
 			beforeSend,
 			stop,
