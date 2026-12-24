@@ -96,6 +96,7 @@ import {
 } from '../permissions/rules.js'
 import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { joinText, replyPiece } from '../reply-text.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
 import {
@@ -764,6 +765,8 @@ async function execPrint(
 	// Where the newest reply began in `text`, and where a cut one that is being written
 	// again began: its text stands until the new one starts.
 	let openReply: { readonly id: string | undefined; readonly start: number } | undefined
+	let shownPiece: string | undefined
+	let parted = false
 	let cutFrom: number | undefined
 	const measured: {
 		usage?: Extract<AgentEvent, { kind: 'usage' }>
@@ -888,7 +891,13 @@ async function execPrint(
 				}
 				if (!openReply || openReply.id !== event.messageId)
 					openReply = { id: event.messageId, start: text.length }
-				text += event.text
+				const piece = replyPiece(event)
+				if (piece !== shownPiece) parted = true
+				shownPiece = piece
+				if (parted && event.text.trim()) {
+					text = joinText(text, event.text)
+					parted = false
+				} else text += event.text
 			} else if (event.kind === 'tool-start')
 				ctx.formatter.info(`Tool: ${event.toolName} ${event.summary}`)
 			// stderr, like every other status line, so it reaches a person

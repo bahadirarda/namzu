@@ -1,292 +1,204 @@
-import { formatSize } from '../shared/format-size.js'
 import {
 	type OutputCardKind,
+	extensionOf,
+	isMadeFileKind,
 	isTextOutput,
 	mayOpenWithSystem,
 	outputCardKind,
-	outputFormatLabel,
 	outputKindWord,
 } from '../shared/output-files.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { SessionOutputDetail } from '../shared/protocol.js'
-import { markdownBlockSources } from './markdown-blocks.js'
+import { citedPlace, outputLinkPath } from './file-panel/project-refs.js'
 import type { OutputFile } from './outputs-model.js'
-import { skillNameOf } from './tool-transcript-presentation.js'
-import { type TurnChanges, baseName } from './turn-changes.js'
+import { baseName } from './turn-changes.js'
 
 /**
- * The cards under a reply: one for each document the reply made. Ordinary files (code, data,
- * pages, pictures, plain Markdown written with the file tools) get no card: they show as steps in
- * the activity line, as the reply's own links and in the Outputs list of the details column. A
- * document is a file the built-in document skill wrote; Word, PDF, slides and spreadsheets made by
- * a document service join it later through `isDocumentFile`. The list comes from the same receipts
- * and made-file records the Outputs pane reads, so a card and the pane never disagree.
+ * The cards at the end of a reply. A file has one for two reasons only: the agent handed it over
+ * with `present_file`, or the reply links to a result file the conversation made (a page, a
+ * document, a picture, a sheet or slides). A path only written in the text is a link in the text,
+ * and every other file shows as a step of the work and in the Outputs list.
  */
-
-export type OutputCardState = 'writing' | 'done' | 'failed' | 'declined' | 'gone'
 
 export interface OutputCard {
 	/** Stable for the reply: the turn and the path. */
 	key: string
 	path: string
+	/** The file's name as it is on disk. */
 	name: string
+	/** The name as a card says it. */
+	title: string
 	kind: OutputCardKind
-	state: OutputCardState
-	/** "Document · Markdown · 6 KB", "Writing…", or the plain reason a file could not be made. */
+	/** `gone`: the file is no longer there. */
+	state: 'done' | 'gone'
+	/** "Document · PDF", or why the file is not there. */
 	kindLine: string
-	/** Why a failed card failed, in one plain sentence. */
-	reason?: string
-	/** The one word at the row's right: Created, Edited, Opened, Writing, Failed. */
-	stateWord: string
-	/** Opens beside the conversation: only a finished card does. */
+	/** Opens beside the conversation. */
 	canOpen: boolean
 	canOpenInBrowser: boolean
 	canOpenWithSystem: boolean
 	canCopy: boolean
 	canSave: boolean
-	/** The file's folder opens in the system's file manager: a file handed over always can. */
+	/** The file's folder opens in the system's file manager. */
 	canShowInFolder: boolean
-	/** The file's size in bytes, once the host has read it. */
-	size?: number
-	/** The agent handed this file over with `present_file`. */
-	shared?: true
-	/** The one line the agent gave with a shared file. */
-	caption?: string
 	/** The file is a picture the agent made; the prompt it was made from. The card shows the picture itself. */
 	generated?: { prompt: string }
 }
 
-/** Cards beyond this many are folded behind "Show N more". */
+/** Generated pictures beyond this many are folded behind "Show N more". */
 export const CARDS_SHOWN = 3
 
-/** The skill whose Markdown file is a document card. */
-export const DOCUMENT_SKILL = 'document'
+/** Characters that draw nothing or turn the reading order round. */
+const UNSEEN = /[\p{Cc}\p{Cf}]/gu
 
 /**
- * Whether a file belongs on a card: a document the document skill wrote in this reply. Only
- * Markdown and text files are in scope today; the formats a document service makes later are
- * added here.
+ * A file name as a title: no extension, spaces for `_` and `-`, a capital first letter. A name
+ * holding characters that could make it read as another one is left as it is, without them.
  */
-export function isDocumentFile(path: string, documentTurn: boolean): boolean {
-	return documentTurn && outputCardKind(path) === 'document'
+export function cardTitle(name: string): string {
+	const seen = name.replace(UNSEEN, '')
+	if (seen !== name) return seen
+	const dot = name.lastIndexOf('.')
+	const stem = (dot > 0 ? name.slice(0, dot) : name)
+		.replace(/[_-]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+	if (!stem) return name
+	// A first word that has its own capitals is a name, and keeps them.
+	if (/^\S+?\p{Lu}/u.test(stem)) return stem
+	return stem.charAt(0).toLocaleUpperCase() + stem.slice(1)
 }
 
-function documentTurnOf(thread: Pick<ThreadState, 'timeline' | 'tools'>, turn: number): boolean {
-	for (const entry of thread.timeline) {
-		if (entry.kind !== 'tool' || entry.turn !== turn) continue
-		const tool = thread.tools[entry.id]
-		if (tool && skillNameOf(tool) === DOCUMENT_SKILL && tool.status !== 'failed') return true
-	}
-	return false
-}
-
-const WRITE_FAILURES: Record<string, string> = {
-	permission_denied: 'Namzu didn’t have permission.',
-	blocked: 'It wasn’t allowed.',
-	already_exists: 'A file with that name already exists.',
-	not_found: 'The folder wasn’t found.',
-	needs_administrator: 'It needs administrator rights.',
-	timed_out: 'It took too long.',
-	not_a_file: 'A file is in the way of the folder.',
-	invalid_input: 'Namzu couldn’t read its own request.',
-	invalid_arguments: 'Namzu couldn’t read its own request.',
-}
-
-function writtenPath(tool: ThreadState['tools'][string]): string | undefined {
-	const call = tool.callView?.kind === 'generic' ? tool.callView.facts : undefined
-	for (const facts of [tool.facts, call]) {
-		if (facts?.kind === 'write') return facts.path
-		if (facts?.kind === 'failure' && call?.kind === 'write') return call.path
-	}
-	// A real write call is drawn as a diff before it runs and carries no facts until it ends, and a
-	// failed one reports the file as the failure's subject: both name the file the call meant to make.
-	if (tool.title.toLowerCase() !== 'write') return undefined
-	if (tool.facts?.kind === 'failure' && tool.facts.subject) return tool.facts.subject
-	for (const view of [tool.callView, tool.view])
-		if (view?.kind === 'diff' && view.path) return view.path
-	return undefined
-}
-
-export function cardKindLine(path: string, size?: number): string {
-	const kind = outputCardKind(path)
-	const format = outputFormatLabel(path)
-	return [outputKindWord(kind), format, size === undefined ? '' : formatSize(size)]
+export function cardKindLine(path: string): string {
+	const ext = extensionOf(path)
+	return [outputKindWord(outputCardKind(path)), ext.length <= 5 ? ext.toUpperCase() : '']
 		.filter(Boolean)
 		.join(' · ')
 }
 
-function doneCard(
+/** A card for one file, as the host last found it. */
+function fileCard(
 	turn: number,
 	path: string,
-	detail: SessionOutputDetail | undefined,
-	created: boolean,
-): OutputCard {
-	const kind = outputCardKind(path)
-	const ext = path.toLowerCase()
-	const gone = detail?.missing === true
-	return {
-		key: `${turn}:${path}`,
-		path,
-		name: baseName(path),
-		kind,
-		state: gone ? 'gone' : 'done',
-		kindLine: gone ? 'No longer in the folder' : cardKindLine(path, detail?.size),
-		stateWord: gone ? 'Missing' : created ? 'Created' : 'Edited',
-		canOpen: !gone,
-		canOpenInBrowser: !gone && /\.html?$/.test(ext),
-		canOpenWithSystem: !gone && mayOpenWithSystem(path),
-		canCopy: !gone && isTextOutput(path),
-		canSave: !gone,
-		canShowInFolder: !gone,
-		...(detail?.size !== undefined && !gone ? { size: detail.size } : {}),
-	}
-}
-
-/** A card for a file the agent handed over with `present_file`. */
-function sharedCard(
-	turn: number,
-	file: { path: string; bytes?: number },
-	caption: string | undefined,
 	detail: SessionOutputDetail | undefined,
 	generated?: { prompt: string },
 ): OutputCard {
 	const gone = detail?.missing === true
-	const size = detail?.size ?? file.bytes
+	const name = baseName(path)
 	return {
-		key: `${turn}:shared:${file.path}`,
-		path: file.path,
-		name: baseName(file.path),
-		kind: outputCardKind(file.path),
+		key: `${turn}:${path}`,
+		path,
+		name,
+		title: cardTitle(name),
+		kind: outputCardKind(path),
 		state: gone ? 'gone' : 'done',
-		kindLine: gone ? 'No longer in the folder' : cardKindLine(file.path, size),
-		stateWord: gone ? 'Missing' : generated ? 'Generated' : 'Shared',
+		kindLine: gone ? 'No longer in the folder' : cardKindLine(path),
 		canOpen: !gone,
-		canOpenInBrowser: !gone && /\.html?$/i.test(file.path),
-		canOpenWithSystem: !gone && mayOpenWithSystem(file.path),
+		canOpenInBrowser: !gone && /\.html?$/i.test(path),
+		canOpenWithSystem: !gone && mayOpenWithSystem(path),
 		// A picture the agent made is copied as a picture; other files copy their text.
-		canCopy: !gone && (generated !== undefined || isTextOutput(file.path)),
+		canCopy: !gone && (generated !== undefined || isTextOutput(path)),
 		canSave: !gone,
 		canShowInFolder: !gone,
-		shared: true,
-		...(size !== undefined && !gone ? { size } : {}),
 		...(generated ? { generated } : {}),
-		...(caption && !generated ? { caption } : {}),
 	}
 }
 
-/** The files the agent handed over in one reply, in the order it handed them. */
-export function sharedFilesOf(
-	thread: Pick<ThreadState, 'timeline' | 'tools'>,
-	turn: number,
-): { path: string; bytes?: number; caption?: string; generated?: { prompt: string } }[] {
-	const out: { path: string; bytes?: number; caption?: string; generated?: { prompt: string } }[] =
-		[]
-	for (const entry of thread.timeline) {
-		if (entry.kind !== 'tool' || entry.turn !== turn) continue
-		const tool = thread.tools[entry.id]
-		if (!tool || tool.status !== 'completed' || tool.facts?.kind !== 'shared') continue
-		let first = true
-		for (const file of tool.facts.files) {
-			if (out.some((seen) => seen.path === file.path)) continue
-			// The caption speaks for the whole call, so only its first card carries it.
-			out.push({
-				...file,
-				...(first && tool.facts.caption ? { caption: tool.facts.caption } : {}),
-				...(tool.facts.generatedImage ? { generated: tool.facts.generatedImage } : {}),
-			})
-			first = false
-		}
-	}
-	return out
+/** A file a reply shows as a card, before the host has said whether it is still there. */
+export interface ReplyFile {
+	path: string
+	generated?: { prompt: string }
 }
 
-function pendingCard(
-	turn: number,
-	path: string,
-	state: 'writing' | 'failed' | 'declined',
-	reason?: string,
-): OutputCard {
-	return {
-		key: `${turn}:${path}:${state}`,
-		path,
-		name: baseName(path),
-		kind: outputCardKind(path),
-		state,
-		stateWord: state === 'writing' ? 'Writing' : state === 'declined' ? 'Declined' : 'Failed',
-		kindLine:
-			state === 'writing'
-				? 'Writing…'
-				: state === 'declined'
-					? 'You declined this'
-					: 'Couldn’t write this file',
-		...(reason ? { reason } : {}),
-		canOpen: false,
-		canOpenInBrowser: false,
-		canOpenWithSystem: false,
-		canCopy: false,
-		canSave: false,
-		canShowInFolder: false,
-	}
+type Reply = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>
+
+/** A turn that was put back has no cards. */
+const putBack = (thread: Pick<Reply, 'turns' | 'undo'>, turn: number): boolean => {
+	const turnId = thread.turns[turn]?.turnId
+	return turnId ? thread.undo?.[turnId]?.status === 'undone' : false
 }
 
 /**
- * The cards for one reply, in the order the files were made: the documents the document skill
- * wrote or changed, and a document write that is running, failed or was declined. Everything else
- * the reply wrote stays out; a reply that was put back makes none.
+ * The files the agent handed over in one reply, in the order it handed them. A reply can span more
+ * than one turn: a turn started by background work ending belongs to the reply it follows.
  */
-export function turnOutputCards(
-	thread: Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo' | 'running' | 'turn'> &
-		Partial<Pick<ThreadState, 'activeToolIds'>>,
-	turn: number,
-	changes: TurnChanges | undefined,
-	made: readonly OutputFile[],
-	details: ReadonlyMap<string, SessionOutputDetail>,
-): OutputCard[] {
-	const turnId = thread.turns[turn]?.turnId
-	if (turnId && thread.undo?.[turnId]?.status === 'undone') return []
-	const documentTurn = documentTurnOf(thread, turn)
-	const cards: OutputCard[] = []
-	const seen = new Set<string>()
-	// What the agent handed over comes first and stands on its own: it needs no document skill.
-	for (const file of sharedFilesOf(thread, turn)) {
-		seen.add(file.path)
-		cards.push(sharedCard(turn, file, file.caption, details.get(file.path), file.generated))
-	}
-	if (!documentTurn) return cards
-	for (const file of changes?.files ?? []) {
-		if (!file.path || file.path === 'File' || seen.has(file.path)) continue
-		if (!isDocumentFile(file.path, documentTurn)) continue
-		seen.add(file.path)
-		cards.push(doneCard(turn, file.path, details.get(file.path), file.created))
-	}
-	for (const file of made) {
-		if (!file.made || file.turn !== turn || seen.has(file.path)) continue
-		if (!isDocumentFile(file.path, documentTurn)) continue
-		seen.add(file.path)
-		cards.push(doneCard(turn, file.path, details.get(file.path), true))
-	}
+export function sharedFilesOf(
+	thread: Reply,
+	turns: readonly number[],
+	keyOf: (path: string) => string = (path) => path,
+): ReplyFile[] {
+	const wanted = new Set(turns.filter((turn) => !putBack(thread, turn)))
+	const out = new Map<string, ReplyFile>()
 	for (const entry of thread.timeline) {
-		if (entry.kind !== 'tool' || entry.turn !== turn) continue
+		if (entry.kind !== 'tool' || !wanted.has(entry.turn)) continue
 		const tool = thread.tools[entry.id]
-		if (!tool || tool.status === 'completed') continue
-		const path = writtenPath(tool)
-		if (!path || seen.has(path) || !isDocumentFile(path, documentTurn)) continue
-		if (tool.status === 'pending') {
-			const active =
-				thread.running && thread.turn === turn && (thread.activeToolIds?.includes(entry.id) ?? true)
-			if (!active) continue
-			seen.add(path)
-			cards.push(pendingCard(turn, path, 'writing'))
-		} else if (tool.view.kind === 'generic' && tool.view.declined) {
-			seen.add(path)
-			cards.push(pendingCard(turn, path, 'declined'))
-		} else if (tool.status === 'failed') {
-			const reason = tool.facts?.kind === 'failure' ? WRITE_FAILURES[tool.facts.reason] : undefined
-			seen.add(path)
-			cards.push(pendingCard(turn, path, 'failed', reason ?? 'The file couldn’t be written.'))
+		if (!tool || tool.status !== 'completed' || tool.facts?.kind !== 'shared') continue
+		for (const file of tool.facts.files) {
+			const key = keyOf(file.path)
+			if (out.has(key)) continue
+			out.set(key, {
+				path: file.path,
+				...(tool.facts.generatedImage ? { generated: tool.facts.generatedImage } : {}),
+			})
 		}
 	}
-	return cards
+	return [...out.values()]
+}
+
+/** How a reply's links are matched to the conversation's outputs. */
+export interface OutputMatch {
+	/** One name for one file, however a path to it was written (see `outputKey`). */
+	keyOf: (path: string) => string
+	/** The last turn of the reply, as the outputs number turns: a file made later is not meant. */
+	upTo: number
+}
+
+/**
+ * The result files the conversation made that a reply's links name, in the order the links stand. A
+ * link that names any other file, or one made after the reply ended, makes no card.
+ */
+export function linkedOutputs(
+	outputs: readonly OutputFile[],
+	links: readonly string[],
+	match: OutputMatch,
+): OutputFile[] {
+	if (links.length === 0) return []
+	const results = new Map<string, OutputFile>()
+	for (const file of outputs)
+		if (file.created && file.since <= match.upTo && isMadeFileKind(file.path))
+			results.set(match.keyOf(file.path), file)
+	const found: OutputFile[] = []
+	for (const link of links) {
+		const written = citedPlace(link).path
+		const file = results.get(match.keyOf(outputLinkPath(written) ?? written))
+		if (file && !found.includes(file)) found.push(file)
+	}
+	return found
+}
+
+/** The files of one reply: what it handed over, then what its links name besides, each file once. */
+export function replyFiles(
+	thread: Reply,
+	turns: readonly number[],
+	outputs: readonly OutputFile[],
+	links: readonly string[],
+	match: OutputMatch,
+): ReplyFile[] {
+	if (turns.every((turn) => putBack(thread, turn))) return []
+	const files = sharedFilesOf(thread, turns, match.keyOf)
+	const seen = new Set(files.map((file) => match.keyOf(file.path)))
+	for (const file of linkedOutputs(outputs, links, match))
+		if (!seen.has(match.keyOf(file.path))) files.push({ path: file.path })
+	return files
+}
+
+/** The cards of one reply's files, with what the host last found for each. */
+export function outputCards(
+	turn: number,
+	files: readonly ReplyFile[],
+	details: ReadonlyMap<string, SessionOutputDetail>,
+): OutputCard[] {
+	return files.map((file) => fileCard(turn, file.path, details.get(file.path), file.generated))
 }
 
 export interface OutputGroupView {
@@ -296,14 +208,9 @@ export interface OutputGroupView {
 	hidden: number
 }
 
-/** The cards that show now, and how many wait behind "Show N more". */
+/** The picture cards that show now, and how many wait behind "Show N more". */
 export function outputGroupView(cards: readonly OutputCard[], expanded: boolean): OutputGroupView {
-	// A card that failed is never folded away: failures come first, the rest keep their order.
-	const ordered = [
-		...cards.filter((card) => card.state === 'failed'),
-		...cards.filter((card) => card.state !== 'failed'),
-	]
-	const shown = expanded ? ordered : ordered.slice(0, CARDS_SHOWN)
+	const shown = expanded ? [...cards] : cards.slice(0, CARDS_SHOWN)
 	return {
 		label: cards.length === 1 ? '1 output' : `${cards.length} outputs`,
 		rows: shown,
@@ -311,76 +218,9 @@ export function outputGroupView(cards: readonly OutputCard[], expanded: boolean)
 	}
 }
 
-/** The accessible name of a card: what it is, how big, and what pressing it does. */
+/** The accessible name of a card: what it is and what pressing it does. */
 export function cardAccessibleName(card: OutputCard): string {
 	return card.canOpen
 		? `${card.name}, ${card.kindLine}. Open beside the conversation.`
-		: `${card.name}, ${card.kindLine}${card.reason ? `. ${card.reason}` : ''}`
-}
-
-const fileBase = (value: string): string =>
-	value.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-
-/** Whether a paragraph names a file by its base name, not as the tail of a longer name (`my-notes.md` is not `notes.md`). */
-function namesFile(text: string, base: string): boolean {
-	for (let at = text.indexOf(base); at >= 0; at = text.indexOf(base, at + 1)) {
-		if (at === 0 || !/[\p{L}\p{N}_.-]/u.test(text[at - 1] ?? '')) return true
-	}
-	return false
-}
-
-/** Where the chips of one reply sit: after a block of a reply message, or after the reply when no text can hold them. */
-export interface ChipPlacement {
-	/** Message index, then block index within that message's text, to the chips that follow that block. */
-	byMessage: Map<number, Map<number, OutputCard[]>>
-	/** Chips of a reply with no text: they follow the reply. */
-	loose: OutputCard[]
-}
-
-/**
- * Puts each chip right after the first paragraph of the reply that names its file (by name or path;
- * a fenced block is not a sentence), and after the reply's last paragraph when none does. One chip
- * per file, in the order the files were made, several in one place stacking in that order. The
- * place depends only on the finished text, so it is the same after a reload.
- */
-export function placeChips(
-	cards: readonly OutputCard[],
-	messages: readonly { index: number; text: string }[],
-): ChipPlacement {
-	const byMessage = new Map<number, Map<number, OutputCard[]>>()
-	const loose: OutputCard[] = []
-	// A message with no visible text renders nothing, so no chip may be put after it.
-	const blocks = messages
-		.filter((message) => message.text.trim())
-		.map((message) => ({
-			index: message.index,
-			blocks: markdownBlockSources(message.text).map((block) => block.trim()),
-		}))
-		.filter((message) => message.blocks.length > 0)
-	const put = (message: number, block: number, card: OutputCard) => {
-		const inMessage = byMessage.get(message) ?? new Map<number, OutputCard[]>()
-		inMessage.set(block, [...(inMessage.get(block) ?? []), card])
-		byMessage.set(message, inMessage)
-	}
-	const seen = new Set<string>()
-	for (const card of cards) {
-		if (card.generated || seen.has(card.path)) continue
-		seen.add(card.path)
-		const base = fileBase(card.path) || card.name.toLowerCase()
-		let placed = false
-		for (const message of blocks) {
-			const at = message.blocks.findIndex(
-				(block) => !/^(?:`{3,}|~{3,})/.test(block) && namesFile(block.toLowerCase(), base),
-			)
-			if (at < 0) continue
-			put(message.index, at, card)
-			placed = true
-			break
-		}
-		if (placed) continue
-		const last = blocks[blocks.length - 1]
-		if (last) put(last.index, last.blocks.length - 1, card)
-		else loose.push(card)
-	}
-	return { byMessage, loose }
+		: `${card.name}, Unavailable. ${card.kindLine}`
 }

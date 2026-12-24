@@ -281,7 +281,7 @@ Steps 4 and 5 are for Markdown; an Office file is made and checked with Python a
    start each name with `01_`, `02_` and so on. Never use a generic name such as
    `output`, `document` or `excel-practice`. Keep it under 60 characters, add no
    slashes or colons, and never overwrite an existing file the person did not
-   ask to change: add `_2`. When you finish, tell the person the full path.
+   ask to change: add `_2`. When you finish, name the file as a link.
 3. **Choose the folder.** If the project already has a folder for documents
    (`docs`, `documents`), use it. With none, use a `docs` folder in the
    project. With no project, use the folder this conversation works in. Never
@@ -326,12 +326,13 @@ Keep it short, and in this order:
 1. One sentence that names the document by its title as a link to the file, for
    example: `I wrote [Project kickoff - Billing rewrite](docs/Project_Kickoff_Billing_Rewrite.md).`
    Write the link once, in the first sentence. Do not paste the document into
-   the reply. When the file is in the scratch folder, or is the edited copy of an
-   upload, also hand it over with `present_file` (load it with `search_tools`)
-   instead of only naming the path; for a file in the person's own folder, the
-   link is enough. An Office file is in the person's own folder: name it as a
-   link, say it opens in Word, Excel or PowerPoint, and when `present_file` is
-   available use it too so the file shows as a card.
+   the reply. When the file is in the scratch folder or a folder made for this
+   chat, or is the edited copy of an upload, also hand it over with
+   `present_file` (load it with `search_tools` if it is not in your list) instead
+   of only naming the path; where you have no such tool, and for a file in the
+   person's own folder, the link is enough. An Office file is in the person's own
+   folder: name it as a link, say it opens in Word, Excel or PowerPoint, and when
+   `present_file` is available use it too so the file shows as a card.
 2. **Assumptions** — a short list of what you took as given.
 3. **Open questions** — a short list of what the person should settle, if any.
 
@@ -354,4 +355,4 @@ Update the date line only if the person asks.
   or when you did not open the finished file again to check it.
 - Tell the person to download, convert or install anything (the one line about
   a missing document runtime is the exception): the file is already in their
-  folder; say its full path and that it opens in Word, Excel or PowerPoint.
+  folder; name it as a link and say it opens in Word, Excel or PowerPoint.

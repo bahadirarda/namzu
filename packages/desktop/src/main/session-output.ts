@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { MAX_DETAIL_PATHS } from '../shared/output-files.js'
 import { previewLine } from '../shared/output-preview-line.js'
 import type { ProjectFileContent } from '../shared/protocol.js'
 import { ProjectPathError } from './project-files.js'
@@ -91,7 +92,6 @@ export interface OutputDetail {
 	preview?: string
 }
 
-const MAX_DETAIL_PATHS = 40
 const PREVIEW_BYTES = 4096
 
 /**

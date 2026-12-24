@@ -293,6 +293,36 @@ describe('native engine unfinished message settlement', () => {
 				expect(projection.consume(frame)).toEqual([])
 		},
 	)
+	it('keeps a message’s paragraphs when the result only runs its texts together', () => {
+		const turn = {
+			nativeSessionId: 'result-session',
+			nativeTurnId: 'result-operation',
+			turnIdSource: 'operation' as const,
+		}
+		const settle = (answer: string) => {
+			const projection = new ClaudeTurnProjection(turn, new Set())
+			projection.consume({
+				type: 'assistant',
+				session_id: turn.nativeSessionId,
+				message: {
+					id: 'two-texts',
+					stop_reason: 'end_turn',
+					content: [
+						{ type: 'text', text: 'Checking.' },
+						{ type: 'thinking', thinking: '' },
+						{ type: 'text', text: 'Done.' },
+					],
+				},
+			})
+			return projection
+				.consume(result(turn.nativeSessionId, 'two-texts-result', { result: answer }))
+				.find((event) => event.kind === 'turn-completed')
+		}
+		expect(settle('Checking.Done.')).toMatchObject({ result: 'Checking.\n\nDone.' })
+		// A result the engine revised stands as it came.
+		expect(settle('Done, revised.')).toMatchObject({ result: 'Done, revised.' })
+	})
+
 	it('keeps an explicitly finished block group when a distinct streamed message later fails', () => {
 		const turn = {
 			nativeSessionId: 'boundary-session',

@@ -38,7 +38,12 @@ import {
 	holdsSend,
 	releaseHeld,
 } from '../shared/offline-hold.js'
-import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
+import {
+	isAbsoluteOutputPath,
+	outputKey,
+	outputToProjectPath,
+	tidyOutputPath,
+} from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_ADDRESS_EVENT,
@@ -232,6 +237,7 @@ import {
 	activeFilePath,
 	closePanelTab,
 	emptyPanelTabs,
+	fileDraftKey,
 	filePaths,
 	fileTab,
 	openFileTab,
@@ -373,14 +379,16 @@ import {
 	withOutgoing,
 	withSent,
 } from './outgoing-message.js'
-import { OutputCardsContext, type OutputCardsContextValue } from './output-card.js'
+import { OutputCardsContext, type OutputCardsContextValue, describeAll } from './output-card.js'
 import {
 	type MadeOutput,
+	type OpenWatch,
 	type OutputFile,
-	opensInBrowser,
+	markOpened,
 	outputFiles,
 	outputOpensInBrowser,
 	outputToOpen,
+	watchOutputs,
 } from './outputs-model.js'
 import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
@@ -432,6 +440,7 @@ import {
 	placePane,
 	setMaximised,
 	setSessionWanted,
+	showPane,
 	toggleSessionWide,
 } from './pane-grid.js'
 import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-ranges.js'
@@ -1445,6 +1454,8 @@ export function App({
 	// The panes beside the conversation are showing. What they hold is the layout below; this flag is
 	// what a conversation switch or a new conversation clears, so a pane is never carried across.
 	const [jobsOpen, setJobsOpen] = useState(false)
+	const jobsOpenRef = useRef(jobsOpen)
+	jobsOpenRef.current = jobsOpen
 	// Which panes are open, where, and how big, remembered per conversation group.
 	const [paneLayout, setPaneLayout] = useState<PaneLayout>(() =>
 		readLayout(viewState, group.id, readSessionPanelOpen(viewState)),
@@ -2057,6 +2068,8 @@ export function App({
 			api.listProjectDirectory,
 	)
 	const filesEnabled = projectFilesEnabled || conversationFiles
+	// What the Files calls, the editor's drafts and their guard name the files by.
+	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
 	const [panelTabsState, setPanelTabsState] = useState<{
 		sessionId: string
 		tabs: PanelTabsState
@@ -2119,17 +2132,43 @@ export function App({
 			current = false
 		}
 	}, [sessionId, thread.running, historyPending, outputsEnabled])
+	const made = madeFiles?.sessionId === sessionId ? madeFiles.files : undefined
+	// Keyed on what names a file, so a streamed word does not rebuild the list or redraw the replies.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: outputFiles reads only these parts of the thread.
 	const outputs = useMemo(
-		() =>
-			outputsEnabled
-				? outputFiles(
-						thread,
-						madeFiles?.sessionId === sessionId ? madeFiles.files : [],
-						project?.path,
-					)
-				: [],
-		[outputsEnabled, thread, madeFiles, sessionId, project?.path],
+		() => (outputsEnabled ? outputFiles(thread, made, project?.path, conversationFiles) : []),
+		[
+			outputsEnabled,
+			thread.timeline,
+			thread.tools,
+			thread.turns,
+			thread.undo,
+			made,
+			project?.path,
+			conversationFiles,
+		],
 	)
+	const keyOfOutput = useCallback(
+		(path: string) => outputKey(path, project?.path, conversationFiles),
+		[project?.path, conversationFiles],
+	)
+	// The replies on a loaded earlier page have cards too, so theirs count the pages' files.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: as above; `outputs` stands for the thread's own.
+	const replyOutputs = useMemo(() => {
+		const all = joinedWork(earlier.pages, thread)
+		const numbers = new Map(
+			Object.entries(all.turns).flatMap(([turn, state]) =>
+				state.turnId ? [[state.turnId, Number(turn)] as const] : [],
+			),
+		)
+		return {
+			outputs:
+				outputsEnabled && earlier.pages.length
+					? outputFiles({ ...all, undo: thread.undo }, made, project?.path, conversationFiles)
+					: outputs,
+			turnAt: (turnId: string) => numbers.get(turnId),
+		}
+	}, [earlier.pages, outputs, thread.turns])
 	// The conversation's browser pages; a page a turn writes is opened in them by the effect below.
 	const showTabRef = useRef<(tabId: string) => void>(() => undefined)
 	const browserPane = useBrowserPane(api, sessionId, (tabId) => showTabRef.current(tabId))
@@ -2192,7 +2231,7 @@ export function App({
 		const act = browserActRef.current
 		if (!act) return
 		act({ kind: 'open', path })
-		openPaneRef.current('browser')
+		showAskedRef.current('browser')
 	}, [])
 	const canOpenFileInBrowser = !!browserPane
 	const saveFileCopy = useCallback(
@@ -2204,7 +2243,6 @@ export function App({
 		},
 		[api, sessionId, announce],
 	)
-	const madeOutputs = useMemo(() => outputs.filter((file) => file.made), [outputs])
 	// Files this conversation wrote or shared that are not in its own folder, for the Files pane.
 	const elsewhereOutputs = useMemo(
 		() => (conversationFiles ? outputs.filter((file) => !splitScratchPath(file.path)) : []),
@@ -2225,21 +2263,27 @@ export function App({
 				)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
-				openPaneRef.current('files')
+				showAskedRef.current('files')
 			}
-			guardFile(projectIdForEdits, inside === activePath ? undefined : activePath, open)
+			guardFile(filesProjectId, inside === activePath ? undefined : activePath, open)
 		},
-		[updatePanelTabs, project?.path, guardFile, projectIdForEdits, activePath, conversationFiles],
+		[updatePanelTabs, project?.path, guardFile, filesProjectId, activePath, conversationFiles],
 	)
-	// A page or a picture opens in the Browser pane; a document or code opens in Files.
-	const openOutput = useCallback(
-		(file: OutputFile) => {
-			if (outputOpensInBrowser(file) && browserActRef.current) {
-				openFileInBrowser(file.path)
-			} else openOutputBeside(file.path)
-		},
-		[openFileInBrowser, openOutputBeside],
-	)
+	// The Browser pane loads local files from the project's folder only.
+	const browserShows = (file: OutputFile) =>
+		outputOpensInBrowser(file) &&
+		Boolean(browserActRef.current) &&
+		!conversationFiles &&
+		!isAbsoluteOutputPath(keyOfOutput(file.path))
+	// A page or a picture opens in the Browser pane; a document, code or a file elsewhere in Files.
+	const openOutput = (file: OutputFile) => {
+		if (browserShows(file)) openFileInBrowser(file.path)
+		else openOutputBeside(file.path)
+	}
+	// Read through a ref, so that opening one file does not redraw every reply's cards.
+	const openOutputBesideRef = useRef(openOutputBeside)
+	openOutputBesideRef.current = openOutputBeside
+	const openFromReply = useCallback((path: string) => openOutputBesideRef.current(path), [])
 	const outputCardsValue = useMemo<OutputCardsContextValue | undefined>(
 		() =>
 			outputsEnabled && sessionId
@@ -2247,42 +2291,94 @@ export function App({
 						api,
 						sessionId,
 						projectPath: project?.path,
-						made: madeOutputs,
-						onOpen: openOutputBeside,
+						outputs: replyOutputs.outputs,
+						turnAt: replyOutputs.turnAt,
+						keyOf: keyOfOutput,
+						onOpen: openFromReply,
 						onNotice: announce,
 					}
 				: undefined,
-		[outputsEnabled, api, sessionId, project?.path, madeOutputs, openOutputBeside, announce],
+		[
+			outputsEnabled,
+			api,
+			sessionId,
+			project?.path,
+			replyOutputs,
+			keyOfOutput,
+			openFromReply,
+			announce,
+		],
 	)
-	// The versions of each output already known, so only a write made after this is news.
-	const outputsSeen = useRef(new Map<string, Map<string, number>>())
-	// Opens a pane for the kind of file a turn wrote: a page in the Browser, a document in Files.
+	// What the conversation on screen has had a chance to open; another one starts afresh, but what
+	// opened in it before stays opened.
+	const openWatch = useRef<{ sessionId: string; watch: OpenWatch }>(undefined)
+	const openedByItself = useRef(new Map<string, ReadonlySet<string>>())
+	// A pane the person closed during a turn is not answered with another opening.
+	const closedPaneInTurn = useRef(false)
 	const openPaneRef = useRef<(kind: GridKind) => void>(() => undefined)
-	// A document a turn wrote opens as a tab of the Files pane (the ref was declared but never pointed at it).
-	const openChangedFileRef = useRef<(path: string) => void>(() => undefined)
-	openChangedFileRef.current = openOutputBeside
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only a change to the outputs or a turn starting or ending decides.
+	const showAskedRef = useRef<(kind: GridKind) => void>(() => undefined)
+	// True when the file did open.
+	const openUnaskedRef = useRef<(file: OutputFile) => boolean>(() => false)
 	useEffect(() => {
 		if (!sessionId || historyPending) return
-		const seen = outputsSeen.current.get(sessionId) ?? new Map<string, number>()
-		outputsSeen.current.set(sessionId, seen)
-		const news = thread.running && autoOpenRef.current ? outputToOpen(outputs, seen) : undefined
-		for (const file of outputs) seen.set(file.path, file.version)
-		if (!news) return
-		if (opensInBrowser(news.kind)) {
-			openFileInBrowser(news.path)
-		} else openChangedFileRef.current(news.path)
-	}, [sessionId, outputs, thread.running, historyPending, openFileInBrowser])
+		const held =
+			openWatch.current?.sessionId === sessionId
+				? openWatch.current.watch
+				: watchOutputs(outputs, openedByItself.current.get(sessionId))
+		if (thread.running && !held.running) closedPaneInTurn.current = false
+		const next = outputToOpen(held, outputs, thread.running)
+		let watch = next.watch
+		if (next.open && autoOpenRef.current && openUnaskedRef.current(next.open))
+			watch = markOpened(watch, next.open.path)
+		openWatch.current = { sessionId, watch }
+		openedByItself.current.set(sessionId, watch.opened)
+	}, [sessionId, outputs, thread.running, historyPending])
 	/** Opens a pane (the panes are showing from here on) where the layout puts it. */
 	const openPane = useCallback(
-		(kind: GridKind) => {
+		(kind: GridKind, restore = false) => {
+			const showing = restore || jobsOpenRef.current
+			jobsOpenRef.current = true
 			setJobsOpen(true)
 			const height = paneRoot.current?.clientHeight ?? window.innerHeight
-			updatePaneLayout((value) => placePane(value, kind, height))
+			updatePaneLayout((value) => showPane(value, kind, height, showing))
 		},
 		[updatePaneLayout],
 	)
 	openPaneRef.current = openPane
+	// What the person asks to see is seen: in front where one pane lies over everything, and with the
+	// Session pane closed where it leaves the columns no room.
+	showAskedRef.current = (kind) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? 0
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = showPane(paneLayout, kind, height, jobsOpenRef.current)
+		openPane(kind)
+		if (host?.dataset.paneMode === 'overlay') setOverlayPane(kind)
+		if (room > 0 && next.sessionWanted && fitPanes(next, room, height).yielded)
+			setSessionPanelOpen(false)
+	}
+	// A file opens by itself only beside the conversation, and never over what the person is doing.
+	openUnaskedRef.current = (file) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? window.innerWidth
+		if (columnCapacity(room) === 0 || closedPaneInTurn.current) return false
+		const kind = browserShows(file) ? 'browser' : 'files'
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = showPane(paneLayout, kind, height, jobsOpenRef.current)
+		// Where the Session pane leaves no room for it, nothing is closed to show it.
+		if (next.sessionWanted && fitPanes(next, room, height).yielded) return false
+		if (cursorHeldInPane(document.activeElement, false, openKinds(next), kind)) return false
+		// Opening another file over an unsaved one would ask the person what to do with it.
+		if (
+			kind === 'files' &&
+			filesProjectId &&
+			activePath &&
+			fileEdits.drafts.has(fileDraftKey(filesProjectId, activePath))
+		)
+			return false
+		openOutput(file)
+		return true
+	}
 	// A tab the agent asks the person to see is put in front, beside the conversation or, in a window
 	// too narrow for that, over it. A closed pane opens again. Nothing takes the keyboard.
 	showTabRef.current = (tabId) => {
@@ -2290,7 +2386,7 @@ export function App({
 		const room = host?.clientWidth ?? window.innerWidth
 		const overlaid = host?.dataset.paneMode === 'overlay' || columnCapacity(room) === 0
 		const height = host?.clientHeight ?? window.innerHeight
-		const next = placePane(paneLayout, 'browser', height)
+		const next = showPane(paneLayout, 'browser', height, jobsOpenRef.current)
 		if (cursorHeldInPane(document.activeElement, overlaid, openKinds(next))) return
 		browserActRef.current?.({ kind: 'present', tabId })
 		openPane('browser')
@@ -2303,21 +2399,17 @@ export function App({
 	/** Opens one file in the Files pane, as a tab. */
 	const openProjectFile = useCallback(
 		(path: string, line?: number, reference?: LineReference) => {
-			guardFile(
-				projectIdForEdits,
-				reference || path !== activePath ? activePath : undefined,
-				() => {
-					setReferenceJump(
-						reference
-							? { reference, owner: sessionId, sequence: ++referenceJumpSequence.current }
-							: undefined,
-					)
-					updatePanelTabs((state) => openFileTab(state, path, line))
-					openPane('files')
-				},
-			)
+			guardFile(filesProjectId, reference || path !== activePath ? activePath : undefined, () => {
+				setReferenceJump(
+					reference
+						? { reference, owner: sessionId, sequence: ++referenceJumpSequence.current }
+						: undefined,
+				)
+				updatePanelTabs((state) => openFileTab(state, path, line))
+				showAskedRef.current('files')
+			})
 		},
-		[updatePanelTabs, openPane, guardFile, projectIdForEdits, activePath, sessionId],
+		[updatePanelTabs, guardFile, filesProjectId, activePath, sessionId],
 	)
 	// Opens the Session pane: its list holds what the work in this conversation is doing.
 	const openSessionPane = useCallback(() => setSessionPanelOpen(true), [setSessionPanelOpen])
@@ -2348,6 +2440,13 @@ export function App({
 		},
 		[api, sessionId, project?.path, conversationFiles, announce, openOutputBeside, openProjectFile],
 	)
+	const openLinkedRef = useRef(openLinkedFile)
+	openLinkedRef.current = openLinkedFile
+	const openFromLink = useCallback(
+		(path: string, line?: number, system?: boolean, root?: string) =>
+			openLinkedRef.current(path, line, system, root),
+		[],
+	)
 	const editors = useEditors(api, filesEnabled)
 	const linkCache = useMemo(
 		() =>
@@ -2356,8 +2455,6 @@ export function App({
 			),
 		[api],
 	)
-	// Keyed on the id: any other change to the project must not make every reply look its links up again.
-	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
 	// Read when a file link's menu opens: handing these to the links would look every reply up again.
 	const fileMenu = useRef<(path: string, line?: number, root?: string) => FileLinkAction[]>(
 		() => [],
@@ -2394,18 +2491,17 @@ export function App({
 								.map((ref) => ({ ref, path: outputLinkPath(ref) }))
 								.filter((item): item is { ref: string; path: string } => !!item.path)
 							if (outside.length === 0 || !sessionId || !api.describeSessionOutputs) return found
-							const rows = await api
-								.describeSessionOutputs(
-									sessionId,
-									outside.map((item) => item.path),
-								)
-								.catch(() => [])
+							const describe = api.describeSessionOutputs
+							const rows = await describeAll(
+								(paths) => describe(sessionId, paths),
+								outside.map((item) => item.path),
+							).catch(() => [])
 							const present = new Set(rows.filter((row) => !row.missing).map((row) => row.path))
 							for (const item of outside)
 								if (present.has(item.path)) found.set(item.ref, { ref: item.ref, path: item.path })
 							return found
 						},
-						open: openLinkedFile,
+						open: openFromLink,
 						openInBrowser: canOpenFileInBrowser ? openFileInBrowser : undefined,
 						actions: fileLinkMenu,
 					}
@@ -2416,7 +2512,7 @@ export function App({
 			api,
 			linkCache,
 			sessionId,
-			openLinkedFile,
+			openFromLink,
 			canOpenFileInBrowser,
 			openFileInBrowser,
 			fileLinkMenu,
@@ -3477,6 +3573,13 @@ export function App({
 		setTerminalShown(opened.terminal.id)
 	}
 	const terminalStarting = useRef(false)
+	// What the panes' own buttons do: a pane closed that way stays closed for the turn.
+	const updatePanesByHand = (change: (layout: PaneLayout) => PaneLayout) =>
+		updatePaneLayout((value) => {
+			const next = change(value)
+			if (openKinds(next).length < openKinds(value).length) closedPaneInTurn.current = true
+			return next
+		})
 	/** A pane button: opens its pane, or closes it when it is open. */
 	const togglePaneKind = (kind: PaneKind, onShow?: () => void) => {
 		// Hidden before the first message, so its shortcut does nothing either.
@@ -3511,15 +3614,17 @@ export function App({
 		}
 		if (detailsOpen && hasPane(paneLayout, kind)) {
 			const close = () => {
+				closedPaneInTurn.current = true
 				updatePaneLayout((value) => closePane(value, kind))
 				focusPaneButton(kind)
 			}
-			if (kind === 'files') guardFile(projectIdForEdits, activePath, close)
+			if (kind === 'files') guardFile(filesProjectId, activePath, close)
 			else close()
 			return
 		}
 		onShow?.()
-		openPane(kind)
+		// The header's own button brings the panes back as they were left.
+		openPane(kind, true)
 		// A pane the person asks for is shown: where the Session pane leaves it no room, that pane closes.
 		if (
 			room > 0 &&
@@ -11927,8 +12032,10 @@ export function App({
 	const shownTerminal = paneTerminals.find((tab) => tab.id === terminalShown) ?? paneTerminals[0]
 	// Closing the last terminal closes the pane; it is never left empty.
 	const closeTerminalTab = (id: string) => {
-		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id)
+		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id) {
+			closedPaneInTurn.current = true
 			updatePaneLayout((value) => closePane(value, 'terminal'))
+		}
 		void onAction({ kind: 'close', groupId: group.id, tabId: id }).catch((failure) =>
 			showError(failure, 'close the terminal'),
 		)
@@ -12119,7 +12226,7 @@ export function App({
 					active={activePath ? `file:${activePath}` : homeId}
 					onSelect={(id) => {
 						const path = id === homeId ? undefined : id.slice('file:'.length)
-						guardFile(projectIdForEdits, path === activePath ? undefined : activePath, () =>
+						guardFile(filesProjectId, path === activePath ? undefined : activePath, () =>
 							updatePanelTabs((state) =>
 								path === undefined
 									? { ...state, active: undefined, browsing: false, line: undefined }
@@ -12129,7 +12236,7 @@ export function App({
 					}}
 					onClose={(id) => {
 						const path = id.slice('file:'.length)
-						guardFile(projectIdForEdits, path, () =>
+						guardFile(filesProjectId, path, () =>
 							updatePanelTabs((state) => closePanelTab(state, fileTab(path))),
 						)
 					}}
@@ -14744,12 +14851,15 @@ export function App({
 				{headerActionsVisible && (
 					<PaneGrid
 						layout={shownPaneLayout}
-						update={updatePaneLayout}
+						update={updatePanesByHand}
 						host={paneRoot}
 						render={renderPane}
 						shown={overlayPane}
 						onShow={setOverlayPane}
-						onHide={closeDetails}
+						onHide={() => {
+							closedPaneInTurn.current = true
+							closeDetails()
+						}}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
 							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)

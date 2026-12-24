@@ -1,5 +1,5 @@
-/* The picture cards under a reply, and the chips that follow the paragraphs naming a file. The cards start on
-   the text column's left edge and sit close under the text; the reply's action row comes after them. */
+/* What a reply made stands at its end: the pictures the agent generated, then the files. All of it starts on
+   the text column's left edge; the reply's action row comes after it. */
 .output-group {
 	display: flex;
 	flex-direction: column;
@@ -214,131 +214,242 @@ div.output-card-main {
 	-webkit-box-orient: vertical;
 }
 
-/* A file as a chip: a grey type badge, the name, the size. It follows the paragraph that names the file and
-   stays quiet: no border at rest, a soft fill, the "..." only on hover or focus. Several stack, one a line. */
-.output-chips {
+/* The files of one reply: pictures as pictures, then a card a line for each other file. */
+.output-files {
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
-	gap: var(--space-1, 4px);
-	margin: var(--space-2, 8px) 0;
+	gap: var(--space-2, 8px);
 	max-width: 100%;
+	margin: 0 0 var(--space-2, 8px);
 }
-.output-chip-wrap {
-	display: inline-flex;
-	max-width: 100%;
-	min-width: 0;
+.output-files-save {
+	align-self: flex-start;
 }
-.output-chip {
-	display: inline-flex;
+.output-file {
+	display: flex;
 	align-items: center;
-	gap: 2px;
-	max-width: min(100%, 28rem);
+	width: min(100%, 32.5rem);
 	min-width: 0;
-	min-height: 32px;
-	padding: 0 4px 0 6px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-md);
-	background: var(--muted);
+	min-height: 60px;
+	border-radius: var(--radius-card);
+	background: color-mix(in srgb, var(--foreground) 3%, transparent);
 	color: var(--foreground);
 	transition: background-color 120ms ease-out;
 }
-.output-chip:hover,
-.output-chip:has(:focus-visible) {
-	background: var(--accent);
+.output-file:hover {
+	background: color-mix(in srgb, var(--foreground) 5.5%, transparent);
 }
-.output-chip:has(.output-chip-main:focus-visible) {
-	background-color: var(--focus-tint);
+.output-file:has(.output-file-main:focus-visible) {
+	background: var(--focus-tint);
 }
-.output-chip[data-state="writing"],
-.output-chip[data-state="failed"],
-.output-chip[data-state="declined"],
-.output-chip[data-state="gone"] {
-	opacity: 0.7;
+/* A file that is gone is quiet, but the line saying why stays as easy to read as on any card. */
+.output-file[data-state="gone"] .output-file-title {
+	color: var(--muted-foreground);
 }
-.output-chip-main {
+.output-file[data-state="gone"] .output-file-icon {
+	opacity: 0.6;
+}
+.output-file[data-state="gone"]:hover {
+	background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+.output-file-main {
 	appearance: none;
 	display: flex;
 	flex: 1 1 auto;
+	align-self: stretch;
 	align-items: center;
-	gap: var(--space-2, 8px);
+	gap: var(--space-3, 12px);
 	min-width: 0;
-	min-height: 30px;
-	padding: 0;
+	padding: 0 var(--space-3, 12px);
 	border: 0;
+	border-radius: var(--radius-card);
 	background: none;
 	color: inherit;
 	font: inherit;
 	text-align: left;
 	cursor: default;
 }
-span.output-chip-main {
-	cursor: default;
-}
-.output-chip-badge {
-	flex: none;
-	padding: 1px 6px;
-	border-radius: var(--radius-chip);
-	background: var(--accent);
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	font-weight: 600;
-	letter-spacing: 0.02em;
-}
-.output-chip:hover .output-chip-badge,
-.output-chip:has(:focus-visible) .output-chip-badge {
-	background: var(--background);
-}
-.output-chip-name {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	font-size: var(--text-interface);
-	line-height: var(--leading-interface);
-}
-.output-chip-size {
-	flex: none;
-	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-}
-.output-chip-more {
-	appearance: none;
+.output-file-icon {
 	display: inline-flex;
 	flex: none;
 	align-items: center;
 	justify-content: center;
-	width: 24px;
-	height: 24px;
-	border: 0;
+	width: 32px;
+	height: 32px;
 	border-radius: var(--radius-chip);
-	background: none;
+	background: color-mix(in srgb, currentColor 12%, transparent);
 	color: var(--muted-foreground);
-	opacity: 0;
 }
-.output-chip-more svg {
-	width: 16px;
-	height: 16px;
+.output-file-icon[data-tone="red"] {
+	color: var(--file-pdf);
 }
-.output-chip:hover .output-chip-more,
-.output-chip:has(:focus-visible) .output-chip-more,
-.output-chip-more[data-popup-open] {
-	opacity: 1;
+.output-file-icon[data-tone="blue"] {
+	color: var(--file-word);
 }
-.output-chip-more:hover,
-.output-chip-more:focus-visible {
+.output-file-icon[data-tone="green"] {
+	color: var(--file-excel);
+}
+.output-file-icon[data-tone="orange"] {
+	color: var(--file-powerpoint);
+}
+.output-file-icon[data-tone="yellow"] {
+	color: var(--file-web);
+}
+.output-file-icon[data-tone="aqua"] {
+	color: var(--file-audio);
+}
+.output-file-icon[data-tone="magenta"] {
+	color: var(--file-video);
+}
+/* The chip's colour wins over the one a file mark wears elsewhere. */
+.output-file-icon svg,
+.output-file-icon svg[data-format] {
+	width: 18px;
+	height: 18px;
+	color: inherit;
+}
+.output-file-text {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+}
+.output-file-title,
+.output-file-kind {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.output-file-title {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	font-weight: 500;
+}
+.output-file-kind {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+/* At rest the actions take no room, so the title has the whole card; they stay reachable by keyboard. */
+.output-file-actions {
+	display: inline-flex;
+	flex: none;
+	align-items: stretch;
+	width: 0;
+	height: 28px;
+	overflow: hidden;
+	border: 0 solid var(--border);
+	border-radius: var(--radius-md);
 	background: var(--background);
-	color: var(--foreground);
+	opacity: 0;
+	pointer-events: none;
 }
-@media (pointer: coarse) {
-	.output-chip-more {
+.output-file:hover .output-file-actions,
+.output-file:has(:focus-visible) .output-file-actions,
+.output-file:has([data-popup-open]) .output-file-actions {
+	width: auto;
+	margin-right: var(--space-3, 12px);
+	overflow: visible;
+	border-width: 1px;
+	opacity: 1;
+	pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+	.output-file-actions {
+		width: auto;
+		margin-right: var(--space-3, 12px);
+		overflow: visible;
+		border-width: 1px;
 		opacity: 1;
+		pointer-events: auto;
+	}
+}
+.output-file-open,
+.output-file-more {
+	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	white-space: nowrap;
+}
+.output-file-open {
+	padding: 0 10px;
+	border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+.output-file-open:only-child {
+	border-radius: var(--radius-md);
+}
+.output-file-more {
+	width: 26px;
+	border-left: 1px solid var(--border);
+	border-radius: 0 var(--radius-md) var(--radius-md) 0;
+	color: var(--muted-foreground);
+}
+.output-file-more svg {
+	width: 14px;
+	height: 14px;
+}
+.output-file-open:hover,
+.output-file-more:hover {
+	background: var(--accent);
+}
+.output-file-open:focus-visible,
+.output-file-more:focus-visible {
+	background: var(--focus-tint);
+}
+
+.output-tiles {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: var(--space-2, 8px);
+}
+.output-tile {
+	appearance: none;
+	display: inline-flex;
+	max-width: min(100%, 18rem);
+	min-width: 7.5rem;
+	min-height: 7.5rem;
+	padding: 0;
+	overflow: hidden;
+	border: 0;
+	border-radius: var(--radius-card);
+	background: color-mix(in srgb, var(--foreground) 3%, transparent);
+	cursor: default;
+}
+.output-tile img {
+	display: block;
+	max-width: 100%;
+	height: 7.5rem;
+	object-fit: cover;
+}
+.output-tile[data-lone] {
+	max-width: min(100%, 30rem);
+}
+.output-tile[data-lone] img {
+	height: auto;
+	max-height: 20rem;
+}
+/* The tint shows through the picture, which would otherwise cover it. */
+.output-tile:focus-visible {
+	background-color: var(--focus-tint);
+}
+.output-tile:focus-visible img {
+	opacity: 0.8;
+}
+@media (forced-colors: active) {
+	.output-tile:focus-visible {
+		outline: 2px solid Highlight;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .output-chip {
+	:root:not([data-motion="full"]) .output-file {
 		transition: none;
 	}
 }

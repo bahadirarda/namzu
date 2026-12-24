@@ -1109,7 +1109,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Auto-open files Namzu writes',
 		description:
-			'Open a page or picture Namzu writes in the built-in browser as soon as it is written.',
+			'Open a page, picture or PDF beside the conversation when Namzu writes or hands you one.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

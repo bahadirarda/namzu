@@ -84,6 +84,11 @@
 	line-height: var(--turn-code-height);
 	vertical-align: baseline;
 }
+/* A chip that opens a file can be longer than the line: it wraps with the words, its fill round each
+   line's words and not round the column. */
+.normal-transcript .chat-markdown :not(pre) > code:has(.message-file-link) {
+	display: inline;
+}
 
 /* The fold's chevron stands after the sentence: --turn-chevron-gap after the last letter, a thin glyph
    pointing right when the work is closed and down when it is open. */

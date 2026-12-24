@@ -512,11 +512,11 @@ export const DOCUMENT_RUNTIME_FACT =
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =
-	'Desktop shows the .html page you write in its Browser pane, and the .md and image files you write in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
+	'When your reply ends, Desktop may open an .html page or picture you wrote in its Browser pane, and a PDF in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
 
 /** Said once, the same every turn, to a chat that works in the temporary folder the desktop application made for it. */
 export const TEMPORARY_FOLDER_FACT =
-	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and give its full path. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
+	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and hand it over with present_file instead of writing its path; without that tool, name it as a link. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
 
 /** Leads the stable block, which holds the shell, sandbox and folder facts the model would otherwise retell. */
 const STABLE_FACTS_FRAMING =

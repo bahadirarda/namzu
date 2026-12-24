@@ -155,7 +155,7 @@ export interface DesktopSettings {
 	microphone?: string
 	/** Send a short summary of recent voice sessions when subscription voice starts. Off when absent. */
 	voiceHistoryRecall?: boolean
-	/** Open a page or picture a turn writes in the built-in browser, and a document in Files, as it is written. */
+	/** Open beside the conversation a page, picture or PDF a reply wrote, when it ends, and a file it hands over. */
 	autoOpenFiles: boolean
 	/**
 	 * How long the built-in browser keeps sign-ins: one shared set until the app quits, a set kept
