@@ -5667,6 +5667,7 @@ async function createWindow(
 				cancelId: 0,
 				noLink: true,
 			}) === 1,
+		shortcuts: () => settingsStore.get().commandShortcuts,
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',

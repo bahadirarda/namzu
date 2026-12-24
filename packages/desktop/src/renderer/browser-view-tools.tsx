@@ -280,7 +280,13 @@ export function BrowserPageOptions({
 			>
 				<MoreHorizontalIcon aria-hidden="true" />
 			</PopoverTrigger>
-			<PopoverPopup side="bottom" align="end" padding="compact" className="browser-options-popup">
+			<PopoverPopup
+				side="bottom"
+				align="end"
+				padding="compact"
+				className="browser-options-popup"
+				data-browser-keys
+			>
 				<div role="menu" aria-label="Page options" className="browser-options" onKeyDown={walk}>
 					<Row onSelect={then(onFind)}>Find in page</Row>
 					<div className="menu-separator" aria-hidden="true" />

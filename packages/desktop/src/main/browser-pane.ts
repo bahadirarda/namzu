@@ -10,6 +10,7 @@ import type {
 import {
 	BROWSER_ZOOM_STEPS,
 	type BrowserBounds,
+	type BrowserChord,
 	type BrowserDevice,
 	type BrowserPageError,
 	type BrowserPaneRequest,
@@ -22,9 +23,12 @@ import {
 	tabTakesPageSize,
 	tabTakesViewSize,
 } from '../shared/browser-pane.js'
+import type { CommandShortcuts } from '../shared/commands.js'
 import {
+	BROWSER_PANE_ADDRESS_EVENT,
 	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
+	browserChord,
 	pageChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -68,6 +72,8 @@ import type { StateStore } from './state-store/store.js'
  */
 
 const MAX_TABS = MAX_BROWSER_TABS
+/** How many closed tabs of the person's can be opened again. */
+const MAX_CLOSED_TABS = 10
 /** How long an agent's tab still reads as working after its last call, so a run of calls shows as one. */
 export const WORKING_LINGER_MS = 600
 /** The size an agent's tab has while it is not on screen, so its page still lays out like a window. */
@@ -140,6 +146,19 @@ function readSavedTabs(raw: string | undefined): SavedTabs | undefined {
 
 function sizedAs(tab: Tab): { owner: BrowserTabOwner; agentRules?: boolean } {
 	return { owner: tab.owner, ...(tab.agentSiteRules ? { agentRules: true } : {}) }
+}
+
+/**
+ * A tab whose space is the person's own: theirs, and not one a page of Namzu's opened. Only such a
+ * tab saves files, and only such a tab is remembered when it closes.
+ */
+function personsSpace(tab: Tab): boolean {
+	return tab.owner === 'person' && !tab.agentSiteRules
+}
+
+/** A tab Namzu holds now: its keys, its clicks and its downloads are Namzu's, not the person's. */
+function agentHolds(tab: Tab): boolean {
+	return tab.owner === 'agent' && tab.control === 'agent'
 }
 
 /** A page's zoom in percent, when it is not the usual one. The engine keeps it over a reload. */
@@ -224,6 +243,8 @@ interface Browser {
 	notice?: string
 	/** The picture standing in for the page while something lies over it. */
 	still?: string
+	/** The addresses of the person's closed tabs, newest last. */
+	closed?: string[]
 }
 
 /** What the host says about an agent's tab, to whoever drives it. */
@@ -268,6 +289,8 @@ export interface BrowserPaneDeps {
 	 * engine needs the answer before it goes on, so this one is not a promise.
 	 */
 	askToLeave?: () => boolean
+	/** The keys the person chose, read at each press. */
+	shortcuts?: () => CommandShortcuts
 }
 
 /** The partition of the built-in browser's tabs: where its cookies and storage live. */
@@ -519,7 +542,16 @@ export class BrowserPaneHost {
 			const mac = process.platform === 'darwin'
 			const action = paneFocusChord(pressed, mac)
 			const chord = action ? undefined : pageChord(pressed, mac)
-			if (!action && !chord) return
+			if (!action && !chord) {
+				this.browserKey(
+					event,
+					input,
+					sessionId,
+					tab,
+					browserChord(pressed, mac, this.deps.shortcuts?.()),
+				)
+				return
+			}
 			// A tab Namzu drives keeps its size, and the keys stay the page's.
 			if (chord && 'zoom' in chord && !tabTakesViewSize(sizedAs(tab))) return
 			event.preventDefault()
@@ -686,6 +718,124 @@ export class BrowserPaneHost {
 			status = 0
 			this.fail(sessionId, tab, { kind: 'crash', host: hostOf(tabUrl(tab)) })
 		})
+	}
+
+	/**
+	 * A browser key pressed while a page has the keyboard. A tab Namzu holds keeps every key: its own
+	 * calls press keys too, and none of them may work the pane.
+	 */
+	private browserKey(
+		event: { preventDefault(): void },
+		input: { type: string; isAutoRepeat?: boolean },
+		sessionId: string,
+		tab: Tab,
+		chord: BrowserChord | undefined,
+	): void {
+		if (!chord || agentHolds(tab)) return
+		event.preventDefault()
+		if (input.type !== 'keyDown' || this.deps.window.isDestroyed()) return
+		if (input.isAutoRepeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return
+		this.runChord(sessionId, chord)
+		this.refreshPlacement(sessionId)
+		this.emit(sessionId)
+		if (chord.do === 'reload' || chord.do === 'hard-reload') return
+		// The keyboard stays in the pane: in the page now in front, else in the address bar.
+		const next = this.activeTab(sessionId)
+		const toBar =
+			chord.do === 'address' || chord.do === 'new-tab' || !next || this.attached?.tab !== next
+		if (!toBar && !agentHolds(next)) next.view.webContents.focus()
+		else this.tellWindow(BROWSER_PANE_ADDRESS_EVENT)
+	}
+
+	/** Gives the app page the keyboard and an event of ours. The guest supplies no script or data. */
+	private tellWindow(name: string, detail?: string): void {
+		const renderer = this.deps.window.webContents
+		renderer.focus()
+		void renderer
+			.executeJavaScript(
+				`window.dispatchEvent(new CustomEvent(${JSON.stringify(name)}, { detail: ${JSON.stringify(detail ?? null)} }))`,
+			)
+			.catch(() => undefined)
+	}
+
+	private runChord(sessionId: string, chord: BrowserChord): void {
+		const browser = this.browser(sessionId)
+		const active = this.activeTab(sessionId)
+		const at = active ? browser.tabs.indexOf(active) : -1
+		const count = browser.tabs.length
+		switch (chord.do) {
+			case 'address':
+				break
+			case 'new-tab':
+				this.create(sessionId)
+				break
+			case 'reopen':
+				this.reopen(sessionId)
+				break
+			case 'close':
+				if (active) this.closeByPerson(sessionId, active.id)
+				break
+			case 'reload':
+			case 'hard-reload':
+				if (active) this.reload(sessionId, active, chord.do === 'hard-reload')
+				break
+			case 'next':
+			case 'previous': {
+				const step = chord.do === 'next' ? 1 : -1
+				const target = browser.tabs[(Math.max(at, 0) + step + count) % count]
+				if (target) this.choose(sessionId, target)
+				break
+			}
+			case 'select': {
+				const target = browser.tabs[chord.number >= 9 ? count - 1 : chord.number - 1]
+				if (target) this.choose(sessionId, target)
+				break
+			}
+			case 'move-left':
+			case 'move-right':
+				if (active) this.move(sessionId, active.id, at + (chord.do === 'move-left' ? -1 : 1))
+				break
+		}
+	}
+
+	private choose(sessionId: string, tab: Tab): void {
+		const browser = this.browser(sessionId)
+		browser.active = tab.id
+		this.activateRestored(sessionId, tab)
+		if (tab.owner === 'person') this.saveTabs(sessionId, browser)
+	}
+
+	private move(sessionId: string, tabId: string, to: number): void {
+		const browser = this.browser(sessionId)
+		const from = browser.tabs.findIndex((tab) => tab.id === tabId)
+		if (from < 0 || to < 0 || to >= browser.tabs.length || to === from) return
+		const [tab] = browser.tabs.splice(from, 1)
+		if (tab) browser.tabs.splice(to, 0, tab)
+		this.saveTabs(sessionId, browser)
+	}
+
+	/** Closes a tab the person asked to close, keeping the address of one of their own. */
+	private closeByPerson(sessionId: string, tabId: string): void {
+		const browser = this.browser(sessionId)
+		const tab = browser.tabs.find((candidate) => candidate.id === tabId)
+		if (!tab) return
+		if (personsSpace(tab) && !tab.view.webContents.isDestroyed()) {
+			const url = restorableAddress(tabUrl(tab), this.rules(sessionId))
+			if (url) browser.closed = [...(browser.closed ?? []), url].slice(-MAX_CLOSED_TABS)
+		}
+		this.closeTab(sessionId, tabId)
+	}
+
+	private reopen(sessionId: string): void {
+		const browser = this.browser(sessionId)
+		const url = browser.closed?.at(-1)
+		if (url && this.create(sessionId, url)) browser.closed?.pop()
+	}
+
+	private reload(sessionId: string, tab: Tab, hard: boolean): void {
+		if (this.activateRestored(sessionId, tab)) return
+		if (hard) tab.view.webContents.reloadIgnoringCache()
+		else tab.view.webContents.reload()
 	}
 
 	private fail(sessionId: string, tab: Tab, error: BrowserPageError): void {
@@ -1324,7 +1474,16 @@ export class BrowserPaneHost {
 				break
 			}
 			case 'close':
-				this.closeTab(sessionId, request.tabId)
+				this.closeByPerson(sessionId, request.tabId)
+				break
+			case 'key':
+				this.runChord(sessionId, request.chord)
+				break
+			case 'reopen':
+				this.reopen(sessionId)
+				break
+			case 'stop':
+				this.activeTab(sessionId)?.view.webContents.stop()
 				break
 			case 'back':
 				this.activeTab(sessionId)?.view.webContents.navigationHistory.goBack()
@@ -1334,7 +1493,7 @@ export class BrowserPaneHost {
 				break
 			case 'reload': {
 				const tab = this.activeTab(sessionId)
-				if (tab && !this.activateRestored(sessionId, tab)) tab.view.webContents.reload()
+				if (tab) this.reload(sessionId, tab, request.hard === true)
 				break
 			}
 			case 'zoom': {

@@ -12,7 +12,7 @@ import {
 const fold = (text: string) => text.toLowerCase()
 
 describe('the shortcuts sheet', () => {
-	it('lists every command once, plus the pane focus chords, in the five groups', () => {
+	it('lists every command once, plus the pane focus chords, in the six groups', () => {
 		const sheet = shortcutSheet('linux')
 		expect(sheet.map(({ group }) => group)).toEqual([...SHORTCUT_GROUPS])
 		const ids = sheet.flatMap(({ rows }) => rows.map((row) => row.id))

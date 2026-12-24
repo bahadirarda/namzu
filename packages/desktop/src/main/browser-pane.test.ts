@@ -38,10 +38,16 @@ function fakeView(
 ): WebContentsView {
 	const listeners = new Map<string, ((...args: never[]) => void)[]>()
 	pageListeners.set(id, listeners)
+	let url = ''
 	const contents = {
 		id,
 		partition,
-		getURL: () => '',
+		getURL: () => url,
+		getTitle: () => '',
+		reload: vi.fn(),
+		reloadIgnoringCache: vi.fn(),
+		stop: vi.fn(),
+		focus: vi.fn(),
 		on: (event: string, listener: (...args: never[]) => void) => {
 			listeners.set(event, [...(listeners.get(event) ?? []), listener])
 			if (event === 'before-input-event') onInput?.(listener as unknown as BeforeInput)
@@ -52,7 +58,10 @@ function fakeView(
 		},
 		isDestroyed: () => false,
 		setBackgroundThrottling: () => undefined,
-		loadURL: vi.fn().mockResolvedValue(undefined),
+		loadURL: vi.fn((address: string) => {
+			url = address
+			return Promise.resolve()
+		}),
 		close: () => undefined,
 		navigationHistory: { canGoBack: () => false, canGoForward: () => false },
 	}
@@ -523,5 +532,61 @@ describe('a page with unsaved changes', () => {
 		pane.host.setControl('a', opened.tab.id, 'person')
 		expect(leaving(1)).toBe(false)
 		expect(askToLeave).toHaveBeenCalledOnce()
+	})
+})
+
+describe('the tabs of the pane, as the person works them', () => {
+	const addresses = (pane: ReturnType<typeof setup>) =>
+		pane.host.handle('a', { kind: 'state' }).tabs.map((tab) => tab.address)
+	const active = (pane: ReturnType<typeof setup>) => {
+		const state = pane.host.handle('a', { kind: 'state' })
+		return state.tabs.findIndex((tab) => tab.id === state.active)
+	}
+	function three() {
+		const pane = setup({})
+		for (const port of [1, 2, 3])
+			pane.host.handle('a', { kind: 'new', address: `localhost:${port}` })
+		return pane
+	}
+
+	it('takes the browser keys from the person’s page and leaves every key to a tab Namzu holds', () => {
+		const pane = three()
+		pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+		const press = (index: number, key: string, code: string) => {
+			const event = { preventDefault: vi.fn() }
+			const mac = process.platform === 'darwin'
+			pane.keyListeners[index]?.(event, {
+				type: 'keyDown',
+				key,
+				code,
+				meta: mac,
+				control: !mac,
+				shift: false,
+				alt: false,
+				modifiers: [] as string[],
+			} as Input)
+			return event.preventDefault.mock.calls.length > 0
+		}
+		expect(press(2, 'w', 'KeyW')).toBe(true)
+		expect(addresses(pane)).toHaveLength(2)
+
+		const agent = setup({})
+		const opened = agent.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+		const event = { preventDefault: vi.fn() }
+		const mac = process.platform === 'darwin'
+		agent.keyListeners[0]?.(event, {
+			type: 'keyDown',
+			key: 'w',
+			code: 'KeyW',
+			meta: mac,
+			control: !mac,
+			shift: false,
+			alt: false,
+			modifiers: [] as string[],
+		} as Input)
+		expect(event.preventDefault).not.toHaveBeenCalled()
+		expect(addresses(agent)).toHaveLength(1)
 	})
 })

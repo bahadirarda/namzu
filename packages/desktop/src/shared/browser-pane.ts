@@ -50,6 +50,27 @@ export function tabTakesPageSize(tab: {
 	return tabTakesViewSize(tab) || tab.control === 'person'
 }
 
+/**
+ * What a key does while the Browser pane has the keyboard. The tab keys are the ones the window
+ * uses for its own tabs, so a person who changed them changes both.
+ */
+export type BrowserChord =
+	| {
+			do:
+				| 'address'
+				| 'new-tab'
+				| 'close'
+				| 'reopen'
+				| 'reload'
+				| 'hard-reload'
+				| 'next'
+				| 'previous'
+				| 'move-left'
+				| 'move-right'
+	  }
+	/** One-based; the ninth always means the last tab. */
+	| { do: 'select'; number: number }
+
 /** Why a tab has no page to show: it did not load, came back empty, or its process ended. */
 export interface BrowserPageError {
 	kind: 'unreachable' | 'not-found' | 'offline' | 'no-server' | 'empty' | 'crash'
@@ -128,7 +149,12 @@ export type BrowserPaneRequest =
 	| { kind: 'close'; tabId: string }
 	| { kind: 'back' }
 	| { kind: 'forward' }
-	| { kind: 'reload' }
+	| { kind: 'reload'; hard?: boolean }
+	| { kind: 'stop' }
+	/** A key pressed while the pane, not its page, had the keyboard. */
+	| { kind: 'key'; chord: BrowserChord }
+	/** Open the tab the person closed last again. */
+	| { kind: 'reopen' }
 	| { kind: 'state' }
 	| { kind: 'zoom'; step: 'in' | 'out' | 'reset' }
 	/** Look for words in the active page; the same words again move on, an empty text ends it. */
@@ -143,6 +169,31 @@ export type BrowserPaneRequest =
 const text = (value: unknown, max: number): string => {
 	if (typeof value !== 'string' || value.length > max) throw new Error('Invalid browser request.')
 	return value
+}
+
+const CHORDS = [
+	'address',
+	'new-tab',
+	'close',
+	'reopen',
+	'reload',
+	'hard-reload',
+	'next',
+	'previous',
+	'move-left',
+	'move-right',
+] as const
+
+function readChord(value: unknown): BrowserChord {
+	const chord = value as { do?: unknown; number?: unknown } | undefined
+	if (chord?.do === 'select') {
+		const { number } = chord
+		if (typeof number === 'number' && Number.isInteger(number) && number >= 1 && number <= 9)
+			return { do: 'select', number }
+	}
+	const found = CHORDS.find((name) => name === chord?.do)
+	if (!found) throw new Error('Invalid browser request.')
+	return { do: found }
 }
 
 /** Reads a request from the renderer, which is not trusted: anything else is refused. */
@@ -165,9 +216,14 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'handback':
 		case 'close':
 			return { kind: request.kind, tabId: text(request.tabId, 100) }
+		case 'reload':
+			return request.hard === true ? { kind: 'reload', hard: true } : { kind: 'reload' }
+		case 'key':
+			return { kind: 'key', chord: readChord(request.chord) }
 		case 'back':
 		case 'forward':
-		case 'reload':
+		case 'stop':
+		case 'reopen':
 		case 'state':
 		case 'freeze':
 			return { kind: request.kind }

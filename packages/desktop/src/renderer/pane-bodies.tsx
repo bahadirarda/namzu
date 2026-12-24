@@ -383,12 +383,12 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 					type="button"
 					size="icon-xs"
 					variant="ghost-muted"
-					aria-label="Reload"
-					title="Reload"
+					aria-label={tab?.loading ? 'Stop loading' : 'Reload'}
+					title={tab?.loading ? 'Stop loading' : 'Reload'}
 					disabled={!tab}
-					onClick={() => act?.({ kind: 'reload' })}
+					onClick={() => act?.({ kind: tab?.loading ? 'stop' : 'reload' })}
 				>
-					<RefreshIcon aria-hidden="true" />
+					{tab?.loading ? <XIcon aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
 				</Button>
 				<input
 					ref={input}

@@ -41,10 +41,12 @@ import {
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
+	BROWSER_PANE_ADDRESS_EVENT,
 	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
 	PANE_FOCUS_ACTIONS,
 	type PaneFocusAction,
+	browserChord,
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -10830,6 +10832,23 @@ export function App({
 		runPaneFocus,
 	])
 
+	const focusBrowserAddress = useCallback(() => {
+		const field = paneRoot.current?.querySelector<HTMLInputElement>(
+			'.pane-tile[data-pane="browser"] .browser-address',
+		)
+		field?.focus()
+		field?.select()
+	}, [])
+	// A key pressed in a page of the Browser pane that asks for the address bar.
+	useEffect(() => {
+		const onAddress = () => {
+			if (context.current.focused && !context.current.frozen && !settingsOpenRef.current)
+				focusBrowserAddress()
+		}
+		window.addEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+		return () => window.removeEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+	}, [focusBrowserAddress])
+
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
@@ -10867,6 +10886,21 @@ export function App({
 				runPaneFocus(paneFocus, document.activeElement)
 			) {
 				event.preventDefault()
+				return
+			}
+			// With the keyboard in the Browser pane, the browser keys and the tab keys are its own.
+			const inBrowser = target?.closest('.pane-tile[data-pane="browser"], [data-browser-keys]')
+			const chord = inBrowser ? browserChord(event, macPlatform, commandShortcuts) : undefined
+			if (chord) {
+				event.preventDefault()
+				if (event.repeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return
+				if (chord.do !== 'address') {
+					browserActRef.current?.({ kind: 'key', chord })
+					// A tab that closes may take the focused button with it; the keyboard stays here.
+					if (chord.do !== 'new-tab' && !target?.matches('.browser-address'))
+						paneRoot.current?.querySelector<HTMLElement>('.pane-tile[data-pane="browser"]')?.focus()
+				}
+				if (chord.do === 'address' || chord.do === 'new-tab') focusBrowserAddress()
 				return
 			}
 			if (pressed('toggle-sidebar')) {
@@ -10985,6 +11019,7 @@ export function App({
 		window.addEventListener('keydown', onKey)
 		return () => window.removeEventListener('keydown', onKey)
 	}, [
+		focusBrowserAddress,
 		sideOpen,
 		detailsOpen,
 		paneLayout.maximised,
