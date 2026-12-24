@@ -136,6 +136,7 @@ const observeSchema = z
 				.regex(/^[A-Za-z0-9_-]{1,32}$/)
 				.optional(),
 			url: urlSchema.optional(),
+			show: z.boolean().optional(),
 		}),
 	])
 	.superRefine((v, ctx) => {
@@ -409,6 +410,11 @@ function observeModelSchema(actions: readonly BrowserObserveActionName[]) {
 				description: 'tabs: list the open tabs, open a new one, or select or close one by tab.',
 			},
 			tab: { type: 'string', description: 'Tab id, like t2.' },
+			show: {
+				type: 'boolean',
+				description:
+					'tabs select: true when the person should see this tab (they asked for the page to be opened or shown, or it pauses while hidden, such as a video). It is put in front of them where the browser can, and the result says whether it is. Leave it out for your own work.',
+			},
 		},
 		required: ['action'],
 		additionalProperties: false,

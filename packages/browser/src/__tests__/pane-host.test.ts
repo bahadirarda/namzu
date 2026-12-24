@@ -140,3 +140,31 @@ it('surfaces a refused pane close immediately and lets the same tab close after 
 	expect(detach).toHaveBeenCalledTimes(2)
 	expect(page.close).not.toHaveBeenCalled()
 })
+
+it('asks the pane to show a tab only when the person should see it, and says whether it is', async () => {
+	vi.useFakeTimers()
+	const { context, page } = fakeContext()
+	const bringToFront = vi.fn().mockResolvedValue(undefined)
+	const send = vi
+		.fn()
+		.mockResolvedValueOnce({ inFront: true })
+		.mockResolvedValueOnce({ inFront: false })
+		// An app that only passes the request to the page: nothing is claimed about its pane.
+		.mockResolvedValueOnce({})
+	context.newCDPSession.mockResolvedValue({ send })
+	Object.assign(page, { bringToFront })
+	const host = new PlaywrightBrowserHost({
+		provider: {
+			id: 'pane',
+			open: async () => ({ context: context as unknown as BrowserContext, policy: 'external' }),
+		},
+	})
+	const select = { action: 'tabs', op: 'select', tab: 't1' } as const
+	expect((await host.observe(select)).message).toBeUndefined()
+	expect(send).not.toHaveBeenCalled()
+	expect((await host.observe({ ...select, show: true })).message).toContain('is in front')
+	expect(send).toHaveBeenCalledWith('Page.bringToFront', { show: true })
+	expect((await host.observe({ ...select, show: true })).message).toContain('not in front')
+	expect((await host.observe({ ...select, show: true })).message).toBeUndefined()
+	expect(bringToFront).toHaveBeenCalledOnce()
+})

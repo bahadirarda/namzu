@@ -131,6 +131,7 @@ import {
 	useTaskChoices,
 } from './background-tasks-pane.js'
 import { type LinkClick, decideBrowserLink, matchingPersonTab } from './browser-link-routing.js'
+import { cursorHeldInPane } from './browser-show.js'
 import { forgetCardDrafts } from './card-drafts.js'
 import { escapeAnswersCard, forwardedEscape } from './card-escape.js'
 import { createCatalogueWait } from './catalogue-wait.js'
@@ -2118,7 +2119,8 @@ export function App({
 		[outputsEnabled, thread, madeFiles, sessionId, project?.path],
 	)
 	// The conversation's browser pages; a page a turn writes is opened in them by the effect below.
-	const browserPane = useBrowserPane(api, sessionId)
+	const showTabRef = useRef<(tabId: string) => void>(() => undefined)
+	const browserPane = useBrowserPane(api, sessionId, (tabId) => showTabRef.current(tabId))
 	const browserActRef = useRef(browserPane?.act)
 	browserActRef.current = browserPane?.act
 	// The first time Namzu opens a tab of its own in a conversation, the Browser pane shows (as the Files
@@ -2269,6 +2271,24 @@ export function App({
 		[updatePaneLayout],
 	)
 	openPaneRef.current = openPane
+	// A tab the agent asks the person to see is put in front, beside the conversation or, in a window
+	// too narrow for that, over it. A closed pane opens again. Nothing takes the keyboard.
+	showTabRef.current = (tabId) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? window.innerWidth
+		const overlaid = host?.dataset.paneMode === 'overlay' || columnCapacity(room) === 0
+		if (cursorHeldInPane(document.activeElement, overlaid)) return
+		browserActRef.current?.({ kind: 'select', tabId })
+		openPane('browser')
+		setOverlayPane('browser')
+		const height = host?.clientHeight ?? window.innerHeight
+		if (
+			room > 0 &&
+			paneLayout.sessionWanted &&
+			fitPanes(placePane(paneLayout, 'browser', height), room, height).yielded
+		)
+			setSessionPanelOpen(false)
+	}
 	const [referenceJump, setReferenceJump] = useState<ReferenceJump & { owner?: string }>()
 	const referenceJumpSequence = useRef(0)
 	/** Opens one file in the Files pane, as a tab. */

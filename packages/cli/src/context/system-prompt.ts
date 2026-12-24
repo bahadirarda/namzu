@@ -124,7 +124,7 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
  * Browser pane: the person sees what it opens and the model can read it, so a page they ask for
  * goes there, not to a launcher that reads nothing back.
  */
-export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded before reporting it.`
+export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded, then put that tab in front of them (tabs select with show) before reporting it.`
 
 /**
  * How to work the two browser tools, added to their descriptions

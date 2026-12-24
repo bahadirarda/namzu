@@ -149,15 +149,23 @@ export interface BrowserPane {
 export function useBrowserPane(
 	api: Pick<DesktopApi, 'browserPane' | 'onBrowserEvent'>,
 	sessionId: string,
+	/** The agent asks for one of its tabs to be seen. */
+	onShow?: (tabId: string) => void,
 ): BrowserPane | undefined {
 	const [state, setState] = useState<BrowserPaneState>()
+	const show = useRef(onShow)
+	show.current = onShow
 	const ask = api.browserPane
 	const listen = api.onBrowserEvent
 	useEffect(() => {
 		setState(undefined)
 		if (!ask || !sessionId) return
 		let current = true
-		const stop = listen?.((next) => current && next.sessionId === sessionId && setState(next))
+		const stop = listen?.((next) => {
+			if (!current || next.sessionId !== sessionId) return
+			setState(next)
+			if (next.show) show.current?.(next.show)
+		})
 		void ask(sessionId, { kind: 'state' })
 			.then((next) => current && setState(next))
 			.catch(() => undefined)

@@ -1230,6 +1230,16 @@ describe('reaching the element', () => {
 	})
 })
 
+describe('putting a tab in front of the person', () => {
+	it('offers `show` on the tab call and hands it to the host', async () => {
+		const host = fakeHost()
+		const { browser } = tools(host)
+		expect((browser.modelInputSchema as { properties: object }).properties).toHaveProperty('show')
+		await run(host, BROWSER_TOOL_NAME, { action: 'tabs', op: 'select', tab: 't1', show: true })
+		expect(host.observed).toContainEqual({ action: 'tabs', op: 'select', tab: 't1', show: true })
+	})
+})
+
 describe('loading', () => {
 	it('declares each browser tool as the other one companion, so one search loads both', () => {
 		const [browser, act] = createBrowserTools(fakeHost())

@@ -788,6 +788,10 @@ export class AgentPaneRelay {
 			this.deps.note?.('refused', { method, code: screened.code })
 			throw new RelayError(screened.code, screened.message)
 		}
+		// A request to show the tab to the person is the pane's to answer, not the page's: the pane puts
+		// it in front and says whether it is there. The window is never raised.
+		if (method === 'Page.bringToFront' && screened.params?.show === true && !sessionId)
+			return { inFront: await record.host.presentAgentTab(conversationId, tabId) }
 		const requestBytes = sizeOf(screened.params)
 		if (requestBytes > MAX_REQUEST_BYTES) {
 			this.deps.note?.('too-large', { method, bytes: requestBytes })

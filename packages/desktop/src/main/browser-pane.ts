@@ -236,6 +236,9 @@ function hostsOfSessions(): Set<BrowserPaneHost>[] {
 	return out
 }
 
+/** How long the window has to put a tab on screen once it was asked to. */
+export const SHOW_WAIT_MS = 1500
+
 /** One window's browser pages, kept per conversation. */
 export class BrowserPaneHost {
 	private readonly browsers = new Map<string, Browser>()
@@ -247,6 +250,8 @@ export class BrowserPaneHost {
 	private readonly agentListeners = new Set<(event: AgentTabEvent) => void | Promise<void>>()
 	/** Counts every placing and every freezing, so a picture that arrives late can tell it is stale. */
 	private stillToken = 0
+	/** Each request to show a tab that waits for the window to put it on screen. */
+	private readonly showing = new Set<() => void>()
 
 	constructor(private readonly deps: BrowserPaneDeps) {}
 
@@ -627,7 +632,9 @@ export class BrowserPaneHost {
 		view.setBounds({ ...HIDDEN_SIZE })
 		if (!this.deps.window.isDestroyed()) this.deps.window.contentView.addChildView(view)
 		browser.tabs.push(tab)
-		browser.active = tab.id
+		// A tab Namzu opens does not take the pane from the person in it; a popup of the page they are
+		// in is theirs, and comes forward.
+		if (opener === browser.active || !this.personHasPane(sessionId)) browser.active = tab.id
 		browser.notice = undefined
 		this.watch(sessionId, tab)
 		this.refreshPlacement(sessionId)
@@ -738,6 +745,56 @@ export class BrowserPaneHost {
 		this.emulate(tab)
 		// The page is back where it was: the picture that stood in for it goes.
 		if (stale) this.emit(sessionId)
+		for (const look of [...this.showing]) look()
+	}
+
+	/** The person is in this conversation's pane: they took over its tab, or their cursor is in its page. */
+	private personHasPane(sessionId: string): boolean {
+		const tab = this.activeTab(sessionId)
+		if (!tab) return false
+		if (tab.control === 'person') return true
+		return this.attached?.tab === tab && tab.view.webContents.isFocused()
+	}
+
+	/** Whether the person can see this tab's page: it is laid in a window that is up. */
+	private onScreen(tab: Tab): boolean {
+		const { window } = this.deps
+		return (
+			this.attached?.tab === tab &&
+			!window.isDestroyed() &&
+			window.isVisible() &&
+			!window.isMinimized()
+		)
+	}
+
+	/**
+	 * Asks for an agent's tab to be put in front of the person, and says whether it is. The window is
+	 * never raised or focused. A person in the pane keeps it. Where the conversation's pane is not
+	 * laid out, the tab is selected, so it is the one there when they look; where it is, the window
+	 * decides, since only it knows where the person's cursor is.
+	 */
+	async presentAgentTab(sessionId: string, tabId: string): Promise<boolean> {
+		const browser = this.browsers.get(sessionId)
+		const tab = browser?.tabs.find((tab) => tab.id === tabId && tab.owner === 'agent')
+		if (this.disposed || !browser || !tab) return false
+		if (this.onScreen(tab)) return true
+		if (browser.active !== tab.id && this.personHasPane(sessionId)) return false
+		if (this.placed?.sessionId !== sessionId) browser.active = tab.id
+		const laid = new Promise<void>((resolve) => {
+			const done = () => {
+				clearTimeout(timer)
+				this.showing.delete(look)
+				resolve()
+			}
+			const look = () => {
+				if (this.attached?.tab === tab) done()
+			}
+			const timer = setTimeout(done, SHOW_WAIT_MS)
+			this.showing.add(look)
+		})
+		this.deps.send({ ...this.view(sessionId), show: tab.id })
+		await laid
+		return this.onScreen(tab)
 	}
 
 	/**

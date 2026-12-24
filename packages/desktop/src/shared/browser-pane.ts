@@ -81,6 +81,11 @@ export interface BrowserPaneState {
 	sessionId: string
 	tabs: BrowserTabView[]
 	active?: string
+	/**
+	 * An agent's tab the person should see now. Sent once, when it is asked for, and not part of the
+	 * pane's state afterwards: a conversation opened later does not have the pane open by itself.
+	 */
+	show?: string
 	/** Plain words when the last address was refused; cleared by the next one that works. */
 	notice?: string
 	/**
