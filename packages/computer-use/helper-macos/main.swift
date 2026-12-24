@@ -3957,8 +3957,10 @@ private func liveTextReply(_ req: Json) throws -> Json {
     var replaces = false
     func check() throws -> KeyTarget {
         try inputs()
+        // Never into a password field, whichever control has the keyboard by now.
+        if held?.secureNow == true { throw visualFailure("visual_secure") }
         // Text that takes the place of a selection starts only in the control it was made in. Otherwise it follows
-        // the active field of the same window, never into a password field.
+        // the active field of the same window.
         if let held, !(replaces && sent == 0 ? held.stands() : held.follows()) { throw visualFailure("visual_owner") }
         let target = try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
         try still(false)
@@ -5187,12 +5189,20 @@ struct TypingTarget {
         return true
     }
 
-    /// Whether text that is going out can go on: the app's keyboard is in the same window, and where it moved to
-    /// another control, that is not a password field. A page or a form moves it on its own as text arrives.
+    /// Whether the control that has the keyboard now is a password field: by its role, its kind or what it says of
+    /// its contents. It is asked as it is now, since a control can become one where it stands.
+    var secureNow: Bool {
+        guard let now = TypingTarget.focused(pid) else { return false }
+        var ax = AXRead()
+        let v = ax.attributes(now, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
+        return [cfString(v[0]), cfString(v[1])].contains("AXSecureTextField") || cfBool(v[2]) == true
+    }
+
+    /// Whether text that is going out can go on: the app's keyboard is in the same window. A page or a form moves it
+    /// to another control on its own as text arrives.
     func follows() -> Bool {
-        if let window, focusedWindowId(pid: pid) != window { return false }
-        guard let field, let now = TypingTarget.focused(pid), !CFEqual(now, field) else { return true }
-        return cfString(attr(now, "AXSubrole")) != "AXSecureTextField"
+        guard let window else { return true }
+        return focusedWindowId(pid: pid) == window
     }
 }
 
