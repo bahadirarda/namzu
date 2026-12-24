@@ -4,7 +4,7 @@
  * rule in style.css; the working row, the folded row and the open block of steps are in transcript-motion.css.
  */
 
-/* The person's message: a bubble on the column's right edge, 80 percent of the column at most. Its hover row
+/* The person's message: a bubble on the column's right edge, 85 percent of the column at most. Its hover row
    (the clock) takes no height: it is drawn inside the gap under the bubble, so from the bubble's bottom edge to
    the top of whatever follows is --turn-message-gap, shown or not. */
 .normal-transcript .message.user {

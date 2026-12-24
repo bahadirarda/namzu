@@ -85,7 +85,7 @@
 	min-width: 0;
 }
 .attachment-cards {
-	align-items: flex-start;
+	align-items: flex-end;
 	justify-content: flex-end;
 }
 .attachment-card:not([data-attachment-state="unavailable"]):not(
@@ -103,8 +103,8 @@
 }
 .attachment-grid {
 	/* Four tiles and three gaps: a fifth wraps, and the last row sits against the right edge. */
-	gap: 6px;
-	max-width: calc(4 * 162px + 3 * 6px);
+	gap: 8px;
+	max-width: calc(4 * 162px + 3 * 8px);
 }
 .attachment-card-box {
 	display: grid;

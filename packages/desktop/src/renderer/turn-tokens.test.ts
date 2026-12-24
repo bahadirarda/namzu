@@ -65,10 +65,10 @@ const EXPECTED: Record<string, string> = {
 	'--turn-gutter-narrow': '42px',
 	'--turn-top': '32px',
 	// The person's message.
-	'--turn-message-radius': '10px',
+	'--turn-message-radius': '12px',
 	'--turn-message-pad-y': '12px',
 	'--turn-message-pad-x': '16px',
-	'--turn-message-share': '80%',
+	'--turn-message-share': '85%',
 	'--turn-message-gap': '34px',
 	// The reply.
 	'--turn-paragraph-gap': '12px',
