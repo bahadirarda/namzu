@@ -5,7 +5,9 @@ import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
 	appTier,
 	createComputerUseTool,
+	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
+	liveShortcutAllowed,
 	liveWheelAllowed,
 } from '../computer-use.js'
 
@@ -129,7 +131,12 @@ describe('appTier', () => {
 		['Navigator', 'view'],
 		['jetbrains-idea', 'click'],
 		['studio', 'full'],
-		['zen', 'full'],
+		['zen', 'view'],
+		['Dia', 'view'],
+		['Comet', 'view'],
+		['ChatGPT Atlas', 'view'],
+		['Orion', 'view'],
+		['SigmaOS', 'view'],
 		['arc', 'full'],
 		['nova', 'full'],
 		['', 'full'],
@@ -356,5 +363,103 @@ describe('keys and wheel input a live voice session may send', () => {
 		expect(liveWheelAllowed('Terminal')).toBe(true)
 		expect(liveWheelAllowed('Google Chrome', ['Google Chrome'])).toBe(false)
 		expect(liveWheelAllowed('')).toBe(false)
+	})
+})
+
+describe('editors and shortcuts of a live voice session', () => {
+	const ask = { browserWindows: 'ask' as const }
+
+	it('types in an editor only where the caller keeps clear of its terminal', () => {
+		expect(liveEditorMayHoldTerminal('Code')).toBe(true)
+		expect(liveEditorMayHoldTerminal('Xcode')).toBe(false)
+		for (const app of ['Code', 'Xcode'])
+			expect(liveKeyAllowed(app, 'a', { ...ask, terminalChecked: true })).toBe(true)
+		// An editor whose terminal cannot be told from the rest, and a terminal itself.
+		for (const app of ['Zed', 'Terminal'])
+			expect(liveKeyAllowed(app, 'a', { ...ask, terminalChecked: true })).toBe(false)
+	})
+
+	it('keeps a system shortcut from a remote desktop and from a denied app', () => {
+		expect(liveShortcutAllowed('Terminal')).toBe(true)
+		expect(liveShortcutAllowed('AnyDesk')).toBe(false)
+		expect(liveShortcutAllowed('Notes', ['Notes'])).toBe(false)
+	})
+})
+
+describe('what names the application that takes input', () => {
+	it('judges a translated application name by its file name as well', async () => {
+		const { host, touched } = makeHost('Editeur')
+		const translated = { ...windowOf('Editeur'), bundleName: 'Visual Studio Code' }
+		host.listWindows = async () => [translated]
+		host.captureWindow = async () => ({
+			data: png,
+			mimeType: 'image/png',
+			width: 640,
+			height: 400,
+			window: translated,
+			captureId: 'w1',
+		})
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x1' })
+		const result = await run(tool, { type: 'type_text', text: 'hello' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('does not type or press keys there')
+		expect(touched).toEqual([])
+	})
+
+	it('judges a control by the application its snapshot named when it named no window', async () => {
+		// The window in front is one the tool may type in; the control is an editor's.
+		const { host, touched } = makeHost('notepad')
+		host.uiSnapshot = async () => ({
+			app: 'Code',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Editor',
+				children: [{ ref: 'h:0', role: 'Edit', name: 'Body', actions: ['set_value'] }],
+			},
+		})
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot' })
+		const result = await run(tool, { type: 'ui_act', ref: 'e1', action: 'set_value', value: 'x' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('clicks in Code but does not type')
+		expect(touched).toEqual([])
+	})
+
+	it('reads the window in front before typing where the backend says it must', async () => {
+		const sent: string[] = []
+		let front = windowOf('WindowsTerminal')
+		const host: ComputerUseHost = {
+			id: 'front-host',
+			capabilities: {
+				displayServer: 'win32',
+				screenshot: true,
+				mouse: true,
+				keyboard: true,
+				cursorPosition: true,
+				clipboard: false,
+				frontWindow: true,
+			},
+			getDisplayGeometry: async () => ({ width: 640, height: 400, scaleFactor: 1 }),
+			execute: async (action) => {
+				sent.push(action.type)
+				return action.type === 'screenshot'
+					? {
+							type: 'screenshot',
+							result: { data: png, mimeType: 'image/png', width: 640, height: 400 },
+						}
+					: { type: 'ok' }
+			},
+			listWindows: async () => [front],
+		}
+		const tool = createComputerUseTool(host, { settleMs: 0, screenshotAfterActions: false })
+		await run(tool, { type: 'screenshot' })
+		const terminal = await run(tool, { type: 'type_text', text: 'ls' })
+		expect(terminal.error).toContain('a terminal is in front')
+		front = windowOf('')
+		const unnamed = await run(tool, { type: 'type_text', text: 'ls' })
+		expect(unnamed.error).toContain('the window in front could not be read')
+		expect(sent).toEqual(['screenshot'])
 	})
 })

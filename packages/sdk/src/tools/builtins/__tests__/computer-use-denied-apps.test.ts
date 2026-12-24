@@ -1,6 +1,12 @@
-import { encode } from 'fast-png'
+import { decode, encode } from 'fast-png'
 import { describe, expect, it } from 'vitest'
-import type { ComputerUseHost, UiSnapshot, WindowInfo } from '../../../types/computer-use/index.js'
+import type {
+	ComputerUseAction,
+	ComputerUseHost,
+	ScreenArea,
+	UiSnapshot,
+	WindowInfo,
+} from '../../../types/computer-use/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import { createComputerUseTool } from '../computer-use.js'
 
@@ -201,5 +207,72 @@ describe('computer_use and the applications put off limits', () => {
 		const stale = await run(blind, { type: 'screenshot', window_id: '0x2b040a' })
 		expect(stale.success).toBe(false)
 		expect(captured).toEqual([])
+	})
+})
+
+describe('computer_use pictures of the display with an application put off limits', () => {
+	const BANK: ScreenArea = { app: 'Bank', bounds: { x: 100, y: 50, width: 200, height: 100 } }
+
+	function displayHost(areas?: () => ScreenArea[]) {
+		const taken: ComputerUseAction[] = []
+		const { host } = makeHost()
+		host.execute = async (action) => {
+			taken.push(action)
+			return {
+				type: 'screenshot',
+				result: {
+					data: png,
+					mimeType: 'image/png',
+					width: 640,
+					height: 400,
+					display: { id: 'p', x: 0, y: 0, width: 640, height: 400, scaleFactor: 1 },
+				},
+			}
+		}
+		const shown: ComputerUseHost = {
+			...host,
+			listWindows: undefined,
+			...(areas ? { listScreenAreas: async () => areas() } : {}),
+		}
+		return { host: shown, taken }
+	}
+
+	/** The grey level of one pixel of the picture the model received. */
+	const pixel = (result: ToolResult, x: number, y: number): number | undefined => {
+		const image = (Array.isArray(result.content) ? result.content : []).find(
+			(block) => block.type === 'image',
+		)
+		if (!image || image.type !== 'image') throw new Error('no picture')
+		const decoded = decode(Buffer.from(image.data, 'base64'))
+		return decoded.data[(y * decoded.width + x) * decoded.channels]
+	}
+
+	it('paints its windows black and keeps the picture out of the host record', async () => {
+		const { host, taken } = displayHost(() => [BANK])
+		const tool = createComputerUseTool(host, { settleMs: 0, deniedApps: ['Bank'] })
+		const result = await run(tool, { type: 'screenshot' })
+		expect(result.success).toBe(true)
+		expect(pixel(result, 150, 75)).toBe(0)
+		expect(pixel(result, 99, 75)).toBe(90)
+		expect(taken).toEqual([{ type: 'screenshot', record: false }])
+	})
+
+	it('takes no picture where the host cannot say where the windows are', async () => {
+		const { host, taken } = displayHost()
+		const tool = createComputerUseTool(host, { settleMs: 0, deniedApps: ['Bank'] })
+		const result = await run(tool, { type: 'screenshot' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('cannot read where their windows are')
+		expect(taken).toEqual([])
+	})
+
+	it('shows nothing while a denied window keeps moving', async () => {
+		let x = 0
+		const { host, taken } = displayHost(() => [{ ...BANK, bounds: { ...BANK.bounds, x: x++ } }])
+		const tool = createComputerUseTool(host, { settleMs: 0, deniedApps: ['Bank'] })
+		const result = await run(tool, { type: 'screenshot' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('kept moving or changing')
+		expect(taken.length).toBeGreaterThan(1)
 	})
 })

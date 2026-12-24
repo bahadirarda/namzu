@@ -2226,6 +2226,8 @@ interface UiRef {
 	/** The window the snapshot that showed it was of. */
 	readonly windowId: string | undefined
 	readonly observedWindow?: WindowInfo
+	/** The application that snapshot named, kept when it named no window. */
+	readonly named?: Pick<WindowInfo, 'app' | 'bundleName'>
 }
 
 function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
@@ -2535,6 +2537,8 @@ export function createComputerUseTool(
 	const shownRefs = new Map<string, Set<string>>()
 	/** The application each window's latest snapshot named. */
 	const snapshotApps = new Map<string, Pick<WindowInfo, 'app' | 'bundleName'>>()
+	/** The application the latest snapshot named, when it named no window. */
+	let unboundSnapshotApp: Pick<WindowInfo, 'app' | 'bundleName'> | undefined
 	// The last whole-window read of each window, for showing only what changed next time.
 	const uiSnapshotMemory = new Map<
 		string,
@@ -3823,6 +3827,13 @@ export function createComputerUseTool(
 		const id = `u${uiSnapshots}`
 		const refs = new Map<string, UiRef>()
 		const windowId = snapshot.windowId ?? requestedWindowId
+		const named =
+			snapshot.app === undefined
+				? undefined
+				: {
+						app: snapshot.app,
+						...(snapshot.bundleName ? { bundleName: snapshot.bundleName } : {}),
+					}
 		const latest = frames.latest()
 		const frame = latest?.window ? undefined : latest
 		// The bar reads fresh window lists between AX snapshots. A screenshot
@@ -3932,6 +3943,7 @@ export function createComputerUseTool(
 							element,
 							windowId,
 							...(observedWindow ? { observedWindow } : {}),
+							...(windowId === undefined && named ? { named } : {}),
 						})
 					}
 				}
@@ -3951,11 +3963,9 @@ export function createComputerUseTool(
 			}
 		}
 		uiSnapshotWindowId = snapshot.windowId ?? requestedWindowId
-		if (snapshot.app !== undefined && uiSnapshotWindowId !== undefined)
-			snapshotApps.set(windowKey(uiSnapshotWindowId), {
-				app: snapshot.app,
-				...(snapshot.bundleName ? { bundleName: snapshot.bundleName } : {}),
-			})
+		unboundSnapshotApp = uiSnapshotWindowId === undefined ? named : undefined
+		if (named && uiSnapshotWindowId !== undefined)
+			snapshotApps.set(windowKey(uiSnapshotWindowId), named)
 		{
 			const key = windowKey(uiSnapshotWindowId)
 			const now = new Set(refs.keys())
@@ -5496,20 +5506,38 @@ export function createComputerUseTool(
 		if (item.type === 'ui_do') return uiSnapshotWindowId
 		return undefined
 	}
+	/** A window known by nothing but the application a snapshot named for it. */
+	const windowOfNamedApp = (
+		id: string,
+		named: Pick<WindowInfo, 'app' | 'bundleName'>,
+	): WindowInfo => ({
+		id,
+		...named,
+		title: '',
+		pid: 0,
+		bounds: { x: 0, y: 0, width: 0, height: 0 },
+		focused: false,
+		minimized: false,
+	})
 	/** A window the list does not hold, as the snapshot that read it named its application. */
 	const unlistedWindow = (id: string): WindowInfo | undefined => {
 		const named = snapshotApps.get(windowKey(id))
-		return named === undefined
-			? undefined
-			: {
-					id,
-					...named,
-					title: '',
-					pid: 0,
-					bounds: { x: 0, y: 0, width: 0, height: 0 },
-					focused: false,
-					minimized: false,
-				}
+		return named === undefined ? undefined : windowOfNamedApp(id, named)
+	}
+	/**
+	 * A control whose snapshot named its application but no window. A browser is answered for window
+	 * by window, so one is left to be placed like any other call.
+	 */
+	const controlWithoutWindow = (item: Record<string, unknown>): WindowInfo | undefined => {
+		const named =
+			item.type === 'ui_act' && typeof item.ref === 'string'
+				? uiRefs.get(item.ref)?.named
+				: item.type === 'ui_do'
+					? unboundSnapshotApp
+					: undefined
+		if (!named?.app.trim()) return undefined
+		const window = windowOfNamedApp(`snapshot:${named.app}`, named)
+		return appTier(judgedApp(window)) === 'view' ? undefined : window
 	}
 	const windowsKnown = (input: unknown, namedOnly = false): WindowInfo[] => {
 		const found: WindowInfo[] = []
@@ -5530,6 +5558,11 @@ export function createComputerUseTool(
 					knownWindows.find((window) => windowKey(window.id) === windowKey(bound)) ??
 						unlistedWindow(bound),
 				)
+				continue
+			}
+			const control = controlWithoutWindow(item)
+			if (control) {
+				add(control)
 				continue
 			}
 			if (readsFrontWindow(item)) {
@@ -5867,10 +5900,11 @@ export function createComputerUseTool(
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
 			const placed = windowsKnown(withShot(item))
 			// A control is driven only in an application that is known: nothing else says what would take it.
-			if (
-				(type === 'ui_act' || type === 'ui_do') &&
-				(placed.length === 0 || placed.some((window) => !window.app.trim()))
-			)
+			// A ref no snapshot showed, and ui_do before any snapshot, name no control: the step says
+			// so itself and sends nothing.
+			const namesControl =
+				(type === 'ui_act' && uiRefs.has(String(item.ref))) || (type === 'ui_do' && uiSnapshots > 0)
+			if (namesControl && (placed.length === 0 || placed.some((window) => !window.app.trim())))
 				return 'computer_use cannot tell which application that control belongs to. Nothing was done. Take a new ui_snapshot of the window and try again.'
 			for (const window of placed) {
 				const app = judgedApp(window)
