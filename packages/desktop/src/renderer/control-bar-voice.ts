@@ -112,6 +112,9 @@ interface CaptureRun {
 	away?: boolean
 	/** The person's own mute. It lasts across reconnects, and only they lift it. */
 	muted?: boolean
+	/** Muted by the voice this one took over from. The person has just asked for this one, as with a
+	 * share, so it does not end by itself until they mute it. */
+	carried?: boolean
 	/** Muted and nothing under way: voice ends when this runs out. */
 	rest?: ReturnType<typeof setTimeout>
 	/** Until when the answer to what was said before the mute may still come. */
@@ -230,7 +233,7 @@ const NO_INPUT = 'Could not start microphone input. Check your input device and 
 const MUTED_SETTLE_MS = 1_500
 /** How long the answer to what was said just before a mute is waited for. */
 const MUTED_ANSWER_MS = 6_000
-/** A spoken request's answer in words goes with the voice: it is on the bar this long first. */
+/** An answer given while a task runs goes with the voice: it is on the bar this long first. */
 const MUTED_REPLY_MS = 10_000
 /** A lost screen session is opened again after 1, 2, 4, 8, 10 and 10 seconds, then voice ends. */
 const RECONNECT_ATTEMPTS = 6
@@ -342,7 +345,7 @@ export class ControlBarVoiceController {
 	private rest(run: CaptureRun): void {
 		clearTimeout(run.rest)
 		run.rest = undefined
-		if (this.current !== run || !run.muted || !run.heard || !this.idle) return
+		if (this.current !== run || !run.muted || run.carried || !run.heard || !this.idle) return
 		const now = performance.now()
 		const at = Math.max(
 			now + MUTED_SETTLE_MS,
@@ -555,7 +558,8 @@ export class ControlBarVoiceController {
 				// A disconnected diagnostic bridge must not block teardown.
 			}
 		}
-		if (run.hostStarted) void this.api.voiceCancel().catch(() => {})
+		if (run.hostStarted)
+			void this.api.voiceCancel(...(stage === 'endDone' ? [true] : [])).catch(() => {})
 		this.callbacks.onPhase('off')
 	}
 
@@ -1473,7 +1477,7 @@ export class ControlBarVoiceController {
 		muted: boolean,
 	): Promise<void> {
 		const run: CaptureRun = {
-			...(muted ? { muted } : {}),
+			...(muted ? { muted, carried: true } : {}),
 			shareScreen: plan && shareScreen,
 			turnAccess: this.callbacks.fullAccess,
 			hostStarted: false,
@@ -1607,6 +1611,7 @@ export class ControlBarVoiceController {
 		// A session that goes on is muted, not ended: the screen and running work stay.
 		if (run.continuous || run.shareScreen) {
 			run.muted = !run.muted
+			run.carried = undefined
 			// Read before the hold resets the meter: was something said that may still be answered?
 			run.answerBy =
 				run.muted && run.feedback?.awaiting ? performance.now() + MUTED_ANSWER_MS : undefined

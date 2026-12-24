@@ -283,6 +283,12 @@ export class ControlSession {
 		if (reserved) void reserved.then(({ id }) => this.host.release(id)).catch(() => undefined)
 	}
 
+	/** What a voice that ended by itself last answered stays on the bar, as a task's answer does. */
+	keepAnswer({ result, error }: Pick<ControlBarState, 'result' | 'error'>) {
+		if (this.state.running || this.state.approval || (!result && !error)) return
+		this.paint({ running: false, ...(result ? { result } : {}), ...(error ? { error } : {}) })
+	}
+
 	/** The person's next request is under way, so what the last task said leaves the bar. */
 	retireResult() {
 		if (this.closed || this.current.running || !this.current.result) return

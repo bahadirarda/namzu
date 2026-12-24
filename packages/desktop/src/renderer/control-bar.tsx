@@ -362,8 +362,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		sounds: state?.voiceSounds !== false,
 		// Dictation that sends once goes on hearing while the queue is edited.
 		typing: keys.typing && continuous,
-		// What a muted voice waits for before it ends by itself.
-		atRest: !busy && !sending && !keys.typing && !state?.checking,
+		// What a muted voice waits for before it ends by itself. A question on the bar is waited for too.
+		atRest: !busy && !sending && !keys.typing && !state?.checking && !askScreens,
 		spokenReply: state?.voiceNote?.id,
 		onActivity: setActivity,
 		onReconnect: setReconnect,
@@ -556,17 +556,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		? 'Cancel question, voice and screen sharing'
 		: asking
 			? 'Cancel screen question'
-			: !dictating
+			: // A dictation that sends once has its one square on the microphone, and Escape drops it.
+				!dictating || !continuous
 				? 'Stop task'
-				: !continuous
-					? 'Cancel dictation'
-					: voice.sharingScreen
-						? running
-							? 'Stop task, voice and screen sharing'
-							: 'Stop voice and screen sharing'
-						: running
-							? 'Stop task and voice'
-							: 'Stop voice'
+				: voice.sharingScreen
+					? running
+						? 'Stop task, voice and screen sharing'
+						: 'Stop voice and screen sharing'
+					: running
+						? 'Stop task and voice'
+						: 'Stop voice'
 	const stopEverything = () => {
 		if (asking) cancelQuestion()
 		if (dictating) voice.cancel()
@@ -608,7 +607,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			// Mute and unmute, where the voice goes on after it.
 			const mutes =
 				(event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm'
-			if (mutes && continuous && dictating && !event.repeat) {
+			if (mutes && continuous && voiceOn && !event.repeat) {
 				event.preventDefault()
 				void voice.toggle()
 				return
@@ -671,6 +670,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		continuous,
 		voice.toggle,
 		running,
+		voiceOn,
 	])
 
 	// The sharing indicator carries the stream state. Keep one stable label
@@ -806,7 +806,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						? 'Unmute microphone'
 						: 'Mute microphone'
 	const muteKeys = /Mac/.test(navigator.platform) ? '⌘⇧M' : 'Ctrl+Shift+M'
-	const mutable = dictating && continuous && microphoneState !== 'starting'
+	const mutable = continuous && voiceOn
+	/** Dictation that sends once: the microphone itself is its square, which finishes and sends. */
+	const finishes = !continuous && dictating && microphoneState !== 'starting'
+	// Of the voices only the subscription's takes words beside a draft. The others would hear them and
+	// ask to have them repeated, so they are not started over one.
+	const draftInTheWay = !dictating && !busy && !!draft && !(liveChoice && source === 'plan')
 	const heard = muted
 		? 'Microphone muted'
 		: reconnecting
@@ -844,6 +849,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		>
 			{microphoneState === 'starting' ? (
 				<Loader className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+			) : finishes ? (
+				<span className="control-square" aria-hidden="true" />
 			) : microphoneState === 'muted' ? (
 				<MicOff className="size-4" aria-hidden="true" />
 			) : microphoneState === 'hearing' ? (
@@ -1065,8 +1072,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</button>
 					)}
 					{/* Always in this order at the end: the microphone, then the one stop. */}
-					{(dictating || (!asking && (!busy || continuous))) && microphone}
-					{(busy || voiceOn) && (
+					{(dictating || (!asking && (!busy || continuous))) && !draftInTheWay && microphone}
+					{(busy || (voiceOn && continuous)) && (
 						<button
 							type="button"
 							className="control-action control-stop"

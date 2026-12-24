@@ -465,7 +465,8 @@ export interface ControlBarVoiceApi {
 	/** Whether nothing that voice asked for is still under way in the app, typing and clicks
 	 * included. A muted voice asks before it ends by itself. */
 	voiceAtRest?(): Promise<boolean>
-	voiceCancel(): Promise<void>
+	/** `done`: a muted voice ends by itself, so what it last answered and drew stays. */
+	voiceCancel(done?: boolean): Promise<void>
 	onVoiceTranscript?(listener: (text: string, dictation?: number) => void): () => void
 	onVoiceFailed(listener: (message: string) => void): () => void
 }
