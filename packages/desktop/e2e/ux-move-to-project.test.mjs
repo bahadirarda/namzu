@@ -66,6 +66,8 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await addFolderFromSearch(w, other);
 		const second = page.locator("[data-project-group]").filter({ hasText: "second-folder" });
 		await expect(second).toHaveCount(1, { timeout: T });
+		// The folder opens on its own chat once it has connected; New conversation is then made in it.
+		await expect(page.locator("[data-project-welcome]")).toContainText("Welcome to second-folder.", { timeout: T });
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 		await send(w, "delta chat");
