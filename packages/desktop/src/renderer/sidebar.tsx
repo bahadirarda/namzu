@@ -40,7 +40,7 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
-import { useOverviewOn } from './overview-setting.js'
+import { useOverviewRowOn } from './overview-setting.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
@@ -318,7 +318,8 @@ export function Sidebar({
 		)
 	}
 	const marksOn = useStatusMarks()
-	const settingOn = useOverviewOn()
+	// The remembered choice until the settings arrive, so the first frame lists what the next one will.
+	const settingOn = useOverviewRowOn()
 	// The chat of a project has no row of its own while the Overview is on: the project's row opens it.
 	// With the Overview off the chat stays in the list.
 	const hideProjectChat = settingOn

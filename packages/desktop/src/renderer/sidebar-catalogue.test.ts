@@ -46,6 +46,17 @@ describe('replaceProject', () => {
 })
 
 describe('snapshotConversations', () => {
+	it('remembers which row is a project’s own chat, which the sidebar does not list', () => {
+		const rows = [
+			chat('own', 'a', '2026-10-02', { overview: true as const }),
+			chat('other', 'a', '2026-10-01'),
+		]
+		expect(snapshotConversations(rows, [project('a')]).map((row) => row.overview)).toEqual([
+			true,
+			undefined,
+		])
+	})
+
 	it('keeps each project’s newest rows, newest first, and nothing from a missing project', () => {
 		const rows = Array.from({ length: 20 }, (_, index) =>
 			chat(
