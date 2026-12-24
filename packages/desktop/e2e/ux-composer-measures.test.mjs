@@ -2,7 +2,7 @@
 // conversation's box is two parts, 104 high with 12 corners, in a 656 column, its middle on the middle of the
 // pane: the words over a row of the plus and the send control, which is always there and disabled until there
 // is something to send. The heading is 24 above it, the row of names 8 under it, the ideas are one row of
-// 32-high pills 8 under that, and a longer draft grows the box downward. A conversation's box is one row of 44
+// 32-high pills 16 under that, and a longer draft grows the box downward. A conversation's box is one row of 44
 // in a 768 column, its row 24 high, 8 under it and ending 8 above the window's edge, with the first and last
 // content 10 inside the column's edges and no chevron drawn. The column keeps 32 on each side of the pane (16
 // in a pane narrower than 560). Scripted model, no paid call, no owner data.
@@ -123,7 +123,8 @@ test("a new conversation's box is two parts in the middle of the pane; a convers
 		// The three ideas: pills 32 high in one row under the row of names, 12 corners, a 1px edge at 8 percent of
 		// the text colour, no fill at rest, a 16 icon 10 inside the edge and the label 8 after it in 13/18.
 		assert.ok(home.startersVisible, "the ideas are drawn");
-		assert.equal(home.starters.y - home.row.bottom, 8, "the ideas are 8 under the row");
+		// The dock keeps its own 8 under the row, and the ideas stand 8 under the dock.
+		assert.equal(home.starters.y - home.row.bottom, 16, "the ideas are 16 under the row");
 		assert.ok(Math.abs(home.starters.x + home.starters.w / 2 - (home.lane.x + home.lane.w / 2)) <= 1, "the ideas are centred across the pane");
 		const pills = await w.page.evaluate(() =>
 			[...document.querySelectorAll(".starter-actions button")].map((b) => {
@@ -210,6 +211,11 @@ test("a new conversation's box is two parts in the middle of the pane; a convers
 		await input.press("Enter");
 		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
 		await expect.poll(height, { timeout: T }).toBe(44);
+		// The project's own chat opens its side panel, and this window still has it open: shut it, so the column is
+		// measured over the whole pane.
+		const details = w.page.getByTestId("session-panel-toggle");
+		if ((await details.getAttribute("aria-pressed")) === "true") await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false", { timeout: T });
 		await settled(w);
 		const after = await w.page.evaluate(MEASURE);
 		assert.equal(after.heading, null, "the heading is gone");
