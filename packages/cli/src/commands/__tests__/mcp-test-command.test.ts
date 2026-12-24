@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { ToolManager } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { approveFolder } from '../../__fixtures__/approve-folder.js'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { runCli } from '../../cli.js'
 import { approveProjectMcpServers } from '../../integrations/mcp/project-approval.js'
@@ -58,6 +59,12 @@ afterEach(async () => {
 	removeTempDir(root)
 })
 
+/** The project's config file, with the person's yes for the tool servers it declares. */
+function declareInProject(config: object, profile?: string): void {
+	writeFileSync(join(project, 'namzu.config.json'), JSON.stringify(config))
+	approveFolder({ cwd: project, ...(profile ? { profile } : {}) })
+}
+
 async function testServer(
 	name: string,
 	profile?: string,
@@ -92,10 +99,7 @@ it('refuses an untrusted project before starting its configured command', async 
 		executable,
 		`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`,
 	)
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({ mcpServers: { local: { command: process.execPath, args: [executable] } } }),
-	)
+	declareInProject({ mcpServers: { local: { command: process.execPath, args: [executable] } } })
 
 	const result = await testServer('local', undefined, false)
 	expect(result.code).toBe(77)
@@ -175,9 +179,8 @@ it('probes only the selected effective profile server and reports its usable too
 		join(home, 'config.yaml'),
 		'mcpServers:\n  tickets:\n    command: missing-user-command\n',
 	)
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({
+	declareInProject(
+		{
 			mcpServers: { tickets: { command: 'missing-project-command' } },
 			profiles: {
 				probe: {
@@ -187,7 +190,8 @@ it('probes only the selected effective profile server and reports its usable too
 					},
 				},
 			},
-		}),
+		},
+		'probe',
 	)
 
 	const result = await testServer('tickets', 'probe')
@@ -248,7 +252,7 @@ it.each([
 				? { command: process.execPath, args: [serverPath] }
 				: { url: 'https://fixture.invalid/mcp' },
 	}
-	writeFileSync(join(project, 'namzu.config.json'), JSON.stringify({ mcpServers: servers }))
+	declareInProject({ mcpServers: servers })
 
 	const connection = await connectMcpServers(servers, { cwd: project })
 	try {
@@ -321,7 +325,7 @@ it('keeps usable tools when the server publishes a duplicate or a tool without a
 	expect(result.output).toMatchObject({ toolCount: 3 })
 })
 
-it('distinguishes pending and hidden project server entries', async () => {
+it('distinguishes a pending project server, the person’s own beside it and an unknown name', async () => {
 	const declared = { shared: { command: 'never-start' } }
 	writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: declared }))
 	writeFileSync(join(home, 'config.yaml'), 'mcpServers:\n  own:\n    command: never-start\n')
@@ -330,20 +334,17 @@ it('distinguishes pending and hidden project server entries', async () => {
 	expect(pending.output.reason).toContain('waiting for your approval')
 
 	approveProjectMcpServers(home, project, declared, ['shared'])
-	const hidden = await testServer('own')
-	expect(hidden.code).toBe(64)
-	expect(hidden.output.reason).toContain('hidden by')
-	expect(hidden.output.reason).toContain('.mcp.json')
+	// A project adds its servers to the person's, so theirs is still the one a session would start.
+	const own = await testServer('own')
+	expect(own.code).toBe(1)
+	expect(own.output).toMatchObject({ status: 'unavailable', transport: 'stdio' })
 	const unknown = await testServer('unknown')
 	expect(unknown.output.reason).toContain('no server with this name')
 })
 
 it('returns a safe, named reason when a local command cannot start', async () => {
 	const secret = 'private-command-argument-949'
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({ mcpServers: { broken: { command: join(root, secret) } } }),
-	)
+	declareInProject({ mcpServers: { broken: { command: join(root, secret) } } })
 
 	const result = await testServer('broken')
 	expect(result.code).not.toBe(0)
@@ -370,10 +371,7 @@ it('reports HTTP 401 without exposing the endpoint query or server body', async 
 	await new Promise<void>((resolve) => origin.listen(0, '127.0.0.1', resolve))
 	origins.push(origin)
 	const endpoint = `http://127.0.0.1:${(origin.address() as AddressInfo).port}/mcp?token=${secret}`
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({ mcpServers: { [serverName]: { url: endpoint } } }),
-	)
+	declareInProject({ mcpServers: { [serverName]: { url: endpoint } } })
 
 	const result = await testServer(serverName)
 	expect(result.code).not.toBe(0)
@@ -412,14 +410,11 @@ it('accepts a connected server with no exposed tools and marks that limit', asyn
 	})
 	await new Promise<void>((resolve) => origin.listen(0, '127.0.0.1', resolve))
 	origins.push(origin)
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({
-			mcpServers: {
-				empty: { url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/mcp` },
-			},
-		}),
-	)
+	declareInProject({
+		mcpServers: {
+			empty: { url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/mcp` },
+		},
+	})
 
 	const result = await testServer('empty')
 	expect(result.code).toBe(0)
@@ -449,14 +444,11 @@ it('does not count deferred resource helpers as published server tools', async (
 	})
 	await new Promise<void>((resolve) => origin.listen(0, '127.0.0.1', resolve))
 	origins.push(origin)
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({
-			mcpServers: {
-				empty: { url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/mcp` },
-			},
-		}),
-	)
+	declareInProject({
+		mcpServers: {
+			empty: { url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/mcp` },
+		},
+	})
 
 	const result = await testServer('empty')
 	expect(result.code).toBe(0)
@@ -471,10 +463,7 @@ it('does not count deferred resource helpers as published server tools', async (
 })
 
 it('reports a malformed effective entry instead of dereferencing it', async () => {
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({ mcpServers: { broken: null } }),
-	)
+	declareInProject({ mcpServers: { broken: null } })
 	const result = await testServer('broken')
 	expect(result.code).not.toBe(0)
 	expect(result.output).toMatchObject({
@@ -487,10 +476,7 @@ it('reports a malformed effective entry instead of dereferencing it', async () =
 })
 
 it('names an invalid nested server setting in the test report', async () => {
-	writeFileSync(
-		join(project, 'namzu.config.json'),
-		JSON.stringify({ mcpServers: { broken: { command: process.execPath, args: { bad: true } } } }),
-	)
+	declareInProject({ mcpServers: { broken: { command: process.execPath, args: { bad: true } } } })
 	const result = await testServer('broken')
 	expect(result.code).not.toBe(0)
 	expect(result.output).toMatchObject({

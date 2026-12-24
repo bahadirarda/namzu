@@ -426,11 +426,12 @@ it('connects a failed Desktop tool server, then removes the URL-scoped credentia
 	const logout = methods['namzu/mcp/logout']
 	if (!test || !start || !status || !cancel || !logout)
 		throw new Error('Tool server actions were not advertised')
-	expect(await test({ name: 'fixture' })).toEqual({ state: 'failed' })
+	expect(await test({ name: 'fixture' })).toEqual({
+		state: 'failed',
+		reason: 'This server needs authorization.',
+	})
 	expect(await list()).toMatchObject({ servers: [{ state: 'failed', needsAuthorization: true }] })
-	await expect(start({ name: 'fixture', extra: true })).rejects.toThrow(
-		'Invalid tool server request',
-	)
+	await expect(start({ name: 'fixture', extra: true })).rejects.toThrow('Invalid connector request')
 	expect(() => status({ attemptId: 'another-attempt' })).toThrow('unavailable')
 
 	const first = await start({ name: 'fixture' })

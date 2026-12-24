@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { approveProjectMcpServers } from '../integrations/mcp/project-approval.js'
 import { parseMcpServerFile } from '../integrations/mcp/shared-file.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -38,6 +39,7 @@ describe('progress-deadline keys on a configured server', () => {
 			join(cwd, 'namzu.config.json'),
 			JSON.stringify({ mcpServers: { tickets: { command: 'node', ...KEYS } } }),
 		)
+		approveFolder({ home, cwd, env: {} })
 		const { config } = loadConfigWithProvenance({ home, cwd, env: {} })
 		expect(config.mcpServers?.tickets).toEqual({ command: 'node', ...KEYS })
 	})

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { approveFolder } from '../../__fixtures__/approve-folder.js'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { runCli } from '../../cli.js'
 import { loadConfig } from '../../config/load.js'
@@ -323,10 +324,17 @@ it('keeps a local server private to this project and uses it without approval', 
 			localMcpServers: { [project]: { injected: { command: 'node' } } },
 		}),
 	)
+	// The project's own file waits for a yes; the person's local server never did.
+	expect(Object.keys(loadConfig({ cwd: project }).mcpServers ?? {})).toEqual(['files'])
+	approveFolder({ cwd: project })
 	expect(Object.keys(loadConfig({ cwd: project }).mcpServers ?? {}).sort()).toEqual([
 		'files',
 		'other',
 	])
 	expect((await invoke('remove', '-s', 'local', 'files')).code).toBe(0)
-	expect(loadConfig({ cwd: project }).mcpServers).toEqual({ other: { command: 'node' } })
+	// The project's servers are added to the person's, so the global `files` is back.
+	expect(loadConfig({ cwd: project }).mcpServers).toEqual({
+		files: { command: 'node', args: ['global.js'] },
+		other: { command: 'node' },
+	})
 })

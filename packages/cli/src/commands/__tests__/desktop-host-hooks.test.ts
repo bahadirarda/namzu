@@ -67,7 +67,21 @@ it('answers about a folder nobody trusted without running or importing any of it
 		const { existsSync } = await import('node:fs')
 		expect(existsSync(join(root, 'IMPORTED'))).toBe(false)
 
-		host['namzu/project/trust']({ confirmed: true, cwd })
+		// A yes to the folder alone approves none of its hooks: they still wait for theirs.
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		const unanswered = (await host['namzu/hooks/list']({})) as HooksReport
+		expect(unanswered.hooks.find((row) => row.runs === 'guard.sh')).toMatchObject({
+			state: 'not-loaded',
+			why: { code: 'needs-approval' },
+		})
+
+		// The trust screen sends what it showed, and trusting approves exactly that.
+		const { key, fingerprint } = guard?.approval ?? {}
+		await host['namzu/project/trust']({
+			confirmed: true,
+			cwd,
+			approve: [{ key, fingerprint }],
+		})
 		const after = (await host['namzu/hooks/list']({})) as HooksReport
 		expect(after.folder.trusted).toBe(true)
 		expect(after.hooks.find((row) => row.runs === 'guard.sh')?.state).toBe('runs')
