@@ -169,7 +169,10 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 
 	// An agent opens its own transcript in the agent panel.
 	await detail.getByRole('button', { name: 'scan:alpha' }).click()
-	await expect(w.page.getByRole('region', { name: 'Subagent' }).getByText('AGENT-SCAN alpha').first()).toBeVisible({ timeout: T })
+	// In the project's chat an agent's task is not drawn as words of the person's: one closed line opens to it.
+	const agentPanel = w.page.getByRole('region', { name: 'Subagent' })
+	await agentPanel.getByRole('button', { name: 'Full instructions from the project chat' }).click({ timeout: T })
+	await expect(agentPanel.getByText('AGENT-SCAN alpha').first()).toBeVisible({ timeout: T })
 	await shot(w, '5-agent-panel')
 })
 
