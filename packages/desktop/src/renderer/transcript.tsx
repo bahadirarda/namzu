@@ -7,6 +7,7 @@ import {
 	useEffect,
 	useId,
 	useMemo,
+	useReducer,
 	useRef,
 	useState,
 } from 'react'
@@ -313,9 +314,9 @@ function separatorTimes(
 
 export { WorkMark }
 
-function PhaseLabel({ label, animate }: { label: string; animate: boolean }) {
+function PhaseLabel({ label, animate, live }: { label: string; animate: boolean; live: boolean }) {
 	const ref = useRef<HTMLSpanElement>(null)
-	useTranscriptPhaseMotion(ref, label, animate)
+	useTranscriptPhaseMotion(ref, label, animate, false, live)
 	return (
 		<span className="transcript-phase-label" ref={ref} aria-hidden="true">
 			<span className="transcript-phase-text">{label}</span>
@@ -600,6 +601,14 @@ function TurnActivity({
 	const retrying = liveLine && thread.providerWait !== undefined
 	const indicator =
 		liveLine && !retrying ? liveIndicator(thread, { step, slow, stopping }) : undefined
+	// Whether this line has shown the mark, until the room it held has closed.
+	const marked = useRef(false)
+	if (indicator) marked.current = true
+	const [, redraw] = useReducer((count: number) => count + 1, 0)
+	const unmark = () => {
+		marked.current = false
+		redraw()
+	}
 	const heldWords = useStepDwell(
 		indicator ? indicator.words : retrying ? step?.label : undefined,
 		indicator?.step === true,
@@ -701,8 +710,15 @@ function TurnActivity({
 					data-sentence={sentence ? '' : undefined}
 				>
 					<span className="activity-text">
-						{indicator && <WorkMark className="live-mark" state={indicator.mark} />}
-						<PhaseLabel label={label} animate={animate} />
+						{indicator ? (
+							<WorkMark className="live-mark" state={indicator.mark} />
+						) : (
+							// The line was live and no longer is: the mark's room closes and the words move with it.
+							marked.current && (
+								<WorkMark className="live-mark live-mark-closing" onClosed={unmark} />
+							)
+						)}
+						<PhaseLabel label={label} animate={animate} live={liveLine} />
 						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
 						    step has no clock of its own. */}
 						{elapsed && <span className="turn-activity-elapsed">· {elapsed}</span>}

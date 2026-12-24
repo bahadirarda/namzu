@@ -1,9 +1,14 @@
 .normal-transcript {
 	--transcript-entry-duration: 120ms;
-	--transcript-phase-duration: 120ms;
+	--transcript-phase-duration: 150ms;
+	--transcript-clock-duration: 180ms;
+	/* A fold the person opens or closes; the working row's close keeps the frame's own. */
+	--transcript-fold-duration: var(--dur-base);
+	--transcript-fold-ease: var(--ease-out);
 	--transcript-frame-duration: 260ms;
 	--transcript-entry-ease: ease-out;
-	--transcript-phase-ease: ease-out;
+	--transcript-phase-ease: cubic-bezier(0.2, 0, 0, 1);
+	--transcript-clock-ease: cubic-bezier(0.2, 0, 0, 1);
 	--transcript-frame-ease: cubic-bezier(0.42, 0, 0.58, 1);
 	/* A new run of the reply being written comes to full strength where it stands (`runFadeMs`). */
 	--transcript-run-fade: 400ms;
@@ -77,7 +82,8 @@
 /* An action's chevron shows on hover or focus; a run's summary keeps its own visible. */
 .normal-transcript .tool:not(.tool-group) .tool-trigger > .disclosure-chevron {
 	opacity: 0;
-	transition: opacity 160ms ease-out;
+	transition: opacity 160ms ease-out, transform var(--transcript-fold-duration)
+		var(--transcript-fold-ease);
 }
 .normal-transcript .tool:not(.tool-group) .tool-trigger:hover > .disclosure-chevron,
 .normal-transcript .tool:not(.tool-group) .tool-trigger:focus-visible > .disclosure-chevron {
@@ -294,20 +300,12 @@
 	animation: none;
 }
 .normal-transcript [data-slot="collapsible-panel"] {
-	transition-duration: var(--transcript-frame-duration);
-	transition-timing-function: var(--transcript-frame-ease);
-}
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"] {
-	transition-property: height, opacity;
-	opacity: 1;
+	transition-duration: var(--transcript-fold-duration);
+	transition-timing-function: var(--transcript-fold-ease);
 }
 /* An automatic fold must not animate: the answer lands in the same frame, and a slow shrink would make a reader at the end bounce. */
 .normal-transcript .turn-activity[data-automatic] > [data-slot="collapsible-panel"] {
 	transition: none;
-}
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"][data-starting-style],
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"][data-ending-style] {
-	opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .normal-transcript [data-slot="collapsible-panel"],

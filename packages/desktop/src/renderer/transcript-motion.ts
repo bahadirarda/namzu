@@ -21,7 +21,10 @@ import { turnChanges } from './turn-changes.js'
 
 export const transcriptMotion = {
 	entry: { duration: 120, easing: 'ease-out' },
-	phase: { duration: 120, easing: 'ease-out' },
+	/** New words on a live line rise into place. */
+	phase: { duration: 150, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+	/** The clock beside them slides to its new place a little after. */
+	clock: { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
 	frame: { duration: 260, easing: 'cubic-bezier(0.42, 0, 0.58, 1)' },
 	/** A message the person has just sent settles in with a small overshoot; nothing else does. */
 	pop: { duration: 450, easing: 'cubic-bezier(0.34, 1.3, 0.64, 1)' },
@@ -876,6 +879,13 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 	const effects = new Set<Animation>()
 	/** The reply's action row that was already there while the row last had words. */
 	let footerBefore: HTMLElement | undefined
+	/** Where the line's clock stood at the last drawing, from the left of the line. */
+	let clockLeft: number | undefined
+	/** The clock beside the words: in the row itself, or beside the label of a work line. */
+	const clockOf = () =>
+		(presence ? node : node.parentElement)?.querySelector<HTMLElement>(
+			'.working-elapsed, .turn-activity-elapsed',
+		) ?? undefined
 	const opacity = (target: HTMLElement) => {
 		const value = Number.parseFloat(view?.getComputedStyle(target).opacity ?? '1')
 		return Number.isFinite(value) ? value : 1
@@ -927,7 +937,11 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 		return effect
 	}
 	return {
-		update(label: string | undefined, enabled = true) {
+		/** `live`: these are the words of work going on, which rise into place when they change. */
+		update(label: string | undefined, enabled = true, live = presence) {
+			const clock = live ? clockOf() : undefined
+			const clockBefore = clockLeft
+			clockLeft = clock?.offsetLeft
 			const history = historyState(node)
 			const eligible =
 				initialized &&
@@ -981,10 +995,25 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 			if (!eligible || media?.matches || !label || !old || !text?.animate) return
 			animate(
 				text,
-				[{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
+				live
+					? [
+							{ opacity: 0, transform: 'translateY(3px)' },
+							{ opacity: 1, transform: 'none' },
+						]
+					: [{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
 				motionOptions(node, 'phase'),
 				'namzu-transcript-phase-in',
 			)
+			// The clock does not fade: it slides from where the old words had it.
+			const moved =
+				clockBefore === undefined || clockLeft === undefined ? 0 : clockBefore - clockLeft
+			if (clock?.animate && moved)
+				animate(
+					clock,
+					[{ transform: `translateX(${moved}px)` }, { transform: 'none' }],
+					motionOptions(node, 'clock'),
+					'namzu-transcript-clock-slide',
+				)
 		},
 		dispose() {
 			settle()
@@ -1018,12 +1047,13 @@ export function useTranscriptPhaseMotion(
 	label: string | undefined,
 	enabled: boolean,
 	presence = false,
+	live = presence,
 ) {
 	const motion = useRef<ReturnType<typeof createTranscriptPhaseMotion> | null>(null)
 	useLayoutEffect(() => {
 		if (!ref.current) return
 		motion.current ??= createTranscriptPhaseMotion(ref.current, presence)
-		motion.current.update(label, enabled)
+		motion.current.update(label, enabled, live)
 	})
 	useLayoutEffect(
 		() => () => {
