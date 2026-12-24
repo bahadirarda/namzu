@@ -426,7 +426,8 @@ describe('the quiet stretch while a request is retried', () => {
 		expect(notice.what).toBe('OpenAI is limiting requests.')
 		expect(describeProviderWaitClock(notice, 0)).toBe('Retrying in 20s · attempt 2/10')
 		expect(describeProviderWaitClock(notice, 15_500)).toBe('Retrying in 5s · attempt 2/10')
-		expect(describeProviderWaitClock(notice, 65_000)).toBe('Retrying in 1s · attempt 2/10')
+		// Once the wait is over the next try is under way.
+		expect(describeProviderWaitClock(notice, 65_000)).toBe('Trying again · attempt 2/10')
 	})
 	it('keeps a long wait readable', () => {
 		const notice = describeProviderWait(

@@ -1,22 +1,44 @@
 /** The rules of the history tools are said once something has left the context, and not before. */
 
-import { type Message, createRuntimeContextMessage, createUserMessage } from '@namzu/sdk'
-import { expect, it } from 'vitest'
+import {
+	type Message,
+	createAssistantMessage,
+	createRuntimeContextMessage,
+	createUserMessage,
+} from '@namzu/sdk'
+import { describe, expect, it } from 'vitest'
 
+import { reminderKindOf } from '../frame.js'
 import { historyRulesReminders } from '../history.js'
 
-const rules = 'Use the history tools only for something no longer visible.'
-const whole: Message[] = [createUserMessage('go')]
-/** A message a compaction marked as having lost content. */
-const shed: Message[] = [{ ...createUserMessage('go'), contentShed: true } as Message]
+const rules = '## Conversation evidence'
+const compaction = (): Message =>
+	({
+		role: 'system',
+		content: 'summary',
+		source: { type: 'compaction-summary' },
+	}) as unknown as Message
 
-it('says nothing while everything is still in view', () => {
-	expect(historyRulesReminders({ messages: whole, rules })).toEqual([])
-})
+describe('the rules of the history tools', () => {
+	const whole = [createUserMessage('go'), createAssistantMessage('done')]
 
-it('says the rules once content has left the context, and only once while the note is there', () => {
-	const [note] = historyRulesReminders({ messages: shed, rules })
-	expect(note).toContain(rules)
-	const told = [...shed, createRuntimeContextMessage(note as string, 'reminder')]
-	expect(historyRulesReminders({ messages: told, rules })).toEqual([])
+	it('are not said while everything is still in view', () => {
+		expect(historyRulesReminders({ messages: whole, rules })).toEqual([])
+	})
+
+	it('are said once something has left the context, and not again while the note is there', () => {
+		const messages = [compaction(), ...whole]
+		const said = historyRulesReminders({ messages, rules })
+		expect(said).toHaveLength(1)
+		expect(said[0]).toContain(rules)
+
+		const note = createRuntimeContextMessage(said[0] ?? '', 'reminder')
+		expect(reminderKindOf(note)).toBe('history-rules')
+		expect(historyRulesReminders({ messages: [...messages, note], rules })).toEqual([])
+	})
+
+	it('are said for a message marked as having lost content, with no summary', () => {
+		const shed = [{ ...createUserMessage('go'), contentShed: true } as Message]
+		expect(historyRulesReminders({ messages: shed, rules })).toHaveLength(1)
+	})
 })

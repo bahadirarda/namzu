@@ -32,12 +32,14 @@ describe('which application a live voice input may reach', () => {
 		).toBe(false)
 	})
 
-	it('never types into a terminal, an editor, a remote desktop or a denied app', () => {
+	it('never types into a terminal, a remote desktop or a denied app; a code editor takes text', () => {
 		// Text held to the window a click went to follows the same rules: the window never widens them.
 		const bound = { ...text, window: { hwnd: 77, pid: 501, app: 'Terminal' } }
 		for (const input of [text, bound]) {
-			for (const app of ['Terminal', 'Visual Studio Code', 'Microsoft Remote Desktop', 'Notes'])
+			for (const app of ['Terminal', 'Microsoft Remote Desktop', 'Notes'])
 				expect(liveInputRefused(input, app, rules('act', ['Notes']))).toBe(true)
+			// The host holds the input back while the editor's own terminal has the keyboard.
+			expect(liveInputRefused(input, 'Visual Studio Code', rules('act', ['Notes']))).toBe(false)
 			expect(liveInputRefused(input, 'Notes', rules('act'))).toBe(false)
 		}
 	})

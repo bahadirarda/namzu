@@ -208,9 +208,9 @@ describe('bounded recalled source display', () => {
 		await tick()
 
 		const frame = harness.lastFrame() ?? ''
-		expect(frame).toContain('… history-line-16')
+		expect(frame).toContain('… history-line-14')
 		expect(frame).toContain('history-line-23')
-		expect(frame).not.toContain('history-line-15')
+		expect(frame).not.toContain('history-line-13')
 		expect(frame).not.toContain('history-line-00')
 	})
 })

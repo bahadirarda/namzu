@@ -87,6 +87,7 @@ async function terminal(options: { fast: boolean }) {
 	const activation = new SessionGoalActivation()
 	const slashCtx = {
 		cwd: '/workspace',
+		userCommands: [],
 		speedTiers: () => (options.fast ? ['fast'] : []),
 		speedTierRefusal: (tier: string) =>
 			options.fast ? undefined : `${tier} is not offered by this model.`,

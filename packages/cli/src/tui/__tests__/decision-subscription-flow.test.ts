@@ -22,7 +22,7 @@ describe('the place choice', () => {
 		expect(signedIn.options.slice(1)).toEqual([...DECISION_WHERE_OPTIONS])
 		expect(signedIn.values).toHaveLength(signedIn.options.length)
 		expect(signedIn.options[0]?.description).toContain(
-			'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+			'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 		)
 	})
 	it('reads the value back', () => {
@@ -37,7 +37,7 @@ describe('the offer', () => {
 			title: 'Use your ChatGPT plan for quick decisions?',
 			notice: 'Small calls, no extra key, no download.',
 			privacy:
-				'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+				'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 		})
 		expect(SUBSCRIPTION_OFFER_VALUES).toEqual(['yes', 'computer', 'later', 'never'])
 		expect(SUBSCRIPTION_OFFER_OPTIONS.map((o) => o.label)).toEqual([

@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { type SlashContext, runSlash } from '../slashCommands.js'
 
-const ctx = { cwd: '/tmp', jobs: () => [], compaction: null } as unknown as SlashContext
+const ctx = {
+	cwd: '/tmp',
+	jobs: () => [],
+	compaction: null,
+	userCommands: [],
+} as unknown as SlashContext
 
 describe('/restore', () => {
 	it('lists with no argument and restores a turn number', () => {

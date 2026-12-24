@@ -39,6 +39,7 @@ import {
 } from '../AgentExplorer.js'
 import { genericPresenter } from '../__fixtures__/generic-presenter.js'
 import { type AgentEvent, type AgentSession, type SessionScope, toAgentEvent } from '../agent.js'
+import { APPROVAL_SETTLE_MS } from '../consent-timing.js'
 import type { TuiContext } from '../types.js'
 import { lowerRuleRow } from './support/composer-rules.js'
 import { type Screen, renderToScreen } from './support/screen.js'
@@ -233,6 +234,8 @@ vi.mock('../../user-commands/store.js', async (importOriginal) => ({
 	discoverUserCommands: () => [],
 }))
 vi.mock('../../integrations/sessions/store.js', () => ({
+	// The log the list of prompts reads for messages replaced by an edit; none here.
+	readConversationRecords: async () => null,
 	// The /resume and /abandon paths ask for the parked turn first; none here.
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({
@@ -431,6 +434,7 @@ function agent(
 		...(input.completedAt !== undefined ? { completedAt: input.completedAt } : {}),
 		...(input.latestActivity ? { latestActivity: input.latestActivity } : {}),
 		...(input.replayed ? { replayed: true } : {}),
+		...(input.interrupted ? { interrupted: true } : {}),
 	}
 }
 
@@ -4407,8 +4411,8 @@ describe('viewing an agent', () => {
 		expect(stoppedChildren).toEqual([])
 	})
 
-	// Ctrl+C stops a running agent and always leaves the view.
-	it('stops a running agent with Ctrl+C and goes back to the conversation', async () => {
+	// Ctrl+C leaves the view and stops no agent.
+	it('goes back to the conversation with Ctrl+C and leaves a running agent running', async () => {
 		allowMessages()
 		stoppedChildren.length = 0
 		const screen = await viewSecond()
@@ -4418,7 +4422,7 @@ describe('viewing an agent', () => {
 			() => /^ *● main/mu.test(screen.viewport().join('\n')),
 			'Ctrl+C did not go back to the conversation',
 		)
-		expect(stoppedChildren).toEqual(['v2'])
+		expect(stoppedChildren).toEqual([])
 	})
 
 	it('goes back with Ctrl+C from an ended agent without stopping anything', async () => {
@@ -4522,7 +4526,7 @@ describe('background agents outlive the turn', () => {
 		expect(screen.viewport().join('\n')).not.toContain('Waiting for 1 background agent')
 	})
 
-	it('stops the background agents with the first Ctrl+C of an idle composer, and does not exit', async () => {
+	it('leaves the background agents running on the first Ctrl+C of an idle composer and says they would end', async () => {
 		stoppedChildren.length = 0
 		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 100, rows: 28 })
 		mounted = screen
@@ -4536,12 +4540,31 @@ describe('background agents outlive the turn', () => {
 		screen.press('\x03')
 		await waitUntil(
 			screen,
-			() => painted(screen).includes('All background agents stopped'),
-			'the stop was not announced',
+			() => /again to exit · 1 agent still running/u.test(painted(screen)),
+			'leaving did not say what it would end',
 		)
-		expect(stoppedChildren).toEqual(['bg-1'])
-		expect(painted(screen)).not.toContain('again to exit')
+		expect(stoppedChildren).toEqual([])
+		expect(painted(screen)).not.toContain('All background agents stopped')
 	})
+
+	/**
+	 * Answer a question that arrived by itself: a yes counts only after the settle
+	 * window, and every key pressed inside it starts the window again.
+	 */
+	async function answerAfterSettle(screen: Screen, key: string, answered: () => boolean) {
+		let pressedAt = Date.now()
+		await waitUntil(
+			screen,
+			() => {
+				if (!answered() && Date.now() - pressedAt > APPROVAL_SETTLE_MS) {
+					screen.press(key)
+					pressedAt = Date.now()
+				}
+				return answered()
+			},
+			'the answer never arrived',
+		)
+	}
 
 	it('asks the person when a background agent needs approval after its turn has ended', async () => {
 		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 100, rows: 28 })
@@ -4587,15 +4610,7 @@ describe('background agents outlive the turn', () => {
 		void answer?.then(() => {
 			decided = true
 		})
-		// A key inside the prompt's settle window decides nothing; keep answering.
-		await waitUntil(
-			screen,
-			() => {
-				if (!decided) screen.press('y')
-				return decided
-			},
-			'the answer never reached the agent',
-		)
+		await answerAfterSettle(screen, 'y', () => decided)
 		await expect(answer).resolves.toMatchObject({ kind: 'approve' })
 		expect(painted(screen)).not.toContain('Turn is no longer active')
 	})
@@ -4651,14 +4666,7 @@ describe('background agents outlive the turn', () => {
 		void answer?.then(() => {
 			decided = true
 		})
-		await waitUntil(
-			screen,
-			() => {
-				if (!decided) screen.press('y')
-				return decided
-			},
-			'the answer never reached the agent',
-		)
+		await answerAfterSettle(screen, 'y', () => decided)
 		await screen.waitForRender()
 		await screen.waitForRender()
 		// Nobody is working: the conversation is not parked on a running turn.
@@ -4733,14 +4741,7 @@ describe('background agents outlive the turn', () => {
 		void own?.then((d) => {
 			ownDecision = d.kind
 		})
-		await waitUntil(
-			screen,
-			() => {
-				if (lateDecision === undefined) screen.press('y')
-				return lateDecision !== undefined
-			},
-			'the answer never reached the late agent',
-		)
+		await answerAfterSettle(screen, 'y', () => lateDecision !== undefined)
 		expect(lateDecision).toBe('approve')
 		// The running turn's own prompt is still waiting for its own answer.
 		expect(ownDecision).toBeUndefined()
@@ -4761,7 +4762,7 @@ describe('background agents outlive the turn', () => {
 		release?.()
 	})
 
-	it('leaves one row for an idle Ctrl+C stop: no per-agent rows and no closing line', async () => {
+	it('leaves one row for an idle stop-all: no per-agent rows and no closing line', async () => {
 		stoppedChildren.length = 0
 		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 100, rows: 28 })
 		mounted = screen
@@ -4772,7 +4773,15 @@ describe('background agents outlive the turn', () => {
 			() => screen.viewport().join('\n').includes('Waiting for 1 background agent to finish'),
 			'the waiting line never appeared',
 		)
-		screen.press('\x03')
+		screen.press('\x18')
+		screen.press('\x0b')
+		await waitUntil(
+			screen,
+			() => painted(screen).includes('Press ctrl+x ctrl+k again to stop background agents'),
+			'the first press did not ask for a second',
+		)
+		screen.press('\x18')
+		screen.press('\x0b')
 		await waitUntil(
 			screen,
 			() => painted(screen).includes('All background agents stopped'),

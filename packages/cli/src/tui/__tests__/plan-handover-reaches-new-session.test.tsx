@@ -1,6 +1,6 @@
-import { mkdtemp } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Message, SessionId } from '@namzu/sdk'
 import { expect, it, vi } from 'vitest'
 
@@ -77,10 +77,14 @@ vi.mock('../agent.js', async (importOriginal) => {
 				if (messages[0]?.content === 'Plan the config migration') {
 					const sessions = await openSessions(options.cwd)
 					receiveFirst(turn)
+					// The card approves what the plan file says, so the file is there, as it is in use.
+					const planPath = sessions.paths.planFile({ sessionId: id })
+					await mkdir(dirname(planPath), { recursive: true })
+					await writeFile(planPath, 'Update src/config.ts without changing the format.')
 					const answer = await sendOptions?.onPlanExit?.(
 						{
 							plan: 'Update src/config.ts without changing the format.',
-							planPath: sessions.paths.planFile({ sessionId: id }),
+							planPath,
 							bypassAvailable: false,
 						},
 						sendOptions.signal,
@@ -129,14 +133,14 @@ it('starts the selected mode in a fresh conversation with the handover as its fi
 		screen.press('\r')
 		const source = await first
 		expect(source.mode).toBe('plan')
-		await waitForText(screen, 'Start a new session with this plan')
+		await waitForText(screen, 'Start a new conversation with this plan')
 		const row = screen
 			.viewport()
-			.find((line) => line.includes('Start a new session with this plan'))
-		const digit = row?.match(/(\d)\. Start a new session/)?.[1]
+			.find((line) => line.includes('Start a new conversation with this plan'))
+		const digit = row?.match(/(\d)\. Start a new conversation/)?.[1]
 		expect(digit).toBeDefined()
 		screen.press(digit ?? '')
-		await waitForText(screen, 'Permissions for the new session')
+		await waitForText(screen, 'Permissions for the new conversation')
 		const ask = screen.viewport().find((line) => line.includes('Ask before changes'))
 		const askDigit = ask?.match(/(\d)\. Ask before changes/)?.[1]
 		expect(askDigit).toBeDefined()

@@ -21,6 +21,7 @@ const operations = vi.hoisted(() => ({
 		pluginManager?: unknown
 		skillRegistry?: unknown
 		skills?: readonly { metadata?: { name?: string } }[]
+		reminders?: (context: never) => Promise<readonly string[] | undefined>
 	}>,
 	order: [] as string[],
 	releases: [] as Array<() => void>,
@@ -369,10 +370,16 @@ describe('AgentSession close owns its live work', () => {
 		// the same plugin registry: both resolve the plugin's skill.
 		expect(registryNames(resumeCall?.skillRegistry)).toEqual(registryNames(sendCall?.skillRegistry))
 		expect(registryNames(sendCall?.skillRegistry)).toContain('owner__settle')
-		// A send announces its skills in a reminder; a resumed turn has no
-		// reminder channel and keeps them in its system prompt.
+		// A new turn and a resumed one both announce their skills in a reminder.
 		expect(sendCall?.skills).toBeUndefined()
-		expect(resumeCall?.skills?.map((skill) => skill.metadata?.name)).toEqual(['owner__settle'])
+		expect(resumeCall?.skills).toBeUndefined()
+		const notes = await resumeCall?.reminders?.({
+			sessionId: 'e987235a-edbf-4a98-bff1-f27a58cd7862',
+			turnId: '0199a7c1-2d3e-7f40-8a51-b62c73d84e95',
+			iteration: 1,
+			messages: [createUserMessage('go')],
+		} as never)
+		expect(notes?.join('\n')).toContain('owner__settle')
 		const close = session.close()
 		expect(session.close()).toBe(close)
 		// No real 1000ms safety race: it competed with the same clock as the

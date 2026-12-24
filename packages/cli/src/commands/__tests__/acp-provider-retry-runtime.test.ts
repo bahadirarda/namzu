@@ -40,6 +40,7 @@ async function fixture({
 	pauseRecord,
 	browserHeadless,
 	sessionClosesTurns = true,
+	appOffers = [] as readonly string[],
 	reviewRequest = {
 		toolCalls: [{ id: 'write', name: 'write', input: {}, isDestructive: true }],
 	} as Record<string, unknown>,
@@ -51,6 +52,8 @@ async function fixture({
 	/** Gives the session a browser, with or without a window. */
 	browserHeadless?: boolean
 	sessionClosesTurns?: boolean
+	/** What the app named at `initialize`. */
+	appOffers?: readonly string[]
 	reviewRequest?: Record<string, unknown>
 } = {}) {
 	const f = await providerPaused(state, {
@@ -184,47 +187,50 @@ async function fixture({
 		createdAt: '',
 		updatedAt: '',
 	}
-	const runtime = createCliAcpRuntime(
-		{ config: {}, formatter: { name: 'text', print: () => {}, info: () => {}, error: () => {} } },
-		{
-			probe: async () => ({
-				preferences: {
-					version: 3,
-					providers: [{ id: 'zen', model: 'original-model' }],
-					subagents: { active: [] },
-				},
-				detected: [
-					{
-						entry: { id: 'zen', label: 'Zen', defaultModel: 'original-model' },
-						apiKey: 'synthetic',
+	const build = () =>
+		createCliAcpRuntime(
+			{ config: {}, formatter: { name: 'text', print: () => {}, info: () => {}, error: () => {} } },
+			{
+				probe: async () => ({
+					preferences: {
+						version: 3,
+						providers: [{ id: 'zen', model: 'original-model' }],
+						subagents: { active: [] },
 					},
-					{
-						entry: { id: 'other', label: 'Other', defaultModel: 'other-default' },
-						apiKey: 'synthetic',
-					},
-				],
-				needsRepickReason: null,
-			}),
-			createSession,
-			decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
-			resolveProjectContext: (ctx: unknown) => ctx,
-			resolveSession: async (sessionId: string) => ({ sessionId: asSessionId(sessionId) }),
-			openSessions: (cwd: string) => openSessions(cwd, { stateRoot: join(root, 'state') }),
-			...(ownedPal
-				? {
-						palBinding: async () => ({ pal, definition: pal, sessionId: f.sessionId }),
-						palRuntime: async () => ({
-							computer: () =>
-								computerReady
-									? { palId: pal.id, generation, environmentId, sandbox: { status: 'ready' } }
-									: null,
-							computerControl: () => ({ supported: true, mode: operator ? 'operator' : 'pal' }),
-							busy: () => busy,
-						}),
-					}
-				: {}),
-		} as unknown as AcpRuntimeDependencies,
-	)
+					detected: [
+						{
+							entry: { id: 'zen', label: 'Zen', defaultModel: 'original-model' },
+							apiKey: 'synthetic',
+						},
+						{
+							entry: { id: 'other', label: 'Other', defaultModel: 'other-default' },
+							apiKey: 'synthetic',
+						},
+					],
+					needsRepickReason: null,
+				}),
+				createSession,
+				decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
+				resolveProjectContext: (ctx: unknown) => ctx,
+				resolveSession: async (sessionId: string) => ({ sessionId: asSessionId(sessionId) }),
+				openSessions: (cwd: string) => openSessions(cwd, { stateRoot: join(root, 'state') }),
+				...(ownedPal
+					? {
+							palBinding: async () => ({ pal, definition: pal, sessionId: f.sessionId }),
+							palRuntime: async () => ({
+								computer: () =>
+									computerReady
+										? { palId: pal.id, generation, environmentId, sandbox: { status: 'ready' } }
+										: null,
+								computerControl: () => ({ supported: true, mode: operator ? 'operator' : 'pal' }),
+								busy: () => busy,
+							}),
+						}
+					: {}),
+			} as unknown as AcpRuntimeDependencies,
+			{ clientOffers: (name: string) => appOffers.includes(name) },
+		)
+	const runtime = build()
 	const ask = vi.fn(async () => ({ kind: 'reject' as const, feedback: 'Keep the human choice' }))
 	const onEvent = vi.fn()
 	const context = {
@@ -245,6 +251,9 @@ async function fixture({
 	return {
 		...f,
 		runtime,
+		/** Another engine over the same files, as after a restart. */
+		restart: () => build(),
+		context,
 		resume,
 		release,
 		send,
@@ -480,6 +489,55 @@ describe('CLI explicit provider retry composition', () => {
 			await f.runtime.close()
 		}
 	})
+	it('still offers Retry after the engine restarted, under the approval settings it began under', async () => {
+		const f = await fixture()
+		await f.pause({ permissionMode: 'plan', effort: 'high' })
+		await f.runtime.close()
+		const restarted = f.restart()
+		try {
+			// Nothing to choose again: the settings were kept beside the conversation.
+			expect(await restarted.providerRetryStatus!(f.sessionId, f.context.cwd)).toEqual({
+				retry: {
+					turnId: f.turnId,
+					checkpointId: f.checkpointId,
+					original: { provider: 'zen', model: 'original-model' },
+				},
+				closable: true,
+			})
+			f.finish()
+			await restarted.gateway.retry!({
+				...f.context,
+				turnId: f.turnId,
+				checkpointId: f.checkpointId,
+			})
+			expect(f.resume.mock.calls[0]?.[0]).toMatchObject({
+				turnId: f.turnId,
+				permissionMode: 'plan',
+				model: { provider: 'zen', model: 'original-model', effort: 'high' },
+				// And what the host set for that reply beyond the composer's settings.
+				typedInput: 'Original request',
+			})
+		} finally {
+			await restarted.close()
+		}
+	})
+	it.each([
+		{ app: 'keeps such a message', appOffers: ['namzu/retry-live-input'], offered: 'function' },
+		{ app: 'would lose it', appOffers: [], offered: 'undefined' },
+	])(
+		'reads a message written during a retried reply only for an app that $app',
+		async ({ appOffers, offered }) => {
+			const f = await fixture({ appOffers })
+			try {
+				await f.pause({ permissionMode: 'prompt' })
+				f.finish()
+				await f.retry()
+				expect(typeof f.resume.mock.calls[0]?.[0].inboundMessages).toBe(offered)
+			} finally {
+				await f.runtime.close()
+			}
+		},
+	)
 	it('keeps offering to close a provider-stopped turn after the model changed, even when it cannot be repeated', async () => {
 		const f = await fixture({ unresolved: true, limit: 1_000_000 })
 		try {

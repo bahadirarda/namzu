@@ -247,7 +247,7 @@ it('returns to help when an asynchronous goal menu is cancelled and ignores its 
 		'initial read did not finish',
 	)
 	await submit(harness, '/help')
-	await until(() => harness.lastFrame().includes('/settings'), 'help menu did not open')
+	await until(() => harness.lastFrame().includes('/config'), 'help menu did not open')
 	const entered = deferred()
 	const release = deferred()
 	const read = vi
@@ -265,17 +265,16 @@ it('returns to help when an asynchronous goal menu is cancelled and ignores its 
 	)
 	harness.stdin.write('\x1B')
 	await until(
-		() =>
-			harness.lastFrame().includes('/settings') && !harness.lastFrame().includes('Loading goal'),
+		() => harness.lastFrame().includes('/config') && !harness.lastFrame().includes('Loading goal'),
 		'Escape did not return from the loading goal menu to help',
 	)
 	expect(harness.lastFrame()).not.toContain('Loading goal')
-	expect(harness.lastFrame()).toContain('/settings')
+	expect(harness.lastFrame()).toContain('/config')
 	release.resolve()
 	await read.mock.results[0]?.value
 	await harness.screen.waitForRender()
 	expect(harness.lastFrame()).not.toContain('No goal set for this conversation.')
-	expect(harness.lastFrame()).toContain('/settings')
+	expect(harness.lastFrame()).toContain('/config')
 	expect(sends).toBe(0)
 })
 

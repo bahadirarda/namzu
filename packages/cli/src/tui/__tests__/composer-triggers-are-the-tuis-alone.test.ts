@@ -24,7 +24,9 @@ function sources(dir: string): string[] {
 	return out
 }
 
-const IMPORTS_TRIGGERS = /from '(?:\.\.?\/)+(?:tui\/)?triggers\/[a-z-]+\.js'/
+// `fold.js` is not the matcher: it only folds case and accents for a search.
+const IMPORTS_TRIGGERS = /from '(?:\.\.?\/)+(?:tui\/)?triggers\/(?!fold\.js')[a-z-]+\.js'/
+const IMPORTS_FOLD = /from '(?:\.\.?\/)+(?:tui\/)?triggers\/fold\.js'/
 
 describe('composer triggers belong to the TUI alone', () => {
 	it('only files under tui/ import the matcher', () => {
@@ -36,6 +38,14 @@ describe('composer triggers belong to the TUI alone', () => {
 		for (const file of importers) expect(file, file).toMatch(/^tui\//u)
 		expect(importers).toContain('tui/Composer.tsx')
 		expect(importers).toContain('tui/App.tsx')
+	})
+
+	it('outside tui/ the text folding is used by the conversation search alone', () => {
+		const outside = sources(SRC)
+			.filter((file) => IMPORTS_FOLD.test(readFileSync(file, 'utf8')))
+			.map((file) => relative(SRC, file).replaceAll('\\', '/'))
+			.filter((file) => !file.startsWith('tui/'))
+		expect(outside).toEqual(['integrations/sessions/search.ts'])
 	})
 
 	it('no headless, scheduled or delegated surface mentions it', () => {

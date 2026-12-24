@@ -22,7 +22,9 @@ interface Request {
 		readonly role: string
 		readonly content?: unknown
 	}[]
-	readonly tools: readonly { readonly function: { readonly name: string } }[]
+	readonly tools: readonly {
+		readonly function: { readonly name: string; readonly description?: string }
+	}[]
 }
 
 const preferences: Preferences = {
@@ -432,8 +434,8 @@ describe('explicit tool loading reaches the real session and query', () => {
 					'PROJECT_INSTRUCTION_MUST_REMAIN',
 					'SAVED_SUMMARY_MUST_REMAIN',
 					'## How you work',
-					'### Planning and delegating',
-					'## Plan mode',
+					// Plan mode is said by a note in the conversation, with no plan file here.
+					'Read and search, and change nothing',
 					'## Environment',
 					cwd,
 					'<deferred_tools>',
@@ -448,6 +450,10 @@ describe('explicit tool loading reaches the real session and query', () => {
 				expect(
 					JSON.stringify(first.messages.filter((message) => message.role === 'user')),
 				).toContain('CURATED_MEMORY_MUST_REMAIN')
+				// The advice on delegating arrives with the tool that delegates.
+				expect(
+					first.tools?.find((tool) => tool.function.name === 'Agent')?.function.description,
+				).toContain('Do small work or work with a known target yourself.')
 				// A send's runtime tools and activation never mutate the source registry.
 				expect(session.toolNames()).toEqual(initialSessionTools)
 			}

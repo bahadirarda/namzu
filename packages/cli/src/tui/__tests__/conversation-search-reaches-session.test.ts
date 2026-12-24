@@ -131,7 +131,8 @@ it('offers conversation search over the session log the host owns', async () => 
 	await send(session)
 	const offered = provider.requests[0]?.tools?.map((tool) => tool.function.name) ?? []
 	for (const tool of CONVERSATION_RETRIEVAL_TOOLS) expect(offered).toContain(tool)
-	expect(systemText(provider)).toContain(CONVERSATION_EVIDENCE_GUIDANCE)
+	// Their rules wait until something has left the context: `reminders/__tests__/history.test.ts`.
+	expect(systemText(provider)).not.toContain(CONVERSATION_EVIDENCE_GUIDANCE)
 })
 
 it('finds and reads an earlier answer in the session log a real turn wrote', async () => {

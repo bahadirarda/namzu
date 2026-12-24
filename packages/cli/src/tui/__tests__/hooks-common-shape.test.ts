@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { approveEntriesOnTrust, readFolderEntries } from '../../config/folder-entries.js'
 import { loadConfig, resetHookConfigProblems, takeConfigWarnings } from '../../config/load.js'
 import { describeHooksStatus } from '../../doctor/checks/hooks.js'
 import { readFolderGrants } from '../../integrations/trust/folder-grants.js'
@@ -31,7 +32,10 @@ beforeEach(() => {
 
 describe('/hooks and the doctor row for a hooks block in the common shape', () => {
 	it('/hooks shows the names each tool-event entry receives and what was not loaded', () => {
-		const config = loadConfig(folder())
+		// A folder's hooks are loaded once the person has approved them.
+		const dir = folder()
+		approveEntriesOnTrust(dir, readFolderEntries(dir))
+		const config = loadConfig(dir)
 		const text = renderHooks(config.hooks)
 		expect(text).toContain('guard.sh · matches Bash · tool names as written (Bash)')
 		expect(text).toContain('Not loaded: ')
@@ -82,9 +86,9 @@ describe('the trust prompt names a hook written in the common shape', () => {
 		const found = readFolderGrants(dir.cwd).hooks
 		expect(found).toEqual(
 			expect.arrayContaining([
-				{ event: 'PreToolUse', runs: 'guard.sh' },
-				{ event: 'ConfigChange', runs: 'idle.sh' },
-				{ event: 'pre_compact', runs: 'own.sh' },
+				expect.objectContaining({ event: 'PreToolUse', runs: 'guard.sh' }),
+				expect.objectContaining({ event: 'ConfigChange', runs: 'idle.sh' }),
+				expect.objectContaining({ event: 'pre_compact', runs: 'own.sh' }),
 			]),
 		)
 	})
@@ -106,7 +110,7 @@ describe('the trust prompt names a hook written in the common shape', () => {
 				},
 			}),
 		)
-		expect(readFolderGrants(cwd).hooks).toEqual([
+		expect(readFolderGrants(cwd).hooks).toMatchObject([
 			{ event: 'Stop', runs: 'POST https://h.example/x' },
 			{ event: 'Stop', runs: 'asks the model: ok?' },
 		])

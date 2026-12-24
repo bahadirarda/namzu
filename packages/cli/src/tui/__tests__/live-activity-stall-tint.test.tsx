@@ -1,8 +1,7 @@
 /**
- * The Working label turns red when the model has gone quiet, and goes back on
- * the next token. Rendered with motion on and a fake clock; the pure maths is
- * in stall-colour.test.ts, this proves it reaches the screen and where it is
- * switched off.
+ * The Working label stays in its own colour however long the model is silent:
+ * many models send nothing for minutes while they think. Rendered with motion
+ * on and a fake clock, in the terminal that could show a tint.
  */
 
 import { createRequire } from 'node:module'
@@ -69,18 +68,18 @@ async function quietFor(ms: number): Promise<void> {
 	await vi.advanceTimersByTimeAsync(FRAME_MS)
 }
 
-it('stays plain for the first ten silent seconds, then reddens, then resets on a token', async () => {
+it('stays Working and plain through minutes of silence', async () => {
 	const view = render(<LiveActivity activeTools={[]} working tokens={5} />)
 	try {
-		await quietFor(8_000)
-		expect(view.lastFrame() ?? '').not.toContain(RED)
-
-		await quietFor(22_000)
-		expect(view.lastFrame() ?? '', 'no token for 30 s, the label should be red').toContain(RED)
-
-		view.rerender(<LiveActivity activeTools={[]} working tokens={6} />)
-		await vi.advanceTimersByTimeAsync(FRAME_MS)
-		expect(view.lastFrame() ?? '', 'the next token clears the tint').not.toContain(RED)
+		for (const ms of [8_000, 22_000, 210_000]) {
+			await quietFor(ms)
+			const frame = view.lastFrame() ?? ''
+			// The fill moves through the word, so read it without the colour codes.
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: escape codes are what is taken out.
+			expect(frame.replace(/\u001b\[[0-9;]*m/gu, '')).toContain('Working')
+			expect(frame).not.toContain(RED)
+			expect(frame).not.toContain('no reply')
+		}
 	} finally {
 		view.unmount()
 	}
