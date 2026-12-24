@@ -1794,8 +1794,8 @@ export class IterationOrchestrator {
 							)
 							if (!this.stepCannotChange) this.forceActionNextStep = true
 							this.observeStall(response, [])
-							// As after the request to go on below: a pause keeps what was asked.
-							await this.ctx.checkpointMgr.create(recorder, iterationNum)
+							// A pause on the next request keeps what was asked.
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2108,7 +2108,7 @@ export class IterationOrchestrator {
 							recorder.pushMessage(
 								createRuntimeContextMessage(REASONING_ONLY_MESSAGE, 'progress-nudge'),
 							)
-							await this.ctx.checkpointMgr.create(recorder, iterationNum)
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2219,7 +2219,7 @@ export class IterationOrchestrator {
 							})
 							recorder.pushMessage(createRuntimeContextMessage(auditReminder, 'progress-nudge'))
 							// A pause on the next request resumes with the answer and what was asked.
-							await this.ctx.checkpointMgr.create(recorder, iterationNum)
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							continue
 						}
 						const endNote =
@@ -2228,7 +2228,7 @@ export class IterationOrchestrator {
 								: undefined
 						if (endNote !== undefined) {
 							recorder.pushMessage(createRuntimeContextMessage(endNote, 'progress-nudge'))
-							await this.ctx.checkpointMgr.create(recorder, iterationNum)
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							continue
 						}
 						if (!forceFinalize && closingStopReason === undefined) {
@@ -2293,7 +2293,7 @@ export class IterationOrchestrator {
 					this.observeAudit(response, reviewOutcome.results)
 					await this.outcomeObserve(iterationNum, response, reviewOutcome.results)
 					// The batch's own checkpoint does not hold a nudge added after it.
-					if (nudged) await this.ctx.checkpointMgr.create(recorder, iterationNum)
+					if (nudged) await this.ctx.checkpointMgr.mark?.(recorder)
 
 					if (reviewOutcome.decision === 'stop') {
 						return

@@ -22,7 +22,13 @@ import {
 import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../../provider/idle-timeout.js'
 import { showsWait, withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
-import { resolveAttachments } from '../../store/attachment/index.js'
+import {
+	AttachmentMediaTypeMismatchError,
+	AttachmentNotFoundError,
+	NoAttachmentStoreError,
+	isStoredAttachment,
+	resolveAttachments,
+} from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
 import {
 	blockerOfReplacement,
@@ -38,13 +44,14 @@ import { NamzuError } from '../../types/errors/index.js'
 import { autoApproveHandler } from '../../types/hitl/index.js'
 import type { SessionApprovalPolicy } from '../../types/hitl/policy.js'
 import type { CheckpointId, MessageId, PlanId, TurnId } from '../../types/ids/index.js'
-import type { Message, UserMessage } from '../../types/message/index.js'
+import type { Message, MessageAttachment, UserMessage } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { TurnConfig } from '../../types/session/index.js'
 import type { SessionRecord } from '../../types/session/records.js'
 import type { TurnState } from '../../types/session/turn-state.js'
 import { TurnInProgressError } from '../../types/session/turn.js'
+import { StaleTopicStateError } from '../../types/topic/state.js'
 import type { ModelPricing } from '../../utils/cost.js'
 import { toErrorMessage } from '../../utils/error.js'
 import { generateCheckpointId, generateTurnId } from '../../utils/id.js'
@@ -682,9 +689,17 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		const seeded: Message[] = queuedForThisRun.length > 0 ? [...queuedForThisRun, ...input] : input
 		// A turn that cannot start hands the queued messages back, ahead of what was
 		// queued since: they are still to be sent, in the order they were written.
-		const requeue = async (): Promise<void> => {
+		// A message whose stored attachment can never be read is left out: it would
+		// stop every turn after this one.
+		const requeue = async (unreadable?: string): Promise<void> => {
 			const store = params.topicStateStore
-			if (!store || queuedForThisRun.length === 0) return
+			const again = queuedForThisRun.filter(
+				(message) =>
+					!(message as { attachments?: readonly MessageAttachment[] }).attachments?.some(
+						(attachment) => isStoredAttachment(attachment) && attachment.ref === unreadable,
+					),
+			)
+			if (!store || again.length === 0) return
 			// A write that loses to another one reads the queue again.
 			for (let attempt = 1; ; attempt++) {
 				try {
@@ -692,12 +707,13 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 					await store.setQueuedMessages(
 						params.topicId,
 						params.tenantId,
-						[...queuedForThisRun, ...(state?.queuedMessages ?? [])],
+						[...again, ...(state?.queuedMessages ?? [])],
 						{ revision: state?.revision ?? 0 },
 					)
 					return
 				} catch (error) {
-					if (attempt < 5) continue
+					// Only a refused write is sent again: any other may have landed.
+					if (error instanceof StaleTopicStateError && attempt < 5) continue
 					log.warn('Could not put the queued messages back', {
 						'namzu.topic.id': params.topicId,
 						'namzu.error.message': toErrorMessage(error),
@@ -723,7 +739,13 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			// let its normal terminal path classify/persist a cancelled turn. Every
 			// other store failure remains a pre-turn refusal.
 			if (!params.signal?.aborted || error !== params.signal.reason) {
-				await requeue()
+				await requeue(
+					error instanceof AttachmentNotFoundError ||
+						error instanceof NoAttachmentStoreError ||
+						error instanceof AttachmentMediaTypeMismatchError
+						? error.details.ref
+						: undefined,
+				)
 				throw error
 			}
 			resolvedInitialMessages = [...seeded]

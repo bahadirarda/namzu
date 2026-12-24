@@ -1023,30 +1023,29 @@ export class TurnRecorder {
 					// The reference is a convenience of the reader; the turn does not depend on it.
 				}
 			}
-			// What a later process reads to go on with the turn. A write that fails must not
-			// leave the turn open without its prompt.
-			const notes = [
-				...(draft.approvalPolicyName
-					? [{ type: 'turn_approval_policy_recorded' as const, name: draft.approvalPolicyName }]
-					: []),
-				...[...(draft.hookContext ?? [])].map(([event, texts]) => ({
-					type: 'turn_hook_context_recorded' as const,
-					event,
-					texts: [...texts],
-				})),
-			]
-			for (const note of notes) {
-				const record = { ...note, turnId: this.turnId, ignorable: true as const }
-				try {
-					await this.#append(record).catch(() => this.#append(record))
-				} catch {
-					// As with the reference above, the turn does not depend on it.
-				}
-			}
 			return begun
 		})
 		this.#phase = 'active'
 		this.#syncMessages()
+		// What a later process reads to go on with the turn, written after its prompt. A turn
+		// that cannot record it fails here, before anything that could leave it paused.
+		const notes = [
+			...(draft.approvalPolicyName
+				? [{ type: 'turn_approval_policy_recorded' as const, name: draft.approvalPolicyName }]
+				: []),
+			...[...(draft.hookContext ?? [])].map(([event, texts]) => ({
+				type: 'turn_hook_context_recorded' as const,
+				event,
+				texts: [...texts],
+			})),
+		]
+		if (notes.length > 0)
+			await this.#enqueue(async () => {
+				for (const note of notes) {
+					const record = { ...note, turnId: this.turnId, ignorable: true as const }
+					await this.#append(record).catch(() => this.#append(record))
+				}
+			})
 		return entry
 	}
 

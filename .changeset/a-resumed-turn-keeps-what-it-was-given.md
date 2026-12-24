@@ -14,9 +14,9 @@
 A turn that is resumed, or that goes on from a cut reply, now keeps what it had:
 
 - Changed project instructions are read and input guardrails see them. Guardrails also see a queued message when an approved tool call is waiting, and a turn they refuse no longer leaves its approval pending.
-- A queued message whose turn cannot start stays queued, and its stored attachments reach the model.
+- A queued message whose turn cannot start stays queued, and its stored attachments reach the model. One whose stored attachment can never be read is dropped, so that it does not stop the turns after it.
 - Time spent, failed requests included, and the auto-continue and Stop-hook limits carry over.
 - A title or summary request to a model without a price no longer stops it under a cost limit.
 - A pause after a completion check or a nudge resumes with the answer and the request. A finished worker's result delivered before the pause is still there. Resuming after a tool call no longer records a shortening that did not happen.
 
-New: the session log gains two ignorable records, `turn_hook_context_recorded` and `turn_approval_policy_recorded` (`TurnHookContextRecordedRecordSchema`, `TurnApprovalPolicyRecordedRecordSchema`). `TurnRecorder.awaitRestored` and `trailingTurnContext`, `CheckpointManager.carryElapsed`, `SessionTokenBudget.uncostedDescendantTokens` and `hookContext` on a turn's begin draft are new too. Logs without the records read as before.
+New: the session log gains two ignorable records, `turn_hook_context_recorded` and `turn_approval_policy_recorded` (`TurnHookContextRecordedRecordSchema`, `TurnApprovalPolicyRecordedRecordSchema`). `TurnRecorder.awaitRestored` and `trailingTurnContext`, `CheckpointManager.carryElapsed`, `mark` and `createAtMark`, `SessionTokenBudget.uncostedDescendantTokens` and `hookContext` on a turn's begin draft are new too. Logs without the records read as before.

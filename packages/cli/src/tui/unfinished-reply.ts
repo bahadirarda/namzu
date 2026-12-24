@@ -107,9 +107,13 @@ export async function askedOf(
 ): Promise<Message | undefined> {
 	const log = DiskSessionLog.at(sessions.paths, { sessionId })
 	// A long message's record holds a preview; its words and pasted ranges are in the spill.
+	// A spill that cannot be read leaves the preview: an older, replaced message may have lost it.
 	const wholeOf = async (record: Extract<SessionRecord, { type: 'message' }>): Promise<Message> =>
 		record.spill
-			? (JSON.parse(await log.readSpill(record.spill)) as Message)
+			? await log
+					.readSpill(record.spill)
+					.then((body) => JSON.parse(body) as Message)
+					.catch(() => record.content as Message)
 			: (record.content as Message)
 	let wanted = turnId
 	for (;;) {

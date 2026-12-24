@@ -8834,7 +8834,14 @@ export async function createAgentSession(
 			const jobTools = continuation?.asScheduledRun?.tools
 			if (turnWithheld.size > 0 || jobTools) {
 				runToolsets = runToolsets.map((ts) => filtered(ts, (tool) => !turnWithheld.has(tool.name)))
-				if (jobTools) runToolsets = [...runToolsets, toolset('schedule-self', jobTools)]
+				// The job's own tool is held to the tool lists this terminal and turn were given.
+				const offered = jobTools?.filter(
+					(tool) =>
+						!withheldTools.has(tool.name) &&
+						toolOnOffer(options.onlyTools, tool.name) &&
+						toolOnOffer(turnOnlyTools, tool.name),
+				)
+				if (offered) runToolsets = [...runToolsets, toolset('schedule-self', offered)]
 				runManager = new ToolManager({
 					toolsets: runToolsets,
 					...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),

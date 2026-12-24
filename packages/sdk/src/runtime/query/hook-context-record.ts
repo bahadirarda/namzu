@@ -44,19 +44,19 @@ export function bringsAMessage(
 
 /**
  * What the hooks of `turnId` added to it, by hook; without `turnId`, of the
- * last turn the log began. `prompt` is the text that turn began with.
+ * last turn the log began. `readPrompt` reads the text that turn began with.
  */
 export async function readRecordedHookContext(
 	log: SessionLog,
 	turnId?: TurnId,
 ): Promise<{
 	readonly texts: ReadonlyMap<HookContextEvent, readonly string[]>
-	readonly prompt: string | undefined
+	readonly readPrompt: () => Promise<string | undefined>
 }> {
 	const texts = new Map<HookContextEvent, readonly string[]>()
 	let latest = turnId
 	let promptId: string | undefined
-	let prompt: string | undefined
+	let prompt: MessageRecord | undefined
 	for await (const { record } of log.read({ mode: 'tolerant' })) {
 		if (record.type === 'turn_started') {
 			const started = record as unknown as {
@@ -70,16 +70,19 @@ export async function readRecordedHookContext(
 			if (started.turnId === latest) promptId = started.userMessageId
 		} else if (record.type === 'message') {
 			const message = record as MessageRecord
-			if (message.messageId !== promptId) continue
-			// A long prompt's record holds a preview; the words are in the spill.
-			const content = (
-				message.spill ? JSON.parse(await log.readSpill(message.spill)) : message.content
-			) as Message
-			if (typeof content.content === 'string') prompt = content.content
+			if (message.messageId === promptId) prompt = message
 		} else if (record.type === 'turn_hook_context_recorded') {
 			const recorded = record as TurnHookContextRecordedRecord
 			if (recorded.turnId === latest) texts.set(recorded.event, recorded.texts)
 		}
 	}
-	return { texts, prompt }
+	const readPrompt = async (): Promise<string | undefined> => {
+		if (!prompt) return undefined
+		// A long prompt's record holds a preview; the words are in the spill.
+		const content = (
+			prompt.spill ? JSON.parse(await log.readSpill(prompt.spill)) : prompt.content
+		) as Message
+		return typeof content.content === 'string' ? content.content : undefined
+	}
+	return { texts, readPrompt }
 }
