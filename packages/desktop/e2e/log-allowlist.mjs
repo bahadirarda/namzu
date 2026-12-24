@@ -9,6 +9,13 @@
 export const ALLOWED = [
 	{
 		source: "main",
+		pattern:
+			/ERROR:(sandbox\/mac\/system_services\.cc:\d+\] SetApplicationIsDaemon:|base\/process\/process_mac\.cc:\d+\] task_policy_set TASK_(SUPPRESSION|CATEGORY)_POLICY:)/,
+		reason:
+			"A flow on a Mac runs the app as an agent application inside a system sandbox (mac-quiet.mjs); Chromium's processes then cannot mark themselves or set their priority, and say so. Environment of the run, not the app.",
+	},
+	{
+		source: "main",
 		pattern: /ERROR:third_party\/crashpad\/crashpad\/util\/file\/file_io_posix\.cc:\d+\] open \/sys\/devices\/system\/cpu\/cpu\d+\/cpufreq\/scaling_(cur|max)_freq: No such file or directory/,
 		reason:
 			"The crash reporter's handler reads the processor frequency files when it starts; a virtual machine or container has no cpufreq folder, so it logs the failed open once per start. Environment noise, not the app.",
