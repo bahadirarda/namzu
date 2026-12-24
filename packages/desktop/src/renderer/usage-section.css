@@ -282,7 +282,7 @@
 .usage-reading .limits-bar > span {
 	display: block;
 	block-size: 100%;
-	border-radius: inherit;
+	border-radius: var(--radius-pill);
 	background: var(--usage-fill);
 }
 .usage-rows .usage-reading:where(:not(:has(.limits-bar))) {
@@ -419,8 +419,8 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.usage-accounts-loading,
-	.usage-loading {
+	:root:not([data-motion="full"]) .usage-accounts-loading,
+	:root:not([data-motion="full"]) .usage-loading {
 		animation: var(--placeholder-reveal-still);
 	}
 }

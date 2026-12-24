@@ -195,7 +195,7 @@
 }
 /* A thread that finished since the person last looked. */
 .thread-row[data-unread] .thread-row-title {
-	font-weight: 700;
+	font-weight: var(--weight-strong);
 }
 .thread-row[data-unread] .thread-row-dot {
 	background: var(--primary);

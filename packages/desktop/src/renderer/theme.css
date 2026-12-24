@@ -459,6 +459,8 @@
 	--radius-chip: 6px;
 	--radius-card: 12px;
 	--radius-panel: 16px;
+	/* The Computer Use bar's field: its close mark sits on this corner. */
+	--radius-bar: 18px;
 	--radius-composer: var(--frame-input-radius);
 	--radius-pill: 999px;
 	/* Layers: named tiers, lowest to highest. A tooltip and a toast must read over a dialog, so

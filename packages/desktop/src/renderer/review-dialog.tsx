@@ -188,7 +188,7 @@ export function ReviewDialog({
 										<Radio.Root
 											value={item.kind}
 											disabled={busy}
-											className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input outline-none focus-visible:ring-2 focus-visible:ring-foreground/30 data-[checked]:border-foreground"
+											className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input outline-none focus-visible:bg-[var(--focus-tint)] data-[checked]:border-foreground"
 										>
 											<Radio.Indicator className="size-2 rounded-full bg-foreground" />
 										</Radio.Root>

@@ -98,7 +98,7 @@
 /* The field has a fixed corner, and the close mark's centre sits on it at 45 degrees, 5 px in from
    the box at any height. */
 .control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill {
-	border-radius: 18px;
+	border-radius: var(--radius-bar);
 }
 /* With voice on the pill holds its two controls beside the words, and more beside a draft. */
 .control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill:has(.control-stop) {
