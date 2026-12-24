@@ -512,7 +512,11 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 	const tab = state?.tabs.find((candidate) => candidate.id === state.active)
 	const page = useRef<HTMLDivElement>(null)
 	const input = useRef<HTMLInputElement>(null)
-	const [draft, setDraft] = useState<string>()
+	// What is being typed belongs to the tab it was typed for: another tab shows its own address.
+	const [typed, setTyped] = useState<{ tabId: string | undefined; text: string }>()
+	const draft = typed && typed.tabId === tab?.id ? typed.text : undefined
+	const setDraft = (text: string | undefined) =>
+		setTyped(text === undefined ? undefined : { tabId: tab?.id, text })
 	const act = browser?.act
 	const find = useBrowserFind(tab, act)
 	const [sizing, setSizing] = useState<string>()
@@ -600,6 +604,9 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 					onBlur={() => setDraft(undefined)}
 					onKeyDown={(event) => {
 						if (event.key === 'Escape') {
+							// The window's own Escape would answer a waiting question or stop the reply.
+							event.preventDefault()
+							event.stopPropagation()
 							setDraft(undefined)
 							event.currentTarget.blur()
 						} else if (event.key === 'Enter' && draft !== undefined) {
