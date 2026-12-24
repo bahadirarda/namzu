@@ -265,6 +265,8 @@
 	--turn-plan-gap: 20px;
 	--turn-plan-pad: 16px;
 	--turn-plan-radius: 12px;
+	/* The card of an answered question. */
+	--turn-answer-radius: 14px;
 	--turn-plan-pitch: 28px;
 	--turn-plan-mark: 16px;
 	--turn-plan-mark-gap: 8px;

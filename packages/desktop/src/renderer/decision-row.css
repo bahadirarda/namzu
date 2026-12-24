@@ -28,7 +28,7 @@
 	margin: var(--turn-paragraph-gap) 0;
 	padding: 12px 6px;
 	border: 1px solid var(--turn-edge);
-	border-radius: 14px;
+	border-radius: var(--turn-answer-radius);
 	overflow-wrap: anywhere;
 }
 /* A card that opens the reply takes the person's message gap and none of its own. */
@@ -76,7 +76,7 @@
 	gap: 8px;
 	min-height: 44px;
 	padding-block: 6px;
-	border-radius: 12px;
+	border-radius: var(--radius-card);
 	background: var(--ask-fill);
 }
 .decision-choice > svg {

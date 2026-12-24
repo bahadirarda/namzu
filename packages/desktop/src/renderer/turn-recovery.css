@@ -23,7 +23,7 @@
 	margin-top: 12px;
 	padding: 16px;
 	border: 1px solid var(--turn-edge);
-	border-radius: 12px;
+	border-radius: var(--radius-card);
 }
 .turn-recovery[data-card] .turn-recovery-text {
 	color: var(--muted-foreground);

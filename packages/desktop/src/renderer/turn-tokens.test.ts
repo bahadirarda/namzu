@@ -109,6 +109,7 @@ const EXPECTED: Record<string, string> = {
 	'--turn-plan-gap': '20px',
 	'--turn-plan-pad': '16px',
 	'--turn-plan-radius': '12px',
+	'--turn-answer-radius': '14px',
 	'--turn-plan-pitch': '28px',
 	'--turn-plan-mark': '16px',
 	'--turn-plan-mark-gap': '8px',
@@ -355,6 +356,7 @@ const READS: [string, string, string, string][] = [
 	],
 	['plan-row.css', '.plan-box', 'padding', '--turn-plan-pad'],
 	['plan-row.css', '.plan-box', 'border-radius', '--turn-plan-radius'],
+	['decision-row.css', '.decision-card', 'border-radius', '--turn-answer-radius'],
 	['plan-row.css', '.plan-box', 'margin', '--turn-plan-gap'],
 	['plan-row.css', '.plan-box-steps > li', 'height', '--turn-plan-pitch'],
 	['plan-row.css', '.plan-box-steps > li', 'gap', '--turn-plan-mark-gap'],
@@ -448,5 +450,17 @@ describe('the rules that place the turn', () => {
 			true,
 		)
 		expect(mark.filter((d) => /primary|accent|lime/.test(d.value))).toEqual([])
+	})
+})
+
+describe('the work line in a narrow pane', () => {
+	it('wraps the sentence before it squeezes what failed', () => {
+		const flags = (prop: string) =>
+			all.find(
+				(d) =>
+					d.file === 'turn-outcome-line.css' && d.selector === '.activity-flags' && d.prop === prop,
+			)?.value
+		expect(flags('flex')).toBe('none')
+		expect(flags('max-width')).toBe('50%')
 	})
 })
