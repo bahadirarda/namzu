@@ -16720,7 +16720,11 @@ export class Operator {
 	 * engine: what wakes one is something the person does.
 	 */
 	async listAgents(sessionId: string) {
-		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
+		// The window polls this: a poll that outlives the quit, or a conversation on an engine that
+		// has no agents, is an answer to give and not a fault to log each time.
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		if (!this.agentSupport(sessionId))
+			throw new ExpectedHostAnswer('Delegated work is unavailable.')
 		const session = this.session(sessionId)
 		if (session.client.isSleeping?.())
 			return this.agentReadings.get(session) ?? { live: [], asleep: true as const }
@@ -16771,6 +16775,8 @@ export class Operator {
 		return this.options.threadMarks ?? this.ownThreadMarks
 	}
 	threadMarks(projectId: unknown): ThreadMarks {
+		// The window reads this with its poll, so it can still ask while the app is quitting.
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (typeof projectId !== 'string' || !this.projects.has(projectId))
 			throw new Error('Unknown project.')
 		return this.marks().view(projectId)
