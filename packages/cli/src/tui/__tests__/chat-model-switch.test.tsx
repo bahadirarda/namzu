@@ -419,24 +419,6 @@ it('reuses an accepted request instead of resolving and reserving the same switc
 	expect(closeOld).toHaveBeenCalledTimes(1)
 })
 
-it('previews and applies a standalone Turkish model intent without a model turn', async () => {
-	describe = async () => ({ kind: 'ok', models: [{ id: 'claude-opus-5', name: 'Opus 5' }] })
-	const screen = await open()
-	const saved = readFileSync(preferencesPath(home), 'utf8')
-	await press(screen, 'modeli opus-5 yapar mısın')
-	expect(screen.viewport().join('\n')).toContain('Model: opus-5 · requested')
-	await press(screen, '\r')
-	await until(screen, () => constructed.length === 2, 'Host did not select model')
-	await until(
-		screen,
-		() => screen.viewport().join('\n').includes('Set model to claude-opus-5 for this conversation'),
-		'Host did not confirm model',
-	)
-	expect(sent).toHaveLength(0)
-	expect(constructed[1]?.prefs.providers[0]?.model).toBe('claude-opus-5')
-	expect(readFileSync(preferencesPath(home), 'utf8')).toBe(saved)
-})
-
 it('keeps ambiguous host requests out of the model and leaves the active selection intact', async () => {
 	describe = async () => ({
 		kind: 'ok',
@@ -744,17 +726,22 @@ it('accepts hypermode on a model that publishes no effort menu without saying an
 	expect(sent[0]?.options?.hypermode).toBe(true)
 })
 
-it('routes the original spaced Turkish Luna request directly to the host', async () => {
-	const screen = await open()
-	await submit(screen, 'gpt-5.6 lunaya geçer misin')
-	await until(
-		screen,
-		() => screen.viewport().join('\n').includes(`Set model to ${NEXT} for this conversation`),
-		'Turkish Luna request did not select the catalogue model',
-	)
-	expect(sent).toHaveLength(0)
-	expect(constructed[1]?.prefs.providers[0]?.model).toBe(NEXT)
-})
+it.each(['modeli opus-5 yapar mısın', 'gpt-5.6 lunaya geçer misin'])(
+	'sends a sentence that asks for another model to the model as written: %s',
+	async (sentence) => {
+		// A model that answers and asks for no switch.
+		sendOld = async function* () {
+			yield { kind: 'done', stopReason: 'end_turn' }
+		}
+		const screen = await open()
+		await submit(screen, sentence)
+		await until(screen, () => sent.length === 1, 'The sentence was not sent')
+		// Only `/model` switches the model.
+		expect(sent[0]?.messages.at(-1)?.content).toBe(sentence)
+		expect(constructed).toHaveLength(1)
+		expect(screen.viewport().join('\n')).not.toContain('for this conversation')
+	},
+)
 
 it.each([false, true])(
 	'announces instruction files only when the model switch changes the set (changed=%s)',
