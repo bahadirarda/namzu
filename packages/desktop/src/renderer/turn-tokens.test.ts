@@ -188,6 +188,12 @@ const READS: [string, string, string, string][] = [
 	['transcript-rhythm.css', PROSE, 'margin-inline-start', '--turn-prose-inset'],
 	['transcript-rhythm.css', PROSE, 'padding-inline-end', '--turn-prose-stop'],
 	['transcript-motion.css', ROWS, 'padding-inline-start', '--turn-prose-inset'],
+	[
+		'markdown-table.css',
+		'.normal-transcript .message.assistant .message-body:not(.activity-block *) > .chat-markdown > .chat-markdown-table',
+		'margin-inline-start',
+		'--turn-prose-inset',
+	],
 	['transcript-rhythm.css', `${HEADING} h1`, 'margin-block', '--turn-heading-1-before'],
 	['transcript-rhythm.css', `${HEADING} h2`, 'margin-block', '--turn-heading-2-before'],
 	['transcript-rhythm.css', `${HEADING} h3`, 'margin-block', '--turn-heading-3-before'],
@@ -386,6 +392,24 @@ describe('the rules that place the turn', () => {
 		expect(rule(`${HEADING} h1`, 'font-size')).toBe('var(--text-heading)')
 		expect(rule(`${HEADING} h1`, 'line-height')).toBe('var(--leading-heading)')
 		expect(rule(`${HEADING} :is(h1, h2, h3, h4, h5, h6) + *`, 'margin-top')).toBe('0')
+	})
+
+	it('draws a reply’s table flat, and leaves every other table framed', () => {
+		const rule = (selector: string, prop: string) =>
+			all.find((d) => d.file === 'markdown-table.css' && d.selector === selector && d.prop === prop)
+				?.value
+		const reply = '.normal-transcript .message.assistant .chat-markdown'
+		expect(rule(`${reply} .table-scroll`, 'border')).toBe('0')
+		expect(rule(`${reply} table`, 'font-size')).toBe('var(--text-reading)')
+		expect(rule(`${reply} :is(th, td)`, 'min-width')).toBe('6rem')
+		expect(rule(`${reply} thead th`, 'border-bottom-color')).toBe('var(--border)')
+		const frame = all.find(
+			(d) =>
+				d.file === 'style.css' &&
+				d.selector === '.chat-markdown .table-scroll' &&
+				d.prop === 'border',
+		)
+		expect(frame?.value).toBe('1px solid var(--border)')
 	})
 
 	it('marks each level of a nested list its own way', () => {
