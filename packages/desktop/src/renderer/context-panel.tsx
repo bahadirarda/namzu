@@ -13,6 +13,8 @@ import type { AutoCompactChoice, ContextDetail, ContextReport } from '../shared/
 import type { ThreadUsage } from '../shared/projection.js'
 import {
 	type PanelItem,
+	type PanelList,
+	type PanelListId,
 	type PanelModel,
 	type PanelRow,
 	type PanelSetting,
@@ -74,8 +76,14 @@ function Row({
 	row,
 	groupStart,
 	groupHint,
-}: { row: PanelRow; groupStart?: boolean; groupHint?: string }) {
-	const [open, setOpen] = useState(false)
+	onOpen,
+}: {
+	row: PanelRow
+	groupStart?: boolean
+	groupHint?: string
+	/** Opens the folded list this row names. */
+	onOpen?: (id: PanelListId) => void
+}) {
 	const body = (
 		<>
 			<span
@@ -84,75 +92,123 @@ function Row({
 				style={row.slot ? { background: `var(--context-c${row.slot})` } : undefined}
 				aria-hidden="true"
 			/>
-			<span className="context-panel-name">{row.name}</span>
+			<span className="context-panel-name">
+				<span className="context-panel-word">{row.name}</span>
+			</span>
 			<span className="context-panel-size">{row.size}</span>
 			<span className="context-panel-share">{row.share}</span>
 		</>
 	)
+	const { opens } = row
+	if (opens && onOpen)
+		return (
+			<button
+				type="button"
+				className="context-panel-row context-panel-row-jump"
+				title={row.title}
+				data-group-start={groupStart || undefined}
+				onClick={() => onOpen(opens)}
+			>
+				{body}
+			</button>
+		)
 	return (
-		<>
-			{row.items ? (
-				<button
-					type="button"
-					className="context-panel-row context-panel-row-open"
-					title={row.title}
-					data-group-start={groupStart || undefined}
-					aria-expanded={open}
-					onClick={() => setOpen(!open)}
-				>
-					{body}
-				</button>
-			) : (
-				<div
-					className="context-panel-row"
-					data-kind={row.id === 'buffer' ? 'reserve' : row.id === 'free' ? 'free' : undefined}
-					data-group-start={groupStart || undefined}
-					title={groupHint ? `${groupHint} ${row.title}` : row.title}
-				>
-					{body}
-				</div>
-			)}
-			{row.items && open ? <Items items={row.items} /> : null}
-		</>
+		<div
+			className="context-panel-row"
+			data-kind={row.id === 'buffer' ? 'reserve' : row.id === 'free' ? 'free' : undefined}
+			data-group-start={groupStart || undefined}
+			title={groupHint ? `${groupHint} ${row.title}` : row.title}
+		>
+			{body}
+		</div>
 	)
 }
 
-function Servers({ servers }: { servers: NonNullable<PanelModel['servers']> }) {
+function Chevron({ open }: { open: boolean }) {
+	return open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronRightIcon aria-hidden="true" />
+}
+
+function Server({ server }: { server: NonNullable<PanelList['servers']>[number] }) {
 	const [open, setOpen] = useState(false)
-	const [openServer, setOpenServer] = useState<string>()
 	return (
-		<div className="context-panel-servers">
+		<div className="context-panel-server">
 			<button
 				type="button"
-				className="context-panel-group"
+				className="context-panel-row context-panel-row-server"
 				aria-expanded={open}
 				onClick={() => setOpen(!open)}
 			>
-				{open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronRightIcon aria-hidden="true" />}
-				<span className="context-panel-group-name">Connectors</span>
-				<span className="context-panel-group-count">{servers.total}</span>
+				<Chevron open={open} />
+				<span className="context-panel-name">{server.name}</span>
+				<span className="context-panel-size">
+					{server.count} {server.count === 1 ? 'tool' : 'tools'}
+				</span>
+				<span className="context-panel-size">{server.size}</span>
 			</button>
-			{open
-				? servers.list.map((server) => (
-						<div key={server.name}>
-							<button
-								type="button"
-								className="context-panel-row context-panel-row-server"
-								aria-expanded={openServer === server.name}
-								onClick={() => setOpenServer(openServer === server.name ? undefined : server.name)}
-							>
-								<span className="context-panel-name">{server.name}</span>
-								<span className="context-panel-size">
-									{server.count} {server.count === 1 ? 'tool' : 'tools'}
-								</span>
-								<span className="context-panel-size">{server.size}</span>
-							</button>
-							{openServer === server.name ? <Items items={server.tools} /> : null}
-						</div>
-					))
-				: null}
+			{open ? <Items items={server.tools} /> : null}
 		</div>
 	)
+}
+
+/** One folded list: its name and how many it holds, then its items once opened. */
+function FoldedList({
+	list,
+	open,
+	onToggle,
+	register,
+}: {
+	list: PanelList
+	open: boolean
+	onToggle: () => void
+	register: (element: HTMLDivElement | null) => void
+}) {
+	return (
+		<div className="context-panel-list" ref={register}>
+			<button type="button" className="context-panel-group" aria-expanded={open} onClick={onToggle}>
+				<Chevron open={open} />
+				<span className="context-panel-group-name">{list.name}</span>
+				<span className="context-panel-group-count">{list.count}</span>
+			</button>
+			{!open ? null : list.servers ? (
+				list.servers.map((server) => <Server key={server.name} server={server} />)
+			) : (
+				<Items items={list.items} />
+			)}
+		</div>
+	)
+}
+
+/**
+ * Which folded lists are open, and the way a row above opens one: it is opened, brought into view
+ * and given the focus.
+ */
+function useFoldedLists() {
+	const [open, setOpen] = useState<ReadonlySet<PanelListId>>(() => new Set())
+	const [shown, setShown] = useState<{ id: PanelListId }>()
+	const elements = useRef(new Map<PanelListId, HTMLDivElement>())
+	useEffect(() => {
+		const element = shown && elements.current.get(shown.id)
+		if (!element) return
+		element.scrollIntoView({ block: 'nearest' })
+		element.querySelector('button')?.focus({ preventScroll: true })
+	}, [shown])
+	return {
+		open,
+		toggle: (id: PanelListId) =>
+			setOpen((all) => {
+				const next = new Set(all)
+				if (!next.delete(id)) next.add(id)
+				return next
+			}),
+		show: (id: PanelListId) => {
+			setOpen((all) => new Set(all).add(id))
+			setShown({ id })
+		},
+		register: (id: PanelListId) => (element: HTMLDivElement | null) => {
+			if (element) elements.current.set(id, element)
+			else elements.current.delete(id)
+		},
+	}
 }
 
 /**
@@ -300,6 +356,7 @@ export function ContextPanelView({
 	onSummarise?: (() => void) | undefined
 }) {
 	const [details, setDetails] = useState(true)
+	const folded = useFoldedLists()
 	return (
 		<div className="context-panel" data-tone={model.tone}>
 			<div className="context-panel-top">
@@ -368,7 +425,7 @@ export function ContextPanelView({
 						<SummariseAt setting={model.setting} replying={replying} onPick={onPick} />
 					) : null}
 					{model.used.map((row) => (
-						<Row key={row.id} row={row} />
+						<Row key={row.id} row={row} onOpen={folded.show} />
 					))}
 					{model.reserve.map((row, index) => (
 						<Row
@@ -398,7 +455,19 @@ export function ContextPanelView({
 							</span>
 						</div>
 					))}
-					{model.servers ? <Servers servers={model.servers} /> : null}
+					{model.lists.length > 0 ? (
+						<div className="context-panel-lists">
+							{model.lists.map((list) => (
+								<FoldedList
+									key={list.id}
+									list={list}
+									open={folded.open.has(list.id)}
+									onToggle={() => folded.toggle(list.id)}
+									register={folded.register(list.id)}
+								/>
+							))}
+						</div>
+					) : null}
 					{model.summarise && onSummarise ? (
 						<SummariseNow
 							summarise={model.summarise}

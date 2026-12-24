@@ -84,4 +84,32 @@ describe('the context panel', () => {
 		expect(view(false)).not.toContain('Summarise')
 		expect(html({ onSummarise: () => {} })).not.toContain('Summarise now')
 	})
+
+	it('draws the lists closed, under the rows and above the summarise row', () => {
+		const listed = {
+			...report,
+			totalTokens: 368_000,
+			categories: [{ id: 'skills', name: 'Skills', tokens: 368_000, kind: 'used' as const }],
+			lists: {
+				mcpTools: [],
+				deferredTools: [],
+				skills: [{ name: 'release-notes', source: 'project', tokens: 200 }],
+				agents: [],
+				memoryFiles: [],
+			},
+		}
+		const out = renderToStaticMarkup(
+			createElement(ContextPanelView, {
+				model: contextPanelModel({ report: listed }),
+				onSummarise: () => {},
+			}),
+		)
+		expect(out).toContain('title="View skills"')
+		expect(out).toContain('aria-expanded="false"')
+		expect(out).not.toContain('release-notes')
+		expect(out.indexOf('context-panel-lists')).toBeGreaterThan(
+			out.indexOf('context-panel-row-jump'),
+		)
+		expect(out.indexOf('context-panel-now')).toBeGreaterThan(out.indexOf('context-panel-lists'))
+	})
 })

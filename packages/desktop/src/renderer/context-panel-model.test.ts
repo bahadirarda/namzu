@@ -245,41 +245,84 @@ describe('lists', () => {
 			{ name: 'list_pull_requests', server: 'github', tokens: 198 },
 			{ name: 'read', server: 'files', tokens: 90 },
 		],
-		deferredTools: [{ name: 'search', server: 'files', tokens: 300 }],
+		deferredTools: [
+			{ name: 'search', server: 'files', tokens: 300 },
+			{ name: 'notebook_edit', tokens: 900 },
+		],
 		skills: [
 			{ name: 'a', source: 'user', tokens: 10 },
 			{ name: 'b', source: 'project', tokens: 40 },
 		],
-		agents: [],
-		memoryFiles: [],
+		agents: [{ name: 'reviewer', source: 'project', tokens: 85 }],
+		memoryFiles: [{ label: 'AGENTS.md', tokens: 2_600 }],
 	}
+	const categories = [
+		{ id: 'skills', name: 'Skills', tokens: 50, kind: 'used' as const },
+		{ id: 'agents', name: 'Custom agents', tokens: 85, kind: 'used' as const },
+		{ id: 'memory', name: 'Memory files', tokens: 2_600, kind: 'used' as const },
+		{ id: 'mcp-tools', name: 'MCP tools', tokens: 500, kind: 'used' as const },
+	]
 
-	it('opens skills in place, biggest first', () => {
+	it('folds them in one order, with how many each holds', () => {
 		const model = contextPanelModel({ report: report({ lists }) })
-		const skills = model.used.find((row) => row.id === 'skills')
-		expect(skills?.items?.map((item) => item.name)).toEqual(['b', 'a'])
-		expect(model.used.find((row) => row.id === 'messages')?.items).toBeUndefined()
+		expect(model.lists.map((list) => [list.name, list.count])).toEqual([
+			['Connector tools', 3],
+			['Project notes', 1],
+			['Custom agents', 1],
+			['Skills', 2],
+			['More connector tools', 1],
+		])
 	})
 
-	it('folds the tool servers with their tool counts', () => {
+	it('groups connector tools by server, loaded apart from those that load when needed', () => {
 		const model = contextPanelModel({ report: report({ lists }) })
-		expect(model.servers?.total).toBe('4 tools')
-		expect(model.servers?.list.map((server) => [server.name, server.count])).toEqual([
+		const tools = model.lists[0]
+		expect(tools?.servers?.map((server) => [server.name, server.count])).toEqual([
 			['github', 2],
-			['files', 2],
+			['files', 1],
 		])
-		expect(model.servers?.list[1]?.tools.at(-1)?.note).toBe('loads when needed')
+		const later = model.lists.at(-1)
+		expect(later?.servers?.map((server) => server.name)).toEqual(['files'])
+		// A built-in tool that loads when needed has no list.
+		expect(later?.servers?.[0]?.tools.map((item) => [item.name, item.note])).toEqual([
+			['search', 'loads when needed'],
+		])
+	})
+
+	it('puts items biggest first', () => {
+		const model = contextPanelModel({ report: report({ lists }) })
+		const skills = model.lists.find((list) => list.id === 'skills')
+		expect(skills?.items?.map((item) => item.name)).toEqual(['b', 'a'])
+	})
+
+	it('lets the rows of skills, notes and agents open their list', () => {
+		const model = contextPanelModel({ report: report({ lists, categories }) })
+		expect(model.used.map((row) => [row.id, row.opens, row.title.startsWith('View')])).toEqual([
+			['memory', 'memory', true],
+			['mcp-tools', undefined, false],
+			['agents', 'agents', true],
+			['skills', 'skills', true],
+		])
+		expect(model.used.find((row) => row.id === 'memory')?.title).toBe('View project notes')
+	})
+
+	it('draws no list with nothing in it, and its row opens nothing', () => {
+		const model = contextPanelModel({
+			report: report({ categories, lists: { ...lists, agents: [] } }),
+		})
+		expect(model.lists.map((list) => list.id)).not.toContain('agents')
+		expect(model.used.find((row) => row.id === 'agents')?.opens).toBeUndefined()
 	})
 
 	it('keeps lists from an earlier full answer when a short one has none', () => {
 		const model = contextPanelModel({ report: report(), lists })
-		expect(model.servers).toBeDefined()
+		expect(model.lists).toHaveLength(5)
 	})
 
-	it('shows no list or servers before the lists are read', () => {
+	it('shows no list before the lists are read', () => {
 		const model = contextPanelModel({ report: report() })
-		expect(model.servers).toBeUndefined()
-		expect(model.used.every((row) => row.items === undefined)).toBe(true)
+		expect(model.lists).toEqual([])
+		expect(model.used.every((row) => row.opens === undefined)).toBe(true)
 	})
 })
 

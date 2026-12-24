@@ -81,10 +81,10 @@ export interface PanelRow {
 	share: string
 	/** `--context-cN`, or undefined for a row with no colour of its own. */
 	slot?: number
-	/** The tooltip: what the row is, then the exact count. */
+	/** The tooltip: what the row is, then the exact count; for a row that opens a list, "View …". */
 	title: string
-	/** The list under the row, when it has one. */
-	items?: PanelItem[]
+	/** The folded list below that pressing the row opens. */
+	opens?: PanelListId
 }
 
 export interface PanelItem {
@@ -110,6 +110,15 @@ export interface PanelServer {
 	size: string
 	tools: PanelItem[]
 }
+
+/** The folded lists at the bottom of the panel, in the order they are drawn. */
+export type PanelListId = 'mcp-tools' | 'memory' | 'agents' | 'skills' | 'deferred-mcp-tools'
+
+/** One folded list: connector tools are grouped by server, the others are plain items. */
+export type PanelList = { id: PanelListId; name: string; count: number } & (
+	| { servers: PanelServer[]; items?: never }
+	| { items: PanelItem[]; servers?: never }
+)
 
 export interface PanelChoice {
 	value: AutoCompactChoice
@@ -163,7 +172,8 @@ export interface PanelModel {
 	deferred: PanelRow[]
 	deferredNote?: string
 	reserve: PanelRow[]
-	servers?: { total: string; list: PanelServer[] }
+	/** Empty until the lists are read; a list with nothing in it is left out. */
+	lists: PanelList[]
 	footnote: string
 }
 
@@ -194,24 +204,20 @@ function listItems(id: string, lists: ContextLists | undefined): PanelItem[] | u
 	return undefined
 }
 
-function toServers(lists: ContextLists | undefined): PanelModel['servers'] {
-	if (!lists) return undefined
-	const byServer = new Map<string, { tools: PanelItem[]; tokens: number; sort: number[] }>()
-	const add = (server: string, name: string, tokens: number, note?: string) => {
-		const entry = byServer.get(server) ?? { tools: [], tokens: 0, sort: [] }
-		entry.tools.push({ name, size: formatSize(tokens), ...(note ? { note } : {}) })
-		entry.sort.push(tokens)
-		entry.tokens += tokens
+/** Tools grouped by the server they come from, the largest server first. */
+function toServers(
+	tools: readonly { name: string; server: string; tokens: number }[],
+	note?: string,
+): PanelServer[] {
+	const byServer = new Map<string, { tools: PanelItem[]; tokens: number }>()
+	for (const tool of [...tools].sort((a, b) => b.tokens - a.tokens)) {
+		const server = tool.server || 'Other'
+		const entry = byServer.get(server) ?? { tools: [], tokens: 0 }
+		entry.tools.push({ name: tool.name, size: formatSize(tool.tokens), ...(note ? { note } : {}) })
+		entry.tokens += tool.tokens
 		byServer.set(server, entry)
 	}
-	for (const tool of [...lists.mcpTools].sort((a, b) => b.tokens - a.tokens))
-		add(tool.server || 'Other', tool.name, tool.tokens)
-	for (const tool of [...lists.deferredTools]
-		.filter((row) => row.server !== undefined)
-		.sort((a, b) => b.tokens - a.tokens))
-		add(tool.server ?? 'Other', tool.name, tool.tokens, 'loads when needed')
-	if (byServer.size === 0) return undefined
-	const list = [...byServer.entries()]
+	return [...byServer.entries()]
 		.sort((a, b) => b[1].tokens - a[1].tokens)
 		.map(([name, entry]) => ({
 			name,
@@ -219,8 +225,34 @@ function toServers(lists: ContextLists | undefined): PanelModel['servers'] {
 			size: formatSize(entry.tokens),
 			tools: entry.tools,
 		}))
-	const count = list.reduce((n, server) => n + server.count, 0)
-	return { total: `${count} ${count === 1 ? 'tool' : 'tools'}`, list }
+}
+
+/** The folded lists, those the next reply carries first and those it loads when needed last. */
+function toLists(lists: ContextLists | undefined): PanelList[] {
+	if (!lists) return []
+	const out: PanelList[] = []
+	const tools = (id: PanelListId, servers: PanelServer[]) => {
+		const count = servers.reduce((n, server) => n + server.count, 0)
+		if (count > 0) out.push({ id, name: NAME[id] ?? id, count, servers })
+	}
+	tools('mcp-tools', toServers(lists.mcpTools))
+	for (const id of ['memory', 'agents', 'skills'] as const) {
+		const items = listItems(id, lists)
+		if (items) out.push({ id, name: NAME[id] ?? id, count: items.length, items })
+	}
+	tools(
+		'deferred-mcp-tools',
+		toServers(
+			// A built-in tool that loads when needed has no server, and no list.
+			lists.deferredTools.flatMap((row) =>
+				row.server === undefined
+					? []
+					: [{ name: row.name, server: row.server, tokens: row.tokens }],
+			),
+			'loads when needed',
+		),
+	)
+	return out
 }
 
 /** A size this close above what is used counts as passed. */
@@ -301,6 +333,13 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 	// A count read back from the log is one total: it is not split into parts, so calling it
 	// "Messages" would say the instructions and tools are not in it.
 	const wholeCount = report.stored === 'record'
+	const folded = toLists(lists)
+	/** The rows above a list that open it, and what hovering them says. */
+	const view: Partial<Record<string, { opens: PanelListId; title: string }>> = {
+		skills: { opens: 'skills', title: 'View skills' },
+		memory: { opens: 'memory', title: 'View project notes' },
+		agents: { opens: 'agents', title: 'View custom agents' },
+	}
 	const nameOf = (category: ContextCategory) =>
 		wholeCount && category.id === 'messages' ? 'Used so far' : (NAME[category.id] ?? category.name)
 	const byTokens = (a: ContextCategory, b: ContextCategory) => b.tokens - a.tokens
@@ -311,21 +350,25 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 				? 'Everything in the conversation at the last count: messages, tool results and Namzu’s own instructions.'
 				: HINT[category.id]
 		const slot = deferred ? undefined : SLOT[category.id]
-		const items = deferred ? undefined : listItems(category.id, lists)
+		const link = deferred ? undefined : view[category.id]
+		const list = link && folded.find((entry) => entry.id === link.opens)
 		return {
 			id: category.id,
 			name,
 			size: formatSize(category.tokens),
 			share: deferred ? '-' : formatShare(category.tokens, window),
 			...(slot === undefined ? {} : { slot }),
-			title: [
-				hint,
-				describe(category.tokens, category.name),
-				deferred ? 'Not in the conversation yet. Namzu loads it if it needs it.' : undefined,
-			]
-				.filter(Boolean)
-				.join(' '),
-			...(items ? { items } : {}),
+			title:
+				link && list
+					? link.title
+					: [
+							hint,
+							describe(category.tokens, category.name),
+							deferred ? 'Not in the conversation yet. Namzu loads it if it needs it.' : undefined,
+						]
+							.filter(Boolean)
+							.join(' '),
+			...(link && list ? { opens: link.opens } : {}),
 		}
 	}
 	const used = report.categories.filter((c) => c.kind === 'used' && c.tokens > 0).sort(byTokens)
@@ -436,7 +479,6 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 						}
 					: undefined
 
-	const servers = toServers(lists)
 	const setting = input.compacting ? undefined : toSetting(report)
 	const summarise = input.compacting ? undefined : toSummarise(report)
 	return {
@@ -462,7 +504,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 			? { deferredNote: 'These aren’t in the conversation yet. Namzu loads them if it needs them.' }
 			: {}),
 		reserve,
-		...(servers ? { servers } : {}),
+		lists: folded,
 		footnote,
 	}
 }
