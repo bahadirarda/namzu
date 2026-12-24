@@ -273,7 +273,12 @@ describe('where a page the person asks for is sent', () => {
 	const paneSentence = 'A page the person wants opened or shown goes to the browser tool'
 	const ownBrowserOnly = 'when they ask for that one; cannot read the page'
 
-	async function firstRequest(where: { hostName?: string; pane?: () => never | undefined }) {
+	const showSentence = 'put that tab in front of them (tabs select with show) before reporting it'
+
+	async function firstRequest(
+		where: { hostName?: string; pane?: () => never | undefined },
+		turn?: { onlyTools: readonly string[] },
+	) {
 		const { createAgentSession } = await import('../agent.js')
 		const session = await createAgentSession(prefs, detected, {
 			cwd: workDir,
@@ -285,7 +290,7 @@ describe('where a page the person asks for is sent', () => {
 			},
 		})
 		open.push(session)
-		for await (const _ of session.send([{ role: 'user', content: 'open it' } as never])) {
+		for await (const _ of session.send([{ role: 'user', content: 'open it' } as never], turn)) {
 			// drain into the mocked kernel boundary
 		}
 		return { prompt: querySystemPrompt, openUrl: queryHints.open_url ?? '' }
@@ -297,7 +302,18 @@ describe('where a page the person asks for is sent', () => {
 			pane: () => ({}) as never,
 		})
 		expect(prompt).toContain(paneSentence)
+		expect(prompt).toContain('look at what loaded')
+		expect(prompt).toContain(showSentence)
 		expect(openUrl).toContain(ownBrowserOnly)
+	})
+
+	it('says nothing about the browser to a turn that does not have it', async () => {
+		const { prompt } = await firstRequest(
+			{ hostName: 'Namzu Desktop', pane: () => ({}) as never },
+			{ onlyTools: ['read'] },
+		)
+		expect(prompt).not.toContain('Working on a website with the browser tools')
+		expect(prompt).not.toContain(showSentence)
 	})
 
 	it.each([
@@ -307,6 +323,7 @@ describe('where a page the person asks for is sent', () => {
 		const { prompt, openUrl } = await firstRequest(where)
 		expect(prompt).toContain('Working on a website with the browser tools')
 		expect(prompt).not.toContain(paneSentence)
+		expect(prompt).not.toContain(showSentence)
 		expect(openUrl).toContain('use instead of xdg-open')
 		// The shell is for what no tool covers, a link among what a tool does.
 		expect(prompt).toContain('for what no other tool covers')

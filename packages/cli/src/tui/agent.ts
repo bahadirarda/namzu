@@ -3302,13 +3302,20 @@ export function deferExceptToolset(ts: Toolset, eager: readonly string[]): reado
 	]
 }
 
-/** What the model is told about a browser window the person already has open, by the setting. */
+/**
+ * What the model is told about a browser window the person already has open, by the setting. Beside
+ * the Browser pane, where a page asked for is opened, the open window is the target only when it is
+ * the one the person means.
+ */
 export function browserWindowRouting(
 	setting: 'look' | 'ask' | 'act',
 	browserConnectionAvailable = false,
+	browserInPane = false,
 ): string {
-	const target =
-		'Keep the desktop browser window that is already open as the target. Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.'
+	const kept = browserInPane
+		? 'When the person means a desktop browser window that is already open, keep that window as the target.'
+		: 'Keep the desktop browser window that is already open as the target.'
+	const target = `${kept} Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.`
 	const connection = browserConnectionAvailable
 		? 'Check the configured browser connection for that exact window. Prefer the browser tool when the connection is confirmed for that window. A tab list alone does not establish a match.'
 		: 'This session has no browser-tool connection configured for external desktop windows. The managed profile and the Desktop Browser pane are separate targets.'
@@ -8024,6 +8031,7 @@ export async function createAgentSession(
 						? 'look'
 						: (options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'),
 					options.browser?.browserAttachedToWindow !== undefined,
+					browserInPane,
 				)
 			: undefined
 	}
@@ -9355,7 +9363,8 @@ export async function createAgentSession(
 					{
 						hostName: options.hostName,
 						browserDesktopRouting: browserDesktopRouting(),
-						browserWebTask,
+						// A turn with its own tool list may have no browser to be told about.
+						browserWebTask: runManager.get('browser') ? browserWebTask : undefined,
 						palBlock: palPromptBlock(),
 						environment: environmentPrompt,
 						withheldTools:
