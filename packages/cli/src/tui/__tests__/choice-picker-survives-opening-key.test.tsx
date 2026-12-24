@@ -33,6 +33,8 @@ const plugins = vi.hoisted(() => ({
 	fail: false,
 }))
 const reviewPrompts = vi.hoisted(() => [] as string[])
+/** Woken each time the session is sent a prompt. */
+const promptWaiters = vi.hoisted(() => [] as (() => void)[])
 const reviewRepository = vi.hoisted(() => ({
 	mergeBase: 'a'.repeat(40),
 	branches: ['main', 'release'],
@@ -236,6 +238,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 			send: async function* (messages: readonly Message[]) {
 				const latest = messages.at(-1)
 				reviewPrompts.push(latest?.role === 'user' ? latest.content : '')
+				for (const wake of promptWaiters.splice(0)) wake()
 				yield {
 					kind: 'delta',
 					text: 'A completed answer with an exact feedback identity.',
@@ -263,6 +266,7 @@ afterEach(async () => {
 	plugins.changes.length = 0
 	plugins.fail = false
 	reviewPrompts.length = 0
+	promptWaiters.length = 0
 	credentials.primary = true
 	credentials.codex = true
 	credentials.cleared.length = 0
@@ -271,6 +275,16 @@ afterEach(async () => {
 async function waitUntil(screen: Screen, predicate: () => boolean, attempts = 80): Promise<void> {
 	for (let i = 0; i < attempts && !predicate(); i++) await screen.waitForRender()
 	expect(predicate()).toBe(true)
+}
+
+/**
+ * The session has been sent `count` prompts. Awaited itself, not counted in repaints: the first
+ * review loads the modules that read the diff, which takes as long as the computer takes.
+ */
+async function promptsSent(count: number): Promise<void> {
+	while (reviewPrompts.length < count)
+		await new Promise<void>((resolve) => promptWaiters.push(resolve))
+	expect(reviewPrompts).toHaveLength(count)
 }
 
 function painted(screen: Screen): string {
@@ -497,7 +511,7 @@ it('opens /review presets, resolves a branch, and sends the immutable comparison
 	screen.press('release')
 	await screen.waitForRender()
 	screen.press('\r')
-	await waitUntil(screen, () => reviewPrompts.length === 1)
+	await promptsSent(1)
 	expect(reviewPrompts[0]).toContain(`git diff ${reviewRepository.mergeBase}`)
 	expect(reviewPrompts[0]).not.toContain('release')
 })
@@ -520,7 +534,7 @@ it('returns the custom review choice to the composer and sends exact instruction
 	screen.press('focus on cancellation races')
 	await screen.waitForRender()
 	screen.press('\r')
-	await waitUntil(screen, () => reviewPrompts.length === 1)
+	await promptsSent(1)
 	expect(reviewPrompts).toEqual(['focus on cancellation races'])
 })
 
@@ -537,7 +551,7 @@ it('routes uncommitted and commit presets through the same model-input FIFO', as
 	screen.press('\r')
 	await waitUntil(screen, () => painted(screen).includes('Select a review preset'))
 	screen.press('2')
-	await waitUntil(screen, () => reviewPrompts.length === 1)
+	await promptsSent(1)
 	expect(reviewPrompts[0]).toContain('src/review.ts')
 	expect(reviewPrompts[0]).toContain('src/new-review.ts')
 	await waitUntil(screen, () => painted(screen).includes('exact feedback identity'))
@@ -552,7 +566,7 @@ it('routes uncommitted and commit presets through the same model-input FIFO', as
 	screen.press('preserve')
 	await screen.waitForRender()
 	screen.press('\r')
-	await waitUntil(screen, () => reviewPrompts.length === 2)
+	await promptsSent(2)
 	expect(reviewPrompts[1]).toContain(
 		`git diff ${reviewRepository.commits[1]?.sha}^ ${reviewRepository.commits[1]?.sha}`,
 	)
