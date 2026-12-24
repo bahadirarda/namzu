@@ -70,9 +70,12 @@ export async function readRecordedHookContext(
 			if (started.turnId === latest) promptId = started.userMessageId
 		} else if (record.type === 'message') {
 			const message = record as MessageRecord
-			const content = message.content as Message
-			if (message.messageId === promptId && typeof content.content === 'string')
-				prompt = content.content
+			if (message.messageId !== promptId) continue
+			// A long prompt's record holds a preview; the words are in the spill.
+			const content = (
+				message.spill ? JSON.parse(await log.readSpill(message.spill)) : message.content
+			) as Message
+			if (typeof content.content === 'string') prompt = content.content
 		} else if (record.type === 'turn_hook_context_recorded') {
 			const recorded = record as TurnHookContextRecordedRecord
 			if (recorded.turnId === latest) texts.set(recorded.event, recorded.texts)

@@ -5,7 +5,6 @@ import {
 	TriggerEvaluator,
 	assertBudgetEnforceable,
 } from '../../advisory/index.js'
-import { appendQueuedMessage } from '../../agents/handle.js'
 import { AuthorizationGate } from '../../authorization/gate.js'
 import { SkillGrantSet } from '../../authorization/skill-grant.js'
 import type { ConsolidationScreen } from '../../compaction/consolidation.js'
@@ -76,7 +75,6 @@ import type { DurableInboundSource } from '../../types/message/inbound-delivery.
 import {
 	type AssistantMessage,
 	type Message,
-	type UserMessage,
 	createSystemMessage,
 	lastPromptText,
 } from '../../types/message/index.js'
@@ -151,7 +149,6 @@ import {
 } from './prepare-turn.js'
 import {
 	type ProjectInstructionContext,
-	awaitProjectInstructionCallback,
 	latestProjectInstructionSnapshot,
 	replaceProjectInstructionSnapshot,
 	sameProjectInstructionSnapshot,
@@ -1263,8 +1260,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		initialMessages,
 		historyIds,
 		replacing,
-		queuedForThisRun,
 		queuedResolved,
+		resumedSnapshot,
 		callerInput,
 		selectedResumeState,
 		attachmentResolutionCancelled,
@@ -2417,54 +2414,22 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			let answeredParkId: CheckpointId | undefined
 			/** Tool results recovered from the transcript; see the restore path. */
 			let recoveredResults: ReadonlyMap<string, { result: string; isError: boolean }> = new Map()
-			/** The project's instructions as a resume reads them, before anything runs. */
-			let resumedSnapshot: UserMessage | null | undefined
-			/**
-			 * Read the instructions as a new turn reads them, before the turn runs
-			 * anything: a read that fails leaves a parked batch unrun and hands the
-			 * queued messages back to the queue.
-			 */
-			const readResumedInstructions = async (): Promise<void> => {
-				const context = params.projectInstructionContext
-				if (!context?.prepareInitialSnapshot) return
-				const signal = ctx.abortController.signal
-				try {
-					resumedSnapshot = await awaitProjectInstructionCallback(signal, () =>
-						context.prepareInitialSnapshot?.({
-							messages: [...ctx.recorder.messages],
-							signal,
-						}),
-					)
-				} catch (error) {
-					if (params.topicStateStore) {
-						for (const queued of queuedForThisRun) {
-							await appendQueuedMessage(
-								params.topicStateStore,
-								params.topicId,
-								params.tenantId,
-								queued,
-							).catch(() => undefined)
-						}
-					}
-					throw error
-				}
-				signal.throwIfAborted()
-			}
 			/**
 			 * What a resume brings after the restored history: the project's
 			 * instructions (a changed snapshot is sent once more) and the messages
 			 * left for the next turn.
 			 */
+			const withResumedInstructions = (messages: Message[]): Message[] => {
+				if (!resumedSnapshot) return messages
+				const standing = latestProjectInstructionSnapshot(messages)
+				return standing && sameProjectInstructionSnapshot(standing, resumedSnapshot)
+					? messages
+					: replaceProjectInstructionSnapshot(messages, resumedSnapshot)
+			}
 			const addResumedArrivals = (): void => {
 				if (!params.resumeFromCheckpoint) return
-				if (resumedSnapshot) {
-					const standing = latestProjectInstructionSnapshot(ctx.recorder.messages)
-					if (!standing || !sameProjectInstructionSnapshot(standing, resumedSnapshot)) {
-						ctx.recorder.replaceMessages(
-							replaceProjectInstructionSnapshot(ctx.recorder.messages, resumedSnapshot),
-						)
-					}
-				}
+				const brought = withResumedInstructions(ctx.recorder.messages)
+				if (brought !== ctx.recorder.messages) ctx.recorder.replaceMessages(brought)
 				// The queue is drained unconditionally above, so leaving this out would
 				// take a host's "start with this" off the record and deliver it nowhere.
 				// After the restored history: it is the newest thing said.
@@ -2657,12 +2622,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					)
 					guard.restoreElapsed(elapsedMs)
 					checkpointMgr.carryElapsed(elapsedMs)
-					// Tokens on the ledger at no known rate that the turn's own figures
-					// do not hold are requests made beside it (a title, a summary) and
-					// counted after it: a running turn's cost limit never read them.
-					guard.discountUnpriced(
-						ctx.recorder.treeCostInfo.unpricedTokens - checkpoint.document.costInfo.unpricedTokens,
-					)
+					// Requests made beside the turn (a title, a summary) are counted on
+					// its ledger after it stops: a running turn's cost limit never read
+					// them. A child's unpriced spend is not one of them.
+					guard.discountUnpriced(ctx.recorder.budget?.uncostedDescendantTokens ?? 0)
 
 					// Adopt the working state the earlier summary was built from.
 					// The `[COMPACTED CONTEXT]` block below is preserved precisely
@@ -2855,9 +2818,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					}
 					// Read back before anything new is added. A parked batch is a tool
 					// call, which ends both runs of continuations.
-					if (!pendingResume) iterationOrchestrator.restoreContinuationCounts()
-					await readResumedInstructions()
-					if (!pendingResume) addResumedArrivals()
+					if (!pendingResume) {
+						iterationOrchestrator.restoreContinuationCounts()
+						addResumedArrivals()
+					}
 				} else if (params.continuationMode) {
 					for (const msg of initialMessages) pushRestored(msg, historyIds)
 				} else {
@@ -2882,7 +2846,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						pushRestored(msg, historyIds)
 					}
 					// A reply that was cut off goes on: what had kept it going still counts.
-					if (continues) iterationOrchestrator.restoreContinuationCounts()
+					if (continues) iterationOrchestrator.restoreContinuationCounts(new Set(queuedResolved))
 				}
 				// Fresh and continuation histories seed the same operator state.
 				// A worker report or project-policy message may have role `user`,
@@ -3198,7 +3162,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						// A message queued beside a parked batch is added after the batch,
 						// and is judged before the batch runs.
 						messages: pendingResume
-							? [...ctx.recorder.messages, ...queuedResolved]
+							? [...withResumedInstructions(ctx.recorder.messages), ...queuedResolved]
 							: ctx.recorder.messages,
 						...(segments?.static ? { systemPrompt: segments.static } : {}),
 					},
@@ -3210,6 +3174,24 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					if (pendingResume && queuedResolved.length > 0) {
 						ctx.recorder.awaitRestored(undefined)
 						for (const queued of queuedResolved) ctx.recorder.pushMessage(queued)
+					}
+					// The turn ends here, so the decision it was waiting on no longer waits.
+					const refusedParkId = pendingResume?.checkpointId ?? answeredParkId
+					if (params.pendingDecision && refusedParkId) {
+						const superseded = supersededByRecovery(params.pendingDecision)
+						const batchIds = new Set(
+							pendingResume?.response.message.toolCalls?.map((call) => call.id) ?? [],
+						)
+						try {
+							await checkpointMgr.unpark(refusedParkId, superseded)
+							if (pendingResume?.partial)
+								await checkpointMgr.supersedeBatchParks(batchIds, refusedParkId, superseded)
+						} catch (error) {
+							ctx.log.error('Refused a turn but failed to clear its park', {
+								[NAMZU.TURN_ID]: ctx.turnId,
+								'exception.message': toErrorMessage(error),
+							})
+						}
 					}
 					await eventTranslator.emitEvent({
 						type: 'guardrail_triggered',

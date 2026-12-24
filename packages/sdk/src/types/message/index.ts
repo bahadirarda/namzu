@@ -901,9 +901,9 @@ export function isRuntimeReminder(message: Message): boolean {
 
 /**
  * The text of the newest user-role message with plain text, skipping recorded
- * context entries and the runtime's own reminders: a history that ends in one
- * (a resumed session, a cut reply going on) must not take the host's text for
- * the question.
+ * context entries, the project's instructions and the runtime's own reminders:
+ * a history that ends in one (a resumed session, a cut reply going on) must not
+ * take the host's text for the question.
  */
 export function lastPromptText(messages: readonly Message[]): string {
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -912,7 +912,8 @@ export function lastPromptText(messages: readonly Message[]): string {
 			message?.role === 'user' &&
 			typeof message.content === 'string' &&
 			!isTurnContextEntry(message) &&
-			!isRuntimeReminder(message)
+			!isRuntimeReminder(message) &&
+			message.source?.type !== 'project-instructions'
 		)
 			return message.content
 	}
