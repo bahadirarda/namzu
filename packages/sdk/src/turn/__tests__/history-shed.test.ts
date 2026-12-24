@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { compactedImageMarker } from '../../compaction/retained-images.js'
+import { clearToolResult } from '../../compaction/tool-result-editing.js'
 import { createAssistantMessage, createUserMessage } from '../../types/message/index.js'
 import type { Message } from '../../types/message/index.js'
 import { ANSWER_FROM_VISIBLE_HISTORY, historyContentShed } from '../history-shed.js'
+
+const picture = { type: 'image' as const, mediaType: 'image/png', data: 'aW1n' }
 
 describe('historyContentShed', () => {
 	it('is false while every message is still in view', () => {
@@ -42,6 +46,35 @@ describe('historyContentShed', () => {
 				},
 			]),
 		).toBe(true)
+	})
+
+	it('is true for any message marked as holding less than it did', () => {
+		expect(historyContentShed([{ ...createUserMessage('hi'), contentShed: true }])).toBe(true)
+	})
+
+	it.each<[string, Message]>([
+		[
+			'a picture a compaction took out of a result',
+			{
+				role: 'tool',
+				toolCallId: 'c',
+				content: [{ type: 'text', text: compactedImageMarker(picture, 'capture') }],
+			},
+		],
+		[
+			'a picture a compaction took off a message',
+			createUserMessage(`look ${compactedImageMarker(picture, 'you')}`),
+		],
+	])('finds what an earlier version left unmarked: %s', (_name, message) => {
+		expect(historyContentShed([message])).toBe(true)
+	})
+
+	it('marks a result when it is cleared', () => {
+		const { message } = clearToolResult(
+			{ role: 'tool', toolCallId: 'c', content: 'a long output '.repeat(50) },
+			'bash',
+		)
+		expect(message.contentShed).toBe(true)
 	})
 
 	it('has one rule about history, worded the same everywhere it is used', () => {
