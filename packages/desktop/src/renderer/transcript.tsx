@@ -37,6 +37,7 @@ import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
 import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
+import { useMessageRows } from './message-rows.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
@@ -1088,6 +1089,9 @@ const TurnGroupView = memo(function TurnGroupView({
 						className="transcript-turn"
 						data-transcript-turn={group.turn}
 						data-transcript-live={live ? '' : undefined}
+						// Only the reply being written is busy: the status and failure announcements are
+						// outside it and are still read.
+						aria-busy={live || undefined}
 						data-transcript-deferred={deferred && !live ? '' : undefined}
 					>
 						{firstTurn?.wakeRunId && <WorkflowEndLine runId={firstTurn.wakeRunId} />}
@@ -1641,6 +1645,7 @@ export function Transcript({
 	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
 	useTranscriptEntryMotion(ref, thread, animate)
+	useMessageRows(ref, !past)
 	// Set after a drawing of the conversation as it stands, so only what arrives after it is paced
 	// from its start.
 	const arrived = useRef(false)

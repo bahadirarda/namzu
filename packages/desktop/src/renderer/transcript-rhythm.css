@@ -214,6 +214,19 @@
 	}
 }
 
+/* A message the keyboard is on; one a click focused is left as it was. */
+.normal-transcript .message[data-keyboard-focus] {
+	border-radius: var(--radius-chip);
+	background-color: var(--focus-tint);
+	/* The tint reaches past the words without moving them. */
+	box-shadow: 0 0 0 8px var(--focus-tint);
+}
+@media (forced-colors: active) {
+	.normal-transcript .message[data-keyboard-focus] {
+		outline: 2px solid Highlight;
+	}
+}
+
 /* The same mark in the jump button, which stands outside the transcript. */
 .transcript-latest .working-mark {
 	display: grid;
