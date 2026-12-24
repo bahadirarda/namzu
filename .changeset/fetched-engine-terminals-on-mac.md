@@ -2,4 +2,4 @@
 '@namzu/desktop': patch
 ---
 
-On macOS, terminals open again while an engine the app fetched by itself is running. The terminal helper was unpacked without permission to run, so every terminal tab failed with a permission error.
+On macOS, a terminal opened on an engine the app had fetched by itself failed with a permission error, because the terminal helper was unpacked without permission to run. It is now unpacked able to run.
