@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	createAutoScrollMark,
 	createReaderInput,
+	earlierThreshold,
 	followAfterDisclosure,
 	latestThreshold,
 	panelPausesFollow,
 	readScroll,
+	readsHere,
+	transcriptRows,
+	wantsEarlier,
 } from './scroll-follow.js'
 
 describe('createAutoScrollMark', () => {
@@ -142,5 +146,62 @@ describe('whose scroll it is', () => {
 		expect(
 			readScroll({ following: false, atLatest: true, movedUp: false, fromReader: true }),
 		).toEqual({ follow: true, repin: false })
+	})
+})
+
+describe('a press on the words of a row', () => {
+	/** An element inside the ancestors named; `matches` says it is a row itself. */
+	const target = (inside: readonly string[], row = false) => ({
+		closest: (selectors: string) =>
+			inside.some((name) =>
+				selectors === transcriptRows ? name === 'row' : selectors.split(', ').includes(name),
+			) || null,
+		matches: (selectors: string) => row && selectors === transcriptRows,
+	})
+
+	it('says the reader is reading there', () => {
+		expect(readsHere(target(['row']))).toBe(true)
+	})
+
+	it.each(['a', 'button', 'summary', '[role="button"]', '[aria-expanded]', '.working'])(
+		'but not on %s, which does what it says',
+		(name) => {
+			expect(readsHere(target(['row', name]))).toBe(false)
+		},
+	)
+
+	it('nor outside any row', () => {
+		expect(readsHere(target([]))).toBe(false)
+	})
+
+	it('counts Enter or Space only with a row itself focused', () => {
+		expect(readsHere(target(['row'], true), 'Enter')).toBe(true)
+		expect(readsHere(target(['row'], true), ' ')).toBe(true)
+		expect(readsHere(target(['row'], false), 'Enter')).toBe(false)
+		expect(readsHere(target(['row'], true), 'a')).toBe(false)
+	})
+})
+
+describe('how near the top the earlier page is read', () => {
+	it('is two fifths of what can be scrolled, between 1200 and 6000 pixels', () => {
+		expect(earlierThreshold(1_000, 800)).toBe(1_200)
+		expect(earlierThreshold(10_800, 800)).toBe(4_000)
+		expect(earlierThreshold(100_000, 800)).toBe(6_000)
+	})
+})
+
+describe('whether going up reads the earlier page', () => {
+	const history = { remaining: 40, loading: false }
+	const view = { scrollTop: 100, scrollHeight: 4_000, clientHeight: 800 }
+
+	it('does near the top while there is more to read', () => {
+		expect(wantsEarlier(history, view)).toBe(true)
+		expect(wantsEarlier(history, { ...view, scrollTop: 2_000 })).toBe(false)
+		expect(wantsEarlier({ ...history, remaining: 0 }, view)).toBe(false)
+	})
+
+	it('not while a page is on its way, nor by itself after a failure', () => {
+		expect(wantsEarlier({ ...history, loading: true }, view)).toBe(false)
+		expect(wantsEarlier({ ...history, failed: 'no' }, view)).toBe(false)
 	})
 })

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { writingMessage } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
 import { workDisclosureKey } from './workspace-presentation.js'
 
@@ -245,7 +246,8 @@ describe('single live transcript status', () => {
 		})
 		thread = update(thread, {
 			kind: 'agent_message_chunk',
-			text: 'Following answer',
+			// Ends its sentence: a word still arriving is not drawn yet.
+			text: 'Following answer.',
 			messageId: 'after',
 		})
 		thread = applyEvent(thread, {
@@ -692,5 +694,29 @@ describe('sent attachments and date separators', () => {
 				}),
 			),
 		).not.toContain('transcript-date-separator')
+	})
+})
+
+describe('a reply while it is written', () => {
+	const writing = () =>
+		update(started(), { kind: 'agent_message_chunk', text: 'Writing now.', messageId: 'a' })
+
+	it('marks only its own turn busy', () => {
+		const html = render(writing())
+		expect(html.match(/aria-busy="true"/g)).toHaveLength(1)
+		expect(html).toMatch(/class="transcript-turn"[^>]*aria-busy="true"/)
+		const ended = applyEvent(writing(), {
+			kind: 'state',
+			sessionId: 'session',
+			running: false,
+			queued: [],
+		})
+		expect(render(ended)).not.toContain('aria-busy="true"')
+	})
+
+	it('is the message paced only while nothing follows its words', () => {
+		expect(writingMessage(writing())).toEqual({ index: 1, done: false })
+		expect(writingMessage(pendingCommand(writing()))).toBeUndefined()
+		expect(writingMessage(emptyThread())).toBeUndefined()
 	})
 })

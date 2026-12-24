@@ -105,6 +105,8 @@ const EXPECTED: Record<string, string> = {
 	// Jump to latest.
 	'--turn-latest-size': '36px',
 	'--turn-latest-gap': '20px',
+	// Under the last reply of a conversation that ends in its action row.
+	'--turn-end-gap': '40px',
 }
 // Derived, not measured: the hairline is a share of the text colour.
 const DERIVED = ['--turn-edge']
