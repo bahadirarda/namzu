@@ -1,5 +1,5 @@
-// The approval card's holds and its extra answers, in the real app: "Allow for this conversation", Esc
-// as a No, the keyboard starting on Reject for a delete, the end-of-command read gate and the click guard
+// The approval card's holds and its extra answers, in the real app: "Allow all file edits", Esc
+// as a No, the keyboard starting on Deny for a delete, the end-of-command read gate and the click guard
 // that keeps a click aimed at one card from answering the next. Real Electron, real CLI host, scripted model.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/approval-card.test.mjs
 // Pictures go to $NAMZU_E2E_SHOTS when set.
@@ -35,9 +35,10 @@ function flow(name, options, body) {
 }
 
 const card = (w) => w.page.getByRole("region", { name: "Permission to act" });
-const accept = (w) => card(w).getByRole("button", { name: "Accept", exact: true });
-const reject = (w) => card(w).getByRole("button", { name: "Reject", exact: true });
-const standing = (w) => card(w).getByRole("button", { name: "Allow for this conversation" });
+const accept = (w) => card(w).getByRole("button", { name: "Allow once", exact: true });
+const reject = (w) => card(w).getByRole("button", { name: "Deny", exact: true });
+// The yes that lasts names what it covers: for a file write it is the conversation's "Edit automatically".
+const standing = (w) => card(w).getByRole("button", { name: "Allow all file edits", exact: true });
 
 const TWO_FILES = {
 	match: /write both files/i,
@@ -53,32 +54,33 @@ const TWO_FILES = {
 const LONG_COMMAND = `${Array.from({ length: 40 }, (_, i) => `# step ${i + 1}`).join("\n")}\necho done > ran.txt`;
 
 flow(
-	"Allow for this conversation answers this card and stops the next one from asking",
+	"Allow all file edits answers this card and stops the next one from asking",
 	{ rules: [TWO_FILES] },
 	async (w) => {
 		await send(w, "Please write both files");
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await expect(card(w).getByRole("heading", { name: "Create a.txt?" })).toBeVisible();
-		// A quiet action beside the two answers, never a filled button.
+		// A lasting action beside the two answers, never the filled button.
 		await expect(standing(w)).toBeVisible();
 		assert.equal(
 			await standing(w).evaluate((node) => node.getAttribute("data-tone")),
 			null,
-			"it carries no accept or reject tone",
+			"the button itself carries no accept or reject tone",
 		);
-		// It says what the latch does: ordinary asks stop, and the few that always need a person still come back.
+		// It says what it does: the mode that edits without asking, and how to switch back.
 		const said = await standing(w).getAttribute("title");
-		assert.match(said, /stops asking about most actions in it, deletes and commands included/);
-		assert.match(said, /still asks before the few things that always need you/);
-		assert.doesNotMatch(said, /will not ask again|for anything/);
-		await shot(w, "allow-for-conversation");
+		assert.match(said, /^Switches this conversation to Edit automatically: Namzu edits files and runs commands/);
+		assert.match(said, /\(mkdir, touch, cp, mv, rm, rmdir, sed\) without asking/);
+		assert.match(said, /The mode by the message box switches it back\.$/);
+		await shot(w, "allow-all-file-edits");
 		assert.equal(existsSync(join(w.project, "a.txt")), false, "nothing is written before the answer");
 		await standing(w).click();
-		// The second write is the same conversation's next ask: the agent's latch answers it with no card.
-		await expect(w.page.getByText("Wrote both files.").first()).toBeVisible({ timeout: T });
+		// The second write is the same conversation's next ask: the mode answers it with no card.
+		await expect(w.page.getByText("Wrote both files.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(readFileSync(join(w.project, "a.txt"), "utf8"), "first\n");
 		assert.equal(readFileSync(join(w.project, "b.txt"), "utf8"), "second\n");
 		await expect(card(w)).toHaveCount(0);
+		await expect(w.page.getByRole("button", { name: "Permissions: Edit automatically" })).toBeVisible();
 	},
 );
 
@@ -95,13 +97,13 @@ const THEN_A_HOOK = {
 };
 
 flow(
-	"Allow for this conversation does not cover a write the agent always asks about",
+	"Allow all file edits does not cover a write the agent always asks about",
 	{ rules: [THEN_A_HOOK] },
 	async (w) => {
 		await send(w, "Please write a file and then a hook");
 		await expect(card(w).getByRole("heading", { name: "Create a.txt?" })).toBeVisible({ timeout: T });
 		await standing(w).click();
-		// b.txt is an ordinary ask: the latch answers it with no card, and the hook is the next card.
+		// b.txt is an ordinary ask: the mode answers it with no card, and the hook is the next card.
 		await expect(card(w).getByRole("heading", { name: "Create pre-commit?" })).toBeVisible({
 			timeout: T,
 		});
@@ -117,7 +119,7 @@ flow(
 );
 
 flow(
-	"a plain Accept still asks again for the next write",
+	"a plain Allow once still asks again for the next write",
 	{ rules: [TWO_FILES] },
 	async (w) => {
 		await send(w, "Please write both files");
@@ -131,7 +133,7 @@ flow(
 );
 
 flow(
-	"the standing yes is withheld from an overwrite, and Enter still lands on Accept for it",
+	"an overwrite is covered by all file edits, and the keyboard still starts on Allow once",
 	{
 		rules: [
 			{
@@ -150,16 +152,21 @@ flow(
 		await send(w, "Please replace the file");
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await expect(card(w).getByText("This replaces out.txt, which already exists.")).toBeVisible();
-		await expect(standing(w)).toHaveCount(0);
+		// The edit mode covers a write over a file too, so it is offered here; Enter must not be it.
+		await expect(standing(w)).toBeVisible();
 		await expect(accept(w)).toBeFocused();
-		await shot(w, "overwrite-no-standing-yes");
-		await accept(w).click();
-		await expect(w.page.getByText("Replaced.").first()).toBeVisible({ timeout: T });
+		await shot(w, "overwrite-focus");
+		// A key does not wait for the 400 ms guard the way a click does.
+		await expect(accept(w)).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
+		await w.page.keyboard.press("Enter");
+		await expect(w.page.getByText("Replaced.", { exact: true })).toBeVisible({ timeout: T });
+		assert.equal(readFileSync(join(w.project, "out.txt"), "utf8"), "new\n");
+		await expect(w.page.getByRole("button", { name: "Permissions: Ask first" })).toBeVisible();
 	},
 );
 
 flow(
-	"a command that deletes starts on Reject and offers no standing yes",
+	"a command that deletes starts on Deny and offers no standing yes",
 	{
 		rules: [
 			{
@@ -174,9 +181,9 @@ flow(
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await expect(reject(w)).toBeFocused();
 		await expect(standing(w)).toHaveCount(0);
-		// The keys are said on the buttons now, not in a line of text under the card.
-		await expect(reject(w)).toHaveAttribute("title", "Reject · Enter or Esc");
-		await expect(accept(w)).toHaveAttribute("title", /Enter rejects it/);
+		// The keys are said on the buttons, not in a line of text under the card.
+		await expect(reject(w)).toHaveAttribute("title", "Deny · Enter or Esc");
+		await expect(accept(w)).toHaveAttribute("title", /Enter denies it/);
 		// What the kernel knows is the first thing on the card after the question.
 		await expect(card(w).locator(".approval-flag").first()).toHaveText(
 			"Looks like it deletes or overwrites files.",
@@ -214,7 +221,7 @@ flow(
 );
 
 flow(
-	"a long command is four rows and a link, and Accept is not held for scrolling",
+	"a long command is four rows and a link, and Allow once is not held for scrolling",
 	{
 		rules: [
 			{
@@ -242,7 +249,7 @@ flow(
 		await shot(w, "long-command-open");
 		await accept(w).click();
 		await expect(w.page.getByText("Ran it.").first()).toBeVisible({ timeout: T });
-		assert.equal(existsSync(join(w.project, "ran.txt")), true, "it ran once accepted");
+		assert.equal(existsSync(join(w.project, "ran.txt")), true, "it ran once allowed");
 	},
 );
 
@@ -369,7 +376,7 @@ flow(
 		const advance = (ms) => w.page.evaluate((by) => window.__advance(by), ms);
 		await send(w, "Please write both files");
 		await expect(card(w).getByRole("heading", { name: "Create a.txt?" })).toBeVisible({ timeout: T });
-		// The first card has not had its 400 ms: it says Accept is unavailable and a click does nothing.
+		// The first card has not had its 400 ms: it says Allow once is unavailable and a click does nothing.
 		await expect(accept(w)).toHaveAttribute("aria-disabled", "true");
 		await accept(w).click({ force: true });
 		await expect(card(w).getByRole("heading", { name: "Create a.txt?" })).toBeVisible();
