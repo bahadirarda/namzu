@@ -111,17 +111,15 @@ export interface SidebarArchive {
 	/** Archived conversations remembered from the last run, so the section is there on the first frame. */
 	rememberedCount?: number
 }
-/** The rows a project's list shows: the first five, the open one, and any that are busy; or all. */
+/** The rows a project's list shows before "Show more": the first five, the open one, and any busy. */
 function visibleProjectRows(
 	rows: readonly ConversationView[],
 	options: {
-		expanded: boolean
 		sessionId: string
 		threads: Record<string, ThreadState>
 		backgroundWork?: Readonly<Record<string, BackgroundWorkStatus>>
 	},
 ): ConversationView[] {
-	if (options.expanded) return [...rows]
 	return rows.filter(
 		(item, index) =>
 			index < 5 ||
@@ -351,32 +349,13 @@ export function Sidebar({
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
 		.sort(compareConversationOrder)
-	// A conversation is listed once: Recents holds only the ones their project's list is not
-	// showing (a collapsed project, or the part behind "Show more"), each with its project's name.
-	// A missing folder's row has no list, and an open group of a folded section draws none either.
-	const listedUnderProject = new Set(
-		groups.flatMap(({ project, rows }) =>
-			!project.missing &&
-			collapsedProjects[project.id] === false &&
-			!collapsedSections?.has('projectsKind')
-				? [
-						// The chat the project's row opens counts as listed with its project.
-						...(hideProjectChat ? rows.filter((item) => item.overview === true) : []),
-						...visibleProjectRows(listRows(rows), {
-							expanded: Boolean(expandedLists[project.id]),
-							sessionId,
-							threads,
-							backgroundWork,
-						}),
-					].map((item) => item.id)
-				: [],
-		),
-	)
-	// Counted among the rows Recents itself shows, so a project's own list takes none of them.
-	const unlisted = candidates.filter((item) => !listedUnderProject.has(item.id))
+	// Recents holds every conversation, also one a project's list shows, so nothing folded, unfolded
+	// or shown with "Show more" under Projects changes it. With the Overview on, a project's chat is
+	// not a row here either: the project's row opens it.
+	const listed = listRows(candidates)
 	const recent =
 		filter === 'all'
-			? unlisted.filter(
+			? listed.filter(
 					(item, index) =>
 						index < recentShown ||
 						item.id === sessionId ||
@@ -387,7 +366,7 @@ export function Sidebar({
 	const olderRecents = onShowOlder
 		? projects.filter((project) => olderProjects.has(project.id)).map((project) => project.id)
 		: []
-	const hiddenRecents = filter === 'all' && recent.length < unlisted.length
+	const hiddenRecents = filter === 'all' && recent.length < listed.length
 	const moreRecents = hiddenRecents || (filter === 'all' && olderRecents.length > 0)
 	const showMoreRecents = async () => {
 		if (!hiddenRecents) await onShowOlder?.(olderRecents)
@@ -663,16 +642,7 @@ export function Sidebar({
 						return
 					event.preventDefault()
 					event.stopPropagation()
-					const range = event.shiftKey
-						? [
-								...event.currentTarget.querySelectorAll<HTMLElement>(
-									'[data-thread-item][data-session-id]',
-								),
-							]
-								.filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
-								.map((item) => item.dataset.sessionId ?? '')
-						: undefined
-					selectRow(id, range && [...new Set(range)])
+					selectRow(id, event.shiftKey ? rangeIds(event.currentTarget, row) : undefined)
 				}}
 				onKeyDownCapture={(event) => {
 					if (event.key === 'Escape' && selection.ids.size > 0) {
@@ -1284,6 +1254,22 @@ function TerminalList({
 
 type RowCheckbox = (view: ConversationView) => ReactNode
 
+/**
+ * The conversations a Shift-click can reach, in the order drawn. One can stand under its project and
+ * in Recents: it counts once, at its row in the list that was clicked when it has one there.
+ */
+function rangeIds(sidebar: Element, clicked: Element | null): string[] {
+	const inRecents = (row: Element | null) => Boolean(row?.closest('.sidebar-recents'))
+	const rows = [...sidebar.querySelectorAll<HTMLElement>('[data-thread-item][data-session-id]')]
+		.filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
+		.map((item) => ({
+			id: item.dataset.sessionId ?? '',
+			here: inRecents(item) === inRecents(clicked),
+		}))
+	const here = new Set(rows.filter((row) => row.here).map((row) => row.id))
+	return rows.filter((row) => row.here || !here.has(row.id)).map((row) => row.id)
+}
+
 function ThreadList({
 	rows,
 	project,
@@ -1321,7 +1307,6 @@ function ThreadList({
 	quietMotion?: () => boolean
 }) {
 	const limitedRows = visibleProjectRows(rows, {
-		expanded: false,
 		sessionId,
 		threads,
 		backgroundWork,
