@@ -14,6 +14,6 @@ New on macOS (the app has to be built from source; the published installer is fo
 
 **With Full access off** it does not work the screen by itself: each task it proposes waits for your approval.
 
-**Drawing.** It can put labels, shapes, freehand ink and panels on the screen. They stay until you ask to clear them, close one with the button that appears under your pointer, press Stop or voice ends. One Escape leaves them.
+**Drawing.** It can put labels, shapes, freehand ink and panels on the screen. They stay until you ask to clear them, close one with the button that appears under your pointer, press Stop, or the voice session ends. One Escape leaves them on screen, and so does a muted voice that ends by itself.
 
 **Permissions.** Allow the microphone and Screen Recording for the desktop app, and Accessibility and Screen Recording for "Namzu Computer Use". During a session that helper watches key presses only to tell your keys from its own; it reads no characters.
