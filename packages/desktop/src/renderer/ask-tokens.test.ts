@@ -61,11 +61,7 @@ const tokenValue = (name: string) => rootTokens.find((d) => d.prop === name)?.va
 const EXPECTED: Record<string, string> = {
 	'--ask-pad': '16px',
 	'--ask-pad-question': '14px',
-	'--ask-band': '48px',
 	'--ask-path-gap': '10px',
-	'--ask-path-height': '43px',
-	'--ask-path-radius': '8px',
-	'--ask-path-pad': '16px',
 	'--ask-preview-gap': '16px',
 	'--ask-preview-radius': '8px',
 	'--ask-preview-air': '6px',
@@ -104,7 +100,6 @@ const EXPECTED: Record<string, string> = {
 }
 // Derived, not measured: shares of the text colour.
 const DERIVED: Record<string, string> = {
-	'--ask-band-radius': 'calc(var(--radius-card) - 1px)',
 	'--ask-fill': 'color-mix(in srgb, var(--foreground) 6%, transparent)',
 	'--ask-quiet': 'color-mix(in srgb, var(--foreground) 16%, transparent)',
 	'--box-hover': 'color-mix(in srgb, var(--foreground) 8%, transparent)',
@@ -138,17 +133,7 @@ describe('the ask, box and starter tokens', () => {
 
 const READS: [string, string, string, string][] = [
 	['composer-approval.css', '.approval-card', 'padding', '--ask-pad'],
-	['composer-approval.css', '.approval-head', 'height', '--ask-band'],
-	['composer-approval.css', '.approval-head', 'background', '--ask-fill'],
-	['composer-approval.css', '.approval-card > .approval-path', 'height', '--ask-path-height'],
 	['composer-approval.css', '.approval-card > .approval-path', 'margin-top', '--ask-path-gap'],
-	[
-		'composer-approval.css',
-		'.approval-card > .approval-path',
-		'border-radius',
-		'--ask-path-radius',
-	],
-	['composer-approval.css', '.approval-card > .approval-path', 'padding-inline', '--ask-path-pad'],
 	['composer-approval.css', '.approval-card > .approval-box', 'margin-top', '--ask-preview-gap'],
 	[
 		'composer-approval.css',
@@ -219,6 +204,20 @@ describe('the rules that place the ask, the box and the starters', () => {
 		const found = all.filter((d) => d.file === file && d.selector === selector && d.prop === prop)
 		expect(found.length, `${file} ${selector} ${prop}`).toBeGreaterThan(0)
 		expect(found.map((d) => d.value).join(' ')).toContain(`var(${token})`)
+	})
+
+	// The card is one surface (.changeset/one-object-one-surface.md): the question and the path are
+	// plain lines, so neither draws a band or a box of its own again.
+	it('draws the question and the path as plain lines on the card', () => {
+		const painted = all.filter(
+			(d) =>
+				d.file === 'composer-approval.css' &&
+				/(^|, )(\.approval-card > )?\.approval-(head|title|path|path-text)$/.test(d.selector) &&
+				/^(background|border|box-shadow)/.test(d.prop),
+		)
+		expect(painted.map((d) => `${d.selector} ${d.prop}: ${d.value}`)).toEqual([])
+		expect(all.some((d) => d.selector === '.approval-card > .approval-path')).toBe(true)
+		expect(all.some((d) => d.selector === '.approval-head')).toBe(true)
 	})
 
 	it('keeps a measured number out of the approval card and the notice but its token', () => {
