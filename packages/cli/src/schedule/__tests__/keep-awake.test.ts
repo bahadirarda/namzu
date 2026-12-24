@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { keepAwake, keepAwakeChoice } from '../fire/keep-awake.js'
 
 const child = vi.hoisted(() => ({
+	pid: 4321 as number | undefined,
 	on: vi.fn(),
 	unref: vi.fn(),
 	kill: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('node:child_process', async (actual) => ({
 
 beforeEach(() => {
 	vi.clearAllMocks()
+	child.pid = 4321
 })
 
 describe('keeping the computer awake for a scheduled run', () => {
@@ -42,6 +44,14 @@ describe('keeping the computer awake for a scheduled run', () => {
 		expect(child.kill).not.toHaveBeenCalled()
 		hold.release()
 		expect(child.kill).toHaveBeenCalledTimes(1)
+	})
+
+	it('kills nothing when the program could not be started', () => {
+		// As a failed start leaves it: no process id, and a `kill` that would reach the whole group.
+		child.pid = undefined
+		keepAwake({ enabled: true, onBattery: true }, {}, 'linux').release()
+		expect(spawn).toHaveBeenCalledTimes(1)
+		expect(child.kill).not.toHaveBeenCalled()
 	})
 
 	it('starts nothing when switched off, on Windows or inside WSL', () => {
