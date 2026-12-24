@@ -302,6 +302,7 @@ import {
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
+	DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
@@ -1089,6 +1090,8 @@ const command: RuntimeCommand = {
 		DESKTOP_WORKFLOWS_CAPABILITY,
 		// This app counts working threads and takes their results, so a thread outlives a reply.
 		DESKTOP_PROJECT_THREADS_CAPABILITY,
+		// This app keeps a message written during a retried reply that never read it.
+		DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 		// This app owns the window Microsoft's sign-in ends in.
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app shows a sign-in that comes back from the browser by itself.

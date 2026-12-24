@@ -79,6 +79,13 @@ export const DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY = 'namzu/computer-frame-jpeg
  */
 export const DESKTOP_TOOL_SERVERS_CAPABILITY = 'namzu/tool-servers'
 
+/**
+ * Named at `initialize` by every app that accounts for a message written during a retried reply:
+ * one the reply never read waits to be sent. An engine that does not see it takes no message into a
+ * retry, so an older app queues it instead of losing it.
+ */
+export const DESKTOP_RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,
