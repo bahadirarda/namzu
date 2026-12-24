@@ -57,3 +57,15 @@ export function caretPoint(
 	probe.remove()
 	return { x, lineTop, lineHeight }
 }
+
+/**
+ * Puts the caret after the words a box appears with: a draft kept, or one "Try in a conversation" put
+ * there. It would stand before them, so typed words would go in front and Enter on a "/name" would
+ * run the first row of the command list instead of sending.
+ */
+export function caretAfterWords(box: {
+	readonly value: string
+	setSelectionRange(start: number, end: number): void
+}): void {
+	box.setSelectionRange(box.value.length, box.value.length)
+}

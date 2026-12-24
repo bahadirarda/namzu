@@ -37,7 +37,7 @@ import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js
 import { ComposerApproval } from './composer-approval.js'
 import { useBoxFocus } from './composer-box-focus.js'
 import type { BranchControl } from './composer-branch-menu.js'
-import { caretPoint, copyBoxText } from './composer-caret.js'
+import { caretAfterWords, caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
 	type HistoryWalk,
@@ -574,6 +574,14 @@ export function Composer({
 	}, [draft, inputRef])
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
 	const [caret, setCaret] = useState(0)
+	useLayoutEffect(() => {
+		if (inputRef.current) caretAfterWords(inputRef.current)
+	}, [inputRef])
+	// Words the app puts in the box move its caret without a select event, so it is read from the box.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is what moves the caret.
+	useLayoutEffect(() => {
+		if (inputRef.current) setCaret(inputRef.current.selectionStart)
+	}, [draft, inputRef])
 	const [focused, setFocused] = useState(false)
 	useEffect(() => {
 		setFocused(document.activeElement === inputRef.current)
