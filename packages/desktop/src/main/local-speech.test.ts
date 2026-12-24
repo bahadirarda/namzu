@@ -488,6 +488,14 @@ it('installs without changing voices, saves an explicit choice and preserves the
 	expect(result.settings).toMatchObject({ engine: id, language: 'en', enabled: true })
 	expect(result.resources.modelDownloadBytes).toBe(rows.find((row) => row.id === id)?.downloadBytes)
 	expect(spawnWorker).not.toHaveBeenCalled()
+	// An older app refuses `settings.json` with any other voice in it, so it is kept beside that file.
+	const saved = async (name: string) => JSON.parse(await readFile(join(directory, name), 'utf8'))
+	expect(await saved('settings.json')).toMatchObject({
+		enabled: false,
+		engine: 'ema-lightning',
+		language: 'tr',
+	})
+	expect(await saved('voice.json')).toEqual({ enabled: true, engine: id, language: 'en' })
 	await service.speak({ requestId: 'say', preview: true, text: localSpeechPreview('en') })
 	expect(spawnWorker).toHaveBeenCalledWith(
 		expect.stringContaining(join(directory, id)),
@@ -549,4 +557,25 @@ it('isolates a cancelled download and its progress from the installed selection'
 	expect(row?.installation).toBe('failed')
 	expect(row?.error).not.toContain('secret')
 	expect((await service.state()).installation).toBe('ready')
+})
+
+it('keeps speech on when an older app turned it on, and drops the second file with the Turkish voice', async () => {
+	const id = 'piper-en-us-ljspeech'
+	const { directory } = await setup()
+	await writeFile(
+		join(directory, 'voice.json'),
+		JSON.stringify({ enabled: false, engine: id, language: 'en' }),
+	)
+	await writeFile(join(directory, 'settings.json'), JSON.stringify({ enabled: true }))
+	const service = new LocalSpeechService({
+		directory,
+		readInstallation: async () => installation,
+	})
+	try {
+		expect((await service.state()).settings).toMatchObject({ enabled: true, engine: id })
+		await service.select('ema-lightning')
+		await expect(readFile(join(directory, 'voice.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+	} finally {
+		await service.dispose()
+	}
 })

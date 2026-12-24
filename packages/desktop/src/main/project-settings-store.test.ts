@@ -68,3 +68,29 @@ it('reports a failed write and keeps the old values', () => {
 	expect(onError).toHaveBeenCalled()
 	expect(store.get('p1')).toEqual({})
 })
+
+/** What an older app does when it saves: it drops the settings it does not know from every project. */
+function saveAsOlderApp(): void {
+	const saved = JSON.parse(readFileSync(file, 'utf8'))
+	for (const settings of Object.values(saved.projects) as Record<string, unknown>[])
+		settings.permissionMode = undefined
+	writeFileSync(file, JSON.stringify(saved))
+}
+
+it('keeps a permission mode through a save by an older app, which does not know it', () => {
+	const store = new ProjectSettingsStore({ file })
+	store.patch('p1', { pinned: true, permissionMode: 'plan' })
+	store.patch('p2', { permissionMode: 'plan' })
+	saveAsOlderApp()
+	const again = new ProjectSettingsStore({ file })
+	expect(again.get('p1')).toEqual({ pinned: true, permissionMode: 'plan' })
+	expect(again.get('p2')).toEqual({ permissionMode: 'plan' })
+})
+it('reads a permission mode left in the first file and moves it at the next save', () => {
+	writeFileSync(file, JSON.stringify({ version: 1, projects: { p1: { permissionMode: 'plan' } } }))
+	const store = new ProjectSettingsStore({ file })
+	expect(store.get('p1')).toEqual({ permissionMode: 'plan' })
+	store.patch('p1', { pinned: true })
+	saveAsOlderApp()
+	expect(new ProjectSettingsStore({ file }).get('p1').permissionMode).toBe('plan')
+})

@@ -395,6 +395,56 @@ describe('durable desktop conversation schema', () => {
 	})
 })
 
+describe('what an older app reads', () => {
+	const box = 'project:none:workspace:window:pane'
+	const attached = (directory: string): string[] => {
+		const name = metadata(directory).attachmentFile as string | undefined
+		if (!name) return []
+		return JSON.parse(readFileSync(join(directory, name), 'utf8')).attachments.map(
+			(item: { ownerId: string }) => item.ownerId,
+		)
+	}
+
+	it('never meets the box with no project, which keeps its words and files beside it', () => {
+		const location = directory()
+		const store = new DesktopConversationStore(location)
+		const saved = snapshot()
+		saved.projectDrafts.push({ ownerId: box, draft: 'words with no project' })
+		saved.attachments = [text(), text(box, 'file with no project')]
+		store.write(saved)
+		// It refuses the whole list over a box, or a file, of a project it was never given.
+		expect(JSON.stringify(metadata(location))).not.toContain('project:none')
+		expect(attached(location)).toEqual(['empty-session'])
+		const read = new DesktopConversationStore(location).read()
+		expect(read?.projectDrafts.map((item) => item.draft)).toEqual([
+			'Landing draft',
+			'words with no project',
+		])
+		expect(read?.attachments.map((item) => item.ownerId).sort()).toEqual(['empty-session', box])
+		// An emptied box is not saved, and takes its second file and its files with it.
+		saved.projectDrafts[1] = { ownerId: box, draft: '' }
+		saved.attachments = [text()]
+		store.write(saved)
+		expect(existsSync(join(location, 'desktop-conversations-more.json'))).toBe(false)
+		expect(readdirSync(location).filter((name) => name.startsWith('desktop-draft-'))).toHaveLength(
+			1,
+		)
+	})
+
+	it('holds no more projects than that app reads, with the others beside it', () => {
+		const location = directory()
+		const saved = snapshot()
+		for (let index = 0; index < 300; index += 1)
+			saved.projects.push({ id: `other-${index}`, path: `C:\\workspaces\\${index}` })
+		new DesktopConversationStore(location).write(saved)
+		expect((metadata(location).projects as unknown[]).length).toBeLessThanOrEqual(256)
+		const read = new DesktopConversationStore(location).read()
+		expect(read?.projects.map((item) => item.id).sort()).toEqual(
+			saved.projects.map((item) => item.id).sort(),
+		)
+	})
+})
+
 describe('atomic private desktop persistence', () => {
 	it('moves a file of which nothing reads aside, whole, and says so instead of failing', () => {
 		const location = directory()
