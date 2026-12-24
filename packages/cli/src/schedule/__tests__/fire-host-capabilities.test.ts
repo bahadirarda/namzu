@@ -35,7 +35,10 @@ afterEach(() => {
 	sb.cleanup()
 })
 
-async function optionsFor(config: object): Promise<Record<string, unknown>> {
+async function optionsFor(
+	config: object,
+	awake?: NonNullable<Parameters<typeof runFire>[3]>['keepAwake'],
+): Promise<Record<string, unknown>> {
 	let seen: Record<string, unknown> = {}
 	const job = confirmedJob(sb)
 	const runId = crypto.randomUUID()
@@ -73,6 +76,7 @@ async function optionsFor(config: object): Promise<Record<string, unknown>> {
 			},
 			keepLogging: true,
 			env: { HOME: sb.osHome },
+			...(awake ? { keepAwake: awake } : {}),
 		},
 	)
 	return seen
@@ -100,6 +104,14 @@ describe('a scheduled run and the saved settings', () => {
 		// Turned off while the run goes: what it was launched with no longer holds.
 		saved({ enabled: false })
 		expect(on()).toBe(false)
+	})
+
+	it('holds the computer awake while it works, as the settings say, and lets go when it ends', async () => {
+		const release = vi.fn()
+		const awake = vi.fn((_choice: { enabled: boolean; onBattery: boolean }) => ({ release }))
+		await optionsFor({ keepAwake: { onBattery: false } }, awake)
+		expect(awake.mock.calls.map((call) => call[0])).toEqual([{ enabled: true, onBattery: false }])
+		expect(release).toHaveBeenCalledTimes(1)
 	})
 
 	it("hands the session every resolver key it does not exclude with a reason, with the resolver's own value", async () => {
