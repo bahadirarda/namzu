@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -57,7 +57,7 @@ async function inWorld(options, body) {
 			world.project = named;
 		}
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		await body(world);
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;

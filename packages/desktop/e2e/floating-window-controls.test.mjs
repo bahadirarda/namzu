@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 90000;
 const SHOTS = pictureDir(process.env.WCO_SHOTS, resolve(repoRoot, "e2e-pictures/floating-window-controls"));
@@ -40,7 +40,7 @@ test("tooltips and menus keep out from under the window controls", { timeout: 28
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const w = world;
 		const size = (width, height, maximised) =>
 			w.app.evaluate(
@@ -57,10 +57,14 @@ test("tooltips and menus keep out from under the window controls", { timeout: 28
 			);
 		await size(1280, 820, false);
 		await send(w, "hand me the notes");
-		await expect(w.page.getByText("The notes are in your folder.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The notes are in your folder.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await w.page.locator("[data-output-chip] .output-chip-main").first().click();
 		await expect(w.page.getByText("Revenue grew in every region.").first()).toBeVisible({ timeout: T });
+		// In a narrow window the details panel floats over the open file and its buttons; it is closed, as a
+		// person reading the file would, so the file's own tooltip and menu can be reached.
+		await w.page.getByRole("button", { name: "Close the details panel" }).click();
+		await expect(w.page.locator(".pane-session")).toHaveCount(0);
 
 		// The stand-in for the system's buttons, painted above everything as the system does.
 		await w.page.evaluate((o) => {

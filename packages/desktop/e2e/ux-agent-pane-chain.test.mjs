@@ -332,7 +332,7 @@ const card = (w) =>
 	w.page.getByRole("region", { name: "Namzu is waiting for you" });
 const accept = async (w) => {
 	await w.page
-		.getByRole("button", { name: /Accept/ })
+		.getByRole("button", { name: "Allow once", exact: true })
 		.first()
 		.click({ timeout: T });
 };
@@ -547,7 +547,7 @@ chain(
 		);
 		await pictures(w, "chain-signin");
 		// The person closed the pane: the card offers to show the tab, left of Stop and Continue, on one row.
-		await w.page.keyboard.press("Control+Shift+B");
+		await w.page.keyboard.press("ControlOrMeta+Shift+B");
 		await expect(w.page.locator("[data-browser-pane]")).toHaveCount(0, {
 			timeout: T,
 		});

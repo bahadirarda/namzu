@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, symlinkSync, copyFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, desktopRoot, dispose, expect, launch, openProject } from "./harness.mjs";
+import { createWorld, desktopRoot, dispose, expect, launch, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(process.env.SHOTS ?? join(tmpdir(), "home-layout-stable"));
@@ -154,7 +154,7 @@ test("the home screen holds still while the window, the draft and the zoom chang
 	const problems = [];
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		await expect(box(world)).toBeVisible({ timeout: T });
 		mkdirSync(SHOTS, { recursive: true });
 		const probe = async (label, act) => {

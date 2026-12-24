@@ -43,8 +43,8 @@ function flow(name, options, body) {
 }
 
 const card = (w) => w.page.getByRole('region', { name: 'Permission to act' })
-const accept = (w) => card(w).getByRole('button', { name: 'Accept', exact: true })
-const reject = (w) => card(w).getByRole('button', { name: 'Reject', exact: true })
+const accept = (w) => card(w).getByRole('button', { name: 'Allow once', exact: true })
+const reject = (w) => card(w).getByRole('button', { name: 'Deny', exact: true })
 
 /** No element's box runs past the window's right edge or is wider than the window. */
 async function noOverflow(w, selector) {

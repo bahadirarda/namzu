@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, freezeApp, launch, openEngineView, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, expect, freezeApp, launch, openEngineView, openProjectHome, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/hygiene-20261010/t4-desktop");
@@ -127,7 +127,9 @@ async function nothingWrong(w) {
 }
 
 flow("two models, then an engine, while the reads are held: it ends on the engine's model", async (w) => {
-	await openProject(w);
+	// A conversation of the project that is not its own chat: the chat's Threads tab is about delegated work,
+	// which only Namzu's own engine has, and this flow is about what a choice of model or engine leaves behind.
+	await openProjectHome(w);
 	await expect(chip(w)).toContainText(/gpt-e2e/, { timeout: T });
 	await hold(w);
 	await pickModel(w, "gpt-e2e-0");
@@ -141,7 +143,7 @@ flow("two models, then an engine, while the reads are held: it ends on the engin
 });
 
 flow("the engine back to Namzu while its reads are held: it ends on a Namzu model", async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(chip(w)).toContainText(/gpt-e2e/, { timeout: T });
 	await pickEngine(w, /Codex CLI/);
 	await expect(chip(w)).toContainText("Fake Sol", { timeout: T });

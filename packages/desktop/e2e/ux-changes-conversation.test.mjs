@@ -14,7 +14,7 @@ const git = (cwd, ...args) =>
 async function write(world, name, content) {
 	await send(world, `Write ${name}`)
 	await world.page.getByRole('region', { name: 'Permission to act' })
-		.getByRole('button', { name: 'Accept', exact: true }).click({ timeout: T })
+		.getByRole('button', { name: 'Allow once', exact: true }).click({ timeout: T })
 	await expect(world.page.getByText(content, { exact: true }).first()).toBeVisible({ timeout: T })
 	await expect(world.page.getByRole('button', { name: 'Stop reply' })).toHaveCount(0, { timeout: T })
 }
@@ -92,7 +92,11 @@ test('Changes isolates conversation edits and restores the review after switchin
 		await write(world, 'beta', 'Captured beta')
 		await conversation(page, 0).click()
 		await expect(page.getByText('Captured alpha', { exact: true }).first()).toBeVisible({ timeout: T })
+		// With edits of its own, the Changes button opens on them; the folder's other changes are one choice away.
 		await page.locator('[data-pane-button="changes"]').click()
+		await expect(chip(page)).toHaveAccessibleName('Diff scope: Conversation edits', { timeout: T })
+		await expect(files(page)).toHaveCount(1, { timeout: T })
+		await choose(page, 'Uncommitted changes')
 		await expect(files(page)).toHaveCount(2, { timeout: T })
 		await choose(page, 'Conversation edits')
 		await expect(files(page)).toHaveCount(1)
@@ -104,15 +108,14 @@ test('Changes isolates conversation edits and restores the review after switchin
 		await expect(alpha).toContainText('Captured alpha')
 		await choose(page, 'Uncommitted changes')
 		await expect(file(page, 'beta.txt')).toBeVisible()
-		// The reply's change row is gone. The top bar's
-		// Changes button closes the pane and opens it again on the base the conversation remembers; Conversation edits is
-		// chosen from the chip, and the patch captured for the reply is still there after the commit.
+		// The reply's change row is gone. The top bar's Changes button closes the pane and opens it again on the
+		// conversation's edits, whatever was looked at before, and the patch captured for the reply is still there
+		// after the commit.
+		await expect(chip(page)).toHaveAccessibleName('Diff scope: HEAD → working tree')
 		const toggle = page.locator('[data-pane-button="changes"]')
 		await toggle.click()
 		await expect(chip(page)).toHaveCount(0)
 		await toggle.click()
-		await expect(chip(page)).toHaveAccessibleName('Diff scope: HEAD → working tree')
-		await choose(page, 'Conversation edits')
 		await expect(chip(page)).toHaveAccessibleName('Diff scope: Conversation edits')
 		await expect(alpha).toContainText('Captured alpha')
 		await expect(alpha.locator('.changes-file-toggle')).toHaveAttribute('aria-expanded', 'true')

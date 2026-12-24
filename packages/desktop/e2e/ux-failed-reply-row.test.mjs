@@ -122,8 +122,8 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await sendText(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
-		await w.page.getByText("Scripted hello back.").hover();
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
+		await w.page.getByText("Scripted hello back.", { exact: true }).hover();
 		const settledRow = w.page.locator(".message-actions").first();
 		await expect(settledRow.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 		const settled = await rowItems(settledRow);

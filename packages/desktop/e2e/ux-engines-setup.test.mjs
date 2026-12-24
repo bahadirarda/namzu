@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, expect, launch, openEngineView, openModelMore, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openEngineView, openModelMore, openProject, openProjectHome, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261009/engines-setup");
@@ -171,7 +171,8 @@ flow(
 	"the popup keeps one width across its steps, opens on the list with the effort slider naming its levels, and More explains Desktop | CLI",
 	(bin) => install(bin, "codex", fakeCodex(false)),
 	async (w) => {
-		await openProject(w);
+		// A new conversation: with one already started, choosing CLI opens its terminal at once.
+		await openProjectHome(w);
 		await picker(w).click();
 		await openEngineView(w.page);
 		await w.page.getByRole("radio", { name: /Codex CLI/ }).click();

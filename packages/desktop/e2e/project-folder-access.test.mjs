@@ -1,8 +1,8 @@
 // "Give access to a folder", in the real Electron app, the real CLI host and the scripted model: a project
-// with no folder is given folders from the chip, the card and the Environment page, each with the plain
-// consent; the first folder becomes the default; with "Ask every time" a new conversation asks which folder
-// to use and the model is told; a folder inside a given one is already covered; removing a folder and turning
-// "Your computer" off revoke; the record keeps the states across a restart and the older files stay in step.
+// with no folder is given folders on its settings' Environment page, each with the plain consent; the first
+// folder becomes the default and a new conversation works in it; another folder can be set as default; a
+// folder inside a given one is already covered; removing a folder and turning "Your computer" off revoke; the
+// record keeps the states across a restart and the older files stay in step.
 // Pictures (opt in): FOLDER_ACCESS_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-folder-access.test.mjs
 import assert from "node:assert/strict";
@@ -71,9 +71,32 @@ async function createFolderless(w, name) {
 	await w.page.getByLabel("Project name").fill(name);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
-	// This flow is about the project's home (its draft conversation and folder strip), which the project's own
-	// chat replaces while the Overview is on; the chat has its own flows, so the Overview is off here.
 	await w.page.getByRole("button", { name: new RegExp(`^Open ${name}`) }).first().click();
+}
+
+/** Project settings, Environment, from the project's row: the one place its folders are listed. */
+async function openEnvironment(w) {
+	await w.page.locator("[data-project-group]").first().getByRole("button", { name: /^Open / }).first().click({ button: "right" });
+	await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+	const settings = w.page.locator("[data-project-settings]");
+	await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
+	await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+}
+async function closeSettings(w) {
+	await w.page.keyboard.press("Escape");
+	await expect(w.page.locator("[data-project-settings]")).toHaveCount(0, { timeout: T });
+}
+/** A conversation of its own, beside the project's. */
+async function newConversation(w) {
+	await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+	await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
+}
+/** What the home screen and the message box no longer say about folders. */
+async function assertNoFolderControls(w) {
+	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
+	await expect(w.page.locator("[data-project-folder-strip]")).toHaveCount(0);
+	await expect(w.page.locator("[data-no-folder-card]")).toHaveCount(0);
+	await expect(w.page.getByText(/No folder/)).toHaveCount(0);
 }
 
 const rules = [
@@ -83,7 +106,7 @@ const rules = [
 	{ match: /hello barn/i, steps: [{ text: "Hello from the barn." }] },
 ];
 
-test("give access to a folder: consent, default, ask every time, covered folders, revoke, restart", { timeout: 800_000 }, async () => {
+test("give access to a folder: consent, default, set as default, covered folders, revoke, restart", { timeout: 800_000 }, async () => {
 	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOverviewOff });
 	const field = join(w.root, "field");
 	const barn = join(w.root, "barn");
@@ -94,39 +117,32 @@ test("give access to a folder: consent, default, ask every time, covered folders
 	try {
 		await launch(w);
 		await createFolderless(w, "Garden");
-		let page, strip, settings, consent, footer;
+		let page, settings, consent, give;
 		// The window is a new one after a restart: the locators follow it.
 		const bind = () => {
 			page = w.page;
-			strip = page.locator("[data-project-folder-strip]");
 			settings = page.locator("[data-project-settings]");
 			consent = page.getByRole("dialog", { name: "Give this project access to a folder?" });
-			footer = page.locator(".composer-project-control").first();
+			give = settings.getByRole("button", { name: "Give access to a folder" });
 		};
 		bind();
-		await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
-
-		// The card does not say again what the chip says, and the footer says what is true.
-		const card = strip.locator("[data-no-folder-card]");
-		await expect(card).toContainText("Chat, research, web and documents work now");
-		assert.doesNotMatch(await card.innerText(), /No folder yet/i);
-		await expect(footer).toContainText("Garden");
-		await expect(footer).toContainText("No folder");
-		assert.doesNotMatch(await footer.innerText(), /This computer/);
+		await assertNoFolderControls(w);
 		await shot(w, "1-no-folder-home-dark");
 
 		// A conversation that exists before any folder does: it stays in the project's files.
 		await send(w, "hello garden");
 		await expect(page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		assert.doesNotMatch(lastRequest(w), /Work folder:/);
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
 
-		// The chip of a project with no folder starts the grant. Cancel gives nothing.
+		// Environment starts the grant. Cancel gives nothing.
+		await openEnvironment(w);
+		await expect(settings.locator("[data-project-folders-empty]")).toHaveText("No folder yet.");
 		await pick(w, field);
-		await strip.getByRole("button", { name: "No folder yet" }).click();
+		await give.click();
 		await expect(consent).toBeVisible({ timeout: T });
-		await expect(consent).toContainText(field);
+		// A long path is cut in the middle where it is shown; all of it is there to be read in full.
+		await expect(consent.locator(".grant-folder-path")).toHaveAttribute("title", field);
+		await expect(consent.locator(".grant-folder-path")).toContainText("/field");
 		await expect(consent).toContainText("can read and edit files here and run commands, including in folders inside it");
 		await expect(consent).toContainText("sending, merging, pushing, publishing and deleting still ask you");
 		await expect(consent).toContainText("remove it any time in Project settings, Environment");
@@ -137,44 +153,43 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		await expect(consent).toHaveCount(0);
 		assert.deepEqual(records(w).folders, []);
 
-		// The card does the same; Give access grants it, the first folder becomes the default.
-		await card.getByRole("button", { name: "Give access to a folder" }).click();
+		// Give access grants it, and the first folder becomes the default.
+		await give.click();
 		await expect(consent).toBeVisible({ timeout: T });
 		await consent.getByRole("button", { name: "Give access" }).click();
 		await expect(consent).toHaveCount(0, { timeout: T });
-		await expect(strip.getByRole("button", { name: "field" })).toBeVisible({ timeout: T });
-		await expect(card).toHaveCount(0);
-		await expect(footer).toContainText("This computer");
+		await expect(settings.locator(".project-folders li")).toHaveCount(1, { timeout: T });
+		await expect(settings.locator(".project-folders li").first()).toContainText("field");
+		await expect(settings.locator(".project-folders li").first()).toContainText("Default");
 		const granted = records(w);
 		assert.deepEqual(granted.folders, [{ path: field, state: "active" }]);
 		assert.equal(granted.startIn, field);
 		assert.ok(granted.filesFolder, "the files area is kept");
 		// The older files are kept in step: the extra folder, the project key is the files area.
 		assert.deepEqual(olderFile(w, "project-folders.json")[granted.filesFolder].extra, [field]);
-		await shot(w, "3-after-grant-home-dark");
+		await shot(w, "3-after-grant-environment-dark");
+		await closeSettings(w);
+		await assertNoFolderControls(w);
 
-		// The conversation that already had a message stays in the files; a new one works in the folder.
-		// (A project's own chat is listed under the project's name, not the first message.)
-		await page.locator("[data-project-group]").first().locator("li[data-thread-item]").first().getByRole("button").click();
-		await expect(page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
+		// The conversation that already had a message stays in the files, and is told about the folder
+		// with its next message.
 		await send(w, "more garden");
 		await expect(page.getByText("More from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		assert.doesNotMatch(lastRequest(w), /Work folder:/, "an earlier conversation stays in the files area");
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(strip.getByRole("button", { name: "field" })).toBeVisible({ timeout: T });
+		assert.ok(lastRequest(w).includes(field), "an open conversation is told about the folder");
+
+		// A new one works in the folder marked Default.
+		await newConversation(w);
 		await send(w, "hello field");
 		await expect(page.getByText("Hello from the field.", { exact: true })).toBeVisible({ timeout: T });
 		assert.match(lastRequest(w), /Work folder:/);
 		assert.ok(lastRequest(w).includes(field), "the model is told the folder");
-		const conversation = Object.keys(records(w).conversationFolders ?? {});
-		assert.equal(conversation.length, 1);
+		assert.deepEqual(Object.values(records(w).conversationFolders ?? {}), [field]);
 
-		// The Environment page: a second folder is given there; the default stays the first.
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await strip.getByRole("button", { name: "field" }).click();
-		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+		// A second folder is given on the same page; the default stays the first.
+		await openEnvironment(w);
 		await pick(w, barn);
-		await settings.getByRole("button", { name: "Give access to a folder" }).click();
+		await give.click();
 		await expect(consent).toBeVisible({ timeout: T });
 		await consent.getByRole("button", { name: "Give access" }).click();
 		await expect(settings.locator(".project-folders li")).toHaveCount(2, { timeout: T });
@@ -184,45 +199,31 @@ test("give access to a folder: consent, default, ask every time, covered folders
 
 		// A folder inside a given one is already covered, in words.
 		await pick(w, join(field, "inner"));
-		await settings.getByRole("button", { name: "Give access to a folder" }).click();
+		await give.click();
 		await expect(settings.getByRole("alert")).toContainText("already covers that folder", { timeout: T });
 		await expect(consent).toHaveCount(0);
 
-		// Default folder: Ask every time. The next new conversation asks which folder.
-		await settings.getByRole("combobox", { name: "Default folder" }).click();
-		await page.getByRole("option", { name: "Ask every time" }).click();
-		await expect.poll(() => records(w).startIn, { timeout: T }).toBe("ask");
-		await shot(w, "5-environment-ask-dark");
-		await page.keyboard.press("Escape");
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		const choose = page.getByRole("dialog", { name: "Which folder should this conversation use?" });
-		await page.getByRole("textbox", { name: "Message Namzu" }).fill("hello barn");
-		await page.getByRole("button", { name: "Send message" }).click();
-		await expect(choose).toBeVisible({ timeout: T });
-		await shot(w, "6-which-folder-dark");
-		await assertFits(w, ["[data-conversation-folder-dialog]"], "chooser, dark 1280");
-		// Cancel sends nothing and keeps the words.
-		const before = w.model.requests.length;
-		await choose.getByRole("button", { name: "Cancel" }).click();
-		await expect(choose).toHaveCount(0);
-		assert.equal(w.model.requests.length, before);
-		await expect(page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("hello barn");
-		await page.getByRole("button", { name: "Send message" }).click();
-		await expect(choose).toBeVisible({ timeout: T });
-		await choose.getByRole("radio", { name: /barn/ }).click();
-		await choose.getByRole("button", { name: "Continue" }).click();
+		// Set as default: the next new conversation works there, without being asked.
+		await settings.getByRole("button", { name: `Set ${barn} as default` }).click();
+		await expect.poll(() => records(w).startIn, { timeout: T }).toBe(barn);
+		await expect(settings.locator(".project-folders li").filter({ hasText: "barn" })).toContainText("Default");
+		await expect(settings.locator(".project-folders li").filter({ hasText: "field" })).not.toContainText("Default");
+		await shot(w, "5-environment-barn-default-dark");
+		await closeSettings(w);
+		await newConversation(w);
+		await send(w, "hello barn");
 		await expect(page.getByText("Hello from the barn.", { exact: true })).toBeVisible({ timeout: T });
-		assert.ok(lastRequest(w).includes(barn), "the model is told the folder that was chosen");
+		assert.match(lastRequest(w), /Work folder:/);
+		assert.ok(lastRequest(w).includes(barn), "the model is told the folder marked Default");
 		const inBarn = Object.entries(records(w).conversationFolders).find(([, path]) => path === barn);
-		assert.ok(inBarn, "the choice is kept with the conversation");
+		assert.ok(inBarn, "the folder is kept with the conversation");
+		assert.ok(Object.values(records(w).conversationFolders).includes(field), "the earlier one keeps its folder");
 
 		// Remove the folder the conversation works in: it is forgotten, and the list is the other folder.
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await strip.getByRole("button", { name: "2 folders" }).click();
-		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+		await openEnvironment(w);
 		await settings.getByRole("button", { name: `Remove ${barn}` }).click();
 		const removing = page.getByRole("dialog", { name: "Remove this folder?" });
-		await expect(removing).toContainText("stops now");
+		await expect(removing).toContainText("stop now");
 		await shot(w, "7-remove-folder-dark");
 		await removing.getByRole("button", { name: "Remove" }).click();
 		await expect(settings.locator(".project-folders li")).toHaveCount(1, { timeout: T });
@@ -231,7 +232,7 @@ test("give access to a folder: consent, default, ask every time, covered folders
 
 		// Turning "Your computer" off revokes every folder; On does not bring them back until allowed.
 		await pick(w, barn);
-		await settings.getByRole("button", { name: "Give access to a folder" }).click();
+		await give.click();
 		await consent.getByRole("button", { name: "Give access" }).click();
 		await expect(settings.locator(".project-folders li")).toHaveCount(2, { timeout: T });
 		await settings.getByRole("combobox", { name: "Your computer" }).click();
@@ -241,25 +242,20 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		assert.deepEqual(records(w).folders.map((item) => item.state), ["revoked", "revoked"]);
 		assert.equal(olderFile(w, "project-access.json").projects[records(w).id].computer, false);
 		assert.deepEqual(olderFile(w, "project-folders.json")[records(w).filesFolder]?.extra ?? [], []);
+		// While the computer is off nothing can be given, and the button says why.
+		await expect(give).toBeDisabled();
+		await expect(give).toHaveAttribute("title", "Turn on “Your computer” first.");
 		await shot(w, "8-computer-off-dark");
-		await page.keyboard.press("Escape");
-		await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
-		await expect(footer).toContainText("No folder");
+		await closeSettings(w);
+		await assertNoFolderControls(w);
 
 		// Restart: the states are kept. Turn the computer on and allow one folder.
 		await relaunch(w);
 		bind();
 		await expect(page.locator("[data-project-group]").first()).toContainText("Garden", { timeout: T });
 		assert.deepEqual(records(w).folders.map((item) => item.state), ["revoked", "revoked"]);
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		// While the computer is off the chip says why nothing can be given, and gives nothing.
-		await pick(w, barn);
-		await strip.getByRole("button", { name: "No folder yet" }).click();
-		await expect(strip.getByRole("alert")).toContainText("Turn on", { timeout: T });
-		await expect(consent).toHaveCount(0);
-		await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Project settings" }).click();
-		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
+		await openEnvironment(w);
+		await expect(give).toBeDisabled();
 		await settings.getByRole("combobox", { name: "Your computer" }).click();
 		await page.getByRole("option", { name: "On", exact: true }).click();
 		await expect(settings.getByRole("button", { name: `Allow ${field}` })).toBeEnabled({ timeout: T });
@@ -268,13 +264,11 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		assert.deepEqual(records(w).folders.map((item) => item.state), ["active", "revoked"]);
 		assert.equal(records(w).computer, undefined);
 		await shot(w, "9-allowed-again-dark");
-		await page.keyboard.press("Escape");
+		await closeSettings(w);
 
 		// Light, and a narrow window: nothing overflows or overlaps on the screens this adds.
 		await setAppearance(w, "light");
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await strip.getByRole("button", { name: "field" }).click();
-		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+		await openEnvironment(w);
 		await shot(w, "10-environment-light");
 		await resize(w, 900, 820);
 		await shot(w, "11-environment-900-light");
@@ -282,26 +276,16 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		const rows = await settings.locator(".project-folders li").evaluateAll((items) =>
 			items.map((item) => ({ scroll: item.scrollWidth - item.clientWidth })),
 		);
-		assert.ok(rows.every((row) => row.scroll <= 1), `no folder row overflows ${JSON.stringify(rows)}`);
+		assert.ok(rows.length > 0 && rows.every((row) => row.scroll <= 1), `no folder row overflows ${JSON.stringify(rows)}`);
 		const meadow = join(w.root, "meadow");
 		mkdirSync(meadow, { recursive: true });
 		await pick(w, meadow);
-		await settings.getByRole("button", { name: "Give access to a folder" }).click();
+		await give.click();
 		await expect(consent).toBeVisible({ timeout: T });
 		await shot(w, "12-consent-900-light");
 		await assertFits(w, ["[data-grant-folder-dialog]"], "consent, light 900");
 		await consent.getByRole("button", { name: "Cancel" }).click();
-		await page.keyboard.press("Escape");
-		await expect(settings).toHaveCount(0, { timeout: T });
-		// The chooser, narrow and light: the project asks again because the default is "Ask every time".
-		await page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await page.getByRole("textbox", { name: "Message Namzu" }).fill("hello field");
-		await page.getByRole("button", { name: "Send message" }).click();
-		const again = page.getByRole("dialog", { name: "Which folder should this conversation use?" });
-		await expect(again).toBeVisible({ timeout: T });
-		await shot(w, "13-which-folder-900-light");
-		await assertFits(w, ["[data-conversation-folder-dialog]"], "chooser, light 900");
-		await again.getByRole("button", { name: "Cancel" }).click();
+		await closeSettings(w);
 		await setAppearance(w, "dark");
 		await resize(w, 1280, 820);
 		failed = false;
@@ -310,7 +294,7 @@ test("give access to a folder: consent, default, ask every time, covered folders
 	}
 });
 
-test("a folder project: its own folder, a folder given besides it, the chip counts both", { timeout: 400_000 }, async () => {
+test("a folder project: its own folder and a folder given besides it, listed in Environment", { timeout: 400_000 }, async () => {
 	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOverviewOff });
 	const extra = join(w.root, "extra-folder");
 	mkdirSync(extra, { recursive: true });
@@ -319,16 +303,12 @@ test("a folder project: its own folder, a folder given besides it, the chip coun
 		await launch(w);
 		await openProject(w);
 		const page = w.page;
-		await page.getByRole("button", { name: /^Open project/ }).first().click();
-		const strip = page.locator("[data-project-folder-strip]");
+		await assertNoFolderControls(w);
 		const settings = page.locator("[data-project-settings]");
 		const consent = page.getByRole("dialog", { name: "Give this project access to a folder?" });
-		await expect(strip.getByRole("button", { name: "project", exact: true })).toBeVisible({ timeout: T });
-		// The footer of a folder project says where the work runs, as it always did.
-		await expect(page.locator(".composer-project-control").first()).toContainText("This computer");
-		await strip.getByRole("button", { name: "project", exact: true }).click();
-		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+		await openEnvironment(w);
 		await expect(settings.locator(".project-folders li")).toHaveCount(1);
+		await expect(settings.locator(".project-folders li").first()).toContainText("project");
 		await expect(settings.locator(".project-folders li").first()).toContainText("Default");
 		await expect(settings.getByRole("button", { name: /^Remove / })).toHaveCount(0);
 		await pick(w, extra);
@@ -341,13 +321,14 @@ test("a folder project: its own folder, a folder given besides it, the chip coun
 		assert.deepEqual(records(w).folders.map((item) => item.state), ["active", "active"]);
 		assert.deepEqual(olderFile(w, "project-folders.json")[w.project].extra, [extra]);
 		await shot(w, "14-folder-project-environment-dark");
-		await page.keyboard.press("Escape");
-		await expect(strip.getByRole("button", { name: "2 folders" })).toBeVisible({ timeout: T });
-		await shot(w, "15-folder-project-home-dark");
+		await closeSettings(w);
+		await assertNoFolderControls(w);
 		// A new conversation starts in the project's own folder: the model is told no other work folder.
+		await newConversation(w);
 		await send(w, "hello garden");
 		await expect(page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		assert.doesNotMatch(lastRequest(w), /Work folder:/);
+		assert.ok(lastRequest(w).includes(extra), "the model is told about the further folder");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

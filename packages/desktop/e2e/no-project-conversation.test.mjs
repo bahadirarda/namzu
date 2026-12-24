@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 
@@ -45,13 +45,13 @@ test("a conversation without a project keeps its memory to itself", { timeout: 2
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const page = w.page;
 
 		await page.locator(".composer-project-text").first().click();
 		await page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, "Please remember zebra");
-		await expect(page.getByText("Remembered zebra.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Remembered zebra.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(async () => assert.equal(holding(w.home, "zebra").length, 1)).toPass({ timeout: T });
 		const [first] = holding(w.home, "zebra");
 		// The conversation's own scratch folder is the project the engine files its memory under
@@ -61,7 +61,7 @@ test("a conversation without a project keeps its memory to itself", { timeout: 2
 		// A second conversation, also without a project.
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "Please remember quokka");
-		await expect(page.getByText("Remembered quokka.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Remembered quokka.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(async () => assert.equal(holding(w.home, "quokka").length, 1)).toPass({ timeout: T });
 		const [second] = holding(w.home, "quokka");
 		assert.notEqual(second.split("/")[1], first.split("/")[1]);
@@ -75,7 +75,7 @@ test("a conversation without a project keeps its memory to itself", { timeout: 2
 		const reopened = w.page;
 		await reopened.getByRole("button", { name: /Please remember zebra/ }).first().click();
 		await send(w, "Please remember ocelot");
-		await expect(reopened.getByText("Remembered ocelot.")).toBeVisible({ timeout: T });
+		await expect(reopened.getByText("Remembered ocelot.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(async () => assert.equal(holding(w.home, "ocelot").length, 1)).toPass({ timeout: T });
 		assert.equal(holding(w.home, "ocelot")[0].split("/")[1], first.split("/")[1]);
 		failed = false;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { createWorld, dispose, expect, historySeenBy, launch, openProject, relaunch, send } from './harness.mjs'
 
@@ -7,16 +8,19 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 	const message = 'Retry İstanbul 🐈 東京'
 	const attachment = 'Saved attachment contents'
 	const world = await createWorld({
-		files: { 'notes.txt': attachment },
-		rules: [{ match: /Retry İstanbul/, steps: [{ status: 403, body: '{"error":{"message":"Synthetic moderation failure"}}' }] }],
+		// A refused key: the engine keeps no point to go on from, and sending the same message again can work.
+		rules: [{ match: /Retry İstanbul/, steps: [{ status: 401, body: '{"error":{"message":"Synthetic key failure"}}' }] }],
 	})
 	let failed = true
 	try {
+		// From outside the conversation's folders, so the message carries a copy of it and not just its path.
+		const outside = join(dirname(world.project), 'notes.txt')
+		writeFileSync(outside, attachment)
 		await launch(world)
 		await openProject(world)
 		await world.app.evaluate((_electron, path) => {
 			globalThis.__e2eDialog.open = [path]
-		}, join(world.project, 'notes.txt'))
+		}, outside)
 		await world.page.getByRole('button', { name: 'Add', exact: true }).click()
 		await world.page.getByRole('menuitem', { name: /Add files or photos/ }).click()
 		await expect(world.page.getByText('notes.txt', { exact: true })).toBeVisible()
@@ -24,7 +28,7 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 
 		const error = world.page.locator('.turn-recovery')
 		const retry = error.getByRole('button', { name: 'Try again', exact: true })
-		await expect(error).toContainText('this reply could not finish', { timeout: 30000 })
+		await expect(error).toContainText('OpenAI didn’t accept your key. Check it in Settings, then send again.', { timeout: 30000 })
 		await expect(retry).toBeEnabled()
 		const assertAligned = async (width) => {
 			await world.app.evaluate(({ BrowserWindow }, next) => {
@@ -58,7 +62,7 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 		await box.fill('Unsent draft')
 		world.model.rules[0].steps = [{ text: 'The retry finished.' }]
 		await retry.click()
-		await expect(world.page.getByText('The retry finished.')).toBeVisible({ timeout: 30000 })
+		await expect(world.page.getByText('The retry finished.', { exact: true })).toBeVisible({ timeout: 30000 })
 		await expect(box).toHaveValue('Unsent draft')
 		const bubbles = () => world.page.locator('[data-message-role="user"]').filter({ hasText: message })
 		await expect(bubbles()).toHaveCount(1)
@@ -66,8 +70,29 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 		assert.equal(historySeenBy(request, message).copies, 1)
 		assert.ok(JSON.stringify(request.messages).includes(attachment))
 		await relaunch(world)
-		await expect(world.page.getByText('The retry finished.')).toBeVisible({ timeout: 30000 })
+		await expect(world.page.getByText('The retry finished.', { exact: true })).toBeVisible({ timeout: 30000 })
 		await expect(bubbles()).toHaveCount(1)
+		failed = false
+	} finally {
+		await dispose(world, { failed })
+	}
+})
+
+test('A declined request offers another model, not the same message again', { timeout: 120000 }, async () => {
+	const world = await createWorld({
+		rules: [{ match: /declined/, steps: [{ status: 403, body: '{"error":{"message":"Synthetic moderation failure"}}' }] }],
+	})
+	let failed = true
+	try {
+		await launch(world)
+		await openProject(world)
+		await send(world, 'a declined request')
+		const error = world.page.locator('.turn-recovery')
+		await expect(error).toContainText('OpenAI declined this request on safety grounds. Change your message, or switch model.', { timeout: 30000 })
+		await expect(error.getByRole('button', { name: 'Switch model', exact: true })).toBeEnabled()
+		await expect(error.getByRole('button', { name: 'Details', exact: true })).toBeVisible()
+		await expect(error.getByRole('button', { name: /^(Try again|Retry)/ })).toHaveCount(0)
+		assert.deepEqual(world.faults ?? [], [])
 		failed = false
 	} finally {
 		await dispose(world, { failed })

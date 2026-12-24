@@ -75,7 +75,8 @@ const FLOWS = {
 for (const tabs of ["hidden", "shown"]) {
 	for (const [name, body] of Object.entries(FLOWS)) {
 		test(`first run, conversation tabs ${tabs}: ${name}`, { timeout: 240000 }, async () => {
-			const w = await createWorld({ noKey: true, noPrefs: true, rules: [], tabs });
+			// With no key, a model server running on this computer must not count as a model.
+			const w = await createWorld({ noKey: true, noPrefs: true, rules: [], tabs, env: { NAMZU_E2E_NO_LOCAL_MODELS: "1" } });
 			let failed = true;
 			try {
 				await launch(w);

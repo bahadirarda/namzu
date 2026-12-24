@@ -1,6 +1,7 @@
 // Projects without a folder, in the real Electron app, the real CLI host and the scripted model:
-// a project is created with a name only (no folder, nothing in Documents), its home says "No folder
-// yet", a conversation in it works, and it is still there, with its conversation, after a restart.
+// a project is created with a name only (no folder, nothing in Documents), its home shows no folder
+// controls, a conversation in it works, Project settings says "No folder yet", and it is still there,
+// with its conversation, after a restart.
 // An older install (projects.json only) migrates: the project opens with its folder, projects.json is
 // left as it was, and a record is written beside it.
 // Pictures (opt in): FOLDERLESS_SHOTS=<folder>.
@@ -75,14 +76,19 @@ test("a project with no folder: created by name, chat in it, still there after a
 		const files = made[0].filesFolder;
 		assert.deepEqual(made[0].folders, []);
 		assert.ok(files.startsWith(join(w.home, "projects")), files);
-		assert.equal(readFileSync(join(files, "AGENTS.md"), "utf8"), "Keep notes about the garden.\n");
+		// The goal is kept by the app; no instructions file is written for it.
+		const kept = JSON.parse(readFileSync(join(w.userData, "project-settings.json"), "utf8")).projects;
+		assert.equal(kept[made[0].id].brief, "Keep notes about the garden.");
+		assert.equal(existsSync(join(files, "AGENTS.md")), false);
 
-		// The project's home says there is no folder yet, in the chip and in the card.
-		const strip = w.page.locator("[data-project-folder-strip]");
-		await expect(w.page.getByRole("heading", { name: "What should we work on in Garden?" })).toBeVisible({ timeout: T });
-		await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
-		await expect(strip.locator("[data-no-folder-card]")).toContainText("Chat, research, web and documents work now");
-		await expect(strip.getByRole("button", { name: "Give access to a folder" })).toBeVisible();
+		// The project's home asks nothing about folders: no chip, no card, no button for one.
+		const noFolderControls = async () => {
+			await expect(w.page.getByRole("button", { name: "No folder yet" })).toHaveCount(0);
+			await expect(w.page.getByRole("button", { name: "Give access to a folder" })).toHaveCount(0);
+			await expect(w.page.locator("[data-project-folder-strip], [data-no-folder-card]")).toHaveCount(0);
+		};
+		await expect(w.page.locator("[data-composer-heading]")).toHaveText("What’s next in Garden?", { timeout: T });
+		await noFolderControls();
 		await shot(w, "after-folderless-home");
 
 		// A conversation works with no folder.
@@ -92,42 +98,37 @@ test("a project with no folder: created by name, chat in it, still there after a
 		await shot(w, "after-folderless-chat");
 		// The same screen at 1280 and 900 px wide, in both schemes: nothing overflows and nothing overlaps.
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-composer-heading]")).toHaveText("What’s next in Garden?", { timeout: T });
+		await noFolderControls();
 		for (const width of [1280, 900]) {
 			await resize(w, width, 820);
 			for (const scheme of ["dark", "light"]) {
 				await setAppearance(w, scheme);
 				await settled(w);
-				const fit = await w.page.evaluate(() => {
-					const box = (el) => el?.getBoundingClientRect().toJSON();
-					return {
-						scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-						chip: box(document.querySelector(".project-folder-chip")),
-						card: box(document.querySelector("[data-no-folder-card]")),
-						viewport: window.innerWidth,
-					};
-				});
-				assert.ok(fit.scroll <= 0, `nothing scrolls sideways at ${width}px`);
-				assert.ok(fit.card.left >= 0 && fit.card.right <= fit.viewport, `the card is inside the window at ${width}px`);
+				const scroll = await w.page.evaluate(
+					() => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+				);
+				assert.ok(scroll <= 0, `nothing scrolls sideways at ${width}px`);
 				await shot(w, `no-folder-${width}-${scheme}`);
 			}
 		}
 		await resize(w, 1280, 820);
 		await setAppearance(w, "dark");
-		// The chip starts "Give access to a folder": the consent opens for the folder picked, and Cancel gives nothing.
-		await strip.getByRole("button", { name: "No folder yet" }).click();
-		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
-		await expect(consent).toBeVisible({ timeout: T });
-		await consent.getByRole("button", { name: "Cancel" }).click();
-		assert.deepEqual(records(w).projects[0].folders, []);
-		// Project settings, Environment, says the same.
+		// Project settings, Environment, says there is none and is where one is given: the consent opens for
+		// the folder picked, and Cancel gives nothing.
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click({ button: "right" });
 		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
 		const settings = w.page.locator("[data-project-settings]");
 		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
-		await expect(settings.locator("[data-project-folders-empty]")).toContainText("No folder yet");
+		await expect(settings.locator("[data-project-folders-empty]")).toHaveText("No folder yet.");
 		await shot(w, "no-folder-environment");
+		await settings.getByRole("button", { name: "Give access to a folder" }).click();
+		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
+		await expect(consent).toBeVisible({ timeout: T });
+		await consent.getByRole("button", { name: "Cancel" }).click();
+		await expect(consent).toHaveCount(0);
+		assert.deepEqual(records(w).projects[0].folders, []);
 		await w.page.keyboard.press("Escape");
 
 		// Restart: the project and its conversation are still there, still without a folder.
@@ -140,9 +141,8 @@ test("a project with no folder: created by name, chat in it, still there after a
 		await w.page.locator("[data-project-group]").first().locator("li[data-thread-item]").first().getByRole("button").click();
 		await expect(w.page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(w.page.locator("[data-project-folder-strip]").getByRole("button", { name: "No folder yet" })).toBeVisible({
-			timeout: T,
-		});
+		await expect(w.page.getByRole("button", { name: "No folder yet" })).toHaveCount(0);
+		assert.deepEqual(records(w).projects[0].folders, []);
 		await shot(w, "after-folderless-restart");
 		assert.deepEqual(w.faults, []);
 		failed = false;
@@ -171,9 +171,16 @@ test("an older install migrates: the folder project opens with its folder, proje
 		assert.deepEqual(migrated.migrated.from, ["projects.json", "project-access.json"]);
 		assert.equal(readFileSync(join(w.userData, "projects.json"), "utf8"), list, "the older file was not rewritten");
 		await w.page.getByRole("button", { name: /^Open project/ }).first().click();
-		const strip = w.page.locator("[data-project-folder-strip]");
-		await expect(strip.getByRole("button", { name: "project" })).toBeVisible({ timeout: T });
-		await expect(strip.locator("[data-no-folder-card]")).toHaveCount(0);
+		// Its folder is listed in Project settings, Environment, as the one new conversations work in.
+		await w.page.getByRole("button", { name: /^Open project/ }).first().click({ button: "right" });
+		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+		const settings = w.page.locator("[data-project-settings]");
+		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
+		const folders = settings.locator(".project-folders li");
+		await expect(folders).toHaveCount(1, { timeout: T });
+		await expect(folders.locator(".project-folder-badge")).toHaveText("Default");
+		await expect(folders.locator(".project-folder-path")).toHaveAttribute("title", w.project);
+		await expect(settings.locator("[data-project-folders-empty]")).toHaveCount(0);
 		await shot(w, "after-folder-project");
 		failed = false;
 	} finally {

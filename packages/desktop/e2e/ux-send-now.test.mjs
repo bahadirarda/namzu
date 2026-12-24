@@ -71,8 +71,12 @@ async function steer(w, text) {
 	await box(w).press("Enter");
 }
 async function hold(w, text) {
+	// Tab queues only once the message before it has reached the app; until then it moves on to the next
+	// control, so it is pressed when nothing is still on its way.
+	await expect(w.page.locator('[data-pending-kind="sending"]')).toHaveCount(0, { timeout: T });
 	await box(w).fill(text);
 	await box(w).press("Tab");
+	await expect(box(w)).toHaveValue("", { timeout: T });
 }
 
 flow("send now hands the message to the running reply at its next step", async (w) => {

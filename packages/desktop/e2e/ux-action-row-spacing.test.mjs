@@ -58,14 +58,15 @@ test("the action row under a message is compact", { timeout: 240000 }, async () 
 		await openProject(w);
 		await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("hello there");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		mkdirSync(SHOTS, { recursive: true });
 		for (const [name, text] of [
 			["user", "hello there"],
 			["assistant", "Scripted hello back."],
 		]) {
 			const message = w.page.locator(".message", { hasText: text }).last();
-			await message.getByText(text).first().hover();
+			// The turn's hidden heading repeats the words; the pointer goes to the ones on screen.
+			await message.getByText(text, { exact: true }).first().hover();
 			const footer = message.locator(".message-footer");
 			await expect(footer.getByRole("button").first()).toBeVisible({ timeout: T });
 			await w.page.waitForTimeout(400);

@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 90000;
 const SHOTS = pictureDir(process.env.OUTPUTS_SHELL_SHOTS, resolve(repoRoot, "e2e-pictures/outputs-shell"));
@@ -54,13 +54,13 @@ test("a shell-made file and a scratch file reach Outputs, and a press opens the 
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1400, 860)));
 		await w.page.locator(".composer-project-text").first().click();
 		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		const allow = async () => {
-			const button = w.page.getByRole("button", { name: "Allow for this conversation" });
+			const button = w.page.getByRole("button", { name: "Allow once", exact: true });
 			await button.click({ timeout: T }).catch(() => undefined);
 		};
 		await send(w, "Make me a report");
@@ -72,7 +72,10 @@ test("a shell-made file and a scratch file reach Outputs, and a press opens the 
 		await expect(w.page.getByText("Handed over the sample.").first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		// The session panel lists both files.
-		await w.page.getByRole("button", { name: /session/i }).first().click().catch(() => undefined);
+		const toggle = w.page.getByTestId("session-panel-toggle");
+		await expect(toggle).toBeVisible({ timeout: T });
+		if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+		await expect(w.page.locator(".pane-session")).toBeVisible({ timeout: T });
 		const rows = w.page.locator("[data-output-row]");
 		await expect(rows.filter({ hasText: "made-here.xlsx" })).toHaveCount(1, { timeout: T });
 		await expect(rows.filter({ hasText: "sample.xlsx" })).toHaveCount(1, { timeout: T });
