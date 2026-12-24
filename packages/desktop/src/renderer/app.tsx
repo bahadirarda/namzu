@@ -10972,16 +10972,15 @@ export function App({
 			atRest: index < RECENT_PALETTE_CONVERSATIONS,
 		})),
 	]
-	/** "Project · Sep 3", with the year once it is not this one. */
-	const placeAndDay = (place: string | undefined, updatedAt: string) => {
+	/** "Sep 3", with the year once it is not this one. */
+	const dayOf = (updatedAt: string) => {
 		const changed = Date.parse(updatedAt)
-		if (!Number.isFinite(changed)) return place
-		const day = new Date(changed).toLocaleDateString(undefined, {
+		if (!Number.isFinite(changed)) return undefined
+		return new Date(changed).toLocaleDateString(undefined, {
 			month: 'short',
 			day: 'numeric',
 			year: new Date(changed).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
 		})
-		return place ? `${place} · ${day}` : day
 	}
 	/** The words to open a chosen result at: none when its name, not what was said, matched. */
 	const soughtIn = (id: string, title: string): string | undefined => {
@@ -11023,7 +11022,8 @@ export function App({
 					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
 					// An older engine sends no name; what matched is then all there is to show.
 					label: view?.title ?? hit.title ?? hit.excerpt,
-					meta: placeAndDay(owner.name, target.updatedAt),
+					meta: owner.name,
+					day: dayOf(target.updatedAt),
 					keywords: [owner.name],
 					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
@@ -11115,7 +11115,7 @@ export function App({
 				group,
 				atRest,
 				meta: owner?.name,
-				foundMeta: placeAndDay(owner?.name, view.updatedAt),
+				day: dayOf(view.updatedAt),
 				keywords: [owner?.name ?? '', view.id],
 				disabled: !owner?.trusted || owner.status !== 'ready',
 				onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),

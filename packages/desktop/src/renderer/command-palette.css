@@ -196,12 +196,21 @@
 	white-space: nowrap;
 }
 .command-palette-meta {
+	display: flex;
 	flex: 0 1 auto;
 	max-width: 28%;
 	overflow: hidden;
 	color: var(--muted-foreground);
-	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.command-palette-place {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.command-palette-day {
+	flex: none;
+	white-space: pre;
 }
 .command-palette-shortcut {
 	display: flex;
