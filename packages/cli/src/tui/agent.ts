@@ -5,6 +5,7 @@ import { debugRequested } from '../debug-requested.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import {
 	type AutoCompactByModel,
+	type AutoCompactReading,
 	autoCompactChoice,
 	autoCompactModelKey,
 } from '../integrations/compaction/auto-compact-choice.js'
@@ -2124,8 +2125,15 @@ export interface AgentSession {
 	 * latest reply; undefined for the model's own window.
 	 */
 	readonly autoCompactSize?: () => number | undefined
-	/** `provider/model` of the latest reply, or of the session before its first. */
-	readonly autoCompactModel?: () => string | undefined
+	/**
+	 * The same size with what else a host draws from it: whether the conversation summarises on
+	 * its own, the percent set, and the sizes a person may pick at `modelWindow`. `modelKey`
+	 * names another model than the latest reply's.
+	 */
+	readonly autoCompactReading?: (at?: {
+		readonly modelWindow?: number
+		readonly modelKey?: string
+	}) => AutoCompactReading & { readonly modelKey?: string; readonly percent?: number }
 	/** `structured` when a pick for the model changes the strategy; undefined otherwise. */
 	readonly pickedStrategy?: () => 'structured' | undefined
 	/**
@@ -4484,14 +4492,24 @@ export async function createAgentSession(
 	let latestTurnCompactKey: string | undefined
 	const compactModelKey = (): string | undefined =>
 		latestTurnCompactKey ?? autoCompactModelKey(primary.id, model)
-	const latestCompactChoice = () =>
-		autoCompactChoice({
-			saved: options.compaction,
-			byModel: autoCompactPicks(),
-			modelKey: compactModelKey(),
-			fixedTokens: fixedCompactSize,
-			override: autoCompactOverride(),
-		})
+	const autoCompactReading = (
+		at: { readonly modelWindow?: number; readonly modelKey?: string } = {},
+	) => {
+		const modelKey = at.modelKey ?? compactModelKey()
+		const percent = options.compaction?.autoCompactPercent
+		return {
+			...autoCompactChoice({
+				saved: options.compaction,
+				byModel: autoCompactPicks(),
+				modelKey,
+				modelWindow: at.modelWindow,
+				fixedTokens: fixedCompactSize,
+				override: autoCompactOverride(),
+			}),
+			...(modelKey !== undefined ? { modelKey } : {}),
+			...(percent !== undefined ? { percent } : {}),
+		}
+	}
 	// One line naming the head and how many declared fallbacks are usable —
 	// `fallbackPlan.notices` already carries WHY each skipped member did (no
 	// credential, unknown id, not registered); this promotes that same
@@ -10305,10 +10323,10 @@ export async function createAgentSession(
 			liveManager()
 				.listNames()
 				.filter((name) => !goalToolNames.has(name)),
-		autoCompactModel: compactModelKey,
-		autoCompactSize: () => latestCompactChoice().sizeTokens,
+		autoCompactReading,
+		autoCompactSize: () => autoCompactReading().sizeTokens,
 		pickedStrategy: () =>
-			latestCompactChoice().picked && !options.compaction?.strategy ? 'structured' : undefined,
+			autoCompactReading().picked && !options.compaction?.strategy ? 'structured' : undefined,
 		contextInventory: () => {
 			const live = liveManager()
 			const withServer = (sized: readonly { name: string; tokens: number }[]) =>

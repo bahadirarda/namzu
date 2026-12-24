@@ -2843,6 +2843,16 @@ export interface DesktopApi {
 	 * cannot say. Absent in an older shell.
 	 */
 	contextUsage?(sessionId: string, detail?: 'summary' | 'full'): Promise<ContextReport | null>
+	/**
+	 * Keeps the size `model` is summarised at (tokens, or `auto`) and returns the new report; null
+	 * when the conversation changed meanwhile. Rejects when the pick could not be kept. Absent in an
+	 * older shell.
+	 */
+	setAutoCompact?(
+		sessionId: string,
+		model: string,
+		value: 'auto' | number,
+	): Promise<ContextReport | null>
 	/** The last 64 KB of the job's output; `size` is what the engine holds, so a large output is read less often. */
 	/** `asleep`: the engine sleeps and nothing was read from it yet, so there is nothing to say. */
 	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[]; asleep?: true }>

@@ -84,7 +84,7 @@ describe('a size picked for the model', () => {
 		})
 		try {
 			expect(await send(session)).not.toHaveProperty('autoCompactWindowTokens')
-			expect(session.autoCompactModel?.()).toBe(KEY)
+			expect(session.autoCompactReading?.().modelKey).toBe(KEY)
 			picks = { [KEY]: 400_000 }
 			expect((await send(session))?.autoCompactWindowTokens).toBe(400_000)
 			expect(session.autoCompactSize?.()).toBe(400_000)

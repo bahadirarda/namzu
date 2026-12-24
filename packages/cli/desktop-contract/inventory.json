@@ -289,6 +289,9 @@
     "contextPanel": [
       "namzu/session/context"
     ],
+    "autoCompactSize": [
+      "namzu/session/set-auto-compact"
+    ],
     "conversationSearch": [
       "namzu/conversations/search"
     ],

@@ -14,9 +14,11 @@ import {
 	type SessionRecord,
 	analyzeContextUsage,
 	lookupContextWindow,
+	stripModelWindowSuffix,
 } from '@namzu/sdk'
 
 import { createContextTracker } from '../../commands/desktop-context.js'
+import { autoCompactModelKey } from '../compaction/auto-compact-choice.js'
 
 export interface StoredContext {
 	/** The conversation's size in tokens. */
@@ -29,6 +31,8 @@ export interface StoredContext {
 	readonly fromRecord: boolean
 	/** A shortening rewrote the history after the last count from the AI service. */
 	readonly sizeOutOfDate?: boolean
+	/** See `ContextFigures.providerCompactTokens`. */
+	readonly providerCompactTokens?: number
 }
 
 /** The figure a history read carries so the context ring can be drawn before any reply. */
@@ -47,6 +51,26 @@ export function lastStoredModel(records: readonly SessionRecord[]): string | und
 	for (let index = records.length - 1; index >= 0; index--) {
 		const record = records[index]
 		if (record?.type === 'turn_started' && record.config.model) return record.config.model
+	}
+	return undefined
+}
+
+/**
+ * `provider/model` of the last turn, from the reply that names its provider; undefined where no
+ * reply of that model is in the history.
+ */
+export function lastStoredModelKey(
+	records: readonly SessionRecord[],
+	messages: readonly Message[],
+): string | undefined {
+	const model = lastStoredModel(records)
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]
+		if (message?.role !== 'assistant' || message.source?.type !== 'model') continue
+		const { providerId, model: answered } = message.source
+		if (model && stripModelWindowSuffix(model) !== stripModelWindowSuffix(answered))
+			return undefined
+		return autoCompactModelKey(providerId, answered)
 	}
 	return undefined
 }
@@ -72,6 +96,9 @@ export function storedContext(
 			...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
 			fromRecord: true,
 			...(figures.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
+			...(figures.providerCompactTokens !== undefined
+				? { providerCompactTokens: figures.providerCompactTokens }
+				: {}),
 		}
 	}
 	if (messages.length === 0) return null

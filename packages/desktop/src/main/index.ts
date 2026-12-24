@@ -3067,6 +3067,7 @@ function register(): void {
 		['agentMessageSupport', 0],
 		['sendAgent', 0],
 		['contextUsage', 0],
+		['setAutoCompact', 0],
 		['harnesses', 1],
 		['providers', 1],
 		['readyConversation', 1],
@@ -5580,6 +5581,9 @@ function register(): void {
 	handle('readJob', (id: string, job: string) => operator.readJob(id, job))
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),
+	)
+	handle('setAutoCompact', (id: string, model: string, value: 'auto' | number) =>
+		operator.setAutoCompact(id, model, value),
 	)
 	handle('stopJob', (id: string, job: string) => operator.stopJob(id, job))
 	handle('skipWorkflowAgent', (id: string, runId: string, index: number) =>
