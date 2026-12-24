@@ -349,17 +349,23 @@ flow(
 		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
 		await openRowMenu(w, "Renamed alpha");
 		await w.page.getByRole("menuitem", { name: /^Pin\b/ }).click();
-		await openRowMenu(w, "Renamed alpha");
-		await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
-			timeout: T,
-		});
+		// A pinned conversation is listed under Pinned in Recents, and no longer under its project.
+		// The locators are made anew after a restart, which brings a new page.
+		const pinnedOnly = async () => {
+			const recents = w.page.locator(".sidebar-recents");
+			const pinned = recents.getByRole("button", { name: "Renamed alpha", exact: true });
+			await expect(recents.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
+			await expect(pinned).toHaveCount(1);
+			await expect(sidebarRow(w, "Renamed alpha")).toHaveCount(0);
+			await pinned.click({ button: "right" });
+			await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
+				timeout: T,
+			});
+		};
+		await pinnedOnly();
 		await w.page.keyboard.press("Escape");
 		await relaunch(w);
-		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
-		await openRowMenu(w, "Renamed alpha");
-		await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
-			timeout: T,
-		});
+		await pinnedOnly();
 	},
 );
 
@@ -779,14 +785,13 @@ flow(
 		await expect(
 			w.page.getByRole("textbox", { name: "Message Namzu" }),
 		).toBeVisible({ timeout: T });
-		await expect(w.page.locator(".conversation-tab")).toHaveCount(1);
+		// The strip keeps both tabs: the project's own chat and the conversation.
+		await expect(w.page.locator(".conversation-tab")).toHaveCount(2);
 		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toHaveCount(0);
 		// A tab can be picked once its conversation is known, which is when it carries its title.
-		await expect(w.page.locator(".conversation-tab").first()).toContainText(
-			"hello there",
-			{ timeout: T },
-		);
-		await w.page.locator(".conversation-tab").first().click();
+		const tab = w.page.locator(".conversation-tab", { hasText: "hello there" });
+		await expect(tab).toHaveCount(1, { timeout: T });
+		await tab.click();
 		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
@@ -810,13 +815,17 @@ flow(
 		assert.equal(journals.length, 1);
 		rmSync(journals[0]);
 		await launch(w);
-		await expect(w.page.locator(".conversation-tab")).toHaveCount(0, {
+		// Its tab goes; the tab of the project's own chat stays, and that chat is what shows.
+		await expect(w.page.locator(".conversation-tab", { hasText: "hello there" })).toHaveCount(0, {
 			timeout: T,
 		});
+		await expect(w.page.locator(".conversation-tab")).toHaveCount(1);
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
 		await expect(
 			w.page.getByRole("textbox", { name: "Message Namzu" }),
 		).toBeVisible({ timeout: T });
 		const text = await w.page.locator("body").innerText();
+		assert.ok(!/active work|another window/.test(text), "no refusal of the closing on screen");
 		assert.ok(!/Error invoking remote method/.test(text), "no IPC prefix on screen");
 		assert.ok(!/could not be loaded/.test(text), "no load banner on screen");
 	},	[
@@ -824,11 +833,6 @@ flow(
 			source: "main",
 			pattern: /Error occurred in handler for 'namzu:openConversation': Error: This conversation does not belong to this project\./,
 			reason: "The restored tab names a conversation whose journal was deleted; the host refuses to open it and the page closes the tab.",
-		},
-		{
-			source: "main",
-			pattern: /Error occurred in handler for 'namzu:workspaceAction': Error: This conversation moved to another window\./,
-			reason: "The same dropped tab: the page's close of it reaches the host after the conversation is gone, and the host says it is not here.",
 		},
 	],
 );
@@ -871,7 +875,7 @@ flow(
 		);
 		await dialog.getByRole("button", { name: "Trust and open" }).click();
 		await expect(dialog).toHaveCount(0);
-		await w.page.locator(".conversation-tab").first().click();
+		await w.page.locator(".conversation-tab", { hasText: "hello there" }).click();
 		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
