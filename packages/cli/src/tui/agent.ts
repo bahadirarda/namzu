@@ -3254,6 +3254,7 @@ export function delegationIsBusy(state: {
 export function eagerToolsFor(opts: {
 	readonly planApproval?: boolean
 	readonly wakesOnJobEnd?: boolean
+	readonly desktop?: boolean
 }): readonly string[] {
 	// A host that can be woken when a background job ends (the terminal, the desktop app) ends the
 	// turn on a background command and hears about its exit; a blocking wait is the harder way to
@@ -3262,7 +3263,10 @@ export function eagerToolsFor(opts: {
 	const base = opts.wakesOnJobEnd
 		? EAGER_TOOLS_WHEN_DEFERRED.filter((name) => name !== WAIT_FOR_JOB_TOOL_NAME)
 		: EAGER_TOOLS_WHEN_DEFERRED
-	return opts.planApproval ? [...base, EXIT_PLAN_MODE_TOOL_NAME] : base
+	// The desktop app draws a card for a file handed over: behind a search the model wrote its path
+	// instead.
+	const offered = opts.desktop ? [...base, PresentFileTool.name] : base
+	return opts.planApproval ? [...offered, EXIT_PLAN_MODE_TOOL_NAME] : offered
 }
 
 /**
@@ -7934,6 +7938,7 @@ export async function createAgentSession(
 		...eagerToolsFor({
 			planApproval: options.planApproval && !options.ephemeral,
 			wakesOnJobEnd: options.wakesOnJobEnd === true,
+			desktop: options.desktop === true,
 		}),
 		...(monitorListed ? ['monitor'] : []),
 		...overviewToolNames,

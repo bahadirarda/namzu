@@ -37,8 +37,7 @@ import { FoldChevron } from './fold-chevron.js'
 import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
-import type { OutputCard } from './output-card-model.js'
-import { OutputChips, TurnOutputs, useTurnOutputCards } from './output-card.js'
+import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
@@ -123,11 +122,8 @@ function Entry({
 	showTime = true,
 	footerBelow = false,
 	streaming = false,
-	chips,
 	part = false,
 }: {
-	/** The file chips that follow this reply message's blocks, by block position. */
-	chips?: ReadonlyMap<number, readonly OutputCard[]>
 	/**
 	 * The reply's text as one piece of the reply's column: no container, no footer of its own. The
 	 * column carries the one footer after its last piece.
@@ -183,11 +179,6 @@ function Entry({
 	}
 	const message = thread.messages[entry.index]
 	const settled = replySettled(thread, entry, message)
-	const afterBlock = chips
-		? new Map(
-				[...chips].map(([block, cards]) => [block, <OutputChips key={block} cards={cards} />]),
-			)
-		: undefined
 	if (part && message?.role === 'assistant' && (message.text.trim() || message.attachments?.length))
 		return (
 			<div
@@ -204,13 +195,7 @@ function Entry({
 				data-streaming={streaming ? '' : undefined}
 				data-transcript-entry-key={transcriptEntryKey(entry)}
 			>
-				<MessageContent
-					className="message-body"
-					text={message.text}
-					markdown
-					settled={settled}
-					afterBlock={afterBlock}
-				/>
+				<MessageContent className="message-body" text={message.text} markdown settled={settled} />
 				{message.attachments && (
 					<div className="mt-2">
 						<AttachmentList attachments={message.attachments} />
@@ -252,13 +237,7 @@ function Entry({
 					</MessageContent>
 				)
 			) : (
-				<MessageContent
-					className="message-body"
-					text={message.text}
-					markdown
-					settled={settled}
-					afterBlock={afterBlock}
-				/>
+				<MessageContent className="message-body" text={message.text} markdown settled={settled} />
 			)}
 			{message.role !== 'user' && message.attachments && (
 				<div className="mt-2">
@@ -1036,11 +1015,11 @@ const TurnGroupView = memo(function TurnGroupView({
 					]
 				: [],
 		)
-	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
+	const outputs = useTurnOutputCards(thread, group.turn, answerMessages)
 	const headings = useId()
-	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
+	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
 	const footerBelow =
-		!live && (outputs.cards.length > 0 || outputs.chips.loose.length > 0) && clock !== undefined
+		!live && (outputs.cards.length > 0 || outputs.files.length > 0) && clock !== undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const finishedBefore = finishedWorkBefore(
 		thread,
@@ -1101,7 +1080,7 @@ const TurnGroupView = memo(function TurnGroupView({
 								</TurnHeadingContext.Provider>
 							),
 						)}
-						<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} loose={outputs.chips.loose} />
+						<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} files={outputs.files} />
 						{clock?.at === 'turn' &&
 							!clockShownBelow &&
 							!failure &&
@@ -1404,9 +1383,6 @@ function replyColumns({
 							action={actions[entryKey(entry)]}
 							part
 							streaming={entry.kind === 'message' && entry.index === streamingMessage}
-							chips={
-								entry.kind === 'message' ? outputs.chips.byMessage.get(entry.index) : undefined
-							}
 							showTime={clock?.at === 'answer' && clock.entry === entry}
 							footerBelow={footerBelow && clockEntry === entry}
 						/>

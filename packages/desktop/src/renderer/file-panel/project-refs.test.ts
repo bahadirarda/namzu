@@ -48,6 +48,16 @@ describe('reply references', () => {
 		expect(codeRef('--flag')).toBeUndefined()
 		expect(codeRef('pnpm')).toBeUndefined()
 	})
+	it('reads a whole path with spaces as a file, and words that are not a path as words', () => {
+		const path = '/Users/a/Library/Application Support/x/scratch/s1/pdf/Teklif 01.pdf'
+		expect(codeRef(path)).toBe(path)
+		expect(codeRef(`${path}:3`)).toBe(`${path}:3`)
+		expect(codeRef('C:\\Users\\a b\\x.docx')).toBe('C:\\Users\\a b\\x.docx')
+		expect(codeRef('docs/My Report.pdf')).toBe('docs/My Report.pdf')
+		expect(codeRef('a / b')).toBeUndefined()
+		expect(codeRef(' docs/a.md ')).toBeUndefined()
+		expect(codeRef('docs/a.md\nmore')).toBeUndefined()
+	})
 	it('never asks for more than the host allows', () => {
 		const text = Array.from({ length: MAX_REFS + 50 }, (_, i) => `\`dir/f${i}.ts\``).join(' ')
 		expect(pathCandidates(text)).toHaveLength(MAX_REFS)

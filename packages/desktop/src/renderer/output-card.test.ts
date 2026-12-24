@@ -2,16 +2,15 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { type OutputCard, outputGroupView, placeChips } from './output-card-model.js'
+import { type OutputCard, outputGroupView } from './output-card-model.js'
 import {
 	OutputCardView,
-	OutputCardsContext,
 	type OutputCardsContextValue,
-	OutputChip,
-	OutputChips,
+	OutputFileCard,
+	OutputFiles,
 	OutputGroup,
-	chipBadge,
 	chipPressTarget,
+	fileTone,
 } from './output-card.js'
 
 const ctx: OutputCardsContextValue = {
@@ -22,166 +21,109 @@ const ctx: OutputCardsContextValue = {
 		saveSessionOutput: async () => ({ saved: false }),
 	},
 	sessionId: 's',
-	made: [],
+	outputs: [],
 	onOpen: () => {},
 	onNotice: () => {},
 }
 const card = (over: Partial<OutputCard> = {}): OutputCard => ({
 	key: 'k',
-	path: 'notes/plan.md',
-	name: 'plan.md',
+	path: 'out/CGT-ARC-01.pdf',
+	name: 'CGT-ARC-01.pdf',
+	title: 'CGT ARC 01',
 	kind: 'document',
 	state: 'done',
-	kindLine: 'Document · Markdown · 6 KB',
-	stateWord: 'Created',
+	kindLine: 'Document · PDF',
 	canOpen: true,
 	canOpenInBrowser: false,
 	canOpenWithSystem: true,
-	canCopy: true,
+	canCopy: false,
 	canSave: true,
-	canShowInFolder: false,
+	canShowInFolder: true,
 	...over,
 })
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node)
 
 const picture = (over: Partial<OutputCard> = {}) =>
-	card({ name: 'fox.png', path: 'fox.png', generated: { prompt: 'a red fox' }, ...over })
+	card({
+		name: 'fox.png',
+		path: 'fox.png',
+		title: 'Fox',
+		kind: 'image',
+		generated: { prompt: 'a red fox' },
+		...over,
+	})
 
-describe('a chip', () => {
-	it('is a grey type badge, the name and the size in decimal units, in one pressable row', () => {
+describe('a file card', () => {
+	it('is the file’s mark, its title and what it is, pressable as one, with no path and no size', () => {
+		const out = html(createElement(OutputFileCard, { card: card(), ctx }))
+		expect(out).toContain('data-tone="red"')
+		expect(out).toContain('>CGT ARC 01<')
+		expect(out).toContain('>Document · PDF<')
+		expect(out).not.toContain('>out/')
+		expect(out).toMatch(/<button[^>]*class="output-chip-main output-file-main"/)
+	})
+	it('offers to open the file in its own app, and the rest in a menu beside that', () => {
+		const out = html(createElement(OutputFileCard, { card: card(), ctx }))
+		expect(out).toContain('>Open</button>')
+		expect(out).toContain('More actions for CGT-ARC-01.pdf')
+		expect(out.match(/<button/g)).toHaveLength(3)
+	})
+	it('shows a file the system may not start in its folder instead', () => {
 		const out = html(
-			createElement(OutputChip, {
-				card: card({ name: 'ornek-dokuman.docx', path: 'ornek-dokuman.docx', size: 10811 }),
-				ctx,
-			}),
+			createElement(OutputFileCard, { card: card({ canOpenWithSystem: false }), ctx }),
 		)
-		expect(out).toContain('output-chip-badge')
-		expect(out).toContain('>DOCX<')
-		expect(out).toContain('>ornek-dokuman.docx<')
-		expect(out).toContain('>10.8 kB<')
-		expect(out).toContain('data-output-chip="ornek-dokuman.docx"')
-		expect(out).toMatch(/<button[^>]*class="output-chip-main"/)
-		// Nothing of the old card is left on it.
-		expect(out).not.toContain('output-card')
-		expect(out).not.toContain('>Created<')
+		expect(out).not.toContain('>Open</button>')
+		expect(out).toContain('>Show in folder</button>')
 	})
-	it('keeps every action behind the more button and the right-click menu, not on the row', () => {
-		const out = html(createElement(OutputChip, { card: card({ canShowInFolder: true }), ctx }))
-		expect(out).toContain('More actions for plan.md')
-		expect(out.match(/<button/g)).toHaveLength(2)
-	})
-	it('shows a missing, failed or writing file muted with the reason in its tooltip and no way in', () => {
-		const failed = html(
-			createElement(OutputChip, {
+	it('keeps a quiet card for a file that is gone, with the reason and no way in', () => {
+		const out = html(
+			createElement(OutputFileCard, {
 				card: card({
-					state: 'failed',
-					stateWord: 'Failed',
-					kindLine: 'Couldn’t write this file',
-					reason: 'Namzu didn’t have permission.',
+					state: 'gone',
+					kindLine: 'No longer in the folder',
 					canOpen: false,
 					canOpenWithSystem: false,
 					canSave: false,
-					canCopy: false,
+					canShowInFolder: false,
 				}),
 				ctx,
 			}),
 		)
-		expect(failed).toContain('data-state="failed"')
-		expect(failed).toContain('title="Couldn’t write this file. Namzu didn’t have permission."')
-		expect(failed).not.toContain('<button')
-		const gone = html(
-			createElement(OutputChip, {
-				card: card({
-					state: 'gone',
-					stateWord: 'Missing',
-					kindLine: 'No longer in the folder',
-					canOpen: false,
-				}),
-				ctx,
-			}),
-		)
-		expect(gone).toContain('title="No longer in the folder"')
-		expect(gone).toContain('>Missing<')
-		const writing = html(
-			createElement(OutputChip, {
-				card: card({
-					state: 'writing',
-					stateWord: 'Writing',
-					kindLine: 'Writing…',
-					canOpen: false,
-				}),
-				ctx,
-			}),
-		)
-		expect(writing).toContain('>Writing…<')
+		expect(out).toContain('data-state="gone"')
+		expect(out).toContain('>No longer in the folder<')
+		expect(out).toContain('Unavailable')
+		expect(out).not.toContain('<button')
 	})
-	it('stacks several, one a line, and draws nothing without the conversation’s context', () => {
-		const cards = [
-			card({ key: 'a', path: 'a.docx', name: 'a.docx' }),
-			card({ key: 'b', path: 'b.pdf', name: 'b.pdf' }),
-		]
-		const out = html(
-			createElement(
-				OutputCardsContext.Provider,
-				{ value: ctx },
-				createElement(OutputChips, { cards }),
+	it('colours each kind of file', () => {
+		expect(
+			['a.pdf', 'a.docx', 'a.md', 'a.xlsx', 'a.csv', 'a.pptx', 'a.py', 'a.png', 'a.html'].map(
+				fileTone,
 			),
-		)
-		expect(out.match(/data-output-chip=/g)).toHaveLength(2)
-		expect(html(createElement(OutputChips, { cards }))).toBe('')
-		const css = readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
-		expect(/\.output-chips \{([^}]*)\}/.exec(css)?.[1]).toMatch(/flex-direction:\s*column/)
-	})
-	it('badges by the extension in capitals', () => {
-		expect(chipBadge('report.final.xlsx')).toBe('XLSX')
-		expect(chipBadge('notes.md')).toBe('MD')
-		expect(chipBadge('Makefile')).toBe('FILE')
-		expect(chipBadge('.env')).toBe('FILE')
+		).toEqual(['red', 'blue', 'blue', 'green', 'green', 'orange', 'gray', 'red', 'yellow'])
 	})
 })
 
-describe('where a chip goes', () => {
-	const a = card({ key: 'a', path: '/w/ornek-dokuman.docx', name: 'ornek-dokuman.docx' })
-	const b = card({ key: 'b', path: '/w/rapor.pdf', name: 'rapor.pdf' })
-	const text =
-		'Here is the file ornek-dokuman.docx made as Word.\n\nThe file ornek-dokuman.docx has a scope.\n\nTell me what to change.'
-	it('follows the first paragraph that names the file, by name', () => {
-		const placed = placeChips([a], [{ index: 4, text }])
-		expect([...(placed.byMessage.get(4) ?? [])]).toEqual([[0, [a]]])
-		expect(placed.loose).toEqual([])
+describe('the files of a reply', () => {
+	const cards = [
+		card({ key: 'a', path: 'a.pdf', name: 'a.pdf' }),
+		card({ key: 'b', path: 'b.png', name: 'b.png', kind: 'image' }),
+		card({ key: 'c', path: 'c.docx', name: 'c.docx' }),
+	]
+	it('puts pictures first as pictures, then a card a line, all of them', () => {
+		const out = html(createElement(OutputFiles, { cards, ctx }))
+		expect(out).toContain('aria-label="3 files"')
+		expect(out.indexOf('output-tile')).toBeLessThan(out.indexOf('data-output-chip="a.pdf"'))
+		expect(out.match(/data-output-chip=/g)).toHaveLength(3)
+		const css = readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
+		expect(/\.output-files \{([^}]*)\}/.exec(css)?.[1]).toMatch(/flex-direction:\s*column/)
 	})
-	it('goes after the last paragraph when none names it, and stacks the files in order', () => {
-		const placed = placeChips([a, b], [{ index: 4, text: 'One.\n\nTwo.' }])
-		expect([...(placed.byMessage.get(4) ?? [])]).toEqual([[1, [a, b]]])
+	it('draws nothing without files', () => {
+		expect(html(createElement(OutputFiles, { cards: [], ctx }))).toBe('')
 	})
-	it('finds the file in a later message, ignores code blocks, and drops a repeated file', () => {
-		const placed = placeChips(
-			[a, { ...a, key: 'again' }],
-			[
-				{ index: 1, text: '```\nornek-dokuman.docx\n```' },
-				{ index: 2, text: 'Made `ornek-dokuman.docx` for you.' },
-			],
-		)
-		expect([...placed.byMessage.keys()]).toEqual([2])
-		expect(placed.byMessage.get(2)?.get(0)).toEqual([a])
-	})
-	it('does not take a longer name for the file, and skips a message with no visible text', () => {
-		const n = card({ key: 'n', path: '/w/notes.md', name: 'notes.md' })
-		const placed = placeChips(
-			[n],
-			[
-				{ index: 1, text: 'See my-notes.md first.\n\nThen notes.md.' },
-				{ index: 2, text: '  \n' },
-			],
-		)
-		expect([...(placed.byMessage.get(1) ?? [])]).toEqual([[1, [n]]])
-		expect(placed.byMessage.has(2)).toBe(false)
-	})
-	it('keeps a chip of a reply with no text apart, and leaves pictures to their card', () => {
-		expect(placeChips([a], []).loose).toEqual([a])
-		const placed = placeChips([picture()], [{ index: 1, text: 'fox.png' }])
-		expect(placed.byMessage.size).toBe(0)
-		expect(placed.loose).toEqual([])
+	it('hides the actions at rest and keeps them where nothing can hover', () => {
+		const css = readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
+		expect(/\.output-file-actions \{([^}]*)\}/.exec(css)?.[1]).toMatch(/opacity:\s*0/)
+		expect(css).toMatch(/@media \(hover: none\), \(pointer: coarse\)/)
 	})
 })
 
@@ -209,32 +151,13 @@ describe('a group', () => {
 	})
 })
 
-describe('pressing a chip or a card', () => {
+describe('pressing a file or a card', () => {
 	it('opens the preview beside the conversation, never the app for the kind of file', () => {
 		expect(chipPressTarget({ ctrlKey: false, metaKey: false })).toBe('beside')
 		expect(chipPressTarget({ ctrlKey: true, metaKey: false })).toBe('system')
 		expect(chipPressTarget({ ctrlKey: false, metaKey: true })).toBe('system')
 	})
-	it('treats a handed-over file in a temporary folder like any other: the label says preview, the menu has the app', () => {
-		const temp = card({
-			path: 'C:\\Users\\a\\AppData\\Local\\Temp\\namzu-b43feccee9a1\\scratchpad\\sample.xlsx',
-			name: 'sample.xlsx',
-			shared: true,
-		})
-		const out = html(
-			createElement(OutputChip, { card: temp, ctx: { ...ctx, projectPath: 'C:\\work' } }),
-		)
-		expect(out).toContain('Open the preview.')
-		expect(out).not.toContain('Open with the app for this kind of file.')
-		const view = html(
-			createElement(OutputCardView, {
-				card: { ...temp, generated: { prompt: 'p' } },
-				ctx: { ...ctx, projectPath: 'C:\\work' },
-			}),
-		)
-		expect(view).not.toContain('Open with the app for this kind of file.')
-	})
-	it('keeps the app for the kind of file as an explicit menu action', () => {
+	it('keeps the app for the kind of file as an explicit action of a generated picture', () => {
 		expect(readFileSync(new URL('./output-card.tsx', import.meta.url), 'utf8')).toContain(
 			"label: 'Open in default app'",
 		)

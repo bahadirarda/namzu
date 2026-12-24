@@ -516,7 +516,7 @@ export const DESKTOP_PREVIEW_FACT =
 
 /** Said once, the same every turn, to a chat that works in the temporary folder the desktop application made for it. */
 export const TEMPORARY_FOLDER_FACT =
-	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and give its full path. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
+	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and hand it over with present_file instead of writing its path. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
 
 /** Leads the stable block, which holds the shell, sandbox and folder facts the model would otherwise retell. */
 const STABLE_FACTS_FRAMING =

@@ -84,12 +84,17 @@ export function citedPlace(ref: string): { path: string; line?: number } {
 	return { path, ...(line >= 1 ? { line } : {}) }
 }
 
+/** A folder separator, and a name with an extension at the end, a line number after it or not. */
+const SPACED_PATH = /[\\/].*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/
+
 /**
  * An inline code span that reads as a file: a separator, a name with an extension, or a name given
  * with a line.
  */
 export function codeRef(text: string | undefined): string | undefined {
-	if (!text || text.length > MAX_REF || /\s/.test(text) || hasControl(text)) return undefined
+	if (!text || text.length > MAX_REF || hasControl(text) || /[^\S ]/.test(text)) return undefined
+	// Words with spaces are a file only when they are written as a path that ends in a file's name.
+	if (text.includes(' ') && !(text === text.trim() && SPACED_PATH.test(text))) return undefined
 	if (text.startsWith('-') || /^[a-z][a-z0-9+.-]*:\/\//i.test(text) || text.startsWith('//'))
 		return undefined
 	const body = text.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '')
@@ -100,6 +105,22 @@ export function codeRef(text: string | undefined): string | undefined {
 	return /^[\w@.-]*[A-Za-z_][\w@-]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(body) ? text : undefined
 }
 
+/** The local targets of the links in text that holds no fenced blocks. */
+function linkTargets(text: string): string[] {
+	const found = new Set<string>()
+	// A target may be written <between angle brackets> so that it can hold spaces.
+	for (const match of text.matchAll(
+		/\]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+	)) {
+		const ref = linkRef(match[1] ?? match[2])
+		if (ref && found.size < MAX_REFS) found.add(ref)
+	}
+	return [...found]
+}
+
+/** What a reply's links name on this computer, in order. A path only written in the text is not one. */
+export const linkedRefs = (markdown: string): string[] => linkTargets(withoutFences(markdown))
+
 /** Every reference in a settled reply, in order, once each, within the host's per-call cap. */
 export function pathCandidates(markdown: string): string[] {
 	const text = withoutFences(markdown)
@@ -107,11 +128,7 @@ export function pathCandidates(markdown: string): string[] {
 	const add = (ref: string | undefined) => {
 		if (ref && found.size < MAX_REFS) found.add(ref)
 	}
-	// A target may be written <between angle brackets> so that it can hold spaces.
-	for (const match of text.matchAll(
-		/\]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
-	))
-		add(linkRef(match[1] ?? match[2]))
+	for (const ref of linkTargets(text)) add(ref)
 	for (const match of text.matchAll(/(?<!`)`([^`\n]+)`(?!`)/g)) add(codeRef(match[1]))
 	return [...found]
 }

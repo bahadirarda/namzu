@@ -2209,7 +2209,6 @@ export function App({
 		},
 		[api, sessionId, announce],
 	)
-	const madeOutputs = useMemo(() => outputs.filter((file) => file.made), [outputs])
 	// Files this conversation wrote or shared that are not in its own folder, for the Files pane.
 	const elsewhereOutputs = useMemo(
 		() => (conversationFiles ? outputs.filter((file) => !splitScratchPath(file.path)) : []),
@@ -2252,12 +2251,12 @@ export function App({
 						api,
 						sessionId,
 						projectPath: project?.path,
-						made: madeOutputs,
+						outputs,
 						onOpen: openOutputBeside,
 						onNotice: announce,
 					}
 				: undefined,
-		[outputsEnabled, api, sessionId, project?.path, madeOutputs, openOutputBeside, announce],
+		[outputsEnabled, api, sessionId, project?.path, outputs, openOutputBeside, announce],
 	)
 	// What the conversation on screen has had a chance to open; another conversation starts over.
 	const openWatch = useRef<{ sessionId: string; watch: OpenWatch }>(undefined)
