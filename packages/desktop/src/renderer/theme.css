@@ -210,8 +210,8 @@
 	--frame-column-side: 32px;
 	--frame-column-side-narrow: 16px;
 	/* The turn: what the transcript is drawn on. Its text sits in a column narrower than the input box,
-	   --turn-gutter in from the pane's edges (wider than 600px; the narrow gutter below it) and never wider than
-	   --turn-column-width. Every rule that places or sizes a part of a turn reads one of these. */
+	   in from the pane's edges (--turn-gutter-narrow up to a 600px pane, growing to --turn-gutter at 640px) and
+	   never wider than --turn-column-width. Every rule that places or sizes a part of a turn reads one of these. */
 	--turn-column-width: 736px;
 	--turn-gutter: 58px;
 	--turn-gutter-narrow: 42px;

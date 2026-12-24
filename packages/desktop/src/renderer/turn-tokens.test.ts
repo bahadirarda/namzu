@@ -158,15 +158,17 @@ describe('the turn tokens', () => {
 		}
 		// The gutters are read through the one --turn-side the column uses, and the block's gap after it is the
 		// panel's own padding plus the fold's margin, so it is pinned here and not read by a rule.
-		expect(css).toContain('--turn-side: var(--turn-gutter)')
-		expect(css).toContain('--turn-side: var(--turn-gutter-narrow)')
+		expect(css).toContain('var(--turn-gutter)')
+		expect(css).toContain('var(--turn-gutter-narrow)')
 		expect(8 + 12).toBe(20)
 	})
 
-	it('narrows the gutter below a 600px pane, and only there', () => {
-		const style = readFileSync(join(dir, 'style.css'), 'utf8')
-		expect(style).toMatch(
-			/@container conversation-lane \(max-width: 599\.98px\) \{\s*\.transcript \{\s*--turn-side: var\(--turn-gutter-narrow\);/,
+	it('grows the gutter from the narrow one to the full one, so the column never narrows', () => {
+		const side = all.find(
+			(d) => d.file === 'style.css' && d.selector === '.transcript' && d.prop === '--turn-side',
+		)
+		expect(side?.value.replace(/\s+/g, ' ')).toBe(
+			'clamp( var(--turn-gutter-narrow), var(--turn-gutter-narrow) + (100cqw - 600px) * 0.4, var(--turn-gutter) )',
 		)
 		const column = all.find(
 			(d) =>
@@ -175,6 +177,12 @@ describe('the turn tokens', () => {
 				d.prop === 'width',
 		)
 		expect(column?.value).toBe('min(var(--turn-column-width), 100cqw - 2 * var(--turn-side))')
+		// The rule above, worked out: the column at each pane width from a narrow one to past the full gutter.
+		const widths = Array.from({ length: 200 }, (_, step) => 520 + step)
+		const columns = widths.map(
+			(pane) => pane - 2 * Math.min(58, Math.max(42, 42 + (pane - 600) * 0.4)),
+		)
+		expect(columns.every((width, at) => at === 0 || width > (columns[at - 1] ?? width))).toBe(true)
 	})
 })
 

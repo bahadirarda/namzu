@@ -763,14 +763,16 @@ pre {
 	min-width: 0;
 	min-height: 0;
 }
-/* The transcript's text column keeps 58px on each side of a pane that is 600px wide or wider, 42px in a narrower one. */
+/* The transcript's text column keeps 42px on each side of a pane up to 600px, and the gutter grows from there to
+   58px at 640px, so a wider pane never gives a narrower column. */
 .transcript {
-	--turn-side: var(--turn-gutter);
-}
-@container conversation-lane (max-width: 599.98px) {
-	.transcript {
-		--turn-side: var(--turn-gutter-narrow);
-	}
+	--turn-side: clamp(
+		var(--turn-gutter-narrow),
+		var(--turn-gutter-narrow) +
+		(100cqw - 600px) *
+		0.4,
+		var(--turn-gutter)
+	);
 }
 .chat-stage[data-pal-context="true"] {
 	/* Keep the profile beside the conversation, including narrower desktop panes.
