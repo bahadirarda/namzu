@@ -24,6 +24,17 @@ it.each([true, false])(
 		expect(full).toContain(`send computer.move to its center, then ${click}`)
 		expect(full).toContain('named or not, in any window that shows')
 		expect(full).toContain('Never send a click and a select for the same control in one reply.')
+		// What asks first with Full access: the effects, the named select that carries the flag, and
+		// the question the host then puts. This rule is what holds a press that cannot be taken back.
+		const effects =
+			'send, post, share, delete, pay, sign, install, grant access, sign out or change credentials'
+		expect(full).toContain(
+			`A control that would itself ${effects} is pressed by name with "confirm" instead, as the select rule says.`,
+		)
+		expect(full).toContain(
+			`Add "confirm":true to the same object only if pressing this control would itself ${effects}.`,
+		)
+		expect(full).toContain('The host then asks the person before anything runs.')
 		// What a click or drag that did not run calls for, since its answer carries only a code.
 		expect(full).toContain(
 			'Click by name, for a control that needs "confirm", one whose place you cannot see, or one that a click did not press',
