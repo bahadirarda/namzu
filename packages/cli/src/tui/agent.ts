@@ -10810,8 +10810,9 @@ export async function createAgentSession(
 								render: () => switchContext,
 							})
 						}
-						checkpoints.beginTurn(lastPromptText(messages), turnId, {
-							promptOrdinal: Math.max(0, messages.filter((m) => m.role === 'user').length - 1),
+						const checkpoint = checkpointPrompt(messages)
+						checkpoints.beginTurn(checkpoint.label, turnId, {
+							promptOrdinal: checkpoint.promptOrdinal,
 						})
 						if (opts?.goalRound) {
 							if (!options.sessionGoals) throw new Error('This session has no durable goal store.')
@@ -12270,6 +12271,31 @@ export function routedRequest(messages: readonly Message[]): {
 				m.role === 'user' && (m.attachments ?? []).some((a) => (a.type ?? 'image') === 'image'),
 		)
 	return { task, hasImage }
+}
+
+/**
+ * What a turn's file checkpoint is named and placed by: the person's latest words, which `/restore`
+ * lists. The newest user message is not always theirs: a cut reply goes on under the runtime's own
+ * reminder, and files an `@` named follow what they typed.
+ */
+export function checkpointPrompt(messages: readonly Message[]): {
+	readonly label: string
+	readonly promptOrdinal: number
+} {
+	let at = messages.length - 1
+	while (at >= 0 && wordsOf(messages[at]) === undefined) at--
+	const message = messages[at]
+	const before = at < 0 ? messages : messages.slice(0, at + 1)
+	return {
+		// A typed message is named by its content, which is what a rewind matches it by.
+		label:
+			message?.role === 'user' &&
+			message.source === undefined &&
+			typeof message.content === 'string'
+				? message.content
+				: (wordsOf(message) ?? lastPromptText(messages)),
+		promptOrdinal: Math.max(0, before.filter((m) => m.role === 'user').length - 1),
+	}
 }
 
 /** How far back `conversationDrovePc` looks: the current stretch of work, not the whole history. */

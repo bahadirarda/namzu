@@ -13,6 +13,7 @@ import { basename } from 'node:path'
 import type { Message } from '@namzu/sdk'
 
 import { type CheckpointTurn, type RewindSummary, turnLabel } from '../checkpoints/store.js'
+import { wordsOf } from '../integrations/sessions/person-words.js'
 import type { EditablePrompt } from './edit-prompts.js'
 import { moveSelection } from './selection-window.js'
 
@@ -24,6 +25,8 @@ type SkippedFiles = NonNullable<CheckpointTurn['skipped']>
 export interface DurableUser {
 	readonly ordinal: number
 	readonly label: string
+	/** The person's words where the message frames them for the model: a turn may be named by these. */
+	readonly words?: string
 }
 
 /** Every user message in the history, host-authored ones too, in order. */
@@ -32,9 +35,11 @@ export function durableUsers(history: readonly Message[]): readonly DurableUser[
 	let ordinal = 0
 	for (const message of history) {
 		if (message.role !== 'user') continue
+		const words = message.source === undefined ? undefined : wordsOf(message)
 		users.push({
 			ordinal,
 			label: turnLabel(typeof message.content === 'string' ? message.content : ''),
+			...(words === undefined ? {} : { words: turnLabel(words) }),
 		})
 		ordinal += 1
 	}
@@ -63,6 +68,7 @@ export function placeTurns(
 ): ReadonlyMap<string, number> {
 	const placed = new Map<string, number>()
 	let floor = -1
+	const named = (user: DurableUser, label: string) => user.label === label || user.words === label
 	for (const turn of [...turns].sort((a, b) => a.index - b.index)) {
 		const recorded = turn.promptOrdinal
 		if (replaced.has(turn.turnId)) {
@@ -71,9 +77,9 @@ export function placeTurns(
 		}
 		const direct = recorded === undefined ? undefined : users[recorded]
 		let ordinal: number | undefined
-		if (direct && direct.ordinal === recorded && direct.label === turn.label) ordinal = recorded
+		if (direct && direct.ordinal === recorded && named(direct, turn.label)) ordinal = recorded
 		else {
-			ordinal = users.find((u) => u.ordinal > floor && u.label === turn.label)?.ordinal
+			ordinal = users.find((u) => u.ordinal > floor && named(u, turn.label))?.ordinal
 		}
 		if (ordinal === undefined) continue
 		placed.set(turn.turnId, ordinal)
