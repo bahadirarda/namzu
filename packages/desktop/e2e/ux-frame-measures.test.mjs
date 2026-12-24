@@ -2,9 +2,9 @@
 // end on one y (with the strip of tabs and with the conversation bar, in Settings and on the collapsed
 // rail), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
 // conversation row in the lists is 28 high with 2 between rows) and its box from x 8 to x 277, every label starts at x 44 (navigation, project, conversation and Settings
-// section rows), the state mark's slot is 16 wide at x 18, a section title's text starts at x 18 in a
+// section rows), an idle conversation row keeps no place for a state mark, a section title's text starts at x 18 in a
 // 28 band with 22 above and 4 below, the end controls of a row are 24 by 24 and 4 from its end, the foot
-// is 45 high with 28 buttons, and the selected row is 16 percent of the text colour in both themes. The
+// is 45 high with 28 buttons (the Computer Use button 32), and the selected row is 16 percent of the text colour in both themes. The
 // main header draws its line on every screen but the home screen, Settings included.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-frame-measures.test.mjs
@@ -102,7 +102,7 @@ const MEASURE = () => {
 		projectsTitle: projects ? title(projects) : null,
 		settingsRows: [...document.querySelectorAll(".settings-sidebar-navigation button")].map((b) => row(b, b.querySelector("span"))),
 		foot: rect(foot),
-		footButtons: foot ? [...foot.querySelectorAll("button")].map((b) => ({ ...rect(b), icon: rect(b.querySelector("svg")) })) : [],
+		footButtons: foot ? [...foot.querySelectorAll("button")].map((b) => ({ ...rect(b), icon: rect(b.querySelector("svg")), computerUse: b.classList.contains("computer-use-launcher") })) : [],
 		windowHeight: window.innerHeight,
 		tab: rect(q(".conversation-tab")),
 		controls: [...document.querySelectorAll(".conversation-bar-buttons > button")].map(rect),
@@ -119,8 +119,10 @@ function checkSidebar(m, tag, { header = true } = {}) {
 	assert.equal(m.foot.h, 45, `${tag}: the foot is 45 high`);
 	assert.equal(m.foot.bottom, m.windowHeight, `${tag}: the foot ends the window`);
 	for (const b of m.footButtons) {
-		assert.equal(b.h, 28, `${tag}: a foot button is 28 high`);
-		assert.equal(b.w, 28, `${tag}: and 28 wide`);
+		// The Computer Use button at the foot's end is the larger one.
+		const size = b.computerUse ? 32 : 28;
+		assert.equal(b.h, size, `${tag}: a foot button is ${size} high`);
+		assert.equal(b.w, size, `${tag}: and ${size} wide`);
 	}
 	assert.equal(m.footButtons[0].icon.x + m.footButtons[0].icon.w / 2, 26, `${tag}: the first foot button's icon is on the icons' column (x 26)`);
 	assert.equal(m.footButtons[0].y - m.foot.y, 9, `${tag}: a foot button is 8 under the foot's line (1px)`);
@@ -168,9 +170,11 @@ for (const tabs of ["shown", "hidden"]) {
 			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
 			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h + 2, `${tag}: Search is one row space under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
-			// C. The title (the bar's own; the strip has its tabs) starts after the left cluster: 12 in, four
-			// 28 controls 4 apart, 12 after.
-			const afterCluster = 12 + 4 * 28 + 3 * 4 + 12;
+			// C. The title (the bar's own; the strip has its tabs) starts after the left cluster: 12 in, its
+			// 28 controls 4 apart, 12 after. A Mac has three controls: the application menu, the fourth one
+			// elsewhere, is in the Mac's own menu bar.
+			const controls = process.platform === "darwin" ? 3 : 4;
+			const afterCluster = 12 + controls * 28 + (controls - 1) * 4 + 12;
 			if (tabs === "hidden") assert.equal(m.titleX - m.workspace.x, afterCluster, `${tag}: the title starts 12 after the left cluster`);
 			else assert.equal(m.tab.x - m.workspace.x, afterCluster, `${tag}: the first tab starts 12 after the left cluster`);
 
@@ -180,11 +184,10 @@ for (const tabs of ["shown", "hidden"]) {
 			for (const [name, r] of [["New conversation", m.newConversation], ["a project", m.project], ["a conversation", m.conversation]]) {
 				const high = name === "a conversation" ? 28 : 32;
 				assert.equal(r.h, high, `${tag}: ${name} row is ${high} high`);
-				// A conversation sits under its project, inset on a guide line, so its box and label start further in.
-				const nested = name === "a conversation";
-				assert.equal(r.x, nested ? 29 : 8, `${tag}: ${name} row starts at x ${nested ? 29 : 8}`);
+				// A conversation under a project has the project row's own box, and its title starts where the name does.
+				assert.equal(r.x, 8, `${tag}: ${name} row starts at x 8`);
 				assert.equal(r.right, 277, `${tag}: ${name} row ends at x 277`);
-				assert.equal(r.label, nested ? 65 : 44, `${tag}: ${name} label starts at x ${nested ? 65 : 44}`);
+				assert.equal(r.label, 44, `${tag}: ${name} label starts at x 44`);
 				assert.equal(r.radius, "10px", `${tag}: ${name} row's corners are 10`);
 			}
 			assert.equal(m.newConversation.y - m.chrome.bottom, 8, `${tag}: the first row starts 8 under the header band`);
@@ -207,18 +210,17 @@ for (const tabs of ["shown", "hidden"]) {
 			const first = m.overview ?? m.conversation;
 			assert.equal(first.y - m.project.y, 34, `${tag}: the first row is 34 under its project's top (32 high and 2 apart): ${JSON.stringify([m.project.y, m.overview?.y, m.conversation.y])}`);
 			assert.equal(m.pal.label, 44, `${tag}: a Pal row's label starts at x 44`);
-			assert.equal(m.mark.x, 39, `${tag}: the state mark's slot starts at x 39, 10 in from its inset row`);
-			assert.equal(m.mark.w, 16, `${tag}: and is 16 wide`);
+			assert.equal(m.mark, null, `${tag}: an idle conversation keeps no place for a state mark`);
 			assert.equal(m.project.icon.x, 18, `${tag}: a project's folder is in the same slot`);
 			assert.equal(m.conversationBackground, "rgba(241, 243, 247, 0.16)", `${tag}: the selected row is 16 percent of the text colour (dark)`);
 
-			// E. A section title: the text at x 18 in a 28 band, 22 above and 4 below; 12/16 at weight 500; its button 24 by 24.
+			// E. A section title: the text at x 18 in a 28 band, 22 above and 4 below; 13/18 at weight 500; its button 24 by 24.
 			const t = m.projectsTitle;
 			assert.equal(t.x, 18, `${tag}: the Projects title starts at x 18`);
 			assert.equal(t.band.h, 28, `${tag}: its band is 28 high`);
 			assert.equal(t.above, 22, `${tag}: 22 above the band`);
 			assert.equal(t.below, 4, `${tag}: 4 below it`);
-			assert.deepEqual([t.fontSize, t.lineHeight, t.weight], ["12px", "16px", "500"], `${tag}: the title is 12/16 at weight 500`);
+			assert.deepEqual([t.fontSize, t.lineHeight, t.weight], ["13px", "18px", "500"], `${tag}: the title is 13/18 at weight 500`);
 			assert.equal(t.action.w, 24, `${tag}: the plus beside it is 24 wide`);
 			assert.equal(t.action.h, 24, `${tag}: and 24 high`);
 			assert.equal(t.action.y - t.band.y, 2, `${tag}: centred in the band`);
