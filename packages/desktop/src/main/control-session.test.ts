@@ -39,63 +39,130 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	// What a live session does with each cause: what the voice model is told, and whether the bar says
+	// anything. A refused or unconfirmed step goes to the model and the diagnostics only.
 	it.each([
-		['I couldn’t find a single visible match. Which control do you mean?', 'voiceWindowNoMatch'],
+		[
+			'I couldn’t find a single visible match. Which control do you mean?',
+			'voiceWindowNoMatch',
+			'refused',
+			'said',
+		],
 		[
 			'I couldn’t find a clickable control at that spot. Nothing was clicked.',
 			'voiceWindowNoControl',
+			'refused',
+			'quiet',
 		],
-		['I couldn’t verify a visible control at that point.', 'voiceWindowPointUnverified'],
+		[
+			'I couldn’t verify a visible control at that point.',
+			'voiceWindowPointUnverified',
+			'unverified',
+			'quiet',
+		],
 		[
 			'I couldn’t verify a single foreground window for that control. Nothing was clicked.',
 			'voiceWindowOwnerUnverified',
+			'refused',
+			'quiet',
 		],
 		[
 			'I couldn’t confirm the target at that spot. Nothing was clicked.',
 			'voiceWindowVisualRefused',
+			'refused',
+			'quiet',
 		],
-		['I couldn’t verify the screen image. Nothing was clicked.', 'voiceWindowVisualFrame'],
-		['The window changed. Nothing was clicked.', 'voiceWindowVisualOwner'],
-		['I couldn’t verify the input state. Nothing was clicked.', 'voiceWindowVisualInput'],
+		[
+			'I couldn’t verify the screen image. Nothing was clicked.',
+			'voiceWindowVisualFrame',
+			'refused',
+			'quiet',
+		],
+		['The window changed. Nothing was clicked.', 'voiceWindowVisualOwner', 'refused', 'quiet'],
+		// The person's own key or button held it back: the request is for an older picture now.
+		[
+			'I couldn’t verify the input state. Nothing was clicked.',
+			'voiceWindowVisualInput',
+			'outdated',
+			'quiet',
+		],
 		[
 			'I couldn’t verify the surface at that spot. Nothing was clicked.',
 			'voiceWindowVisualSurface',
+			'refused',
+			'quiet',
 		],
-		['I couldn’t confirm the label at that spot. Nothing was clicked.', 'voiceWindowVisualLabel'],
-		['I couldn’t verify the area around that spot. Nothing was clicked.', 'voiceWindowVisualPatch'],
-		['I couldn’t prepare the click. Nothing was clicked.', 'voiceWindowVisualEvent'],
-		['Click sent. The target area changed.', 'voiceWindowVisualChanged'],
-		['Click sent. I couldn’t verify the result.', 'voiceWindowVisualUnknown'],
-		['Click sent.', 'voiceWindowClickSent'],
-		['I couldn’t verify the effect of the click.', 'voiceWindowClickUnverified'],
-		['The action stopped.', 'voiceWindowActionStopped'],
-		['The action stopped. ', 'voiceWindowUnverified'],
-		['Private result', 'voiceWindowUnverified'],
-	])('reports the coarse cause %s once and only a certain delivery', async (result, cause) => {
-		const { task, host } = fixture()
-		await task.send('Click "Private".', undefined, 'live')
-		const event = {
+		[
+			'I couldn’t confirm the label at that spot. Nothing was clicked.',
+			'voiceWindowVisualLabel',
+			'refused',
+			'quiet',
+		],
+		[
+			'I couldn’t verify the area around that spot. Nothing was clicked.',
+			'voiceWindowVisualPatch',
+			'refused',
+			'quiet',
+		],
+		[
+			'I couldn’t prepare the click. Nothing was clicked.',
+			'voiceWindowVisualEvent',
+			'refused',
+			'quiet',
+		],
+		['Click sent. The target area changed.', 'voiceWindowVisualChanged', 'delivered', 'sent'],
+		['Click sent. I couldn’t verify the result.', 'voiceWindowVisualUnknown', 'delivered', 'sent'],
+		['Click sent.', 'voiceWindowClickSent', 'delivered', 'sent'],
+		[
+			'I couldn’t verify the effect of the click.',
+			'voiceWindowClickUnverified',
+			'unverified',
+			'quiet',
+		],
+		['The action stopped.', 'voiceWindowActionStopped', 'unverified', 'quiet'],
+		['The action stopped. ', 'voiceWindowUnverified', 'unverified', 'said'],
+		['Private result', 'voiceWindowUnverified', 'unverified', 'said'],
+	] as const)(
+		'reports the coarse cause %s once and only a certain delivery',
+		async (result, cause, outcome, bar) => {
+			const { task, host } = fixture()
+			await task.send('Click "Private".', undefined, 'live')
+			const event = {
+				...done,
+				update: { ...done.update, turnId: 'private', panelReport: 'window' as const, result },
+			}
+			task.observe(event)
+			task.observe(event)
+			// A receipt for the peer waits until the operator released the turn.
+			if (outcome !== 'unverified') expect(host.finished).not.toHaveBeenCalled()
+			task.observe(idle)
+			task.observe(idle)
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith(outcome)
+			if (bar === 'said') {
+				expect(task.state.result).toBe(result.trim())
+				return
+			}
+			// A click that went out, a refusal and an unconfirmed step are not written about.
+			expect(task.state).toEqual({ running: false })
+			if (bar === 'sent')
+				expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
+			else expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		},
+	)
+
+	it.each([
+		'I couldn’t find a clickable control at that spot. Nothing was clicked.',
+		'I couldn’t verify the effect of the click.',
+	])('still says %s to someone who typed the step', async (result) => {
+		const { task } = fixture()
+		await task.send('Click "Private".')
+		task.observe({
 			...done,
 			update: { ...done.update, turnId: 'private', panelReport: 'window' as const, result },
-		}
-		task.observe(event)
-		task.observe(event)
-		const outcome = result.startsWith('Click sent.')
-			? 'delivered'
-			: result.endsWith('Nothing was clicked.')
-				? 'refused'
-				: 'unverified'
-		// A receipt for the peer waits until the operator released the turn.
-		if (outcome !== 'unverified') expect(host.finished).not.toHaveBeenCalled()
+		})
 		task.observe(idle)
-		task.observe(idle)
-		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
-		expect(host.finished).toHaveBeenCalledExactlyOnceWith(outcome)
-		// A click that went out is not written about in a live session. A refusal is.
-		if (outcome === 'delivered') {
-			expect(task.state).toEqual({ running: false })
-			expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
-		} else expect(task.state.result).toBe(result.trim())
+		expect(task.state.result).toBe(result)
 	})
 
 	it('still says that a typed click was sent', async () => {
@@ -129,7 +196,12 @@ describe('releasing a live follow-up', () => {
 		task.observe(event)
 		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
-		expect(task.state.error).toBe('The task ended without a result.')
+		expect(task.state).toEqual({ running: false })
+		// Someone who typed it is told, as no voice model hears of it.
+		const typed = fixture()
+		await typed.task.send('Open Private.')
+		typed.task.observe(event)
+		expect(typed.task.state.error).toBe('The task ended without a result.')
 	})
 
 	it.each([
@@ -667,6 +739,18 @@ describe('a click that went out before its turn was cut short', () => {
 		const { task, host } = await press(full, change)
 		if (reported) task.observe(pointer('control'))
 		task.observe(cut)
+		// Never told as sent, and nothing on the bar asks for another try.
+		expect(task.state).toEqual({ running: false })
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptInterrupted')
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+	})
+
+	it('asks the person to check a typed selection that was cut short', async () => {
+		const { task, host } = fixture()
+		await task.send('Click "Next".', point())
+		task.observe(pointer('move'))
+		task.observe(cut)
 		expect(task.state.error).toBe(
 			'I couldn’t verify the click. Check the control before trying again.',
 		)
@@ -847,7 +931,7 @@ describe('floating computer task', () => {
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
 		expect(task.answers.lookup('Show the last answer')).toBe('No previous answer found.')
 	})
-	it('keeps an empty live selection result visible without acknowledging or continuing', async () => {
+	it('keeps an empty live selection result visible, answers its press once as interrupted and goes no further', async () => {
 		const { task, host } = fixture()
 		const clickResult = vi.fn()
 		const live = new LiveScreenSession({
@@ -880,7 +964,13 @@ describe('floating computer task', () => {
 			error: 'I couldn’t verify the click. Check the control before trying again.',
 		})
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
-		expect(clickResult).not.toHaveBeenCalled()
+		// It may have gone out: an interrupted command is not sent again unasked.
+		expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+			sessionId: 's',
+			commandId: 'press',
+			status: 'interrupted',
+			code: 'user_input',
+		})
 		expect(host.send).toHaveBeenCalledOnce()
 		expect(live.working).toBe(false)
 	})
