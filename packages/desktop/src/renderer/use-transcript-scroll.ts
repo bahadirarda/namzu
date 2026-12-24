@@ -8,6 +8,7 @@ import {
 	latestThreshold,
 	panelPausesFollow,
 	readScroll,
+	readsHere,
 } from './scroll-follow.js'
 
 /** Keep reading position independent of streaming; follow only after reaching the end. */
@@ -109,16 +110,21 @@ export function useTranscriptScroll(
 		}
 		const onKey = (event: KeyboardEvent) => {
 			reader.touch()
-			if (!event.defaultPrevented && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) cancelJump()
+			if (event.defaultPrevented) return
+			if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) cancelJump()
+			else if (event.target instanceof Element && readsHere(event.target, event.key)) cancelJump()
 		}
 		// Only a press on the scrollbar moves the scroller: a click on a card or a button inside the
 		// transcript does not, and a card that closes under it must not read as the reader scrolling.
+		// A press on the words of a row moves nothing either, but says they are being read.
 		const onPointerDown = (event: PointerEvent) => {
 			if (
 				event.target === node &&
 				event.clientX >= node.getBoundingClientRect().left + node.clientLeft + node.clientWidth
 			)
 				reader.hold()
+			else if (event.button === 0 && event.target instanceof Element && readsHere(event.target))
+				cancelJump()
 		}
 		const onPointerUp = () => reader.release()
 		// A release on the scrollbar, or outside the window, may send no pointerup: a move with no
