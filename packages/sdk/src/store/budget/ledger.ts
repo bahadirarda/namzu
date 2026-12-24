@@ -557,6 +557,22 @@ export class SessionTokenBudget {
 		return ids.size > 1 ? this.costOfAccounts(ids) : undefined
 	}
 
+	/**
+	 * Tokens of the accounts below this one that never recorded a cost: requests
+	 * made beside a turn (a title, a summary). A child agent records its cost,
+	 * priced or not, with each answer, so its spend is not among these.
+	 */
+	get uncostedDescendantTokens(): number {
+		let tokens = 0
+		for (const id of this.descendants(this.node)) {
+			if (id === this.node.id) continue
+			const account = this.requireAccount(id)
+			if (account.cost !== undefined || this.hasRequest(account)) continue
+			for (const usage of Object.values(account.usage)) tokens += usage.totalTokens
+		}
+		return tokens
+	}
+
 	private costOfAccounts(ids: ReadonlySet<string>): CostInfo {
 		const total = { ...ZERO_COST }
 		for (const id of ids) {

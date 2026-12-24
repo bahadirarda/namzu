@@ -1,4 +1,4 @@
-import type { SessionLog, TurnId, TurnOutcomeConfig } from '@namzu/sdk'
+import type { SessionLog, SessionRecord, TurnId, TurnOutcomeConfig } from '@namzu/sdk'
 import type { NamzuCliConfig } from './schema.js'
 
 /** The `limits` block of a CLI config: what one turn may spend. */
@@ -179,4 +179,28 @@ export async function readStoredTurnGuards(
 		})
 	}
 	return undefined
+}
+
+/**
+ * How long a process has run this turn so far, read from its records: time counts
+ * while one ran it, not while it was paused or the program was closed.
+ */
+export function ranMs(records: readonly SessionRecord[], turnId: string): number {
+	let ran = 0
+	let from: number | undefined
+	let last = 0
+	for (const record of records) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		const at = Date.parse(record.ts)
+		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
+			if (from !== undefined) ran += last - from
+			from = at
+		} else if (record.type === 'turn_paused' && from !== undefined) {
+			// What is written after a pause (the turn closed, say) is not run time.
+			ran += at - from
+			from = undefined
+		}
+		last = at
+	}
+	return ran + (from === undefined ? 0 : last - from)
 }

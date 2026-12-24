@@ -202,6 +202,8 @@ const CLOSING_RESPONSE_GUIDANCE =
 
 export { awaitedJobGraceMs, settleGraceMs } from './outstanding-work.js'
 
+const STOP_HOOK_FEEDBACK_LEAD = 'A hook asked for more before this turn ends:'
+
 /** One provider's model, as {@link IterationOrchestrator} remembers it. */
 function textOnlyKey(providerId: string, model: string): string {
 	return `${providerId}\u0000${model}`
@@ -1354,6 +1356,7 @@ export class IterationOrchestrator {
 					const forcedChoiceRefused =
 						(forcedAction && (forcedChoiceAnswer !== true || thinkingOn)) ||
 						(!forcedAction && stepChoiceForced && forcedChoiceAnswer === false)
+					await this.ctx.checkpointMgr.coverFirstRequest?.(recorder)
 					const operatorInputAtDispatch = this.latestUserMessage
 					const onRequest = this.ctx.tools.declareOnRequest?.(messages, stepAllowedTools)
 					const sent = onRequest?.messages ?? messages
@@ -1791,6 +1794,8 @@ export class IterationOrchestrator {
 							)
 							if (!this.stepCannotChange) this.forceActionNextStep = true
 							this.observeStall(response, [])
+							// As after the request to go on below: a pause keeps what was asked.
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -1967,6 +1972,8 @@ export class IterationOrchestrator {
 									'auto-continuation',
 								),
 							)
+							// A pause on the next request resumes with the request to go on.
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2101,6 +2108,7 @@ export class IterationOrchestrator {
 							recorder.pushMessage(
 								createRuntimeContextMessage(REASONING_ONLY_MESSAGE, 'progress-nudge'),
 							)
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2210,6 +2218,8 @@ export class IterationOrchestrator {
 								[NAMZU.TURN_ID]: recorder.turnId,
 							})
 							recorder.pushMessage(createRuntimeContextMessage(auditReminder, 'progress-nudge'))
+							// A pause on the next request resumes with the answer and what was asked.
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							continue
 						}
 						const endNote =
@@ -2218,6 +2228,7 @@ export class IterationOrchestrator {
 								: undefined
 						if (endNote !== undefined) {
 							recorder.pushMessage(createRuntimeContextMessage(endNote, 'progress-nudge'))
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							continue
 						}
 						if (!forceFinalize && closingStopReason === undefined) {
@@ -2231,10 +2242,11 @@ export class IterationOrchestrator {
 							if (feedback !== undefined) {
 								recorder.pushMessage(
 									createRuntimeContextMessage(
-										`A hook asked for more before this turn ends:\n${feedback}`,
+										`${STOP_HOOK_FEEDBACK_LEAD}\n${feedback}`,
 										'hook-feedback',
 									),
 								)
+								await this.ctx.checkpointMgr.create(recorder, iterationNum)
 								continue
 							}
 						}
@@ -2277,9 +2289,11 @@ export class IterationOrchestrator {
 					})
 					this.reasoningOnlyRetried = false
 					this.emptyReplyRetried = false
-					this.observeStall(response, reviewOutcome.results)
+					const nudged = this.observeStall(response, reviewOutcome.results)
 					this.observeAudit(response, reviewOutcome.results)
 					await this.outcomeObserve(iterationNum, response, reviewOutcome.results)
+					// The batch's own checkpoint does not hold a nudge added after it.
+					if (nudged) await this.ctx.checkpointMgr.create(recorder, iterationNum)
 
 					if (reviewOutcome.decision === 'stop') {
 						return
@@ -2555,7 +2569,10 @@ export class IterationOrchestrator {
 					// and never deliver it. Placed here rather than at the top of
 					// the next iteration so a message queued during THIS turn is
 					// in the history the next request is built from.
-					await this.deliverInbound()
+					// A notice delivered is gone from its inbox: the checkpoint holds it.
+					if ((await this.deliverInbound()) === 0 && unheard.length > 0) {
+						await this.ctx.checkpointMgr.create(recorder, iterationNum)
+					}
 
 					await runAdvisoryPhase(this.ctx, iterationNum, response, this.getAdvisoryTurnContext())
 
@@ -2930,7 +2947,43 @@ export class IterationOrchestrator {
 			this.ctx.durableInbound,
 			this.ctx.abortController.signal,
 		)
-		return queued.length + (stranded ? 1 : 0) + durable
+		const delivered = queued.length + (stranded ? 1 : 0) + durable
+		// A message delivered has left its inbox: a resume after a failed request
+		// reads it from the checkpoint, or not at all.
+		if (delivered > 0) {
+			await this.ctx.checkpointMgr.create(this.ctx.recorder, this.ctx.recorder.currentIteration)
+		}
+		return delivered
+	}
+
+	/**
+	 * What had kept the turn going since its last tool call, read back from the
+	 * messages it has so far: called for a reply that goes on from another,
+	 * before anything new is added to it.
+	 */
+	restoreContinuationCounts(arrivals?: ReadonlySet<Message>): void {
+		let refusals = 0
+		let cuts = 0
+		const messages = this.ctx.recorder.messages
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i]
+			if (message?.role === 'assistant' && !message.toolCalls?.length) continue
+			if (message?.role === 'system') continue
+			// What was queued meanwhile arrives with the continuation: the counts are of before it.
+			if (message && arrivals?.has(message)) continue
+			// The project's instructions, sent again when they change, end nothing.
+			if (message?.role === 'user' && message.source?.type === 'project-instructions') continue
+			if (message?.role !== 'user' || message.source?.type !== 'runtime-context') break
+			const { kind } = message.source
+			if (kind === 'hook-feedback' && message.content.startsWith(STOP_HOOK_FEEDBACK_LEAD)) {
+				refusals++
+			} else if (kind === 'auto-continuation' && refusals === 0) {
+				cuts++
+			}
+		}
+		this.consecutiveHookRefusals = refusals
+		this.stopHookActive = refusals > 0
+		this.outputContinuations = cuts
 	}
 
 	private recordStep(input: {
@@ -3872,9 +3925,9 @@ export class IterationOrchestrator {
 	private observeStall(
 		response: ChatCompletionResponse,
 		results: readonly ToolCallOutcome[],
-	): void {
+	): boolean {
 		const monitor = this.stallMonitor
-		if (!monitor) return
+		if (!monitor) return false
 		const calls = new Map((response.message.toolCalls ?? []).map((c) => [c.id, c]))
 		let changedState = false
 		const question = asksQuestion(this.latestUserMessage?.content)
@@ -3916,12 +3969,15 @@ export class IterationOrchestrator {
 				[NAMZU.TURN_ID]: this.ctx.recorder.turnId,
 			})
 			this.ctx.recorder.pushMessage(createRuntimeContextMessage(directive.text, 'progress-nudge'))
-		} else if (directive.kind === 'force') {
+			return true
+		}
+		if (directive.kind === 'force') {
 			this.ctx.log.info('Still no change after the nudge — forcing an action step', {
 				[NAMZU.TURN_ID]: this.ctx.recorder.turnId,
 			})
 			this.forceActionNextStep = true
 		}
+		return false
 	}
 
 	/** Whether every tool offered to the step in flight only reads. */

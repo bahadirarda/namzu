@@ -106,6 +106,7 @@ import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { historyBeforeReplaced } from './acp-replace.js'
+import { readRetrySettings, retrySettingsFile, writeRetrySettings } from './acp-retry-settings.js'
 import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -542,6 +543,7 @@ type AcpLiveSession = Pick<
 	| 'startApprovedProjectServer'
 	| 'syncPluginServers'
 	| 'retryPluginMcpServer'
+	| 'autoRouteOf'
 	| 'retryMcpServer'
 	| 'toolServerDefinitions'
 	| 'applyToolServerSwitches'
@@ -784,6 +786,10 @@ interface AcpRuntimeRecord {
 		turnId: string
 		settings: ReturnType<typeof validateComposerSendSettings>
 		computer?: { generation: number; environmentId: string }
+		/** What the host set for this reply beyond the composer's settings; a retry keeps it. */
+		asSent?: Pick<SendOptions, 'onlyTools' | 'smallModel' | 'typedInput'>
+		/** Where Auto sent this reply, for a retry after the engine was restarted. */
+		routed?: { provider: string; model: string }
 	}
 	route: ((event: SessionEvent) => void) | undefined
 }
@@ -1309,7 +1315,7 @@ export interface CliLiveInputStatus {
 
 /** A bounded, turn-local mailbox; closing retains receipts, never carries input forward. */
 class LivePromptInbox {
-	readonly scopeId = randomUUID()
+	readonly scopeId: string
 	private readonly entries = new Map<
 		string,
 		{
@@ -1326,7 +1332,15 @@ class LivePromptInbox {
 		readonly record: AcpRuntimeRecord,
 		readonly root: string,
 		private readonly active: () => boolean,
-	) {}
+		/** The request this inbox is for: its automatic segments are one reply to the person. */
+		readonly request: AbortSignal,
+		previous?: LivePromptInbox,
+	) {
+		const same = previous?.request === request ? previous : undefined
+		this.scopeId = same?.scopeId ?? randomUUID()
+		for (const [id, entry] of same?.entries ?? []) this.entries.set(id, entry)
+		this.chars = same?.chars ?? 0
+	}
 
 	get available(): boolean {
 		return this.open && this.active()
@@ -1518,6 +1532,8 @@ export interface CliAcpRuntimeOptions {
 
 // Computer routing offers the appropriate one of these two tools on each turn.
 const COMPUTER_SESSION_TOOLS = ['computer_use', 'computer_task'] as const
+/** Named at `initialize` by an app that settles the messages written during a retried reply. */
+const RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
 
 export function createCliAcpRuntime(
 	bootstrapCtx: CommandContext,
@@ -2424,6 +2440,14 @@ export function createCliAcpRuntime(
 				if (palBinding && !palRuntime) throw new Error('This Pal runtime is unavailable.')
 				signal.throwIfAborted()
 				const routeOwner: { current?: AcpRuntimeRecord } = {}
+				// A reply paused before the engine restarted is retried as it was sent.
+				const keptRetry =
+					carriedRetry ??
+					(conversationState
+						? readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+								retrySettingsFile(conversationState.paths, target.sessionId),
+							)
+						: undefined)
 				const palEnvironment =
 					palBinding && palRuntime
 						? palSessionEnvironment(palRuntime, palBinding.definition, sessionId)
@@ -2911,7 +2935,7 @@ export function createCliAcpRuntime(
 						primary.model ??
 						probe.detected.find(({ entry }) => entry.id === primary.id)?.entry.defaultModel ??
 						'',
-					...(carriedRetry ? { retrySettings: carriedRetry } : {}),
+					...(keptRetry ? { retrySettings: keptRetry } : {}),
 					conversations: conversationState,
 					route: undefined,
 				}
@@ -3104,6 +3128,15 @@ export function createCliAcpRuntime(
 		}
 	}
 
+	const keepRetrySettings = async (record: AcpRuntimeRecord, sessionId: string): Promise<void> => {
+		if (!record.conversations) return
+		const target = await deps.resolveSession(sessionId)
+		writeRetrySettings(
+			retrySettingsFile(record.conversations.paths, target.sessionId),
+			record.retrySettings,
+		)
+	}
+
 	/** Close an idle conversation; its next message builds it again. */
 	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
 		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
@@ -3292,6 +3325,272 @@ export function createCliAcpRuntime(
 		])
 	}
 
+	/**
+	 * What happened while no reply ran: told with the next one, new or repeated, and marked told
+	 * once it ends. `carried` is what a wake turn brings as its own message, not said twice.
+	 */
+	const heldNewsOf = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		carried?: readonly { readonly id: number }[],
+	) => {
+		// ACP starts no turn of its own, so what a monitor said while nobody was prompting waits
+		// here; what the kernel delivered during an earlier turn was acknowledged and is not here.
+		const monitors = record.session.monitors?.peek() ?? { ids: [] }
+		// Runs the last app left unfinished, told to the model once with this message.
+		await record.workflowRecovery
+		const orphans = record.orphanNotices ?? []
+		const notes = [
+			...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
+			...(monitors.text && !carried ? [monitors.text] : []),
+			// What a thread or teammate said to this conversation.
+			...(carried ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
+			...orphans.map((notice) => notice.text),
+			// A run that ended while the model was busy.
+			...[...(record.workflowNews?.values() ?? [])],
+		]
+		const runs = [...(record.workflowNews?.keys() ?? [])]
+		const mail = new Set((carried ?? record.leadNews ?? []).map((entry) => entry.id))
+		const told = (): void => {
+			if (monitors.ids.length > 0) record.session.monitors?.acknowledge(monitors.ids)
+			for (const run of runs) record.workflowNews?.delete(run)
+			jobNotesCarry.delete(sessionId)
+			if (record.leadNews && mail.size > 0) {
+				for (let at = record.leadNews.length - 1; at >= 0; at--)
+					if (mail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+				record.saveLeadNews?.()
+			}
+			if (orphans.length > 0 && record.orphanNotices === orphans) {
+				record.orphanNotices = undefined
+				void record.session.workflows
+					?.noticesDelivered(orphans.flatMap((notice) => notice.runIds))
+					.catch(() => {})
+			}
+		}
+		return { notes, told }
+	}
+	/** What arrived in the tail of a turn, which it did not carry: said now that it is idle. */
+	const announceTailNews = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		turn: { readonly settled: boolean; readonly signal: AbortSignal },
+	): void => {
+		if (closed || records.get(sessionId) !== record) return
+		// A run that ended during this turn and was not told yet is said again, so the app can
+		// start the turn that reports it.
+		for (const runId of record.workflowNews?.keys() ?? [])
+			runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
+		// Background commands that ended in the tail of this turn.
+		if (
+			record.stopJobNews &&
+			turn.settled &&
+			!turn.signal.aborted &&
+			record.session.monitors?.wakes()
+		)
+			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+		// A thread's message that arrived in the tail of this turn.
+		else if (
+			record.leadNews?.length &&
+			turn.settled &&
+			!turn.signal.aborted &&
+			runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+		)
+			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+	}
+	/** How a turn of this conversation asks the person, for a new message and a repeated one. */
+	const personAskOf = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		{
+			ask,
+			signal,
+			access,
+			livePoint,
+		}: {
+			readonly ask: Parameters<AcpAgentGateway['retry'] & {}>[0]['ask']
+			readonly signal: AbortSignal
+			/** What a computer conversation may do: absent for any other. */
+			readonly access?: 'open' | 'full' | 'closed' | undefined
+			readonly livePoint?: unknown
+		},
+	) => {
+		return async (request: {
+			sessionId?: unknown
+			toolCalls: readonly (MustAskCall & {
+				id: string
+				name: string
+				input: unknown
+				isDestructive: boolean
+			})[]
+			screenConsent?: true
+			/** Why the question is asked when auto mode's check could not run; shown on the card. */
+			reason?: string
+			/** Aborts when the person wrote instead of answering: the card comes down. */
+			signal?: AbortSignal
+		}) => {
+			if (
+				access === 'full' &&
+				request.toolCalls.some(
+					(call) =>
+						(call.name !== 'computer_use' && call.name !== 'computer_task') ||
+						call.authorization?.personOnly !== undefined ||
+						mustAskPerson(call, 'bypass'),
+				)
+			)
+				return {
+					kind: 'reject' as const,
+					feedback: 'This action requires personal review. Turn off Full access to review it.',
+					endTurn: true as const,
+				}
+			const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+			if (unasked) return unasked
+			const thread = threadAskOf(sessionId, record, request)
+			if (thread) return thread()
+			// A teammate's ask is put to the person with the member's name on it.
+			const teammate = record.session.teammateAsking?.(request)
+			const asked = ask({
+				sessionId,
+				...(teammate ? { teammate } : {}),
+				...(livePoint
+					? { signal: request.signal ? AbortSignal.any([request.signal, signal]) : signal }
+					: request.signal
+						? { signal: request.signal }
+						: {}),
+				toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
+					askEveryCall: request.screenConsent === true,
+					...(request.reason ? { reason: request.reason } : {}),
+					computer: (call) =>
+						record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
+						Promise.resolve(undefined),
+					settingChange: (call) =>
+						call.name === SET_SETTING_TOOL
+							? describeAgentChange(settingsContext(record.cwd), call.input)
+							: undefined,
+					workflow: (call) => {
+						const workflows = record.session.workflows
+						if (!workflows) return undefined
+						return buildWorkflowReview(call.input, {
+							readScript: workflows.readScript,
+							describeResume: workflows.describeResume,
+							limits: record.workflowLimits,
+						})
+					},
+				}),
+			})
+			let outcome: Awaited<typeof asked>
+			try {
+				outcome = await asked
+			} catch (error) {
+				// A thread outlives the reply it asks through; once that reply stopped, its asker
+				// refuses. The call is not run, and the thread is told nobody was asked.
+				if (!teammate || !signal.aborted) throw error
+				return { kind: 'reject' as const, feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			// The person who answered the card is the one the journal names.
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			switch (outcome.kind) {
+				case 'approve':
+					return { kind: 'approve' as const, ...screenScope(outcome), ...by }
+				case 'approve_all':
+					return { kind: 'approve-all' as const, ...by }
+				case 'reject':
+					return {
+						kind: 'reject' as const,
+						...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+						...(outcome.declined ? { declined: outcome.declined } : {}),
+						...by,
+					}
+			}
+		}
+	}
+	/**
+	 * A run of answers with no verdict ends the turn in the kernel, and the refusal on each
+	 * held-back call's card says the turn was stopped (the app has no other place for a sentence
+	 * from here). Only a run of blocks hands the rest of the turn to the person.
+	 */
+	const onAutoModeLimitOf =
+		(
+			record: AcpRuntimeRecord,
+			turn: { mode: PermissionMode },
+		): NonNullable<SendOptions['onAutoModeLimit']> =>
+		(event) => {
+			if (event.limit !== 'unavailable' && event.limit !== 'failed') {
+				turn.mode = 'prompt'
+				record.lastMode = 'prompt'
+			}
+		}
+	const assertSpeedAvailable = async (
+		record: AcpRuntimeRecord,
+		speed: SendOptions['speed'],
+	): Promise<void> => {
+		if (!speed) return
+		const verdict = await fastModeVerdict(
+			record.provider,
+			record.model,
+			await fastModeOptionsFor(
+				{
+					providerId: record.provider,
+					modelSummary: record.model,
+					speedTiersFor: record.session.speedTiersFor,
+					reasoningSettled: record.session.reasoningSettled,
+				},
+				speed,
+			),
+		)
+		if (!verdict.ok)
+			throw new Error('This speed is unavailable for the selected model. Choose Standard speed.')
+	}
+	/** Where the person writes to a running turn. */
+	const openLiveInbox = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		route: (event: SessionEvent) => void,
+		signal: AbortSignal,
+	): LivePromptInbox => {
+		const previous = liveInputs.get(sessionId)
+		previous?.close()
+		const inbox = new LivePromptInbox(
+			record,
+			record.conversations?.root ?? resolveNamzuHome(),
+			() =>
+				!closed &&
+				records.get(sessionId) === record &&
+				record.route === route &&
+				!signal.aborted &&
+				!selecting.has(sessionId),
+			signal,
+			previous,
+		)
+		liveInputs.set(sessionId, inbox)
+		return inbox
+	}
+	const liveInputOptionsOf = (sessionId: string, inbox: LivePromptInbox) => ({
+		inboundMessages: () => {
+			assertLiveOwner(sessionId, inbox)
+			return inbox.drain()
+		},
+		waitForInbound: inbox.wait,
+		// A message written while a question is open closes the question, as the person writing
+		// instead of answering; the running calls are not answered for them (the Desktop keeps
+		// its own pace there).
+		waitForOperator: inbox.wait,
+		answerWhileCallsRun: false,
+	})
+	/** The views a turn's events feed, new or retried. */
+	const observeViews = (sessionId: string, record: AcpRuntimeRecord, event: SessionEvent): void => {
+		try {
+			contextTracker.observe(sessionId, event)
+			runtimeOptions.observeEvent?.(
+				sessionId,
+				event,
+				record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
+			)
+			titleFeed?.observe(sessionId, event)
+		} catch {
+			/* An observer is a view of the turn, never part of it. */
+		}
+	}
 	const prompts = {
 		load: async (sessionId: string, requestedCwd?: string) => {
 			if (!requestedCwd) throw new Error('A project is required to load a conversation.')
@@ -3511,17 +3810,7 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
-				try {
-					contextTracker.observe(sessionId, event)
-					runtimeOptions.observeEvent?.(
-						sessionId,
-						event,
-						record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
-					)
-					titleFeed?.observe(sessionId, event)
-				} catch {
-					/* An observer is a view of the turn, never part of it. */
-				}
+				observeViews(sessionId, record, event)
 			}
 			record.route = routedEvent
 			record.turnPolicy?.begin()
@@ -3534,98 +3823,11 @@ export function createCliAcpRuntime(
 					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
+				let pausedReply = false
 				let failureMessage: string | undefined
 				let failureClass: object | undefined
 				let settledHistory: readonly Message[] | undefined
-				const onPermission = async (request: {
-					sessionId?: unknown
-					toolCalls: readonly (MustAskCall & {
-						id: string
-						name: string
-						input: unknown
-						isDestructive: boolean
-					})[]
-					screenConsent?: true
-					/** Why the question is asked when auto mode's check could not run; shown on the card. */
-					reason?: string
-					/** Aborts when the person wrote instead of answering: the card comes down. */
-					signal?: AbortSignal
-				}) => {
-					if (
-						access === 'full' &&
-						request.toolCalls.some(
-							(call) =>
-								(call.name !== 'computer_use' && call.name !== 'computer_task') ||
-								call.authorization?.personOnly !== undefined ||
-								mustAskPerson(call, 'bypass'),
-						)
-					)
-						return {
-							kind: 'reject' as const,
-							feedback: 'This action requires personal review. Turn off Full access to review it.',
-							endTurn: true as const,
-						}
-					const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
-					if (unasked) return unasked
-					const thread = threadAskOf(sessionId, record, request)
-					if (thread) return thread()
-					// A teammate's ask is put to the person with the member's name on it.
-					const teammate = record.session.teammateAsking?.(request)
-					const asked = ask({
-						sessionId,
-						...(teammate ? { teammate } : {}),
-						...(livePoint
-							? { signal: request.signal ? AbortSignal.any([request.signal, signal]) : signal }
-							: request.signal
-								? { signal: request.signal }
-								: {}),
-						toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
-							askEveryCall: request.screenConsent === true,
-							...(request.reason ? { reason: request.reason } : {}),
-							computer: (call) =>
-								record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
-								Promise.resolve(undefined),
-							settingChange: (call) =>
-								call.name === SET_SETTING_TOOL
-									? describeAgentChange(settingsContext(record.cwd), call.input)
-									: undefined,
-							workflow: (call) => {
-								const workflows = record.session.workflows
-								if (!workflows) return undefined
-								return buildWorkflowReview(call.input, {
-									readScript: workflows.readScript,
-									describeResume: workflows.describeResume,
-									limits: record.workflowLimits,
-								})
-							},
-						}),
-					})
-					let outcome: Awaited<typeof asked>
-					try {
-						outcome = await asked
-					} catch (error) {
-						// A thread outlives the reply it asks through; once that reply stopped, its asker
-						// refuses. The call is not run, and the thread is told nobody was asked.
-						if (!teammate || !signal.aborted) throw error
-						return { kind: 'reject' as const, feedback: NOBODY_ASKED_FEEDBACK }
-					}
-					// The person who answered the card is the one the journal names.
-					const answeredBy = personOf(record)
-					const by = answeredBy ? { answeredBy } : {}
-					switch (outcome.kind) {
-						case 'approve':
-							return { kind: 'approve' as const, ...screenScope(outcome), ...by }
-						case 'approve_all':
-							return { kind: 'approve-all' as const, ...by }
-						case 'reject':
-							return {
-								kind: 'reject' as const,
-								...(outcome.feedback ? { feedback: outcome.feedback } : {}),
-								...(outcome.declined ? { declined: outcome.declined } : {}),
-								...by,
-							}
-					}
-				}
+				const onPermission = personAskOf(sessionId, record, { ask, signal, access, livePoint })
 				// A turn the app starts for a run that ended carries the run's end as its message, written
 				// here, never the person's words; the app drew no message of theirs for it.
 				const waking = wakeRunOf(prompt)
@@ -3636,9 +3838,9 @@ export function createCliAcpRuntime(
 				// prepared is not marked as told, so it waits for the next turn.
 				const wakeMailEntries = jobWake ? [...(record.leadNews ?? [])] : []
 				const wakeMail = wakeMailEntries.map((entry) => entry.text).join('\n\n')
+				const wakeMonitors = jobWake ? record.session.monitors?.peek() : undefined
 				const jobWoken = jobWake
-					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
-						undefined
+					? [wakeMonitors?.text, wakeMail].filter(Boolean).join('\n\n') || undefined
 					: undefined
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
@@ -3701,25 +3903,7 @@ export function createCliAcpRuntime(
 					record.session,
 					record.ownedPal ? 'auto' : 'prompt',
 				)
-				if (settings.speed) {
-					const speed = await fastModeVerdict(
-						record.provider,
-						record.model,
-						await fastModeOptionsFor(
-							{
-								providerId: record.provider,
-								modelSummary: record.model,
-								speedTiersFor: record.session.speedTiersFor,
-								reasoningSettled: record.session.reasoningSettled,
-							},
-							settings.speed,
-						),
-					)
-					if (!speed.ok)
-						throw new Error(
-							'This speed is unavailable for the selected model. Choose Standard speed.',
-						)
-				}
+				await assertSpeedAvailable(record, settings.speed)
 				// The mode the person chose while this was being made ready is the one it goes under.
 				const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
 				assertModeAllowed(record, turn.mode)
@@ -3756,20 +3940,8 @@ export function createCliAcpRuntime(
 					signal.throwIfAborted()
 					messages[messages.length - 1] = { ...userMessage, commandText: run.commandText }
 				}
-				if (!record.ownedPal && !standalone) {
-					liveInputs.get(sessionId)?.close()
-					liveInbox = new LivePromptInbox(
-						record,
-						record.conversations?.root ?? resolveNamzuHome(),
-						() =>
-							!closed &&
-							records.get(sessionId) === record &&
-							record.route === routedEvent &&
-							!signal.aborted &&
-							!selecting.has(sessionId),
-					)
-					liveInputs.set(sessionId, liveInbox)
-				}
+				if (!record.ownedPal && !standalone)
+					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
 				// Snapshot before admission; a later/current lease is never historical proof.
 				const computer = readyComputerPin(record)
 				const original = {
@@ -3778,28 +3950,8 @@ export function createCliAcpRuntime(
 					...(computer ? { computer } : {}),
 				}
 				const inputInbox = liveInbox
-				// ACP starts no turn of its own, so what a monitor said while nobody
-				// was prompting waits here and rides with this prompt; what the kernel
-				// delivered during an earlier turn was acknowledged and is not here.
-				const monitorSnapshot = record.session.monitors?.peek() ?? { ids: [] }
-				// Runs the last app left unfinished, told to the model once with this message.
-				await record.workflowRecovery
-				const orphans = record.orphanNotices ?? []
-				const hostNotes = [
-					...(toolServerNote ? [toolServerNote] : []),
-					...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
-					// The text a wake turn carries as its message is not said twice.
-					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
-					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
-					...(jobWake ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
-					...orphans.map((notice) => notice.text),
-					// A run that ended while the model was busy, told with this turn.
-					...[...(record.workflowNews?.values() ?? [])],
-				]
-				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
-				const toldMail = new Set(
-					(jobWake ? wakeMailEntries : (record.leadNews ?? [])).map((entry) => entry.id),
-				)
+				const news = await heldNewsOf(sessionId, record, jobWake ? wakeMailEntries : undefined)
+				const hostNotes = [...(toolServerNote ? [toolServerNote] : []), ...news.notes]
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -3837,22 +3989,9 @@ export function createCliAcpRuntime(
 						throw new Error('The computer session ended.')
 					panelScope = ['computer_use', 'computer_task']
 				}
-				for await (const event of record.session.send(messages, {
-					...settings,
-					permissionMode: turn.mode,
-					// The configuration's per-turn choices: hypermode, refusal fallback.
-					...record.turnOptions,
-					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
-					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
-					...(replaceFrom ? { replaceFrom } : {}),
-					// The composer's own choice for this conversation wins over the saved one, and is
-					// never sent while dynamic workflows are off.
-					...(record.workflowsOff || livePoint
-						? { hypermode: undefined }
-						: settings.hypermode !== undefined
-							? { hypermode: settings.hypermode }
-							: {}),
-					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+				// What this host sets for the reply itself, kept for a retry of it.
+				const asSent = {
+					...(panelScope ? { onlyTools: panelScope } : {}),
 					// The words the person sent: a target such as +500k is read from these only, never
 					// from what they pasted or quoted.
 					typedInput:
@@ -3872,21 +4011,30 @@ export function createCliAcpRuntime(
 								smallModel: true as const,
 							}
 						: {}),
+				}
+				for await (const event of record.session.send(messages, {
+					...settings,
+					permissionMode: turn.mode,
+					// The configuration's per-turn choices: hypermode, refusal fallback.
+					...record.turnOptions,
+					...(panelScope ? { permissionMode: 'prompt' as const } : {}),
+					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					...(replaceFrom ? { replaceFrom } : {}),
+					// The composer's own choice for this conversation wins over the saved one, and is
+					// never sent while dynamic workflows are off.
+					...(record.workflowsOff || livePoint
+						? { hypermode: undefined }
+						: settings.hypermode !== undefined
+							? { hypermode: settings.hypermode }
+							: {}),
+					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+					...asSent,
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
 					// A thread outlives this reply and keeps this asker: it reads the person's latest mode.
 					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
-					// A run of answers with no verdict ends the turn in the kernel, and the
-					// refusal on each held-back call's card says the turn was stopped (the
-					// app has no other place for a sentence from here). Only a run of
-					// blocks hands the rest of the turn to the person.
-					onAutoModeLimit: (event) => {
-						if (event.limit !== 'unavailable' && event.limit !== 'failed') {
-							turn.mode = 'prompt'
-							record.lastMode = 'prompt'
-						}
-					},
+					onAutoModeLimit: onAutoModeLimitOf(record, turn),
 					...(undoNote ? { systemNote: undoNote } : {}),
 					...(computer
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
@@ -3911,20 +4059,7 @@ export function createCliAcpRuntime(
 						: {}),
 					...planOptionsOf(sessionId, record, signal),
 					...(hostNotes.length > 0 ? { hostContext: () => hostNotes } : {}),
-					...(inputInbox
-						? {
-								inboundMessages: () => {
-									assertLiveOwner(sessionId, inputInbox)
-									return inputInbox.drain()
-								},
-								waitForInbound: inputInbox.wait,
-								// A message written while a question is open closes the question,
-								// as the person writing instead of answering; the running calls
-								// are not answered for them (the Desktop keeps its own pace there).
-								waitForOperator: inputInbox.wait,
-								answerWhileCallsRun: false,
-							}
-						: {}),
+					...(inputInbox ? liveInputOptionsOf(sessionId, inputInbox) : {}),
 					onConversationMessages: (messages) => {
 						settledHistory = [...messages]
 					},
@@ -3940,11 +4075,16 @@ export function createCliAcpRuntime(
 							failureClass = classOf(event)
 						}
 						if (event.kind === 'paused') {
+							pausedReply = true
+							const routed = record.session.autoRouteOf?.(event.turnId)
 							record.retrySettings = {
 								...original,
 								turnId: event.turnId,
 								settings: { ...settings, permissionMode: turn.mode },
+								asSent,
+								...(routed ? { routed } : {}),
 							}
+							await keepRetrySettings(record, sessionId)
 							// A browser with no window is closed so `namzu browser login` can take its profile.
 							const browser = record.session.browser
 							if (event.handoff && browser?.status().headless && browser.status().where !== 'pane')
@@ -3954,20 +4094,17 @@ export function createCliAcpRuntime(
 				}
 				if (signal.aborted) stopReason = 'cancelled'
 				if (stopReason === 'end_turn') jobWakeSettled = true
-				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
-					record.session.monitors?.acknowledge(monitorSnapshot.ids)
-				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
-				if (stopReason === 'end_turn') jobNotesCarry.delete(sessionId)
-				if (stopReason === 'end_turn' && record.leadNews && toldMail.size > 0) {
-					for (let at = record.leadNews.length - 1; at >= 0; at--)
-						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
-					record.saveLeadNews?.()
-				}
-				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
-					record.orphanNotices = undefined
-					void record.session.workflows
-						?.noticesDelivered(orphans.flatMap((notice) => notice.runIds))
-						.catch(() => {})
+				if (stopReason === 'end_turn') news.told()
+				// A paused wake's notices are in the conversation, as its message: they are told, and
+				// a retry of it does not say them again.
+				else if (jobWake && pausedReply) {
+					if (wakeMonitors?.ids.length) record.session.monitors?.acknowledge(wakeMonitors.ids)
+					if (record.leadNews && wakeMailEntries.length > 0) {
+						const said = new Set(wakeMailEntries.map((entry) => entry.id))
+						for (let at = record.leadNews.length - 1; at >= 0; at--)
+							if (said.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+						record.saveLeadNews?.()
+					}
 				}
 				if (stopReason === 'error' && settledHistory === undefined && failureMessage)
 					throw Object.assign(new Error(failureMessage), failureClass)
@@ -3983,28 +4120,7 @@ export function createCliAcpRuntime(
 					record.route = undefined
 					record.turnPolicy?.end()
 				}
-				// A run that ended during this turn and was not told yet is said again now that the
-				// conversation is idle, so the app can start the turn that reports it.
-				if (!closed && records.get(sessionId) === record) {
-					for (const runId of record.workflowNews?.keys() ?? [])
-						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
-					// Background commands that ended in the tail of this turn, which it did not carry.
-					if (
-						record.stopJobNews &&
-						jobWakeSettled &&
-						!signal.aborted &&
-						record.session.monitors?.wakes()
-					)
-						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
-					// A thread's message that arrived in the tail of this turn, which it did not carry.
-					else if (
-						record.leadNews?.length &&
-						jobWakeSettled &&
-						!signal.aborted &&
-						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
-					)
-						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
-				}
+				announceTailNews(sessionId, record, { settled: jobWakeSettled, signal })
 				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
@@ -4073,18 +4189,25 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
+				observeViews(sessionId, record, event)
 			}
+			await assertSpeedAvailable(record, settings.speed)
 			const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
 			assertModeAllowed(record, turn.mode)
 			record.route = routedEvent
 			record.turnPolicy?.begin()
 			record.liveMode = turn
 			record.lastMode = turn.mode
-			if (!handoff)
+			// Under Auto nobody chose a model: the reply goes on where Auto sent it, as the session
+			// keeps it, and naming the session's primary one would move it.
+			const auto = autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal)
+			if (!handoff && !auto)
 				retriedOn.set(turnId, {
 					provider: record.provider,
 					model: record.model,
 				})
+			let stopReason: string | undefined
+			let liveInbox: LivePromptInbox | undefined
 			try {
 				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
@@ -4092,7 +4215,6 @@ export function createCliAcpRuntime(
 				// As on a message: what is missing is said once a plugin's server has had its say.
 				if (!record.ownedPal && showsMissingToolServers())
 					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
-				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				let failureClass: object | undefined
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
@@ -4105,9 +4227,40 @@ export function createCliAcpRuntime(
 				]
 					.filter(Boolean)
 					.join('\n\n')
+				const news = await heldNewsOf(sessionId, record)
+				// The conversation's name, as beside a message: asked for while it has none, and no
+				// save of one under way while the reply claims the log.
+				const asked = original?.asSent?.typedInput
+				if (asked?.trim()) titleFeed?.expect(sessionId, asked)
+				await titleFeed?.saved(sessionId)
+				await heldNames.settled(sessionId)
+				// Only for an app that keeps a message the retried reply never read.
+				if (
+					!record.ownedPal &&
+					access !== 'open' &&
+					access !== 'full' &&
+					runtimeOptions.clientOffers?.(RETRY_LIVE_INPUT_CAPABILITY)
+				)
+					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
+				record.workflowReview = {
+					ask: personAskOf(sessionId, record, { ask, signal, access }),
+					turn,
+				}
+				const staleResults = record.session.clearStaleResultsAfterIdle
+					? record.staleResults.staleResultsRequest()
+					: undefined
 				for await (const event of record.session.resumePaused({
 					turnId,
 					checkpointId,
+					// What a new message carries from the composer and the configuration.
+					...settings,
+					...record.turnOptions,
+					...original?.asSent,
+					...(record.workflowsOff
+						? { hypermode: undefined }
+						: settings.hypermode !== undefined
+							? { hypermode: settings.hypermode }
+							: {}),
 					...(note ? { systemNote: note } : {}),
 					signal,
 					permissionMode: turn.mode,
@@ -4115,55 +4268,36 @@ export function createCliAcpRuntime(
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
-					model: {
-						provider: record.provider,
-						// The model selected now, which is the failed one unless the person changed it.
-						model: record.model,
-						...(settings.effort ? { effort: settings.effort } : {}),
-					},
-					...onQuestionOf(sessionId, ask, signal),
-					...planOptionsOf(sessionId, record, signal),
-					onPermission: async (request) => {
-						const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
-						if (unasked) return unasked
-						const thread = threadAskOf(sessionId, record, request)
-						if (thread) return thread()
-						const teammate = record.session.teammateAsking?.(request)
-						const asked = ask({
-							sessionId,
-							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
-								askEveryCall: request.screenConsent === true,
-								...(request.reason ? { reason: request.reason } : {}),
-								computer: (call) =>
-									record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
-									Promise.resolve(undefined),
-								settingChange: (call) =>
-									call.name === SET_SETTING_TOOL
-										? describeAgentChange(settingsContext(record.cwd), call.input)
-										: undefined,
+					...(auto
+						? { ...(original?.routed ? { routed: original.routed } : {}) }
+						: {
+								model: {
+									provider: record.provider,
+									// The model selected now, which is the failed one unless the person
+									// changed it.
+									model: record.model,
+									...(settings.effort ? { effort: settings.effort } : {}),
+								},
 							}),
-						})
-						let outcome: Awaited<typeof asked>
-						try {
-							outcome = await asked
-						} catch (error) {
-							if (!teammate || !signal.aborted) throw error
-							return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
-						}
-						const answeredBy = personOf(record)
-						const by = answeredBy ? { answeredBy } : {}
-						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
-						if (outcome.kind === 'approve')
-							return { kind: 'approve', ...screenScope(outcome), ...by }
-						return {
-							kind: 'reject',
-							...(outcome.feedback ? { feedback: outcome.feedback } : {}),
-							...(outcome.declined ? { declined: outcome.declined } : {}),
-							...by,
-						}
-					},
+					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+					onAutoModeLimit: onAutoModeLimitOf(record, turn),
+					onPermission: personAskOf(sessionId, record, { ask, signal, access }),
+					...(runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+						? {
+								workflowReview: workflowReviewerOf(record, () => records.get(sessionId) === record),
+							}
+						: {}),
+					...onQuestionOf(sessionId, ask, signal),
+					...(questionRelay && !record.ownedPal
+						? { onHostQuestion: questionRelay.hostQuestion(sessionId) }
+						: {}),
+					...planOptionsOf(sessionId, record, signal),
+					...(news.notes.length > 0 ? { hostContext: () => news.notes } : {}),
+					...(liveInbox ? liveInputOptionsOf(sessionId, liveInbox) : {}),
 				})) {
+					if (event.kind === 'usage') record.staleResults.recordCall(event.cache)
+					if (event.kind === 'done' || event.kind === 'error' || event.kind === 'paused')
+						liveInbox?.close()
 					if (event.kind === 'done') stopReason = event.stopReason
 					if (event.kind === 'paused') {
 						stopReason = 'paused'
@@ -4172,6 +4306,7 @@ export function createCliAcpRuntime(
 							turnId: event.turnId,
 							settings: { ...settings, permissionMode: turn.mode },
 						}
+						await keepRetrySettings(record, sessionId)
 					}
 					if (event.kind === 'error') {
 						stopReason = 'error'
@@ -4180,6 +4315,7 @@ export function createCliAcpRuntime(
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
+				if (stopReason === 'end_turn') news.told()
 				if (failureMessage && !signal.aborted)
 					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
@@ -4187,11 +4323,14 @@ export function createCliAcpRuntime(
 					history: await loadConversation(record.conversations, target.sessionId),
 				}
 			} finally {
+				liveInbox?.close()
 				if (record.route === routedEvent) {
 					record.route = undefined
 					record.turnPolicy?.end()
 				}
 				if (record.liveMode === turn) record.liveMode = undefined
+				announceTailNews(sessionId, record, { settled: stopReason === 'end_turn', signal })
+				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
 	}
@@ -5133,6 +5272,12 @@ export function createCliAcpRuntime(
 					notice,
 					...(status.closable ? { closable: true as const } : {}),
 				})
+				const sent =
+					record?.retrySettings ??
+					retryCarry.get(sessionId) ??
+					readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+						retrySettingsFile(state.paths, target.sessionId),
+					)
 				if (binding) {
 					if (!record) return blocked(MISSING_RETRY_COMPUTER)
 					try {
@@ -5150,7 +5295,7 @@ export function createCliAcpRuntime(
 					return blocked(
 						'Wait for this Pal’s current work to settle before retrying another conversation.',
 					)
-				if ((record?.retrySettings ?? retryCarry.get(sessionId))?.turnId !== status.retry.turnId)
+				if (sent?.turnId !== status.retry.turnId)
 					return blocked(
 						'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 					)

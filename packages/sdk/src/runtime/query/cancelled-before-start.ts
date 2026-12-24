@@ -35,7 +35,7 @@ export async function* settlePreStartCancellation(
 		eventTranslator,
 		executeUserInterruptHooks,
 		selectedResumeState,
-		queuedForThisRun,
+		queuedResolved,
 		initialMessages,
 		historyIds,
 	} = prepared
@@ -115,7 +115,7 @@ export async function* settlePreStartCancellation(
 		ctx.recorder.markRunning()
 		if (selectedResumeState) {
 			await eventTranslator.resumeTurn(selectedResumeState.checkpointId)
-			for (const queued of queuedForThisRun) ctx.recorder.pushMessage(queued)
+			for (const queued of queuedResolved) ctx.recorder.pushMessage(queued)
 		} else {
 			await eventTranslator.beginTurn({
 				systemPrompt: cancelledPrompt,

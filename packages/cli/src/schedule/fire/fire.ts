@@ -1166,29 +1166,30 @@ async function fireRun(
 		...(watchEvent !== undefined ? { watchEvent } : {}),
 		...(notesText !== undefined ? { notes: notesText } : {}),
 	})
+	// What every reply of this run is given, the first and one that goes on from it.
+	const runOptions = {
+		signal: abort.signal,
+		permissionMode: policy.mode,
+		...(steering ? { inboundMessages: () => steering.drain() } : {}),
+		...(model.effort ? { effort: model.effort as never } : {}),
+		// The user's `hypermode` key reaches a scheduled run: a run that
+		// cannot start a workflow is told to delegate to agents instead.
+		...(config.hypermode === true && config.workflow?.enabled !== false ? { hypermode: true } : {}),
+	}
 	const first = (): AsyncIterable<AgentEvent> => {
 		if (!resuming || !park) {
 			return session.send([{ role: 'user', content: job.prompt, timestamp: Date.now() }], {
-				signal: abort.signal,
-				permissionMode: policy.mode,
+				...runOptions,
 				reviewHold: { reason: HOLD_REASON },
-				...(steering ? { inboundMessages: () => steering.drain() } : {}),
 				systemNote: note,
-				...(model.effort ? { effort: model.effort as never } : {}),
-				// The user's `hypermode` key reaches a scheduled run: a run that
-				// cannot start a workflow is told to delegate to agents instead.
-				...(config.hypermode === true && config.workflow?.enabled !== false
-					? { hypermode: true }
-					: {}),
 			})
 		}
 		// `feedback` is the person's own words with a decline; the model is told they are theirs.
 		const { kind, feedback } = resuming.answer
 		return session.resumePaused({
+			...runOptions,
 			turnId: park.turnId,
 			...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
-			signal: abort.signal,
-			permissionMode: policy.mode,
 			model: park.model as NonNullable<ResumePausedParams['model']>,
 			...reviews,
 			...(park.handoff
@@ -1256,10 +1257,10 @@ async function fireRun(
 			}
 			await consume(
 				session.resumePaused({
+					...runOptions,
 					turnId: current.turnId,
 					checkpointId: current.checkpointId,
-					signal: abort.signal,
-					permissionMode: policy.mode,
+					systemNote: note,
 					...reviews,
 					...(park ? { model: park.model as NonNullable<ResumePausedParams['model']> } : {}),
 				}),

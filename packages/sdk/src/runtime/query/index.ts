@@ -130,6 +130,12 @@ import type { EventTranslator } from './events.js'
 import { finalizeTurn } from './finalize-turn.js'
 import { GuardCoordinator } from './guard.js'
 import { runInputGuardrails } from './guardrails.js'
+import {
+	type HookContextEvent,
+	bringsAMessage,
+	bringsOnlyReminders,
+	readRecordedHookContext,
+} from './hook-context-record.js'
 import { IterationOrchestrator } from './iteration/index.js'
 import { isCompactionMessage } from './iteration/phases/compaction.js'
 import { isWorkingMemoryMessage } from './iteration/phases/working-memory.js'
@@ -141,7 +147,12 @@ import {
 	resolveProviderContextWindow,
 	selectedResumeStates,
 } from './prepare-turn.js'
-import type { ProjectInstructionContext } from './project-instructions.js'
+import {
+	type ProjectInstructionContext,
+	latestProjectInstructionSnapshot,
+	replaceProjectInstructionSnapshot,
+	sameProjectInstructionSnapshot,
+} from './project-instructions.js'
 import type { PromptCache } from './prompt-cache.js'
 import { PromptBuilder } from './prompt.js'
 import type { PromptSegments } from './prompt.js'
@@ -160,6 +171,7 @@ import {
 	recoverCompletedCalls,
 	supersededByRecovery,
 } from './resume-pending.js'
+import { readRunTime } from './run-time.js'
 import { acquireSandbox } from './sandbox-lifecycle.js'
 import {
 	SteeringBinding,
@@ -1248,7 +1260,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		initialMessages,
 		historyIds,
 		replacing,
-		queuedForThisRun,
+		queuedResolved,
+		resumedSnapshot,
+		callerInput,
 		selectedResumeState,
 		attachmentResolutionCancelled,
 		streamIdleTimeoutMs,
@@ -2207,7 +2221,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			...(params.inboundMessages ? { inboundMessages: params.inboundMessages } : {}),
 			...(params.reminders ? { reminders: params.reminders } : {}),
 			...(params.durableInbound ? { durableInbound: params.durableInbound } : {}),
-			...(params.resumeFromCheckpoint ? { resumedInput: queuedForThisRun } : {}),
+			...(params.resumeFromCheckpoint ? { resumedInput: queuedResolved } : {}),
 			...(params.waitForInbound ? { waitForInbound: params.waitForInbound } : {}),
 			...(params.waitForOperator ? { waitForOperator: params.waitForOperator } : {}),
 			...(params.projectInstructionContext
@@ -2400,6 +2414,27 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			let answeredParkId: CheckpointId | undefined
 			/** Tool results recovered from the transcript; see the restore path. */
 			let recoveredResults: ReadonlyMap<string, { result: string; isError: boolean }> = new Map()
+			/**
+			 * What a resume brings after the restored history: the project's
+			 * instructions (a changed snapshot is sent once more) and the messages
+			 * left for the next turn.
+			 */
+			const withResumedInstructions = (messages: Message[]): Message[] => {
+				if (!resumedSnapshot) return messages
+				const standing = latestProjectInstructionSnapshot(messages)
+				return standing && sameProjectInstructionSnapshot(standing, resumedSnapshot)
+					? messages
+					: replaceProjectInstructionSnapshot(messages, resumedSnapshot)
+			}
+			const addResumedArrivals = (): void => {
+				if (!params.resumeFromCheckpoint) return
+				const brought = withResumedInstructions(ctx.recorder.messages)
+				if (brought !== ctx.recorder.messages) ctx.recorder.replaceMessages(brought)
+				// The queue is drained unconditionally above, so leaving this out would
+				// take a host's "start with this" off the record and deliver it nowhere.
+				// After the restored history: it is the newest thing said.
+				for (const queued of queuedResolved) ctx.recorder.pushMessage(queued)
+			}
 
 			try {
 				// A consumer coming back gets what it missed BEFORE the turn says
@@ -2430,9 +2465,37 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					'namzu.runtime.resume_from_checkpoint': params.resumeFromCheckpoint ?? null,
 				})
 
+				// A reply that goes on from where another stopped answers a message its
+				// hooks already ran for: a resume, or a new turn that only carries the
+				// runtime's reminder. What they added then is what it is told now.
+				// A message queued for the next turn comes beside that reminder and is new.
+				const continues =
+					params.resumeFromCheckpoint !== undefined || bringsOnlyReminders(callerInput, historyIds)
+				const recordedHooks = continues
+					? await readRecordedHookContext(
+							ctx.recorder.log,
+							params.resumeFromCheckpoint ? ctx.turnId : undefined,
+						)
+					: undefined
+				const hookContext: ReadonlyMap<HookContextEvent, readonly string[]> =
+					recordedHooks?.texts ?? new Map()
+				const added = new Map<HookContextEvent, readonly string[]>()
+				const addHookContext = (event: HookContextEvent, texts: readonly string[]): void => {
+					// Recorded empty too: that the message was submitted is what a resume reads.
+					if (event === 'user_prompt_submit') added.set(event, texts)
+					if (texts.length === 0) return
+					added.set(event, texts)
+					promptContributions.replace({
+						id: `hooks:${event}`,
+						placement: 'context',
+						render: () => frameOperatorHookContext(texts),
+					})
+				}
+
 				// A child session is starting: its hooks may add context for the
 				// child's turn, before the child's first prompt is seen.
-				if (params.pluginManager && params.parentSessionId !== undefined) {
+				for (const [event, texts] of hookContext) addHookContext(event, texts)
+				if (!continues && params.pluginManager && params.parentSessionId !== undefined) {
 					const startResults = await params.pluginManager.executeHooks(
 						'subagent_start',
 						{
@@ -2445,14 +2508,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						},
 						eventTranslator.emitEvent,
 					)
-					const startAnnotations = applyLifecycleHookResults('subagent_start', startResults)
-					if (startAnnotations.length > 0) {
-						promptContributions.replace({
-							id: 'hooks:subagent_start',
-							placement: 'context',
-							render: () => frameOperatorHookContext(startAnnotations),
-						})
-					}
+					addHookContext(
+						'subagent_start',
+						applyLifecycleHookResults('subagent_start', startResults),
+					)
 					yield* eventTranslator.drainPending()
 				}
 
@@ -2460,25 +2519,34 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				// refuse it — the turn ends here, before a prompt is built — or add
 				// to what the model is told; the addition rides the prompt as a
 				// dynamic contribution so every iteration of the turn carries it.
-				if (params.pluginManager) {
+				// A message left for the next turn arrives with a resume: it is
+				// submitted now, and its hooks have not seen it.
+				const arrivedMessage =
+					continues &&
+					bringsAMessage(params.resumeFromCheckpoint ? queuedResolved : initialMessages, historyIds)
+				// A turn an earlier release paused recorded no submission: its hooks
+				// are asked once, with the words the turn began with.
+				const unrecorded =
+					params.resumeFromCheckpoint !== undefined && !hookContext.has('user_prompt_submit')
+				const submits = !continues || arrivedMessage || unrecorded
+				if (params.pluginManager && submits) {
 					const hookResults = await params.pluginManager.executeHooks(
 						'user_prompt_submit',
 						{
 							turnId: ctx.turnId,
 							sessionId: params.sessionId,
-							prompt: lastPromptText(initialMessages),
+							prompt:
+								unrecorded && !arrivedMessage
+									? (recordedHooks?.prompt ?? '')
+									: lastPromptText(initialMessages),
 							signal: ctx.abortController.signal,
 						},
 						eventTranslator.emitEvent,
 					)
-					const annotations = applyLifecycleHookResults('user_prompt_submit', hookResults)
-					if (annotations.length > 0) {
-						promptContributions.replace({
-							id: 'hooks:user_prompt_submit',
-							placement: 'context',
-							render: () => frameOperatorHookContext(annotations),
-						})
-					}
+					addHookContext('user_prompt_submit', [
+						...(hookContext.get('user_prompt_submit') ?? []),
+						...applyLifecycleHookResults('user_prompt_submit', hookResults),
+					])
 					yield* eventTranslator.drainPending()
 				}
 
@@ -2546,7 +2614,18 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						checkpoint.document.costInfo,
 						checkpoint.document.guards.iteration,
 					)
-					guard.restoreElapsed(checkpoint.document.guards.elapsedMs)
+					// The records hold what the checkpoint does not: the time since it,
+					// a failed request and its retries included.
+					const elapsedMs = Math.max(
+						checkpoint.document.guards.elapsedMs,
+						await readRunTime(ctx.recorder.log, ctx.turnId),
+					)
+					guard.restoreElapsed(elapsedMs)
+					checkpointMgr.carryElapsed(elapsedMs)
+					// Requests made beside the turn (a title, a summary) are counted on
+					// its ledger after it stops: a running turn's cost limit never read
+					// them. A child's unpriced spend is not one of them.
+					guard.discountUnpriced(ctx.recorder.budget?.uncostedDescendantTokens ?? 0)
 
 					// Adopt the working state the earlier summary was built from.
 					// The `[COMPACTED CONTEXT]` block below is preserved precisely
@@ -2727,16 +2806,22 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						}
 						pushRestored(msg, checkpoint.messageIds)
 					}
+					if (!pendingResume)
+						for (const { message, messageId } of ctx.recorder.trailingTurnContext())
+							ctx.recorder.pushMessage(message, { messageId, restored: true })
 
-					// The queue, on the resume path too. It is drained
-					// unconditionally above, so leaving this out would take a
-					// host's "start with this" off the record and deliver it
-					// nowhere — the one outcome a durable queue must not have.
-					//
-					// AFTER the restored history rather than before it: on a
-					// resume the conversation already exists, and a message left
-					// for "the next turn" is the newest thing said, not the oldest.
-					for (const queued of queuedForThisRun) ctx.recorder.pushMessage(queued)
+					// The parked batch's own assistant message is out of the context
+					// until it is applied below: the log is not re-based without it,
+					// and what arrives with the resume is added after it.
+					if (pendingResumeAssistantId) {
+						ctx.recorder.awaitRestored(pendingResumeAssistantId)
+					}
+					// Read back before anything new is added. A parked batch is a tool
+					// call, which ends both runs of continuations.
+					if (!pendingResume) {
+						iterationOrchestrator.restoreContinuationCounts()
+						addResumedArrivals()
+					}
 				} else if (params.continuationMode) {
 					for (const msg of initialMessages) pushRestored(msg, historyIds)
 				} else {
@@ -2760,6 +2845,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						}
 						pushRestored(msg, historyIds)
 					}
+					// A reply that was cut off goes on: what had kept it going still counts.
+					if (continues) iterationOrchestrator.restoreContinuationCounts(new Set(queuedResolved))
 				}
 				// Fresh and continuation histories seed the same operator state.
 				// A worker report or project-policy message may have role `user`,
@@ -2788,7 +2875,28 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						...(params.origin ? { origin: params.origin } : {}),
 						...(params.abandonInterrupted ? { abandonInterrupted: true } : {}),
 						...(replacing ? { replacing } : {}),
+						// Kept with this turn, for a reply that goes on from it.
+						...(added.size > 0 ? { hookContext: added } : {}),
+						...(params.approvalPolicyName ? { approvalPolicyName: params.approvalPolicyName } : {}),
 					})
+				} else {
+					if (params.approvalPolicyName) {
+						await ctx.recorder.appendRecord({
+							type: 'turn_approval_policy_recorded',
+							turnId: ctx.turnId,
+							ignorable: true,
+							name: params.approvalPolicyName,
+						})
+					}
+					if (submits && added.has('user_prompt_submit')) {
+						await ctx.recorder.appendRecord({
+							type: 'turn_hook_context_recorded',
+							turnId: ctx.turnId,
+							ignorable: true,
+							event: 'user_prompt_submit',
+							texts: [...(added.get('user_prompt_submit') ?? [])],
+						})
+					}
 				}
 				yield* eventTranslator.drainPending()
 
@@ -2883,7 +2991,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					yield* eventTranslator.drainPending()
 				}
 
-				if (params.pluginManager) {
+				// A resumed turn started when it first ran.
+				if (params.pluginManager && !params.resumeFromCheckpoint) {
 					const hookResults = await params.pluginManager.executeHooks(
 						'turn_start',
 						{
@@ -3050,12 +3159,40 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					{
 						sessionId: ctx.sessionId,
 						turnId: ctx.turnId,
-						messages: ctx.recorder.messages,
+						// A message queued beside a parked batch is added after the batch,
+						// and is judged before the batch runs.
+						messages: pendingResume
+							? [...withResumedInstructions(ctx.recorder.messages), ...queuedResolved]
+							: ctx.recorder.messages,
 						...(segments?.static ? { systemPrompt: segments.static } : {}),
 					},
 					ctx.log,
 				)
 				if (inputVerdict.blocked) {
+					// The batch does not run; the refused message is recorded as a new
+					// turn records it.
+					if (pendingResume && queuedResolved.length > 0) {
+						ctx.recorder.awaitRestored(undefined)
+						for (const queued of queuedResolved) ctx.recorder.pushMessage(queued)
+					}
+					// The turn ends here, so the decision it was waiting on no longer waits.
+					const refusedParkId = pendingResume?.checkpointId ?? answeredParkId
+					if (params.pendingDecision && refusedParkId) {
+						const superseded = supersededByRecovery(params.pendingDecision)
+						const batchIds = new Set(
+							pendingResume?.response.message.toolCalls?.map((call) => call.id) ?? [],
+						)
+						try {
+							await checkpointMgr.unpark(refusedParkId, superseded)
+							if (pendingResume?.partial)
+								await checkpointMgr.supersedeBatchParks(batchIds, refusedParkId, superseded)
+						} catch (error) {
+							ctx.log.error('Refused a turn but failed to clear its park', {
+								[NAMZU.TURN_ID]: ctx.turnId,
+								'exception.message': toErrorMessage(error),
+							})
+						}
+					}
 					await eventTranslator.emitEvent({
 						type: 'guardrail_triggered',
 						turnId: ctx.turnId,
@@ -3120,6 +3257,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						pendingResumeAssistantId,
 					)
 					iterationOrchestrator.setResumedToolResults(resumedBatch.results)
+					addResumedArrivals()
 					await iterationOrchestrator.outcomeObserve(
 						ctx.recorder.currentIteration,
 						pendingResume.response,

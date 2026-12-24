@@ -36,6 +36,7 @@ import {
 } from '../../types/common/index.js'
 import { NamzuError } from '../../types/errors/index.js'
 import type { MessageId, SessionId, TenantId, TurnId } from '../../types/ids/index.js'
+import { isTurnContextEntry } from '../../types/message/index.js'
 import type { AssistantMessage, Message } from '../../types/message/index.js'
 import type { ProviderErrorInfo } from '../../types/provider/index.js'
 import type { AuditEvent, AuditEventInput } from '../../types/session/audit.js'
@@ -48,7 +49,7 @@ import {
 import type { HandBack } from '../../types/session/hand-back.js'
 import type { ProjectId, TopicId } from '../../types/session/ids.js'
 import type { TurnOutcome } from '../../types/session/outcome.js'
-import type { SessionRecord } from '../../types/session/records.js'
+import type { SessionRecord, TurnHookContextRecordedRecord } from '../../types/session/records.js'
 import type { StepResult } from '../../types/session/step.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
 import {
@@ -151,6 +152,13 @@ export interface TurnBeginDraft {
 		readonly summary: readonly Message[]
 		readonly keptMessageIds: readonly MessageId[]
 	}
+	/**
+	 * What the turn's hooks added, recorded ahead of the prompt: a reply cut off
+	 * once the prompt is in the log has them to go on with.
+	 */
+	readonly hookContext?: ReadonlyMap<TurnHookContextRecordedRecord['event'], readonly string[]>
+	/** The approval policy the host named for the turn, recorded ahead of the prompt too. */
+	readonly approvalPolicyName?: string
 }
 
 /** Default lease time-to-live: renewed at half-life while the turn runs. */
@@ -283,6 +291,8 @@ export class TurnRecorder {
 	#turnSystemPrompt: string | undefined
 	/** Set by {@link resume}: the next reconciliation re-bases the fold on the restored context. */
 	#rebasePending = false
+	/** A recorded message a resume has yet to put back; the log is not re-based before it. */
+	#awaitedRestore: MessageId | undefined
 	/** What the pass that is about to be re-based on measured; see {@link noteCompaction}. */
 	#pendingCompaction: CompactionFacts | undefined
 	/** Tokens all earlier compactions of this session dropped; read from the log when the first compaction of this recorder is written. */
@@ -296,6 +306,11 @@ export class TurnRecorder {
 	 * these needs no re-basing, so no `compaction` record is written for it.
 	 */
 	#foldIdsAtResume: readonly MessageId[] | undefined
+	/** The same fold's messages, for what a restored context left off its end. */
+	#foldAtResume: readonly {
+		readonly message: Message
+		readonly messageId?: MessageId
+	}[] = []
 	/** What the log folds to for a message a replacement or an edit changed, as of the resume. */
 	#foldEditedAtResume = new Map<MessageId, Message>()
 	/** When a resumed turn began: its `turn_started` record, not this process's start. */
@@ -1008,6 +1023,26 @@ export class TurnRecorder {
 					// The reference is a convenience of the reader; the turn does not depend on it.
 				}
 			}
+			// What a later process reads to go on with the turn. A write that fails must not
+			// leave the turn open without its prompt.
+			const notes = [
+				...(draft.approvalPolicyName
+					? [{ type: 'turn_approval_policy_recorded' as const, name: draft.approvalPolicyName }]
+					: []),
+				...[...(draft.hookContext ?? [])].map(([event, texts]) => ({
+					type: 'turn_hook_context_recorded' as const,
+					event,
+					texts: [...texts],
+				})),
+			]
+			for (const note of notes) {
+				const record = { ...note, turnId: this.turnId, ignorable: true as const }
+				try {
+					await this.#append(record).catch(() => this.#append(record))
+				} catch {
+					// As with the reference above, the turn does not depend on it.
+				}
+			}
 			return begun
 		})
 		this.#phase = 'active'
@@ -1082,7 +1117,29 @@ export class TurnRecorder {
 			if (latestChange.get(entry.messageId) === 'edited' && entry.spill === undefined)
 				this.#foldEditedAtResume.set(entry.messageId, entry.message)
 		}
+		this.#foldAtResume = [...fold.entries()]
 		return allRecorded ? ids : undefined
+	}
+
+	/**
+	 * The turn-context entries the log holds after everything restored so far: written for a
+	 * request that never answered, after the step a resume goes on from. Restoring them keeps
+	 * what the model was told and leaves the fold as it is. Empty when anything else follows.
+	 */
+	trailingTurnContext(): readonly {
+		readonly message: Message
+		readonly messageId: MessageId
+	}[] {
+		const restored = this.#view.filter((entry) => !entry.transient)
+		if (restored.some((entry, index) => entry.id !== this.#foldAtResume[index]?.messageId))
+			return []
+		const tail = this.#foldAtResume.slice(restored.length)
+		return tail.every(
+			(entry): entry is { message: Message; messageId: MessageId } =>
+				entry.messageId !== undefined && isTurnContextEntry(entry.message),
+		)
+			? tail
+			: []
 	}
 
 	/** The recorded context is exactly what the log folds to: a resume changed nothing. */
@@ -1327,6 +1384,7 @@ export class TurnRecorder {
 		} = {},
 	): void {
 		if (options.messageId) {
+			if (options.messageId === this.#awaitedRestore) this.#awaitedRestore = undefined
 			this.#ids.set(message, options.messageId)
 			this.#recorded.set(message, options.messageId)
 			stampMessageId(message, options.messageId)
@@ -1370,6 +1428,16 @@ export class TurnRecorder {
 		return this.#foldSummary.some(
 			(held) => held.role === message.role && isDeepStrictEqual(held.content, message.content),
 		)
+	}
+
+	/**
+	 * A resume holds back the parked batch's assistant message until the batch is
+	 * applied. Until it is pushed again under `messageId`, nothing is reconciled:
+	 * a re-base on the context without it would drop it from the fold, and leave
+	 * its results answering no call.
+	 */
+	awaitRestored(messageId: MessageId | undefined): void {
+		this.#awaitedRestore = messageId
 	}
 
 	/** Replace the context without replacing the turn; recorded as one `compaction`. */
@@ -1511,6 +1579,7 @@ export class TurnRecorder {
 	 */
 	#syncMessages(): void {
 		if (this.#phase !== 'active') return
+		if (this.#rebasePending && this.#awaitedRestore !== undefined) return
 		if (this.#rebasePending) {
 			this.#rebasePending = false
 			const unchanged = this.#viewMatchesFold()

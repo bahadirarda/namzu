@@ -119,7 +119,12 @@ export interface PreparedTurn {
 	readonly historyIds: ReadonlyMap<Message, MessageId>
 	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
 	readonly replacing: TurnBeginDraft['replacing']
-	readonly queuedForThisRun: readonly Message[]
+	/** What was taken from the topic queue, its stored attachments resolved, in queue order. */
+	readonly queuedResolved: readonly Message[]
+	/** The project's instructions as a resume reads them, before anything runs. */
+	readonly resumedSnapshot: UserMessage | null | undefined
+	/** What the caller's messages add to what the log holds; empty on a resume. */
+	readonly callerInput: readonly Message[]
 	readonly selectedResumeState: SelectedResumeState | undefined
 	readonly attachmentResolutionCancelled: boolean
 	readonly streamIdleTimeoutMs: number
@@ -675,6 +680,32 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 					params.continuationMode === true,
 				)
 		const seeded: Message[] = queuedForThisRun.length > 0 ? [...queuedForThisRun, ...input] : input
+		// A turn that cannot start hands the queued messages back, ahead of what was
+		// queued since: they are still to be sent, in the order they were written.
+		const requeue = async (): Promise<void> => {
+			const store = params.topicStateStore
+			if (!store || queuedForThisRun.length === 0) return
+			// A write that loses to another one reads the queue again.
+			for (let attempt = 1; ; attempt++) {
+				try {
+					const state = await store.getState(params.topicId, params.tenantId)
+					await store.setQueuedMessages(
+						params.topicId,
+						params.tenantId,
+						[...queuedForThisRun, ...(state?.queuedMessages ?? [])],
+						{ revision: state?.revision ?? 0 },
+					)
+					return
+				} catch (error) {
+					if (attempt < 5) continue
+					log.warn('Could not put the queued messages back', {
+						'namzu.topic.id': params.topicId,
+						'namzu.error.message': toErrorMessage(error),
+					})
+					return
+				}
+			}
+		}
 		let resolvedInitialMessages: Message[]
 		let attachmentResolutionCancelled = false
 		try {
@@ -691,10 +722,18 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			// to that turn: preserve the exact input refs, build the context below, and
 			// let its normal terminal path classify/persist a cancelled turn. Every
 			// other store failure remains a pre-turn refusal.
-			if (!params.signal?.aborted || error !== params.signal.reason) throw error
+			if (!params.signal?.aborted || error !== params.signal.reason) {
+				await requeue()
+				throw error
+			}
 			resolvedInitialMessages = [...seeded]
 			attachmentResolutionCancelled = true
 		}
+		// Before anything is placed among them: the queue's messages lead the list.
+		const queuedResolved = resolvedInitialMessages.slice(0, queuedForThisRun.length)
+		// A resumed turn's history is its checkpoint: what is read here is added to that,
+		// by the resume. It is read now all the same, before any hook hears of a queued message.
+		let resumedSnapshot: UserMessage | null | undefined
 		if (
 			!attachmentResolutionCancelled &&
 			params.projectInstructionContext?.prepareInitialSnapshot
@@ -710,9 +749,10 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				// host that discovers a nested scope from a tool call could never
 				// re-derive which files to re-read on the next turn, once the
 				// message that named them was reconciled away as already durable.
+				const held = params.resumeFromCheckpoint ? await readFoldedHistory(storage.log) : history
 				const prepared = await awaitProjectInstructionCallback(preparationSignal, () =>
 					params.projectInstructionContext?.prepareInitialSnapshot?.({
-						messages: [...history.map((entry) => entry.message), ...resolvedInitialMessages],
+						messages: [...held.map((entry) => entry.message), ...resolvedInitialMessages],
 						signal: preparationSignal,
 					}),
 				)
@@ -727,8 +767,12 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				// snapshot and let the context below settle the normal cancelled turn.
 				// Compare the exact reason: a callback failure that won first must not
 				// be erased merely because cancellation arrived before this catch ran.
-				if (!preparationSignal.aborted || error !== preparationSignal.reason) throw error
+				if (!preparationSignal.aborted || error !== preparationSignal.reason) {
+					await requeue()
+					throw error
+				}
 			}
+			if (params.resumeFromCheckpoint) resumedSnapshot = snapshot
 			// The snapshot a conversation already holds stays where it is. Moving an
 			// unchanged copy to this turn's front would rewrite everything after its
 			// old position on every request, so the provider's cache would reuse
@@ -743,7 +787,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				snapshot !== null &&
 				standing !== undefined &&
 				sameProjectInstructionSnapshot(standing, snapshot)
-			if (snapshot !== undefined && !unchanged) {
+			if (!params.resumeFromCheckpoint && snapshot !== undefined && !unchanged) {
 				resolvedInitialMessages = replaceProjectInstructionSnapshot(
 					resolvedInitialMessages,
 					snapshot,
@@ -959,7 +1003,9 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			initialMessages,
 			historyIds,
 			replacing,
-			queuedForThisRun,
+			queuedResolved,
+			resumedSnapshot,
+			callerInput: input,
 			selectedResumeState,
 			attachmentResolutionCancelled,
 			streamIdleTimeoutMs,

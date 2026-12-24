@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { DiskSessionLog, SessionPaths, asSessionId, findPendingCheckpoint } from '@namzu/sdk'
 import type { readPermissionLayers } from '../config/load.js'
+import { readRunResult } from './fire/result.js'
 import { schedulePaths } from './paths.js'
 import { listJobs } from './store/jobs.js'
 import { readState } from './store/state.js'
@@ -41,11 +42,16 @@ export interface ScheduledHandoff {
 	readonly detail?: Readonly<Record<string, string>>
 }
 
-/** What the run `run` of `job` waits for, or `undefined` when the log records nothing open. */
+/**
+ * What the run `run` of `job` waits for, or `undefined` when the log records nothing open.
+ * `anyPause` also gives a turn paused with nothing to answer (a lost connection after the
+ * answer): it is still the job's, and goes on as the job runs.
+ */
 export async function readScheduledPark(
 	home: string,
 	job: ScheduleJob,
 	run: ActiveRun,
+	options: { readonly anyPause?: boolean } = {},
 ): Promise<ScheduledPark | undefined> {
 	if (!run.sessionId || !run.projectSlug) return undefined
 	// Pure scripts have no session or parked turn. A malformed agent job
@@ -55,9 +61,11 @@ export async function readScheduledPark(
 		sessionId: asSessionId(run.sessionId),
 	})
 	const park = await findPendingCheckpoint(log)
-	const handoff = park ? undefined : await pausedForHandoff(log, run.turnId)
+	const paused = park ? undefined : await latestPause(log, run.turnId)
+	const handoff = paused?.handoff
 	if (park && park.pending.request.type !== 'tool_review') return undefined
-	const turnId = park?.pending.request.turnId ?? handoff?.turnId
+	const turnId =
+		park?.pending.request.turnId ?? (handoff || options.anyPause ? paused?.turnId : undefined)
 	if (!turnId) return undefined
 	const recorded = await recordedTurnModel(log, turnId)
 	const model = job.model.model ?? recorded.model
@@ -73,7 +81,7 @@ export async function readScheduledPark(
 			...(effort ? { effort } : {}),
 		},
 		toolCalls: park?.pending.request.type === 'tool_review' ? park.pending.request.toolCalls : [],
-		...(handoff ? { handoff: handoff.handoff } : {}),
+		...(handoff ? { handoff } : {}),
 	}
 }
 
@@ -94,12 +102,17 @@ export function activeRunOf(
 	const paths = schedulePaths(home)
 	for (const job of listJobs(paths).jobs) {
 		let run: ActiveRun | undefined
+		let named: string | undefined
 		try {
 			run = readState(paths, job.id).activeRun
+			named = run?.sessionId
+			// The state learns a run's conversation late; until then the run's own result names it.
+			if (run?.status === 'running' && !named)
+				named = readRunResult(paths, job.id, run.runId)?.sessionId
 		} catch {
 			continue
 		}
-		if (run?.sessionId === sessionId) return { job, run }
+		if (run && named === sessionId) return { job, run }
 	}
 	return undefined
 }
@@ -168,29 +181,31 @@ export function jobBrowserSites(
 }
 
 /**
- * The turn's handoff, when its latest segment ended with `turn_paused`
+ * The turn whose latest segment ended with `turn_paused`, and the handoff of that pause,
  * carrying one: a tool asked for a person and nothing has resumed the turn
  * since. `turnId` narrows it to the run's turn when the run recorded one.
  */
-async function pausedForHandoff(
+async function latestPause(
 	log: Pick<DiskSessionLog, 'read'>,
 	turnId: string | undefined,
-): Promise<{ turnId: string; handoff: ScheduledHandoff } | undefined> {
-	let latest: { turnId: string; handoff: ScheduledHandoff } | undefined
+): Promise<{ turnId: string; handoff?: ScheduledHandoff } | undefined> {
+	let latest: { turnId: string; handoff?: ScheduledHandoff } | undefined
 	try {
 		for await (const { record } of log.read({ mode: 'strict' })) {
 			if (!('turnId' in record) || typeof record.turnId !== 'string') continue
 			if (turnId !== undefined && record.turnId !== turnId) continue
 			if (record.type === 'turn_paused') {
-				latest = record.handoff
-					? {
-							turnId: record.turnId,
-							handoff: {
-								reason: record.handoff.reason,
-								...(record.handoff.detail ? { detail: record.handoff.detail } : {}),
-							},
-						}
-					: undefined
+				latest = {
+					turnId: record.turnId,
+					...(record.handoff
+						? {
+								handoff: {
+									reason: record.handoff.reason,
+									...(record.handoff.detail ? { detail: record.handoff.detail } : {}),
+								},
+							}
+						: {}),
+				}
 			} else if (
 				record.type === 'turn_resuming' ||
 				record.type === 'turn_completed' ||

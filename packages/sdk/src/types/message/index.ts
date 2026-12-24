@@ -890,10 +890,20 @@ export function turnContextEntries(messages: readonly Message[], key: string): r
 	return bodies
 }
 
+/** A reminder the runtime wrote for the model: never something somebody asked. */
+export function isRuntimeReminder(message: Message): boolean {
+	return (
+		message.role === 'user' &&
+		message.source?.type === 'runtime-context' &&
+		message.source.kind === 'reminder'
+	)
+}
+
 /**
  * The text of the newest user-role message with plain text, skipping recorded
- * context entries: a history that ends in one (a resumed session) must not
- * take the host's own recalled text for the question.
+ * context entries, the project's instructions and the runtime's own reminders:
+ * a history that ends in one (a resumed session, a cut reply going on) must not
+ * take the host's text for the question.
  */
 export function lastPromptText(messages: readonly Message[]): string {
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -901,7 +911,9 @@ export function lastPromptText(messages: readonly Message[]): string {
 		if (
 			message?.role === 'user' &&
 			typeof message.content === 'string' &&
-			!isTurnContextEntry(message)
+			!isTurnContextEntry(message) &&
+			!isRuntimeReminder(message) &&
+			message.source?.type !== 'project-instructions'
 		)
 			return message.content
 	}

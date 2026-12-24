@@ -94,7 +94,7 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
-import { TERMINAL_CONNECTION_WAIT, TERMINAL_PROVIDER_RETRY } from '../provider-retry.js'
+import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
@@ -1066,6 +1066,7 @@ async function execPrint(
 	}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
+	const typedInput = expansion.kind === 'expanded' ? prompt : finalPrompt
 	const startFirstTurn = () =>
 		consume(
 			session.send([...prior, ...shellMessages, firstMessage], {
@@ -1075,7 +1076,7 @@ async function execPrint(
 					turnRecorded = recorded
 					if (recorded) keepUnsentShell()
 				},
-				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
+				typedInput,
 			}),
 		)
 	onTurnStart()
@@ -1146,12 +1147,14 @@ async function execPrint(
 		phase = 'running'
 		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
 		holdToToolServers()
+		// What the first segment was given, the continued one is given.
 		await consume(
 			session.resumePaused({
+				...turnOptions,
+				...connectionWait,
+				typedInput,
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
-				signal: turnAbort.signal,
-				retry: { ...TERMINAL_PROVIDER_RETRY, ...connectionWait },
 			}),
 		)
 		afterPhase()

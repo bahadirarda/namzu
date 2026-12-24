@@ -25,8 +25,15 @@
 
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { DECLINED_TOOL_CALL_FEEDBACK, type HITLResumeDecision, hostTimeZone } from '@namzu/sdk'
+import {
+	DECLINED_TOOL_CALL_FEEDBACK,
+	type HITLResumeDecision,
+	SCHEDULE_SELF_TOOL_NAME,
+	buildScheduleSelfTool,
+	hostTimeZone,
+} from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
+import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import { jobLayers, laterOffer, saveAllowed } from '../../schedule/allow-later.js'
 import { currentTimeLine } from '../../schedule/fire/unattended-note.js'
@@ -40,14 +47,21 @@ import {
 	waitingRunOf,
 } from '../../schedule/park.js'
 import { schedulePaths } from '../../schedule/paths.js'
-import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
+import { allowsCommands, compileJobPolicy, withheldTools } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
+import { createScheduleSelfHost } from '../../schedule/self-host.js'
 import { claimAnswer } from '../../schedule/store/claims.js'
 import { readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ActiveRun, ScheduleJob } from '../../schedule/types.js'
-import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
+import type {
+	AgentSession,
+	PermissionFn,
+	QuestionFn,
+	ResumePausedParams,
+	ScreenPermissionFn,
+} from '../agent.js'
 import { SCHEDULE_LATER_QUESTION_PREFIX } from '../consent-timing.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import { handoffContinuationNote } from '../turn-interruption.js'
@@ -55,6 +69,11 @@ import { handoffContinuationNote } from '../turn-interruption.js'
 export { type ScheduledHandoff, type ScheduledPark, findScheduledPark }
 
 const STRICTER: readonly PermissionMode[] = ['plan', 'strict']
+
+/** The mode a resumed scheduled turn is decided under: the job's, or the operator's stricter one. */
+export function scheduledMode(operator: PermissionMode, job: PermissionMode): PermissionMode {
+	return STRICTER.includes(operator) ? operator : job
+}
 
 /** What the TUI session a scheduled turn would resume in actually runs with. */
 export interface ResumeEnvironment {
@@ -74,6 +93,8 @@ export interface ResumeEnvironment {
 	 * with a browser grant cannot continue in a session without them.
 	 */
 	readonly browser?: boolean
+	/** What the session's plan mode answers a parked batch with, where it refuses it. */
+	readonly planRefusal?: AgentSession['planRefusal']
 }
 
 function canonical(path: string): string {
@@ -164,10 +185,13 @@ export type ScheduledResumeParams = Pick<
 	| 'pendingDecision'
 	| 'onPermission'
 	| 'rules'
+	| 'asScheduledRun'
 	| 'permissionMode'
 	| 'model'
 	| 'systemNote'
 > & {
+	/** The job's own mode: what stands when the operator's is not stricter. */
+	readonly jobMode: PermissionMode
 	/**
 	 * For a job with a browser grant: the profile and sites the session's
 	 * browser must run under while the turn continues (`BrowserControl.runAs`),
@@ -266,9 +290,12 @@ export async function prepareScheduledResume(input: {
 	/** The choice screen, for a handoff park's Continue / Abandon. */
 	readonly choose?: QuestionFn
 	readonly say: (text: string) => void
+	/** The settings a change the run proposes to its job is checked under. */
+	readonly config?: Pick<NamzuCliConfig, 'limits'>
 }): Promise<ScheduledResume | undefined> {
 	const waiting = waitingRunOf(input.home, input.sessionId)
-	const park = waiting && (await readScheduledPark(input.home, waiting.job, waiting.run))
+	const park =
+		waiting && (await readScheduledPark(input.home, waiting.job, waiting.run, { anyPause: true }))
 	if (!waiting || !park) return undefined
 	const mismatch = scheduledResumeMismatch(park.job, input.environment)
 	if (mismatch.length > 0) {
@@ -314,14 +341,27 @@ export async function prepareScheduledResume(input: {
 			: `${park.job.name} was just answered elsewhere, so your answer was not used.`
 	}
 	const resumeWith = (pendingDecision?: HITLResumeDecision): ScheduledResumeParams => ({
+		jobMode: policy.mode,
 		// The answer goes to this decision, never to one the turn opened since.
 		...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
 		...(pendingDecision ? { pendingDecision } : {}),
 		// The run may have waited days for its answer: the time its note gave is old.
 		systemNote: currentTimeLine(new Date(), zone),
 		onPermission: ask,
-		rules: policy.rules,
-		permissionMode: STRICTER.includes(input.operatorMode) ? input.operatorMode : policy.mode,
+		// As `schedule/fire` builds the run: its own job's tool, allowed after every rule.
+		rules: [...policy.rules, { type: 'allow_by_name', toolNames: [SCHEDULE_SELF_TOOL_NAME] }],
+		asScheduledRun: {
+			withheldTools: withheldTools(park.job.permissions, policy),
+			tools: buildScheduleSelfTool(
+				createScheduleSelfHost({
+					paths: schedulePaths(input.home),
+					jobId: park.job.id,
+					runId: waiting.run.runId,
+					config: input.config ?? {},
+				}),
+			),
+		},
+		permissionMode: scheduledMode(input.operatorMode, policy.mode),
 		model: park.model,
 		...(grant
 			? {
@@ -329,6 +369,8 @@ export async function prepareScheduledResume(input: {
 				}
 			: {}),
 	})
+	// Paused with nothing to answer (the service failed after the answer): it goes on.
+	if (!park.handoff && !park.checkpointId) return resumeWith()
 	if (park.handoff) {
 		const choice = await chooseHandoffContinuation(park, input.choose, input.say)
 		if (choice !== 'leave') {
@@ -346,6 +388,19 @@ export async function prepareScheduledResume(input: {
 				abandon: 'Scheduled run: the operator abandoned it at a handoff',
 			}
 		return { leave: true }
+	}
+	// Plan mode refuses the batch whatever the answer, so nobody is asked for one.
+	const refusal =
+		scheduledMode(input.operatorMode, policy.mode) === 'plan'
+			? await input.environment.planRefusal?.({
+					sessionId: input.sessionId,
+					turnId: park.turnId,
+					toolCalls: park.toolCalls,
+				})
+			: undefined
+	if (refusal) {
+		const lost = await take()
+		return lost ? unused(lost) : resumeWith(refusal)
 	}
 	input.say(
 		`The scheduled job ${park.job.name} is waiting for your approval. Approve runs exactly this batch; the rest of the work stays under the job’s rules and on its model (${describeModel(park.model)}), and asks you again, one batch at a time.`,

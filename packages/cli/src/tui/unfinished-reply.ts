@@ -12,9 +12,11 @@
 
 import {
 	DiskSessionLog,
+	DiskSessionTokenBudgetStore,
 	type Message,
 	type SessionId,
 	type SessionRecord,
+	SessionTokenBudget,
 	type TurnId,
 	abandonTurn,
 	createToolMessage,
@@ -23,7 +25,7 @@ import {
 	readSessionLease,
 	turnHolder,
 } from '@namzu/sdk'
-import { type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
+import { type TurnGuards, ranMs, resolveTurnGuards } from '../config/turn-guards.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import { type CliSessions, readConversationRecords } from '../integrations/sessions/store.js'
 import { activeRunOf } from '../schedule/park.js'
@@ -93,6 +95,58 @@ export async function unfinishedReply(
 }
 
 /**
+ * The person's message the reply of `turnId` answers: the one its turn began with or, for a turn
+ * that went on from a cut one, what was queued for it, else what the cut turn answered. One written
+ * while a reply worked is not what was asked.
+ */
+export async function askedOf(
+	sessions: Pick<CliSessions, 'paths'>,
+	sessionId: SessionId,
+	records: readonly SessionRecord[],
+	turnId: string,
+): Promise<Message | undefined> {
+	const log = DiskSessionLog.at(sessions.paths, { sessionId })
+	// A long message's record holds a preview; its words and pasted ranges are in the spill.
+	const wholeOf = async (record: Extract<SessionRecord, { type: 'message' }>): Promise<Message> =>
+		record.spill
+			? (JSON.parse(await log.readSpill(record.spill)) as Message)
+			: (record.content as Message)
+	let wanted = turnId
+	for (;;) {
+		let start: string | undefined
+		let previous: string | undefined
+		for (const record of records) {
+			if (record.type !== 'turn_started') continue
+			if (record.turnId === wanted) {
+				start = record.userMessageId
+				break
+			}
+			previous = record.turnId
+		}
+		let asked: Message | undefined
+		let own = false
+		let goesOn = false
+		for (const record of records) {
+			if (record.type !== 'message') continue
+			const first = record.messageId === start
+			if (record.role === 'user') {
+				const message = (await wholeOf(record)) as Extract<Message, { role: 'user' }>
+				if (message.source === undefined) {
+					asked = message
+					own ||= record.turnId === wanted
+				} else if (first) {
+					goesOn = message.source.type === 'runtime-context' && message.source.kind === 'reminder'
+				}
+			}
+			if (first) break
+		}
+		// A turn that only carried the runtime's reminder answers what the cut one did.
+		if (!goesOn || own || previous === undefined) return start ? asked : undefined
+		wanted = previous
+	}
+}
+
+/**
  * How the active turn goes on when the person asks for it: from its saved step, as a pause does; in
  * a new reply that reads the whole conversation; or not from here, with why.
  */
@@ -105,6 +159,11 @@ export async function continuationOf(
 	sessionId: SessionId,
 	turn: { readonly turnId: string; readonly paused: boolean },
 ): Promise<Continuation> {
+	// A run its scheduler is still on, waiting out a service or working, is the scheduler's: going on
+	// with it from here would run it under this terminal's permissions, beside the scheduler. One
+	// waiting for an answer is answered here, under its job's rules.
+	const owner = activeRunOf(sessions.root, sessionId)
+	if (owner?.run.status === 'running') return { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
 	const records = (await readConversationRecords(sessions, sessionId, 'tolerant'))?.records ?? []
 	// A pause goes on from its saved step, unless what was said to the reply came after that step:
 	// going on from there would take it out of the conversation.
@@ -112,11 +171,12 @@ export async function continuationOf(
 		return { from: 'saved-step' }
 	const minutes = minutesUntilFree(await leaseOf(sessions, sessionId), Date.now())
 	if (minutes !== undefined) return { from: 'nowhere', why: conversationInUseSentence(minutes) }
-	if (activeRunOf(sessions.root, sessionId))
+	if (owner)
 		return turn.paused ? { from: 'saved-step' } : { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
 	if (!records.some((record) => record.type === 'message' && record.turnId === turn.turnId))
 		return { from: 'nothing-saved' }
-	if (limitsLeft(records, turn.turnId) === 'spent')
+	const spent = await ledgerSpend(sessions, sessionId, turn.turnId)
+	if (limitsLeft(records, turn.turnId, spent) === 'spent')
 		return { from: 'nowhere', why: SPENT_REPLY_LINE }
 	return { from: 'whole-conversation' }
 }
@@ -124,33 +184,59 @@ export async function continuationOf(
 /**
  * Close the cut turn that is about to be continued, holding the writer lease, and only if it is
  * still the conversation's active turn. Returns what the new reply starts with: the results its
- * calls recorded that no message holds yet, and what is left of its limits. `undefined` when
+ * calls recorded that no message holds yet, what is left of its limits and how long it had
+ * run. `undefined` when
  * something else has happened to the conversation meanwhile: nothing is written then.
  */
 export async function closeCutReply(
 	sessions: CliSessions,
 	sessionId: SessionId,
 	turnId: string,
-): Promise<{ readonly results: Message[]; readonly limits?: TurnGuards } | undefined> {
+): Promise<
+	{ readonly results: Message[]; readonly limits?: TurnGuards; readonly ranMs: number } | undefined
+> {
 	const log = DiskSessionLog.at(sessions.paths, { sessionId })
 	const lease = await log.claim({ holder: turnHolder(sessionId), ttlMs: 30_000 })
 	if (!lease) return undefined
 	try {
 		const read = await readConversationRecords(sessions, sessionId, 'tolerant')
 		if (read?.activeTurn?.turnId !== turnId) return undefined
-		const limits = limitsLeft(read.records, turnId)
+		const limits = limitsLeft(
+			read.records,
+			turnId,
+			await ledgerSpend(sessions, sessionId, turnId as TurnId),
+		)
 		if (limits === 'spent') return undefined
+		// Read before the turn is closed: the record that closes it is written now,
+		// and the time the program was closed is not time worked.
+		const ran = ranMs(read.records, turnId)
 		await abandonTurn(
 			sessionId,
 			turnId as TurnId,
 			'This reply was cut off; it goes on in a new one.',
 			{ log, lease },
 		)
-		return { results: recordedResults(read.records, turnId), ...(limits ? { limits } : {}) }
+		return {
+			results: recordedResults(read.records, turnId),
+			...(limits ? { limits } : {}),
+			ranMs: ran,
+		}
 	} finally {
 		await log.release(lease).catch(() => undefined)
 	}
 }
+
+/** The runtime messages that carry somebody else's words or news into a reply. */
+const SAID_TO_THE_REPLY: ReadonlySet<string> = new Set([
+	'steering',
+	'person-message',
+	'channel-message',
+	'peer-message',
+	'peer-notice',
+	'host-observation',
+	'task-completion',
+	'job-exit',
+])
 
 /** Whether a message to the model was recorded after the step a provider pause would resume from. */
 function saidSinceSavedStep(
@@ -170,8 +256,11 @@ function saidSinceSavedStep(
 			if (record.type !== 'message' || record.turnId !== turnId || record.role !== 'user')
 				return false
 			const { source } = record.content as Extract<Message, { role: 'user' }>
-			// The runtime's own reminders are written again by the run that goes on.
-			return source?.type !== 'runtime-context' || source.kind !== 'reminder'
+			// What the running reply writes itself (reminders, context entries, its own
+			// nudges) and the project's instructions are written again by the run that
+			// goes on. What a person said, and a notice delivered to the reply, count.
+			if (source?.type === 'project-instructions') return false
+			return source?.type !== 'runtime-context' || SAID_TO_THE_REPLY.has(source.kind)
 		})
 	)
 }
@@ -217,26 +306,24 @@ function recordedResults(records: readonly SessionRecord[], turnId: string): Mes
 function limitsLeft(
 	records: readonly SessionRecord[],
 	turnId: string,
+	ledger?: { readonly tokens: number; readonly cost: number },
 ): TurnGuards | 'spent' | undefined {
 	let stored: TurnGuards | undefined
 	let calls = 0
 	let tokens = 0
 	let cost = 0
-	// Time counts while a process ran the turn, not while it was paused or closed.
-	let ran = 0
-	let from: number | undefined
-	let last = 0
 	for (const record of records) {
 		if (!('turnId' in record) || record.turnId !== turnId) continue
-		const at = Date.parse(record.ts)
-		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
-			if (from !== undefined) ran += last - from
-			from = at
-		}
-		last = at
 		if (record.type === 'turn_started') {
-			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = record.config
-			stored = resolveTurnGuards({ tokenBudget, maxIterations, timeoutMs, costLimitUsd })
+			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd, maxResponseTokens } =
+				record.config
+			stored = resolveTurnGuards({
+				tokenBudget,
+				maxIterations,
+				timeoutMs,
+				costLimitUsd,
+				maxResponseTokens,
+			})
 		}
 		if (record.type === 'message' && record.role === 'assistant') calls += 1
 		if (record.type === 'token_usage_updated') {
@@ -254,7 +341,10 @@ function limitsLeft(
 		}
 	}
 	if (!stored) return undefined
-	ran += from === undefined ? 0 : last - from
+	// The account holds what children spent after the last figure the reply recorded.
+	tokens = Math.max(tokens, ledger?.tokens ?? 0)
+	cost = Math.max(cost, ledger?.cost ?? 0)
+	const ran = ranMs(records, turnId)
 	const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = stored
 	if (
 		(tokenBudget > 0 && tokens >= tokenBudget) ||
@@ -269,6 +359,26 @@ function limitsLeft(
 		maxIterations: maxIterations && maxIterations - calls,
 		timeoutMs: timeoutMs && timeoutMs - ran,
 		...(costLimitUsd !== undefined ? { costLimitUsd: costLimitUsd - cost } : {}),
+	}
+}
+
+/** What the turn's token account holds as spent by it and everything it delegated. */
+async function ledgerSpend(
+	sessions: CliSessions,
+	sessionId: SessionId,
+	turnId: string,
+): Promise<{ tokens: number; cost: number } | undefined> {
+	try {
+		const saved = await new DiskSessionTokenBudgetStore({ paths: sessions.paths }).load({
+			rootSessionId: sessionId,
+			rootTurnId: turnId as TurnId,
+		})
+		if (!saved) return undefined
+		const account = SessionTokenBudget.restore(saved, { save: async () => {} })
+		return { tokens: account.treeTokens, cost: account.treeCost?.totalCost ?? 0 }
+	} catch {
+		// An account that cannot be read leaves the figures the reply recorded.
+		return undefined
 	}
 }
 

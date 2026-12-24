@@ -573,6 +573,8 @@ import { WriteQueue } from './write-queue.js'
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
 /** A project chat is woken for its threads no oftener than this; past it a line is written. */
 /** How long typing pauses before the draft is written, and the longest unbroken typing waits. */
+const LIVE_INPUT_UNCONFIRMED =
+	'A live message may have been delivered. Check the answer before retrying its retained text.'
 const DRAFT_WRITE_PAUSE_MS = 300
 const DRAFT_WRITE_MAX_MS = 450
 const THREAD_WAKES_PER_HOUR = 60
@@ -12918,6 +12920,9 @@ export class Operator {
 			session.turn.submit()
 			session.networkReturned = false
 			session.executionRevision = (session.executionRevision ?? 0) + 1
+			session.turn.clearReceipts()
+			session.turn.clearSteerAttempt()
+			session.liveInputReadOnNextUpdate = false
 			// The retry is asked for at once from here, so a Stop is the engine's to do.
 			session.preparing = undefined
 			preparing.sent()
@@ -13660,11 +13665,14 @@ export class Operator {
 				})
 			this.state(session, engineFailureText(error))
 		} finally {
+			const live = await this.settleLiveInputs(session)
+			if (live.unknown) completed = false
 			// As for a reply: after Stop, nothing wakes a model until the person writes again.
-			const released = session.turn.sendNowRelease === true && !this.closing
+			const released = session.turn.sendNowRelease === true && !live.unknown && !this.closing
 			const releaseTarget = session.turn.releaseTarget
 			const halts = session.turn.halts
 			if (session.turn.stopRequested && !released) this.personWrote.delete(session.view.id)
+			session.turn.clearReceipts()
 			const settlement = Symbol('retry settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
 			session.turn.setSendNowRelease(false)
@@ -13683,6 +13691,8 @@ export class Operator {
 				releaseTarget,
 				halts,
 				heldAtReply: 0,
+				problem: live.unknown ? LIVE_INPUT_UNCONFIRMED : undefined,
+				draft: live.restored,
 			})
 		}
 		// Retry resumes only the checkpoint; the draft is retained.
@@ -14931,73 +14941,9 @@ export class Operator {
 				}
 			}
 			if (restoredDraft !== undefined) this.released(session)
-			// Let an admitted current-turn submission finish its exact-scope ACK
-			// reconciliation before deciding whether its text was delivered.
-			await Promise.allSettled([
-				...(session.liveInputCalls ?? []),
-				...(session.takingInCall ? [session.takingInCall] : []),
-			])
-			let liveStatusUnknown = false
-			let liveRestoredDraft: string | undefined
-			let finalLiveStatus: LiveInputStatus | undefined
-			try {
-				finalLiveStatus = await this.refreshLiveInputs(session)
-			} catch {
-				liveStatusUnknown = true
-			}
-			for (const receipt of session.turn.liveInputs.values()) {
-				if (receipt.status === 'delivered') {
-					if (session.draft === receipt.prompt && session.draftRevision === receipt.draftRevision) {
-						session.draft = ''
-						this.persistDesktop()
-					}
-					continue
-				}
-				const observed = finalLiveStatus?.inputs.find((item) => item.id === receipt.id)?.status
-				if (receipt.unknown && !observed && finalLiveStatus) {
-					// Exact retained scope confirms this attempted ID was never admitted.
-					if (receipt.row) session.turn.requeueSteer(receipt, false)
-					this.emit({
-						kind: 'live-input',
-						sessionId: session.view.id,
-						inputId: receipt.id,
-						prompt: receipt.prompt,
-						status: 'queued',
-					})
-					continue
-				}
-				if (receipt.unknown || !finalLiveStatus || !observed) liveStatusUnknown = true
-				if (
-					!receipt.row &&
-					!session.turn.sendNowRelease &&
-					(!session.draft || session.draft === receipt.prompt) &&
-					session.draftRevision === receipt.draftRevision
-				) {
-					session.draft = receipt.prompt
-					this.persistDesktop()
-					liveRestoredDraft = receipt.prompt
-					this.emit({
-						kind: 'live-input',
-						sessionId: session.view.id,
-						inputId: receipt.id,
-						prompt: receipt.prompt,
-						status: 'queued',
-					})
-					continue
-				}
-				session.turn.requeueSteer(
-					receipt,
-					!!(receipt.unknown || !finalLiveStatus || !observed),
-					this.chosenRoute(session),
-				)
-				this.emit({
-					kind: 'live-input',
-					sessionId: session.view.id,
-					inputId: receipt.id,
-					prompt: receipt.prompt,
-					status: 'queued',
-				})
-			}
+			const live = await this.settleLiveInputs(session)
+			const liveStatusUnknown = live.unknown
+			const liveRestoredDraft = live.restored
 			// An unreadable status cannot prove non-delivery; retain the authored
 			// queue for review and never start it automatically on this settlement.
 			if (liveStatusUnknown) completed = false
@@ -15039,9 +14985,7 @@ export class Operator {
 				releaseTarget,
 				halts,
 				heldAtReply,
-				problem: liveStatusUnknown
-					? 'A live message may have been delivered. Check the answer before retrying its retained text.'
-					: undefined,
+				problem: liveStatusUnknown ? LIVE_INPUT_UNCONFIRMED : undefined,
 				draft:
 					liveRestoredDraft ??
 					((session.draftRevision ?? 0) === item.draftRevision && session.draft === restoredDraft
@@ -15049,6 +14993,83 @@ export class Operator {
 						: undefined),
 			})
 		}
+	}
+	/**
+	 * What became of the messages written to a reply while it ran, once it has ended, sent or tried
+	 * again: one it never read waits to be sent, or is the box's again. `unknown` when the engine
+	 * could not say, so nothing is started on its own.
+	 */
+	private async settleLiveInputs(
+		session: Conversation,
+	): Promise<{ unknown: boolean; restored: string | undefined }> {
+		// Let an admitted current-turn submission finish its exact-scope ACK
+		// reconciliation before deciding whether its text was delivered.
+		await Promise.allSettled([
+			...(session.liveInputCalls ?? []),
+			...(session.takingInCall ? [session.takingInCall] : []),
+		])
+		let liveStatusUnknown = false
+		let liveRestoredDraft: string | undefined
+		let finalLiveStatus: LiveInputStatus | undefined
+		try {
+			finalLiveStatus = await this.refreshLiveInputs(session)
+		} catch {
+			liveStatusUnknown = true
+		}
+		for (const receipt of session.turn.liveInputs.values()) {
+			if (receipt.status === 'delivered') {
+				if (session.draft === receipt.prompt && session.draftRevision === receipt.draftRevision) {
+					session.draft = ''
+					this.persistDesktop()
+				}
+				continue
+			}
+			const observed = finalLiveStatus?.inputs.find((item) => item.id === receipt.id)?.status
+			if (receipt.unknown && !observed && finalLiveStatus) {
+				// Exact retained scope confirms this attempted ID was never admitted.
+				if (receipt.row) session.turn.requeueSteer(receipt, false)
+				this.emit({
+					kind: 'live-input',
+					sessionId: session.view.id,
+					inputId: receipt.id,
+					prompt: receipt.prompt,
+					status: 'queued',
+				})
+				continue
+			}
+			if (receipt.unknown || !finalLiveStatus || !observed) liveStatusUnknown = true
+			if (
+				!receipt.row &&
+				!session.turn.sendNowRelease &&
+				(!session.draft || session.draft === receipt.prompt) &&
+				session.draftRevision === receipt.draftRevision
+			) {
+				session.draft = receipt.prompt
+				this.persistDesktop()
+				liveRestoredDraft = receipt.prompt
+				this.emit({
+					kind: 'live-input',
+					sessionId: session.view.id,
+					inputId: receipt.id,
+					prompt: receipt.prompt,
+					status: 'queued',
+				})
+				continue
+			}
+			session.turn.requeueSteer(
+				receipt,
+				!!(receipt.unknown || !finalLiveStatus || !observed),
+				this.chosenRoute(session),
+			)
+			this.emit({
+				kind: 'live-input',
+				sessionId: session.view.id,
+				inputId: receipt.id,
+				prompt: receipt.prompt,
+				status: 'queued',
+			})
+		}
+		return { unknown: liveStatusUnknown, restored: liveRestoredDraft }
 	}
 	/**
 	 * The last step of a reply, sent or tried again: what waits behind it starts or stays, and the
