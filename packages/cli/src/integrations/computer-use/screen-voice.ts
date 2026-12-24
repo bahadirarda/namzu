@@ -137,8 +137,10 @@ export const screenVoicePlans = new Set([
 
 /** What a session that replaces a lost one is told about it, as the Desktop app sends it. */
 export interface ScreenResume {
-	/** What the person typed for the live work. */
+	/** What the person typed for the live work: the newest message. */
 	readonly request?: string
+	/** What they typed before it, oldest first. */
+	readonly before?: readonly string[]
 	/** The last task the lost session was given. */
 	readonly task?: string
 	readonly title?: string
@@ -154,6 +156,7 @@ const RESUME_STEPS = 12
 const RESUME_WORDS = 600
 /** What the person typed is kept whole, as the Desktop app keeps it: its end can be what limits it. */
 const RESUME_TYPED = 4000
+const RESUME_BEFORE = 3
 
 /** The bounded fields of an untrusted resume record, or undefined when it is not one. */
 export function readScreenResume(value: unknown): ScreenResume | undefined {
@@ -169,14 +172,19 @@ export function readScreenResume(value: unknown): ScreenResume | undefined {
 	const task = words(record.task)
 	const title = words(record.title)
 	const typed = words(record.typed, RESUME_TYPED)
+	const before = Array.isArray(record.before)
+		? record.before.slice(-RESUME_BEFORE).flatMap((text) => words(text, RESUME_TYPED) ?? [])
+		: []
 	return {
 		...(request ? { request } : {}),
+		...(before.length ? { before } : {}),
 		...(task ? { task } : {}),
 		...(title ? { title } : {}),
 		...(typed ? { typed } : {}),
 		done: steps(record.done),
 		unsure: steps(record.unsure),
-		unfinished: record.unfinished === true,
+		// Work the person stopped is never taken up again by itself.
+		unfinished: record.unfinished === true && record.stopped !== true,
 		...(record.stopped === true ? { stopped: true } : {}),
 	}
 }
@@ -213,6 +221,9 @@ export const screenResumeBrief =
 export function screenResumeInstructions(resume: ScreenResume, direct = false): string {
 	const record = [
 		...(resume.title ? [`Title of the work: ${JSON.stringify(resume.title)}`] : []),
+		...(resume.before?.length
+			? [`Typed before that, oldest first: ${JSON.stringify(resume.before)}`]
+			: []),
 		...(resume.request
 			? [`What the speaker typed, in full: ${JSON.stringify(resume.request)}`]
 			: []),
@@ -253,11 +264,21 @@ export interface LiveContext {
 	readonly over?: true
 }
 
+/** The most a shortened typed message is cut down to. */
+const SHORTEST_TYPED = 200
+
+/** The start and the end of a text, of `length` characters together. */
+function ends(text: readonly string[], length: number): string {
+	const half = Math.floor(length / 2)
+	return `${text.slice(0, half).join('')} [...] ${text.slice(-half).join('')}`
+}
+
 /**
- * A live session's context, kept within its limit. What is over is taken from the record of earlier
- * sessions first, then from the lost session's done and unsure lines, the oldest first, then from
- * its task and title. Who the agent is, the rules, the person's standing instructions and what they
- * typed are never cut.
+ * A live session's context, kept within its limit: the service takes no longer one. What is over is
+ * taken from the record of earlier sessions first, then from the lost session's done and unsure
+ * lines, the oldest first, then from its task and title, then from what was typed before the newest
+ * message. A typed message that is still too long is then told by its start and its end. Who the
+ * agent is, the rules and the person's standing instructions are never cut.
  */
 export function liveScreenContext(parts: {
 	readonly head: readonly string[]
@@ -277,6 +298,11 @@ export function liveScreenContext(parts: {
 	const size = (text: string) => Buffer.byteLength(text, 'utf8')
 	let context = compose()
 	const whole = size(context)
+	// How many characters of each typed message are still told.
+	const typed = {
+		request: [...(parts.resume?.request ?? '')].length,
+		typed: [...(parts.resume?.typed ?? '')].length,
+	}
 	const next = (): boolean => {
 		if (recalled) recalled = undefined
 		else if (resume?.done.length) resume = { ...resume, done: resume.done.slice(1) }
@@ -284,7 +310,14 @@ export function liveScreenContext(parts: {
 		else if (resume?.task || resume?.title) {
 			const { task: _task, title: _title, ...rest } = resume
 			resume = rest
-		} else return false
+		} else if (resume?.before?.length) resume = { ...resume, before: resume.before.slice(1) }
+		else {
+			const field = typed.request >= typed.typed ? 'request' : 'typed'
+			const text = parts.resume?.[field]
+			if (!resume || !text || typed[field] <= SHORTEST_TYPED) return false
+			typed[field] = Math.max(SHORTEST_TYPED, Math.floor(typed[field] * 0.8))
+			resume = { ...resume, [field]: ends([...text], typed[field]) }
+		}
 		return true
 	}
 	while (size(context) > LIVE_CONTEXT_BYTES && next()) context = compose()

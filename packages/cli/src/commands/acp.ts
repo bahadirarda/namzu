@@ -4991,6 +4991,13 @@ export function createCliAcpRuntime(
 				} catch {
 					// A file that cannot be read keeps nobody from talking.
 				}
+				// What the app keeps is of one sign-in; another gets the empty memory sent with it, and
+				// nothing of the record of the lost session.
+				const owner = createHash('sha256')
+					.update(`${credential.accountId}\n${email ?? ''}`)
+					.digest('base64url')
+				const switched = memory?.owner !== undefined && memory.owner !== owner
+				const carried = switched ? undefined : resume
 				// Told at the head of every live text, under the name of this run.
 				const identity = liveIdentity(activeAgentName())
 				const direct = computerSessions.get(sessionId) === 'full'
@@ -5003,27 +5010,19 @@ export function createCliAcpRuntime(
 									...(standing ? [standing] : []),
 								],
 								recalled,
-								resume,
+								resume: carried,
 								direct,
 							})
 						: undefined
-				// What the app keeps is of one sign-in; another gets the empty memory sent with it.
-				const owner = createHash('sha256')
-					.update(`${credential.accountId}\n${email ?? ''}`)
-					.digest('base64url')
 				let remembered: 'offered' | 'fresh' | 'unsupported' | undefined =
-					memory && context
-						? memory.owner === undefined || memory.owner === owner
-							? 'offered'
-							: 'fresh'
-						: undefined
+					memory && context ? (switched ? 'fresh' : 'offered') : undefined
 				const open = (offer: ScreenMemoryOffer | undefined) =>
 					signalScreenSession(
 						credential,
 						sdp,
 						controller.signal,
 						(context as LiveContext).context,
-						resume?.unfinished ? screenResumeBrief : undefined,
+						carried?.unfinished ? screenResumeBrief : undefined,
 						// Every session opens at this level, and lists the function keys it can press.
 						{
 							inspect: true,

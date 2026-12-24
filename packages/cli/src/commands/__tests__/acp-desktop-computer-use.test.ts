@@ -2368,13 +2368,13 @@ describe("the service's memory of a live session", () => {
 		screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
 		screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
 		await runtime.computerSession?.(id, 'open')
-		const open = (memory?: object, question?: string) =>
+		const open = (memory?: object, question?: string, resume?: object) =>
 			runtime.computerScreenVoice?.(
 				id,
 				offer,
 				question,
 				undefined,
-				undefined,
+				resume as never,
 				undefined,
 				undefined,
 				memory as never,
@@ -2400,6 +2400,18 @@ describe("the service's memory of a live session", () => {
 		// An app that offers nothing is told nothing of it.
 		expect(await open()).not.toHaveProperty('memory')
 		expect(sentMemory(3)).toBeUndefined()
+	})
+
+	it('hands nothing of a lost session to another sign-in', async () => {
+		const { open } = await live()
+		const resume = { request: 'Send the private note.', done: [], unsure: [], unfinished: true }
+		const sent = (call: number) => screenVoice.signal.mock.calls[call]
+		await open({ offer: mine, fresh: empty }, undefined, resume)
+		expect(sent(0)?.[3]).toContain('Send the private note.')
+		expect(sent(0)?.[4]).toContain('unfinished tasks')
+		await open({ owner: 'someone', offer: mine, fresh: empty }, undefined, resume)
+		expect(sent(1)?.[3]).not.toContain('Send the private note.')
+		expect(sent(1)?.[4]).toBeUndefined()
 	})
 
 	it('asks again without it where the service takes no history', async () => {

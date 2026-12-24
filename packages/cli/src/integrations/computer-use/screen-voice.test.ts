@@ -79,7 +79,7 @@ describe("a live session's context", () => {
 		expect(made).not.toHaveProperty('over')
 	})
 
-	it('never cuts who it is, the rules, standing instructions or what was typed', () => {
+	it('never cuts who it is, the rules or standing instructions', () => {
 		const typed = 'ğ'.repeat(4_000)
 		const made = liveScreenContext({
 			head: [...head, 'ı'.repeat(20_000)],
@@ -87,10 +87,43 @@ describe("a live session's context", () => {
 			resume: { ...resume, request: typed },
 		})
 		expect(made.over).toBe(true)
-		expect(made.context).toContain(typed)
 		expect(made.context).toContain('Their standing instructions.')
 		for (const cut of ['Earlier.', 'first done', 'second unsure', 'Open Notes.', 'Report"'])
 			expect(made.context).not.toContain(cut)
+	})
+})
+
+describe('a typed message longer than the context holds', () => {
+	const head = [liveIdentity(), 'r'.repeat(26_000)]
+
+	it('leaves out older messages first, then keeps its start and end', () => {
+		const request = `Rename the files ${'語'.repeat(3_900)} but never the budget.`
+		const made = liveScreenContext({
+			head,
+			resume: { ...resume, before: ['Earlier message.'], request },
+		})
+		expect(made.bytes).toBeLessThanOrEqual(LIVE_CONTEXT_BYTES)
+		expect(made).toMatchObject({ trimmed: true })
+		expect(made).not.toHaveProperty('over')
+		expect(made.context).not.toContain('Earlier message.')
+		expect(made.context).toContain('Rename the files')
+		expect(made.context).toContain('[...]')
+		expect(made.context).toContain('but never the budget.')
+	})
+
+	it('tells what was typed before the newest message, and takes no stopped work up again', () => {
+		const read = readScreenResume({
+			request: 'nice, you are fast',
+			before: ['Rename the files.'],
+			done: [],
+			unsure: [],
+			unfinished: true,
+			stopped: true,
+		})
+		expect(read).toMatchObject({ before: ['Rename the files.'], unfinished: false })
+		expect(screenResumeInstructions(read as ScreenResume)).toContain(
+			'Typed before that, oldest first: ["Rename the files."]',
+		)
 	})
 })
 
