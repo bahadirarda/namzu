@@ -3458,6 +3458,12 @@ export function App({
 		activeProviders.available.find((provider) => provider.id === choice.provider)?.defaultModel ||
 		''
 	const modelSettingsKey = JSON.stringify([projectId, sessionId, choice.provider, modelId])
+	// The engine offers a size for the model it runs; the box may already hold another for the next
+	// message, or Auto, and then there is nothing to pick here.
+	const contextPanelOfComposer: ContextPanelSource | undefined = contextPanelSource && {
+		...contextPanelSource,
+		route: autoRouting.active ? null : { provider: choice.provider, model: modelId },
+	}
 	const modelSettingsBusy =
 		harnessBusy ||
 		loading ||
@@ -14771,7 +14777,7 @@ export function App({
 								sending={sending[draftOwner] ?? false}
 								usage={palConversation ? undefined : thread.usage}
 								limits={usageLimits}
-								contextPanel={contextPanelSource}
+								contextPanel={contextPanelOfComposer}
 								pullRequest={
 									pullRequest
 										? {
@@ -14967,7 +14973,7 @@ export function App({
 											? () => void act(() => copyToClipboard(project.path, 'Path copied.'))
 											: undefined
 									}
-									contextPanel={contextPanelSource}
+									contextPanel={contextPanelOfComposer}
 									usage={thread.usage}
 									outputs={outputs}
 									onOpenOutput={openOutput}

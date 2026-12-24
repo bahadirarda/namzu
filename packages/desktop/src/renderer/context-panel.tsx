@@ -37,6 +37,8 @@ export interface ContextPanelSource {
 	compacting?: boolean
 	/** A reply is running or waits for the person, so a pick holds from the reply after it. */
 	replying?: boolean
+	/** The model the next message goes to; null under Auto, absent where nothing says. */
+	route?: { provider: string; model: string } | null
 	/**
 	 * Keeps the size `model` of `provider` is summarised at; answers with a new report, or null when
 	 * nothing was changed (the caller says why). Absent where the app cannot ask for it.
@@ -542,10 +544,12 @@ export function ContextInline({
 	foldable?: boolean
 }) {
 	const compacting = source?.compacting
+	const route = source?.route
 	const setAutoCompact = source?.setAutoCompact
 	const model = useMemo(
-		() => (read.report ? contextPanelModel({ report: read.report, compacting }) : undefined),
-		[read.report, compacting],
+		() =>
+			read.report ? contextPanelModel({ report: read.report, compacting, route }) : undefined,
+		[read.report, compacting, route],
 	)
 	if (model)
 		return (

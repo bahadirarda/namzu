@@ -261,9 +261,16 @@ const PASSED_MARGIN = 50_000
 /** `Auto` is marked as recommended on a window above this. */
 const RECOMMENDED_ABOVE = 200_000
 
-function toSetting(report: ContextReport): PanelSetting | undefined {
+const bareModel = (model: string) => model.replace(/\[1m\]$/i, '')
+
+function toSetting(report: ContextReport, route: PanelInput['route']): PanelSetting | undefined {
 	const setting = report.autoCompact.setting
-	if (!setting) return undefined
+	if (!setting || route === null) return undefined
+	if (
+		route &&
+		(route.provider !== setting.provider || bareModel(route.model) !== bareModel(setting.model))
+	)
+		return undefined
 	const { choice, autoTokens, sizes, provider, model } = setting
 	const reached = (size: number) => size - PASSED_MARGIN <= report.totalTokens
 	const auto = `Auto (${formatSize(autoTokens)})`
@@ -320,6 +327,8 @@ export interface PanelInput {
 	lists?: ContextLists | undefined
 	/** A shortening is running now. */
 	compacting?: boolean
+	/** The model the next message goes to; null under Auto, absent where nothing says. */
+	route?: { provider: string; model: string } | null | undefined
 }
 
 export function contextPanelModel(input: PanelInput): PanelModel {
@@ -481,7 +490,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 						}
 					: undefined
 
-	const setting = input.compacting ? undefined : toSetting(report)
+	const setting = input.compacting ? undefined : toSetting(report, input.route)
 	const summarise = input.compacting ? undefined : toSummarise(report)
 	return {
 		headline: `${about}${percent}% used`,

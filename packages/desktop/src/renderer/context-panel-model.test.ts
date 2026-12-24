@@ -407,6 +407,23 @@ describe('the "Summarise at" row', () => {
 		expect(passed(setting('auto', { totalTokens: 960_000 }))).not.toContain('Auto (1M)')
 	})
 
+	it('is absent when the next message goes to another model, or Auto picks one', () => {
+		const offered = report({
+			autoCompact: {
+				enabled: true,
+				bufferTokens: 33_000,
+				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], provider: 'p', model: 'm' },
+			},
+		})
+		const at = (route: { provider: string; model: string } | null) =>
+			contextPanelModel({ report: offered, route }).setting
+		expect(at({ provider: 'p', model: 'm' })).toBeDefined()
+		expect(at({ provider: 'p', model: 'm[1m]' })).toBeDefined()
+		expect(at({ provider: 'p', model: 'other' })).toBeUndefined()
+		expect(at({ provider: 'q', model: 'm' })).toBeUndefined()
+		expect(at(null)).toBeUndefined()
+	})
+
 	it('is absent without a setting and while a summary runs', () => {
 		expect(contextPanelModel({ report: report() }).setting).toBeUndefined()
 		const source = report({
