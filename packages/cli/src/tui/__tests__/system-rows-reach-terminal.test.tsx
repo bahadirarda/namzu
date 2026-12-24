@@ -461,7 +461,12 @@ it('draws a finished ! command as a level dot and a sentence, not a tick or a ba
 		screen.press('!')
 		await screen.waitForRender()
 		await submit(screen, 'echo hello')
-		await until(screen, () => text(screen).includes('echo hello finished (exit 0)'))
+		// A real shell runs it: wait for its row, however long the process takes; the test's own
+		// timeout catches a hang.
+		while (!text(screen).includes('echo hello finished (exit 0)')) {
+			await screen.waitForRender()
+			await new Promise<void>((resolve) => setImmediate(resolve))
+		}
 		const shown = text(screen)
 		expect(shown).toContain('● echo hello finished (exit 0)')
 		expect(shown).not.toMatch(/✓ echo|✗ echo|^\s*! echo/m)
