@@ -136,6 +136,7 @@ const observeSchema = z
 				.regex(/^[A-Za-z0-9_-]{1,32}$/)
 				.optional(),
 			url: urlSchema.optional(),
+			show: z.boolean().optional(),
 		}),
 	])
 	.superRefine((v, ctx) => {
@@ -409,6 +410,11 @@ function observeModelSchema(actions: readonly BrowserObserveActionName[]) {
 				description: 'tabs: list the open tabs, open a new one, or select or close one by tab.',
 			},
 			tab: { type: 'string', description: 'Tab id, like t2.' },
+			show: {
+				type: 'boolean',
+				description:
+					'tabs select: true when the person should see this tab (they asked for the page to be opened or shown, or it pauses while hidden, such as a video). It is put in front of them where the browser can; where it can tell, the result says whether they see it. Leave it out for your own work.',
+			},
 		},
 		required: ['action'],
 		additionalProperties: false,
@@ -1376,8 +1382,8 @@ export function createBrowserTools(
 
 	const browser = defineTool({
 		name: BROWSER_TOOL_NAME,
-		discoveryHint:
-			'Real browser: sign-in pages, script-drawn pages, reading what is on screen; use over web_fetch then',
+		// A browser with no window shows nobody anything, so only one with a window says it does.
+		discoveryHint: `Real browser: ${caps.headless ? 'opens' : 'shows'} pages and reads them; sign-in and script-drawn pages; use over web_fetch then`,
 		description: withNotes(observeDescription(caps), options.notes?.browser),
 		inputSchema: observeSchema,
 		// An unavailable host keeps the full enum: an empty one is invalid on

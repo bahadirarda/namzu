@@ -14,6 +14,15 @@ describe('what the model is told about the person’s own browser window', () =>
 		}
 	})
 
+	it('keeps to a window the person means where pages go to the Browser pane', () => {
+		for (const setting of ['look', 'ask', 'act'] as const) {
+			const text = browserWindowRouting(setting, false, true)
+			expect(text, setting).toContain('When the person means a desktop browser window')
+			expect(text, setting).not.toContain('Keep the desktop browser window that is already open')
+			expect(text, setting).toContain('Keep that window ID')
+		}
+	})
+
 	it('names the browser connection only when the session has one, and never treats a tab list as a match', () => {
 		expect(browserWindowRouting('ask', true)).toContain(
 			'Prefer the browser tool when the connection is confirmed for that window',

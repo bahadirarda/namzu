@@ -120,6 +120,13 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
 ].join('\n')
 
 /**
+ * {@link BROWSER_WEB_TASK_GUIDANCE} for a conversation whose browser is the Desktop application's
+ * Browser pane: the person sees what it opens and the model can read it, so a page they ask for
+ * goes there, not to a launcher that reads nothing back.
+ */
+export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded, then put that tab in front of them (tabs select with show) before reporting it.`
+
+/**
  * How to work the two browser tools, added to their descriptions
  * (`createBrowserTools`), so it is read when they are: sent from the start,
  * loaded by a search, or still there in a resumed conversation.
@@ -127,6 +134,7 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
 export const BROWSER_TOOL_NOTES = {
 	browser: [
 		"Go straight to the address the task names, or use the site's own search box, before clicking through menus.",
+		"Try an address directly only once and check it is the thing asked for; else use the site's own search and open the result that fits, not more guessed addresses.",
 		'Say a page is open only when a result of this step confirms the requested page loaded: check the address and content, and where it appeared before naming the Browser pane or another window; a tab, launcher or shell command alone cannot confirm it.',
 		'If the call failed or the page is unconfirmed, report that with the error and do not ask the person to sign in.',
 		'Do not repeat a search or reopen a page you already opened in this turn; use what you got.',

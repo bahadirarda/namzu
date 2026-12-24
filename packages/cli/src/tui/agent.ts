@@ -431,6 +431,7 @@ import {
 	sandboxResolvedSeverity,
 } from '../context/sandbox.js'
 import {
+	BROWSER_PANE_WEB_TASK_GUIDANCE,
 	BROWSER_TOOL_NOTES,
 	BROWSER_WEB_TASK_GUIDANCE,
 	DEFERRED_TOOL_GUIDANCE,
@@ -3301,13 +3302,20 @@ export function deferExceptToolset(ts: Toolset, eager: readonly string[]): reado
 	]
 }
 
-/** What the model is told about a browser window the person already has open, by the setting. */
+/**
+ * What the model is told about a browser window the person already has open, by the setting. Beside
+ * the Browser pane, where a page asked for is opened, the open window is the target only when it is
+ * the one the person means.
+ */
 export function browserWindowRouting(
 	setting: 'look' | 'ask' | 'act',
 	browserConnectionAvailable = false,
+	browserInPane = false,
 ): string {
-	const target =
-		'Keep the desktop browser window that is already open as the target. Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.'
+	const kept = browserInPane
+		? 'When the person means a desktop browser window that is already open, keep that window as the target.'
+		: 'Keep the desktop browser window that is already open as the target.'
+	const target = `${kept} Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.`
 	const connection = browserConnectionAvailable
 		? 'Check the configured browser connection for that exact window. Prefer the browser tool when the connection is confirmed for that window. A tab list alone does not establish a match.'
 		: 'This session has no browser-tool connection configured for external desktop windows. The managed profile and the Desktop Browser pane are separate targets.'
@@ -5974,6 +5982,13 @@ export async function createAgentSession(
 		browserError !== undefined
 			? describeError(browserError)
 			: browserControl?.status().unavailableReason
+	const browserOnOffer =
+		browserControl !== undefined &&
+		browserUnavailable === undefined &&
+		!options.withheldTools?.includes('browser') &&
+		toolOnOffer(options.onlyTools, 'browser')
+	// The browser is the Desktop application's Browser pane: the person sees what it opens.
+	const browserInPane = browserOnOffer && browserControl?.status().prefersPane === true
 	// Registered only on the main session path. Sub-agents call
 	// `buildToolRegistry` directly below, so they never receive these tools.
 	// Per-send denial further keeps the schemas out of ordinary human turns.
@@ -6265,17 +6280,7 @@ export async function createAgentSession(
 			: undefined
 	// A run without the browser tools is not told to open a page with them.
 	if (webCapability)
-		toolsets.push(
-			toolset('web-fetch', [
-				createWebFetchTool({
-					browserTools:
-						browserControl !== undefined &&
-						browserUnavailable === undefined &&
-						!options.withheldTools?.includes('browser') &&
-						toolOnOffer(options.onlyTools, 'browser'),
-				}),
-			]),
-		)
+		toolsets.push(toolset('web-fetch', [createWebFetchTool({ browserTools: browserOnOffer })]))
 	// Native sub-agents: register the canonical `Agent` tool so the model can
 	// delegate a self-contained task to a fresh sub-agent (own context window).
 	// Best-effort — if the runtime can't stand up, the chat still works.
@@ -7398,7 +7403,10 @@ export async function createAgentSession(
 	if (options.extraTools && options.extraTools.length > 0) {
 		toolsets.push(toolset('extra', options.extraTools))
 	}
-	if (options.openUrl) toolsets.push(toolset('open-url', [createOpenUrlTool()]))
+	if (options.openUrl)
+		toolsets.push(
+			toolset('open-url', [createOpenUrlTool(undefined, { browserPane: browserInPane })]),
+		)
 	// Optional System-1 decision model. Always ready once configured: a model
 	// failure is absorbed inside the tool (fail-open), never a thrown error.
 	const decisionTool = maybeCreateDecisionTool(options.decision, process.env, {
@@ -8023,6 +8031,7 @@ export async function createAgentSession(
 						? 'look'
 						: (options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'),
 					options.browser?.browserAttachedToWindow !== undefined,
+					browserInPane,
 				)
 			: undefined
 	}
@@ -8030,7 +8039,9 @@ export async function createAgentSession(
 	// mounted and can run.
 	const browserWebTask =
 		browserControl && browserUnavailable === undefined && manager.get('browser')
-			? BROWSER_WEB_TASK_GUIDANCE
+			? browserInPane
+				? BROWSER_PANE_WEB_TASK_GUIDANCE
+				: BROWSER_WEB_TASK_GUIDANCE
 			: undefined
 	// A live toolset (a plugin's) can change between session boot and any
 	// later ask — `/tools`, `/permissions`, a review decision. `manager`
@@ -9352,7 +9363,8 @@ export async function createAgentSession(
 					{
 						hostName: options.hostName,
 						browserDesktopRouting: browserDesktopRouting(),
-						browserWebTask,
+						// A turn with its own tool list may have no browser to be told about.
+						browserWebTask: runManager.get('browser') ? browserWebTask : undefined,
 						palBlock: palPromptBlock(),
 						environment: environmentPrompt,
 						withheldTools:

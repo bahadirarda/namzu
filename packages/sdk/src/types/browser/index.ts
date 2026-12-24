@@ -157,6 +157,11 @@ export type BrowserObserveAction =
 			readonly tab?: string
 			/** `new`: the address to open; `about:blank` when absent. */
 			readonly url?: string
+			/**
+			 * `select`: the person should see this tab. A host that can put it in front of them does,
+			 * and says in the result's `message` whether it is there.
+			 */
+			readonly show?: boolean
 	  }
 
 export interface BrowserFormField {

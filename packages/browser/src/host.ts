@@ -1867,7 +1867,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				const tab = this.tabs.get(action.tab ?? '')
 				if (!tab) throw new Error(`There is no tab ${action.tab}. List the tabs to see their ids.`)
 				this.selectTab(tab.id)
-				await tab.page.bringToFront().catch(() => undefined)
+				if (action.show && this.where === 'pane') await this.showInPane(tab)
+				else await tab.page.bringToFront().catch(() => undefined)
 				return this.result({ page: await this.pageInfo(tab) })
 			}
 			case 'close': {
@@ -1891,6 +1892,29 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				return this.navigate(tab, action.url)
 			}
 		}
+	}
+
+	/**
+	 * Asks the app to put the tab in front of the person, and notes whether it is there. The request
+	 * is the protocol's `bringToFront` with `show`, which the app answers itself. An app that only
+	 * passes it to the page says nothing about the pane, and then nothing is claimed.
+	 */
+	private async showInPane(tab: Tab): Promise<void> {
+		let inFront: unknown
+		try {
+			tab.cdp ??= await tab.page.context().newCDPSession(tab.page)
+			const session = tab.cdp as unknown as {
+				send(method: string, params: object): Promise<{ inFront?: unknown } | undefined>
+			}
+			inFront = (await session.send('Page.bringToFront', { show: true }))?.inFront
+		} catch {
+			// The person holds the tab, or the pane has gone: there is nothing to say about it.
+		}
+		if (inFront === true) this.notes.push('This tab is in front in the Browser pane now.')
+		else if (inFront === false)
+			this.notes.push(
+				'This tab is not in front: the person is not seeing it now. It is open in the Browser pane for when they look.',
+			)
 	}
 
 	private async closeTabPage(tab: Tab): Promise<void> {

@@ -31,6 +31,9 @@ export type ActionKind =
 	| 'read'
 	| 'search'
 	| 'web'
+	| 'browser'
+	| 'page'
+	| 'fetch'
 	| 'lookup'
 	| 'skill'
 	| 'workflow'
@@ -995,6 +998,7 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 	],
 	job: ['checking a background task', 'Checking a background task', 'Checked a background task'],
 	web_fetch: ['fetching a page', 'Fetching a page', 'Fetched a page'],
+	open_url: ['opening a page', 'Opening a page in your browser', 'Opened a page in your browser'],
 	web_search: ['a web search', 'Searching the web', 'Searched the web'],
 	search_conversation: [
 		'searching earlier messages',
@@ -1032,6 +1036,50 @@ function plainToolLabel(title: string | undefined, state: ToolTranscriptState): 
 }
 
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
+
+/**
+ * The tools that work with web pages, by what each does. Their results are plain text, which must not
+ * make a step read as a command.
+ */
+const WEB_TOOLS: ReadonlyMap<string, 'browser' | 'page' | 'fetch'> = new Map([
+	['browser', 'browser'],
+	['browser_act', 'browser'],
+	['open_url', 'page'],
+	['web_fetch', 'fetch'],
+])
+
+/** The site of a web address as a person names it; nothing for anything else. */
+function siteOf(address: string | undefined): string | undefined {
+	if (!address || !/^https?:\/\//i.test(address)) return undefined
+	try {
+		return new URL(address).hostname.replace(/^www\./, '') || undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** The row of a page opened in the person's browser, or fetched: what happened to which site. */
+function pageRowLabel(
+	kind: 'page' | 'fetch',
+	state: Exclude<ToolTranscriptState, 'declined'>,
+	address: string | undefined,
+): string {
+	const site = siteOf(address) ?? 'a page'
+	const opens = kind === 'page'
+	const where = opens ? ' in your browser' : ''
+	const doing = `${opens ? 'Opening' : 'Fetching'} ${site}`
+	const stopped = `Stopped ${doing.charAt(0).toLowerCase()}${doing.slice(1)}`
+	const labels: Record<typeof state, string> = {
+		waiting: `Waiting to ${opens ? 'open' : 'fetch'} ${site}`,
+		running: `${doing}${where}`,
+		completed: `${opens ? 'Opened' : 'Fetched'} ${site}${where}`,
+		failed: `Couldn’t ${opens ? 'open' : 'fetch'} ${site}`,
+		cancelled: stopped,
+		interrupted: stopped,
+		skipped: `Skipped ${doing.charAt(0).toLowerCase()}${doing.slice(1)}`,
+	}
+	return labels[state]
+}
 
 /**
  * A call the person said No to. The recorded view names its target (a path, a
@@ -1297,6 +1345,20 @@ export function toolTranscriptPresentation(
 		blockedCommand = typed.blockedCommand
 		refused = typed.refused === true
 		detailView = undefined
+	} else if (WEB_TOOLS.has(tool.title)) {
+		const web = WEB_TOOLS.get(tool.title) ?? 'browser'
+		kind = web
+		// A saved conversation keeps no call: its view then holds the words the call came with, or says
+		// the step was skipped. A result is never the row's name.
+		const said = callCaption || (view.kind === 'generic' ? caption(view) : undefined)
+		if (web === 'browser') label = said || plainToolLabel(title, state)
+		else {
+			label = pageRowLabel(web, state, said)
+			if (siteOf(said)) tooltip = clip(said ?? '', 200)
+		}
+		// A view that only repeats those words has nothing to open.
+		if (view.kind === 'generic' && (!view.label.trim() || view.label.trim() === said))
+			detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to
 		// open; a failed one keeps the tool's own words.

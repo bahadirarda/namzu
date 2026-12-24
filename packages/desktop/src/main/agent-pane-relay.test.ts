@@ -1,7 +1,11 @@
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, Session, WebContents, WebContentsView } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_AGENT_BROWSER_TABS, MAX_BROWSER_TABS } from '../shared/browser-pane.js'
+import {
+	type BrowserPaneState,
+	MAX_AGENT_BROWSER_TABS,
+	MAX_BROWSER_TABS,
+} from '../shared/browser-pane.js'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
 import {
 	AgentPaneRelay,
@@ -18,6 +22,7 @@ import { siteAllowed } from './browser-address.js'
 import {
 	AGENT_PERSISTENT_PARTITION,
 	BrowserPaneHost,
+	SHOW_WAIT_MS,
 	agentPartitionOf,
 	partitionOf,
 } from './browser-pane.js'
@@ -74,6 +79,8 @@ interface FakePage {
 	framesSeenAt?: Array<{ visible: boolean; x: number }>
 	/** Set by a test: the page never runs an animation frame, as one whose view is not drawn. */
 	drawsNoFrame?: boolean
+	/** The person's cursor is in the page. */
+	focused?: boolean
 }
 
 function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b' }) {
@@ -83,9 +90,14 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 	// The window's children in stacking order, the first at the bottom; the window's own interface is the first.
 	const mainInterface = { name: 'interface' }
 	const children: unknown[] = [mainInterface]
+	/** What the window's own page was told about the pane. */
+	const sent: BrowserPaneState[] = []
+	const shownWindow = { minimized: false }
 	const host = new BrowserPaneHost({
 		window: {
 			isDestroyed: () => false,
+			isVisible: () => true,
+			isMinimized: () => shownWindow.minimized,
 			getContentSize: () => [1000, 700],
 			contentView: {
 				children,
@@ -135,6 +147,8 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 				close: () => {
 					page.closed = true
 				},
+				isFocused: () => page.focused === true,
+				getZoomFactor: () => 1,
 				executeJavaScript: () => {
 					page.frames = (page.frames ?? 0) + 1
 					page.framesSeenAt?.push({ visible: page.visible, x: page.bounds.x })
@@ -172,7 +186,7 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 			}) as unknown as Session,
 		workFolder: (sessionId) => workFolders[sessionId],
 		caseless: false,
-		send: () => undefined,
+		send: (state) => sent.push(state),
 		cookieScope: () => scope,
 	})
 	const shrink = vi.fn(async () => 'small')
@@ -192,6 +206,8 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 		shrink,
 		stack: children,
 		mainInterface,
+		sent,
+		shownWindow,
 		setScope: (value: BrowserCookieScope) => {
 			scope = value
 		},
@@ -1386,4 +1402,142 @@ describe('the relay', () => {
 
 afterEach(() => {
 	vi.useRealTimers()
+})
+
+describe('putting an agent tab in front of the person', () => {
+	const bounds = { x: 600, y: 80, width: 400, height: 500 }
+
+	/** The window's part: it opens the pane on the tab it is asked to show. */
+	async function opened() {
+		const made = setup()
+		const first = await made.relay.open({ conversationId: 'a' })
+		const second = await made.relay.newTab({ conversationId: 'a', tabId: first.tabId })
+		// A new tab stays behind the one in the pane: put the second up to show the first from behind it.
+		made.host.handle('a', { kind: 'select', tabId: second.tabId })
+		const ask = (tabId: string) =>
+			made.relay.cdp({
+				conversationId: 'a',
+				tabId,
+				method: 'Page.bringToFront',
+				params: { show: true },
+			})
+		const asked = () => made.sent.filter((state) => state.show).map((state) => state.show)
+		return { ...made, first: first.tabId, second: second.tabId, ask, asked }
+	}
+
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('asks the window once, waits until the tab is laid in it and answers that it is in front', async () => {
+		vi.useFakeTimers()
+		const { host, pages, first, ask, asked } = await opened()
+		const answer = ask(first)
+		expect(asked()).toEqual([first])
+		// The pane was closed: the tab is the one there when it opens, and the window's place puts it up.
+		host.handle('a', { kind: 'place', bounds })
+		await expect(answer).resolves.toEqual({ inFront: true })
+		expect(pages[0]?.visible).toBe(true)
+		// The request is not part of the pane's state, and the page's debugger never saw it.
+		expect(host.handle('a', { kind: 'state' }).show).toBeUndefined()
+		expect(pages[0]?.dbg.calls.map((call) => call.method)).not.toContain('Page.bringToFront')
+		await expect(ask(first)).resolves.toEqual({ inFront: true })
+		expect(asked()).toEqual([first])
+	})
+
+	it('has the open pane switch to the tab, by the window selecting it', async () => {
+		vi.useFakeTimers()
+		const { host, first, second, ask, asked } = await opened()
+		host.handle('a', { kind: 'place', bounds })
+		const answer = ask(first)
+		// Where the pane is laid out, the window decides: it may know the person's cursor is there.
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		expect(asked()).toEqual([first])
+		host.handle('a', { kind: 'present', tabId: first })
+		await expect(answer).resolves.toEqual({ inFront: true })
+	})
+
+	it('switches nothing for a window that takes a request up too late', async () => {
+		vi.useFakeTimers()
+		const { host, first, second, ask } = await opened()
+		host.handle('a', { kind: 'place', bounds })
+		const given = ask(first)
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(given).resolves.toEqual({ inFront: false })
+		host.handle('a', { kind: 'present', tabId: first })
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		// Nor for one the person answered first by taking the tab in the pane.
+		const overtaken = ask(first)
+		host.handle('a', { kind: 'takeover', tabId: second })
+		host.handle('a', { kind: 'present', tabId: first })
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(overtaken).resolves.toEqual({ inFront: false })
+	})
+
+	it('leaves another conversation’s page on screen while the person holds it', async () => {
+		const { relay, host, first, ask, asked } = await opened()
+		const other = await relay.open({ conversationId: 'b' })
+		host.handle('b', { kind: 'place', bounds })
+		host.handle('b', { kind: 'takeover', tabId: other.tabId })
+		await expect(ask(first)).resolves.toEqual({ inFront: false })
+		expect(asked()).toEqual([])
+		// The conversation that is not on screen still has the tab selected for later.
+		expect(host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+
+	it('answers not in front for a pane that lies past the window’s edge', async () => {
+		vi.useFakeTimers()
+		const { host, first, ask } = await opened()
+		host.handle('a', { kind: 'select', tabId: first })
+		const answer = ask(first)
+		host.handle('a', { kind: 'place', bounds: { ...bounds, x: 1100 } })
+		await expect(answer).resolves.toEqual({ inFront: false })
+	})
+
+	it('keeps a new tab behind the one in the pane until it is shown', async () => {
+		const { host, first, second } = await opened()
+		host.handle('a', { kind: 'select', tabId: first })
+		const third = host.newAgentTab('a')
+		expect(third?.id).not.toBe(second)
+		expect(host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+
+	it('answers not in front where the window never lays it, with the tab selected for later', async () => {
+		vi.useFakeTimers()
+		const { host, first, ask } = await opened()
+		// The window shows another conversation.
+		host.handle('b', { kind: 'place', bounds })
+		const answer = ask(first)
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(answer).resolves.toEqual({ inFront: false })
+		expect(host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+
+	it('answers not in front for a window that is minimized', async () => {
+		vi.useFakeTimers()
+		const { host, shownWindow, first, ask } = await opened()
+		shownWindow.minimized = true
+		const answer = ask(first)
+		host.handle('a', { kind: 'place', bounds })
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(answer).resolves.toEqual({ inFront: false })
+	})
+
+	it('leaves the pane to a person who took over its tab or has the cursor in its page', async () => {
+		const { host, pages, first, second, ask, asked } = await opened()
+		host.handle('a', { kind: 'place', bounds })
+		// The second tab is up, and the person is typing in its page.
+		if (pages[1]) pages[1].focused = true
+		await expect(ask(first)).resolves.toEqual({ inFront: false })
+		if (pages[1]) pages[1].focused = false
+		host.handle('a', { kind: 'takeover', tabId: second })
+		await expect(ask(first)).resolves.toEqual({ inFront: false })
+		expect(asked()).toEqual([])
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		// Nor does a tab Namzu opens next come forward over the one they hold.
+		const third = host.newAgentTab('a')
+		expect(third?.id).toBeDefined()
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+	})
 })
