@@ -22,7 +22,7 @@ const OTHER_DIST = process.env.NAMZU_E2E_DIST;
 const DAY = 24 * 60 * 60 * 1000;
 /** The open project keeps three conversations; the folded one holds seven, so Recents has seven. */
 const OPEN_ROWS = 3;
-const RECENTS = 7;
+const RECENTS = 10;
 
 /** Put another build's dist where the harness looks for its frozen copy. */
 function useOtherDist(w) {
@@ -104,13 +104,18 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 			if (launched > 0) await w.app.close();
 			await launch(w);
 			if (launched === 0) await openProject(w);
+			// A new start first brings back the conversation left open; New conversation pressed before that
+			// has no project yet to be made in.
+			else await expect(w.page.locator("[data-message-role=user]", { hasText: `chat number ${made}` })).toBeVisible({ timeout: T });
 			// A conversation beside the project's own, which has no row of its own.
 			await w.page.getByRole("button", { name: "New conversation" }).first().click();
 			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			made += 1;
 			await send(w, `chat number ${made}`);
 			await expect(w.page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
-			await expect(w.page.locator("[data-project-group]").locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(made, { timeout: T });
+			// Recents lists every one; the project above shows its first five.
+			await expect(w.page.locator(".sidebar-recents li[data-thread-item]")).toHaveCount(made, { timeout: T });
+			await expect(w.page.locator("[data-project-group]").locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(Math.min(made, 5), { timeout: T });
 		}
 		// A second project, added the way a person adds one, becomes the open one; it keeps three conversations.
 		const open = join(w.root, "open");
@@ -118,13 +123,15 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 		await addFolderFromSearch(w, open);
 		const group = w.page.locator("[data-project-group]").filter({ hasText: "open" });
 		await expect(group).toHaveCount(1, { timeout: T });
+		// The folder opens on its own chat once it has connected; New conversation is then made in it.
+		await expect(w.page.locator("[data-project-welcome]")).toContainText("Welcome to open.", { timeout: T });
 		for (let i = 0; i < OPEN_ROWS; i++) {
 			await w.page.getByRole("button", { name: "New conversation" }).first().click();
 			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, `chat number ${made + i + 1}`);
 			await expect(group.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(i + 1, { timeout: T });
 		}
-		// Fold the first project: its conversations are all Recents, each with its project's name.
+		// Fold the first project: Recents stays as it was, both projects' conversations, each with its project's name.
 		const folded = w.page.locator("[data-project-group]").first().locator(".sidebar-project-toggle");
 		await folded.click();
 		await expect(folded).toHaveAttribute("aria-expanded", "false", { timeout: T });
