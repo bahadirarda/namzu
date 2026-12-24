@@ -631,6 +631,20 @@ export class ScreenVoice {
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
+	/** A command, a click, typing or an offer of this session is still under way. */
+	get unfinished() {
+		return (
+			(!!this.events && !this.events.idle) ||
+			this.queuedNative.size > 0 ||
+			!!this.button ||
+			!!this.pendingBoundary ||
+			!!this.question ||
+			!!this.proposal ||
+			!!this.draft ||
+			!!this.view?.running
+		)
+	}
+
 	get signaled() {
 		return !!this.events && !this.closed
 	}

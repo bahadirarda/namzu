@@ -163,6 +163,11 @@ export class ScreenVoiceFeedback {
 			this.set('stalled')
 	}
 
+	/** Something was heard that no reply has come to yet. */
+	get awaiting() {
+		return this.state === 'audio' || this.state === 'waiting' || this.state === 'sent'
+	}
+
 	/** A command came back: what was heard has its reply, though no words came. One planned before it
 	 * was heard is the reply to something else. */
 	answered(plannedAt?: number) {
@@ -492,7 +497,7 @@ export class MicrophoneTurns {
  * it counts as quiet: speech from before can settle and nothing new is heard. */
 export function prepareMicrophoneObserver(
 	lifetime: AbortSignal,
-	feedback?: ScreenVoiceFeedback,
+	feedback?: Pick<ScreenVoiceFeedback, 'sample' | 'reset'>,
 	unavailable?: () => void,
 	onBuffer?: (quiet: boolean) => void,
 	onSilentInput?: () => void,

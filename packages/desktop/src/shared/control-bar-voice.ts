@@ -309,6 +309,7 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'screenResumed',
 	'endMicToggle',
 	'endCancel',
+	'endDone',
 	'endFailure',
 	'endHostStop',
 	'endHostFailure',
@@ -460,7 +461,11 @@ export interface ControlBarVoiceApi {
 	/** The person muted, or no longer does: what was said up to the mute and is not yet written
 	 * down is not sent. */
 	voiceDiscard?(muted: boolean): Promise<void>
-	voiceCancel(): Promise<void>
+	/** Whether nothing that voice asked for is still under way in the app, typing and clicks
+	 * included. A muted voice asks before it ends by itself. */
+	voiceAtRest?(): Promise<boolean>
+	/** `done`: a muted voice ends by itself, so what it last answered and drew stays. */
+	voiceCancel(done?: boolean): Promise<void>
 	onVoiceTranscript?(listener: (text: string, dictation?: number) => void): () => void
 	onVoiceFailed(listener: (message: string) => void): () => void
 }

@@ -902,7 +902,18 @@ export class ControlBar {
 				p.plan.unsaid = undefined
 			}
 		})
-		call('voice-cancel', (p) => this.cancelVoice(p))
+		call('voice-cancel', (p, done) => this.cancelVoice(p, done === true))
+		call('voice-at-rest', (p) => {
+			const { running, approval } = p.session.state
+			return !(
+				running ||
+				approval ||
+				p.question ||
+				p.live?.working ||
+				p.shared?.unfinished ||
+				p.plan?.replies.view?.running
+			)
+		})
 		const helper = options.helper
 		if (helper) {
 			call('helper-check', async (p) => {
@@ -1061,14 +1072,16 @@ export class ControlBar {
 		escapes.start(counted)
 	}
 
-	private cancelVoice(p: Panel) {
+	/** `done`: the voice ended by itself and was not stopped, so its answer and drawings stay. */
+	private cancelVoice(p: Panel, done = false) {
 		this.voiceEnds++
+		const answer = done ? (p.shared?.view ?? p.plan?.replies.view) : undefined
 		// Read before anything is let go of: this voice's part of the history is over.
 		const voiced = !!(p.plan || p.shared || p.reconnect || p.voice.continuous)
 		p.escapes?.stop()
 		p.escapes = undefined
 		p.escapeWatched = undefined
-		if (this.panel === p || !this.panel) this.board.clear()
+		if (!done && (this.panel === p || !this.panel)) this.board.clear()
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
@@ -1096,6 +1109,7 @@ export class ControlBar {
 		plan?.replies.close()
 		plan?.server.close()
 		this.forgetWorkTitle(p)
+		if (answer) p.session.keepAnswer(answer)
 		if (hadReply) this.showState(p, p.session.state)
 		this.noteRun()
 	}
