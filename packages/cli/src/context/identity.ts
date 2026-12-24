@@ -33,9 +33,7 @@ export function composeIdentity(
 	// The default text is the product's own and stays as it was; a brand names itself as written.
 	const said = branded ? agentName : 'namzu'
 	const bashOffered = toolOffered(bash)
-	const shellFallback = bashOffered
-		? `; use \`${bash}\` for what the dedicated file tools do not cover.`
-		: '.'
+	const shellFallback = bashOffered ? `; use \`${bash}\` for what no other tool covers.` : '.'
 	const shellOrdering = bashOffered
 		? ` \`${bash}\` calls in one response still run in order, so keep a command that needs another's effect for the next response.`
 		: ''

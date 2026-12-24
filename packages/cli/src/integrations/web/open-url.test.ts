@@ -138,6 +138,17 @@ describe('open_url', () => {
 		expect(result.error).toMatch(/No browser launcher is available/)
 	})
 
+	it('says it is for their own browser only beside the Browser pane, and cuts no catalogue line', () => {
+		const alone = createOpenUrlTool(() => true)
+		const beside = createOpenUrlTool(() => true, { browserPane: true })
+		expect(alone.discoveryHint).toContain('use instead of xdg-open')
+		expect(alone.description).not.toContain('`browser`')
+		expect(beside.discoveryHint).toContain('when they ask for that one; cannot read the page')
+		expect(beside.description).toContain('goes to `browser`')
+		// The catalogue cuts a line at 100 characters.
+		for (const tool of [alone, beside]) expect(tool.discoveryHint?.length).toBeLessThanOrEqual(100)
+	})
+
 	it('is an outward, reviewed action: network, not read-only', () => {
 		const tool = createOpenUrlTool(() => true)
 		expect(tool.category).toBe('network')

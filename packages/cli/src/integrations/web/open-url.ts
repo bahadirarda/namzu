@@ -37,16 +37,35 @@ const inputSchema = {
 	additionalProperties: false,
 }
 
-/** `open` is injectable for a test; the default is the real opener. */
+/** The words where `open_url` is the way to put a page in front of the person. */
+const ONLY_WAY = {
+	discoveryHint:
+		"Open an http(s) URL in the user's own browser; use instead of xdg-open, start or explorer.exe",
+	description:
+		"Open an http(s) URL in the user's default web browser on their desktop (under WSL, the Windows browser). Use this rather than a shell command such as xdg-open, start or explorer.exe. It reports that the browser was launched; nothing can confirm the page appeared.",
+}
+
+/**
+ * The words beside the Desktop application's Browser pane, where `browser` shows a page and reads
+ * it: this tool is for the person who asks for their own browser.
+ */
+const BESIDE_THE_PANE = {
+	discoveryHint: "Start the person's own browser, when they ask for that one; cannot read the page",
+	description:
+		"Start the person's own default web browser on an http(s) URL (under WSL, the Windows browser), when they ask for that browser; otherwise a page to open or show goes to `browser`. It cannot read the page, and nothing can confirm it appeared. Use this rather than a shell command such as open, xdg-open, start or explorer.exe.",
+}
+
+/**
+ * `open` is injectable for a test; the default is the real opener. `browserPane` says the
+ * conversation's browser tool drives the Desktop application's Browser pane.
+ */
 export function createOpenUrlTool(
 	open: (url: string, host?: BrowserHost) => boolean = openInBrowser,
+	{ browserPane = false }: { readonly browserPane?: boolean } = {},
 ): ToolDefinition {
 	return defineTool({
 		name: OPEN_URL_TOOL_NAME,
-		discoveryHint:
-			"Open an http(s) URL in the user's own browser; use instead of xdg-open, start or explorer.exe",
-		description:
-			"Open an http(s) URL in the user's default web browser on their desktop (under WSL, the Windows browser). Use this rather than a shell command such as xdg-open, start or explorer.exe. It reports that the browser was launched; nothing can confirm the page appeared.",
+		...(browserPane ? BESIDE_THE_PANE : ONLY_WAY),
 		inputSchema: mcpJsonSchemaToZod(inputSchema),
 		category: 'network',
 		permissions: ['network_access'],

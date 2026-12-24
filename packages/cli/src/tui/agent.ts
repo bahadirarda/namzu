@@ -431,6 +431,7 @@ import {
 	sandboxResolvedSeverity,
 } from '../context/sandbox.js'
 import {
+	BROWSER_PANE_WEB_TASK_GUIDANCE,
 	BROWSER_TOOL_NOTES,
 	BROWSER_WEB_TASK_GUIDANCE,
 	DEFERRED_TOOL_GUIDANCE,
@@ -5974,6 +5975,13 @@ export async function createAgentSession(
 		browserError !== undefined
 			? describeError(browserError)
 			: browserControl?.status().unavailableReason
+	const browserOnOffer =
+		browserControl !== undefined &&
+		browserUnavailable === undefined &&
+		!options.withheldTools?.includes('browser') &&
+		toolOnOffer(options.onlyTools, 'browser')
+	// The browser is the Desktop application's Browser pane: the person sees what it opens.
+	const browserInPane = browserOnOffer && browserControl?.status().prefersPane === true
 	// Registered only on the main session path. Sub-agents call
 	// `buildToolRegistry` directly below, so they never receive these tools.
 	// Per-send denial further keeps the schemas out of ordinary human turns.
@@ -6265,17 +6273,7 @@ export async function createAgentSession(
 			: undefined
 	// A run without the browser tools is not told to open a page with them.
 	if (webCapability)
-		toolsets.push(
-			toolset('web-fetch', [
-				createWebFetchTool({
-					browserTools:
-						browserControl !== undefined &&
-						browserUnavailable === undefined &&
-						!options.withheldTools?.includes('browser') &&
-						toolOnOffer(options.onlyTools, 'browser'),
-				}),
-			]),
-		)
+		toolsets.push(toolset('web-fetch', [createWebFetchTool({ browserTools: browserOnOffer })]))
 	// Native sub-agents: register the canonical `Agent` tool so the model can
 	// delegate a self-contained task to a fresh sub-agent (own context window).
 	// Best-effort — if the runtime can't stand up, the chat still works.
@@ -7398,7 +7396,10 @@ export async function createAgentSession(
 	if (options.extraTools && options.extraTools.length > 0) {
 		toolsets.push(toolset('extra', options.extraTools))
 	}
-	if (options.openUrl) toolsets.push(toolset('open-url', [createOpenUrlTool()]))
+	if (options.openUrl)
+		toolsets.push(
+			toolset('open-url', [createOpenUrlTool(undefined, { browserPane: browserInPane })]),
+		)
 	// Optional System-1 decision model. Always ready once configured: a model
 	// failure is absorbed inside the tool (fail-open), never a thrown error.
 	const decisionTool = maybeCreateDecisionTool(options.decision, process.env, {
@@ -8030,7 +8031,9 @@ export async function createAgentSession(
 	// mounted and can run.
 	const browserWebTask =
 		browserControl && browserUnavailable === undefined && manager.get('browser')
-			? BROWSER_WEB_TASK_GUIDANCE
+			? browserInPane
+				? BROWSER_PANE_WEB_TASK_GUIDANCE
+				: BROWSER_WEB_TASK_GUIDANCE
 			: undefined
 	// A live toolset (a plugin's) can change between session boot and any
 	// later ask — `/tools`, `/permissions`, a review decision. `manager`

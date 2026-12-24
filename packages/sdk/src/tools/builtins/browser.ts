@@ -1376,8 +1376,8 @@ export function createBrowserTools(
 
 	const browser = defineTool({
 		name: BROWSER_TOOL_NAME,
-		discoveryHint:
-			'Real browser: sign-in pages, script-drawn pages, reading what is on screen; use over web_fetch then',
+		// A browser with no window shows nobody anything, so only one with a window says it does.
+		discoveryHint: `Real browser: ${caps.headless ? 'opens' : 'shows'} pages and reads them; sign-in and script-drawn pages; use over web_fetch then`,
 		description: withNotes(observeDescription(caps), options.notes?.browser),
 		inputSchema: observeSchema,
 		// An unavailable host keeps the full enum: an empty one is invalid on

@@ -26,16 +26,15 @@ const browser = vi.hoisted(() => ({
 }))
 
 vi.mock('@namzu/browser', () => ({
-	// The session asks the package for a pane provider; no pane is offered here, so it is never called.
-	createPaneProvider: () => {
-		throw new Error('no pane in this test')
-	},
+	// The session asks the package for a pane provider only where a pane channel is offered.
+	createPaneProvider: () => ({ id: 'pane' }),
 	PlaywrightBrowserHost: class {
 		readonly id = 'test-browser'
 		readonly profile: string
 		readonly plan = { engine: 'windows-cdp', browser: 'chrome', warnings: [] }
 		readonly warnings: string[] = []
 		readonly running = false
+		readonly prefersPane: boolean
 		readonly capabilities = {
 			engine: 'windows-cdp',
 			headless: false,
@@ -45,6 +44,7 @@ vi.mock('@namzu/browser', () => ({
 		constructor(options: Record<string, unknown>) {
 			browser.built.push(options)
 			this.profile = String(options.profile)
+			this.prefersPane = options.preferredProvider !== undefined
 		}
 		async observe(action: unknown) {
 			browser.observed.push(action)
@@ -68,14 +68,20 @@ vi.mock('@namzu/browser', () => ({
 }))
 
 let queryToolNames: readonly string[] = []
+let querySystemPrompt = ''
+let queryHints: Readonly<Record<string, string | undefined>> = {}
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
 		...actual,
-		query: (params: { toolsets: readonly Toolset[] }) => {
+		query: (params: { toolsets: readonly Toolset[]; systemPrompt?: string }) => {
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
+			querySystemPrompt = params.systemPrompt ?? ''
+			queryHints = Object.fromEntries(
+				manager.listNames().map((name) => [name, manager.get(name)?.discoveryHint]),
+			)
 			queryTools = manager.toLLMTools()
 			queryToolNames = queryTools.map((tool) => tool.function.name)
 			enforcedToolNames = manager
@@ -260,6 +266,56 @@ describe('the first request of a browser run', () => {
 		expect(without).toEqual({ rules })
 		expect(without).not.toHaveProperty('eagerTools')
 		expect(without).not.toHaveProperty('browser')
+	})
+})
+
+describe('where a page the person asks for is sent', () => {
+	const paneSentence = 'A page the person wants opened or shown goes to the browser tool'
+	const ownBrowserOnly = 'when they ask for that one; cannot read the page'
+
+	async function firstRequest(where: { hostName?: string; pane?: () => never | undefined }) {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			openUrl: true,
+			...(where.hostName ? { hostName: where.hostName } : {}),
+			browser: {
+				sites: { '*': 'ask' } as const,
+				...(where.pane ? { pane: where.pane } : {}),
+			},
+		})
+		open.push(session)
+		for await (const _ of session.send([{ role: 'user', content: 'open it' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+		return { prompt: querySystemPrompt, openUrl: queryHints.open_url ?? '' }
+	}
+
+	it('is the browser tool in the desktop app with its Browser pane', async () => {
+		const { prompt, openUrl } = await firstRequest({
+			hostName: 'Namzu Desktop',
+			pane: () => ({}) as never,
+		})
+		expect(prompt).toContain(paneSentence)
+		expect(openUrl).toContain(ownBrowserOnly)
+	})
+
+	it.each([
+		['the desktop app that offers no pane', { hostName: 'Namzu Desktop', pane: () => undefined }],
+		['the terminal', {}],
+	])('stays open_url in %s', async (_name, where) => {
+		const { prompt, openUrl } = await firstRequest(where)
+		expect(prompt).toContain('Working on a website with the browser tools')
+		expect(prompt).not.toContain(paneSentence)
+		expect(openUrl).toContain('use instead of xdg-open')
+		// The shell is for what no tool covers, a link among what a tool does.
+		expect(prompt).toContain('for what no other tool covers')
+	})
+
+	it('has the browser notes try one address before the site’s own search', async () => {
+		const { BROWSER_TOOL_NOTES } = await import('../../context/system-prompt.js')
+		expect(BROWSER_TOOL_NOTES.browser).toContain('Try an address directly only once')
+		expect(BROWSER_TOOL_NOTES.browser).toContain('report that with the error')
 	})
 })
 

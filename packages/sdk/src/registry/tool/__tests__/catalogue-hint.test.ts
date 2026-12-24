@@ -42,6 +42,18 @@ describe('the catalogue line of a deferred tool', () => {
 		}
 	})
 
+	it('says a browser shows pages only where it has a window, whole either way', () => {
+		const line = (headless: boolean) => {
+			const [browser] = createBrowserTools({
+				capabilities: { engine: 'fake', headless, screenshot: true, upload: true },
+			} as never)
+			return toolCatalogueHint(browser as ToolDefinition)
+		}
+		expect(line(false)).toContain('shows pages and reads them')
+		expect(line(true)).toContain('opens pages and reads them')
+		for (const headless of [false, true]) expect(line(headless).endsWith('…')).toBe(false)
+	})
+
 	it('falls back to the first sentence of the description', () => {
 		expect(toolCatalogueHint({ description: 'Does one thing. Then another.' })).toBe(
 			'Does one thing.',
