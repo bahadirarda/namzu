@@ -107,6 +107,9 @@ export interface LiveIndicator {
 /** The word for an open thought, on the live line. */
 export const THINKING = 'Thinking'
 
+/** What the line says from the moment the person asks the reply to stop until it ends. */
+export const STOPPING = 'Stopping…'
+
 const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, spoken: '' }
 
 /**
@@ -120,7 +123,7 @@ export function liveIndicator(
 	input: {
 		/** The running step, where this line is the one that names it. */
 		step?: LiveStep
-		/** The person asked this reply to stop: no thought is said until it ends. */
+		/** The person asked this reply to stop: the line says so, without a clock, until it ends. */
 		stopping?: boolean
 		/** Nothing new for a long while (`useSlowReply`). */
 		slow?: boolean
@@ -147,6 +150,10 @@ export function liveIndicator(
 	const thinking = phase === 'thinking'
 	if (sending) return say(slow ? SLOW_REPLY : quiet)
 	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
+	// The press is answered at once, over the running step and every named wait. Stop also comes from
+	// "Send now" and the working pill, which the turn's ledger alone tells of.
+	if (input.stopping || thread.turnLedger?.phase === 'stopping')
+		return say(STOPPING, { clock: false })
 	if (thread.activity?.phase === 'computer-paused')
 		return say(engineActivityLabel(thread) ?? quiet, still)
 	if (thread.compaction) return say(compactionText(thread.compaction))
@@ -162,9 +169,7 @@ export function liveIndicator(
 	if (step && !step.detached)
 		return say(step.label, step.state === 'waiting' ? still : { step: true })
 	if (slow && phase === 'working') return say(SLOW_REPLY)
-	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
-	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
-	return say(thinking && !stopping ? THINKING : quiet)
+	return say(thinking ? THINKING : quiet)
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
