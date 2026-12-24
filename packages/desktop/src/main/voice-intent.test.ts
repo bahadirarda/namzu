@@ -109,7 +109,7 @@ describe('live intent rejection diagnostics', () => {
 		['{"kind":"prose","app":"Notes","at":[1,2],"text":"private"}', 'voiceIntentCoordinates'],
 		['{"kind":"select","text":"Open","at":"x,y"}', 'voiceIntentCoordinates'],
 		[result('point', '1001,3'), 'voiceIntentCoordinates'],
-		[result('reply', 'private.invalid'), 'voiceIntentAnswer'],
+		[result('reply', 'https://private.invalid'), 'voiceIntentAnswer'],
 		[result('clarify', '   '), 'voiceIntentAnswer'],
 		[result('select', '1'), 'voiceIntentSelection'],
 		['{"kind":"sequence","steps":[]}', 'voiceIntentSelection'],
@@ -204,14 +204,28 @@ describe('live field and answer formats', () => {
 			' \nhello ',
 			' Hello\t ',
 			'\u00a0Hi',
-			' test.invalid ',
+			' https://test.invalid ',
 			' 🚀 ',
-			'x'.repeat(140),
+			// A link past the cut of a long reply is refused all the same.
+			`${'x'.repeat(150)} www.test.invalid`,
 		])
 			expect(parseLiveIntent(result(kind, invalid))).toBeUndefined()
 		expect(parseLiveIntent(JSON.stringify({ kind, text, app: 'Notes' }))).toBeUndefined()
 		expect(parseLiveIntent(result('task', ' Open Notes '))).toBeUndefined()
 		expect(parseLiveIntent(result('correct', ' Open Notes '))).toBeUndefined()
+	})
+	it.each(['reply', 'clarify'])('shows a long live %s cut off, and a dotted name whole', (kind) => {
+		const shown = (text: string) => {
+			const intent = parseLiveIntent(result(kind, text))
+			return intent?.kind === 'reply'
+				? intent.text
+				: intent?.kind === 'clarify'
+					? intent.question
+					: undefined
+		}
+		expect(shown('x'.repeat(139))).toBe('x'.repeat(139))
+		expect(shown('x'.repeat(140))).toBe(`${'x'.repeat(138)}…`)
+		expect(shown('Saved as report.final.pdf.')).toBe('Saved as report.final.pdf.')
 	})
 })
 
@@ -252,7 +266,6 @@ describe('voice intent suggestions', () => {
 		'Type "می\u200cخواهم" in the document in TextEdit.',
 	])('takes a website, or text to type as it is, in %s', (text) => {
 		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
-		expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
 	})
 	it.each(['Open Notes\nOpen Mail', 'Open \u202eseliF', 'Open\u200b Notes', '\u0007Open Notes'])(
 		'refuses characters nobody can see in %j',
@@ -260,8 +273,13 @@ describe('voice intent suggestions', () => {
 			expect(parseLiveIntent(result('task', text))).toBeUndefined()
 		},
 	)
-	it('does not exempt addresses in replies', () => {
-		const text = 'Type "me@site.invalid" in the Email text field.'
+	it.each([
+		'Open https://example.invalid/a?b=1 in the browser.',
+		'See www.example.invalid.',
+		'Read [the page](example.invalid).',
+		'Done 🎉',
+		'می\u200cخواهم',
+	])('shows no link, pictograph or unseen character in a reply or a question: %j', (text) => {
 		expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
 		expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
 	})

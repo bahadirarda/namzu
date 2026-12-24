@@ -125,6 +125,8 @@ export class PlanVoiceReplies {
 	}
 
 	private retire() {
+		// Nothing brings a closed stream back to pairing.
+		if (this.phase === 'closed') return
 		clearTimeout(this.deadline)
 		this.early = undefined
 		const waiting = this.phase === 'waiting'

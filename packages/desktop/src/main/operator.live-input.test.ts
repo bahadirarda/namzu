@@ -245,7 +245,7 @@ it('send now stops the reply and starts the waiting message at once when the eng
 	expect(after?.queued).toEqual(['Wait for the reply'])
 })
 
-it('send now takes a waiting message and the ones queued ahead into the running reply without stopping it', async () => {
+it('send now takes only the message pressed into the running reply without stopping it', async () => {
 	const { owner, recorded, wait, permission, directory } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -259,22 +259,21 @@ it('send now takes a waiting message and the ones queued ahead into the running 
 	expect(queued).toHaveLength(3)
 	await owner.sendNow(session.id, queued[1]?.id)
 	let thread = (await owner.openConversation(project.id, session.id)).thread
-	// The first two are in the reply, in order and under their own ids; the third still waits.
+	// The one pressed is in the reply under its own id; the ones ahead of and behind it still wait.
 	expect(thread?.liveInputs.map((item) => [item.id, item.prompt, item.status])).toEqual([
-		[queued[0]?.id, 'First waiting', 'pending'],
 		[queued[1]?.id, 'Second waiting', 'pending'],
 	])
-	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['Third waiting'])
+	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['First waiting', 'Third waiting'])
 	expect(thread?.running).toBe(true)
 	// Nothing was stopped and nothing started.
 	expect(
 		recorded.filter((event) => event.kind === 'prompt' && event.sessionId === session.id),
 	).toHaveLength(1)
-	// The same press again, or on a message already in the reply, does nothing.
-	await owner.sendNow(session.id, queued[0]?.id)
+	// The same press again, on a message already in the reply, does nothing.
 	await owner.sendNow(session.id, queued[1]?.id)
 	thread = (await owner.openConversation(project.id, session.id)).thread
-	expect(thread?.liveInputs).toHaveLength(2)
+	expect(thread?.liveInputs).toHaveLength(1)
+	expect(thread?.queuedItems).toHaveLength(2)
 	expect(thread?.running).toBe(true)
 	// Once the model reads them they are ordinary messages in the transcript.
 	writeFileSync(join(directory, 'delivery'), 'deliver')
@@ -286,10 +285,10 @@ it('send now takes a waiting message and the ones queued ahead into the running 
 	thread = (await owner.openConversation(project.id, session.id)).thread
 	expect(
 		thread?.messages.filter((message) => message.role === 'user').map((message) => message.text),
-	).toEqual(expect.arrayContaining(['Original request', 'First waiting', 'Second waiting']))
+	).toEqual(expect.arrayContaining(['Original request', 'Second waiting']))
 })
 
-it('send now with no id takes every waiting message into the running reply', async () => {
+it('send now with no id takes the oldest waiting message into the running reply', async () => {
 	const { owner, permission } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -300,8 +299,8 @@ it('send now with no id takes every waiting message into the running reply', asy
 	owner.send(session.id, 'Two')
 	await owner.sendNow(session.id)
 	const thread = (await owner.openConversation(project.id, session.id)).thread
-	expect(thread?.liveInputs.map((item) => item.prompt)).toEqual(['One', 'Two'])
-	expect(thread?.queuedItems).toEqual([])
+	expect(thread?.liveInputs.map((item) => item.prompt)).toEqual(['One'])
+	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['Two'])
 })
 
 it('send now stops the reply and runs the message when the live input scope is closed', async () => {

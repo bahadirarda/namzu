@@ -212,8 +212,10 @@ describe('Dictation in focused editors', () => {
 		expect(grant.insert).not.toHaveBeenCalled()
 		expect(voice.view?.approval).toBeUndefined()
 		if (reason === 'refused') {
-			expect(voice.view?.error).toContain('Nothing was typed')
-			expect(voice.view?.error).not.toContain('private input')
+			// With actions of its own the model has the result and the cause is recorded: the bar says
+			// nothing of it.
+			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceDraftUnavailable')
+			expect(voice.view?.error).toBeUndefined()
 		}
 		if (reason === 'interrupted') expect(voice.view?.result).toBe('OK')
 		voice.close()
@@ -303,8 +305,8 @@ describe('Dictation in focused editors', () => {
 				expect(grant.close).toHaveBeenCalledOnce()
 			} else {
 				expect(id).toBeUndefined()
-				expect(voice.view?.error).toBeTruthy()
-				expect(voice.view?.error).not.toContain('private input')
+				expect(host.turnIssue).toHaveBeenCalledOnce()
+				expect(voice.view?.error ?? '').not.toContain('private input')
 			}
 			expect(grant.insert).not.toHaveBeenCalled()
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -600,35 +602,44 @@ describe('Terminal drafts in a live speech session', () => {
 		expect(grant.insert).not.toHaveBeenCalled()
 		expect(voice.view).toBeUndefined()
 	})
+	// With actions of its own, the bar says only what the person has to act on. Without them it says
+	// every refusal, in its own words.
 	it.each([
-		['terminal_row_mismatch', 'voiceDraftRow', 'confirm the text field'],
-		['terminal_prompt_unverified', 'voiceDraftPrompt', 'confirm the text field'],
-		['target_changed', 'voiceDraftTarget', 'changed'],
-		['accessibility_denied', 'voiceDraftPermissions', 'Accessibility'],
-		['helper_exited', 'voiceDraftHelper', 'prepare'],
-		['private input', 'voiceDraftUnavailable', 'confirm the text field'],
-	])('keeps a failed %s preview private and accepts a new request', async (code, reason, hint) => {
-		const { host, push, grant, voice } = setup()
-		host.prepareDraft.mockRejectedValueOnce(Object.assign(new Error('private input'), { code }))
-		push(1)
-		await vi.advanceTimersByTimeAsync(1)
-		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(reason)
-		expect(voice.view?.error).toContain(hint)
-		expect(voice.view?.error).not.toContain('private input')
-		expect(voice.view?.approval).toBeUndefined()
-		push(2)
-		await vi.advanceTimersByTimeAsync(1)
-		expect(voice.view?.approval?.detail).toBe(JSON.stringify(draft.text))
-		expect(host.draftStage.mock.calls.flat()).toEqual([
-			'voiceDraftChecking',
-			'voiceDraftChecking',
-			'voiceDraftReview',
-		])
-		expect(host.dispatch).not.toHaveBeenCalled()
-		expect(grant.insert).not.toHaveBeenCalled()
-		voice.close()
-	})
+		['terminal_row_mismatch', 'voiceDraftRow', 'confirm the text field', false],
+		['terminal_prompt_unverified', 'voiceDraftPrompt', 'confirm the text field', false],
+		['target_changed', 'voiceDraftTarget', 'changed', false],
+		['accessibility_denied', 'voiceDraftPermissions', 'Accessibility', true],
+		['helper_exited', 'voiceDraftHelper', 'prepare', true],
+		['private input', 'voiceDraftUnavailable', 'confirm the text field', false],
+	] as const)(
+		'keeps a failed %s preview private and accepts a new request',
+		async (code, reason, hint, needsThePerson) => {
+			for (const direct of [true, false]) {
+				const { host, push, grant, voice } = setup(direct)
+				host.prepareDraft.mockRejectedValueOnce(Object.assign(new Error('private input'), { code }))
+				push(1)
+				await vi.advanceTimersByTimeAsync(1)
+				expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(reason)
+				if (direct && !needsThePerson) expect(voice.view?.error).toBeUndefined()
+				else expect(voice.view?.error).toContain(hint)
+				expect(voice.view?.error ?? '').not.toContain('private input')
+				expect(voice.view?.approval).toBeUndefined()
+				push(2)
+				await vi.advanceTimersByTimeAsync(1)
+				expect(voice.view?.approval?.detail).toBe(JSON.stringify(draft.text))
+				expect(host.draftStage.mock.calls.flat()).toEqual([
+					'voiceDraftChecking',
+					'voiceDraftChecking',
+					'voiceDraftReview',
+				])
+				expect(host.dispatch).not.toHaveBeenCalled()
+				expect(grant.insert).not.toHaveBeenCalled()
+				voice.close()
+			}
+		},
+	)
 	const unconfirmed = 'I couldn’t confirm the text field. Nothing was typed.'
+	const actedOn = ['accessibility_denied', 'draft_boundary_unverified']
 	it.each([
 		['terminal_draft_unverified', unconfirmed],
 		['terminal_prompt_unverified', unconfirmed],
@@ -643,7 +654,7 @@ describe('Terminal drafts in a live speech session', () => {
 			'draft_boundary_unverified',
 			'I couldn’t verify the end of the draft. Place the caret there and try again.',
 		],
-	])('reports %s the same way for every editor', async (code, message) => {
+	])('treats %s the same way for every editor', async (code, message) => {
 		for (const app of ['Terminal', 'Canvas', 'Notes']) {
 			for (const stage of ['focus', 'preview']) {
 				const { host, push, grant, voice } = setup()
@@ -657,7 +668,7 @@ describe('Terminal drafts in a live speech session', () => {
 				push(1, { ...prose, app })
 				await vi.advanceTimersByTimeAsync(1)
 				expect(host.prepareDraft).toHaveBeenCalledTimes(stage === 'focus' ? 0 : 1)
-				expect(voice.view?.error).toBe(message)
+				expect(voice.view?.error).toBe(actedOn.includes(code) ? message : undefined)
 				expect(voice.view?.approval).toBeUndefined()
 				expect(grant.insert).not.toHaveBeenCalled()
 				expect(host.dispatch).not.toHaveBeenCalled()

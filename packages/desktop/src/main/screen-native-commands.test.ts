@@ -76,6 +76,13 @@ describe('native commands', () => {
 			{ type: 'hold', modifier: 'option', label: 'right_alt' },
 		],
 		[{ type: 'computer.release' }, { type: 'release' }],
+		// Any key but Escape can be held. A field a release does not know changes nothing: it lets
+		// go of everything.
+		[
+			{ type: 'computer.hold', key: 'a' },
+			{ type: 'hold', key: 'a', label: 'a' },
+		],
+		[{ type: 'computer.release', key: 'cmd' }, { type: 'release' }],
 		[
 			{ type: 'computer.scroll', dy: -120, dx: 0 },
 			{ type: 'scroll', dy: -120, dx: 0 },
@@ -135,8 +142,7 @@ describe('native commands', () => {
 		{ type: 'computer.press', key: 'a', character: 'a' },
 		{ type: 'computer.press', character: 'ab' },
 		{ type: 'computer.press', character: '\n' },
-		{ type: 'computer.hold', key: 'a' },
-		{ type: 'computer.release', key: 'cmd' },
+		{ type: 'computer.hold', key: 'escape' },
 		{ type: 'computer.scroll', dy: 1.5, dx: 0 },
 		{ type: 'computer.scroll', dy: 0, dx: 0 },
 		{ type: 'computer.scroll', dy: 20_000, dx: 0 },

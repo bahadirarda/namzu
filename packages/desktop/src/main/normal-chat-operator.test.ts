@@ -26,7 +26,7 @@ it('opens one ordinary context without creating a Pal or conversation before the
 	owners.push(owner)
 	const [a, b] = await Promise.all([owner.openChat(), owner.openChat()])
 	expect(a).toEqual(b)
-	expect(a).toMatchObject({ name: 'Chat', trusted: true, status: 'ready', isChat: true })
+	expect(a).toMatchObject({ name: 'No project', trusted: true, status: 'ready', isChat: true })
 	expect(a.palId).toBeUndefined()
 	expect(owner.listProjects()).toHaveLength(1)
 	expect(await owner.listConversations(a.id)).toEqual([])
@@ -39,12 +39,19 @@ it('opens one ordinary context without creating a Pal or conversation before the
 it('gives each chat its own temporary folder once the earlier one has been written in', async () => {
 	const userData = await mkdtemp(join(tmpdir(), 'namzu-chat-operator-'))
 	directories.push(userData)
+	let asked = () => {}
+	const reached = new Promise<void>((resolve) => {
+		asked = resolve
+	})
 	const owner = new Operator(
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
 		},
-		() => {},
+		(event) => {
+			// The engine asks to run a tool once the message has reached it.
+			if (event.kind === 'permission') asked()
+		},
 		userData,
 	)
 	owners.push(owner)
@@ -53,7 +60,11 @@ it('gives each chat its own temporary folder once the earlier one has been writt
 	expect(first.path).toMatch(/[\\/]scratch[\\/]\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/)
 	// Nothing was said yet, so opening "New chat" again does not leave another folder behind.
 	expect((await owner.openChat()).id).toBe(first.id)
-	await owner.newConversation(first.id)
+	const conversation = await owner.newConversation(first.id)
+	// An untouched conversation is not writing: the folder is still the one "New" goes to.
+	expect((await owner.openChat()).id).toBe(first.id)
+	owner.send(conversation.id, 'Hello')
+	await reached
 	const second = await owner.openChat()
 	expect(second.id).not.toBe(first.id)
 	expect(second.path).not.toBe(first.path)
@@ -88,6 +99,7 @@ it('reads the files of a chat\u2019s own scratch folder, and hides the app\u2019
 	await expect(owner.readProjectFile(chat.id, 'escape.txt')).rejects.toThrow()
 	expect(await owner.resolveProjectLinks(chat.id, ['escape.txt'])).toEqual([{ ref: 'escape.txt' }])
 	expect(await owner.resolveProjectLinks(chat.id, ['report.md'])).toEqual([
-		{ ref: 'report.md', path: 'report.md' },
+		// The folder it was found in goes with it: there is no project to take it from.
+		{ ref: 'report.md', path: 'report.md', root: chat.path },
 	])
 })
