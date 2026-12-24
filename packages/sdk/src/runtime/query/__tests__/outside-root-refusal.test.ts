@@ -58,6 +58,7 @@ async function run(input: {
 	readonly outsideRootAccess?: 'refuse' | 'review'
 	readonly note?: string
 	readonly mode?: 'bypass' | 'auto' | 'prompt'
+	readonly refused?: () => boolean
 }) {
 	const base = await mkdtemp(join(tmpdir(), 'namzu-outside-root-'))
 	dirs.push(base)
@@ -92,6 +93,7 @@ async function run(input: {
 		additionalDirectories: [extraDir],
 		...(input.outsideRootAccess ? { outsideRootAccess: input.outsideRootAccess } : {}),
 		...(input.note ? { outsideRootRefusal: input.note } : {}),
+		...(input.refused ? { outsideRootRefused: input.refused } : {}),
 		resumeHandler: createReviewHandler({ mode: input.mode ?? 'bypass', registry }),
 		sessionId,
 		sessionLog,
@@ -198,5 +200,18 @@ describe('without the sentence, or on a reviewing host', () => {
 			mode: 'bypass',
 		})
 		expect(out).not.toContain(NOTE)
+	})
+
+	it('refuses on a reviewing host from the moment the host says so', async () => {
+		const { out } = await run({
+			tool: 'read',
+			args: READ,
+			outsideRootAccess: 'review',
+			note: NOTE,
+			mode: 'bypass',
+			refused: () => true,
+		})
+		expect(out).toContain(NOTE)
+		expect(out).not.toContain('SECRET_ONE')
 	})
 })
