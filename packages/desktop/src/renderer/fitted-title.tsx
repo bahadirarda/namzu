@@ -8,6 +8,9 @@ export function measurer(element: HTMLElement): ((text: string) => number) | und
 	if (!context) return undefined
 	const style = getComputedStyle(element)
 	context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+	// The element's tracking is part of its width.
+	if (style.letterSpacing && style.letterSpacing !== 'normal')
+		context.letterSpacing = style.letterSpacing
 	return (text) => context.measureText(text).width
 }
 

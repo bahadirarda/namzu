@@ -199,20 +199,13 @@
 	/* Where the window's own buttons begin when the system has not said: they end the header band. */
 	--frame-caption-fallback: 142px;
 	--frame-controls-inset: 0px;
-	/* The input box, the row under it and the column they share. The dock at rest is the box, the gap,
-	   the row and the space under the row. */
+	/* The input box, the row under it and the column they share. */
 	--frame-input-height: 44px;
 	--frame-input-radius: 12px;
 	--frame-below-gap: 8px;
 	--frame-below-height: 24px;
 	--frame-below-bottom: 8px;
 	--frame-below-inset: 10px;
-	--frame-dock-rest: calc(
-		var(--frame-input-height) +
-		var(--frame-below-gap) +
-		var(--frame-below-height) +
-		var(--frame-below-bottom)
-	);
 	--frame-column-width: 768px;
 	--frame-column-side: 32px;
 	--frame-column-side-narrow: 16px;

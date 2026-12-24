@@ -766,8 +766,7 @@ pre {
 /* The reading column (the transcript, the box and what is docked with it) is as wide as 48rem and keeps
    at least 32px on each side; a pane narrower than 560px closes that to 16px. */
 @container conversation-lane (max-width: 559.98px) {
-	.transcript,
-	.composer-wrap {
+	.transcript {
 		--frame-column-side: var(--frame-column-side-narrow);
 	}
 }

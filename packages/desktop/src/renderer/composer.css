@@ -1,7 +1,15 @@
 /* The column: the box, its row and anything docked above the box share it. It is as wide as the frame's
    column and keeps at least the frame's side space on each side of the pane. */
 .composer-column {
-	width: min(var(--frame-column-width), 100% - 2 * var(--frame-column-side));
+	/* 16 at each side of a narrow pane; from 528 the sides grow while the column stays 496 (31rem),
+	   and from 560 they are 32. */
+	width: min(
+		var(--frame-column-width),
+		100% -
+		2 *
+		var(--frame-column-side-narrow),
+		max(31rem, 100% - 2 * var(--frame-column-side))
+	);
 	margin-inline: auto;
 }
 /* The space under the row, so its bottom is the frame's distance above the window's bottom edge. */
@@ -196,11 +204,9 @@
 	background: transparent;
 	overflow: visible;
 }
-/* The box. Empty, it is one row 44 high: the plus (28) at the left, the text next to it, the controls at the
-   right (the send control only when there is something to send), 8 of padding all round and 8 between them.
-   It grows upward by one line (22) for each line of text: the plus stays at the bottom-left corner and the
-   right slot at the bottom-right corner, and the text runs between them. Attachments and notices sit above
-   the text, inside the same column. 44 + 2 x 22 = 88 for three lines. */
+/* The docked box. Empty, it is one row 44 high: the plus (28) at the left, the text next to it, the controls
+   at the right, 8 of padding all round and 8 between them. Once the words no longer fit on that row, or a
+   file is in it, it has two parts (`data-two-part`, below): the words above and the controls under them. */
 .normal-composer-shell [data-slot="composer-host"] {
 	min-height: var(--frame-input-height);
 }
@@ -249,8 +255,8 @@
 }
 .normal-composer-shell .composer-add {
 	flex: none;
-	width: 28px;
-	height: 28px;
+	width: var(--box-send);
+	height: var(--box-send);
 	border-radius: 50%;
 }
 .composer-add > svg {
@@ -282,6 +288,15 @@
 	justify-self: end;
 	min-width: 0;
 	gap: 8px;
+}
+/* Every control of the box is the same square, and the microphone's picture is as large as the others. */
+.normal-composer-shell .pal-composer-send-actions > button {
+	width: var(--box-send);
+	height: var(--box-send);
+}
+.normal-composer-shell .voice-mic svg {
+	width: 16px;
+	height: 16px;
 }
 .composer-selected-model {
 	display: flex;
@@ -896,8 +911,53 @@
 	color: var(--muted-foreground);
 }
 
+/* The two-part box: the words on their own rows, the plus and the controls under them. An empty part
+   of the box is somewhere to write: the cursor says so and a click there goes to the words. */
+.normal-composer-shell [data-chat-composer-main-surface] {
+	cursor: text;
+}
+.normal-composer-shell :is(.attachment-tray, .attachment-list) {
+	cursor: default;
+}
+.normal-composer-shell [data-chat-composer-footer] button:not(:disabled, [aria-disabled="true"]) {
+	cursor: pointer;
+}
+.normal-composer-shell [data-two-part] {
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas:
+		"body body body"
+		"plus . actions";
+}
+.normal-composer-shell [data-two-part] [data-chat-composer-body] {
+	justify-content: flex-start;
+	min-height: 0;
+}
+/* The words start 16 from the box's edge and 4 under its padding. */
+.normal-composer-shell [data-two-part] .composer-input textarea {
+	--box-text-inset: 4px;
+	min-height: calc(var(--box-line) + 8px);
+	padding: var(--box-text-inset) 8px;
+}
+.normal-composer-shell [data-two-part] [data-chat-composer-body] > output {
+	padding-inline: 8px;
+}
+/* Docked, a long draft stops at seven lines, or two fifths of the window. */
+.composer-wrap:not([data-home])
+	.composer-column:not([data-box-holds])
+	[data-two-part]
+	.composer-input
+	textarea {
+	--box-text-cap: min(7lh, 40vh);
+}
+
 /* Home has no transcript behind the field. Use one solid surface and one edge,
-   keeping the composer's own light-theme shadow. */
+   keeping the composer's own light-theme shadow. Its box is two lines of words over the controls:
+   8 + 52 + 8 + 28 + 8 = 104, and 108 where the controls are a finger's 32. */
+.composer-wrap[data-home] {
+	--home-writing: calc(2 * var(--leading-reading) + 8px);
+	--frame-input-height: calc(var(--home-writing) + var(--box-send) + 24px);
+	--frame-below-height: var(--frame-control-size);
+}
 .composer-wrap[data-home] [data-composer-dock]::before,
 .composer-wrap[data-home] .normal-composer-shell::before,
 .composer-wrap[data-home] [data-chat-composer-main-surface]::after {
@@ -914,12 +974,49 @@
 .composer-wrap[data-home] [data-slot="composer-host"]:focus-within::after {
 	border-color: var(--ink-4);
 }
-/* Above the text, files can use the space over the plus button as well. */
-.composer-wrap[data-home]
-	[data-chat-composer-body]
-	> :has(> :is(.attachment-tray, .attachment-list)) {
-	margin-inline-start: calc(-1 * var(--box-send) - 8px);
+.composer-wrap[data-home] .composer-row-inner {
+	row-gap: 4px;
+}
+/* A long draft, with what is attached above it, stops where the pane does (measured in
+   home-screen.tsx). */
+.composer-wrap[data-home] .normal-composer-shell .composer-input textarea {
+	--box-text-cap: var(--home-text-cap, 40vh);
+	min-height: var(--home-writing);
+}
+/* Empty, it is two lines whatever the hint's length. */
+.composer-wrap[data-home] .normal-composer-shell .composer-input textarea:placeholder-shown {
+	field-sizing: fixed;
+	height: var(--home-writing);
+}
+.composer-wrap[data-home] .normal-composer-shell .composer-input textarea::placeholder {
+	overflow: visible;
+	white-space: pre-wrap;
+}
+.composer-wrap[data-home] [data-chat-composer-body]:has(> :not(.composer-input-stack)) {
+	max-height: var(--home-body-max, none);
+	overflow-y: auto;
+}
+.composer-wrap[data-home] [data-chat-composer-body] > :not(.composer-input-stack) {
+	flex: none;
 	padding-bottom: 8px;
+}
+@media (pointer: coarse) {
+	.composer-wrap[data-home] {
+		--box-send: 32px;
+		--frame-below-height: var(--frame-row-height);
+	}
+	.composer-wrap[data-home] .pal-composer-send-actions {
+		gap: 12px;
+	}
+	/* Send and Stop are reached over 44 as the other controls are. */
+	.composer-wrap[data-home] :is(.composer-send, .composer-stop) {
+		position: relative;
+	}
+	.composer-wrap[data-home] :is(.composer-send, .composer-stop)::after {
+		content: "";
+		position: absolute;
+		inset: -6px;
+	}
 }
 
 /* Within the 150ms close, the intact label fades first, then its space closes. */

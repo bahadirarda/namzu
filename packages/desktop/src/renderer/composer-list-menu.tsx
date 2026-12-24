@@ -148,11 +148,11 @@ export function placeListMenu(input: {
 	const under = input.topEdge === undefined ? 0 : window.innerHeight - input.topEdge - 8
 	// 44 is the top bar and the margin under it.
 	if (input.topEdge !== undefined && under > input.bottomEdge - 44)
-		return { left, width, top: input.topEdge, maxHeight: Math.max(96, Math.min(384, under)) }
+		return { left, width, top: input.topEdge, maxHeight: Math.max(0, Math.min(384, under)) }
 	return {
 		left,
 		width,
 		bottom: Math.max(0, window.innerHeight - input.bottomEdge),
-		maxHeight: Math.max(96, Math.min(384, input.bottomEdge - 16)),
+		maxHeight: Math.max(0, Math.min(384, input.bottomEdge - 16)),
 	}
 }
