@@ -24,8 +24,9 @@ test("the conversation worked in last leads its project's list and stays while i
 		await launch(world);
 		const w = world;
 		await openProject(w);
-		for (const [index, title] of TITLES.entries()) {
-			if (index > 0) await w.page.getByRole("button", { name: "New conversation tab" }).click();
+		for (const title of TITLES) {
+			// A new conversation for each, the first too: the project's own chat has no row of its own.
+			await w.page.getByRole("button", { name: "New conversation tab" }).click();
 			await send(w, title);
 			await expect(w.page.getByText("Plain reply.").last()).toBeVisible({ timeout: T });
 			// Distinct saved times: the order is by the second.
@@ -46,7 +47,7 @@ test("the conversation worked in last leads its project's list and stays while i
 		}
 		// Streaming does not move it.
 		w.model.release("go");
-		await expect(w.page.getByText("First answered.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("First answered.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		assert.deepEqual(await order(), ["first chat", "third chat", "second chat"]);
 		if (SHOTS) await w.page.screenshot({ path: join(SHOTS, "recent-first-done.png") });
