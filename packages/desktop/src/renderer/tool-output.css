@@ -408,7 +408,7 @@
 .normal-transcript .tool-group-entries[data-card] .shell-cell[data-structured] {
 	margin: 0 12px 8px;
 	border: 0;
-	border-radius: 8px;
+	border-radius: var(--radius-control);
 	background: var(--muted);
 }
 .normal-transcript .tool-group-entries[data-card] .tool-card {
