@@ -355,11 +355,13 @@ export class ControlBarVoiceController {
 
 	private async finishMuted(run: CaptureRun): Promise<void> {
 		run.rest = undefined
+		const { generation } = run
 		// The host alone knows of typing and clicks that are still going out.
 		const rested = (await this.api.voiceAtRest?.().catch(() => false)) ?? true
 		// Unmuted, ended or stirred while it answered.
 		if (this.current !== run || !run.muted || !this.idle || run.rest !== undefined) return
-		if (!rested) return this.rest(run)
+		// An answer about a session that was lost since says nothing of the one that takes over.
+		if (!rested || run.generation !== generation) return this.rest(run)
 		this.end('endDone')
 	}
 
@@ -1614,6 +1616,8 @@ export class ControlBarVoiceController {
 			// Chosen anew while it opened.
 			if (microphone !== this.callbacks.microphone) this.followMicrophone()
 		} catch (error) {
+			// A first connection given up for a successor fails as it is closed: the successor goes on.
+			if (run.generation) return
 			this.fail(
 				run,
 				plan

@@ -621,6 +621,22 @@ describe('live click results', () => {
 		return { ...f, selected, pc, receive, commands }
 	}
 
+	it('sends the answer to a task command also before the peer is ready', async () => {
+		const { peer, commands, channel } = await connected()
+		Object.assign(peer, { ready: false })
+		commands({
+			op: 'ready',
+			command_id: 'task-1',
+			command: { type: 'computer.task.activate', task_id: 1 },
+		})
+		peer.clickResult({ ...result, commandId: 'task-1', status: 'succeeded', held: [] })
+		expect(results(channel)).toHaveLength(1)
+		expect(results(channel)[0].results[0]).toMatchObject({
+			command_id: 'task-1',
+			status: 'succeeded',
+		})
+	})
+
 	it('sends the answer to a memory update on its own session, also before it is ready', async () => {
 		const answer = {
 			type: 'memory.updated' as const,

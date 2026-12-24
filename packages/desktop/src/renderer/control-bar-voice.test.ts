@@ -373,6 +373,29 @@ describe('optional hands-free mode', () => {
 		voice.cancel()
 	})
 
+	it('goes on with the successor when the first connection fails as it is given up', async () => {
+		vi.useFakeTimers()
+		let drop!: (error: Error) => void
+		const first = new Promise<void>((_, reject) => {
+			drop = reject
+		})
+		const start = vi
+			.spyOn(PlanVoicePeer.prototype, 'start')
+			.mockReturnValueOnce(first)
+			.mockResolvedValue(undefined)
+		const { api, voice, callbacks } = setup(true)
+		const starting = voice.toggle(true)
+		await vi.advanceTimersByTimeAsync(0)
+		api.onScreenVoiceLost.mock.calls[0]?.[0](true)
+		drop(new Error('Voice input stopped.'))
+		await starting
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(start).toHaveBeenCalledTimes(2)
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		voice.cancel()
+	})
+
 	it('starts over a session that ended for its history before it had listened', async () => {
 		vi.useFakeTimers()
 		const start = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
