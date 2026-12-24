@@ -148,6 +148,8 @@ flow("up in an empty composer edits the newest waiting message in place, keeping
 
 flow("a message stops waiting when the model receives it, and then is a normal message", async (w) => {
 	await steer(w, "ikinci-mesaj");
+	// The steered message has its row before the next is typed; Tab queues only once it is on its way no more.
+	await expect(rows(w)).toHaveCount(1);
 	await hold(w, "ucuncu-mesaj");
 	await expect(rows(w)).toHaveCount(2);
 	await shot(w, "pending-before-delivery");
