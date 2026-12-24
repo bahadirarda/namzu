@@ -1518,6 +1518,8 @@ export class Operator {
 	 */
 	private readonly scheduledSessions = new Set<string>()
 	private readonly projects = new Map<string, Project>()
+	/** Projects the person removed in this run: a window may still ask about one as it goes. */
+	private readonly removedProjects = new Set<string>()
 	private readonly removingProjects = new Set<string>()
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
 	/** Folders a rename just moved: their next connection trusts them, as the creation did. */
@@ -6866,7 +6868,11 @@ export class Operator {
 		if (this.removingProjects.has(projectId))
 			throw new ExpectedHostAnswer('This project is already being removed.')
 		const project = this.projects.get(projectId)
-		if (!project && this.missingProjects.has(projectId)) return this.forgetMissingProject(projectId)
+		if (!project && this.missingProjects.has(projectId)) {
+			const forgotten = await this.forgetMissingProject(projectId)
+			this.removedProjects.add(projectId)
+			return forgotten
+		}
 		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		const { view } = project
 		if (view.palId) throw new Error('A Pal’s workspace is removed by deleting the Pal.')
@@ -6948,6 +6954,7 @@ export class Operator {
 			assertIdle()
 			// Leave the map first so the connection's own close is not reported as a failure.
 			this.projects.delete(projectId)
+			this.removedProjects.add(projectId)
 			this.noteThreadWork(projectId, 0)
 			this.forgetFolderRecord(view.path)
 			this.undoRetries.drop(projectId)
@@ -13788,8 +13795,12 @@ export class Operator {
 			projectOwner.projectId !== NO_PROJECT_DRAFT &&
 			!this.projects.has(projectOwner.projectId) &&
 			!this.unconnectedProject(projectOwner.projectId)
-		)
+		) {
+			// A read the window sent as the project went is refused without being logged as a fault.
+			if (this.removedProjects.has(projectOwner.projectId))
+				throw new ExpectedHostAnswer('Unknown project.')
 			throw new Error('Unknown project.')
+		}
 		let owner = this.projectDrafts.get(ownerId)
 		if (!owner) {
 			owner = { draft: '' }
