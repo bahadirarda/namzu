@@ -157,6 +157,13 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		id: 'ui.sessionPanel.overviewShown',
+		scope: 'app',
+		match: { exact: 'namzu.overview-panel-shown' },
+		maxBytes: 8 * KIB,
+		restore: 'always',
+	},
+	{
 		id: 'ui.panes',
 		scope: 'window',
 		match: { prefix: 'namzu.panes.1.' },

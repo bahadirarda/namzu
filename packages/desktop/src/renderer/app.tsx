@@ -509,7 +509,12 @@ import { resultRows } from './scheduled-results-model.js'
 import { useScheduledResults } from './scheduled-results.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
-import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
+import {
+	markOverviewPanelShown,
+	overviewPanelWasShown,
+	readSessionPanelOpen,
+	writeSessionPanelOpen,
+} from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
@@ -1722,12 +1727,11 @@ export function App({
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
 	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
 	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
-	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
-		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		if (!overviewHere || !sessionId || overviewPanelWasShown(viewState, sessionId)) return
 		const workspace = document.querySelector('.workspace')?.clientWidth
 		if (!overviewPanelFits(workspace || window.innerWidth)) return
-		panelShownFor.current.add(sessionId)
+		markOverviewPanelShown(viewState, sessionId)
 		setSessionPanelOpen(true)
 	}, [overviewHere, sessionId, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)

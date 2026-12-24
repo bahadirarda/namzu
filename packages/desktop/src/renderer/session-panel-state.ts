@@ -23,3 +23,37 @@ export function writeSessionPanelOpen(
 		// A blocked store only means the choice is not remembered.
 	}
 }
+
+// The project chats whose panel has been opened for them once. It is opened for each only the first time,
+// so a panel the person closed stays closed, also after a restart.
+const SHOWN_KEY = 'namzu.overview-panel-shown'
+// The oldest are forgotten first; a forgotten one has its panel opened once more.
+const SHOWN_LIMIT = 100
+
+function shownFor(storage: Pick<Storage, 'getItem'> | undefined): string[] {
+	try {
+		const kept: unknown = JSON.parse(storage?.getItem(SHOWN_KEY) ?? '[]')
+		return Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : []
+	} catch {
+		return []
+	}
+}
+
+export function overviewPanelWasShown(
+	storage: Pick<Storage, 'getItem'> | undefined,
+	sessionId: string,
+): boolean {
+	return shownFor(storage).includes(sessionId)
+}
+
+export function markOverviewPanelShown(
+	storage: Pick<Storage, 'getItem' | 'setItem'> | undefined,
+	sessionId: string,
+): void {
+	const next = [...shownFor(storage).filter((id) => id !== sessionId), sessionId]
+	try {
+		storage?.setItem(SHOWN_KEY, JSON.stringify(next.slice(-SHOWN_LIMIT)))
+	} catch {
+		// A blocked store only means the panel opens again after a restart.
+	}
+}
