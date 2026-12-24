@@ -4239,7 +4239,7 @@ function AppBody({
 	 * before it has an abort controller. An interrupt or a conversation switch
 	 * takes the slot back by clearing this; the prompt then drops itself.
 	 */
-	const admissionRef = useRef<object | null>(null)
+	const admissionRef = useRef<{ readonly prompt: QueuedPrompt } | null>(null)
 	/** Identity of the turn allowed to notify when it settles. */
 	const activeTurnTokenRef = useRef<object | null>(null)
 	/** A tool can reserve a switch; only the owning turn's finalizer may publish it. */
@@ -4425,7 +4425,7 @@ function AppBody({
 		publishWorkflowRuns()
 		return source.subscribe(publishWorkflowRuns)
 	}, [publishWorkflowRuns, session])
-	const resetSubagentActivity = useCallback(() => {
+	const resetConversationActivity = useCallback(() => {
 		childMessageLifetimeRef.current.abort(new Error('The owning conversation changed.'))
 		childMessageLifetimeRef.current = new AbortController()
 		wakeLedgerRef.current.clearDirectChild()
@@ -4446,6 +4446,11 @@ function AppBody({
 		savedSubagentsTokenRef.current += 1
 		savedSubagentsRef.current = []
 		replaceSubagents([])
+		// Its plan, and the closing line that waited for its agents, are not the next one's either.
+		tasksRef.current = []
+		setTasks([])
+		closingWaitRef.current = null
+		setClosingWaitVersion((version) => version + 1)
 	}, [replaceSubagents, session, setAgentSurface])
 	// Source of truth for in-flight tools (the event loop runs across renders, so
 	// a ref avoids stale state); `activeTools` mirrors it for rendering.
@@ -8473,6 +8478,40 @@ function AppBody({
 		}
 	}, [finalizeMessage, flushStream])
 
+	/**
+	 * Takes off the screen what a reply shows only while it runs: the text still streaming, the open
+	 * counted line, the running calls, the token count, the wait notice, the reasoning line and the
+	 * compaction label. None of it outlives its reply, so a new reply and a continued one both come
+	 * through here when they begin, when they end and when they are stopped.
+	 */
+	const clearReplyLive = useCallback(() => {
+		closeLiveReply()
+		readSearchGroup.close()
+		clearActiveTools()
+		if (turnTokensTimer.current) clearTimeout(turnTokensTimer.current)
+		turnTokensTimer.current = undefined
+		turnTokensShownAt.current = 0
+		setTurnTokens(0)
+		providerWaitNoticeRef.current = null
+		setProviderWaitNotice(null)
+		setThinking(null)
+		setSummarising(false)
+	}, [clearActiveTools, closeLiveReply, readSearchGroup])
+
+	/** A message that did not go out, back in the box as it was typed. */
+	const returnToBox = useCallback((prompt: Extract<QueuedPrompt, { kind: 'human' }>) => {
+		composerDraftTokenRef.current += 1
+		setComposerDraft({
+			token: composerDraftTokenRef.current,
+			ahead: true,
+			text: prompt.recallText ?? prompt.text,
+			...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
+			...(prompt.triggers ? { triggers: prompt.triggers } : {}),
+			...(prompt.pasted ? { pasted: prompt.pasted } : {}),
+			...(prompt.words ? { words: true } : {}),
+		})
+	}, [])
+
 	/** Say that the opened conversation's last reply did not finish, and offer Enter for it. */
 	const offerUnfinishedReply = useCallback(
 		async (
@@ -10848,8 +10887,12 @@ function AppBody({
 			pausedTurnMayBeWaitingRef.current = false
 			const ac = new AbortController()
 			abortRef.current = ac
+			// As for a new reply: nothing else starts until this one's stream has unwound.
+			const turnToken = {}
+			unsettledTurnGenerationsRef.current.set(turnToken, generation)
 			replyCutOffRef.current = false
 			movedAsideRef.current.clear()
+			clearReplyLive()
 			setState('thinking')
 			discardThinking()
 			const st: StreamState = {
@@ -10964,7 +11007,8 @@ function AppBody({
 							}),
 				})) {
 					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
-					if (stillHere()) applyEventRef.current?.(event, st)
+					// Stopped: what still arrives is not drawn, as for a new reply.
+					if (stillHere() && !ac.signal.aborted) applyEventRef.current?.(event, st)
 				}
 				if (stillHere()) {
 					flushStream(st)
@@ -11000,7 +11044,16 @@ function AppBody({
 				// A reply that started since owns the screen.
 				const replaced = abortRef.current !== null && abortRef.current !== ac
 				if (abortRef.current === ac) abortRef.current = null
-				if (stillHere() && !replaced) setState('idle')
+				unsettledTurnGenerationsRef.current.delete(turnToken)
+				setQueueSettleVersion((version) => version + 1)
+				if (stillHere() && !replaced) {
+					permissionAsksRef.current?.closeOwn({
+						kind: 'reject',
+						feedback: 'The owning turn ended.',
+					})
+					clearReplyLive()
+					setState('idle')
+				}
 				// A scheduled run answered here records its end in its job now —
 				// completed, failed or cancelled — not at a scheduler's next tick,
 				// which may never come. One that parked again stays waiting.
@@ -11012,6 +11065,7 @@ function AppBody({
 		[
 			activeSkills,
 			advanceQueueContinuation,
+			clearReplyLive,
 			detected,
 			discardThinking,
 			finalizeMessage,
@@ -11707,7 +11761,18 @@ function AppBody({
 				// the slot back is the whole interrupt. It drops itself when its
 				// await returns.
 				if (admissionRef.current) {
+					const stopped = admissionRef.current.prompt
 					admissionRef.current = null
+					// Nothing of it was sent or drawn: a message the person stops goes back to the box.
+					const box = boxContentRef.current.text
+					if (
+						recoverInput &&
+						isRecallableHumanPrompt(stopped) &&
+						!composerShellRef.current &&
+						!box.startsWith('!') &&
+						parseSlash(box) === null
+					)
+						returnToBox(stopped)
 					const activeSessionId = scopeRef.current?.sessionId
 					if (activeSessionId) goalActivation.disarm(activeSessionId)
 					wakeGoalDriver()
@@ -11754,17 +11819,17 @@ function AppBody({
 				// What still waits stays visible but does not start on a cancelled answer.
 				setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
 			} else discardQueued()
-			clearActiveTools()
-			setSummarising(false)
+			clearReplyLive()
 			setState('idle')
 			return true
 		},
 		[
 			cancelPendingModelSwitch,
-			clearActiveTools,
+			clearReplyLive,
 			discardQueued,
 			goalActivation,
 			replaceQueued,
+			returnToBox,
 			setQueuePause,
 			stopMovedAsideCommands,
 			wakeGoalDriver,
@@ -12014,7 +12079,7 @@ function AppBody({
 			pausedTurnMayBeWaitingRef.current = false
 			autoResumeAttemptRef.current = 0
 			selfMendingPauseRowRef.current.forget()
-			resetSubagentActivity()
+			resetConversationActivity()
 			session?.resetTaskStore?.()
 			activeTurnTokenRef.current = null
 			// The rows the live region still holds are printed before the screen is cleared, as /clear does.
@@ -12172,7 +12237,7 @@ function AppBody({
 			detected,
 			offerUnfinishedReply,
 			appLifetime.signal,
-			resetSubagentActivity,
+			resetConversationActivity,
 			session,
 			resetTranscript,
 			fullscreenOn,
@@ -12359,7 +12424,7 @@ function AppBody({
 				pausedTurnMayBeWaitingRef.current = false
 				autoResumeAttemptRef.current = 0
 				selfMendingPauseRowRef.current.forget()
-				resetSubagentActivity()
+				resetConversationActivity()
 				session?.resetTaskStore?.()
 				activeTurnTokenRef.current = null
 				modelHistoryRef.current = []
@@ -12477,7 +12542,7 @@ function AppBody({
 			hasUnsettledTurn,
 			hydrateSession,
 			detected,
-			resetSubagentActivity,
+			resetConversationActivity,
 			session,
 			resetTranscript,
 			printLiveRowsBeforeClear,
@@ -13652,7 +13717,7 @@ function AppBody({
 				resetTranscript()
 				setMessages((previous) => previous.filter((message) => !message.sourceDelivery))
 				sourceDeliveryPollRef.current()
-				resetSubagentActivity()
+				resetConversationActivity()
 				void hydrateSavedChildren()
 				session?.resetTaskStore?.()
 				goalActivation.clear()
@@ -13675,7 +13740,7 @@ function AppBody({
 			pushMessage,
 			hydrateSavedChildren,
 			resetTranscript,
-			resetSubagentActivity,
+			resetConversationActivity,
 			session,
 			wakeGoalDriver,
 			pushSystem,
@@ -13846,7 +13911,7 @@ function AppBody({
 				setHandoffPark(null)
 				autoResumeAttemptRef.current = 0
 				selfMendingPauseRowRef.current.forget()
-				resetSubagentActivity()
+				resetConversationActivity()
 				session?.resetTaskStore?.()
 				activeTurnTokenRef.current = null
 				goalActivation.clear()
@@ -13904,7 +13969,7 @@ function AppBody({
 			pushMessage,
 			cancelPendingModelSwitch,
 			hydrateSavedChildren,
-			resetSubagentActivity,
+			resetConversationActivity,
 			session,
 			printLiveRowsBeforeClear,
 			resetTranscript,
@@ -15618,7 +15683,7 @@ function AppBody({
 			// Both awaits below can span an interrupt, a `/clear` or a `/resume`,
 			// and neither has an abort controller yet for them to cancel. The
 			// token is what they take back instead.
-			const admission = {}
+			const admission = { prompt }
 			admissionRef.current = admission
 			let durableScope: SessionScope | undefined
 			try {
@@ -15702,12 +15767,14 @@ function AppBody({
 			// the boundary. Whoever took the slot back already freed it and said
 			// so, and a turn of the new conversation may hold it now; this prompt
 			// is dropped rather than begun under that conversation.
+			// Held until the message's files and server resources are read below, so that stays
+			// something Esc can stop.
 			if (admissionRef.current !== admission) return
-			admissionRef.current = null
 			if (
 				prompt.kind === 'peer' &&
 				!peersRef.current?.takeExact(prompt.generation, prompt.mail.id)
 			) {
+				admissionRef.current = null
 				setState('idle')
 				return
 			}
@@ -15727,6 +15794,7 @@ function AppBody({
 				// and is not here.
 				const monitorNotice = session?.monitors?.take()
 				if (ended.length === 0 && jobLines.length === 0 && !monitorNotice?.text) {
+					admissionRef.current = null
 					setState('idle')
 					return
 				}
@@ -15770,12 +15838,15 @@ function AppBody({
 					? await attachMentionedResources(
 							filesExpanded,
 							blankRanges(text, prompt.kind === 'human' ? prompt.pasted : undefined),
+							// A message stopped while an earlier one was read asks for and reads no more.
 							(server, uri) =>
-								session.mcpResources?.read(server, uri, appLifetime.signal, (request) =>
-									conversationGenRef.current === mcpGeneration
-										? onPermission(request)
-										: Promise.resolve({ kind: 'reject' as const }),
-								) ?? Promise.resolve(null),
+								(admissionRef.current === admission
+									? session.mcpResources?.read(server, uri, appLifetime.signal, (request) =>
+											conversationGenRef.current === mcpGeneration
+												? onPermission(request)
+												: Promise.resolve({ kind: 'reject' as const }),
+										)
+									: undefined) ?? Promise.resolve(null),
 						)
 					: filesExpanded
 			// Pictures and PDFs named with `@` go with the message itself. The prompt keeps
@@ -15788,7 +15859,13 @@ function AppBody({
 				const added = mentioned.attachments.filter((file) => 'data' in file && !held.has(file.data))
 				if (added.length > 0) attachments = [...(attachments ?? []), ...added]
 			}
-			if (conversationGenRef.current !== mcpGeneration || appLifetime.signal.aborted) return
+			// Stopped while they were read: nothing of it was sent.
+			if (admissionRef.current !== admission) return
+			admissionRef.current = null
+			if (conversationGenRef.current !== mcpGeneration || appLifetime.signal.aborted) {
+				setState('idle')
+				return
+			}
 			const { sendText, attached, inlined } = expanded
 			const historyBeforeTurn = modelHistoryRef.current
 			// File contents are not the operator's words. They travel as their own
@@ -15964,10 +16041,7 @@ function AppBody({
 			tasksRef.current = []
 			// The model interleaves text → tool → text across iterations; `applyEvent`
 			// renders each one in order.
-			if (turnTokensTimer.current) clearTimeout(turnTokensTimer.current)
-			turnTokensTimer.current = undefined
-			setTurnTokens(0)
-			turnTokensShownAt.current = 0
+			clearReplyLive()
 			discardThinking()
 			const st: StreamState = {
 				assistantId: null,
@@ -16714,16 +16788,7 @@ function AppBody({
 					if (unsent && isRecallableHumanPrompt(prompt)) {
 						const box = boxContentRef.current.text
 						if (!composerShellRef.current && !box.startsWith('!') && parseSlash(box) === null) {
-							composerDraftTokenRef.current += 1
-							setComposerDraft({
-								token: composerDraftTokenRef.current,
-								ahead: true,
-								text: prompt.recallText ?? prompt.text,
-								...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
-								...(prompt.triggers ? { triggers: prompt.triggers } : {}),
-								...(prompt.pasted ? { pasted: prompt.pasted } : {}),
-								...(prompt.words ? { words: true } : {}),
-							})
+							returnToBox(prompt)
 							pushSystem('notice', 'Your message was not sent. It is back in the box.')
 						} else pushSystem('notice', 'Your message was not sent. Up brings it back.')
 					}
@@ -16750,7 +16815,7 @@ function AppBody({
 						writeTaskBlock(st, null, tasksRef.current)
 						st.planChanged = undefined
 					}
-					clearActiveTools()
+					clearReplyLive()
 					setState('idle')
 					// The turn is over whether or not it is announced: from here a minute of
 					// quiet is what the idle notice measures.
@@ -16885,6 +16950,7 @@ function AppBody({
 			activeSkills,
 			appLifetime.signal,
 			applyEvent,
+			clearReplyLive,
 			askPlanApproval,
 			cancelPendingModelSwitch,
 			clearActiveTools,
@@ -23916,9 +23982,9 @@ function AppBody({
 			if (
 				key.escape &&
 				!vimOwnsEscapeRef.current &&
-				(shellRun || abortRef.current || pendingModelSwitchRef.current)
+				(shellRun || abortRef.current || admissionRef.current || pendingModelSwitchRef.current)
 			) {
-				if (!abortRef.current && !pendingModelSwitchRef.current) {
+				if (!abortRef.current && !admissionRef.current && !pendingModelSwitchRef.current) {
 					// A menu, a search or shell mode in the box takes this Esc first. Otherwise
 					// the command stops; its row says so and no turn follows.
 					if (!composerTakesEscapeRef.current) shellRun?.abort()
@@ -23927,7 +23993,9 @@ function AppBody({
 				// Messages are not joined onto a `/` or `!` line being typed: then they
 				// stay in the waiting list, held.
 				const box = boxContentRef.current.text
+				// A reply not begun yet gives its own message back; what waits behind it stays held.
 				const recalled =
+					!admissionRef.current &&
 					!composerShell &&
 					!box.startsWith('!') &&
 					parseSlash(box) === null &&
