@@ -1,5 +1,9 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import type { BrowserPaneRequest, BrowserPaneState } from '../shared/browser-pane.js'
+import type {
+	BrowserPageError,
+	BrowserPaneRequest,
+	BrowserPaneState,
+} from '../shared/browser-pane.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
@@ -200,6 +204,51 @@ export function agentStatusWords(tab: {
 }): string {
 	if (tab.control === 'person') return 'You have control'
 	return tab.working ? 'Namzu is using this tab · working' : 'Namzu is using this tab'
+}
+
+/**
+ * What a tab with no page says instead: what happened, the host unless the first line names it,
+ * and what to do about it.
+ */
+export function pageErrorWords(error: Pick<BrowserPageError, 'kind' | 'host'>): {
+	title: string
+	host?: string
+	hint?: string
+} {
+	const { kind, host } = error
+	if (kind === 'not-found')
+		return { title: `Can’t find ${host}`, hint: 'Check the address and your connection.' }
+	if (kind === 'offline')
+		return { title: 'You’re offline', hint: 'Check your connection, then reload.' }
+	if (kind === 'no-server')
+		return { title: `Nothing is running at ${host}`, hint: 'Start your dev server, then reload.' }
+	if (kind === 'crash') return { title: 'This page crashed', host, hint: 'Reload to try again.' }
+	if (kind === 'empty') return { title: 'The server sent an empty page' }
+	return { title: 'This site can’t be reached', host }
+}
+
+/** The card in place of a page that did not load or has crashed. There is no way past it but reload. */
+function PageError({
+	error,
+	loading,
+	onReload,
+}: {
+	error: BrowserPageError
+	loading: boolean
+	onReload: () => void
+}) {
+	const words = pageErrorWords(error)
+	return (
+		<div className="browser-empty browser-error" data-testid="browser-error" data-kind={error.kind}>
+			<p className="browser-error-title">{words.title}</p>
+			{words.host && <p>{words.host}</p>}
+			{words.hint && <p>{words.hint}</p>}
+			{error.code && <p className="browser-error-code">{error.code}</p>}
+			<Button type="button" disabled={loading} onClick={onReload}>
+				Reload
+			</Button>
+		</div>
+	)
 }
 
 /** The tabs in the Browser pane's header: the page titles and a plus. */
@@ -465,7 +514,14 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 						<img className="browser-still" src={state.still} alt="" draggable={false} />
 					)}
 				</div>
-				{tab?.dormant && (
+				{tab?.error && (
+					<PageError
+						error={tab.error}
+						loading={tab.loading}
+						onReload={() => act?.({ kind: 'reload' })}
+					/>
+				)}
+				{tab?.dormant && !tab.error && (
 					<div className="browser-empty">
 						<Button type="button" onClick={() => act?.({ kind: 'select', tabId: tab.id })}>
 							Load page

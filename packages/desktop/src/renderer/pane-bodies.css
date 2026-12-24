@@ -171,6 +171,18 @@
 .browser-empty p {
 	margin: 0;
 }
+/* A host name can be long with no place to break. */
+.browser-error p {
+	max-width: min(100%, 440px);
+	overflow-wrap: anywhere;
+}
+.browser-error-title {
+	color: var(--foreground);
+	font-weight: 600;
+}
+.browser-error-code {
+	font-size: var(--text-caption);
+}
 
 /* The mark of a tab Namzu opened: a small dot; it breathes while a call is on the page. */
 .agent-mark {

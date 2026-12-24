@@ -427,6 +427,48 @@ it('gives every page the engine’s PDF viewer, with the page still shut away fr
 	})
 })
 
+describe('a page that did not load or has crashed', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	function open() {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:3000/' })
+		pane.host.handle('a', { kind: 'place', bounds })
+		const tab = () => pane.host.handle('a', { kind: 'state' }).tabs[0]
+		return { pane, tab }
+	}
+
+	it('says why, and says nothing once a page loads', () => {
+		const { tab } = open()
+		for (const [code, name, url, kind, host] of [
+			[-102, 'ERR_CONNECTION_REFUSED', 'http://localhost:3000/', 'no-server', 'localhost:3000'],
+			[-102, 'ERR_CONNECTION_REFUSED', 'https://example.test/', 'unreachable', 'example.test'],
+			[-105, 'ERR_NAME_NOT_RESOLVED', 'https://nothing.invalid/', 'not-found', 'nothing.invalid'],
+			[-106, 'ERR_INTERNET_DISCONNECTED', 'https://example.test/', 'offline', 'example.test'],
+			[-202, 'ERR_CERT_AUTHORITY_INVALID', 'https://example.test/', 'unreachable', 'example.test'],
+		] as const) {
+			pageDoes(1, 'did-fail-load', {}, code, name, url, true)
+			expect(tab()?.error).toEqual({ kind, host, code: name })
+			pageDoes(1, 'did-navigate', {}, url, 200)
+			expect(tab()?.error).toBeUndefined()
+		}
+	})
+
+	it('keeps quiet about a load that was called off, or one inside the page', () => {
+		const { tab } = open()
+		pageDoes(1, 'did-fail-load', {}, -3, 'ERR_ABORTED', 'http://localhost:3000/', true)
+		pageDoes(1, 'did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://a.test/', false)
+		expect(tab()?.error).toBeUndefined()
+	})
+
+	it('says a page crashed, and not one that ended cleanly', () => {
+		const { tab } = open()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'clean-exit' })
+		expect(tab()?.error).toBeUndefined()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'crashed' })
+		expect(tab()?.error?.kind).toBe('crash')
+	})
+})
+
 describe('a page with unsaved changes', () => {
 	const bounds = { x: 0, y: 0, width: 400, height: 300 }
 	/** Whether the page was let go, when it asked to stay. */

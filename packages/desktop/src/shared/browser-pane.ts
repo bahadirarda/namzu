@@ -50,6 +50,15 @@ export function tabTakesPageSize(tab: {
 	return tabTakesViewSize(tab) || tab.control === 'person'
 }
 
+/** Why a tab has no page to show: it did not load, came back empty, or its process ended. */
+export interface BrowserPageError {
+	kind: 'unreachable' | 'not-found' | 'offline' | 'no-server' | 'empty' | 'crash'
+	/** The host of the address, or the path of a file. */
+	host: string
+	/** Chromium's name for the failure, or the HTTP status of an empty page. */
+	code?: string
+}
+
 export interface BrowserTabView {
 	id: string
 	/** The page's title, or its address while it has none. */
@@ -75,6 +84,8 @@ export interface BrowserTabView {
 	device?: BrowserDevice
 	/** While something is looked for: the words, how many places hold them and which one is shown. */
 	found?: { text: string; count: number; at: number }
+	/** Set while the tab has no page to show; gone as soon as one loads. */
+	error?: BrowserPageError
 }
 
 export interface BrowserPaneState {

@@ -11,6 +11,7 @@ import {
 	BROWSER_ZOOM_STEPS,
 	type BrowserBounds,
 	type BrowserDevice,
+	type BrowserPageError,
 	type BrowserPaneRequest,
 	type BrowserPaneState,
 	type BrowserTabControl,
@@ -34,6 +35,7 @@ import {
 	type SiteRules,
 	addressText,
 	fileAllowed,
+	isThisComputer,
 	resolveAddress,
 	restorableAddress,
 	siteAllowed,
@@ -97,6 +99,8 @@ interface Tab {
 	unsized?: Rectangle
 	/** What the person is looking for in the page, and where the search stands. */
 	find?: { text: string; count: number; at: number }
+	/** Why there is no page: the pane draws this and keeps the view off the screen. */
+	error?: BrowserPageError
 }
 /** Whether `next` is no looser than `current`: every deny kept, and an allow list only narrower. */
 export function siteRulesTighten(current: SiteRules, next: SiteRules): boolean {
@@ -186,6 +190,29 @@ export function pageUserAgent(userAgent: string): string {
 		'$1$2$3',
 	)
 }
+
+/** The host a failed page is of; a file has none, so its path stands for it. */
+function hostOf(url: string): string {
+	try {
+		return new URL(url).host || addressText(url)
+	} catch {
+		return url
+	}
+}
+
+/** What a failed load is, from Chromium's error number. */
+function failureKind(code: number, url: string): BrowserPageError['kind'] {
+	if (code === -105) return 'not-found'
+	if (code === -106) return 'offline'
+	// Refused by this computer: the server somebody is working on is not running.
+	if (code === -102 && URL.canParse(url) && isThisComputer(new URL(url).hostname))
+		return 'no-server'
+	return 'unreachable'
+}
+
+/** Read in a world of its own, which the page's scripts cannot change. */
+const EMPTY_PAGE = '!document.head?.hasChildNodes() && !document.body?.hasChildNodes()'
+const PANE_WORLD = 1001
 
 interface Browser {
 	tabs: Tab[]
@@ -454,6 +481,7 @@ export class BrowserPaneHost {
 					...zoomOf(contents),
 					...(tab.device ? { device: tab.device } : {}),
 					...(tab.find ? { found: { ...tab.find } } : {}),
+					...(tab.error ? { error: { ...tab.error } } : {}),
 					...(tab.owner === 'agent'
 						? { control: tab.control, ...(tab.working ? { working: true } : {}) }
 						: {}),
@@ -538,14 +566,50 @@ export class BrowserPaneHost {
 			tab.find = { ...tab.find, count: result.matches, at: result.activeMatchOrdinal }
 			changed()
 		})
-		contents.on('did-navigate', () => {
+		// Counts what was committed or failed, so a late answer about one page does not land on the next.
+		let commits = 0
+		let status = 0
+		contents.on('did-navigate', (_event, _url, code) => {
+			commits++
+			status = code
 			if (tab.restored?.url !== contents.getURL()) tab.title = ''
 			tab.restored = undefined
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
 			this.emulate(tab)
+			if (tab.error) {
+				tab.error = undefined
+				this.refreshPlacement(sessionId)
+			}
 			save()
 		})
 		contents.on('did-navigate-in-page', save)
+		contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+			// -3 is a load that was called off: another address, a download, staying on the page.
+			if (!isMainFrame || code === -3) return
+			commits++
+			status = 0
+			// The title is still the previous page's: the address says what this tab is now.
+			tab.title = ''
+			this.fail(sessionId, tab, {
+				kind: failureKind(code, url),
+				host: hostOf(url),
+				code: description,
+			})
+			save()
+		})
+		// An error status with nothing in the page would show as a blank rectangle.
+		contents.on('did-finish-load', () => {
+			if (status < 400) return
+			const asked = commits
+			const code = `HTTP ${status}`
+			void contents
+				.executeJavaScriptInIsolatedWorld(PANE_WORLD, [{ code: EMPTY_PAGE }])
+				.then((empty) => {
+					if (empty !== true || asked !== commits || contents.isDestroyed()) return
+					this.fail(sessionId, tab, { kind: 'empty', host: hostOf(contents.getURL()), code })
+				})
+				.catch(() => undefined)
+		})
 		// preventDefault here means leave: the page's own wish to stay is set aside.
 		contents.on('will-prevent-unload', (event) => {
 			if (this.mayLeave(sessionId, tab)) event.preventDefault()
@@ -600,10 +664,20 @@ export class BrowserPaneHost {
 			})
 			return { action: 'allow', createWindow: () => popup.view.webContents }
 		})
-		contents.on('render-process-gone', () => {
+		contents.on('render-process-gone', (_event, details) => {
 			tab.loading = false
-			changed()
+			if (details?.reason === 'clean-exit') return changed()
+			commits++
+			status = 0
+			this.fail(sessionId, tab, { kind: 'crash', host: hostOf(tabUrl(tab)) })
 		})
+	}
+
+	private fail(sessionId: string, tab: Tab, error: BrowserPageError): void {
+		if (!this.browsers.get(sessionId)?.tabs.includes(tab)) return
+		tab.error = error
+		this.refreshPlacement(sessionId)
+		this.emit(sessionId)
 	}
 
 	/**
@@ -785,7 +859,14 @@ export class BrowserPaneHost {
 		if (stale) this.browser(sessionId).still = undefined
 		this.placed = bounds ? { sessionId, bounds } : undefined
 		const tab = this.activeTab(sessionId)
-		if (!bounds || !tab || tab.restored?.dormant || bounds.width < 2 || bounds.height < 2) {
+		if (
+			!bounds ||
+			!tab ||
+			tab.restored?.dormant ||
+			tab.error ||
+			bounds.width < 2 ||
+			bounds.height < 2
+		) {
 			this.detach()
 			return
 		}
