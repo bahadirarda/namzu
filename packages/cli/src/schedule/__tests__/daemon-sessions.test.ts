@@ -176,6 +176,47 @@ describe('a parked scheduled run', () => {
 	})
 })
 
+describe('a parked run with no time set for it', () => {
+	it('is declined at the job’s next time, and that time runs once', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		vi.setSystemTime(clock)
+		const marker = join(sb.project, 'marker')
+		const job = confirmedJob(
+			sb,
+			{ when: 'every 1m', permissions: { preset: 'edit-in-folder' } },
+			new Date(clock),
+		)
+		responses.push(() => completion({ name: 'bash', input: { command: `touch ${marker}` } }))
+		const d = daemon()
+		await d.claimOwnership()
+		pass(60_000)
+		await d.tick()
+		await runsDone(d)
+		const parked = readState(sb.paths, job.id).activeRun
+		expect(parked?.status).toBe('awaiting-approval')
+
+		// A minute on, far short of the two hours a wait lasts by itself.
+		pass(60_000)
+		await d.tick()
+		await runsDone(d)
+		await d.tick()
+		await runsDone(d)
+
+		const runs = foldHistory(readHistory(sb.paths, job.id)).filter((r) => r.kind === 'run')
+		expect(runs.find((r) => r.runId === parked?.runId)).toMatchObject({
+			status: 'completed',
+			sessionId: parked?.sessionId,
+		})
+		expect(runs.filter((r) => r.runId !== parked?.runId)).toMatchObject([{ status: 'completed' }])
+		expect(existsSync(marker)).toBe(false)
+		expect(
+			readHistory(sb.paths, job.id).some(
+				(r) => r.kind === 'skip' && r.reason === 'previous-run-awaiting-approval',
+			),
+		).toBe(false)
+	})
+})
+
 describe('retention', () => {
 	it('archives completed runs beyond the newest keepSessions, never parked or failed ones', async () => {
 		const job = confirmedJob(sb, { keepSessions: 20 })

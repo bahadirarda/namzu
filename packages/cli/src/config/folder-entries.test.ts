@@ -23,12 +23,12 @@ function folder(command = 'echo one') {
 	const cwd = join(root, 'project')
 	mkdirSync(home)
 	mkdirSync(cwd)
-	const write = (hook: string) =>
+	const write = (hook: string, script = 'tickets.js') =>
 		writeFileSync(
 			join(cwd, 'namzu.config.json'),
 			JSON.stringify({
 				hooks: { turn_end: [{ command: hook }] },
-				mcpServers: { tickets: { command: 'node', args: ['tickets.js'] } },
+				mcpServers: { tickets: { command: 'node', args: [script] } },
 			}),
 		)
 	write(command)
@@ -61,6 +61,17 @@ it('runs what was approved, and asks again about an entry that reads differently
 	expect(hookCommands(options)).toEqual([])
 	// The server reads as it did, so its yes still holds.
 	expect(Object.keys(loadConfig(options).mcpServers ?? {})).toEqual(['tickets'])
+})
+
+it('asks again about a server that runs something else under the name that was approved', () => {
+	const options = approveFolder(folder())
+	options.write('echo one', 'other.js')
+
+	expect(loadConfig(options).mcpServers).toBeUndefined()
+	expect(readFolderEntries(options).map((entry) => [entry.kind, entry.state])).toEqual([
+		['hook', 'approved'],
+		['server', 'waiting'],
+	])
 })
 
 it('takes what a folder already trusted held as approved, once', () => {
