@@ -90,9 +90,9 @@ describe('the context breakdown', () => {
 	it('a name that wraps in a narrow panel grows its row, and a faded size keeps its reason', () => {
 		const narrow = css.slice(css.indexOf('@container (max-width: 308px)'))
 		expect(rule(narrow, '.context-panel-subrow').height).toBe('auto')
-		expect(rule(narrow, '.context-panel-row-server .context-panel-name')['-webkit-line-clamp']).toBe(
-			'2',
-		)
+		expect(
+			rule(narrow, '.context-panel-row-server .context-panel-name')['-webkit-line-clamp'],
+		).toBe('2')
 		expect(rule(css, '.context-panel-choices .menu-item[data-disabled]').opacity).toBe('1')
 		expect(rule(css, '.context-panel-setting-trigger').color).toBe('var(--foreground)')
 	})

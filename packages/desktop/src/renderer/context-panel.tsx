@@ -246,8 +246,7 @@ function SummariseAt({
 					value={selected}
 					onValueChange={(next) => {
 						const choice = setting.choices.find((item) => String(item.value) === next)
-						if (choice && next !== selected)
-							onPick(setting.provider, setting.model, choice.value)
+						if (choice && next !== selected) onPick(setting.provider, setting.model, choice.value)
 					}}
 				>
 					<SelectTrigger
@@ -551,8 +550,7 @@ export function ContextInline({
 	const route = source?.route
 	const setAutoCompact = source?.setAutoCompact
 	const model = useMemo(
-		() =>
-			read.report ? contextPanelModel({ report: read.report, compacting, route }) : undefined,
+		() => (read.report ? contextPanelModel({ report: read.report, compacting, route }) : undefined),
 		[read.report, compacting, route],
 	)
 	if (model)

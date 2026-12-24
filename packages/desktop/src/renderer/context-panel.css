@@ -206,7 +206,10 @@
 .context-panel-choices .menu-item[data-disabled] {
 	opacity: 1;
 }
-.context-panel-choices .menu-item[data-disabled] .context-panel-choice > :not(.context-panel-passed) {
+.context-panel-choices
+	.menu-item[data-disabled]
+	.context-panel-choice
+	> :not(.context-panel-passed) {
 	opacity: 0.45;
 }
 .context-panel-tag {

@@ -7,11 +7,7 @@ import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { gatherContext } from '../../integrations/sessions/context-gather.js'
 import { decideHeadlessTrust } from '../../permissions/headless-trust.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
-import {
-	buildContextReport,
-	createContextTracker,
-	readContextRequest,
-} from '../desktop-context.js'
+import { buildContextReport, createContextTracker, readContextRequest } from '../desktop-context.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
 
 describe('the context request', () => {
@@ -31,10 +27,7 @@ describe('the context request', () => {
 })
 
 describe('where summarising starts', () => {
-	const report = async (
-		used: number,
-		limits: Parameters<typeof buildContextReport>[0]['limits'],
-	) =>
+	const report = async (used: number, limits: Parameters<typeof buildContextReport>[0]['limits']) =>
 		buildContextReport({
 			sessionId: 's',
 			detail: 'summary',

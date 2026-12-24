@@ -190,14 +190,7 @@ describe('an auto-compact size beside the limit the provider reports', () => {
 
 	it('caps the size when the host also set the window itself', async () => {
 		const configured = async (tokens: number) => {
-			const { ctx, events } = context(
-				quietHistory(),
-				tokens,
-				'structured',
-				60_000,
-				100_000,
-				WINDOW,
-			)
+			const { ctx, events } = context(quietHistory(), tokens, 'structured', 60_000, 100_000, WINDOW)
 			await runCompactionCheck(ctx)
 			return events.includes('pre_compact')
 		}
