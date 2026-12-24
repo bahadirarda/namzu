@@ -413,7 +413,7 @@ function observeModelSchema(actions: readonly BrowserObserveActionName[]) {
 			show: {
 				type: 'boolean',
 				description:
-					'tabs select: true when the person should see this tab (they asked for the page to be opened or shown, or it pauses while hidden, such as a video). It is put in front of them where the browser can, and the result says whether it is. Leave it out for your own work.',
+					'tabs select: true when the person should see this tab (they asked for the page to be opened or shown, or it pauses while hidden, such as a video). It is put in front of them where the browser can; where it can tell, the result says whether they see it. Leave it out for your own work.',
 			},
 		},
 		required: ['action'],
