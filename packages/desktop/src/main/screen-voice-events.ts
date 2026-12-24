@@ -169,6 +169,16 @@ const HISTORY_ERRORS: ReadonlySet<string> = new Set([
 	'history_already_started',
 ])
 
+/** What the service can ask of the history this computer keeps. Neither is answered here: no picture
+ * or audio is kept, and no older item is held back from what is offered. */
+const MEMORY_REQUESTS: ReadonlySet<string> = new Set([
+	'memory.history.request',
+	'memory.attachment.request',
+])
+
+/** The most event types that are told apart in one session. */
+const MOST_NOTED_EVENTS = 16
+
 /** A service that takes no history in its session request says so with one of these. */
 const UNSUPPORTED_HISTORY: ReadonlySet<unknown> = new Set([
 	'Unsupported field in session.history.',
@@ -647,6 +657,8 @@ export class ScreenVoiceEvents {
 	history?: HistoryFailure
 	/** The event types not acted on that were already noted. */
 	private readonly noted = new Set<string>()
+	/** The service asked something of the history before the session was ready. */
+	private askedMemory = false
 	private nextBatch = 1
 	/** Every command id of the session, for as long as it lasts: none is ever run twice. `unknown` is a
 	 * command this host does not know, still streaming; `inspect` one the renderer answers; `answered`
@@ -1407,6 +1419,11 @@ export class ScreenVoiceEvents {
 		if (memoryUpdate(event)) return this.options.memory?.(event)
 		const lost = this.options.memory ? historyFailure(event) : undefined
 		if (lost) return this.historyLost(lost)
+		// Asked before the session is ready, it does not end it.
+		if (this.options.memory && this.phase === 'opening' && MEMORY_REQUESTS.has(event.type)) {
+			this.askedMemory = true
+			return this.noteUnknownEvent(event.type)
+		}
 		if (
 			endedBeforeReady.has(event.type) &&
 			(this.phase === 'opening' || !this.options.interrupted)
@@ -2870,13 +2887,21 @@ export class ScreenVoiceEvents {
 		} else if (state !== 'task' || id === this.active?.id) return false
 		if (op === 'ready') {
 			this.seen.set(id, 'reserved')
-			this.options.task(id, record(command) ? command.task_id : undefined)
+			this.options.task(id, record(command) ? command.task_id : undefined, named ?? '')
 		} else if (op === 'cancelled') this.seen.set(id, 'reserved')
 		return true
 	}
 
+	/** The session never became ready. Where the service waited for an answer about the history, the
+	 * next one goes without it. */
+	stalled() {
+		if (this.askedMemory && this.phase === 'opening') this.history = 'unsupported'
+	}
+
 	private noteUnknownEvent(type: string) {
-		const word = serverCodeWord(type)
+		// A name with a number in it can be a new one each time, and the number can say anything.
+		const plain = /[0-9]/u.test(type) ? 'other' : serverCodeWord(type)
+		const word = this.noted.size < MOST_NOTED_EVENTS ? plain : 'other'
 		if (this.noted.has(word)) return
 		this.noted.add(word)
 		this.diagnose(`eventType.${word}`)

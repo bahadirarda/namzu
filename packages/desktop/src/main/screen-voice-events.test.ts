@@ -3331,6 +3331,35 @@ describe("the service's own memory and what ends a session for it", () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
+	it.each(['memory.history.request', 'memory.attachment.request'])(
+		'waits on for the session where %s comes before it, and goes without history if it stalls',
+		(type) => {
+			const { events, failed } = remembering()
+			events.receive({ type })
+			expect(failed).not.toHaveBeenCalled()
+			events.stalled()
+			expect(events.history).toBe('unsupported')
+			const ready = remembering()
+			ready.events.receive({ type })
+			ready.events.receive(created)
+			ready.events.stalled()
+			expect(ready.failed).not.toHaveBeenCalled()
+			expect(ready.events.history).toBeUndefined()
+		},
+	)
+
+	it('keeps the noted event names few and free of numbers', () => {
+		const { events, issue } = remembering()
+		events.receive(created)
+		events.receive({ type: 'progress.12345' })
+		events.receive({ type: 'progress.12346' })
+		for (let n = 0; n < 40; n++) events.receive({ type: `kind.${'a'.repeat(n + 1)}` })
+		const noted = issue.mock.calls.map(([word]) => word).filter((w) => w.startsWith('eventType.'))
+		expect(noted).toHaveLength(16)
+		expect(noted.filter((word) => word === 'eventType.other')).toHaveLength(1)
+		expect(noted.join()).not.toMatch(/[0-9]/)
+	})
+
 	it('says which command the service took back, and nothing of that for a NACK', () => {
 		const interrupted = vi.fn()
 		const { events } = remembering({ interrupted, cancelled: () => true })

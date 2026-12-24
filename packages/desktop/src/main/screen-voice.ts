@@ -742,7 +742,10 @@ export class ScreenVoice {
 	attach(id: string, memory?: ScreenMemory) {
 		if (this.closed || this.events) throw new Error('Voice session changed.')
 		this.sessionId = id
-		this.timer = setTimeout(() => this.fail('handshake'), 12000)
+		this.timer = setTimeout(() => {
+			this.events?.stalled()
+			this.fail('handshake')
+		}, 12000)
 		this.events = new ScreenVoiceEvents({
 			id,
 			questionPending: () => !!this.question,
