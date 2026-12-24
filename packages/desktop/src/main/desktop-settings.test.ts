@@ -35,6 +35,15 @@ it('starts on the documented defaults without writing anything', () => {
 		screenTaskNotch: false,
 		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -99,6 +108,15 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		screenTaskNotch: false,
 		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -151,10 +169,6 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
-		screenTaskReplies: false,
-		screenTaskNotch: false,
-		screenTaskFullAccess: true,
-		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -191,6 +205,23 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
 		lastSettingsSection: 'general',
+	})
+	// What the released app does not know it would drop on its next save, so it is beside.
+	expect(JSON.parse(readFileSync(join(directory, 'desktop-settings-more.json'), 'utf8'))).toEqual({
+		version: 1,
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
 	})
 	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
 		startup: 'home',
@@ -328,4 +359,41 @@ it('reads a stored Agent, Tools or Updates page as the page that took its rows, 
 	const store = new DesktopSettingsStore({ file, onError: vi.fn() })
 	store.set({ lastSettingsSection: 'about' })
 	expect(JSON.parse(readFileSync(file, 'utf8')).lastSettingsSection).toBe('about')
+})
+
+it('keeps what the released app does not know through a save that app makes', () => {
+	const beside = join(directory, 'desktop-settings-more.json')
+	new DesktopSettingsStore({ file }).set({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		voiceHistoryRecall: true,
+		attentionSignals: false,
+	})
+	// The released app writes the settings file whole, with only the keys it knows.
+	const main = JSON.parse(readFileSync(file, 'utf8'))
+	writeFileSync(file, JSON.stringify({ ...main, attentionSignals: true }))
+	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		voiceHistoryRecall: true,
+		attentionSignals: true,
+	})
+	expect(readFileSync(file, 'utf8')).not.toContain('microphone')
+	expect(readFileSync(beside, 'utf8')).toContain('microphone')
+})
+
+it('reads a new setting an earlier build left in the settings file and moves it at the next save', () => {
+	writeFileSync(
+		file,
+		JSON.stringify({ version: 1, screenTaskFullAccess: false, microphone: 'USB' }),
+	)
+	const store = new DesktopSettingsStore({ file })
+	expect(store.get()).toMatchObject({ screenTaskFullAccess: false, microphone: 'USB' })
+	store.set({ attentionSignals: false })
+	expect(readFileSync(file, 'utf8')).not.toContain('screenTaskFullAccess')
+	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		attentionSignals: false,
+	})
 })
