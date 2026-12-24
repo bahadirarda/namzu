@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,6 +17,23 @@ function folder(files: Record<string, string>): string {
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
+
+/** A listed hook with what approving it covers: the same line, the file that declares it and its key. */
+function hook(root: string, file: string, unit: string, event: string, runs: string, listed = event) {
+	return {
+		event: listed,
+		runs,
+		approve: {
+			kind: 'hook',
+			event,
+			runs,
+			unit,
+			file: join(realpathSync(root), file),
+			fingerprint: expect.stringMatching(/^[0-9a-f]+$/),
+			key: expect.stringMatching(/^hook:[0-9a-f]+$/),
+		},
+	}
+}
 
 describe('what a folder pre-approves', () => {
 	it('lists allow rules and added directories from both project files, each once', () => {
@@ -121,13 +138,18 @@ describe('what a folder pre-approves', () => {
 				hooks: { session_start: [{ command: 'echo hi' }] },
 			}),
 		})
-		expect(readFolderGrants(root).hooks).toEqual([
-			{ event: 'pre_tool_use', runs: 'node guard.mjs --strict' },
-			{ event: 'pre_tool_use', runs: './lint.sh' },
-			{ event: 'turn_end', runs: 'POST https://hooks.example/notify' },
-			{ event: 'turn_end', runs: 'asks the model: Is the work done?' },
-			{ event: 'session_start', runs: 'echo hi' },
+		const hooks = readFolderGrants(root).hooks
+		const shared = (event: string, runs: string) =>
+			hook(root, 'namzu.config.json', 'settings', event, runs)
+		expect(hooks).toEqual([
+			shared('pre_tool_use', 'node guard.mjs --strict'),
+			shared('pre_tool_use', './lint.sh'),
+			shared('turn_end', 'POST https://hooks.example/notify'),
+			shared('turn_end', 'asks the model: Is the work done?'),
+			hook(root, 'namzu.config.local.json', 'settings', 'session_start', 'echo hi'),
 		])
+		// Approving one covers that declaration and no other.
+		expect(new Set(hooks.map((entry) => entry.approve?.key)).size).toBe(5)
 	})
 
 	it('bounds a very long hook command', () => {
@@ -164,7 +186,14 @@ describe('what a folder’s own skills run', () => {
 			].join('\n'),
 		)
 		expect(readFolderGrants(root).hooks).toEqual([
-			{ event: 'pre_tool_use (skill pguard)', runs: 'node ${NAMZU_SKILL_ROOT}/guard.mjs' },
+			hook(
+				root,
+				'.namzu/skills/pguard/SKILL.md',
+				'skill pguard',
+				'pre_tool_use',
+				'node ${NAMZU_SKILL_ROOT}/guard.mjs',
+				'pre_tool_use (skill pguard)',
+			),
 		])
 	})
 
@@ -205,10 +234,19 @@ describe('what a folder’s own agent files run', () => {
 				'        - command: node done.mjs',
 			].join('\n'),
 		)
+		const agentHook = (event: string, runs: string) =>
+			hook(
+				root,
+				'.namzu/agents/pguard.md',
+				'agent pguard',
+				event,
+				runs,
+				`${event} (agent pguard)`,
+			)
 		expect(readFolderGrants(root).hooks).toEqual([
-			{ event: 'pre_tool_use (agent pguard)', runs: 'node guard.mjs' },
+			agentHook('pre_tool_use', 'node guard.mjs'),
 			// A Stop entry in an agent file is its end-of-agent hook.
-			{ event: 'subagent_stop (agent pguard)', runs: 'node done.mjs' },
+			agentHook('subagent_stop', 'node done.mjs'),
 		])
 	})
 
