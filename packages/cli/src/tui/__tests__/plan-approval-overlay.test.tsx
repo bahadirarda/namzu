@@ -120,6 +120,10 @@ describe('the plan approval box', () => {
 			await send(KEY.enter)
 			expect(h.lastFrame()).toMatch(/Permissions for the new conversation|New conversation permissions/u)
 			expectVisible(1)
+			// A second question took the first one's place: it waits out its own window.
+			await send(KEY.enter)
+			expect(answers).toEqual([])
+			settle()
 			await send(KEY.enter)
 			expect(answers).toEqual([{ kind: 'new-session', mode: 'classify' }])
 		} finally {
