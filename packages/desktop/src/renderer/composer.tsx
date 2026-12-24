@@ -97,7 +97,7 @@ import {
 import { ComposerSkillSave } from './composer-skill-save.js'
 import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
-import { useWrappedDraft } from './composer-two-part.js'
+import { useTwoPartDock } from './composer-two-part.js'
 import { listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
@@ -854,16 +854,16 @@ export function Composer({
 	useLayoutEffect(() => {
 		hostRef.current = inputRef.current?.closest<HTMLElement>('[data-slot="composer-host"]') ?? null
 	})
-	useBoxFocus(hostRef, inputRef)
+	useBoxFocus(hostRef, inputRef, !compact)
 	// The first screen's box has the words above and the controls under them; the docked one takes
 	// that shape once it holds more than words that fit beside the controls.
-	const wrapped = useWrappedDraft(inputRef, !compact && !centered, draft)
-	const twoParts =
-		!compact &&
-		(centered ||
-			wrapped ||
-			attachments.length > 0 ||
-			(references.length > 0 && Boolean(onOpenReference)))
+	const dockedTwoParts = useTwoPartDock(
+		inputRef,
+		!compact && !centered,
+		draft,
+		attachments.length > 0 || (references.length > 0 && Boolean(onOpenReference)),
+	)
+	const twoParts = !compact && (centered || dockedTwoParts)
 	// The layer behind the box takes the box's type, padding and size, and follows its scroll. It is
 	// laid out again whenever the box's own width changes (a side pane opening, a window resized), not
 	// only when the text does, so a long suggestion never runs past the composer.

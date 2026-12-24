@@ -8,11 +8,12 @@ const OWN =
 export function useBoxFocus(
 	hostRef: RefObject<HTMLElement | null>,
 	inputRef: RefObject<HTMLTextAreaElement | null>,
+	/** The Pal's box is another shape and keeps its own behaviour. */
+	on: boolean,
 ): void {
 	useEffect(() => {
 		const host = hostRef.current
-		// The Pal's box is another shape and keeps its own behaviour.
-		if (!host?.closest('.normal-composer-shell')) return
+		if (!on || !host) return
 		// The page's own listener: a menu drawn elsewhere in the window is not inside the box, though
 		// it is opened from it.
 		const focus = (event: MouseEvent) => {
@@ -22,5 +23,5 @@ export function useBoxFocus(
 		}
 		host.addEventListener('click', focus)
 		return () => host.removeEventListener('click', focus)
-	}, [hostRef, inputRef])
+	}, [hostRef, inputRef, on])
 }

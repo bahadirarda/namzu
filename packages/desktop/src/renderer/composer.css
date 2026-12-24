@@ -941,13 +941,11 @@
 .normal-composer-shell [data-two-part] [data-chat-composer-body] > output {
 	padding-inline: 8px;
 }
-/* Docked, a long draft stops at seven lines, or two fifths of the window. */
-.composer-wrap:not([data-home])
-	.composer-column:not([data-box-holds])
-	[data-two-part]
-	.composer-input
-	textarea {
-	--box-text-cap: min(7lh, 40vh);
+/* The first screen's column is narrower than a conversation's, whatever width is chosen for that;
+   what fades out behind the first message keeps it. */
+.composer-wrap[data-home],
+.composer-wrap > .home-leaving {
+	--frame-column-width: 41rem;
 }
 
 /* Home has no transcript behind the field. Use one solid surface and one edge,
@@ -976,6 +974,19 @@
 }
 .composer-wrap[data-home] .composer-row-inner {
 	row-gap: 4px;
+}
+/* What can be used reads as text, apart from the hint and the quieter words (the effort level, a
+   pull request's state): the box's controls and the names under it. */
+.composer-wrap[data-home]
+	:is(
+		.composer-add,
+		.voice-mic:not([aria-disabled="true"]),
+		.composer-project-control,
+		.composer-permission-control:not([data-composer-permission="auto"]),
+		.composer-branch .composer-branch-name,
+		.model-picker-trigger
+	):not(:disabled) {
+	color: var(--foreground);
 }
 /* A long draft, with what is attached above it, stops where the pane does (measured in
    home-screen.tsx). */

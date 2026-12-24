@@ -763,13 +763,6 @@ pre {
 	min-width: 0;
 	min-height: 0;
 }
-/* The reading column (the transcript, the box and what is docked with it) is as wide as 48rem and keeps
-   at least 32px on each side; a pane narrower than 560px closes that to 16px. */
-@container conversation-lane (max-width: 559.98px) {
-	.transcript {
-		--frame-column-side: var(--frame-column-side-narrow);
-	}
-}
 /* The transcript's text column keeps 58px on each side of a pane that is 600px wide or wider, 42px in a narrower one. */
 .transcript {
 	--turn-side: var(--turn-gutter);

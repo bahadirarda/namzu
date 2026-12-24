@@ -4,6 +4,7 @@
  * `use-home.ts` and `home-place.ts`.
  */
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
+import { SHORT_PANE } from './composer-two-part.js'
 import { HomeHeadingName } from './home-heading-name.js'
 import { reducedMotion } from './motion-setting.js'
 import './home-screen.css'
@@ -93,14 +94,11 @@ export function HomeNotice({
 interface HomeLayout {
 	top: number
 	height: number
+	/** The width of the column the box and its row share. */
+	width: number
 	project: HTMLElement | null
 	leaving: { node: HTMLElement; top: number; height: number }[]
 }
-
-/** The height of pane under which the heading is the smaller one and the ideas are left out, and the
- * width under which the heading is the smaller one. */
-const SHORT_PANE = 420
-const NARROW_PANE = 560
 
 /** The space above the field and how far a draft may grow. Every number is read from what does not
  * depend on the answer (the notices, what stands under the box, the controls, what is attached), and
@@ -142,9 +140,9 @@ function measureHome(
 			root.style.setProperty('--home-body-max', `${most}px`)
 			root.style.setProperty('--home-text-cap', `${text}px`)
 		}
-		// The smaller heading first; where even that has no room, it stays only as the box's
-		// description.
-		const compact = height < SHORT_PANE || root.clientWidth < NARROW_PANE
+		// A short pane takes the smaller heading first; where even that has no room, it stays only as
+		// the box's description.
+		const compact = height < SHORT_PANE
 		above.removeAttribute('data-crowded')
 		above.toggleAttribute('data-compact', compact)
 		const short = () => {
@@ -167,6 +165,7 @@ function measureHome(
 		save({
 			top: shown.top - rootRect.top,
 			height: shown.height,
+			width: shown.width,
 			project: row.querySelector('.composer-row-project'),
 			leaving: [above, below].map((node) => {
 				const rect = node.getBoundingClientRect()
@@ -211,7 +210,7 @@ function closeProject(dock: HTMLElement, project: HTMLElement) {
 
 /**
  * The first message: the box, its row and anything docked with it travel straight down to their
- * usual place while the box closes to its docked height, and the heading and the ideas fade where
+ * usual place while the box takes its docked height and width, and the heading and the ideas fade where
  * they were. Only a send travels; opening a conversation, New, a tab or a picked place change at
  * once. The box stays mounted throughout, so the cursor is not lost.
  */
@@ -254,7 +253,9 @@ export function useHomeTravel(
 		// the box's height closes on the same curve, so both edges travel to their places.
 		const distance = top + rect.height - (before.top + before.height)
 		const field = box.querySelector<HTMLElement>('[data-chat-composer-main-surface]')
-		if (distance !== 0 || before.height !== rect.height) {
+		const column = box.closest<HTMLElement>('.composer-column')
+		const widens = column !== null && before.width !== rect.width
+		if (distance !== 0 || before.height !== rect.height || widens) {
 			const timing =
 				distance < 0
 					? { duration: 120, easing: style.getPropertyValue('--ease-snap').trim() }
@@ -272,6 +273,11 @@ export function useHomeTravel(
 			if (field && before.height !== rect.height)
 				travel.current.push(
 					field.animate([{ height: `${before.height}px` }, { height: `${rect.height}px` }], timing),
+				)
+			// The conversation's column is wider than the first screen's; it stays centred as it opens.
+			if (widens)
+				travel.current.push(
+					column.animate([{ width: `${before.width}px` }, { width: `${rect.width}px` }], timing),
 				)
 			const landed = () => {
 				stack.removeAttribute('data-travelling')

@@ -126,11 +126,9 @@ describe('the frame tokens', () => {
 				`${name} is defined once`,
 			).toHaveLength(1)
 		}
-		// The one override: a pane narrower than 560 closes the column's side space to the narrow token.
+		// The column's own rule narrows its sides in a narrow pane; nothing overrides the token.
 		const overrides = all.filter((d) => d.prop === '--frame-column-side' && d.file !== 'theme.css')
-		expect(overrides.map((d) => [d.file, d.value])).toEqual([
-			['style.css', 'var(--frame-column-side-narrow)'],
-		])
+		expect(overrides).toEqual([])
 		// Every frame token the file defines is pinned here, and every one is read by some rule.
 		const defined = rootTokens.map((d) => d.prop).filter((n) => n.startsWith('--frame-'))
 		expect(defined.sort()).toEqual([...Object.keys(expected), ...DERIVED].sort())

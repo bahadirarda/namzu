@@ -63,7 +63,7 @@
 .home-heading .home-heading-name[data-face="interface"] {
 	font-family: var(--font-sans);
 }
-/* A short or narrow pane (`data-compact`, set in home-screen.tsx). */
+/* A short pane (`data-compact`, set in home-screen.tsx). */
 .home-above[data-compact] {
 	--home-gap: 16px;
 }
@@ -179,8 +179,9 @@
    description of the input (`data-crowded`, measured in home-screen.tsx). */
 .composer-wrap[data-home] .home-above[data-crowded] {
 	--home-gap: 0px;
-	flex-basis: 8px;
-	min-height: 0;
+	/* The space stays as it was and only shrinks as the box needs it, so hiding the heading moves
+	   nothing by itself. */
+	min-height: 8px;
 	padding-block: 0;
 }
 .composer-wrap[data-home] .home-above[data-crowded] .home-heading {

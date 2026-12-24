@@ -131,11 +131,15 @@ export function ComposerListMenu<T>({
 	)
 }
 
+/** The least a list is tall: two rows can be seen and picked. */
+const LEAST_LIST = 96
+
 /**
  * Where a list sits: the left at a given x, the bottom on a given y, held 8 px from the window's
  * edges and as tall as the room above it allows, up to 384. A box that stands high in its pane
  * also names `topEdge`: with more room under it than between the top bar and the list, the list
- * opens downward from there.
+ * opens downward from there. With no room for it on either side the list lies over the box rather
+ * than shrink out of sight, since Enter still picks its highlighted row.
  */
 export function placeListMenu(input: {
 	left: number
@@ -147,12 +151,12 @@ export function placeListMenu(input: {
 	const left = Math.max(8, Math.min(input.left, window.innerWidth - 8 - width))
 	const under = input.topEdge === undefined ? 0 : window.innerHeight - input.topEdge - 8
 	// 44 is the top bar and the margin under it.
-	if (input.topEdge !== undefined && under > input.bottomEdge - 44)
-		return { left, width, top: input.topEdge, maxHeight: Math.max(0, Math.min(384, under)) }
+	if (input.topEdge !== undefined && under >= LEAST_LIST && under > input.bottomEdge - 44)
+		return { left, width, top: input.topEdge, maxHeight: Math.min(384, under) }
 	return {
 		left,
 		width,
-		bottom: Math.max(0, window.innerHeight - input.bottomEdge),
-		maxHeight: Math.max(0, Math.min(384, input.bottomEdge - 16)),
+		bottom: Math.max(0, window.innerHeight - Math.max(input.bottomEdge, LEAST_LIST + 8)),
+		maxHeight: Math.max(LEAST_LIST, Math.min(384, input.bottomEdge - 16)),
 	}
 }

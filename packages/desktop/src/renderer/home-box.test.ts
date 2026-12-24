@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { placeListMenu } from './composer-list-menu.js'
 import { needsTwoParts } from './composer-two-part.js'
 import { headingName } from './home-heading-name.js'
 
 // The first screen's message box and heading: two lines of words over the controls, one column
-// measure for the pane, and the rule by which the docked box takes the same two parts.
+// measure for the pane, the rule by which the docked box takes the same two parts, and where a list
+// opens when the pane leaves it little room.
 
 const css = (name: string) =>
 	readFileSync(new URL(name, import.meta.url), 'utf8')
@@ -39,13 +41,28 @@ describe('the box of the first screen', () => {
 		)
 	})
 
+	it('is narrower than a conversation’s column, the words fading behind it too', () => {
+		expect(composer).toContain(
+			'.composer-wrap[data-home], .composer-wrap > .home-leaving { --frame-column-width: 41rem; }',
+		)
+	})
+
+	it('keeps its heading’s space when the heading is hidden, so nothing moves by that alone', () => {
+		const crowded = rule(
+			css('./home-screen.css'),
+			'.composer-wrap[data-home] .home-above[data-crowded]',
+		)
+		expect(crowded).toContain('min-height: 8px')
+		expect(crowded).not.toContain('flex')
+	})
+
 	it('measures one column: 16 at the sides, 496 held from 528 to 560, 32 from there', () => {
 		expect(rule(composer, '.composer-column')).toContain(
 			'width: min( var(--frame-column-width), 100% - 2 * var(--frame-column-side-narrow), max(31rem, 100% - 2 * var(--frame-column-side)) )',
 		)
-		const column = (pane: number) => Math.min(768, pane - 32, Math.max(31 * 16, pane - 64))
+		const column = (pane: number) => Math.min(41 * 16, pane - 32, Math.max(31 * 16, pane - 64))
 		expect([320, 480, 528, 544, 560, 612, 900, 1600].map(column)).toEqual([
-			288, 448, 496, 496, 496, 548, 768, 768,
+			288, 448, 496, 496, 496, 548, 656, 656,
 		])
 	})
 })
@@ -65,9 +82,45 @@ describe('the docked box', () => {
 		expect(needsTwoParts('x'.repeat(501), 100_000, measure)).toBe(true)
 	})
 
+	it('counts a tab as its whole stop', () => {
+		// As one space each, these would measure 37 letters and stay beside the controls.
+		expect(needsTwoParts(`${'i\t'.repeat(18)}i`, 460, measure)).toBe(true)
+	})
+
+	it('gives its own row up only well inside the room, so the edge does not flicker', () => {
+		const at = 'x'.repeat(56)
+		expect(needsTwoParts(at, 460, measure)).toBe(false)
+		expect(needsTwoParts(at, 460, measure, true)).toBe(true)
+		expect(needsTwoParts('x'.repeat(54), 460, measure, true)).toBe(false)
+	})
+
 	it('claims nothing where the room cannot be measured', () => {
 		expect(needsTwoParts('x'.repeat(58), 0, measure)).toBe(false)
 		expect(needsTwoParts('x'.repeat(58), 460, undefined)).toBe(false)
+	})
+})
+
+describe('a list with little room', () => {
+	afterEach(() => vi.unstubAllGlobals())
+
+	it('lies over the box rather than shrink out of sight', () => {
+		vi.stubGlobal('window', { innerWidth: 900, innerHeight: 600 })
+		const docked = placeListMenu({ left: 100, bottomEdge: 20, width: 240 })
+		expect(docked).toMatchObject({ bottom: 600 - 104, maxHeight: 96 })
+		const home = placeListMenu({ left: 100, bottomEdge: 30, topEdge: 570, width: 240 })
+		expect(home).toMatchObject({ bottom: 600 - 104, maxHeight: 96 })
+	})
+
+	it('keeps its place where there is room', () => {
+		vi.stubGlobal('window', { innerWidth: 900, innerHeight: 600 })
+		expect(placeListMenu({ left: 100, bottomEdge: 400, width: 240 })).toMatchObject({
+			bottom: 200,
+			maxHeight: 384,
+		})
+		expect(placeListMenu({ left: 100, bottomEdge: 200, topEdge: 300, width: 240 })).toMatchObject({
+			top: 300,
+			maxHeight: 292,
+		})
 	})
 })
 
