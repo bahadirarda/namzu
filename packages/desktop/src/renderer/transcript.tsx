@@ -1015,7 +1015,11 @@ const TurnGroupView = memo(function TurnGroupView({
 					]
 				: [],
 		)
-	const outputs = useTurnOutputCards(thread, group.turn, answerMessages)
+	const outputs = useTurnOutputCards(
+		thread,
+		[...new Set([group.turn, ...group.segments.flatMap((segment) => segment.turn ?? [])])],
+		answerMessages,
+	)
 	const headings = useId()
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
 	const footerBelow =
@@ -1033,7 +1037,6 @@ const TurnGroupView = memo(function TurnGroupView({
 		separators,
 		finishedBefore,
 		delegation,
-		outputs,
 		actions,
 		clock,
 		footerBelow,
@@ -1202,7 +1205,6 @@ function replyColumns({
 	separators,
 	finishedBefore,
 	delegation,
-	outputs,
 	actions,
 	clock,
 	footerBelow,
@@ -1222,7 +1224,6 @@ function replyColumns({
 	separators: Record<string, number>
 	finishedBefore: ReadonlyMap<number, FinishedWork[]>
 	delegation?: DelegationActions
-	outputs: ReturnType<typeof useTurnOutputCards>
 	actions: Record<string, ReactNode>
 	clock: ReturnType<typeof replyClock>
 	footerBelow: boolean

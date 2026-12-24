@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { MAX_DETAIL_PATHS } from '../shared/output-files.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
@@ -22,13 +23,13 @@ import {
 	type OutputCard,
 	type OutputGroupView,
 	cardAccessibleName,
-	linkedOutputs,
+	outputCards,
 	outputGroupView,
-	sharedFilesOf,
-	turnOutputCards,
+	replyFiles,
 } from './output-card-model.js'
 import type { OutputFile } from './outputs-model.js'
 import { plainErrorText } from './plain-error.js'
+import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './conversation-actions-menu.css'
 import './output-card.css'
@@ -43,13 +44,31 @@ export interface OutputCardsContextValue {
 	sessionId: string
 	/** The conversation's folder. */
 	projectPath?: string
-	/** Every output of the conversation; a card is made only for a result file among them. */
+	/**
+	 * Every output of the conversation, the loaded earlier pages' among them; a card is made only for
+	 * a result file among them.
+	 */
 	outputs: readonly OutputFile[]
+	/** One name for one file, however a path to it was written. */
+	keyOf: (path: string) => string
+	/** Where a journal turn stands among the outputs' turns, when it is one they number. */
+	turnAt: (turnId: string) => number | undefined
 	/** Shows the output beside the conversation. */
 	onOpen: (path: string) => void
 	onNotice: (text: string) => void
 }
 export const OutputCardsContext = createContext<OutputCardsContextValue | undefined>(undefined)
+
+/** What the host says about every path, asked in as many calls as it takes. */
+export async function describeAll(
+	ask: (paths: string[]) => Promise<SessionOutputDetail[]>,
+	paths: readonly string[],
+): Promise<SessionOutputDetail[]> {
+	const calls: Promise<SessionOutputDetail[]>[] = []
+	for (let at = 0; at < paths.length; at += MAX_DETAIL_PATHS)
+		calls.push(ask(paths.slice(at, at + MAX_DETAIL_PATHS)))
+	return (await Promise.all(calls)).flat()
+}
 
 /** Whether each card's file is still there; asked again when the turn settles. */
 function useDetails(
@@ -64,7 +83,7 @@ function useDetails(
 		const ask = ctx?.api.describeSessionOutputs
 		if (!ask || !settled || paths.length === 0) return
 		let current = true
-		ask(ctx.sessionId, [...paths]).then(
+		describeAll((batch) => ask(ctx.sessionId, batch), paths).then(
 			(rows) => current && setDetails(new Map(rows.map((row) => [row.path, row]))),
 			() => undefined,
 		)
@@ -514,6 +533,44 @@ function OutputTile({
 	)
 }
 
+/**
+ * Saves each file in turn, as its own "Save a copy" does; a save dialog the person dismisses ends
+ * the run.
+ */
+export async function saveEach(
+	save: (path: string) => Promise<{ saved: boolean }>,
+	paths: readonly string[],
+): Promise<void> {
+	for (const path of paths) if (!(await save(path)).saved) return
+}
+
+/** Under two or more files: one press that saves them all. */
+function SaveAll({ cards, ctx }: { cards: readonly OutputCard[]; ctx: OutputCardsContextValue }) {
+	const [saving, setSaving] = useState(false)
+	const save = ctx.api.saveSessionOutput
+	const paths = cards.filter((card) => card.canSave).map((card) => card.path)
+	if (!save || paths.length < 2) return null
+	const run = () => {
+		setSaving(true)
+		saveEach((path) => save(ctx.sessionId, path), paths)
+			.catch((failure: unknown) => ctx.onNotice(plainErrorText(failure, 'save a copy')))
+			.finally(() => setSaving(false))
+	}
+	return (
+		<Button
+			type="button"
+			size="sm"
+			variant="secondary"
+			className="output-files-save"
+			disabled={saving}
+			onClick={run}
+		>
+			<Download aria-hidden />
+			{saving ? 'Saving…' : 'Save all'}
+		</Button>
+	)
+}
+
 /** The files of one reply: pictures first, as pictures, then a card for each other file. */
 export function OutputFiles({
 	cards,
@@ -538,6 +595,7 @@ export function OutputFiles({
 			{others.map((card) => (
 				<OutputFileCard key={card.key} card={card} ctx={ctx} />
 			))}
+			<SaveAll cards={cards} ctx={ctx} />
 		</section>
 	)
 }
@@ -563,11 +621,12 @@ export function OutputGroup({
 
 /**
  * The cards of one reply. A file handed over has its card as soon as it is handed over; a file the
- * reply links has one once the reply has settled, when its links are whole.
+ * reply links has one once the reply has settled, when its links are whole. `turns` are the turns
+ * the reply is drawn from, the first first.
  */
 export function useTurnOutputCards(
 	thread: ThreadState,
-	turn: number,
+	turns: readonly number[],
 	answerMessages: readonly { index: number; text: string }[],
 ): {
 	ctx: OutputCardsContextValue | undefined
@@ -577,23 +636,30 @@ export function useTurnOutputCards(
 	files: OutputCard[]
 } {
 	const ctx = useContext(OutputCardsContext)
-	const settled = !(thread.running && thread.turn === turn)
+	const settled = !(thread.running && turns.includes(thread.turn))
 	const text = settled ? answerMessages.map((message) => message.text).join('\n\n') : ''
 	const links = useMemo(() => linkedRefs(text), [text])
+	const turnKey = turns.join()
 	const outputs = ctx?.outputs
-	const { timeline, tools, turns, undo } = thread
-	const paths = useMemo(
-		() => [
-			...sharedFilesOf({ timeline, tools }, turn).map((file) => file.path),
-			...linkedOutputs(outputs ?? [], links).map((file) => file.path),
-		],
-		[timeline, tools, turn, outputs, links],
-	)
+	const keyOf = ctx?.keyOf
+	const turnAt = ctx?.turnAt
+	const { timeline, tools, turns: states, undo } = thread
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the turn list.
+	const listed = useMemo(() => {
+		if (!keyOf) return []
+		const last = turns[turns.length - 1] ?? 0
+		const turnId = states[last]?.turnId
+		// An earlier page numbers its turns its own way; the journal's id finds the same turn.
+		const upTo = (turnId ? turnAt?.(turnId) : undefined) ?? last
+		return replyFiles({ timeline, tools, turns: states, undo }, turns, outputs ?? [], links, {
+			keyOf,
+			upTo,
+		})
+	}, [timeline, tools, states, undo, turnKey, outputs, links, keyOf, turnAt])
+	const paths = useMemo(() => listed.map((file) => file.path), [listed])
 	const details = useDetails(ctx, paths, settled)
-	const all = useMemo(
-		() => turnOutputCards({ timeline, tools, turns, undo }, turn, outputs ?? [], links, details),
-		[timeline, tools, turns, undo, turn, outputs, links, details],
-	)
+	const turn = turns[0] ?? 0
+	const all = useMemo(() => outputCards(turn, listed, details), [turn, listed, details])
 	const cards = useMemo(() => all.filter((card) => card.generated), [all])
 	const files = useMemo(() => all.filter((card) => !card.generated), [all])
 	return { ctx, cards, files }

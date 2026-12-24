@@ -10,7 +10,9 @@ import {
 	OutputFiles,
 	OutputGroup,
 	chipPressTarget,
+	describeAll,
 	fileTone,
+	saveEach,
 } from './output-card.js'
 
 const ctx: OutputCardsContextValue = {
@@ -22,6 +24,8 @@ const ctx: OutputCardsContextValue = {
 	},
 	sessionId: 's',
 	outputs: [],
+	keyOf: (path) => path,
+	turnAt: () => undefined,
 	onOpen: () => {},
 	onNotice: () => {},
 }
@@ -117,6 +121,33 @@ describe('the files of a reply', () => {
 		const css = readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
 		expect(/\.output-files \{([^}]*)\}/.exec(css)?.[1]).toMatch(/flex-direction:\s*column/)
 	})
+	it('offers to save them all, from two files on', () => {
+		expect(html(createElement(OutputFiles, { cards, ctx }))).toContain('Save all</button>')
+		expect(html(createElement(OutputFiles, { cards: cards.slice(0, 1), ctx }))).not.toContain(
+			'Save all',
+		)
+	})
+	it('saves each file in turn and stops at a dialog that is dismissed', async () => {
+		const asked: string[] = []
+		await saveEach(
+			async (path) => {
+				asked.push(path)
+				return { saved: path !== 'b' }
+			},
+			['a', 'b', 'c'],
+		)
+		expect(asked).toEqual(['a', 'b'])
+	})
+	it('asks the host about every file, forty at a time', async () => {
+		const batches: number[] = []
+		const paths = Array.from({ length: 81 }, (_, index) => `f${index}.pdf`)
+		const rows = await describeAll(async (batch) => {
+			batches.push(batch.length)
+			return batch.map((path) => ({ path, missing: true as const }))
+		}, paths)
+		expect(batches).toEqual([40, 40, 1])
+		expect(rows).toHaveLength(81)
+	})
 	it('draws nothing without files', () => {
 		expect(html(createElement(OutputFiles, { cards: [], ctx }))).toBe('')
 	})
@@ -158,8 +189,7 @@ describe('pressing a file or a card', () => {
 		expect(chipPressTarget({ ctrlKey: false, metaKey: true })).toBe('system')
 	})
 	it('keeps the app for the kind of file as an explicit action of a generated picture', () => {
-		expect(readFileSync(new URL('./output-card.tsx', import.meta.url), 'utf8')).toContain(
-			"label: 'Open in default app'",
-		)
+		const out = html(createElement(OutputCardView, { card: picture(), ctx }))
+		expect(out).toContain('aria-label="Open fox.png with the app for this kind of file"')
 	})
 })

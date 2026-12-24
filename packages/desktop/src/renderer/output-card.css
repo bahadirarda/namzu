@@ -222,6 +222,9 @@ div.output-card-main {
 	max-width: 100%;
 	margin: 0 0 var(--space-2, 8px);
 }
+.output-files-save {
+	align-self: flex-start;
+}
 .output-file {
 	display: flex;
 	align-items: center;
@@ -239,7 +242,11 @@ div.output-card-main {
 .output-file:has(.output-file-main:focus-visible) {
 	background: var(--focus-tint);
 }
-.output-file[data-state="gone"] {
+/* A file that is gone is quiet, but the line saying why stays as easy to read as on any card. */
+.output-file[data-state="gone"] .output-file-title {
+	color: var(--muted-foreground);
+}
+.output-file[data-state="gone"] .output-file-icon {
 	opacity: 0.6;
 }
 .output-file[data-state="gone"]:hover {
@@ -255,7 +262,7 @@ div.output-card-main {
 	min-width: 0;
 	padding: 0 var(--space-3, 12px);
 	border: 0;
-	border-radius: inherit;
+	border-radius: var(--radius-card);
 	background: none;
 	color: inherit;
 	font: inherit;
@@ -429,9 +436,17 @@ div.output-card-main {
 	height: auto;
 	max-height: 20rem;
 }
+/* The tint shows through the picture, which would otherwise cover it. */
 .output-tile:focus-visible {
-	outline: 2px solid var(--muted-foreground);
-	outline-offset: 2px;
+	background-color: var(--focus-tint);
+}
+.output-tile:focus-visible img {
+	opacity: 0.8;
+}
+@media (forced-colors: active) {
+	.output-tile:focus-visible {
+		outline: 2px solid Highlight;
+	}
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .output-file {

@@ -104,76 +104,101 @@ function fileCard(
 	}
 }
 
-/** The files the agent handed over in one reply, in the order it handed them. */
+/** A file a reply shows as a card, before the host has said whether it is still there. */
+export interface ReplyFile {
+	path: string
+	generated?: { prompt: string }
+}
+
+type Reply = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>
+
+/** A turn that was put back has no cards. */
+const putBack = (thread: Pick<Reply, 'turns' | 'undo'>, turn: number): boolean => {
+	const turnId = thread.turns[turn]?.turnId
+	return turnId ? thread.undo?.[turnId]?.status === 'undone' : false
+}
+
+/**
+ * The files the agent handed over in one reply, in the order it handed them. A reply can span more
+ * than one turn: a turn started by background work ending belongs to the reply it follows.
+ */
 export function sharedFilesOf(
-	thread: Pick<ThreadState, 'timeline' | 'tools'>,
-	turn: number,
-): { path: string; generated?: { prompt: string } }[] {
-	const out: { path: string; generated?: { prompt: string } }[] = []
+	thread: Reply,
+	turns: readonly number[],
+	keyOf: (path: string) => string = (path) => path,
+): ReplyFile[] {
+	const wanted = new Set(turns.filter((turn) => !putBack(thread, turn)))
+	const out = new Map<string, ReplyFile>()
 	for (const entry of thread.timeline) {
-		if (entry.kind !== 'tool' || entry.turn !== turn) continue
+		if (entry.kind !== 'tool' || !wanted.has(entry.turn)) continue
 		const tool = thread.tools[entry.id]
 		if (!tool || tool.status !== 'completed' || tool.facts?.kind !== 'shared') continue
 		for (const file of tool.facts.files) {
-			if (out.some((seen) => seen.path === file.path)) continue
-			out.push({
+			const key = keyOf(file.path)
+			if (out.has(key)) continue
+			out.set(key, {
 				path: file.path,
 				...(tool.facts.generatedImage ? { generated: tool.facts.generatedImage } : {}),
 			})
 		}
 	}
-	return out
+	return [...out.values()]
 }
 
-const flat = (path: string): string => path.replace(/\\/g, '/').replace(/^\.\//, '')
+/** How a reply's links are matched to the conversation's outputs. */
+export interface OutputMatch {
+	/** One name for one file, however a path to it was written (see `outputKey`). */
+	keyOf: (path: string) => string
+	/** The last turn of the reply, as the outputs number turns: a file made later is not meant. */
+	upTo: number
+}
 
 /**
- * The files a reply's links name among those the conversation made as results, in the order the
- * links stand. A link that names any other file makes no card.
+ * The result files the conversation made that a reply's links name, in the order the links stand. A
+ * link that names any other file, or one made after the reply ended, makes no card.
  */
 export function linkedOutputs(
 	outputs: readonly OutputFile[],
 	links: readonly string[],
+	match: OutputMatch,
 ): OutputFile[] {
-	const results = outputs.filter((file) => file.created && isMadeFileKind(file.path))
+	if (links.length === 0) return []
+	const results = new Map<string, OutputFile>()
+	for (const file of outputs)
+		if (file.created && file.since <= match.upTo && isMadeFileKind(file.path))
+			results.set(match.keyOf(file.path), file)
 	const found: OutputFile[] = []
 	for (const link of links) {
-		const whole = outputLinkPath(citedPlace(link).path)
-		const wanted = flat(whole ?? citedPlace(link).path)
-		const file = results.find((output) => {
-			const path = flat(output.path)
-			return path === wanted || (!whole && path.endsWith(`/${wanted}`))
-		})
+		const written = citedPlace(link).path
+		const file = results.get(match.keyOf(outputLinkPath(written) ?? written))
 		if (file && !found.includes(file)) found.push(file)
 	}
 	return found
 }
 
-/**
- * The cards of one reply: what it handed over, then what its links name besides, each file once.
- * A reply that was put back has none.
- */
-export function turnOutputCards(
-	thread: Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>,
-	turn: number,
+/** The files of one reply: what it handed over, then what its links name besides, each file once. */
+export function replyFiles(
+	thread: Reply,
+	turns: readonly number[],
 	outputs: readonly OutputFile[],
 	links: readonly string[],
+	match: OutputMatch,
+): ReplyFile[] {
+	if (turns.every((turn) => putBack(thread, turn))) return []
+	const files = sharedFilesOf(thread, turns, match.keyOf)
+	const seen = new Set(files.map((file) => match.keyOf(file.path)))
+	for (const file of linkedOutputs(outputs, links, match))
+		if (!seen.has(match.keyOf(file.path))) files.push({ path: file.path })
+	return files
+}
+
+/** The cards of one reply's files, with what the host last found for each. */
+export function outputCards(
+	turn: number,
+	files: readonly ReplyFile[],
 	details: ReadonlyMap<string, SessionOutputDetail>,
 ): OutputCard[] {
-	const turnId = thread.turns[turn]?.turnId
-	if (turnId && thread.undo?.[turnId]?.status === 'undone') return []
-	const cards = sharedFilesOf(thread, turn).map((file) =>
-		fileCard(turn, file.path, details.get(file.path), file.generated),
-	)
-	for (const file of linkedOutputs(outputs, links)) {
-		const path = flat(file.path)
-		if (
-			cards.some((card) => flat(card.path).endsWith(path) || path.endsWith(`/${flat(card.path)}`))
-		)
-			continue
-		cards.push(fileCard(turn, file.path, details.get(file.path)))
-	}
-	return cards
+	return files.map((file) => fileCard(turn, file.path, details.get(file.path), file.generated))
 }
 
 export interface OutputGroupView {

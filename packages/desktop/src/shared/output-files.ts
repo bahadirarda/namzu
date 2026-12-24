@@ -70,6 +70,9 @@ const FORMATS: Record<string, Format> = {
 	xml: { kind: 'code', label: 'XML' },
 }
 
+/** The most paths the host describes in one call; a caller with more asks again for the rest. */
+export const MAX_DETAIL_PATHS = 40
+
 export function extensionOf(path: string): string {
 	const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
 	const dot = name.lastIndexOf('.')

@@ -34,6 +34,16 @@ export function baseName(path: string): string {
 type Work = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'messages'>
 
 /**
+ * Whether an edit made its file. A write says what it did; anything else is read from its sides,
+ * where nothing before and something after means a new file.
+ */
+function createdBy(tool: ThreadState['tools'][string], receipt: DiffReceipt): boolean {
+	const operation = tool.facts?.kind === 'write' ? tool.facts.operation : undefined
+	if (operation && operation !== 'wrote') return operation === 'created'
+	return !receipt.before && Boolean(receipt.after)
+}
+
+/**
  * The conversation's messages and tool calls with the earlier pages that have been loaded put
  * before them, so what changed there is counted, reviewed and undone like the rest. The
  * conversation's own turn numbers stay; earlier turns are numbered below zero.
@@ -113,7 +123,7 @@ export function turnChanges(
 		const file = files.get(key) ?? {
 			path,
 			ids: [],
-			created: !receipt.before && Boolean(receipt.after),
+			created: createdBy(tool, receipt),
 		}
 		file.ids.push(entry.id)
 		files.set(key, file)

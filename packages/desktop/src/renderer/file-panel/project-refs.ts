@@ -1,21 +1,50 @@
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { ProjectLinkResolution } from '../../shared/protocol.js'
 
 /** The host accepts at most this many references per call. */
 export const MAX_REFS = 200
 const MAX_REF = 300
 
-/** Fenced blocks are code samples, not references to this project. */
-function withoutFences(markdown: string): string {
-	const kept: string[] = []
-	let fence: string | undefined
-	for (const line of markdown.split('\n')) {
-		const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-		if (fence === undefined) {
-			if (marker) fence = marker
-			else kept.push(line)
-		} else if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined
+interface MarkupNode {
+	type: string
+	url?: string
+	identifier?: string
+	value?: string
+	children?: MarkupNode[]
+}
+
+/**
+ * The link targets and the code spans of a reply, in order. Read with the parser the reply is drawn
+ * with, so a link written as an example in code or an embedded picture is not one, a link by
+ * reference is, and a bracket in a name does not cut its target short.
+ */
+function markdownRefs(markdown: string): { links: string[]; code: string[] } {
+	const targets: ({ url: string } | { identifier: string })[] = []
+	const definitions = new Map<string, string>()
+	const code: string[] = []
+	const read = () => (tree: unknown) => {
+		const remaining = [tree as MarkupNode]
+		for (let node = remaining.pop(); node; node = remaining.pop()) {
+			if (node.type === 'link') targets.push({ url: node.url ?? '' })
+			else if (node.type === 'linkReference') targets.push({ identifier: node.identifier ?? '' })
+			else if (node.type === 'inlineCode') code.push(node.value ?? '')
+			else if (node.type === 'definition' && !definitions.has(node.identifier ?? ''))
+				definitions.set(node.identifier ?? '', node.url ?? '')
+			for (let at = (node.children?.length ?? 0) - 1; at >= 0; at--)
+				remaining.push(node.children?.[at] as MarkupNode)
+		}
+		// Nothing is drawn from this reading.
+		return { type: 'root', children: [] }
 	}
-	return kept.join('\n')
+	// The renderer uses no hooks, so it can be asked for its parse directly.
+	Markdown({ children: markdown, remarkPlugins: [remarkGfm, read] })
+	return {
+		links: targets.map((target) =>
+			'url' in target ? target.url : (definitions.get(target.identifier) ?? ''),
+		),
+		code,
+	}
 }
 
 function hasControl(value: string): boolean {
@@ -84,8 +113,12 @@ export function citedPlace(ref: string): { path: string; line?: number } {
 	return { path, ...(line >= 1 ? { line } : {}) }
 }
 
-/** A folder separator, and a name with an extension at the end, a line number after it or not. */
-const SPACED_PATH = /[\\/].*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/
+/**
+ * A path that holds spaces: what stands before its first separator holds none (a root, a drive, a
+ * folder, never a command and its argument), and it ends in a name with an extension, a line number
+ * after it or not.
+ */
+const SPACED_PATH = /^[^ \\/]*[\\/].*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/
 
 /**
  * An inline code span that reads as a file: a separator, a name with an extension, or a name given
@@ -105,31 +138,27 @@ export function codeRef(text: string | undefined): string | undefined {
 	return /^[\w@.-]*[A-Za-z_][\w@-]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(body) ? text : undefined
 }
 
-/** The local targets of the links in text that holds no fenced blocks. */
-function linkTargets(text: string): string[] {
+/** The local ones among link targets, once each. */
+function localTargets(links: readonly string[]): string[] {
 	const found = new Set<string>()
-	// A target may be written <between angle brackets> so that it can hold spaces.
-	for (const match of text.matchAll(
-		/\]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
-	)) {
-		const ref = linkRef(match[1] ?? match[2])
+	for (const link of links) {
+		const ref = linkRef(link)
 		if (ref && found.size < MAX_REFS) found.add(ref)
 	}
 	return [...found]
 }
 
 /** What a reply's links name on this computer, in order. A path only written in the text is not one. */
-export const linkedRefs = (markdown: string): string[] => linkTargets(withoutFences(markdown))
+export const linkedRefs = (markdown: string): string[] => localTargets(markdownRefs(markdown).links)
 
 /** Every reference in a settled reply, in order, once each, within the host's per-call cap. */
 export function pathCandidates(markdown: string): string[] {
-	const text = withoutFences(markdown)
-	const found = new Set<string>()
-	const add = (ref: string | undefined) => {
+	const { links, code } = markdownRefs(markdown)
+	const found = new Set<string>(localTargets(links))
+	for (const span of code) {
+		const ref = codeRef(span)
 		if (ref && found.size < MAX_REFS) found.add(ref)
 	}
-	for (const ref of linkTargets(text)) add(ref)
-	for (const match of text.matchAll(/(?<!`)`([^`\n]+)`(?!`)/g)) add(codeRef(match[1]))
 	return [...found]
 }
 

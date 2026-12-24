@@ -1,5 +1,6 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
+import { outputKey } from '../shared/output-path.js'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import { linkedRefs } from './file-panel/project-refs.js'
 import {
@@ -8,8 +9,9 @@ import {
 	cardAccessibleName,
 	cardKindLine,
 	cardTitle,
+	outputCards,
 	outputGroupView,
-	turnOutputCards,
+	replyFiles,
 } from './output-card-model.js'
 import { outputFiles } from './outputs-model.js'
 
@@ -40,13 +42,24 @@ function wrote(thread: ThreadState, id: string, path: string, before: string, af
 		done,
 	)
 }
+const WORK = '/work'
+const keyOf = (path: string) => outputKey(path, WORK)
 /** A reply's cards: what it handed over and what `links` name among the conversation's outputs. */
 const cardsOf = (
 	thread: ThreadState,
 	links: string[] = [],
 	details = new Map(),
 	made: Parameters<typeof outputFiles>[1] = [],
-) => turnOutputCards(thread, thread.turn, outputFiles(thread, made), links, details)
+	turns: number[] = [thread.turn],
+) =>
+	outputCards(
+		turns[0] ?? 0,
+		replyFiles(thread, turns, outputFiles(thread, made, WORK), links, {
+			keyOf,
+			upTo: turns[turns.length - 1] ?? 0,
+		}),
+		details,
+	)
 
 describe('what a card says', () => {
 	it('titles a file by its name without the extension, in words', () => {
@@ -180,11 +193,54 @@ describe('the cards for a file the reply links', () => {
 			`PDF: [the offer](<${scratch}>)`,
 			`PDF: [the offer](${encodeURI(scratch)})`,
 			`PDF: [the offer](file://${encodeURI(scratch)})`,
-			'PDF: [the offer](pdf/Teklif_01.pdf)',
+			`PDF: [the offer][1]\n\n[1]: <${scratch}>`,
 		])
 			expect(cardsOf(thread, linkedRefs(reply), new Map(), made(thread, scratch))).toMatchObject([
 				{ path: scratch, title: 'Teklif 01', kindLine: 'Document · PDF' },
 			])
+		// A relative link is written from the work folder.
+		const inside = `${WORK}/pdf/Teklif_01.pdf`
+		expect(
+			cardsOf(
+				thread,
+				linkedRefs('[the offer](pdf/Teklif_01.pdf)'),
+				new Map(),
+				made(thread, inside),
+			),
+		).toMatchObject([{ path: inside }])
+		expect(
+			cardsOf(thread, linkedRefs('[the offer](Teklif_01.pdf)'), new Map(), made(thread, inside)),
+		).toEqual([])
+	})
+	it('opens the file the link names, not a newer one that ends the same', () => {
+		let thread = start(emptyThread())
+		thread = wrote(thread, 'a', 'report.md', '', '# a\n')
+		thread = start(thread)
+		thread = wrote(thread, 'b', 'draft/report.md', '', '# b\n')
+		const cards = cardsOf(thread, linkedRefs('[report](report.md)'))
+		expect(cards.map((card) => card.path)).toEqual(['report.md'])
+		expect(cardsOf(thread, linkedRefs(`[report](${WORK}/report.md)`)).map((c) => c.path)).toEqual([
+			'report.md',
+		])
+	})
+	it('does not give an earlier reply a card for a file made after it', () => {
+		let thread = start(emptyThread())
+		const first = thread.turn
+		thread = start(thread)
+		thread = wrote(thread, 'a', 'draft.md', '', '# x\n')
+		const links = linkedRefs('[draft](draft.md)')
+		expect(cardsOf(thread, links, new Map(), [], [first])).toEqual([])
+		expect(cardsOf(thread, links)).toHaveLength(1)
+	})
+	it('makes none for a link shown as code, or for a picture drawn in the reply', () => {
+		let thread = start(emptyThread())
+		thread = wrote(thread, 'a', 'draft.md', '', '# x\n')
+		thread = wrote(thread, 'b', 'chart.svg', '', '<svg/>')
+		const reply = 'Write `[draft](draft.md)`.\n\n![chart](chart.svg)'
+		expect(cardsOf(thread, linkedRefs(reply))).toEqual([])
+	})
+	it('keeps a bracket in a linked name', () => {
+		expect(linkedRefs('[r](docs/Report(2).md)')).toEqual(['docs/Report(2).md'])
 	})
 	it('makes one for a document or page written with the file tools, linked, and in the order linked', () => {
 		let thread = start(emptyThread())
@@ -202,18 +258,51 @@ describe('the cards for a file the reply links', () => {
 		let thread = start(emptyThread())
 		thread = wrote(thread, 'a', 'src/app.ts', '', 'x')
 		thread = wrote(thread, 'b', 'README.md', '# Old\n', '# New\n')
+		// An empty file that was there is rewritten, not made.
+		thread = send(thread, {
+			kind: 'tool_call',
+			toolCallId: 'e',
+			title: 'write',
+			status: 'completed',
+			view: { kind: 'diff', path: 'empty.md', before: '', after: '# x\n' },
+			facts: { kind: 'write', path: 'empty.md', operation: 'updated', added: 1, removed: 0 },
+		} as AcpSessionUpdate)
+		expect(cardsOf(thread, linkedRefs('[e](empty.md)'))).toEqual([])
 		const links = linkedRefs('[a](src/app.ts) [b](README.md) [c](docs/other.pdf)')
 		expect(cardsOf(thread, links)).toEqual([])
 	})
 	it('makes none for a result the reply does not link, a document skill’s included', () => {
-		let thread = start(emptyThread())
+		let thread = send(start(emptyThread()), {
+			kind: 'tool_call',
+			toolCallId: 'skill-document',
+			title: 'skill',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Read skill document' },
+		} as AcpSessionUpdate)
 		thread = wrote(thread, 'a', 'plan.md', '', '# x\n')
 		expect(cardsOf(thread)).toEqual([])
 	})
 	it('lists a file once when it is handed over and linked too', () => {
 		let thread = start(emptyThread())
-		thread = shared(thread, 's1', [{ path: scratch }])
-		expect(cardsOf(thread, linkedRefs(`[offer](<${scratch}>)`))).toHaveLength(1)
+		thread = wrote(thread, 'a', 'docs/report.md', '', '# x\n')
+		thread = wrote(thread, 'b', 'other.md', '', '# y\n')
+		thread = shared(thread, 's1', [{ path: `${WORK}/docs/report.md` }])
+		const links = linkedRefs('[report](docs/./report.md) [other](other.md)')
+		expect(cardsOf(thread, links).map((card) => card.name)).toEqual(['report.md', 'other.md'])
+	})
+	it('makes none in a later reply for a file that was only handed over, not made', () => {
+		let thread = shared(start(emptyThread()), 's1', [{ path: `${WORK}/report.md` }])
+		thread = start(thread)
+		expect(cardsOf(thread, linkedRefs('[report](report.md)'))).toEqual([])
+	})
+	it('gathers what every turn of one reply handed over', () => {
+		let thread = start(emptyThread())
+		const first = thread.turn
+		thread = start(thread)
+		thread = shared(thread, 's1', [{ path: '/tmp/late.pdf' }])
+		expect(cardsOf(thread, [], new Map(), [], [first, thread.turn])).toMatchObject([
+			{ path: '/tmp/late.pdf' },
+		])
 	})
 })
 
