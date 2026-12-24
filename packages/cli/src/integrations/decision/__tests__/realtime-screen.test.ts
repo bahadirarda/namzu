@@ -82,6 +82,39 @@ it.each([undefined, 'What is visible?'])(
 	},
 )
 
+it('sends what is kept of the memory beside the context, and only then', async () => {
+	const post = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json(answer, { status: 201 }),
+	)
+	vi.stubGlobal('fetch', post)
+	const signal = new AbortController().signal
+	const memory = { history: { id: 'history' }, state_snapshot: { revision: 2 } }
+	await signalScreenSession(credential(), 'offer', signal, 'Computer controls', undefined, {
+		memory,
+	})
+	const { session } = JSON.parse(String(post.mock.calls[0]?.[1].body))
+	expect(session.history).toEqual(memory.history)
+	expect(session.state_snapshot).toEqual(memory.state_snapshot)
+})
+
+it.each([
+	['invalid_session', 'Unsupported field in session.history.', true],
+	['invalid_session', 'Unsupported field in session.state_snapshot.', true],
+	['invalid_session', 'Unsupported field in session.context.', false],
+	['invalid_request', 'Unsupported field in session.history.', false],
+])('says whether a refused offer (%s, %s) was for its history', async (code, message, history) => {
+	mockExchange([], 400, { error: { code, message } })
+	const refused = await signalScreenSession(
+		credential(),
+		'offer',
+		new AbortController().signal,
+		'Computer controls',
+	).catch((error: unknown) => error)
+	expect(refused).toMatchObject({ status: 400 })
+	expect(refused && typeof refused === 'object' && 'unsupportedHistory' in refused).toBe(history)
+	peer.mockReset()
+})
+
 it('sends a reasoning level and pressable keys only when asked, and checks both', async () => {
 	const post = vi.fn(async (_url: string, _init: RequestInit) =>
 		Response.json(answer, { status: 201 }),

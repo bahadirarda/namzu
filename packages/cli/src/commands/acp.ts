@@ -57,12 +57,15 @@ import {
 } from '../integrations/computer-use/panel-launch.js'
 import {
 	type EarlierSessions,
+	type LiveContext,
+	type ScreenMemory,
+	type ScreenMemoryOffer,
 	type ScreenResume,
 	isScreenVoiceOffer,
+	liveScreenContext,
 	liveVoiceInstructions,
 	screenQuestionInstructions,
 	screenResumeBrief,
-	screenResumeInstructions,
 	screenStandingInstructions,
 	screenVoicePlans,
 } from '../integrations/computer-use/screen-voice.js'
@@ -146,11 +149,12 @@ import {
 	refreshTrustedProjectContext,
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
+import { liveIdentity } from '../context/identity.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
-import { activeProductName } from '../integrations/brand/active.js'
+import { activeAgentName, activeProductName } from '../integrations/brand/active.js'
 import { panelTools } from '../integrations/computer-use/panel-intent.js'
 import {
 	inspectStoredCodexCredential,
@@ -412,7 +416,18 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 /** A live screen session, or why no attempt to open one can succeed now. */
 export type ScreenVoiceConnection =
 	/** `account`: the sign-in the session runs under, as a name that holds no address. */
-	| { id: string; sdp: string; terminalDraft?: true; account?: string; refused?: never }
+	| {
+			id: string
+			sdp: string
+			terminalDraft?: true
+			account?: string
+			/** Which memory the session was offered, and the sign-in it was offered under. */
+			memory?: 'offered' | 'fresh' | 'unsupported'
+			owner?: string
+			/** How long the session's context is, and whether it had to be shortened. */
+			context?: { bytes: number; trimmed?: true; over?: true }
+			refused?: never
+	  }
 	/** `resetsAt`: when a used-up allowance comes back, in ms, where the refusal said so. */
 	| {
 			id?: never
@@ -1056,6 +1071,8 @@ export interface CliAcpRuntime {
 		draws?: { readonly ink?: true },
 		/** Records of earlier voice sessions, offered where the person allows it. */
 		earlier?: readonly EarlierSessions[],
+		/** What the app keeps of the service's own memory of the work. */
+		memory?: ScreenMemory,
 	): Promise<ScreenVoiceConnection | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
@@ -4903,7 +4920,7 @@ export function createCliAcpRuntime(
 					: read(deadline, undefined, undefined, true)
 			).catch(() => undefined)
 		},
-		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws, earlier) {
+		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws, earlier, memory) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -4974,48 +4991,80 @@ export function createCliAcpRuntime(
 				} catch {
 					// A file that cannot be read keeps nobody from talking.
 				}
-				const result = await Promise.race([
+				// Told at the head of every live text, under the name of this run.
+				const identity = liveIdentity(activeAgentName())
+				const direct = computerSessions.get(sessionId) === 'full'
+				const context =
 					question === undefined
-						? signalScreenSession(
-								credential,
-								sdp,
-								controller.signal,
-								[
-									liveVoiceInstructions(
-										terminalDraft,
-										computerSessions.get(sessionId) === 'full',
-										draws?.ink,
-									),
+						? liveScreenContext({
+								head: [
+									identity,
+									liveVoiceInstructions(terminalDraft, direct, draws?.ink),
 									...(standing ? [standing] : []),
-									...(recalled ? [recalled] : []),
-									...(resume
-										? [screenResumeInstructions(resume, computerSessions.get(sessionId) === 'full')]
-										: []),
-								].join('\n'),
-								resume?.unfinished ? screenResumeBrief : undefined,
-								// Every session opens at this level, and lists the function keys it can press.
-								{
-									inspect: true,
-									reasoningEffort: 'xhigh',
-									keys: liveScreenKeys(),
-									extensions: ['hangup'],
-									drawing: draws?.ink ? ['ink', 'annotations.clear'] : ['annotations.clear'],
-									previews: ['label_text'],
-									...(computerSessions.get(sessionId) === 'full' && process.platform === 'darwin'
-										? { hotkeys: ['space_left', 'space_right'] as const }
-										: {}),
-								},
-							)
-						: signalScreenSession(
-								credential,
-								sdp,
-								controller.signal,
-								screenQuestionInstructions,
-								question,
-								{ inspect: true },
-							),
-					stopped,
-				])
+								],
+								recalled,
+								resume,
+								direct,
+							})
+						: undefined
+				// What the app keeps is of one sign-in; another gets the empty memory sent with it.
+				const owner = createHash('sha256')
+					.update(`${credential.accountId}\n${email ?? ''}`)
+					.digest('base64url')
+				let remembered: 'offered' | 'fresh' | 'unsupported' | undefined =
+					memory && context
+						? memory.owner === undefined || memory.owner === owner
+							? 'offered'
+							: 'fresh'
+						: undefined
+				const open = (offer: ScreenMemoryOffer | undefined) =>
+					signalScreenSession(
+						credential,
+						sdp,
+						controller.signal,
+						(context as LiveContext).context,
+						resume?.unfinished ? screenResumeBrief : undefined,
+						// Every session opens at this level, and lists the function keys it can press.
+						{
+							inspect: true,
+							reasoningEffort: 'xhigh',
+							keys: liveScreenKeys(),
+							extensions: ['hangup'],
+							drawing: draws?.ink ? ['ink', 'annotations.clear'] : ['annotations.clear'],
+							previews: ['label_text'],
+							...(direct && process.platform === 'darwin'
+								? { hotkeys: ['space_left', 'space_right'] as const }
+								: {}),
+							...(offer ? { memory: offer } : {}),
+						},
+					)
+				const signalled = async () => {
+					if (question !== undefined)
+						return signalScreenSession(
+							credential,
+							sdp,
+							controller.signal,
+							`${identity}\n${screenQuestionInstructions}`,
+							question,
+							{ inspect: true },
+						)
+					const offer =
+						remembered === 'offered'
+							? memory?.offer
+							: remembered === 'fresh'
+								? memory?.fresh
+								: undefined
+					try {
+						return await open(offer)
+					} catch (error) {
+						// A service that takes no history is asked again without it.
+						if (!offer || !(error && typeof error === 'object' && 'unsupportedHistory' in error))
+							throw error
+						remembered = 'unsupported'
+						return open(undefined)
+					}
+				}
+				const result = await Promise.race([signalled(), stopped])
 				if (
 					!controller.signal.aborted &&
 					['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
@@ -5045,10 +5094,13 @@ export function createCliAcpRuntime(
 						}
 					}
 					if (!result || question !== undefined) return result
+					const { context: _context, ...measured } = context as LiveContext
 					return {
 						...result,
 						...(terminalDraft ? { terminalDraft: true as const } : {}),
 						...(account ? { account } : {}),
+						...(remembered ? { memory: remembered, owner } : {}),
+						context: measured,
 					}
 				}
 			} catch (error) {

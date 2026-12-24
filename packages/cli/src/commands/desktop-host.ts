@@ -34,7 +34,11 @@ import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
-import { readEarlierSessions, readScreenResume } from '../integrations/computer-use/screen-voice.js'
+import {
+	readEarlierSessions,
+	readScreenMemory,
+	readScreenResume,
+} from '../integrations/computer-use/screen-voice.js'
 import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
@@ -2210,6 +2214,21 @@ export function createDesktopHostExtensions(
 							// Offered only where the person turned it on; only the one kept under the
 							// sign-in this session uses is sent on.
 							const earlier = readEarlierSessions(params.recall)
+							// An older app offers nothing of the service's memory.
+							const memory = readScreenMemory(params.memory)
+							if (memory)
+								return (
+									(await computerScreenVoice(
+										id,
+										params.sdp,
+										undefined,
+										cwd,
+										resume,
+										draws,
+										earlier,
+										memory,
+									)) ?? {}
+								)
 							if (earlier)
 								return (
 									(await computerScreenVoice(
