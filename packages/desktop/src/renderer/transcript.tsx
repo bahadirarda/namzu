@@ -385,8 +385,9 @@ function ToolRun({
 	// A run the person watched work stays open when it ends, however long it grew.
 	const watched = useRef(false)
 	if (live) watched.current = true
-	const badNews = attentionFlags(attention).length > 0
-	const defaultOpen = watched.current || runDefaultOpen(live, entries.length, badNews)
+	// A failure stays closed: the group's own line and the row say it. A refusal opens to its reason.
+	const defaultOpen =
+		watched.current || runDefaultOpen(live, entries.length, attention.notAllowed > 0)
 	const controlled = !!disclosureKey && !!onWorkDisclosureChange
 	const saved = disclosureKey ? workDisclosures?.[disclosureKey] : undefined
 	// Subagents and background commands are rows of the group they sit in: one more summary row

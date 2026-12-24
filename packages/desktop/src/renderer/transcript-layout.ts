@@ -329,11 +329,11 @@ export function actionRunLabel(
 export const openRunLimit = 5
 
 /**
- * Whether a run is open before the person chooses: while it works, while it is short, or when a
- * command in it failed or an action was refused, so the output and the reason are in view.
+ * Whether a run is open before the person chooses: while it works, while it is short, or when an
+ * action was refused, so the reason is in view.
  */
-export function runDefaultOpen(live: boolean, actions: number, badNews = false): boolean {
-	return live || badNews || actions <= openRunLimit
+export function runDefaultOpen(live: boolean, actions: number, refused = false): boolean {
+	return live || refused || actions <= openRunLimit
 }
 
 /** Which kind names the icon of a run's summary row: an edit wins, else the most common kind. */

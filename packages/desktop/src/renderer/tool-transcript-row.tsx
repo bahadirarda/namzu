@@ -487,7 +487,7 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} defaultOpen={shell.failed} onOpenChange={onOpenChange}>
+			<Collapsible {...props} onOpenChange={onOpenChange}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}
