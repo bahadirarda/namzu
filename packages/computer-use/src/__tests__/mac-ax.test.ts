@@ -1305,7 +1305,10 @@ function setup(
 
 describe('live keys and wheel input from a voice session', () => {
 	const front = { windowId: 501, pid: 42, app: 'Notes' }
-	async function prepare(handlers: Record<string, Handler> = {}) {
+	async function prepare(
+		handlers: Record<string, Handler> = {},
+		options: Pick<SubprocessComputerUseHostOptions, 'allowed'> = {},
+	) {
 		const monitor = new FakeMonitor()
 		const { ladder } = makeLadder({ monitor })
 		const { helper, host } = setup({
@@ -1324,6 +1327,7 @@ describe('live keys and wheel input from a voice session', () => {
 			macHelper: { host, prepare: async () => ({ ok: true }) },
 			foreground: { ladder },
 			ocr: false,
+			...options,
 		})
 		onTestFinished(() => computer.dispose())
 		await computer.initialize()
@@ -1722,6 +1726,115 @@ describe('live keys and wheel input from a voice session', () => {
 			cause: 'visual_owner',
 		})
 	})
+
+	it('asks the helper nothing for a live input while the switch is off, and still releases', async () => {
+		const { computer, helper } = await prepare(
+			{ live_release: () => ({ done: true }) },
+			{ allowed: () => false },
+		)
+		const before = helper.asked.length
+		const press = {
+			x: 800,
+			y: 600,
+			label: 'Wi\u2011Fi',
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		const off = { status: 'refused', cause: 'unavailable' }
+		expect(await computer.liveInput(key(), signal())).toEqual(off)
+		expect(await computer.liveInput(text(), signal())).toEqual(off)
+		expect(await computer.pressLiveSurface(press, signal())).toEqual(off)
+		expect(helper.asked.slice(before)).toEqual([])
+		const release = {
+			kind: 'release' as const,
+			lease: 1,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+		}
+		expect(await computer.liveInput(release, signal())).toEqual({ status: 'sent' })
+		expect(helper.asked.slice(before)).toMatchObject([{ cmd: 'live_release' }])
+	})
+
+	it.each([
+		['a key', 'presence', 'live_key'],
+		['text', 'presence', 'live_text'],
+		['a surface click', 'live_target', 'live_click'],
+	])('sends %s nowhere when the switch goes off while it is checked', async (_, check, cmd) => {
+		let on = true
+		const off = (reply: Record<string, unknown>) => () => {
+			on = false
+			return reply
+		}
+		const { computer, sent } = await prepare(
+			{
+				presence: check === 'presence' ? off({ idleMs: 5000, escapes: 0, front }) : () => ({}),
+				live_target: off({ window: menuBarItem }),
+				live_text: ({ hwnd }) => ({ done: true, typed: 1, hwnd }),
+				live_click: ({ hwnd }) => ({ done: true, hwnd }),
+			},
+			{ allowed: () => on },
+		)
+		const claim = vi.fn(() => true)
+		const press = {
+			x: 1730,
+			y: 19,
+			label: 'Wi\u2011Fi',
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+			claim,
+		}
+		const outcome =
+			cmd === 'live_click'
+				? computer.pressLiveSurface(press, signal())
+				: computer.liveInput(cmd === 'live_key' ? key() : text(), signal())
+		expect(await outcome).toEqual({ status: 'refused', cause: 'unavailable' })
+		expect(sent(check)).toHaveLength(1)
+		expect(sent(cmd)).toHaveLength(0)
+		// A click that was never sent has used up nothing.
+		expect(claim).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		['nothing else happens', 0, { hwnd: 501, pid: 7, take: true }],
+		['the person acts in between', 1, { hwnd: 222, pid: 7 }],
+	])(
+		'types after a click whose window left the keyboard with a sibling, when %s',
+		async (_, acts, into) => {
+			const person = { actions: 5 }
+			// Another app's window has the keyboard before the click, the clicked app's other window after it.
+			let keyboard = { windowId: 600, pid: 50, app: 'Mail' }
+			const { computer, sent } = await prepare({
+				presence: () => ({
+					idleMs: 5000,
+					escapes: 0,
+					actionRevision: person.actions,
+					front: keyboard,
+				}),
+				live_click: ({ hwnd }) => {
+					keyboard = { windowId: 222, pid: 7, app: 'TextEdit' }
+					return { done: true, hwnd, pid: 7, focused: 222 }
+				},
+				live_text: ({ hwnd, text: value }) => ({ done: true, typed: String(value).length, hwnd }),
+			})
+			const click = {
+				kind: 'click' as const,
+				x: 800,
+				y: 600,
+				modifiers: [] as const,
+				expiresAt: Date.now() + 2000,
+				exclude: [],
+				refuseApp: () => false,
+			}
+			expect(await computer.liveInput(click, signal())).toMatchObject({ status: 'sent' })
+			person.actions += acts
+			expect(await computer.liveInput(text({ exclude: [] }), signal())).toEqual({ status: 'sent' })
+			expect(sent('live_text')).toEqual([expect.objectContaining(into)])
+			if (acts) expect(sent('live_text')[0]).not.toHaveProperty('take')
+		},
+	)
 
 	it('names the window and process a click went to, when the helper names both', async () => {
 		const click = {
@@ -2415,7 +2528,7 @@ describe('a task while the person uses the computer', () => {
 	async function prepare() {
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
 		onTestFinished(() => clock.mockRestore())
-		const person = { actions: 5, acting: 0, escape: false }
+		const person = { actions: 5, acting: 0, escape: false, switchesOff: false }
 		const monitor = new FakeMonitor()
 		let escapes = 0
 		monitor.state_ = () => ({ ...baseState, escapes })
@@ -2429,6 +2542,7 @@ describe('a task while the person uses the computer', () => {
 			presence: () => ({ idleMs: 5000, escapes: 0, actionRevision: person.actions, front: null }),
 			live_person: () => {
 				if (person.escape) escapes = 1
+				if (person.switchesOff) allowed.value = false
 				return { acting: person.acting-- > 0, escaped: person.escape }
 			},
 			key: () => ({}),
@@ -2470,10 +2584,28 @@ describe('a task while the person uses the computer', () => {
 		// Asked until they were done, and nothing of the input went out then or later.
 		expect(helper.asked.filter(({ cmd }) => cmd === 'live_person')).toHaveLength(3)
 		expect(sent()).toHaveLength(0)
-		// They have done something since the task last looked, so the next one is held too.
+	})
+
+	it('holds an input planned on a look from before the person acted, until a fresh look', async () => {
+		const { computer, person, press, sent } = await prepare()
+		await computer.bindWindow('501')
 		person.actions++
 		expect(await press()).toEqual(held)
 		expect(sent()).toHaveLength(0)
+		await computer.bindWindow('501')
+		await press()
+		expect(sent()).toMatchObject([{ cmd: 'key' }])
+	})
+
+	it.each([
+		['Escape', { acting: false, escaped: true }],
+		['no word on whether they act', { escaped: false }],
+		['no word on Escape', { acting: false }],
+		['an empty answer', {}],
+	])('does not call the person done on %s', async (_, reply) => {
+		const { helper, host } = setup({ live_person: () => reply })
+		await expect(host.personDone(Date.now() + 15_000)).resolves.toBe(false)
+		expect(helper.asked.filter(({ cmd }) => cmd === 'live_person')).toHaveLength(1)
 	})
 
 	it('ends the turn on Escape while it waits, with nothing sent', async () => {
@@ -2487,10 +2619,18 @@ describe('a task while the person uses the computer', () => {
 
 	it('reads the switch at every action, and sends nothing once it is off', async () => {
 		const { press, sent, allowed, helper } = await prepare()
+		await press()
 		allowed.value = false
 		const before = helper.asked.length
 		await expect(press()).rejects.toThrow(ComputerUseOffError)
 		expect(helper.asked.slice(before)).toEqual([])
+		expect(sent()).toHaveLength(1)
+	})
+
+	it('reads the switch again after asking about the person, right before the input', async () => {
+		const { person, press, sent } = await prepare()
+		person.switchesOff = true
+		await expect(press()).rejects.toThrow(ComputerUseOffError)
 		expect(sent()).toHaveLength(0)
 	})
 })
@@ -2506,7 +2646,7 @@ describe('verified application icon presses and window previews', () => {
 		handlers: Record<string, Handler> = {},
 		options: Pick<
 			SubprocessComputerUseHostOptions,
-			'previewApplicationIcon' | 'previewWindowTarget' | 'screenSignal'
+			'allowed' | 'previewApplicationIcon' | 'previewWindowTarget' | 'screenSignal'
 		> = {},
 	) {
 		const monitor = new FakeMonitor()
@@ -2629,6 +2769,18 @@ describe('verified application icon presses and window previews', () => {
 		await expect(pressing).resolves.toBe(true)
 		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon', 'press_app_icon'])
 		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'control', ...points })
+	})
+
+	it("withholds the press when the host's switch goes off while a preview is pending", async () => {
+		const { previewApplicationIcon, previewing, confirm } = previewFixture()
+		let on = true
+		const { computer, helper } = await prepare({}, { previewApplicationIcon, allowed: () => on })
+		const pressing = computer.pressApplicationIcon(path, new AbortController().signal, () => true)
+		await previewing
+		on = false
+		confirm(true)
+		await expect(pressing).resolves.toBe(false)
+		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
 	})
 
 	it.each(['revoked', 'false', 'rejected', 'cancelled'] as const)(

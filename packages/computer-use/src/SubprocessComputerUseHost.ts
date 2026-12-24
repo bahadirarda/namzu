@@ -971,7 +971,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// Taken before the first await: what this input learns and reads is this one's alone.
 		const live = this.live
 		const helper = this.macHelper?.host
-		if (!helper || this._capabilities.displayServer !== 'darwin' || this.neverTakeInput())
+		if (
+			!helper ||
+			this._capabilities.displayServer !== 'darwin' ||
+			this.neverTakeInput() ||
+			this.switchedOff()
+		)
 			return refused('unavailable')
 		// A turn that uses the computer has the screen; a live input never cuts into it.
 		if (this.activeTurn !== undefined && !surface) return refused('busy')
@@ -998,6 +1003,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		const write = () => {
 			// Forgotten, or a turn began, since it was asked for: it is no longer this session's to send.
 			if (live !== this.live || (!surface && this.activeTurn !== undefined)) return false
+			if (this.switchedOff()) return false
 			if (cancel?.aborted || stop?.aborted || surface?.claim?.() === false) return false
 			written = true
 			return true
@@ -1395,6 +1401,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			const error = raw instanceof ReadFailed ? raw.error : raw
 			if (!written) {
 				// Nothing went out. A helper refusal keeps its own word; anything else is one fixed word.
+				if (this.switchedOff()) return refused('unavailable')
 				if (error instanceof A11yError && error.code === 'key_unavailable') return refused('key')
 				if (error instanceof A11yError && error.code === 'visual_path') return refused('path')
 				if (signal.aborted || (error instanceof A11yError && error.code === 'aborted'))
@@ -1455,6 +1462,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					this.activeTurn === turn &&
 					!this.ladder?.stopped &&
 					!this.neverTakeInput() &&
+					!this.switchedOff() &&
 					allowed() &&
 					!callSignal.aborted
 				if (!permitted() || (await this.locked())) return false
@@ -1687,7 +1695,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			try {
 				await inCallScope(sampling.controller.signal, async () => {
 					if (
-						this.options.allowed?.() === false ||
+						this.switchedOff() ||
 						(await this.locked()) ||
 						this.ladder?.stopped ||
 						this.ladder?.paused
@@ -2281,8 +2289,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (await this.locked()) throw new ComputerUseLockedError()
 	}
 
+	/** The person's switch for computer use is off now. */
+	private switchedOff(): boolean {
+		return this.options.allowed?.() === false
+	}
+
 	private refuseWhenOff(): void {
-		if (this.options.allowed?.() === false) throw new ComputerUseOffError()
+		if (this.switchedOff()) throw new ComputerUseOffError()
 	}
 
 	private requireAdapter(): Adapter {

@@ -242,6 +242,22 @@ describe('the helper source', () => {
 		expect(source.match(/CGEvent\.tapCreate\([^)]*\)?/g)).toHaveLength(1)
 		expect(source).toMatch(/CGEvent\.tapCreate\([^\n]*options: \.listenOnly,/)
 		expect(source.match(/keyListener\.live\(\)/g)).toHaveLength(1)
-		expect(source).toMatch(/liveVoiceCommands\.contains\(cmd\)[^\n]*keyListener\.live\(\)/)
+		// The whole condition: a session that only counts Escapes starts nothing.
+		expect(source).toMatch(
+			/^ +if liveVoiceCommands\.contains\(cmd\), req\["escapesOnly"\] as\? Bool != true \{ keyListener\.live\(\) \}$/m,
+		)
+		// Every one is asked by a voice session alone: no look, and nothing a task sends.
+		const commands = source.match(/let liveVoiceCommands: Set<String> = \[([^\]]*)\]/)?.[1]
+		expect(commands?.match(/\w+/g)).toEqual([
+			'live_escapes',
+			'live_key',
+			'live_hotkey',
+			'live_text',
+			'live_click',
+			'live_drag',
+			'live_scroll',
+			'live_hold',
+			'live_move',
+		])
 	})
 })
