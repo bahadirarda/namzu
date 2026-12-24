@@ -4,7 +4,7 @@ import { createToolPresenter } from '../../registry/tool/presentation.js'
 import { fixtureId } from '../../test-support/ids.js'
 import { ToolManager } from '../../toolsets/manager.js'
 import type { SessionEvent } from '../../types/session/events.js'
-import { toAcpSessionUpdate, toAcpStopReason } from './update.js'
+import { toAcpSessionUpdate, toAcpStopReason, toAcpTurnFailure } from './update.js'
 
 /**
  * The mapping, as a pure function over one event.
@@ -741,22 +741,28 @@ describe('public message and reasoning lifecycle', () => {
 
 	it.each([
 		{
-			failure: {
-				code: 'provider_error',
-				message: 'zen — could not reach the provider: model "glm-5.3-flash": request timed out',
-				retryable: true,
+			fault: {
+				failure: {
+					code: 'provider_error',
+					message: 'zen — could not reach the provider: model "glm-5.3-flash": request timed out',
+					retryable: true,
+				},
 			},
+			typed: { retryable: true },
 		},
 		{
-			providerError: {
-				providerId: 'zen',
-				kind: 'network',
-				detail: 'request timed out',
+			fault: {
+				providerError: {
+					providerId: 'zen',
+					kind: 'network',
+					detail: 'request timed out',
+				},
 			},
+			typed: { kind: 'network', providerId: 'zen', retryable: false },
 		},
 	])(
 		'preserves a checkpointed provider failure explanation without calling the turn cancelled',
-		(fault) => {
+		({ fault, typed }) => {
 			const reason = 'zen — could not reach the provider: model "glm-5.3-flash": request timed out'
 			expect(
 				toAcpSessionUpdate(
@@ -776,6 +782,7 @@ describe('public message and reasoning lifecycle', () => {
 				stopReason: 'cancelled',
 				reason: 'paused',
 				error: reason,
+				failure: typed,
 			})
 		},
 	)
@@ -843,6 +850,61 @@ describe('public message and reasoning lifecycle', () => {
 			serverDirected: true,
 			turnId: TID,
 		})
+	})
+
+	it('says a retry made to resume a paused turn is one', () => {
+		expect(
+			toAcpSessionUpdate(
+				{
+					type: 'provider_retry',
+					sessionId: SID,
+					turnId: TID,
+					iteration: 0,
+					attempt: 1,
+					maxRetries: 5,
+					delayMs: 0,
+					code: 'network',
+					serverDirected: false,
+				} as SessionEvent,
+				presenter,
+			),
+		).toHaveProperty('resumed', true)
+	})
+
+	it('does not present a skipped call with the words of a call that ran', () => {
+		expect(
+			toAcpSessionUpdate(
+				{
+					type: 'tool_completed',
+					sessionId: SID,
+					turnId: TID,
+					toolUseId: 'call',
+					toolName: 'bash',
+					result: 'skipped by a hook',
+					skipped: true,
+					presentation: { kind: 'generic', label: 'Ran the command' },
+				} as unknown as SessionEvent,
+				presenter,
+			),
+		).toMatchObject({ skipped: true, view: { kind: 'generic', label: 'Skipped bash' } })
+	})
+
+	it('says a connection lost part way cut the reply, and drops an impossible reset time', () => {
+		const failed = (providerError: Record<string, unknown>) =>
+			toAcpTurnFailure({ providerError: providerError as never })
+		expect(failed({ providerId: 'p', kind: 'network', textShown: true })).toHaveProperty(
+			'cutOff',
+			true,
+		)
+		expect(failed({ providerId: 'p', kind: 'network' })).not.toHaveProperty('cutOff')
+		expect(failed({ providerId: 'p', kind: 'throttle', retryAfterMs: 60_000 })).toHaveProperty(
+			'retryAfterMs',
+			60_000,
+		)
+		expect(failed({ providerId: 'p', kind: 'throttle', retryAfterMs: 4e12 })).not.toHaveProperty(
+			'retryAfterMs',
+		)
+		expect(toAcpTurnFailure({})).toBeUndefined()
 	})
 
 	it('preserves a measured zero duration rather than treating it as missing', () => {

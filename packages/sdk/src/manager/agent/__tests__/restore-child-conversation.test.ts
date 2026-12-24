@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
+import { QueryAgent } from '../../../agents/QueryAgent.js'
+import { MOCK_CAPABILITIES } from '../../../provider/index.js'
 import { MockLLMProvider } from '../../../provider/mock.js'
 import { LocalTaskScheduler } from '../../../scheduler/local.js'
+import { ProviderError } from '../../../types/provider/errors.js'
 import { readChildSessionMeta } from '../child-session.js'
 import { harness, required, tenant } from './child-continuation-harness.js'
 
@@ -157,6 +160,86 @@ describe('restoring a saved child conversation', () => {
 		).toEqual({ status: 'refused', reason: 'unsettled' })
 	})
 
+	it('restores a child paused on a failure, so that a message continues it', async () => {
+		const agent = new QueryAgent({
+			id: 'worker',
+			name: 'Worker',
+			type: 'test',
+			version: '1',
+			category: 'test',
+			description: 'test child',
+		})
+		const unreachable = {
+			id: 'unreachable',
+			name: 'Unreachable',
+			capabilities: MOCK_CAPABILITIES,
+			// biome-ignore lint/correctness/useYield: it fails before producing anything
+			async *chatStream() {
+				throw new ProviderError({ code: 'network', message: 'no route', providerId: 'x' })
+			},
+		}
+		const first = await harness({
+			disk: true,
+			run: (input, config, listener) =>
+				agent.run(
+					input,
+					{
+						...config,
+						provider: unreachable,
+						toolsets: [],
+						retry: false,
+					} as Parameters<typeof agent.run>[1],
+					listener,
+				),
+		})
+		const gateway = new LocalTaskScheduler(first.manager, first.context())
+		const task = await gateway.createTask({ ...first.taskOptions, continuationProfile: profile })
+		expect((await gateway.waitForTask(task.taskId)).result?.stopReason).toBe('paused')
+		const childSessionId = required(task.childSessionId)
+
+		const provider = new MockLLMProvider({ turns: [{ text: 'went on' }] })
+		const second = await harness({ provider, restartOf: first })
+		const scheduler = new LocalTaskScheduler(second.manager, second.context())
+		// A new process holds nothing of the child but what is on disk.
+		for (const edge of await second.store.getChildren(second.parent.id, tenant))
+			await second.store.deleteSubSession(edge.id, tenant)
+		await second.store.deleteSession(childSessionId, tenant)
+		expect(
+			await scheduler.restoreChild?.({ childSessionId, workingDirectory: '/tmp', agentFor }),
+		).toMatchObject({ status: 'restored' })
+		const resumed = await scheduler.createTask({
+			...second.taskOptions,
+			prompt: 'follow-up request',
+			resumeSessionId: childSessionId,
+		})
+		const done = await scheduler.waitForTask(resumed.taskId)
+		expect(done.result?.lastError).toBeUndefined()
+		expect(done.state).toBe('completed')
+		expect(JSON.stringify(provider.requests[0]?.messages)).toContain('original request')
+	})
+
+	it('closes a turn that never ended only when the host says its writer is gone', async () => {
+		const { first, childSessionId, scheduler } = await afterRestart()
+		// The log as a process killed before the turn ended leaves it.
+		const file = required(first.paths).subagentLog(
+			{ sessionId: first.parent.id, ancestors: [] },
+			childSessionId,
+		)
+		const lines = (await readFile(file, 'utf8')).split('\n')
+		const end = lines.findIndex((line) => line.includes('"type":"turn_completed"'))
+		expect(end).toBeGreaterThan(0)
+		await writeFile(file, `${lines.slice(0, end).join('\n')}\n`)
+
+		const ask = { childSessionId, workingDirectory: '/tmp', agentFor }
+		expect(await scheduler.restoreChild?.(ask)).toEqual({
+			status: 'refused',
+			reason: 'unsettled',
+		})
+		expect(await scheduler.restoreChild?.({ ...ask, closeUnfinished: true })).toMatchObject({
+			status: 'restored',
+		})
+	})
+
 	it('does not restore a child twice while its continuation runs', async () => {
 		const { childSessionId, scheduler, second } = await afterRestart()
 		await scheduler.restoreChild?.({ childSessionId, workingDirectory: '/tmp', agentFor })
@@ -259,6 +342,20 @@ describe('restoring a saved child conversation', () => {
 				meta.status = 'cancelled'
 			})
 			expect(await ask(world)).toEqual({ status: 'refused', reason: 'stopped' })
+			const again = {
+				childSessionId: world.childSessionId,
+				workingDirectory: '/tmp',
+				agentFor,
+			}
+			// A writer that is merely gone does not undo a stop; the host's word that it
+			// only interrupted the child does.
+			expect(await world.scheduler.restoreChild?.({ ...again, closeUnfinished: true })).toEqual({
+				status: 'refused',
+				reason: 'stopped',
+			})
+			expect(await world.scheduler.restoreChild?.({ ...again, interrupted: true })).toMatchObject({
+				status: 'restored',
+			})
 		})
 	})
 })

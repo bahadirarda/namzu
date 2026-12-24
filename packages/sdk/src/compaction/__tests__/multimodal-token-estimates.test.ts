@@ -111,6 +111,10 @@ describe('multimodal token estimates', () => {
 			8,
 		)
 		expect(fitted[2]).toBe(user)
+		// What lost a picture says so; what kept everything does not.
+		expect(fitted[1]?.contentShed).toBe(true)
+		expect(fitted[2]?.contentShed).toBeUndefined()
+		expect(fitRetainedImages([user], 0)[0]?.contentShed).toBe(true)
 		expect(fitRetainedImages([user], 0)[0]?.content).toContain(
 			'[image omitted by compaction: user attachment "İş 🖼 設定.png" (image/png)]',
 		)

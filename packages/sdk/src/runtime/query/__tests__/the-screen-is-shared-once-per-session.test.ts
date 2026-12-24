@@ -117,6 +117,22 @@ describe('sharing the screen', () => {
 		expect(prompt?.mock.calls[1]?.[0].screenConsent).toBe(true)
 	})
 
+	it('asks again after a yes that was for that batch only', async () => {
+		const { consent } = policy('prompt', 'approve')
+		const prompt = vi.fn<ToolReviewPrompt>(async () => ({ kind: 'approve', screenOnce: true }))
+		const handler = createReviewHandler({
+			mode: 'prompt',
+			prompt,
+			exempt: readOnly,
+			screenConsent: consent,
+			capturesScreen: captures,
+		})
+		expect(await handler(review('a', screenshot))).toEqual({ action: 'approve_tools' })
+		await handler(review('a', { ...screenshot, id: 's2' }))
+		expect(prompt).toHaveBeenCalledTimes(2)
+		expect(consent.sessions.size).toBe(0)
+	})
+
 	it('refuses the batch and remembers nothing when the operator says no', async () => {
 		const { handler, prompt, consent } = policy('prompt', 'reject')
 		expect(await handler(review('a', screenshot))).toEqual({
