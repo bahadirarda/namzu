@@ -50,7 +50,15 @@ function fixture(interrupted?: () => void, questionPending?: () => boolean) {
 		interrupted,
 		questionPending,
 	})
-	return { events, result, failed, issue, unrecognized, invalidate, reviewEnded }
+	return {
+		events,
+		result,
+		failed,
+		issue,
+		unrecognized,
+		invalidate,
+		reviewEnded,
+	}
 }
 
 describe('continuous screen command deadline', () => {
@@ -78,7 +86,10 @@ describe('continuous screen command deadline', () => {
 		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 		events.receive(complete(4, 'fresh'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		events.receive(complete(5))
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
 		expect(failed).not.toHaveBeenCalled()
@@ -120,7 +131,10 @@ describe('continuous screen command deadline', () => {
 			events.receive({ type: 'computer.safety.finished', outcome })
 			expect(reviewEnded).toHaveBeenCalledOnce()
 			events.receive(complete(3, 'next'))
-			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Open TextEdit',
+			})
 			expect(failed).not.toHaveBeenCalled()
 			expect(vi.getTimerCount()).toBe(0)
 		},
@@ -164,7 +178,10 @@ describe('continuous screen command deadline', () => {
 		expect(result).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 		events.receive(batch(3, begin('fresh'), ready(reply, 'fresh')))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 	})
 
 	it('gives the next partial its own deadline when one batch ends an answer and begins another', () => {
@@ -341,7 +358,10 @@ describe('continuous screen command deadline', () => {
 		events.receive(batch(3, delta(text), ready()))
 		events.receive(batch(4, ready(reply, 'new')))
 		expect(invalidate).toHaveBeenCalledTimes(2)
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
@@ -419,7 +439,10 @@ describe('screen voice data channel', () => {
 
 	it.each([true, false])('rejects extra fields on detail commands (streaming=%s)', (streaming) => {
 		const { events, result, failed } = fixture()
-		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		events.receive({
+			...created,
+			session: { ...created.session, computer: { inspect: true } },
+		})
 		const updates = streaming ? [begin('extra', 'computer.inspect')] : []
 		events.receive(batch(1, ...updates, ready('Click', 'extra', 'computer.inspect')))
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
@@ -460,7 +483,10 @@ describe('screen voice data channel', () => {
 		index = 0
 		const events = open(true)
 		expect(inspect).not.toHaveBeenCalled()
-		events.receive({ type: 'computer.inspect.started', input_video_capture_ntp_ms: stamp })
+		events.receive({
+			type: 'computer.inspect.started',
+			input_video_capture_ntp_ms: stamp,
+		})
 		for (const t of [undefined, Number.NaN, stamp + 60000, stamp - 0.5]) events.receive(detail(t))
 		// A picture that was sent has no age limit of its own: it counts until something retires it.
 		events.receive(detail(stamp - 60_000))
@@ -474,8 +500,20 @@ describe('screen voice data channel', () => {
 		events.close()
 		events.receive(detail(Date.now() + 2_208_988_800_000))
 		expect(inspect.mock.calls).toEqual([
-			[{ sessionId: created.session.id, commandId: 'detail-5', captureNtp: stamp - 60_000 }],
-			[{ sessionId: created.session.id, commandId: 'detail-6', captureNtp: stamp - 100 }],
+			[
+				{
+					sessionId: created.session.id,
+					commandId: 'detail-5',
+					captureNtp: stamp - 60_000,
+				},
+			],
+			[
+				{
+					sessionId: created.session.id,
+					commandId: 'detail-6',
+					captureNtp: stamp - 100,
+				},
+			],
 		])
 		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
@@ -494,7 +532,10 @@ describe('screen voice data channel', () => {
 			invalidate,
 			unrecognized,
 		})
-		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		events.receive({
+			...created,
+			session: { ...created.session, computer: { inspect: true } },
+		})
 		const stamp = Date.now() + 2_208_988_800_000 - 120
 		const start = (id: string) => ({
 			...begin(id, 'computer.inspect'),
@@ -529,8 +570,16 @@ describe('screen voice data channel', () => {
 		const inspect = vi.fn()
 		const result = vi.fn()
 		const failed = vi.fn()
-		const events = new ScreenVoiceEvents({ id: created.session.id, inspect, result, failed })
-		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			inspect,
+			result,
+			failed,
+		})
+		events.receive({
+			...created,
+			session: { ...created.session, computer: { inspect: true } },
+		})
 		events.receive(
 			batch(
 				1,
@@ -550,7 +599,11 @@ describe('screen voice data channel', () => {
 	})
 	const located = (seq: number, first: unknown, last: unknown = first) => {
 		const id = `select-${seq}`
-		const body = JSON.stringify({ kind: 'select', text: 'Overview', at: '510,242' })
+		const body = JSON.stringify({
+			kind: 'select',
+			text: 'Overview',
+			at: '510,242',
+		})
 		return batch(seq, { ...begin(id), input_video_capture_ntp_ms: first }, delta(body, id), {
 			...ready(body, id),
 			input_video_capture_ntp_ms: last,
@@ -579,7 +632,11 @@ describe('screen voice data channel', () => {
 	it('requires a current local picture and matching timestamps before clearing any draft', () => {
 		const { events, result, failed, unrecognized } = fixture(vi.fn())
 		const picture = { turn: 1, size: { width: 800, height: 600 } }
-		const body = JSON.stringify({ kind: 'clearDraft', app: 'Notes', at: '20,45' })
+		const body = JSON.stringify({
+			kind: 'clearDraft',
+			app: 'Notes',
+			at: '20,45',
+		})
 		const capture = Date.now() + 2_208_988_800_000 - 20
 		const clear = (seq: number, ntp = capture) => {
 			const id = String(seq)
@@ -700,7 +757,10 @@ describe('screen voice data channel', () => {
 			const { events, failed } = fixture(interrupted)
 			events.receive(created)
 			events.receive(first)
-			const notice = { type: 'computer.command.cancelled', command_id: 'cmd-1' }
+			const notice = {
+				type: 'computer.command.cancelled',
+				command_id: 'cmd-1',
+			}
 			expect(events.receive(notice)).toBeUndefined()
 			expect(interrupted).toHaveBeenCalledOnce()
 			expect(failed).not.toHaveBeenCalled()
@@ -723,7 +783,10 @@ describe('screen voice data channel', () => {
 		events.receive(batch(1, begin(), ready(reply)))
 		events.receive({ type: 'computer.input.nack', command_id: 'cmd-1' })
 		events.receive(batch(2, begin('current')))
-		events.receive({ type: 'computer.command.cancelled', command_id: 'current' })
+		events.receive({
+			type: 'computer.command.cancelled',
+			command_id: 'current',
+		})
 		events.receive(complete(3, 'next'))
 		expect(interrupted).toHaveBeenCalledTimes(2)
 		expect(failed).not.toHaveBeenCalled()
@@ -753,7 +816,10 @@ describe('screen voice data channel', () => {
 		events.receive(batch(2, delta(text.slice(0, 8)), delta(text.slice(8))))
 		expect(result).not.toHaveBeenCalled()
 		events.receive(batch(3, ready()))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 
@@ -922,13 +988,14 @@ describe('screen voice data channel', () => {
 		expect(result).not.toHaveBeenCalled()
 		expect(issue.mock.calls.map(([word]) => word)).toEqual(words)
 		events.receive(complete(2, 'next'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it.each([
-		['voiceUnknownTaskFinish', 'computer.task.finish'],
-		['voiceUnknownTaskDismiss', 'computer.task.dismiss'],
 		['voiceUnknownStop', 'computer.stop'],
 		['voiceUnknownConfirm', 'computer.confirm'],
 		['voiceUnknownOther', 'computer.warp'],
@@ -975,7 +1042,6 @@ describe('screen voice data channel', () => {
 	it.each([
 		['voiceUnknownDraw', 'computer.ink'],
 		['voiceUnknownOther', 'computer.warp'],
-		['voiceUnknownTaskFinish', 'computer.task.finish'],
 	])('counts a whole command that is dropped as %s and goes on', (name, type) => {
 		const unknownCommand = vi.fn()
 		const failed = vi.fn()
@@ -1025,7 +1091,10 @@ describe('screen voice data channel', () => {
 			events.receive(batch(2, ready(text, 'partial')))
 			expect(result).not.toHaveBeenCalled()
 			events.receive(complete(3, 'fresh'))
-			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Open TextEdit',
+			})
 			expect(failed).not.toHaveBeenCalled()
 			expect(issue).not.toHaveBeenCalled()
 		},
@@ -1080,7 +1149,10 @@ describe('screen voice data channel', () => {
 		events.receive(batch(3, ready(text, 'd')))
 		expect(result).not.toHaveBeenCalled()
 		events.receive(batch(4, begin('fresh'), ready(reply, 'fresh')))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 		expect(unrecognized).toHaveBeenCalledOnce()
 		expect(failed).not.toHaveBeenCalled()
 	})
@@ -1121,7 +1193,10 @@ describe('screen voice data channel', () => {
 		expect(unrecognized).toHaveBeenCalledOnce()
 		expect(result).not.toHaveBeenCalled()
 		events.receive(complete(2, 'fresh'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 
@@ -1180,7 +1255,10 @@ describe('screen voice data channel', () => {
 			const old = { op: 'cancelled', command_id: 'old' }
 			events.receive(batch(2, old, ready(reply, 'new')))
 			expect(interrupted).not.toHaveBeenCalled()
-			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'reply',
+				text: 'Hello.',
+			})
 			expect(failed).not.toHaveBeenCalled()
 			events.receive(batch(3, old))
 			expect(interrupted).toHaveBeenCalledOnce()
@@ -1306,7 +1384,10 @@ describe('screen voice data channel', () => {
 		events.receive(batch(4, ready(text, 'cmd-2')))
 		expect(result).not.toHaveBeenCalled()
 		events.receive(complete(5, 'cmd-3'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 
@@ -1379,7 +1460,11 @@ describe('recovering an interrupted live command', () => {
 		op: 'ready',
 		command_id: 'move',
 		input_video_capture_ntp_ms: stamp,
-		command: { type: 'computer.move', x: { absolute: 75 }, y: { absolute: 80 } },
+		command: {
+			type: 'computer.move',
+			x: { absolute: 75 },
+			y: { absolute: 80 },
+		},
 	}
 	const click = {
 		op: 'ready',
@@ -1517,7 +1602,12 @@ describe('recovering an interrupted live command', () => {
 				skipped,
 			})
 			events.receive(created)
-			const draft = JSON.stringify({ kind: 'draft', app: 'Notes', at: '21,43', text: 'Hello' })
+			const draft = JSON.stringify({
+				kind: 'draft',
+				app: 'Notes',
+				at: '21,43',
+				text: 'Hello',
+			})
 			events.receive(
 				batch(1, { ...begin('d'), input_video_capture_ntp_ms: stamp }),
 				undefined,
@@ -1548,7 +1638,11 @@ describe('recovering an interrupted live command', () => {
 		'clear',
 	])('binds a waiting draft to one measured frame and one utterance (%s)', (mode) => {
 		const { events, result, failed, unrecognized } = fixture(vi.fn())
-		const live = { ...picture.size, speaking: 2, waitForDraft: true as const }
+		const live = {
+			...picture.size,
+			speaking: 2,
+			waitForDraft: true as const,
+		}
 		events.receive(created)
 		events.receive(
 			batch(1, { ...begin(), input_video_capture_ntp_ms: stamp }),
@@ -1559,7 +1653,12 @@ describe('recovering an interrupted live command', () => {
 		const text =
 			mode === 'clear'
 				? { kind: 'clearDraft', app: 'Notes', at: '21,43' }
-				: { kind: mode === 'prose' ? 'prose' : 'draft', app: 'Notes', at: '21,43', text: 'Hello' }
+				: {
+						kind: mode === 'prose' ? 'prose' : 'draft',
+						app: 'Notes',
+						at: '21,43',
+						text: 'Hello',
+					}
 		events.receive(
 			batch(2, {
 				...ready(JSON.stringify(text)),
@@ -1656,7 +1755,10 @@ describe('recovering an interrupted live command', () => {
 			expect(unrecognized).toHaveBeenLastCalledWith('voiceIntentFrame')
 			events.receive(batch(5, ...at('later', 101)), picture)
 			expect(result).toHaveBeenCalledExactlyOnceWith(
-				expect.objectContaining({ capturedAt: capturedAt + 101, task: 'Click "Save".' }),
+				expect.objectContaining({
+					capturedAt: capturedAt + 101,
+					task: 'Click "Save".',
+				}),
 			)
 			expect(interrupted).not.toHaveBeenCalled()
 			expect(failed).not.toHaveBeenCalled()
@@ -1681,7 +1783,10 @@ describe('recovering an interrupted live command', () => {
 				capturedAt,
 			})
 			const reused = placed.map((u) => ({ ...u, command_id: 'new-id' }))
-			events.receive(batch(mode === 'together' ? 2 : 3, ...reused), { ...picture, turn: 2 })
+			events.receive(batch(mode === 'together' ? 2 : 3, ...reused), {
+				...picture,
+				turn: 2,
+			})
 			expect(result).toHaveBeenCalledOnce()
 			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentFrame')
 			expect(failed).not.toHaveBeenCalled()
@@ -1776,11 +1881,17 @@ describe('recovering an interrupted live command', () => {
 			}))
 		const floor = Date.now() + 2_208_988_800_000
 		vi.advanceTimersByTime(10)
-		events.receive(batch(3, ...next('stale', floor)), { ...picture, turn: 2 })
+		events.receive(batch(3, ...next('stale', floor)), {
+			...picture,
+			turn: 2,
+		})
 		events.receive(batch(4, ...next('oldTurn', floor + 1)), picture)
 		expect(result).not.toHaveBeenCalled()
 		expect(issue).toHaveBeenCalledWith('screenFrameTurn')
-		events.receive(batch(5, ...next('fresh', floor + 2)), { ...picture, turn: 3 })
+		events.receive(batch(5, ...next('fresh', floor + 2)), {
+			...picture,
+			turn: 3,
+		})
 		expect(result).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ kind: 'task', task: 'Click "Save".' }),
 			'freshclick',
@@ -1804,7 +1915,10 @@ describe('recovering an interrupted live command', () => {
 		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPointerTimeout')
 		expect(result).not.toHaveBeenCalled()
 		events.receive(complete(4, 'fresh'), next)
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 
@@ -1843,7 +1957,10 @@ describe('recovering an interrupted live command', () => {
 		const notice = { type: 'computer.command.cancelled', command_id: 'old' }
 		expect(events.receive(notice)).toBe('late-answer')
 		events.receive(batch(3, ready(reply, 'answer')))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedInterrupted')
 		expect(interrupted).toHaveBeenCalledOnce()
 		expect(failed).not.toHaveBeenCalled()
@@ -1929,7 +2046,10 @@ describe('recovering an interrupted live command', () => {
 		const { events, result, failed, unrecognized } = fixture(vi.fn())
 		events.receive(created)
 		events.receive(batch(1, move, ready(reply)), picture)
-		const next = selection.map((update) => ({ ...update, command_id: `new-${update.command_id}` }))
+		const next = selection.map((update) => ({
+			...update,
+			command_id: `new-${update.command_id}`,
+		}))
 		events.receive(batch(2, ...next), { ...picture, turn: 2 })
 		expect(result).not.toHaveBeenCalled()
 		expect(unrecognized).toHaveBeenCalledTimes(2)
@@ -1943,7 +2063,10 @@ describe('recovering an interrupted live command', () => {
 		events.receive(batch(1, move), picture)
 		events.receive(batch(2, { ...begin(), input_video_capture_ntp_ms: stamp }), picture)
 		events.receive(
-			batch(3, delta(edit), { ...ready(edit), input_video_capture_ntp_ms: stamp }),
+			batch(3, delta(edit), {
+				...ready(edit),
+				input_video_capture_ntp_ms: stamp,
+			}),
 			picture,
 		)
 		expect(events.idle).toBe(true)
@@ -1994,7 +2117,10 @@ describe('recovering an interrupted live command', () => {
 	it('quarantines an unfamiliar ready during speech without lending its picture or ID', () => {
 		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
 		events.receive(created)
-		events.receive(batch(1, scroll), undefined, true, { ...picture.size, speaking: 1 })
+		events.receive(batch(1, scroll), undefined, true, {
+			...picture.size,
+			speaking: 1,
+		})
 		expect(events.idle).toBe(true)
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedUnknownReady')
 		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentCommand')
@@ -2003,7 +2129,10 @@ describe('recovering an interrupted live command', () => {
 		expect(issue).toHaveBeenLastCalledWith('intentTask')
 		expect(result).not.toHaveBeenCalled()
 		events.receive(batch(3, begin('fresh'), ready(reply, 'fresh')))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 		expect(failed).not.toHaveBeenCalled()
 		events.receive(complete(4, 'scroll'))
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
@@ -2044,7 +2173,10 @@ describe('recovering an interrupted live command', () => {
 			failed,
 			interrupted: vi.fn(),
 		})
-		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		events.receive({
+			...created,
+			session: { ...created.session, computer: { inspect: true } },
+		})
 		return { events, inspect, issue, result, failed }
 	}
 
@@ -2111,7 +2243,10 @@ describe('recovering an interrupted live command', () => {
 			expect(result).not.toHaveBeenCalled()
 			expect(reviewEnded).not.toHaveBeenCalled()
 			events.receive(complete(2, 'later'))
-			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Open TextEdit',
+			})
 			expect(failed).not.toHaveBeenCalled()
 		},
 	)
@@ -2161,7 +2296,10 @@ describe('recovering an interrupted live command', () => {
 		expect(result).not.toHaveBeenCalled()
 		expect(reviewEnded).not.toHaveBeenCalled()
 		events.receive(complete(2, 'later'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 		events.close()
 	})
@@ -2180,7 +2318,10 @@ describe('recovering an interrupted live command', () => {
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
 		expect(events.idle).toBe(true)
 		events.receive(complete(2, 'new'))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 })
@@ -2189,13 +2330,21 @@ describe('live display label', () => {
 	const label = (value: unknown = 'Visible controls') => ({
 		op: 'ready',
 		command_id: 'label-1',
-		command: { type: 'computer.label', text: value, at: [118.5, 67], style: { color: 'primary' } },
+		command: {
+			type: 'computer.label',
+			text: value,
+			at: [118.5, 67],
+			style: { color: 'primary' },
+		},
 	})
 	it('shows a standalone label only once as untrusted plain text', () => {
 		const { events, result, issue } = fixture()
 		events.receive(created)
 		events.receive(batch(1, label()))
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Visible controls' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Visible controls',
+		})
 		events.receive(batch(2, label()))
 		expect(issue).toHaveBeenCalledWith('screenReplay')
 		expect(result).toHaveBeenCalledOnce()
@@ -2246,9 +2395,17 @@ describe('native keyboard, wheel and timing commands', () => {
 		op: 'ready',
 		command_id: 'move',
 		input_video_capture_ntp_ms: stamp,
-		command: { type: 'computer.move', x: { absolute: 400 }, y: { absolute: 300 } },
+		command: {
+			type: 'computer.move',
+			x: { absolute: 400 },
+			y: { absolute: 300 },
+		},
 	}
-	const nativeReady = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+	const nativeReady = (id: string, command: object) => ({
+		op: 'ready',
+		command_id: id,
+		command,
+	})
 	const handed = (native: ReturnType<typeof vi.fn>) =>
 		native.mock.calls.map(([commands]) => commands)
 	const unread = (id: string) => ({ id, command: { type: 'computer.text' } })
@@ -2317,7 +2474,13 @@ describe('native keyboard, wheel and timing commands', () => {
 		events.receive(batch(1, nativeReady('whole', { type: 'computer.text', text })))
 		// It only holds its place in the order, as one that was refused.
 		expect(handed(native)).toEqual([
-			[{ id: 'whole', command: { type: 'computer.text' }, refused: 'execution_failed' }],
+			[
+				{
+					id: 'whole',
+					command: { type: 'computer.text' },
+					refused: 'execution_failed',
+				},
+			],
 		])
 		expect(result).not.toHaveBeenCalled()
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
@@ -2354,7 +2517,11 @@ describe('native keyboard, wheel and timing commands', () => {
 			command: { type: 'computer.text', text: JSON.stringify(command) },
 		})
 		const click = { type: 'computer.click', button: 'left' }
-		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+		const pointer = {
+			x: 500,
+			y: 500,
+			pixel: { x: 400, y: 300, width: 800, height: 600 },
+		}
 
 		it('runs each as the native command it is, on its own picture', () => {
 			const { events, native, result, issue, failed, unrecognized } = nativeFixture(
@@ -2422,7 +2589,11 @@ describe('native keyboard, wheel and timing commands', () => {
 		const scroll = { type: 'computer.scroll', dy: -120, dx: 0 }
 		events.receive(batch(1, move), picture)
 		events.receive(batch(2, nativeReady('scroll', scroll)), picture)
-		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+		const pointer = {
+			x: 500,
+			y: 500,
+			pixel: { x: 400, y: 300, width: 800, height: 600 },
+		}
 		expect(handed(native)).toEqual([
 			[
 				{ id: 'move', command: move.command, pointer },
@@ -2435,7 +2606,11 @@ describe('native keyboard, wheel and timing commands', () => {
 	it('runs a left click after a move where the pointer is at once, with Full access', () => {
 		const { events, native, failed, unrecognized } = nativeFixture(true, () => false, true)
 		const click = { type: 'computer.click', button: 'left' }
-		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+		const pointer = {
+			x: 500,
+			y: 500,
+			pixel: { x: 400, y: 300, width: 800, height: 600 },
+		}
 		events.receive(batch(1, move), picture)
 		expect(handed(native)).toEqual([[{ id: 'move', command: move.command, pointer }]])
 		events.receive(batch(2, nativeReady('click', click)), picture)
@@ -2456,8 +2631,15 @@ describe('native keyboard, wheel and timing commands', () => {
 		)
 		expect(handed(native)).toEqual([
 			[
-				expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
-				expect.objectContaining({ id: 'click', command: click, pointer: expect.any(Object) }),
+				expect.objectContaining({
+					id: move.command_id,
+					pointer: expect.any(Object),
+				}),
+				expect.objectContaining({
+					id: 'click',
+					command: click,
+					pointer: expect.any(Object),
+				}),
 				expect.objectContaining({ id: 'enter', command: enter }),
 			],
 		])
@@ -2485,9 +2667,17 @@ describe('native keyboard, wheel and timing commands', () => {
 				events.receive(batch(2, begin('t'), ready(text, 't')), picture)
 			}
 			expect(handed(native)).toEqual([
-				[expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) })],
+				[
+					expect.objectContaining({
+						id: move.command_id,
+						pointer: expect.any(Object),
+					}),
+				],
 			])
-			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Open TextEdit',
+			})
 			expect(unrecognized).not.toHaveBeenCalled()
 			vi.advanceTimersByTime(20_000)
 			expect(failed).not.toHaveBeenCalled()
@@ -2540,7 +2730,10 @@ describe('native keyboard, wheel and timing commands', () => {
 		events.receive(
 			batch(1, begin(), ready(), nativeReady('enter', { type: 'computer.press', key: 'enter' })),
 		)
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(native).toHaveBeenCalledOnce()
 	})
 
@@ -2557,7 +2750,10 @@ describe('native keyboard, wheel and timing commands', () => {
 		const review = nativeFixture()
 		review.events.receive({ type: 'computer.safety.started' })
 		review.events.receive(batch(1, begin('p', 'computer.press')))
-		review.events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		review.events.receive({
+			type: 'computer.safety.finished',
+			outcome: 'allowed',
+		})
 		review.events.receive(batch(2, nativeReady('p', { type: 'computer.press', key: 'a' })))
 		expect(review.native).not.toHaveBeenCalled()
 		const question = nativeFixture(true, () => true)
@@ -2586,11 +2782,20 @@ describe('a drag, recorded until its release', () => {
 		op: 'ready',
 		command_id: id,
 		input_video_capture_ntp_ms: stamp,
-		command: { type: 'computer.move', x, y, ...(ms === undefined ? {} : { ms }) },
+		command: {
+			type: 'computer.move',
+			x,
+			y,
+			...(ms === undefined ? {} : { ms }),
+		},
 	})
 	const to = (id: string, x: number, y: number, ms?: number) =>
 		moveTo(id, { absolute: x }, { absolute: y }, ms)
-	const nativeReady = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+	const nativeReady = (id: string, command: object) => ({
+		op: 'ready',
+		command_id: id,
+		command,
+	})
 	const drag = (id = 'drag') => nativeReady(id, { type: 'computer.drag', button: 'left' })
 	const release = (id = 'release') => nativeReady(id, { type: 'computer.release' })
 	const point = (x: number, y: number) => ({
@@ -2629,7 +2834,16 @@ describe('a drag, recorded until its release', () => {
 					drag ? `${id}@${drag}` : id,
 				),
 			)
-		return { events, native, dragEnded, result, failed, issue, unrecognized, ids }
+		return {
+			events,
+			native,
+			dragEnded,
+			result,
+			failed,
+			issue,
+			unrecognized,
+			ids,
+		}
 	}
 
 	it('hands over a straight drag as the move, the drag, its timed move and the release', () => {
@@ -2653,7 +2867,12 @@ describe('a drag, recorded until its release', () => {
 				pointer: point(600, 450),
 				drag: 1,
 			},
-			{ id: 'release', command: { type: 'computer.release' }, pointer: point(600, 450), drag: 1 },
+			{
+				id: 'release',
+				command: { type: 'computer.release' },
+				pointer: point(600, 450),
+				drag: 1,
+			},
 		])
 		expect(unrecognized).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
@@ -2838,7 +3057,10 @@ describe('text commands that never ran', () => {
 		events.receive(batch(1, begin('a'), ready(text, 'a'), begin('b'), ready(reply, 'b')))
 		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'], 'stale_context')
 		expect(publishing).toHaveBeenCalledExactlyOnceWith('b')
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
 		events.close()
 	})
 
@@ -2853,7 +3075,11 @@ describe('text commands that never ran', () => {
 describe('what a live session ends on', () => {
 	const error = (fields: Record<string, unknown>, extra: object = {}) => ({
 		type: 'error',
-		error: { type: 'invalid_request_error', message: 'private words', ...fields },
+		error: {
+			type: 'invalid_request_error',
+			message: 'private words',
+			...fields,
+		},
 		...extra,
 	})
 	const live = (questionTooLarge?: (id: string) => boolean) => {
@@ -2939,7 +3165,10 @@ describe('what a live session ends on', () => {
 		events.receive(event)
 		events.receive(batch(2, ready()))
 		expect(failed).not.toHaveBeenCalled()
-		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Open TextEdit',
+		})
 		expect(tooLarge.mock.calls.length).toBe(
 			'error' in event &&
 				(event.error as { client_event_id?: string }).client_event_id === 'question'
@@ -2952,7 +3181,11 @@ describe('what a live session ends on', () => {
 		const { events, issue } = live()
 		events.receive(
 			error(
-				{ code: 'invalid_value', type: 'Bad Type!', client_event_id: 'result-event' },
+				{
+					code: 'invalid_value',
+					type: 'Bad Type!',
+					client_event_id: 'result-event',
+				},
 				{ namzuInput: { kind: 'resultSkipped', pending: false, age: 'ge1s' } },
 			),
 		)
@@ -2987,5 +3220,125 @@ describe('what a live session ends on', () => {
 		events.receive(error({ code: 'forbidden' }))
 		expect(issue).toHaveBeenLastCalledWith('screenEndService')
 		expect(failed).toHaveBeenCalledExactlyOnceWith('service')
+	})
+})
+
+describe("the service's own memory and what ends a session for it", () => {
+	const update = {
+		type: 'memory.update',
+		update: { update_id: 'u-1', base_revision: 0 },
+	}
+	const historyError = (code: string, message = 'No.') => ({
+		type: 'error',
+		error: { code, message },
+	})
+	function remembering(options: Partial<ConstructorParameters<typeof ScreenVoiceEvents>[0]> = {}) {
+		const result = vi.fn()
+		const failed = vi.fn()
+		const issue = vi.fn()
+		const memory = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			failed,
+			issue,
+			memory,
+			...options,
+		})
+		return { events, result, failed, issue, memory }
+	}
+
+	it('hands on a memory update, also before the session is ready and past the command limit', () => {
+		const { events, failed, memory } = remembering()
+		events.receive(update)
+		events.receive(created)
+		const long = {
+			...update,
+			update: { update_id: 'u-2', base_revision: 1, more: 'ü'.repeat(100_000) },
+		}
+		events.receive(JSON.stringify(long))
+		expect(memory.mock.calls.map(([event]) => event.update.update_id)).toEqual(['u-1', 'u-2'])
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('still refuses anything else of that length', () => {
+		const { events, failed } = remembering()
+		events.receive(created)
+		events.receive(JSON.stringify({ type: 'computer.commands', more: 'x'.repeat(100_000) }))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+	})
+
+	it('ends for its history where the ready session did not restore what was offered', () => {
+		const { events, failed } = remembering({ created: () => false })
+		events.receive(created)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('service')
+		expect(events.history).toBe('lost')
+	})
+
+	it.each([
+		'state_resync_required',
+		'history_unavailable',
+		'history_store_unavailable',
+		'history_writer_fenced',
+		'history_checkpoint_failed',
+		'history_already_started',
+	])('ends for its history on %s, so that another session takes over', (code) => {
+		const { events } = remembering()
+		events.receive(historyError(code))
+		expect(events.history).toBe('lost')
+	})
+
+	it('knows a service that takes no history', () => {
+		const { events } = remembering()
+		events.receive(created)
+		events.receive(historyError('invalid_session', 'Unsupported field in session.state_snapshot.'))
+		expect(events.history).toBe('unsupported')
+	})
+
+	it.each(['computer.task.activate', 'computer.task.finish', 'computer.task.dismiss'])(
+		'hands %s to its own answer and leaves what comes with it alone',
+		(type) => {
+			const task = vi.fn()
+			const { events, result, failed } = remembering({ task })
+			events.receive(created)
+			events.receive(
+				batch(
+					1,
+					begin('cmd-1', type),
+					{ op: 'ready', command_id: 'cmd-1', command: { type, task_id: 7 } },
+					begin('cmd-2'),
+					ready(text, 'cmd-2'),
+				),
+			)
+			expect(task).toHaveBeenCalledExactlyOnceWith('cmd-1', 7)
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Open TextEdit',
+			})
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it('notes an event type it does not act on once, by its code word, and goes on', () => {
+		const { events, issue, failed } = remembering()
+		events.receive(created)
+		events.receive({ type: 'memory.attachment.request' })
+		events.receive({ type: 'memory.attachment.request' })
+		events.receive({ type: 'Not A Word' })
+		expect(
+			issue.mock.calls.map(([word]) => word).filter((word) => word.startsWith('eventType.')),
+		).toEqual(['eventType.memory.attachment.request', 'eventType.other'])
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('says which command the service took back, and nothing of that for a NACK', () => {
+		const interrupted = vi.fn()
+		const { events } = remembering({ interrupted, cancelled: () => true })
+		events.receive(created)
+		events.receive(complete(1))
+		events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
+		expect(interrupted).toHaveBeenLastCalledWith(['cmd-1'])
+		events.receive({ type: 'computer.input.nack' })
+		expect(interrupted.mock.lastCall).toEqual([])
 	})
 })

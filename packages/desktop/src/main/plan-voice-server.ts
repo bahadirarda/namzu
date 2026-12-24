@@ -10,6 +10,7 @@ import {
 	refusalReset,
 } from '../shared/control-bar-voice.js'
 import { planLanguage, planLanguages } from '../shared/plan-voice-language.js'
+import { liveIdentity } from './brand.js'
 import { defaultTerminalEnvDeps, findProgram } from './terminal-env.js'
 
 const OPEN_TIMEOUT_MS = 15_000
@@ -28,7 +29,7 @@ function transcriptionPrompt(value: unknown, canReply: boolean) {
 	const behavior = canReply
 		? 'Transcribe the user verbatim without translating. Answer spoken conversation and questions directly in the language spoken, including questions about software. Use a single natural plain-text sentence under 140 characters. When the user explicitly asks to inspect or operate a device, draw an annotation or stop a task, the host handles that utterance separately. Transcribe standalone stop requests without answering. If asked whether you can see or use the computer, say that access is checked when they ask for a specific task. If asked to type, erase text or press keys in a terminal, say that Namzu cannot send keyboard input there. Do not claim or deny device access, narrate an action, use tools or delegate. Ask for a target if unclear. Keep silence silent.'
 		: 'You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.'
-	return `${hint} ${behavior}`
+	return canReply ? `${liveIdentity()} ${hint} ${behavior}` : `${hint} ${behavior}`
 }
 const PAID_PLANS = new Set([
 	'go',

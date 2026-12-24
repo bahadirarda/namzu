@@ -418,8 +418,11 @@ export interface ControlBarVoiceApi {
 	/** The connection of a live session was lost and a new one is to take over. False when there is
 	 * nothing that a new one could take over. */
 	screenVoiceLost?(): Promise<boolean>
-	/** The host saw the live screen session end in a way a new one may take over. */
-	onScreenVoiceLost?(listener: () => void): () => void
+	/** The host saw the live screen session end in a way a new one may take over. `startOver`: also
+	 * one that had not yet listened. */
+	onScreenVoiceLost?(listener: (startOver?: boolean) => void): () => void
+	/** What the service is to be told of an update of its own memory. */
+	onScreenMemory?(listener: (reply: ScreenMemoryReply) => void): () => void
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Words typed for the running live work. They act as speech does. */
 	screenVoiceType?(text: string): Promise<ScreenInput>
@@ -544,6 +547,19 @@ export function refusalReset(refusal: unknown, now: number = Date.now()): number
 }
 
 /** What a live screen session that takes over is told about the one that was lost. */
+export interface ScreenMemoryReply {
+	/** The live session whose memory it is. */
+	readonly sessionId: string
+	readonly answer: {
+		readonly type: 'memory.updated'
+		readonly event_id: string
+		readonly update_id: string
+		readonly outcome: 'committed' | 'rejected'
+		readonly revision: number
+		readonly reason?: string
+	}
+}
+
 export interface ScreenResume {
 	/** What the person typed for the live work, once the service had taken it. */
 	readonly request?: string
@@ -553,6 +569,8 @@ export interface ScreenResume {
 	readonly title?: string
 	/** A typed question that got no answer. */
 	readonly typed?: string
+	/** The person stopped the work and has asked for nothing since. */
+	readonly stopped?: boolean
 	readonly done: readonly string[]
 	/** Under way when the connection was lost: it may or may not have happened. */
 	readonly unsure: readonly string[]

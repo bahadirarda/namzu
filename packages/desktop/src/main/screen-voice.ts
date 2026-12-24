@@ -121,7 +121,13 @@ type NativeAnswer =
 
 /** What ended what was planned: the person's own input, or anything else. Only the first is answered as
  * an interruption of theirs. */
-type Ended = 'interrupted' | 'stale'
+/** How work ends: by the person's own input, by words they typed, or by anything else. */
+type Ended = 'interrupted' | 'typed' | 'stale'
+
+/** Whether the person ended it: what is already going out is then interrupted, not failed. */
+function endedByPerson(stop: AbortSignal): boolean {
+	return stop.aborted && (stop.reason === 'interrupted' || stop.reason === 'typed')
+}
 
 /** How an input is answered that the person stopped. */
 const BY_PERSON = { status: 'interrupted', code: 'user_input' } as const
@@ -471,13 +477,24 @@ interface Output {
 		plain: boolean,
 	): 'closed' | 'erased' | 'refused' | 'changed' | undefined
 	/** `byPerson`: the person stopped the work or replaced it. Otherwise the service or the session
-	 * interrupted it, and what was asked is still wanted. */
-	interrupt?(byPerson?: boolean): void
+	 * interrupted it, and what was asked is still wanted. With `takenBack`, the service took those
+	 * commands back, and a task that runs goes on unless one of them started it. */
+	interrupt?(byPerson?: boolean, takenBack?: readonly string[]): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
 	/** Sends another shared screen large. False where there is none of this number. */
 	showScreen?(number: number): Promise<boolean>
 	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
 	completed(answer: string): void
+}
+
+/** What a session does with the service's own memory, where one was offered to it. */
+export interface ScreenMemory {
+	/** False when the `session.created` did not restore what was offered. */
+	created(event: Record<string, unknown>): boolean
+	/** A `memory.update`: committed and answered by the owner. */
+	receive(event: Record<string, unknown>): void
+	/** Whether a task command names a task the memory holds. */
+	has(taskId: unknown): boolean
 }
 
 /** One verified session and at most one automatic task per local microphone turn. */
@@ -691,6 +708,11 @@ export class ScreenVoice {
 		return this.events?.outcome
 	}
 
+	/** Set when the session ended for the history it was offered or holds. */
+	get history() {
+		return this.events?.history
+	}
+
 	get checking() {
 		return !this.closed && !!this.events?.checking
 	}
@@ -717,7 +739,7 @@ export class ScreenVoice {
 	get automaticActions() {
 		return !!this.host.direct && !this.reviewAfterTimeout && !this.closed
 	}
-	attach(id: string) {
+	attach(id: string, memory?: ScreenMemory) {
 		if (this.closed || this.events) throw new Error('Voice session changed.')
 		this.sessionId = id
 		this.timer = setTimeout(() => this.fail('handshake'), 12000)
@@ -744,6 +766,12 @@ export class ScreenVoice {
 			},
 			issue: (code) => this.host.issue?.(code),
 			inspect: (request) => this.host.inspect?.(request),
+			...(memory
+				? {
+						memory: (event) => memory.receive(event),
+						created: (event) => memory.created(event),
+					}
+				: {}),
 			...(this.host.clickResult
 				? {
 						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
@@ -768,6 +796,7 @@ export class ScreenVoice {
 						skipped: (ids, answer) => {
 							for (const id of ids) this.skipCommand(id, answer)
 						},
+						task: (commandId, taskId) => this.answerTask(commandId, memory?.has(taskId) === true),
 					}
 				: {}),
 			failed: (reason, resetsAt) => this.fail(reason, resetsAt),
@@ -798,9 +827,9 @@ export class ScreenVoice {
 				this.showRejection(issue, explanation)
 				this.host.refresh()
 			},
-			interrupted: () => {
+			interrupted: (takenBack) => {
 				this.host.turnIssue?.('voiceServiceCancelled')
-				this.interrupted()
+				this.interrupted('stale', takenBack)
 			},
 			unknownCommand: (name) => this.host.turnIssue?.(name),
 			unrecognized: (cause) => {
@@ -1021,8 +1050,9 @@ export class ScreenVoice {
 			this.heldSkips.length
 		) {
 			this.personStops++
-			this.events.interrupt(true)
-			this.dropUnsent('interrupted')
+			// What was planned and has not started is answered as stale: their words did not stop it.
+			this.events.interrupt()
+			this.dropUnsent('typed')
 			this.events.endPreview()
 		}
 		// A card of what was asked before is no longer what the person wants.
@@ -1157,13 +1187,14 @@ export class ScreenVoice {
 	}
 	/** What the session was doing ends: nothing queued or held from before runs, and the utterance it
 	 * came from is spent. */
-	private interrupted(why: Ended = 'stale') {
+	private interrupted(why: Ended = 'stale', takenBack?: readonly string[]) {
 		if (this.question) {
 			this.dropQueued(why)
 			return this.endQuestion('voiceQuestionInterrupted')
 		}
 		this.dropUnsent(why)
-		this.host.interrupt?.()
+		if (takenBack) this.host.interrupt?.(false, takenBack)
+		else this.host.interrupt?.()
 		this.clearPresentation()
 	}
 	/** Nothing queued or held from before goes out. Each is answered as interrupted where the person
@@ -1175,7 +1206,7 @@ export class ScreenVoice {
 		this.discardBoundary()
 		const answer = why === 'interrupted' ? 'user_input' : 'stale_context'
 		this.skipCommand(waiting, answer)
-		this.releaseHeld(answer)
+		this.releaseHeld(answer, why === 'typed')
 	}
 	/** As {@link dropQueued}, and the utterance it came from is spent. */
 	private dropUnsent(why: Ended) {
@@ -1663,7 +1694,7 @@ export class ScreenVoice {
 
 	/** Answers the command of a draft or proposal that will not run, and forgets it. `execution_failed`
 	 * when something else took its place, `user_input` when the person or the reply stopped it. */
-	private releaseHeld(why: TextSkip = 'execution_failed') {
+	private releaseHeld(why: TextSkip = 'execution_failed', typed = false) {
 		for (const held of [this.draft, this.proposal]) {
 			const command = held?.command
 			if (!held || !command) continue
@@ -1671,7 +1702,7 @@ export class ScreenVoice {
 			// Stopped by the person, also where nothing of it went out yet.
 			if (why === 'user_input') this.cutCommand(command, true)
 			else if (why === 'execution_failed') this.answerCommand(command, 'failed')
-			else if (command.inputSent) this.cutCommand(command)
+			else if (command.inputSent) this.cutCommand(command, typed)
 			else this.answerSkip(command.commandId, why)
 		}
 	}
@@ -2526,7 +2557,7 @@ export class ScreenVoice {
 			PERSON_CAUSES.has(cause ?? '') ||
 			this.personUsing ||
 			this.personStops !== stops ||
-			(going.aborted && going.reason === 'interrupted')
+			endedByPerson(going)
 		const ended = () => {
 			if (!going.aborted && !this.personUsing) return false
 			const owned = this.draft?.id === id
@@ -3012,6 +3043,21 @@ export class ScreenVoice {
 			// A diagnostic cannot change which answer goes out.
 		}
 	}
+	/** A command about a task of the service's own memory: nothing on the screen is done for it, so
+	 * it takes no turn and what comes after it still runs. A task the memory does not hold is one the
+	 * command cannot be run for. */
+	private answerTask(id: string, known: boolean) {
+		const sessionId = this.sessionId
+		if (!sessionId || this.closed) return
+		this.sendAnswer({
+			sessionId,
+			commandId: id,
+			...(known
+				? { status: 'succeeded' as const, timestamp: monotonicSeconds() }
+				: { status: 'failed' as const, code: 'invalid_command' as const }),
+			held: this.keyboard.names(),
+		})
+	}
 	/** True when the answer went out. */
 	private answerSkip(id: string, answer: TextSkip = 'stale_context') {
 		const sessionId = this.sessionId
@@ -3473,7 +3519,7 @@ export class ScreenVoice {
 			const theirs =
 				taken ||
 				(went === 'lost' && lease !== undefined && this.takenLease === lease) ||
-				(stop.aborted && stop.reason === 'interrupted')
+				endedByPerson(stop)
 			const done = went === 'done' && !lost && (drop || !dragged)
 			// A drop that did not happen as asked: the command the model already sends was planned on it, and
 			// so was everything queued. Both end, so that what it sends next can begin.
@@ -3676,7 +3722,7 @@ export class ScreenVoice {
 		if (!reply) {
 			// The input may have gone out: never said to be unrun, and nothing more of this reply runs
 			// on top of it.
-			if (stop.aborted && stop.reason === 'interrupted') answer(BY_PERSON.status, BY_PERSON.code)
+			if (endedByPerson(stop)) answer(BY_PERSON.status, BY_PERSON.code)
 			else answer('failed', 'execution_failed', MAY_HAVE_GONE_OUT)
 			// A key can be the shortcut that opens the system search, or closes it.
 			if (parsed.type === 'press') this.events?.shortcutChanged()
@@ -3691,7 +3737,7 @@ export class ScreenVoice {
 			// Let go of while it was on its way down. It went out, so it is not said to be unrun: a button
 			// that came up where it went down was a click, which is not made again unasked.
 			if (epoch !== this.nativeEpoch || stop.aborted)
-				return stop.aborted && stop.reason === 'interrupted'
+				return endedByPerson(stop)
 					? answer(BY_PERSON.status, BY_PERSON.code)
 					: answer('failed', 'execution_failed', MAY_HAVE_GONE_OUT)
 			if (parsed.type === 'drag') this.button = { drag: during ?? 0 }
@@ -3820,7 +3866,7 @@ export class ScreenVoice {
 			const said = [partial(units, atLeast) ?? (byPerson ? undefined : MAY_HAVE_GONE_OUT), told]
 			return answer(status, code, said.filter(Boolean).join(' ') || undefined)
 		}
-		const personStopped = () => stop.aborted && stop.reason === 'interrupted'
+		const personStopped = () => endedByPerson(stop)
 		for (;;) {
 			if (this.closed) return false
 			const stopped = epoch !== this.nativeEpoch || waiting.aborted
@@ -4267,7 +4313,9 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 function nativeStopped(
 	stop: AbortSignal,
 ): ['skipped', 'stale_context'] | ['interrupted', 'user_input'] {
-	return stop.reason === 'stale' ? ['skipped', 'stale_context'] : ['interrupted', 'user_input']
+	return stop.reason === 'stale' || stop.reason === 'typed'
+		? ['skipped', 'stale_context']
+		: ['interrupted', 'user_input']
 }
 
 /** Why the engine sent nothing, in the service's terms: the person's own input, a picture that is no

@@ -159,6 +159,36 @@ it('knows every check word the computer-use helper can name for a draft', () => 
 	expect(DRAFT_CHECK_WORDS.filter((word) => word !== 'other')).toEqual([...DRAFT_CHECKS])
 })
 
+it('records an unhandled event type as a code word, and memory marks with counts only', () => {
+	const { sink } = create()
+	sink.record('screen_voice_rejected', {
+		operation: 'eventType.memory.attachment.request',
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'eventType.Private Words',
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'screenTasksCarried',
+		count: 2,
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'screenSnapshotBytes',
+		bytes: 812,
+	})
+	const entries = records(sink).map(({ attributes }) => [
+		attributes['namzu.desktop.operation'],
+		attributes['namzu.desktop.server.event'] ??
+			attributes['namzu.desktop.count'] ??
+			attributes['namzu.desktop.bytes'],
+	])
+	expect(entries).toEqual([
+		['eventType', 'memory.attachment.request'],
+		['eventType', 'other'],
+		['screenTasksCarried', 2],
+		['screenSnapshotBytes', 812],
+	])
+})
+
 it("records a voice service's error code and type only as plain code words", () => {
 	const { sink } = create()
 	for (const operation of [
@@ -359,7 +389,9 @@ it('records only typed superseded settings reads as informational without hiding
 			request,
 		)
 	await expect(observe(superseded, 117)).rejects.toBe(superseded)
-	const lookalike = Object.assign(new Error(superseded.message), { name: superseded.name })
+	const lookalike = Object.assign(new Error(superseded.message), {
+		name: superseded.name,
+	})
 	await expect(observe(lookalike, 118)).rejects.toBe(lookalike)
 	expect(records(sink)).toMatchObject([
 		{
@@ -386,7 +418,9 @@ it('records only typed superseded settings reads as informational without hiding
 it('records an expected host answer as informational and a lookalike as a failure', async () => {
 	const { sink } = create()
 	const expected = new ExpectedHostAnswer('Open this conversation first.')
-	const lookalike = Object.assign(new Error(expected.message), { name: expected.name })
+	const lookalike = Object.assign(new Error(expected.message), {
+		name: expected.name,
+	})
 	await expect(
 		observeDesktopIpc(sink, 'refreshTasks', async () => Promise.reject(expected), 7),
 	).rejects.toBe(expected)
@@ -426,9 +460,13 @@ it('recognizes actionable catalogue, machine and OS failures without persisting 
 		'namzu.desktop.request': 3,
 	})
 	expect(readFileSync(sink.path, 'utf8')).not.toContain('PRIVATE')
-	expect(desktopFailure({ message: 'SECRET', code: 'SECRET_CODE', stack: 'SECRET_STACK' })).toEqual(
-		{ reason: 'unclassified', type: 'Unknown' },
-	)
+	expect(
+		desktopFailure({
+			message: 'SECRET',
+			code: 'SECRET_CODE',
+			stack: 'SECRET_STACK',
+		}),
+	).toEqual({ reason: 'unclassified', type: 'Unknown' })
 })
 
 it('keeps genuine structured and pretty INFO stderr informational without failure attributes', () => {
@@ -454,8 +492,12 @@ it('keeps genuine structured and pretty INFO stderr informational without failur
 		expect(record.attributes).not.toHaveProperty('namzu.desktop.failure.reason')
 	}
 	expect(readFileSync(sink.path, 'utf8')).not.toContain('PRIVATE_STDERR_ATTRIBUTE')
-	expect(desktopFailure('JSON catalogue ready')).toMatchObject({ reason: 'unclassified' })
-	expect(desktopFailure('ACP protocol server started')).toMatchObject({ reason: 'unclassified' })
+	expect(desktopFailure('JSON catalogue ready')).toMatchObject({
+		reason: 'unclassified',
+	})
+	expect(desktopFailure('ACP protocol server started')).toMatchObject({
+		reason: 'unclassified',
+	})
 	expect(desktopFailure('Invalid Namzu protocol response.')).toMatchObject({
 		reason: 'protocol-invalid',
 	})
@@ -526,7 +568,11 @@ it('preserves real structured stderr severity and treats unrecognized output as 
 
 it('captures a caught renderer console error without persisting its content or ordinary console output', () => {
 	const { sink } = create()
-	observeRendererConsole(sink, { level: 'info', message: 'PRIVATE_RENDERER_INFO', lineNumber: 1 })
+	observeRendererConsole(sink, {
+		level: 'info',
+		message: 'PRIVATE_RENDERER_INFO',
+		lineNumber: 1,
+	})
 	observeRendererConsole(sink, {
 		level: 'error',
 		message: 'The provider catalogue could not be loaded: PRIVATE_RENDERER_CONTENT',
@@ -655,7 +701,9 @@ it('does not classify a deliberate typed transport cancellation as IPC failure',
 	).rejects.toBe(expected)
 	expect(sink.record).not.toHaveBeenCalled()
 	// Neither a copied name nor a matching message from a wire error grants this exemption.
-	const unexpected = Object.assign(new Error(expected.message), { name: expected.name })
+	const unexpected = Object.assign(new Error(expected.message), {
+		name: expected.name,
+	})
 	await expect(
 		observeDesktopIpc(
 			sink,
@@ -678,7 +726,13 @@ it('records engine start timings as numbers only, with the engine and step, and 
 	sink.record('engine_timing', {
 		engineId: 'codex-cli',
 		step: 'models',
-		timings: { spawnMs: 41, initializeMs: 93, modelListMs: 12, totalMs: 160, reused: false },
+		timings: {
+			spawnMs: 41,
+			initializeMs: 93,
+			modelListMs: 12,
+			totalMs: 160,
+			reused: false,
+		},
 	})
 	sink.record('engine_timing', {
 		engineId: 'claude-code',
@@ -865,7 +919,11 @@ it('names a refused live selection by a fixed reason and keeps no message text',
 		'Invalid or expired live screen selection.',
 		'Invalid live screen selection. SECRET',
 	])
-		sink.record('cli_request_failed', { operation, rpcCode: -32603, error: new Error(message) })
+		sink.record('cli_request_failed', {
+			operation,
+			rpcCode: -32603,
+			error: new Error(message),
+		})
 	const lines = records(sink)
 	expect(lines.map((line) => line.attributes['namzu.desktop.failure.reason'])).toEqual([
 		'live-selection-label-review',

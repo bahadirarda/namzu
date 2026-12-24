@@ -56,7 +56,10 @@ class Child extends EventEmitter {
 function fixture(options: { reply?: boolean } = {}) {
 	const child = new Child()
 	mocked.spawn.mockReturnValue(child)
-	mocked.findProgram.mockReturnValue({ path: '/usr/local/bin/codex', shim: false })
+	mocked.findProgram.mockReturnValue({
+		path: '/usr/local/bin/codex',
+		shim: false,
+	})
 	const host = {
 		failed: vi.fn(),
 		event: vi.fn(),
@@ -95,7 +98,10 @@ describe('PlanVoiceServer', () => {
 		const { child, server } = fixture()
 		const started = server.start(offer)
 		const rejected = expect(started).rejects.toThrow(messages.plan)
-		child.receive({ id: child.messages[0]?.id, error: { message: 'private account detail' } })
+		child.receive({
+			id: child.messages[0]?.id,
+			error: { message: 'private account detail' },
+		})
 		await rejected
 		expect(existsSync(child.cwd)).toBe(false)
 	})
@@ -113,7 +119,11 @@ describe('PlanVoiceServer', () => {
 				env: expect.not.objectContaining({ OPENAI_API_KEY: expect.anything() }),
 			}),
 		)
-		await checkAccount(child, { type: 'chatgpt', planType: 'plus', email: 'private' })
+		await checkAccount(child, {
+			type: 'chatgpt',
+			planType: 'plus',
+			email: 'private',
+		})
 		expect(child.messages).toContainEqual(
 			expect.objectContaining({
 				method: 'thread/start',
@@ -143,7 +153,10 @@ describe('PlanVoiceServer', () => {
 			}),
 		)
 		child.respond('thread/realtime/start', {})
-		child.receive({ method: 'thread/realtime/sdp', params: { threadId: 'other', sdp: offer } })
+		child.receive({
+			method: 'thread/realtime/sdp',
+			params: { threadId: 'other', sdp: offer },
+		})
 		child.receive({
 			method: 'thread/realtime/sdp',
 			params: { threadId: 'own-thread', sdp: answer },
@@ -155,14 +168,28 @@ describe('PlanVoiceServer', () => {
 			method: done,
 			params: { threadId: 'own-thread', role: 'assistant', text: 'discard' },
 		})
-		child.receive({ method: done, params: { threadId: 'other', role: 'user', text: 'discard' } })
 		child.receive({
 			method: done,
-			params: { threadId: 'own-thread', role: 'user', text: 'Merhaba', secret: 'discard' },
+			params: { threadId: 'other', role: 'user', text: 'discard' },
+		})
+		child.receive({
+			method: done,
+			params: {
+				threadId: 'own-thread',
+				role: 'user',
+				text: 'Merhaba',
+				secret: 'discard',
+			},
 		})
 		child.receive({ id: 'tool', method: 'item/tool/call', params: {} })
-		expect(host.event).toHaveBeenCalledExactlyOnceWith(done, { role: 'user', text: 'Merhaba' })
-		expect(child.messages.at(-1)).toMatchObject({ id: 'tool', error: { code: -32601 } })
+		expect(host.event).toHaveBeenCalledExactlyOnceWith(done, {
+			role: 'user',
+			text: 'Merhaba',
+		})
+		expect(child.messages.at(-1)).toMatchObject({
+			id: 'tool',
+			error: { code: -32601 },
+		})
 
 		server.close()
 		expect(child.messages.at(-1)).toMatchObject({
@@ -204,14 +231,20 @@ describe('PlanVoiceServer', () => {
 
 	it.each([
 		[
-			{ method: 'thread/realtime/closed', params: { threadId: 'own-thread', reason: 'private' } },
+			{
+				method: 'thread/realtime/closed',
+				params: { threadId: 'own-thread', reason: 'private' },
+			},
 			messages.planTransport,
 		],
 		[{ method: 'turn/started' }, messages.planHandoff],
 		[
 			{
 				method: 'thread/realtime/item/started',
-				params: { threadId: 'own-thread', item: { type: 'turnInputAccepted', input: 'private' } },
+				params: {
+					threadId: 'own-thread',
+					item: { type: 'turnInputAccepted', input: 'private' },
+				},
 			},
 			messages.planHandoff,
 		],
@@ -256,7 +289,11 @@ describe('PlanVoiceServer', () => {
 	])('hands nothing said before to %s', async (_, identity, message) => {
 		const first = fixture()
 		const opened = first.server.start(offer)
-		const account = { type: 'chatgpt', planType: 'plus', email: 'a@example.invalid' }
+		const account = {
+			type: 'chatgpt',
+			planType: 'plus',
+			email: 'a@example.invalid',
+		}
 		await checkAccount(first.child, account)
 		const from = first.server.identity
 		expect(from).toEqual(expect.any(String))
@@ -266,7 +303,11 @@ describe('PlanVoiceServer', () => {
 		const { child, server } = fixture()
 		const started = server.start(offer, undefined, ['said before'], from)
 		const refused = expect(started).rejects.toThrow(message)
-		await checkAccount(child, { type: 'chatgpt', planType: 'plus', ...identity })
+		await checkAccount(child, {
+			type: 'chatgpt',
+			planType: 'plus',
+			...identity,
+		})
 		await refused
 		expect(child.messages.some((entry) => entry.method === 'thread/start')).toBe(false)
 		expect(JSON.stringify(child.messages)).not.toContain('said before')
@@ -284,6 +325,12 @@ describe('PlanVoiceServer', () => {
 		})
 		expect(start?.params).toMatchObject({
 			prompt: expect.stringContaining('Answer spoken conversation and questions directly'),
+		})
+		// Who it is, when asked, at the head of a voice that answers.
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringMatching(
+				/^You are Namzu\. When asked who or what you are, say you are Namzu and do not claim to be any other product\. If asked which model works underneath, say truthfully which one if you know it, and say that you do not know if you do not\. /,
+			),
 		})
 		expect(start?.params).toMatchObject({
 			prompt: expect.stringContaining('Transcribe standalone stop requests without answering'),
@@ -318,11 +365,19 @@ describe('PlanVoiceServer', () => {
 		})
 		child.receive({
 			method: 'thread/realtime/transcript/done',
-			params: { threadId: 'own-thread', role: 'user', text: 'Merhaba, nasılsın?' },
+			params: {
+				threadId: 'own-thread',
+				role: 'user',
+				text: 'Merhaba, nasılsın?',
+			},
 		})
 		child.receive({
 			method: 'thread/realtime/transcript/done',
-			params: { threadId: 'own-thread', role: 'assistant', text: 'İyiyim, teşekkürler.' },
+			params: {
+				threadId: 'own-thread',
+				role: 'assistant',
+				text: 'İyiyim, teşekkürler.',
+			},
 		})
 		expect(host.event).toHaveBeenCalledExactlyOnceWith('thread/realtime/transcript/done', {
 			role: 'user',
@@ -346,7 +401,11 @@ describe('PlanVoiceServer', () => {
 		await started
 		child.receive({
 			method: 'thread/realtime/transcript/done',
-			params: { threadId: 'own-thread', role: 'assistant', text: 'x'.repeat(4001) },
+			params: {
+				threadId: 'own-thread',
+				role: 'assistant',
+				text: 'x'.repeat(4001),
+			},
 		})
 		expect(host.failed).toHaveBeenCalledExactlyOnceWith(messages.limit, false)
 		expect(host.reply).not.toHaveBeenCalled()
@@ -368,9 +427,15 @@ it.each(['interrupted', 'completed', 'timeout'])(
 			params: { prompt: expect.stringContaining('Turkish') },
 		})
 		child.respond('thread/realtime/start', {})
-		child.receive({ method: 'thread/realtime/sdp', params: { threadId, sdp: answer } })
+		child.receive({
+			method: 'thread/realtime/sdp',
+			params: { threadId, sdp: answer },
+		})
 		await started
-		child.receive({ method: 'turn/started', params: { threadId, turn: { id: 'secondary' } } })
+		child.receive({
+			method: 'turn/started',
+			params: { threadId, turn: { id: 'secondary' } },
+		})
 		expect(child.messages.at(-1)).toMatchObject({
 			method: 'turn/interrupt',
 			params: { threadId, turnId: 'secondary' },
@@ -381,7 +446,11 @@ it.each(['interrupted', 'completed', 'timeout'])(
 		})
 		child.receive({
 			method: 'thread/realtime/transcript/done',
-			params: { threadId, role: 'assistant', text: 'Do not deliver while handoff is pending.' },
+			params: {
+				threadId,
+				role: 'assistant',
+				text: 'Do not deliver while handoff is pending.',
+			},
 		})
 		child.receive({
 			method: 'thread/realtime/transcript/done',

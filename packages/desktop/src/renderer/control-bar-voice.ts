@@ -467,9 +467,12 @@ export class ControlBarVoiceController {
 			if (!message || message === 'Voice input stopped.') this.end('endHostStop')
 			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
-		const unsubscribeLost = this.api.onScreenVoiceLost?.(() => {
-			if (this.current) this.lose(this.current)
+		const unsubscribeLost = this.api.onScreenVoiceLost?.((startOver) => {
+			if (this.current) this.lose(this.current, startOver === true)
 		})
+		const unsubscribeMemory = this.api.onScreenMemory?.((reply) =>
+			this.current?.peer?.memoryReply(reply),
+		)
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
 			if (!run?.peer || !run.listening || run.shareScreen) return
@@ -497,6 +500,7 @@ export class ControlBarVoiceController {
 			unsubscribeProgress?.()
 			unsubscribeText?.()
 			unsubscribeLost?.()
+			unsubscribeMemory?.()
 			unsubscribe()
 			this.cancel()
 		}
@@ -821,9 +825,9 @@ export class ControlBarVoiceController {
 
 	/** The connection of a live session was lost. The microphone, and a shared display, stay as the
 	 * person chose them, nothing is sent from them, and a new session is opened after a wait. */
-	private lose(run: CaptureRun): void {
+	private lose(run: CaptureRun, startOver = false): void {
 		if (run !== this.current || !run.signal || run.waiting) return
-		if (!run.established && !run.attempts) {
+		if (!startOver && !run.established && !run.attempts) {
 			this.fail(run, messages.planTransport)
 			return
 		}

@@ -69,8 +69,19 @@ export class LiveRecap {
 	/** Typed words the bar has still to send, by their event. */
 	private readonly staged = new Map<
 		string,
-		{ readonly text: string; readonly question?: true; readonly since?: number }
+		{
+			readonly text: string
+			readonly question?: true
+			readonly since?: number
+			/** In the order the bar was to send them. */
+			readonly order: number
+		}
 	>()
+	private sent = 0
+	/** The order of the typed words the request is of. */
+	private requestOrder = 0
+	/** The person stopped the work, and has asked for nothing since. */
+	private halted = false
 	/** How often the record had been cleared when the task that runs began. */
 	private taskSince?: number
 	/** A task of the live session that runs now. */
@@ -111,7 +122,12 @@ export class LiveRecap {
 
 	/** Typed words the bar is to send. Until it has, they are nothing a successor goes on with. */
 	typing(eventId: string, text: string, question?: true): void {
-		this.staged.set(eventId, { text, since: this.cleared?.(), ...(question ? { question } : {}) })
+		this.staged.set(eventId, {
+			text,
+			since: this.cleared?.(),
+			order: ++this.sent,
+			...(question ? { question } : {}),
+		})
 	}
 
 	/** The service took them. Words the person has stopped meanwhile stay stopped. */
@@ -120,8 +136,18 @@ export class LiveRecap {
 		if (!input) return
 		this.staged.delete(eventId)
 		const record = input.since === this.cleared?.()
-		if (input.question) this.asked(input.text, record)
-		else this.requested(input.text, record)
+		if (input.question) {
+			this.asked(input.text, record)
+			return
+		}
+		// A receipt that comes late keeps a newer request in its place.
+		if (input.order < this.requestOrder) {
+			const words = line(input.text, MAX_TYPED)
+			if (words && record) this.kept?.('typed', words)
+			return
+		}
+		this.requestOrder = input.order
+		this.requested(input.text, record)
 	}
 
 	/** A typed question was answered, refused or ran out of time. */
@@ -143,8 +169,9 @@ export class LiveRecap {
 		this.task = undefined
 		if (!task) return
 		const step = { what: `task: ${task}` }
-		if (outcome === 'reported' || outcome === 'activated' || outcome === 'delivered')
-			this.keep(this.done, step)
+		if (outcome === 'reported') this.keep(this.done, step)
+		// Handed over is not done: nobody saw what came of it.
+		else if (outcome === 'activated' || outcome === 'delivered') this.keep(this.unsure, step)
 		else if (outcome !== 'refused' && outcome !== 'outdated') {
 			this.keep(this.unsure, step)
 			if (this.taskSince === this.cleared?.()) this.kept?.('unsure', task)
@@ -204,6 +231,7 @@ export class LiveRecap {
 		this.unfinished = false
 		this.activeAt = Number.NEGATIVE_INFINITY
 		this.resumedAt = undefined
+		this.halted = true
 	}
 
 	/** The service or the session interrupted the work; the person did not stop it. A task that was cut
@@ -216,18 +244,21 @@ export class LiveRecap {
 		this.resumedAt = undefined
 	}
 
-	/** The session was lost: what was under way may or may not have happened. */
-	lose(): void {
+	/** The session was lost: what was under way may or may not have happened. `tasks`: how many the
+	 * service's own memory holds as under way, where it keeps tasks here; without that, how recent the
+	 * last command was is what there is to go by. */
+	lose(tasks?: number): void {
 		// Words the bar has not sent are not part of the work a successor takes over.
 		this.staged.clear()
 		const now = this.now()
 		this.unfinished =
 			this.pending.size > 0 ||
 			this.task !== undefined ||
-			this.question !== undefined ||
-			now - this.activeAt < RECENT_MS ||
-			// Lost again, or before it could go on with what it was told.
-			(this.unfinished && (this.resumedAt === undefined || now - this.resumedAt < RECENT_MS))
+			(tasks === undefined
+				? now - this.activeAt < RECENT_MS ||
+					// Lost again, or before it could go on with what it was told.
+					(this.unfinished && (this.resumedAt === undefined || now - this.resumedAt < RECENT_MS))
+				: tasks > 0)
 		this.resumedAt = undefined
 		for (const step of this.pending) this.keep(this.unsure, step)
 		this.pending.clear()
@@ -241,6 +272,7 @@ export class LiveRecap {
 			...(this.lastTask ? { task: this.lastTask } : {}),
 			...(this.title ? { title: this.title } : {}),
 			...(this.question ? { typed: this.question } : {}),
+			...(this.halted ? { stopped: true } : {}),
 			done: this.done.map(told),
 			unsure: this.unsure.map(told),
 			unfinished: this.unfinished,
@@ -258,6 +290,7 @@ export class LiveRecap {
 	}
 
 	private touch(): void {
+		this.halted = false
 		this.activeAt = this.now()
 		this.unfinished = false
 		this.resumedAt = undefined

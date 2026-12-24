@@ -33,6 +33,12 @@ export const brandProblems = (): readonly string[] => problems
 /** The product name: the brand's, or Namzu. */
 export const brandName = (): string => nameOf(current)
 
+/** The head of a voice that answers: who the agent is when somebody asks. The engine puts the same
+ * words at the head of a live screen session. */
+export function liveIdentity(name = brandName()): string {
+	return `You are ${name}. When asked who or what you are, say you are ${name} and do not claim to be any other product. If asked which model works underneath, say truthfully which one if you know it, and say that you do not know if you do not.`
+}
+
 /** A sentence for a person with the product name in it, as the brand writes it. */
 export const brandWords = (text: string): string => brandText(text, current)
 

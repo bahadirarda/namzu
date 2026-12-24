@@ -21,11 +21,17 @@ const openPanel = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
 	BrowserWindow: openPanel,
 	session: { fromPartition: () => ({}) },
-	ipcMain: { handle: handlers.set.bind(handlers), on: listeners.set.bind(listeners) },
+	ipcMain: {
+		handle: handlers.set.bind(handlers),
+		on: listeners.set.bind(listeners),
+	},
 	screen: {
 		removeListener: vi.fn(),
 		getAllDisplays: () => [{ id: 42, bounds: { x: -500, y: 0, width: 500, height: 400 } }],
-		getDisplayMatching: () => ({ id: 42, bounds: { x: -500, y: 0, width: 500, height: 400 } }),
+		getDisplayMatching: () => ({
+			id: 42,
+			bounds: { x: -500, y: 0, width: 500, height: 400 },
+		}),
 	},
 }))
 
@@ -39,9 +45,9 @@ afterEach(() => {
 
 it('lets the renderer shape both sides of the Mac notch without native corner clipping', async () => {
 	vi.stubGlobal('process', { ...process, platform: 'darwin' })
-	const bar = new ControlBar({ page: 'file:///app/index.html' } as ConstructorParameters<
-		typeof ControlBar
-	>[0])
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+	} as ConstructorParameters<typeof ControlBar>[0])
 	const created = new Error('Stop at window creation')
 	openPanel.mockImplementationOnce(function Panel() {
 		throw created
@@ -110,7 +116,11 @@ it('shows the delivered press only while its task and shared display are still c
 	}
 	Object.assign(bar, { panel, pointer })
 	const press = (x: number, sessionId = 'active') =>
-		bar.observe({ kind: 'computer-pointer', sessionId, point: { kind: 'control', x, y: 358 } })
+		bar.observe({
+			kind: 'computer-pointer',
+			sessionId,
+			point: { kind: 'control', x, y: 358 },
+		})
 	press(-100)
 	press(-100, 'old')
 	expect(pointer.clear).not.toHaveBeenCalled()
@@ -121,11 +131,19 @@ it('shows the delivered press only while its task and shared display are still c
 	allowed = false
 	press(-100)
 	expect(pointer.clear).toHaveBeenCalledTimes(3)
-	expect(pointer.show).toHaveBeenCalledExactlyOnceWith({ kind: 'control', x: -100, y: 358 })
+	expect(pointer.show).toHaveBeenCalledExactlyOnceWith({
+		kind: 'control',
+		x: -100,
+		y: 358,
+	})
 })
 
 it('accepts one allowlisted voice health stage only from a visible authorized shared session', () => {
-	vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
+	vi.stubGlobal('process', {
+		...process,
+		platform: 'darwin',
+		getSystemVersion: () => '15.6',
+	})
 	const voiceHealth = vi.fn()
 	const bar = new ControlBar({
 		page: 'file:///app/index.html',
@@ -136,7 +154,11 @@ it('accepts one allowlisted voice health stage only from a visible authorized sh
 	const frame = { url: 'file:///app/control-bar.html' }
 	const sender = { mainFrame: frame }
 	const panel = {
-		window: { webContents: sender, isDestroyed: () => false, isVisible: () => true },
+		window: {
+			webContents: sender,
+			isDestroyed: () => false,
+			isVisible: () => true,
+		},
 		visible: true,
 		projectId: 'project',
 		shared: { signaled: true },
@@ -232,7 +254,9 @@ it('keeps the subscription as the choice once the page says its microphone liste
 	const { bar, rememberVoiceSource, listening } = localVoiceBar('missing')
 	listening()
 	expect(rememberVoiceSource).not.toHaveBeenCalled()
-	Object.assign((bar as unknown as { panel: object }).panel, { plan: { connected: true } })
+	Object.assign((bar as unknown as { panel: object }).panel, {
+		plan: { connected: true },
+	})
 	listening()
 	expect(rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('plan')
 })
@@ -267,7 +291,11 @@ function planVoiceBar() {
 	const dictation = new DictationGate()
 	Object.assign(bar, {
 		panel: {
-			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
+			window: {
+				isDestroyed: () => false,
+				isVisible: () => true,
+				webContents: sender,
+			},
 			session,
 			dictation,
 			visible: true,
@@ -338,9 +366,14 @@ it.each([
 	async (text) => {
 		const { send, session, dictation, replies, submit } = planVoiceBar()
 		replies.observeUser(true)
-		await expect(submit(text, dictation.offer(text, false))).resolves.toEqual({ value: undefined })
+		await expect(submit(text, dictation.offer(text, false))).resolves.toEqual({
+			value: undefined,
+		})
 		replies.reply('Access is checked for each task.')
-		expect(replies.view).toEqual({ running: false, result: 'Access is checked for each task.' })
+		expect(replies.view).toEqual({
+			running: false,
+			result: 'Access is checked for each task.',
+		})
 		expect(send).not.toHaveBeenCalled()
 		session.close()
 	},
@@ -378,7 +411,11 @@ it('offers recovery for a follow-up after a local reply without forwarding its t
 })
 
 it('uses a short current action in the floating title without pointer coordinates', () => {
-	const view = { sessionId: 's', app: 'TextEdit', step: 'Click left at (300, 76)' }
+	const view = {
+		sessionId: 's',
+		app: 'TextEdit',
+		step: 'Click left at (300, 76)',
+	}
 	expect(activityTitle(view)).toBe('Clicking')
 	expect(activityTitle({ ...view, step: 'Double-click left at (300, 76)' })).toBe('Double-clicking')
 	expect(activityTitle({ ...view, waiting: true })).toBe('Working…')
@@ -443,7 +480,10 @@ describe('one-shot voice offers', () => {
 		const contextBridge = { exposeInMainWorld: vi.fn() }
 		const source = readFileSync(new URL('../control-bar-preload.cts', import.meta.url), 'utf8')
 		const js = ts.transpileModule(source, {
-			compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+			compilerOptions: {
+				module: ts.ModuleKind.CommonJS,
+				target: ts.ScriptTarget.ES2022,
+			},
 		}).outputText
 		runInNewContext(js, {
 			exports: {},
@@ -525,7 +565,11 @@ describe('screen and microphone on a private panel', () => {
 	function setup(direct = false, drafts = false, focusDraftAtPoint?: DraftFocus) {
 		let fullAccess = direct
 		vi.useFakeTimers()
-		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
+		vi.stubGlobal('process', {
+			...process,
+			platform: 'darwin',
+			getSystemVersion: () => '15.6',
+		})
 		const frame = { url: 'file:///app/control-bar.html' }
 		const sender = { mainFrame: frame, send: vi.fn() }
 		const event = { sender, senderFrame: frame }
@@ -581,7 +625,12 @@ describe('screen and microphone on a private panel', () => {
 			prepareDraft,
 			voiceHealth,
 			screenIssue,
-			operator: { computerScreenVoice, computerLiveEscapes, computerLiveInput, computerLiveStop },
+			operator: {
+				computerScreenVoice,
+				computerLiveEscapes,
+				computerLiveInput,
+				computerLiveStop,
+			},
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
 			create: async () => ({ id: 'reserved' }),
@@ -612,7 +661,10 @@ describe('screen and microphone on a private panel', () => {
 				shownDisplay: vi.fn(() => ({ id: 42 })),
 				large: vi.fn((at: { x: number; y: number }) => at),
 				pictureSize: vi.fn((size: unknown) => size),
-				pointerPoint: vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x / 2, y: y / 2 })),
+				pointerPoint: vi.fn(({ x, y }: { x: number; y: number }) => ({
+					x: x / 2,
+					y: y / 2,
+				})),
 				controlPoint: vi.fn(
 					(_at: { x: number; y: number }): { x: number; y: number } | undefined => ({
 						x: 1500,
@@ -632,7 +684,9 @@ describe('screen and microphone on a private panel', () => {
 		const wire = (data: unknown, turn?: number, size?: unknown) =>
 			listeners.get('control-bar:screen-voice-event')!(event, data, turn, size)
 		const start = async () => {
-			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
+			expect(await call('screen-voice-start', 'offer')).toEqual({
+				value: 'answer',
+			})
 			wire(created)
 		}
 		const task = (turn?: number, text = 'Open Calculator.') =>
@@ -685,6 +739,168 @@ describe('screen and microphone on a private panel', () => {
 		}
 	}
 
+	describe("the service's memory across live sessions", () => {
+		type Offer = {
+			history: { id: string }
+			state_snapshot: { tasks: unknown[] }
+		}
+		type Sent = { owner?: string; offer: Offer; fresh: Offer }
+		function remembering() {
+			const made = setup()
+			const sent: Sent[] = []
+			const resumes: ({ unfinished: boolean; stopped?: boolean } | undefined)[] = []
+			const answers: { owner: string; memory: string }[] = []
+			made.computerScreenVoice.mockImplementation((async (...args: unknown[]) => {
+				resumes.push(args[3] as never)
+				sent.push(args[5] as Sent)
+				return {
+					id: 'private',
+					sdp: 'answer',
+					...(answers.shift() ?? { memory: 'offered', owner: 'me' }),
+					context: { bytes: 900 },
+				}
+			}) as never)
+			const update = (id: string, state: string, revision = 0) =>
+				made.wire({
+					type: 'memory.update',
+					update: {
+						update_id: id,
+						base_revision: revision,
+						next_task_id: 2,
+						upsert_tasks: [{ id: 1, state }],
+					},
+				})
+			const lose = () => made.call('screen-voice-lost')
+			const marks = () => made.screenIssue.mock.calls.map(([word]) => word)
+			const sentTo = (channel: string) =>
+				made.event.sender.send.mock.calls.filter(([name]) => name === channel)
+			/** A session that is ready and restored what it was offered. */
+			const open = async () => {
+				const answered = answers[0]?.memory
+				await made.call('screen-voice-start', 'offer')
+				const last = sent.at(-1) as Sent & {
+					offer: { state_snapshot: { revision: number } }
+					fresh: { state_snapshot: { revision: number } }
+				}
+				const offered = answered === 'fresh' ? last.fresh : last.offer
+				made.wire({
+					type: 'session.created',
+					session: { id: 'private' },
+					state_revision: (offered as typeof last.offer).state_snapshot.revision,
+					history: { id: offered.history.id },
+				})
+				expect(await made.call('screen-voice-ready')).toEqual({ value: true })
+			}
+			return {
+				...made,
+				open,
+				sent,
+				resumes,
+				answers,
+				update,
+				lose,
+				marks,
+				sentTo,
+			}
+		}
+
+		it('commits an update, answers it and offers it to the session that takes over', async () => {
+			const { open, update, lose, sent, resumes, sentTo, marks, wire, screenIssue } = remembering()
+			await open()
+			update('u-1', 'active')
+			expect(sentTo('control-bar:screen-memory')).toEqual([
+				[
+					'control-bar:screen-memory',
+					{
+						sessionId: 'private',
+						answer: expect.objectContaining({
+							type: 'memory.updated',
+							update_id: 'u-1',
+							outcome: 'committed',
+							revision: 1,
+						}),
+					},
+				],
+			])
+			await lose()
+			await open()
+			expect(sent[1]?.owner).toBe('me')
+			expect(sent[1]?.offer.history.id).toBe(sent[0]?.offer.history.id)
+			expect(sent[1]?.offer.state_snapshot.tasks).toEqual([{ id: 1, state: 'active' }])
+			expect(resumes[1]?.unfinished).toBe(true)
+			wire({ type: 'computer.commands', batch_seq: 1, updates: [] })
+			expect(marks()).toContain('screenWentOn')
+			expect(screenIssue).toHaveBeenCalledWith('screenContextBytes', {
+				bytes: 900,
+			})
+			expect(screenIssue).toHaveBeenCalledWith('screenTasksCarried', {
+				count: 1,
+			})
+		})
+
+		it('does not rest a muted voice while the service holds a task as under way', async () => {
+			const { open, update, call } = remembering()
+			await open()
+			await expect(call('voice-at-rest')).resolves.toEqual({ value: true })
+			update('u-1', 'queued')
+			await expect(call('voice-at-rest')).resolves.toEqual({ value: false })
+			update('u-2', 'done', 1)
+			await expect(call('voice-at-rest')).resolves.toEqual({ value: true })
+		})
+
+		it('goes on with nothing the person stopped', async () => {
+			const { open, update, lose, resumes, screenIssue, bar } = remembering()
+			await open()
+			update('u-1', 'active')
+			const panel = bar['panel'] as never
+			bar['personStopped'](panel)
+			await lose()
+			await open()
+			expect(resumes[1]).toMatchObject({ unfinished: false, stopped: true })
+			expect(screenIssue).toHaveBeenCalledWith('screenTaskStopped', {
+				count: 1,
+			})
+		})
+
+		it('takes the empty memory where the engine says the sign-in is another one', async () => {
+			const { open, update, lose, sent, answers, resumes } = remembering()
+			await open()
+			update('u-1', 'active')
+			answers.push({ memory: 'fresh', owner: 'other' })
+			await lose()
+			await open()
+			await lose()
+			await open()
+			expect(sent[2]?.owner).toBe('other')
+			expect(sent[2]?.offer.history.id).toBe(sent[1]?.fresh.history.id)
+			expect(sent[2]?.offer.state_snapshot.tasks).toEqual([])
+			expect(resumes[2]?.unfinished).toBe(true)
+		})
+
+		it('starts another history after one that was not restored, and after two goes without', async () => {
+			const { call, event, wire, sent, sentTo, marks, lose } = remembering()
+			const open = async () => {
+				await call('screen-voice-start', 'offer')
+				wire({ type: 'session.created', session: { id: 'private' } })
+			}
+			await open()
+			expect(sentTo('control-bar:screen-voice-lost')).toEqual([
+				['control-bar:screen-voice-lost', true],
+			])
+			await lose()
+			await open()
+			await lose()
+			await open()
+			expect(sent[1]?.offer.history.id).not.toBe(sent[0]?.offer.history.id)
+			expect(sent[2]).toBeUndefined()
+			expect(marks()).toContain('screenMemoryNotRestored')
+			expect(event.sender.send).not.toHaveBeenCalledWith(
+				'control-bar:voice-failed',
+				expect.anything(),
+			)
+		})
+	})
+
 	it('with Full access, one Escape on the keyboard interrupts the live session and two quick ones stop it', async () => {
 		const { start, computerLiveEscapes, bar, event } = setup(true)
 		await start()
@@ -731,7 +947,11 @@ describe('screen and microphone on a private panel', () => {
 						1,
 						size,
 					)
-				drawing(1, 'words', { type: 'computer.label', at: [800, 450], text: 'Here' })
+				drawing(1, 'words', {
+					type: 'computer.label',
+					at: [800, 450],
+					text: 'Here',
+				})
 				await vi.advanceTimersByTimeAsync(50)
 				expect(draw).toHaveBeenCalledExactlyOnceWith(
 					expect.objectContaining({ id: 42 }),
@@ -795,7 +1015,10 @@ describe('screen and microphone on a private panel', () => {
 		])
 		// A drag that was refused, or may not have gone out, shows only where it would start.
 		show.mockClear()
-		computerLiveInput.mockResolvedValueOnce({ status: 'refused', cause: 'path' })
+		computerLiveInput.mockResolvedValueOnce({
+			status: 'refused',
+			cause: 'path',
+		})
 		await liveInput(drag, new AbortController().signal)
 		expect(show.mock.calls).toEqual([[{ kind: 'move', x: 50, y: 100 }]])
 	})
@@ -893,7 +1116,10 @@ describe('screen and microphone on a private panel', () => {
 		controller.abort()
 		expect(computerLiveStop).toHaveBeenCalledExactlyOnceWith('reserved', 'private', drag.expiresAt)
 		answer({ status: 'uncertain', cause: 'drag_stopped' })
-		await expect(pending).resolves.toEqual({ status: 'uncertain', cause: 'drag_stopped' })
+		await expect(pending).resolves.toEqual({
+			status: 'uncertain',
+			cause: 'drag_stopped',
+		})
 		expect(show).toHaveBeenCalledTimes(3)
 		// A drag refused after its pointer set off goes back to where it would have started, and one
 		// that answered at once never sets off.
@@ -907,7 +1133,10 @@ describe('screen and microphone on a private panel', () => {
 		const refused = liveInput(drag, new AbortController().signal)
 		await vi.advanceTimersByTimeAsync(5)
 		answer({ status: 'refused', cause: 'visual_input' })
-		await expect(refused).resolves.toEqual({ status: 'refused', cause: 'visual_input' })
+		await expect(refused).resolves.toEqual({
+			status: 'refused',
+			cause: 'visual_input',
+		})
 		await vi.advanceTimersByTimeAsync(1000)
 		expect(show.mock.calls).toEqual([move, first, second, move])
 		expect(computerLiveStop).toHaveBeenCalledOnce()
@@ -1032,7 +1261,9 @@ describe('screen and microphone on a private panel', () => {
 			if (mode === 'typed') await call('send', 'Launch ChatGPT.')
 			else task(1, 'Launch ChatGPT.')
 			if (mode === 'reviewed') {
-				const { value } = (await call('state')) as { value: { approval: { id: string } } }
+				const { value } = (await call('state')) as {
+					value: { approval: { id: string } }
+				}
 				expect(send).not.toHaveBeenCalled()
 				await call('answer', value.approval.id, 'allow')
 			}
@@ -1054,7 +1285,12 @@ describe('screen and microphone on a private panel', () => {
 				},
 			})
 			expect(voiceHealth.mock.calls.flat()).not.toContain('voiceAppActivated')
-			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
 			const state = await call('state')
 			expect(state).toHaveProperty('value.running', false)
 			if (mode === 'live') {
@@ -1131,7 +1367,10 @@ describe('screen and microphone on a private panel', () => {
 				{
 					...command,
 					batch_seq: turn,
-					updates: command.updates.map((u) => ({ ...u, command_id: `private-${turn}` })),
+					updates: command.updates.map((u) => ({
+						...u,
+						command_id: `private-${turn}`,
+					})),
 				},
 				turn,
 			)
@@ -1141,9 +1380,18 @@ describe('screen and microphone on a private panel', () => {
 				kind: 'update',
 				sessionId: 'reserved',
 				projectId: 'project',
-				update: { kind: 'turn_ended', stopReason: 'end_turn', result: 'Private result' },
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'end_turn',
+					result: 'Private result',
+				},
 			})
-			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
 		}
 		expect(send).toHaveBeenCalledTimes(2)
 		expect(voiceHealth.mock.calls).toEqual([
@@ -1223,7 +1471,12 @@ describe('screen and microphone on a private panel', () => {
 					at: Date.now(),
 					sessionId: 'reserved',
 				})
-			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
 			await vi.advanceTimersByTimeAsync(0)
 			if (scenario === 'verified') {
 				expect(send.mock.calls[1]).toEqual([
@@ -1256,7 +1509,12 @@ describe('screen and microphone on a private panel', () => {
 						panelEffect: selected ? 'selected' : undefined,
 					},
 				})
-				session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+				session.observe({
+					kind: 'state',
+					sessionId: 'reserved',
+					running: false,
+					queued: [],
+				})
 				await vi.advanceTimersByTimeAsync(0)
 			}
 			expect(send.mock.calls).toEqual([['reserved', 'Click "People" in foreground "Work Chat".']])
@@ -1322,7 +1580,12 @@ describe('screen and microphone on a private panel', () => {
 				panelAppName: 'Calculator',
 			},
 		})
-		session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+		session.observe({
+			kind: 'state',
+			sessionId: 'reserved',
+			running: false,
+			queued: [],
+		})
 		expect(session.state.result).toBeUndefined()
 		clear.mockClear()
 		const command = batch({ kind: 'task', text: 'Click "History".' })
@@ -1330,7 +1593,10 @@ describe('screen and microphone on a private panel', () => {
 			{
 				...command,
 				batch_seq: 2,
-				updates: command.updates.map((update) => ({ ...update, command_id: 'history' })),
+				updates: command.updates.map((update) => ({
+					...update,
+					command_id: 'history',
+				})),
 			},
 			2,
 		)
@@ -1387,7 +1653,11 @@ describe('screen and microphone on a private panel', () => {
 		await vi.advanceTimersByTimeAsync(0)
 		voiceHealth.mockClear()
 		const report = (x: number, sessionId = 'reserved') =>
-			bar.observe({ kind: 'computer-pointer', sessionId, point: { kind: 'control', x, y: 64 } })
+			bar.observe({
+				kind: 'computer-pointer',
+				sessionId,
+				point: { kind: 'control', x, y: 64 },
+			})
 		report(-200, 'stale')
 		report(0)
 		expect(voiceHealth).not.toHaveBeenCalled()
@@ -1464,10 +1734,16 @@ describe('screen and microphone on a private panel', () => {
 			await start()
 			const shared = bar['panel']?.shared
 			wire(batch({ kind, text: 'Which one?' }), 1)
-			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({ value: true })
-			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({ value: true })
+			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({
+				value: true,
+			})
+			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({
+				value: true,
+			})
 			expect(bar['panel']?.shared).toBe(shared)
-			expect(await call('state')).toMatchObject({ value: { result: 'Which one?' } })
+			expect(await call('state')).toMatchObject({
+				value: { result: 'Which one?' },
+			})
 		},
 	)
 
@@ -1476,7 +1752,9 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		const partial = batch({ kind: 'reply', text: 'pending' })
 		wire({ ...partial, updates: partial.updates.slice(0, 1) }, 1)
-		expect(await call('screen-voice-cancellation', 'c', 1)).toEqual({ value: false })
+		expect(await call('screen-voice-cancellation', 'c', 1)).toEqual({
+			value: false,
+		})
 	})
 
 	it('reports readiness only after the host verifies the live session, in either order', async () => {
@@ -1642,9 +1920,15 @@ describe('screen and microphone on a private panel', () => {
 		expect(await ask('界'.repeat(2731))).toMatchObject({
 			problem: expect.stringMatching(/too long/u),
 		})
-		const response = (await ask(` ${screenQuestion} `)) as { value: { eventId: string } }
+		const response = (await ask(` ${screenQuestion} `)) as {
+			value: { eventId: string }
+		}
 		expect(response).toEqual({
-			value: { sessionId: 'private', eventId: expect.any(String), text: screenQuestion },
+			value: {
+				sessionId: 'private',
+				eventId: expect.any(String),
+				text: screenQuestion,
+			},
 		})
 		expect(await ask('other')).toHaveProperty('problem')
 		wire({
@@ -1701,12 +1985,20 @@ describe('screen and microphone on a private panel', () => {
 			{
 				op: 'ready',
 				command_id: 'location',
-				command: { type: 'computer.move', x: { absolute: 2140 }, y: { absolute: 610 } },
+				command: {
+					type: 'computer.move',
+					x: { absolute: 2140 },
+					y: { absolute: 610 },
+				},
 			},
 			turns.pointer,
 		)
 		part(
-			{ op: 'ready', command_id: 'press', command: { type: 'computer.click', button: 'left' } },
+			{
+				op: 'ready',
+				command_id: 'press',
+				command: { type: 'computer.click', button: 'left' },
+			},
 			turns.pointer,
 		)
 		if (scenario === 'different display') display.taskContext.mockReturnValue('other')
@@ -1715,7 +2007,10 @@ describe('screen and microphone on a private panel', () => {
 			{
 				op: 'ready',
 				command_id: 'name',
-				command: { type: 'computer.text', text: JSON.stringify({ kind: 'target', text: 'Vento' }) },
+				command: {
+					type: 'computer.text',
+					text: JSON.stringify({ kind: 'target', text: 'Vento' }),
+				},
 			},
 			turns.name,
 		)
@@ -1740,7 +2035,9 @@ describe('screen and microphone on a private panel', () => {
 			const panel = setup(true)
 			const { send, event, computerLiveInput, bar } = panel
 			const show = vi.fn()
-			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			Object.assign(bar, {
+				pointer: { show, clear: vi.fn(), prepare: vi.fn() },
+			})
 			await pointerAndName(panel, scenario, {
 				pointer: scenario === 'no audio' ? undefined : 7,
 				name: scenario === 'different turn' ? 8 : scenario === 'no audio' ? undefined : 7,
@@ -1802,7 +2099,9 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).not.toHaveBeenCalled()
 			expect(show).not.toHaveBeenCalled()
 			expect(computerLiveInput).not.toHaveBeenCalled()
-			const state = (await call('state')) as { value: { approval?: { id: string } } }
+			const state = (await call('state')) as {
+				value: { approval?: { id: string } }
+			}
 			if (['different display', 'no local size', 'typed'].includes(scenario)) {
 				expect(state.value.approval).toBeUndefined()
 				expect(receipts()).toHaveLength(3)
@@ -1833,7 +2132,11 @@ describe('screen and microphone on a private panel', () => {
 			}
 			await call('answer', state.value.approval?.id, 'allow')
 			await vi.advanceTimersByTimeAsync(0)
-			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 750, y: 400 })
+			expect(show).toHaveBeenCalledExactlyOnceWith({
+				kind: 'move',
+				x: 750,
+				y: 400,
+			})
 			expect(show).toHaveBeenCalledBefore(send)
 			expect(clear).not.toHaveBeenCalled()
 			expect(prepare).not.toHaveBeenCalled()
@@ -1903,7 +2206,11 @@ describe('screen and microphone on a private panel', () => {
 				'voiceEffectVerified',
 				'voiceClickVerified',
 			])
-			bar.observe({ kind: 'prompt', sessionId: 'reserved', prompt: 'Open Notes.' })
+			bar.observe({
+				kind: 'prompt',
+				sessionId: 'reserved',
+				prompt: 'Open Notes.',
+			})
 			expect(clear).toHaveBeenCalledOnce()
 			expect(prepare).toHaveBeenCalledExactlyOnceWith(42)
 			expect(show).toHaveBeenCalledOnce()
@@ -1929,7 +2236,11 @@ describe('screen and microphone on a private panel', () => {
 			if (reported)
 				expect(event.sender.send).toHaveBeenCalledWith(
 					'control-bar:screen-click-result',
-					expect.objectContaining({ commandId: 'c', status: 'skipped', code: 'stale_context' }),
+					expect.objectContaining({
+						commandId: 'c',
+						status: 'skipped',
+						code: 'stale_context',
+					}),
 				)
 		},
 	)
@@ -1951,7 +2262,12 @@ describe('screen and microphone on a private panel', () => {
 		await expect(call('voice-at-rest')).resolves.toEqual({ value: true })
 		task(1)
 		await vi.advanceTimersByTimeAsync(0)
-		session.observe({ kind: 'state', sessionId: 'reserved', running: true, queued: [] })
+		session.observe({
+			kind: 'state',
+			sessionId: 'reserved',
+			running: true,
+			queued: [],
+		})
 		await expect(call('voice-at-rest')).resolves.toEqual({ value: false })
 	})
 
@@ -1972,7 +2288,11 @@ describe('screen and microphone on a private panel', () => {
 			})
 			wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
 			await vi.advanceTimersByTimeAsync(0)
-			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 750, y: 400 })
+			expect(show).toHaveBeenCalledExactlyOnceWith({
+				kind: 'move',
+				x: 750,
+				y: 400,
+			})
 			expect(show).toHaveBeenCalledBefore(send)
 			if (!['dispatch failed', 'changed display'].includes(scenario)) {
 				expect(clear).not.toHaveBeenCalled()
@@ -2001,7 +2321,10 @@ describe('screen and microphone on a private panel', () => {
 			expect(await call(`${op}-start`, 'offer', ...(typed ? [screenQuestion] : []))).toEqual({
 				value: 'answer',
 			})
-			receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+			receive({
+				...created,
+				session: { ...created.session, computer: { inspect: true } },
+			})
 			const stamp = Date.now() + 2_208_988_800_000 - 20
 			const inspect = (seq: number) =>
 				receive({
@@ -2026,7 +2349,11 @@ describe('screen and microphone on a private panel', () => {
 			).toEqual([
 				[
 					'control-bar:screen-inspect',
-					{ sessionId: 'private', commandId: 'detail-1', captureNtp: stamp + 1 },
+					{
+						sessionId: 'private',
+						commandId: 'detail-1',
+						captureNtp: stamp + 1,
+					},
 				],
 			])
 			expect(send).not.toHaveBeenCalled()
@@ -2037,7 +2364,10 @@ describe('screen and microphone on a private panel', () => {
 		async (direct) => {
 			const { start, wire, send, display, call } = setup(direct)
 			await start()
-			display.controlPoint.mockImplementation(({ x, y }) => ({ x: x * 2, y: y * 2 }))
+			display.controlPoint.mockImplementation(({ x, y }) => ({
+				x: x * 2,
+				y: y * 2,
+			}))
 			wire(
 				batch({
 					kind: 'sequence',
@@ -2082,7 +2412,9 @@ describe('screen and microphone on a private panel', () => {
 				'offer',
 				screenQuestion,
 			)
-			await expect(call('state')).resolves.toMatchObject({ value: { running: true } })
+			await expect(call('state')).resolves.toMatchObject({
+				value: { running: true },
+			})
 			await expect(call('send', 'Click Save.')).resolves.toHaveProperty('problem')
 			await expect(call('screen-voice-start', 'other')).resolves.toHaveProperty('problem')
 			questionEvent(batch(intent))
@@ -2137,7 +2469,9 @@ describe('screen and microphone on a private panel', () => {
 				await Promise.resolve()
 				expect(ended()).toEqual([false])
 				expect(display.clear).toHaveBeenCalled()
-				await expect(call('state')).resolves.toMatchObject({ value: { running: false } })
+				await expect(call('state')).resolves.toMatchObject({
+					value: { running: false },
+				})
 				expect(send).not.toHaveBeenCalled()
 				expect(vi.getTimerCount()).toBe(0)
 			},
@@ -2185,7 +2519,9 @@ describe('screen and microphone on a private panel', () => {
 		task(1)
 		await Promise.resolve()
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Calculator.')
-		const state = (await call('state')) as { value: { running: boolean; approval?: unknown } }
+		const state = (await call('state')) as {
+			value: { running: boolean; approval?: unknown }
+		}
 		expect(state.value.running).toBe(true)
 		expect(state.value.approval).toBeUndefined()
 	})
@@ -2194,7 +2530,9 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		if (mode === 'draft') listeners.get('control-bar:draft-presence')!(event, true)
 		task(mode === 'quiet' ? undefined : 1)
-		const state = (await call('state')) as { value: { approval?: { id: string } } }
+		const state = (await call('state')) as {
+			value: { approval?: { id: string } }
+		}
 		if (mode === 'prompt') expect(state.value.approval?.id).toMatch(/^voice-proposal:/)
 		else expect(state.value.approval).toBeUndefined()
 		expect(send).not.toHaveBeenCalled()
@@ -2205,7 +2543,15 @@ describe('screen and microphone on a private panel', () => {
 			const { start, wire, send, display, call } = setup(direct)
 			await start()
 			const before = Date.now()
-			wire(batch({ kind: 'select', text: 'Overview', app: 'Editor', at: '510,242' }), 1)
+			wire(
+				batch({
+					kind: 'select',
+					text: 'Overview',
+					app: 'Editor',
+					at: '510,242',
+				}),
+				1,
+			)
 			if (!direct) {
 				const { value } = (await call('state')) as {
 					value: { approval: { id: string; detail: string } }
@@ -2221,7 +2567,12 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).toHaveBeenCalledExactlyOnceWith(
 				'reserved',
 				'Click "Overview" in "Editor".',
-				expect.objectContaining({ x: 1500, y: 800, screenId: 'private', expiresAt: before + 5000 }),
+				expect.objectContaining({
+					x: 1500,
+					y: 800,
+					screenId: 'private',
+					expiresAt: before + 5000,
+				}),
 			)
 			const point = send.mock.calls[0][2]
 			expect(point.current()).toBe(true)
@@ -2245,7 +2596,9 @@ describe('screen and microphone on a private panel', () => {
 				true,
 			)
 			const show = vi.fn()
-			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			Object.assign(bar, {
+				pointer: { show, clear: vi.fn(), prepare: vi.fn() },
+			})
 			await start()
 			wire(batch({ kind: 'draft', app: 'Terminal', text: 'Hello', at: '510,242' }), 1, {
 				width: 1408,
@@ -2258,7 +2611,9 @@ describe('screen and microphone on a private panel', () => {
 				expect(current?.()).toBe(true)
 				expect(show).toHaveBeenCalledBefore(prepareDraft)
 			} else expect(current).toBeUndefined()
-			const { value } = (await call('state')) as { value: { approval?: { title: string } } }
+			const { value } = (await call('state')) as {
+				value: { approval?: { title: string } }
+			}
 			expect(value.approval?.title).toMatch(/without sending/)
 			display.taskContext.mockReturnValue('changed')
 			if (direct) expect(current?.()).toBe(false)
@@ -2275,7 +2630,12 @@ describe('screen and microphone on a private panel', () => {
 		pressed: false,
 	}
 	const picture = { width: 1408, height: 914 }
-	const editor = { kind: 'draft', app: 'Editor', at: '510,242', text: '  Hello!  ' }
+	const editor = {
+		kind: 'draft',
+		app: 'Editor',
+		at: '510,242',
+		text: '  Hello!  ',
+	}
 	function focusSetup(direct = true, enabled = true) {
 		const focus = vi.fn<DraftFocus>(async () => focused)
 		const panel = setup(direct, enabled, focus)
@@ -2318,7 +2678,10 @@ describe('screen and microphone on a private panel', () => {
 			)
 			const [request] = focus.mock.calls[0]
 			expect(request.current()).toBe(true)
-			expect(pointer.preview).toHaveBeenCalledExactlyOnceWith({ kind: 'move', ...editPoint })
+			expect(pointer.preview).toHaveBeenCalledExactlyOnceWith({
+				kind: 'move',
+				...editPoint,
+			})
 			expect(pointer.show).not.toHaveBeenCalled()
 			expect(send).not.toHaveBeenCalled()
 			painted(true)
@@ -2395,7 +2758,11 @@ describe('screen and microphone on a private panel', () => {
 			const x = reason === 'wrong display' ? 1 : reason === 'wrong point' ? -99 : editPoint.x
 			const shown = await preview({ ...editPoint, x })
 			if (!shown || reason === 'helper refused') throw new Error('private')
-			return { ...focused, pressed: true, x: reason === 'different receipt' ? x + 0.5 : x }
+			return {
+				...focused,
+				pressed: true,
+				x: reason === 'different receipt' ? x + 0.5 : x,
+			}
 		})
 		await start()
 		wire(batch(editor), 1, picture)
@@ -2419,7 +2786,10 @@ describe('screen and microphone on a private panel', () => {
 			focus.mockImplementationOnce(async ({ preview }) => {
 				expect(await preview(editPoint)).toBe(true)
 				if (check === 'focus_timeout')
-					throw Object.assign(new Error('private'), { code: 'draft_boundary_unverified', check })
+					throw Object.assign(new Error('private'), {
+						code: 'draft_boundary_unverified',
+						check,
+					})
 				return { ...focused, pressed: true, x: editPoint.x + 0.5 }
 			})
 			await start()
@@ -2456,7 +2826,9 @@ describe('screen and microphone on a private panel', () => {
 	it('falls back to one virtual click and types into the window it went to when no press was shown', async () => {
 		const { start, wire, focus, computerLiveInput, screenIssue, event } = focusSetup()
 		focus.mockRejectedValueOnce(
-			Object.assign(new Error('private'), { code: 'draft_boundary_unverified' }),
+			Object.assign(new Error('private'), {
+				code: 'draft_boundary_unverified',
+			}),
 		)
 		computerLiveInput.mockImplementation(async (_id, _screen, input) =>
 			input.kind === 'click' ? { status: 'sent', hwnd: 9, pid: 501 } : { status: 'sent' },
@@ -2467,7 +2839,12 @@ describe('screen and microphone on a private panel', () => {
 		expect(computerLiveInput).toHaveBeenCalledExactlyOnceWith(
 			'reserved',
 			'private',
-			expect.objectContaining({ kind: 'click', x: -420, y: 460, modifiers: [] }),
+			expect.objectContaining({
+				kind: 'click',
+				x: -420,
+				y: 460,
+				modifiers: [],
+			}),
 		)
 		await vi.advanceTimersByTimeAsync(80)
 		expect(computerLiveInput).toHaveBeenLastCalledWith(
@@ -2536,7 +2913,13 @@ describe('screen and microphone on a private panel', () => {
 			wire(batch({ ...editor, app: 'Terminal' }), 1, picture)
 			await vi.advanceTimersByTimeAsync(0)
 			expect(prepareDraft).toHaveBeenCalledExactlyOnceWith(
-				{ x: -420, y: 460, text: editor.text, stamp: focused.stamp, literal: true },
+				{
+					x: -420,
+					y: 460,
+					text: editor.text,
+					stamp: focused.stamp,
+					literal: true,
+				},
 				expect.any(AbortSignal),
 			)
 			expect(pointer.show).not.toHaveBeenCalled()
@@ -2602,7 +2985,9 @@ describe('screen and microphone on a private panel', () => {
 			true,
 			true,
 		)
-		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+		Object.assign(bar, {
+			pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() },
+		})
 		const picture = { width: 1408, height: 914 }
 		const target = { app: 'Terminal', at: '510,242' }
 		await start()
@@ -2616,7 +3001,13 @@ describe('screen and microphone on a private panel', () => {
 			{
 				type: 'computer.commands',
 				batch_seq: 2,
-				updates: [{ op: 'ready', command_id: 'orphan', command: { type: 'computer.scroll' } }],
+				updates: [
+					{
+						op: 'ready',
+						command_id: 'orphan',
+						command: { type: 'computer.scroll' },
+					},
+				],
 			},
 			2,
 			picture,
@@ -2646,12 +3037,23 @@ describe('screen and microphone on a private panel', () => {
 				voiceHealth,
 			} = setup(direct, true)
 			const show = vi.fn()
-			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
-			await start()
-			wire(batch({ kind: 'prose', app: 'Terminal', at: '510,242', text: 'Selam!' }), 1, {
-				width: 1408,
-				height: 914,
+			Object.assign(bar, {
+				pointer: { show, clear: vi.fn(), prepare: vi.fn() },
 			})
+			await start()
+			wire(
+				batch({
+					kind: 'prose',
+					app: 'Terminal',
+					at: '510,242',
+					text: 'Selam!',
+				}),
+				1,
+				{
+					width: 1408,
+					height: 914,
+				},
+			)
 			if (direct) {
 				expect(show).toHaveBeenCalledBefore(readDraftBoundary)
 				expect(readDraftBoundary.mock.calls[0]?.[0].focusIfNeeded?.()).toBe(true)
@@ -2713,7 +3115,9 @@ describe('screen and microphone on a private panel', () => {
 				scenario !== 'no grant',
 			)
 			const show = vi.fn()
-			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			Object.assign(bar, {
+				pointer: { show, clear: vi.fn(), prepare: vi.fn() },
+			})
 			if (scenario === 'other display') clearPermit.x = 12
 			await start()
 			wire(batch({ kind: 'clearDraft', app: 'Editor', at: '510,242' }), 1, {
@@ -2737,7 +3141,11 @@ describe('screen and microphone on a private panel', () => {
 				expect(show).not.toHaveBeenCalled()
 				return
 			}
-			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: -210, y: 230 })
+			expect(show).toHaveBeenCalledExactlyOnceWith({
+				kind: 'move',
+				x: -210,
+				y: 230,
+			})
 			const { value } = (await call('state')) as {
 				value: { approval: { id: string; detail: string } }
 			}
@@ -2754,15 +3162,23 @@ describe('screen and microphone on a private panel', () => {
 		'retires pictures on a verified direct draft edit, preserving them on dismissal (%s)',
 		async (choice) => {
 			const { start, wire, send, call, clearPermit, bar } = setup(true, true)
-			Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+			Object.assign(bar, {
+				pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() },
+			})
 			await start()
 			wire(batch({ kind: 'clearDraft', app: 'Editor', at: '510,242' }), 1, {
 				width: 1408,
 				height: 914,
 			})
 			await vi.advanceTimersByTimeAsync(5)
-			const { value } = (await call('state')) as { value: { approval: { id: string } } }
-			const earlier = batch({ kind: 'select', text: 'Overview', at: '510,242' })
+			const { value } = (await call('state')) as {
+				value: { approval: { id: string } }
+			}
+			const earlier = batch({
+				kind: 'select',
+				text: 'Overview',
+				at: '510,242',
+			})
 			await vi.advanceTimersByTimeAsync(5)
 			await call('answer', value.approval.id, choice)
 			await vi.advanceTimersByTimeAsync(1)
@@ -2771,7 +3187,10 @@ describe('screen and microphone on a private panel', () => {
 				{
 					...earlier,
 					batch_seq: 2,
-					updates: earlier.updates.map((item) => ({ ...item, command_id: 'later' })),
+					updates: earlier.updates.map((item) => ({
+						...item,
+						command_id: 'later',
+					})),
 				},
 				2,
 			)
@@ -2796,11 +3215,18 @@ describe('screen and microphone on a private panel', () => {
 			const { start, wire, session, send, cancel, voiceHealth } = setup(true)
 			await start()
 			const location = (turn: number) => {
-				const packet = batch({ kind: 'select', text: 'Overview', at: '510,242' })
+				const packet = batch({
+					kind: 'select',
+					text: 'Overview',
+					at: '510,242',
+				})
 				return {
 					...packet,
 					batch_seq: turn,
-					updates: packet.updates.map((item) => ({ ...item, command_id: String(turn) })),
+					updates: packet.updates.map((item) => ({
+						...item,
+						command_id: String(turn),
+					})),
 				}
 			}
 			const launching = scenario === 'activation'
@@ -2824,11 +3250,19 @@ describe('screen and microphone on a private panel', () => {
 					result: launching ? 'Notes is in front.' : 'Selected Overview.',
 					...(launching
 						? { panelReport: 'app' as const, panelAppFrontmost: true as const }
-						: { panelReport: 'window' as const, panelEffect: 'selected' as const }),
+						: {
+								panelReport: 'window' as const,
+								panelEffect: 'selected' as const,
+							}),
 				},
 			})
 			if (!launching) expect(send.mock.calls[0][2].current()).toBe(true)
-			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
 			if (!launching) expect(send.mock.calls[0][2].current()).toBe(false)
 			if (scenario !== 'queued') wire(old, 2)
 			await vi.advanceTimersByTimeAsync(1)
@@ -2862,7 +3296,9 @@ describe('screen and microphone on a private panel', () => {
 			await start()
 			if (reason === 'unmapped') display.controlPoint.mockReturnValue(undefined)
 			wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
-			const { value } = (await call('state')) as { value: { approval?: { id: string } } }
+			const { value } = (await call('state')) as {
+				value: { approval?: { id: string } }
+			}
 			if (reason === 'unmapped') expect(value.approval).toBeUndefined()
 			else {
 				expect(value.approval).toBeDefined()
@@ -2909,9 +3345,13 @@ describe('screen and microphone on a private panel', () => {
 		const { start, task, call, send } = setup()
 		await start()
 		task(1, 'Click "Save".')
-		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const state = (await call('state')) as {
+			value: { approval: { id: string } }
+		}
 		const id = state.value.approval.id
-		await expect(call('answer', id, 'allow')).resolves.toEqual({ value: undefined })
+		await expect(call('answer', id, 'allow')).resolves.toEqual({
+			value: undefined,
+		})
 		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Click "Save".')
 	})
@@ -2926,7 +3366,12 @@ describe('screen and microphone on a private panel', () => {
 		async ({ start, delayed }) => {
 			const { start: connect, event, call, send, wire } = setup(delayed)
 			await connect()
-			const route = { kind: 'navigate', start, app: 'Work Chat', steps: ['People', 'Ada'] }
+			const route = {
+				kind: 'navigate',
+				start,
+				app: 'Work Chat',
+				steps: ['People', 'Ada'],
+			}
 			listeners.get('control-bar:screen-voice-event')!(event, batch(route), 1, undefined, delayed)
 			const state = (await call('state')) as {
 				value: { running: boolean; approval?: unknown; error?: string }
@@ -2940,11 +3385,18 @@ describe('screen and microphone on a private panel', () => {
 					.filter(([channel]) => channel === 'control-bar:screen-click-result')
 					.map(([, data]) => data),
 			).toEqual([
-				{ sessionId: 'private', commandId: 'c', status: 'failed', code: 'execution_failed' },
+				{
+					sessionId: 'private',
+					commandId: 'c',
+					status: 'failed',
+					code: 'execution_failed',
+				},
 			])
 			expect(send).not.toHaveBeenCalled()
 			wire(batch({ ...route, start: 'foreground', steps: ['People'] }, 2), 2)
-			const next = (await call('state')) as { value: { approval: { id: string } } }
+			const next = (await call('state')) as {
+				value: { approval: { id: string } }
+			}
 			expect(send).not.toHaveBeenCalled()
 			await expect(call('answer', next.value.approval.id, 'allow')).resolves.toEqual({
 				value: undefined,
@@ -2974,7 +3426,9 @@ describe('screen and microphone on a private panel', () => {
 			const { start, task, call, send, display } = setup()
 			await start()
 			task(1, request)
-			const state = (await call('state')) as { value: { approval: { id: string } } }
+			const state = (await call('state')) as {
+				value: { approval: { id: string } }
+			}
 			const id = state.value.approval.id
 			display.taskContext.mockReturnValue('42:changed')
 			await expect(call('answer', id, 'allow')).resolves.toMatchObject({
@@ -3001,7 +3455,9 @@ describe('screen and microphone on a private panel', () => {
 			await start()
 			display.taskContext.mockReturnValue('42:changed')
 			task(1, request)
-			const state = (await call('state')) as { value: { approval?: unknown; error?: string } }
+			const state = (await call('state')) as {
+				value: { approval?: unknown; error?: string }
+			}
 			expect(state.value.approval).toBeUndefined()
 			expect(state.value.error).toContain('shared display or task session changed')
 			expect(send).not.toHaveBeenCalled()
@@ -3013,7 +3469,9 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		const request = 'Click "Save" in TextEdit.'
 		task(1, request)
-		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const state = (await call('state')) as {
+			value: { approval: { id: string } }
+		}
 		display.taskContext.mockReturnValue('42:changed')
 		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toEqual({
 			value: undefined,
@@ -3026,7 +3484,10 @@ describe('screen and microphone on a private panel', () => {
 		const screenIssue = vi.fn()
 		Object.assign(bar['options'], { screenIssue })
 		await start()
-		wire({ type: 'error', error: { type: 'x', code: 'history_writer_fenced', message: 'private' } })
+		wire({
+			type: 'error',
+			error: { type: 'x', code: 'history_writer_fenced', message: 'private' },
+		})
 		const failure = event.sender.send.mock.calls.find(
 			([channel]) => channel === 'control-bar:voice-failed',
 		)
@@ -3047,9 +3508,16 @@ describe('screen and microphone on a private panel', () => {
 		wire({ type: 'computer.error' })
 		wire({
 			type: 'error',
-			error: { type: 'service_unavailable_error', code: 'model_busy', message: 'busy' },
+			error: {
+				type: 'service_unavailable_error',
+				code: 'model_busy',
+				message: 'busy',
+			},
 		})
-		wire({ type: 'error', error: { type: 'invalid_request_error', code: 'other', message: 'm' } })
+		wire({
+			type: 'error',
+			error: { type: 'invalid_request_error', code: 'other', message: 'm' },
+		})
 		expect(event.sender.send).not.toHaveBeenCalledWith(
 			'control-bar:voice-failed',
 			expect.anything(),
@@ -3075,13 +3543,17 @@ describe('screen and microphone on a private panel', () => {
 			true,
 			true,
 		)
-		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+		Object.assign(bar, {
+			pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() },
+		})
 		await start()
 		const receive = listeners.get('control-bar:screen-voice-event')
 		if (!receive) throw new Error('Missing voice receiver')
 		receive(event, batch(intent), 6, { width: 1408, height: 914 }, true)
 		await vi.advanceTimersByTimeAsync(0)
-		const state = (await call('state')) as { value: { approval: { id: string; title: string } } }
+		const state = (await call('state')) as {
+			value: { approval: { id: string; title: string } }
+		}
 		if (intent.kind === 'task') expect(state.value.approval.title).toContain('delayed')
 		if (intent.kind === 'draft') {
 			expect(prepareDraft).toHaveBeenCalledOnce()
@@ -3096,7 +3568,9 @@ describe('screen and microphone on a private panel', () => {
 		expect(draftPermit.insert).not.toHaveBeenCalled()
 		expect(send).not.toHaveBeenCalled()
 		wire(batch({ kind: 'task', text: 'Open Notes.' }, 3), 7)
-		const next = (await call('state')) as { value: { approval: { id: string } } }
+		const next = (await call('state')) as {
+			value: { approval: { id: string } }
+		}
 		expect(send).not.toHaveBeenCalled()
 		await call('answer', next.value.approval.id, 'allow')
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Notes.')
@@ -3104,10 +3578,19 @@ describe('screen and microphone on a private panel', () => {
 	it('keeps the server id private and only runs a reviewed task once', async () => {
 		const { start, call, task, send, computerScreenVoice } = setup()
 		await start()
-		expect(computerScreenVoice).toHaveBeenCalledExactlyOnceWith('reserved', 'offer')
+		expect(computerScreenVoice).toHaveBeenCalledExactlyOnceWith(
+			'reserved',
+			'offer',
+			undefined,
+			undefined,
+			undefined,
+			{ offer: expect.any(Object), fresh: expect.any(Object) },
+		)
 		task()
 		expect(send).not.toHaveBeenCalled()
-		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const state = (await call('state')) as {
+			value: { approval: { id: string } }
+		}
 		const id = state.value.approval.id
 		expect(id).toMatch(/^voice-proposal:/)
 		await expect(call('answer', id, 'once')).resolves.toHaveProperty('problem')
@@ -3122,7 +3605,9 @@ describe('screen and microphone on a private panel', () => {
 			const { start, call, task, send, revoke, bar } = setup()
 			await start()
 			task()
-			const state = (await call('state')) as { value: { approval: { id: string } } }
+			const state = (await call('state')) as {
+				value: { approval: { id: string } }
+			}
 			const id = state.value.approval.id
 			if (reason === 'stop') bar.stop()
 			if (reason === 'cancel') await call('voice-cancel')

@@ -5,6 +5,7 @@ import type {
 	ScreenInput,
 	ScreenInputNotice,
 	ScreenInspection,
+	ScreenMemoryReply,
 	ScreenSet,
 	ScreenViewRequest,
 	ScreenVoiceHealthStage,
@@ -98,6 +99,8 @@ const panel: ControlBarApi = {
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
 					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
+				onScreenMemory: (listener) =>
+					listen<ScreenMemoryReply>('control-bar:screen-memory', listener),
 				onScreenVoiceActed: (listener) =>
 					listen<number | undefined>('control-bar:screen-voice-acted', listener),
 				onScreenInputNotice: (listener) =>

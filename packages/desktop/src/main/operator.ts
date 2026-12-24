@@ -551,6 +551,7 @@ import {
 	SupersededConversationSettingsError,
 	readCurrent,
 } from './superseded-settings.js'
+import type { MemoryOffer } from './task-memory.js'
 import { terminalFolder } from './terminal-env.js'
 import { ThreadMarkStore } from './thread-marks.js'
 import { ThreadNewsStore } from './thread-news.js'
@@ -1367,6 +1368,37 @@ const BACKGROUND_RUNS_FAILED =
 /** No answer in time: the request may have been taken, or may still be. */
 const unanswered = (error: unknown): boolean =>
 	error instanceof EngineSlowError || error instanceof EngineNotAnsweringError
+
+/** What the engine is given of the service's own memory: what this app holds, and an empty one for
+ * where what it holds is another sign-in's. */
+export interface ScreenMemoryRequest {
+	readonly owner?: string
+	readonly offer: MemoryOffer
+	readonly fresh: MemoryOffer
+}
+
+export interface ScreenVoiceAnswer {
+	readonly id: string
+	readonly sdp: string
+	readonly terminalDraft?: true
+	readonly account?: string
+	/** Which of the two the session was offered; `unsupported` where the service takes neither. */
+	readonly memory?: 'offered' | 'fresh' | 'unsupported'
+	/** The sign-in the session is of, as an opaque mark. */
+	readonly owner?: string
+	/** How long the session's context is, and whether it had to be shortened to fit. */
+	readonly context?: { readonly bytes?: number; readonly trimmed?: true; readonly over?: true }
+}
+
+function contextSize(value: unknown): NonNullable<ScreenVoiceAnswer['context']> {
+	if (!value || typeof value !== 'object') return {}
+	const bytes = 'bytes' in value ? value.bytes : undefined
+	return {
+		...(typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? { bytes } : {}),
+		...('trimmed' in value && value.trimmed === true ? { trimmed: true as const } : {}),
+		...('over' in value && value.over === true ? { over: true as const } : {}),
+	}
+}
 
 export class Operator {
 	private readonly communication: PalCommunicationManager
@@ -9501,7 +9533,9 @@ export class Operator {
 		resume?: ScreenResume,
 		/** Records of earlier voice sessions, where the person allows sending them. */
 		recall?: readonly { account: string; text: string }[],
-	): Promise<{ id: string; sdp: string; terminalDraft?: true; account?: string } | undefined> {
+		/** What this app keeps of the service's own memory, for the engine to offer. */
+		memory?: ScreenMemoryRequest,
+	): Promise<ScreenVoiceAnswer | undefined> {
 		const session = this.conversations.get(id)
 		if (
 			!session?.computerSession ||
@@ -9521,6 +9555,7 @@ export class Operator {
 				...(question !== undefined ? { question } : { draws: ['ink'] }),
 				...(resume ? { resume } : {}),
 				...(recall?.length && question === undefined ? { recall } : {}),
+				...(memory && question === undefined ? { memory } : {}),
 			},
 			14000,
 		)
@@ -9557,6 +9592,15 @@ export class Operator {
 			...('account' in answer && typeof answer.account === 'string' && answer.account.length <= 128
 				? { account: answer.account }
 				: {}),
+			// An engine that knows nothing of the memory says nothing of it, and none was offered.
+			...('memory' in answer &&
+			(answer.memory === 'offered' || answer.memory === 'fresh' || answer.memory === 'unsupported')
+				? { memory: answer.memory }
+				: {}),
+			...('owner' in answer && typeof answer.owner === 'string' && answer.owner.length <= 128
+				? { owner: answer.owner }
+				: {}),
+			...('context' in answer ? { context: contextSize(answer.context) } : {}),
 		}
 	}
 	/**

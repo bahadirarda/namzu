@@ -5,6 +5,7 @@ import {
 	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenInspection,
+	type ScreenMemoryReply,
 	planAllowanceMessage,
 	refusalReset,
 } from '../shared/control-bar-voice.js'
@@ -2083,6 +2084,25 @@ export class PlanVoicePeer {
 		)
 			return
 		this.sendResult(native || byPerson ? result : { sessionId, commandId, status }, native)
+	}
+
+	/** The answer to an update of the service's own memory, which it may send before the session is
+	 * ready. Best effort: an update that gets no answer is sent again, and answered the same way. */
+	memoryReply(reply: ScreenMemoryReply): void {
+		const channel = this.channel
+		if (
+			!reply ||
+			// Before the session says it is ready, its id is not yet known here.
+			(this.screenSession !== undefined && reply.sessionId !== this.screenSession) ||
+			this.closed ||
+			channel?.readyState !== 'open'
+		)
+			return
+		try {
+			channel.send(JSON.stringify(reply.answer))
+		} catch {
+			this.lost()
+		}
 	}
 
 	/** Tells the live model that the person used the computer, in the service's shape. The host sends it once

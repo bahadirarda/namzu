@@ -58,7 +58,7 @@ import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
 import { answerMediaRequest, decideMediaCheck } from './media-permissions.js'
-import type { Operator } from './operator.js'
+import type { Operator, ScreenMemoryRequest, ScreenVoiceAnswer } from './operator.js'
 import {
 	type KeySent,
 	type PersonCause,
@@ -77,9 +77,11 @@ import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-event
 import {
 	type BlockedVoiceAction,
 	type DraftBoundary,
+	type ScreenMemory,
 	ScreenVoice,
 	type VoiceTurnIssue,
 } from './screen-voice.js'
+import { type MemoryOffer, TaskMemory } from './task-memory.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { VoiceHistory } from './voice-history.js'
 import { showOnEveryDesktop } from './window-on-every-desktop.js'
@@ -241,7 +243,7 @@ interface ControlOptions {
 	screensChoice?(): ScreensChoice | undefined
 	rememberScreensChoice?(choice: ScreensChoice): void
 	fullAccess?(): boolean
-	screenIssue?(code: string): void
+	screenIssue?(code: string, measure?: { readonly count?: number; readonly bytes?: number }): void
 	voiceHealth?(
 		operation: VoiceDiagnosticOperation,
 		detail?: { readonly count?: number; readonly elapsedMs?: number },
@@ -381,6 +383,8 @@ export function activityTitle(view: PillView): string {
 // The renderer either sends from its transcript callback or releases the offer.
 // Expire the offer as well in case the panel stalls or has no listener.
 const DICTATION_TTL_MS = 2000
+/** After this many sessions in a row that could not go on with the memory, one goes without it. */
+const MOST_MEMORY_FAILURES = 2
 /** How long after its last command a direct live run is over. */
 const LIVE_QUIET_MS = 8_000
 /** How long the model's name for its work waits before the bar shows it. */
@@ -465,6 +469,10 @@ interface Panel {
 	liveScreen?: { readonly sessionId: string; readonly screenId: string }
 	/** What a successor is told about the sessions before it. */
 	recap?: LiveRecap
+	/** The live session that was offered the service's memory. */
+	remembering?: ScreenVoice
+	/** A session that replaces a lost one with work unfinished, until its first command. */
+	goingOn?: ScreenVoice
 	/** One streamed aim can precede its own operator prompt. */
 	pendingAim?: () => boolean
 	/** The person is typing in the bar. A draft that only stands there is not. */
@@ -537,6 +545,16 @@ export class ControlBar {
 	private last?: { owner: BrowserWindow; projectId: string; source?: string }
 	/** Counts each end of voice, so that a session still being set up does not go on after one. */
 	private voiceEnds = 0
+	/** What the live service keeps here of its own memory, for the next session. */
+	private memory = new TaskMemory()
+	/** The sign-in it is of, as the engine marks it. */
+	private memoryOwner?: string
+	/** How often the voice history had been cleared when it was last dropped. */
+	private memoryCleared?: number
+	/** Sessions in a row that could not go on with it. */
+	private memoryFailures = 0
+	/** The service would not take it. */
+	private memoryUnsupported = false
 	/** The last press of the key that starts talking, until the bar's page takes it. */
 	private voiceAsk?: { id: number; until: number; taken?: true }
 	private viewRequests = 0
@@ -823,6 +841,16 @@ export class ControlBar {
 				this.watchWork(p)
 			// Before the command is read: what it was planned on may be from before the picture was back.
 			if (picture) p.shared.pictureSince(pictureBoundary(size))
+			if (
+				p.goingOn === p.shared &&
+				raw &&
+				typeof raw === 'object' &&
+				'type' in raw &&
+				raw.type === 'computer.commands'
+			) {
+				p.goingOn = undefined
+				this.screenMark('screenWentOn')
+			}
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
@@ -904,6 +932,8 @@ export class ControlBar {
 				p.question ||
 				p.live?.working ||
 				p.shared?.unfinished ||
+				// Work the service still holds as under way is not done because the microphone is off.
+				(p.shared && p.remembering === p.shared && this.memory.open) ||
 				// Said and not yet written down, as just before a mute.
 				p.voice.unfinished ||
 				p.plan?.input.unfinished ||
@@ -1043,7 +1073,7 @@ export class ControlBar {
 					if (awaitingSuccessor()) return this.interruptVoice()
 					if (!current()) return
 					// A successor is not to go on with what was stopped here.
-					p.recap?.stopped()
+					this.personStopped(p)
 					// A task stops with everything else, and the model hears that it was interrupted.
 					p.live?.escape()
 					// What is drawn stays to be read: one Escape may only have closed a menu of theirs.
@@ -1075,6 +1105,10 @@ export class ControlBar {
 		p.escapeWatched = undefined
 		if (!done && (this.panel === p || !this.panel)) this.board.clear()
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
+		if ((p.shared || p.reconnect) && this.memory.open)
+			this.screenMark('screenLeftUnfinished', { count: this.memory.open })
+		p.remembering = undefined
+		p.goingOn = undefined
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
 		clearInterval(p.follow)
@@ -1114,7 +1148,7 @@ export class ControlBar {
 		if (!shared) return
 		p.reconnect ??= { sessionId: p.sharedTaskTarget?.sessionId }
 		// First, so that what this stops is counted as unsure.
-		p.recap?.lose()
+		p.recap?.lose(p.remembering === shared && this.memory.stored ? this.memory.open : undefined)
 		if (shared.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (this.panel === p) {
 			this.clearPresentation(p)
@@ -1129,6 +1163,76 @@ export class ControlBar {
 		p.sharedTaskTarget = undefined
 		p.voiceDiagnostics = undefined
 		this.showState(p, p.session.state)
+	}
+
+	/** A diagnostic of fixed words, with a count or a length where one says more. */
+	private screenMark(code: string, measure?: { readonly count?: number; readonly bytes?: number }) {
+		try {
+			if (measure) this.options.screenIssue?.(code, measure)
+			else this.options.screenIssue?.(code)
+		} catch {
+			// A diagnostic cannot change what voice does.
+		}
+	}
+
+	/** The person stopped the work: nothing of it is gone on with by itself. */
+	private personStopped(p: Panel) {
+		p.recap?.stopped()
+		const stopped = this.memory.setAside()
+		if (stopped) this.screenMark('screenTaskStopped', { count: stopped })
+	}
+
+	/** Which memory the engine offered the session: this app's, or an empty one where what it holds
+	 * is another sign-in's. Nothing where none was offered. */
+	private takeOffered(
+		answer: ScreenVoiceAnswer,
+		sent: ScreenMemoryRequest,
+		spare: TaskMemory,
+	): MemoryOffer | undefined {
+		if (answer.memory === 'unsupported') this.screenMark('screenMemoryRefused')
+		if (answer.memory !== 'offered' && answer.memory !== 'fresh') return
+		if (answer.memory === 'fresh') this.memory = spare
+		this.memoryOwner = answer.owner ?? this.memoryOwner
+		const offer = answer.memory === 'fresh' ? sent.fresh : sent.offer
+		this.screenMark('screenMemoryOffered')
+		this.screenMark('screenTasksCarried', { count: this.memory.open })
+		this.screenMark('screenItemsCarried', { count: offer.state_snapshot.items.length })
+		this.screenMark('screenSnapshotBytes', {
+			bytes: Buffer.byteLength(JSON.stringify(offer.state_snapshot)),
+		})
+		return offer
+	}
+
+	/** What one live session does with the memory it was offered. */
+	private memoryOf(
+		p: Panel,
+		shared: ScreenVoice,
+		sessionId: string,
+		offer: MemoryOffer,
+	): ScreenMemory {
+		const memory = this.memory
+		return {
+			created: (event) => {
+				if (!memory.restored(offer, event)) return false
+				this.memoryFailures = 0
+				if (offer.history.resume) this.screenMark('screenMemoryResumed')
+				const window = event.window_index
+				if (typeof window === 'number' && Number.isSafeInteger(window) && window >= 0)
+					this.screenMark('screenWindow', { count: window })
+				return true
+			},
+			receive: (event) => {
+				const { answer, window } = memory.receive(event)
+				if (window !== undefined) this.screenMark('screenWindowNew', { count: window })
+				if (!answer) return
+				if (answer.outcome === 'committed')
+					this.screenMark('screenMemoryCommitted', { count: answer.revision })
+				else this.screenMark('screenMemoryRejected')
+				if (p.shared === shared && !p.window.isDestroyed())
+					p.window.webContents.send('control-bar:screen-memory', { sessionId, answer })
+			},
+			has: (taskId) => memory.has(taskId),
+		}
 	}
 
 	/** As `suspendVoice`, for a subscription voice without a screen. */
@@ -1495,6 +1599,15 @@ export class ControlBar {
 		// A session the person starts anew leaves what an earlier one warned of behind.
 		if (!p.reconnect) p.warning = undefined
 		const history = this.options.history
+		if (!p.reconnect) {
+			// A session they start anew has the memory to read, and goes on with nothing by itself.
+			this.memory.setAside()
+			this.memoryFailures = 0
+		}
+		if (history && history.generation !== this.memoryCleared) {
+			if (this.memoryCleared !== undefined) this.memory.forget()
+			this.memoryCleared = history.generation
+		}
 		if (!p.reconnect) history?.voice('shared')
 		const recap =
 			(p.reconnect && p.recap) ||
@@ -2106,10 +2219,16 @@ export class ControlBar {
 				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')
 				return accepted
 			},
-			interrupt: (byPerson) => {
+			interrupt: (byPerson, takenBack) => {
 				// Only the person's stop gives the work up. What the service interrupts is still wanted, and a
 				// successor is told that it was not finished.
-				if (byPerson) recap.stopped()
+				// What the service takes back ends a task that runs only where it took back its start.
+				if (!byPerson && takenBack && !live.takeBack(takenBack)) {
+					this.clearPresentation(p, this.heldPointer())
+					this.ink.clear()
+					return
+				}
+				if (byPerson) this.personStopped(p)
 				else recap.interrupted()
 				live.interrupt(false, byPerson === true)
 				// As the Stop button: also a task the bar runs that the live session did not start.
@@ -2173,15 +2292,28 @@ export class ControlBar {
 				}
 				// A dropped, expired or server-closed session is replaced by the renderer. So is an
 				// attempt at that whose own connection failed, unless the service refused it.
+				// One that ended for its history is replaced also before it had listened: the next one
+				// starts another history, or none.
+				const lost = shared.history
+				if (lost === 'unsupported') {
+					this.memoryUnsupported = true
+					this.screenMark('screenMemoryRefused')
+				} else if (lost) {
+					this.memory.fresh()
+					this.memoryFailures++
+					this.screenMark('screenMemoryNotRestored')
+				}
 				const again =
-					shared.outcome === 'again'
+					!!lost ||
+					(shared.outcome === 'again'
 						? p.sharedReady === shared || !!p.reconnect
 						: shared.outcome !== 'never' &&
 							!!p.reconnect &&
-							(reason === 'transport' || reason === 'handshake')
+							(reason === 'transport' || reason === 'handshake'))
 				if (again && !p.window.isDestroyed()) {
 					this.suspendVoice(p)
-					p.window.webContents.send('control-bar:screen-voice-lost')
+					if (lost) p.window.webContents.send('control-bar:screen-voice-lost', true)
+					else p.window.webContents.send('control-bar:screen-voice-lost')
 					return
 				}
 				this.cancelVoice(p)
@@ -2199,11 +2331,25 @@ export class ControlBar {
 			const id = await p.session.preparedId()
 			if (!id || !visible() || p.shared !== shared) throw new Error()
 			const earlier = this.options.historyRecall?.() === true ? history?.recall() : undefined
-			const answer = earlier?.length
-				? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume, earlier)
-				: resume
-					? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume)
-					: await this.options.operator.computerScreenVoice(id, sdp)
+			// Offered with every session, save where the service would not take it, or twice in a row
+			// could not go on with it: voice still works then.
+			const spare = new TaskMemory()
+			const memory =
+				this.memoryUnsupported || this.memoryFailures >= MOST_MEMORY_FAILURES
+					? undefined
+					: {
+							...(this.memoryOwner ? { owner: this.memoryOwner } : {}),
+							offer: this.memory.offer(),
+							fresh: spare.offer(),
+						}
+			const answer = await this.options.operator.computerScreenVoice(
+				id,
+				sdp,
+				undefined,
+				resume,
+				earlier?.length ? earlier : undefined,
+				memory,
+			)
 			const held = answer ? { sessionId: id, screenId: answer.id } : undefined
 			if (!answer || !visible() || p.shared !== shared || p.session.state.running) {
 				// The engine already holds the screen of an answer that came too late.
@@ -2225,7 +2371,14 @@ export class ControlBar {
 			}
 			screenId = answer.id
 			draftsEnabled = answer.terminalDraft === true
-			shared.attach(answer.id)
+			const offered = memory && this.takeOffered(answer, memory, spare)
+			p.remembering = offered ? shared : undefined
+			p.goingOn = resume?.unfinished ? shared : undefined
+			if (answer.context?.bytes !== undefined)
+				this.screenMark('screenContextBytes', { bytes: answer.context.bytes })
+			if (answer.context?.trimmed) this.screenMark('screenContextTrimmed')
+			if (answer.context?.over) this.screenMark('screenContextOver')
+			shared.attach(answer.id, offered && this.memoryOf(p, shared, answer.id, offered))
 			// A session starts before it has a picture: keys and text wait for one.
 			shared.awaitPicture()
 			this.watchEscapes(p, shared, answer.id)
@@ -3167,7 +3320,7 @@ export class ControlBar {
 		this.ink.clear()
 		if (this.board.drawn) p.shared?.drawingChanged({ kind: 'cleared' })
 		this.board.clear()
-		p.recap?.stopped()
+		this.personStopped(p)
 		p.live?.interrupt(false, true)
 		p.shared?.stopPressed()
 		this.forgetWorkTitle(p)
