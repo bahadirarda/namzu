@@ -54,6 +54,19 @@ describe('keeping the computer awake for a scheduled run', () => {
 		expect(child.kill).not.toHaveBeenCalled()
 	})
 
+	it('runs on when starting the program is refused outright', () => {
+		for (const platform of ['darwin', 'linux'] as const) {
+			spawn.mockImplementationOnce(() => {
+				throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' })
+			})
+			expect(() =>
+				keepAwake({ enabled: true, onBattery: true }, {}, platform).release(),
+			).not.toThrow()
+		}
+		expect(spawn).toHaveBeenCalledTimes(2)
+		expect(child.kill).not.toHaveBeenCalled()
+	})
+
 	it('starts nothing when switched off, on Windows or inside WSL', () => {
 		keepAwake({ enabled: false, onBattery: true }, {}, 'darwin')
 		keepAwake({ enabled: true, onBattery: true }, {}, 'win32')

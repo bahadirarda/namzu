@@ -69,25 +69,31 @@ function onBatteryPower(root = POWER_SUPPLIES): boolean {
 
 /** Start the program that holds the computer awake for as long as it lives. */
 function inhibitor(platform: NodeJS.Platform, onBattery: boolean): KeepAwakeHold {
-	const mac = platform === 'darwin'
-	const child = mac
-		? // `-s` holds only on mains power, `-i` on battery too; `-w` ends it with this process.
-			spawn('/usr/bin/caffeinate', [onBattery ? '-i' : '-s', '-w', String(process.pid)], {
-				stdio: 'ignore',
-			})
-		: // `cat` ends, and the lock with it, when this process and so its end of the pipe goes.
-			spawn(
-				'systemd-inhibit',
-				[
-					'--what=idle:sleep',
-					'--who=Namzu',
-					'--why=A scheduled task is working',
-					'--mode=block',
-					'cat',
-				],
-				{ stdio: ['pipe', 'ignore', 'ignore'] },
-			)
-	// A machine without the program, or one that refuses the lock, runs as before.
+	// A machine without the program, or one that refuses the lock, runs as before. Some refusals are
+	// reported on the child and some are thrown by the start itself.
+	let child: ReturnType<typeof spawn>
+	try {
+		child =
+			platform === 'darwin'
+				? // `-s` holds only on mains power, `-i` on battery too; `-w` ends it with this process.
+					spawn('/usr/bin/caffeinate', [onBattery ? '-i' : '-s', '-w', String(process.pid)], {
+						stdio: 'ignore',
+					})
+				: // `cat` ends, and the lock with it, when this process and so its end of the pipe goes.
+					spawn(
+						'systemd-inhibit',
+						[
+							'--what=idle:sleep',
+							'--who=Namzu',
+							'--why=A scheduled task is working',
+							'--mode=block',
+							'cat',
+						],
+						{ stdio: ['pipe', 'ignore', 'ignore'] },
+					)
+	} catch {
+		return NOTHING
+	}
 	child.on('error', () => {})
 	child.stdin?.on('error', () => {})
 	child.unref()
