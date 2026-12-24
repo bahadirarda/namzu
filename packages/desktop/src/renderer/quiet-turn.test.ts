@@ -103,7 +103,7 @@ describe('the fold line of a finished turn', () => {
 		expect(html).not.toContain('1 failed')
 	})
 
-	it('keeps the group when narration splits the work into more than one', () => {
+	it('gives each run that narration splits off its own line, saying nothing twice inside', () => {
 		let thread = command(begin(), 'a', 3000)
 		thread = update(
 			thread,
@@ -112,7 +112,19 @@ describe('the fold line of a finished turn', () => {
 		)
 		thread = finished(command(command(thread, 'b', 4000), 'c', 5000))
 		const html = render(thread)
-		expect(html).toContain('tool-run-trigger')
+		expect(html.match(/data-activity-turn/g)).toHaveLength(2)
+		expect(html).toContain('class="transcript-phase-text">Ran a command<')
+		expect(html).toContain('class="transcript-phase-text">Ran 2 commands<')
+		expect(html).not.toContain('tool-run-trigger')
+	})
+
+	it('keeps the groups when a thought splits one run into more than one', () => {
+		let thread = command(command(begin(), 'a', 3000), 'b', 3200)
+		thread = update(thread, { kind: 'agent_thought_chunk', text: 'Once more', blockId: 't' }, 3500)
+		thread = finished(command(command(thread, 'c', 4000), 'd', 5000))
+		const html = render(thread)
+		expect(html.match(/data-activity-turn/g)).toHaveLength(1)
+		expect(html.match(/tool-run-trigger/g)).toHaveLength(2)
 		expect(html).not.toContain('data-sole')
 	})
 
@@ -136,13 +148,11 @@ describe('the look of a finished turn, as the styles say it', () => {
 		return source.slice(at, source.indexOf('}', at))
 	}
 
-	it('the closed fold has no rule and the open one is a block with a hairline edge', () => {
+	// The open steps are indented lines (.changeset/one-object-one-surface.md; turn-tokens.test.ts).
+	it('neither the closed fold nor the open one draws a rule or a box', () => {
 		const motion = css('transcript-motion.css')
 		expect(block(motion, '.normal-transcript .activity-trigger')).toContain('border-bottom: 0')
-		const edge = block(motion, '.normal-transcript .activity-block')
-		expect(edge).toContain('border: 1px solid var(--turn-edge)')
-		expect(edge).toContain('border-radius: var(--turn-block-radius)')
-		// No rule is drawn under the open work any more: the block's own edge separates it from the answer.
+		expect(motion).not.toMatch(/\.normal-transcript \.activity-block \{[^}]*(border|background)/)
 		expect(motion).not.toMatch(/\.activity-entries \{[^}]*border-bottom/)
 	})
 
