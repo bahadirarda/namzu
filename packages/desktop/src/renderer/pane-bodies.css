@@ -141,6 +141,14 @@
 .browser-options-row:disabled {
 	color: var(--muted-foreground);
 }
+/* Forced colours flatten the fill that marks the focused row; the system's own colour stands in. */
+@media (forced-colors: active) {
+	.browser-options-row:focus-visible,
+	.conversation-actions-popup[data-browser-keys] .conversation-actions-item[data-highlighted] {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+}
 .browser-options-note {
 	margin: 0;
 	padding: 4px var(--menu-text-inset);

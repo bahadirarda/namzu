@@ -92,11 +92,13 @@ export function PaneTabs({
 				?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 		syncOverflow(node)
 	}, [])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the active tab and the tab count are triggers, not values read.
+	// A tab that is dragged or moved changes place without changing the count.
+	const place = tabs.findIndex((tab) => tab.id === active)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the active tab, its place and the tab count are triggers, not values read.
 	useEffect(() => {
 		const frame = requestAnimationFrame(reveal)
 		return () => cancelAnimationFrame(frame)
-	}, [active, tabs.length, reveal])
+	}, [active, place, tabs.length, reveal])
 	useEffect(() => {
 		const node = scroller.current
 		if (!node || typeof ResizeObserver === 'undefined') return
