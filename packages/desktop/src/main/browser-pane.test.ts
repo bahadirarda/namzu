@@ -786,6 +786,44 @@ describe('the tabs of the pane, as the person works them', () => {
 		expect(addresses(agent)).toHaveLength(1)
 	})
 
+	it('keeps find and pane keys from a tab Namzu holds, and typed letters from any command', () => {
+		const mac = process.platform === 'darwin'
+		const press = (pane: ReturnType<typeof setup>, over: Partial<Input>) => {
+			const event = { preventDefault: vi.fn() }
+			pane.keyListeners[0]?.(event, {
+				type: 'keyDown',
+				key: 'f',
+				code: 'KeyF',
+				meta: mac,
+				control: !mac,
+				shift: false,
+				alt: false,
+				modifiers: [] as string[],
+				...over,
+			} as Input)
+			return event.preventDefault.mock.calls.length > 0
+		}
+		const bounds = { x: 0, y: 0, width: 400, height: 300 }
+		const agent = setup({})
+		if (!agent.host.openAgentTab('a').ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds })
+		for (const over of [{}, { key: 'g', code: 'KeyG' }, { key: 'J', code: 'KeyJ', shift: true }])
+			expect(press(agent, over)).toBe(false)
+		expect(agent.forward).not.toHaveBeenCalled()
+
+		const person = setup({}, undefined, undefined, {
+			shortcuts: () => ({ 'close-tab': 'A', 'find-next': '', 'browser-address': 'Ctrl+G' }),
+		})
+		person.host.handle('a', { kind: 'new' })
+		person.host.handle('a', { kind: 'place', bounds })
+		expect(press(person, { key: 'a', code: 'KeyA', meta: false, control: false })).toBe(false)
+		expect(person.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
+		// The key taken from Find next does what it was given to, not what it used to do.
+		expect(press(person, { key: 'g', code: 'KeyG', meta: false, control: true })).toBe(true)
+		expect(person.forward).toHaveBeenCalledWith(expect.stringContaining('browser-pane-address'))
+		expect(person.forward).not.toHaveBeenCalledWith(expect.stringContaining('browser-pane-find'))
+	})
+
 	it('shows the page menu on the person’s page and never for a click of Namzu’s', () => {
 		const popupMenu = vi.fn()
 		const params = {

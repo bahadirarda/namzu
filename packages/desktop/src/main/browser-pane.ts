@@ -35,6 +35,7 @@ import {
 	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
 	browserChord,
+	keyIsForTyping,
 	pageChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -745,7 +746,9 @@ export class BrowserPaneHost {
 	private watch(sessionId: string, tab: Tab): void {
 		const contents: WebContents = tab.view.webContents
 		contents.on('before-input-event', (event, input) => {
-			if (this.attached?.tab !== tab || input.isComposing) return
+			// While Namzu holds the tab every key is the page's: its own calls press keys too, and none
+			// of them may work the pane.
+			if (this.attached?.tab !== tab || input.isComposing || agentHolds(tab)) return
 			const pressed = {
 				key: input.key,
 				code: input.code,
@@ -757,18 +760,15 @@ export class BrowserPaneHost {
 			}
 			const mac = process.platform === 'darwin'
 			const action = paneFocusChord(pressed, mac)
-			const chord = action ? undefined : pageChord(pressed, mac)
+			const shortcuts = this.deps.shortcuts?.()
+			const chord = action ? undefined : pageChord(pressed, mac, shortcuts)
 			if (!action && !chord) {
-				this.browserKey(
-					event,
-					input,
-					sessionId,
-					tab,
-					browserChord(pressed, mac, this.deps.shortcuts?.()),
-				)
+				// A letter put on a command still types in the page.
+				if (!keyIsForTyping(pressed))
+					this.browserKey(event, input, sessionId, tab, browserChord(pressed, mac, shortcuts))
 				return
 			}
-			// A tab Namzu drives keeps its size, and the keys stay the page's.
+			// A tab of Namzu's space keeps its size, and the keys stay the page's.
 			if (chord && 'zoom' in chord && !tabTakesViewSize(sizedAs(tab))) return
 			event.preventDefault()
 			const window = this.deps.window
@@ -962,10 +962,7 @@ export class BrowserPaneHost {
 		})
 	}
 
-	/**
-	 * A browser key pressed while a page has the keyboard. A tab Namzu holds keeps every key: its own
-	 * calls press keys too, and none of them may work the pane.
-	 */
+	/** A browser key pressed while a page has the keyboard. */
 	private browserKey(
 		event: { preventDefault(): void },
 		input: { type: string; isAutoRepeat?: boolean },
@@ -973,7 +970,7 @@ export class BrowserPaneHost {
 		tab: Tab,
 		chord: BrowserChord | undefined,
 	): void {
-		if (!chord || agentHolds(tab)) return
+		if (!chord) return
 		event.preventDefault()
 		if (input.type !== 'keyDown' || this.deps.window.isDestroyed()) return
 		if (input.isAutoRepeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return

@@ -47,6 +47,7 @@ import {
 	PANE_FOCUS_ACTIONS,
 	type PaneFocusAction,
 	browserChord,
+	keyIsForTyping,
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -10890,7 +10891,11 @@ export function App({
 			}
 			// With the keyboard in the Browser pane, the browser keys and the tab keys are its own.
 			const inBrowser = target?.closest('.pane-tile[data-pane="browser"], [data-browser-keys]')
-			const chord = inBrowser ? browserChord(event, macPlatform, commandShortcuts) : undefined
+			// In a text box a letter put on a command is still a letter.
+			const chord =
+				inBrowser && !(typing && keyIsForTyping(event))
+					? browserChord(event, macPlatform, commandShortcuts)
+					: undefined
 			if (chord) {
 				event.preventDefault()
 				if (event.repeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return

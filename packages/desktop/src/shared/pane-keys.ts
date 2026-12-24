@@ -45,13 +45,22 @@ const FIND_COMMANDS = [
 	['previous', 'find-previous'],
 ] as const
 
+/**
+ * Whether a key types or edits, so a field or a page keeps it whatever command was put on it:
+ * anything with no Ctrl, Cmd or Alt held that is not a function key.
+ */
+export function keyIsForTyping(event: CommandKey & { key: string }): boolean {
+	return !(event.ctrlKey || event.metaKey || event.altKey || /^F\d{1,2}$/.test(event.key))
+}
+
 /** A find or zoom chord pressed while a page of the Browser pane has the keyboard. */
 export function pageChord(
 	event: PaneKeyEvent,
 	mac: boolean,
+	overrides?: CommandShortcuts,
 ): { find: BrowserFindCommand } | { zoom: 'in' | 'out' | 'reset' } | undefined {
-	const find = FIND_COMMANDS.find(([, id]) => commandPressed(id, event, mac))?.[0]
-	if (find) return { find }
+	const find = FIND_COMMANDS.find(([, id]) => commandPressed(id, event, mac, overrides))?.[0]
+	if (find) return keyIsForTyping(event) ? undefined : { find }
 	const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 	if (!primary || event.altKey || event.getModifierState?.('AltGraph')) return undefined
 	// The character the layout types, so it works wherever these keys sit.
