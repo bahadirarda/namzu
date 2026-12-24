@@ -175,6 +175,11 @@ function constructs(line: string): { spans: [number, number][]; open: number } {
 	return { spans, open }
 }
 
+/** A cut between the two halves of one character would show half of it. */
+export function wholeCharacter(text: string, cut: number): number {
+	return cut > 0 && (text.charCodeAt(cut) & 0xfc00) === 0xdc00 ? cut - 1 : cut
+}
+
 /** The furthest place at or before `at` where the text may be cut without showing a raw mark. */
 function boundary(text: string, at: number, fences: readonly Fence[]): number {
 	const lineStart = text.lastIndexOf('\n', at - 1) + 1
@@ -185,7 +190,7 @@ function boundary(text: string, at: number, fences: readonly Fence[]): number {
 	if (fences.some((fence) => lineStart >= fence.from && lineStart < fence.to)) {
 		// Its closing fence, half written, would be drawn as a line of the code.
 		if (/^[ \t>]*(?:`+|~+)[ \t]*$/.test(text.slice(lineStart, at))) return lineStart
-		return wordStart(text, at)
+		return wholeCharacter(text, wordStart(text, at))
 	}
 	// A fence is one thing with its line: nothing of it shows before the line has ended.
 	if (/^[ \t>]*(?:`{3}|~{3})/.test(line) || (growing && /^[ \t>]*(?:`{1,2}|~{1,2})$/.test(line)))
@@ -209,13 +214,13 @@ function boundary(text: string, at: number, fences: readonly Fence[]): number {
 	// A mark whose line has ended without its other half is only a character.
 	if (growing && open < line.length) cut = Math.min(cut, lineStart + open)
 	if (bareMark.test(text.slice(lineStart, cut))) return lineStart
-	// Never between the two halves of one character.
-	return cut > 0 && (text.charCodeAt(cut) & 0xfc00) === 0xdc00 ? cut - 1 : cut
+	return wholeCharacter(text, cut)
 }
 
 /** How much of `text` may be on screen while more of it can still arrive. */
 export function shownLimit(text: string): number {
-	return Math.max(boundary(text, text.length, fencesOf(text)), text.length - holdBackLimit)
+	const limit = text.length - holdBackLimit
+	return Math.max(boundary(text, text.length, fencesOf(text)), wholeCharacter(text, limit))
 }
 
 /** Where a step of about `length` characters from `cursor` ends. */
@@ -277,11 +282,13 @@ function advance(pace: Pace, cursor: number, now: number): Pace {
 
 /**
  * The pace of a reply first drawn at `now`. One that was on screen before (`fresh` false: a
- * conversation opened again while it runs) starts from what has arrived, so nothing is played
- * twice; a new one starts with its first step, or whole when it is already long.
+ * conversation opened again while it runs) starts with all that has arrived, so nothing is played
+ * twice or taken away; a new one starts with its first step, or whole when it is already long.
+ * What is shown whole is shown to its last character, finished or not.
  */
 export function startPace(text: string, done: boolean, now: number, fresh: boolean): Pace {
-	const ceiling = done ? text.length : shownLimit(text)
+	const whole = !fresh || text.length > firstTextAtOnce
+	const ceiling = done || whole ? text.length : shownLimit(text)
 	const pace: Pace = {
 		text,
 		done,
@@ -293,7 +300,7 @@ export function startPace(text: string, done: boolean, now: number, fresh: boole
 		interval: runFadeMs,
 	}
 	if (!fresh || ceiling === 0) return pace
-	return advance(pace, ceiling > firstTextAtOnce ? ceiling : stepEnd(text, 0, ceiling), now)
+	return advance(pace, whole ? ceiling : stepEnd(text, 0, ceiling), now)
 }
 
 /** More text arrived, or the text is now whole. */

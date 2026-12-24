@@ -116,9 +116,27 @@ describe('the steps', () => {
 })
 
 describe('a reply that arrives', () => {
-	it('shows a long first text at once', () => {
-		const long = 'word '.repeat(firstTextAtOnce)
-		expect(startPace(long, false, 0, true).cursor).toBe(shownLimit(long))
+	it('shows a long first text at once, its unfinished end too', () => {
+		const long = `${'word '.repeat(80)}and an unfinish`
+		expect(long.length).toBeGreaterThan(firstTextAtOnce)
+		expect(startPace(long, false, 0, true).cursor).toBe(long.length)
+	})
+
+	it('takes nothing away from a running reply opened again', () => {
+		for (const text of ['42', 'The answer is **not'])
+			expect(shown(startPace(text, false, 0, false))).toBe(text)
+	})
+
+	it('never cuts a character in half', () => {
+		const halved = (text: string, at: number) => (text.charCodeAt(at) & 0xfc00) === 0xdc00
+		const code = `\`\`\`\n${'x'.repeat(30)}😀${'y'.repeat(30)}`
+		for (let length = 1; length < 40; length++)
+			for (let cursor = 0; cursor < code.length; ) {
+				cursor = stepEnd(code, cursor, code.length, length)
+				expect(halved(code, cursor)).toBe(false)
+			}
+		const held = `**${'a'.repeat(9)}😀${'b'.repeat(599)}`
+		expect(halved(held, shownLimit(held))).toBe(false)
 	})
 
 	it('is not played again when it was on screen before', () => {

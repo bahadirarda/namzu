@@ -134,13 +134,19 @@ describe('the text a reply draws', () => {
 		text: string
 		writing: boolean
 		done?: boolean
+		node?: { current: Element }
 	}
 
 	/** A reply that arrives while its conversation is on screen (`arrived`), or was there before. */
 	async function reply(first: Props, arrived = true) {
 		let drawn: ReturnType<typeof useReplyText> = { text: '', runs: undefined }
-		function Probe({ text, writing, done }: Props) {
-			drawn = useReplyText(text, { live: writing, writing, ...(done ? { done } : {}) })
+		function Probe({ text, writing, done, node }: Props) {
+			drawn = useReplyText(text, {
+				live: writing,
+				writing,
+				...(done ? { done } : {}),
+				...(node ? { node } : {}),
+			})
 			return null
 		}
 		const root = createRoot(new MemoryNode(document) as unknown as HTMLElement)
@@ -195,6 +201,31 @@ describe('the text a reply draws', () => {
 		await r.show({ text: words, writing: false })
 		expect(r.drawn().text).toBe(words)
 		expect(r.drawn().runs?.length).toBeGreaterThan(0)
+		await r.pass(400)
+		expect(r.drawn().runs).toBeUndefined()
+		await r.unmount()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('keeps the spans while the reader has words of the reply selected', async () => {
+		let selected = true
+		const node = {
+			current: {
+				getBoundingClientRect: () => ({ bottom: 0 }),
+				ownerDocument: {
+					getSelection: () => ({
+						isCollapsed: !selected,
+						rangeCount: 1,
+						getRangeAt: () => ({ intersectsNode: () => true }),
+					}),
+				},
+			} as unknown as Element,
+		}
+		const r = await reply({ text: words, writing: true, node })
+		await r.show({ text: words, writing: false, node })
+		await r.pass(1_000)
+		expect(r.drawn().runs?.length).toBeGreaterThan(0)
+		selected = false
 		await r.pass(400)
 		expect(r.drawn().runs).toBeUndefined()
 		await r.unmount()

@@ -97,6 +97,13 @@ function unseen(node: Element | null | undefined): boolean {
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
+/** Whether the reader has words of `node` selected. */
+function selectedIn(node: Element | null | undefined): boolean {
+	const selection = node?.ownerDocument.getSelection?.()
+	if (!node || !selection || selection.isCollapsed || !selection.rangeCount) return false
+	return selection.getRangeAt(0).intersectsNode(node)
+}
+
 /**
  * The text a reply draws. While it is being `writing` it comes in even runs (`reply-pace.ts`) and
  * `runs` names the ones still fading; the moment it stops being written, or the window is hidden,
@@ -183,16 +190,20 @@ export function useReplyText(
 	const last = pace.current?.runs.at(-1)?.at
 	useEffect(() => {
 		if (writing || last === undefined) return
-		const clear = setTimeout(
-			() => {
-				if (!pace.current) return
-				pace.current = { ...pace.current, runs: [] }
-				redraw()
-			},
-			Math.max(0, last + runFadeMs - Date.now()),
-		)
-		return () => clearTimeout(clear)
-	}, [writing, last])
+		let timer: ReturnType<typeof setTimeout>
+		const clear = () => {
+			if (!pace.current) return
+			// Drawing the words again without their spans would drop a selection made in them.
+			if (selectedIn(node?.current)) {
+				timer = setTimeout(clear, runFadeMs)
+				return
+			}
+			pace.current = { ...pace.current, runs: [] }
+			redraw()
+		}
+		timer = setTimeout(clear, Math.max(0, last + runFadeMs - Date.now()))
+		return () => clearTimeout(timer)
+	}, [writing, last, node])
 
 	const state = pace.current
 	if (!state) return { text: live ? throttled : text, runs: undefined }

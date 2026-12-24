@@ -393,9 +393,20 @@ export function narrationBeingWritten(thread: ThreadState): number | undefined {
 		: undefined
 }
 
+/** Whether a message of the person's stands after `entry`: the model took a correction in. */
+export function correctedAfter(thread: ThreadState, entry: TimelineEntry): boolean {
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const other = thread.timeline[at]
+		if (!other || other === entry) return false
+		if (other.kind === 'message' && thread.messages[other.index]?.role === 'user') return true
+	}
+	return false
+}
+
 /**
  * The message a live turn is writing: the newest drawn thing, when that is the model's own words.
- * Once a step or a thought follows it, or the turn ends, it is no longer being written.
+ * Once a step, a thought or a delivered message follows it, its request has to be made again, or
+ * the turn ends, it is no longer being written.
  */
 export function writingMessage(thread: ThreadState): { index: number; done: boolean } | undefined {
 	if (!thread.running || thread.stopReason !== undefined) return undefined
@@ -403,6 +414,9 @@ export function writingMessage(thread: ThreadState): { index: number; done: bool
 	if (newest?.kind !== 'message') return undefined
 	// A call whose row is being prepared is already what comes next.
 	if (thread.timeline.at(-1)?.kind === 'tool') return undefined
+	// A wait for the provider holds nothing back: what arrived is read while it lasts.
+	if (thread.providerWait || thread.messages[newest.index]?.cutOff) return undefined
+	if (correctedAfter(thread, newest)) return undefined
 	return { index: newest.index, done: thread.messages[newest.index]?.status === 'completed' }
 }
 

@@ -732,4 +732,25 @@ describe('a reply while it is written', () => {
 		expect(writingMessage(pendingCommand(writing()))).toBeUndefined()
 		expect(writingMessage(emptyThread())).toBeUndefined()
 	})
+
+	it('is no longer paced once the request is tried again or a correction is delivered', () => {
+		const retrying = update(
+			writing(),
+			{ kind: 'provider_retry', delayMs: 30_000, attempt: 1, maxRetries: 3 } as AcpSessionUpdate,
+			60_000,
+		)
+		expect(writingMessage(retrying)).toBeUndefined()
+		const said = (status: 'pending' | 'delivered') => (thread: ThreadState) =>
+			applyEvent(thread, {
+				kind: 'live-input',
+				sessionId: 'session',
+				inputId: 'i',
+				prompt: 'No, the other one',
+				status,
+			})
+		const waiting = said('pending')(writing())
+		// A message only waiting to be read holds nothing up.
+		expect(writingMessage(waiting)).toEqual({ index: 1, done: false })
+		expect(writingMessage(said('delivered')(waiting))).toBeUndefined()
+	})
 })

@@ -5,7 +5,7 @@
  * are full the block is drawn again without the spans. Code is never wrapped: its text is read by
  * the copy button and the highlighter.
  */
-import type { Run } from './reply-pace.js'
+import { type Run, wholeCharacter } from './reply-pace.js'
 
 interface ElementNode {
 	type: string
@@ -53,8 +53,10 @@ function wrap(node: ElementNode, runs: readonly Run[]): ElementNode[] {
 	const pieces: ElementNode[] = []
 	let done = 0
 	for (const run of runs) {
-		const from = Math.max(done, Math.min(value.length, run.from - offset))
-		const to = Math.min(value.length, run.to - offset)
+		// The offsets are the source's, which an entity or an escape makes longer than the words: a
+		// piece never ends inside a character.
+		const from = Math.max(done, wholeCharacter(value, Math.min(value.length, run.from - offset)))
+		const to = wholeCharacter(value, Math.min(value.length, run.to - offset))
 		if (to <= from) continue
 		if (from > done) pieces.push({ type: 'text', value: value.slice(done, from) })
 		pieces.push({
