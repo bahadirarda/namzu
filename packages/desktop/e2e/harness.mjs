@@ -19,6 +19,7 @@ import { holdDisplayForThisProcess } from "./display-lock.mjs";
 import { startFakeMessages } from "./fake-messages.mjs";
 import { startFakeModel } from "./fake-model.mjs";
 import { checkLogs, collectLogs, engineStderrFile } from "./log-check.mjs";
+import { quietLaunch } from "./mac-quiet.mjs";
 
 // Parallel test files share one display; only one of them drives Electron at a time (see display-lock.mjs).
 await holdDisplayForThisProcess();
@@ -165,11 +166,14 @@ export async function launch(world) {
 	// otherwise be answered by the real, possibly expired, sign-in instead of the scripted one.
 	delete env.WSL_DISTRO_NAME;
 	delete env.WSL_INTEROP;
-	const app = await _electron.launch({
-		executablePath: require("electron"),
-		args: [appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
-		env,
-	});
+	// On a Mac the windows stay unseen and never active (mac-quiet.mjs).
+	const app = await _electron.launch(
+		quietLaunch({
+			executablePath: require("electron"),
+			args: [appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
+			env,
+		}),
+	);
 	world.app = app;
 	collectLogs(world);
 	await app.evaluate(({ dialog }, project) => {
