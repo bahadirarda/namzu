@@ -350,6 +350,58 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 		})
 	})
 
+	describe('a second display', () => {
+		const left: DisplayInfo = {
+			id: 'a',
+			x: 0,
+			y: 0,
+			width: 1280,
+			height: 800,
+			scaleFactor: 1,
+			primary: true,
+			name: 'Left',
+		}
+		const right: DisplayInfo = { ...left, id: 'b', x: 1280, primary: false, name: 'Right' }
+
+		function twoDisplays() {
+			const { host, calls, actions } = makeHost({ capabilities: { displays: true } })
+			const execute = host.execute.bind(host)
+			host.listDisplays = async () => [left, right]
+			host.execute = async (action, signal) => {
+				const result = await execute(action, signal)
+				if (result.type !== 'screenshot') return result
+				const shown = action.type === 'screenshot' && action.display === 'b' ? right : left
+				return { ...result, result: { ...result.result, display: shown } }
+			}
+			return { host, calls, actions }
+		}
+
+		it('is shown when named, and clicks then land on it', async () => {
+			const { host, actions } = twoDisplays()
+			const tool = createComputerUseTool(host, FAST)
+			const first = textOf(await run(tool, { type: 'screenshot' }))
+			expect(first).toContain('This is the display "Left". Other displays: "Right".')
+			const other = textOf(await run(tool, { type: 'screenshot', display: 'right' }))
+			expect(other).toContain('This is the display "Right".')
+			await run(tool, { type: 'mouse_click', at: { x: 10, y: 20 }, button: 'left' })
+			expect(actions().find((action) => action.type === 'mouse_click')).toMatchObject({
+				display: 'b',
+				at: { x: 10, y: 20 },
+			})
+			// The picture after the click is still of that display.
+			expect(actions().at(-1)).toMatchObject({ type: 'screenshot', display: 'b' })
+		})
+
+		it('refuses a name no attached display has, taking no picture', async () => {
+			const { host, calls } = twoDisplays()
+			const tool = createComputerUseTool(host, FAST)
+			const result = await run(tool, { type: 'screenshot', display: 'Projector' })
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('Connected: "Left", "Right"')
+			expect(calls).toEqual([])
+		})
+	})
+
 	describe('coordinates', () => {
 		it('maps a click on the 3440x1440 screenshot back within one screenshot pixel', async () => {
 			const { host, actions } = makeHost({ width: 3440, height: 1440 })

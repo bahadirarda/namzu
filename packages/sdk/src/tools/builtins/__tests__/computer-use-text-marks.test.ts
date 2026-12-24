@@ -133,7 +133,7 @@ describe('computer_use text marks', () => {
 			type: 'screenshot',
 			window_id: '0x1',
 		})
-		expect(plain.asked).toEqual([undefined])
+		expect(plain.asked).toEqual([{}])
 	})
 
 	it('claims nothing about text when the host gave no marks', async () => {
