@@ -333,3 +333,45 @@ describe('a stalled stream is surfaced', () => {
 		expect(wrapped.reasoningEffortDefaultFor?.('future-model')).toBeUndefined()
 	})
 })
+
+describe('signs of life that carry no output', () => {
+	/** Reports data events for two minutes, then answers. */
+	function thinkingDriver(): LLMProvider {
+		return {
+			id: 'thinking',
+			name: 'Thinking',
+			async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
+				for (let i = 0; i < 6; i++) {
+					await new Promise((resolve) => setTimeout(resolve, 20_000))
+					params.onStreamActivity?.()
+				}
+				yield chunk('done')
+			},
+		}
+	}
+
+	it.each([
+		{ countServiceEvents: true, outcome: 'done' },
+		{ countServiceEvents: false, outcome: 'stream_stalled' },
+	])(
+		'keeps the request going only when they are counted ($countServiceEvents)',
+		async ({ countServiceEvents, outcome }) => {
+			vi.useFakeTimers()
+			try {
+				const settled = drainChunks(
+					withStreamIdleTimeout(thinkingDriver(), {
+						idleTimeoutMs: 30_000,
+						countServiceEvents,
+					}),
+				).then(
+					(chunks) => chunks.map((c) => c.delta.content).join(''),
+					(error: unknown) => (error as ProviderRequestError).providerCode,
+				)
+				await vi.advanceTimersByTimeAsync(120_000)
+				await expect(settled).resolves.toBe(outcome)
+			} finally {
+				vi.useRealTimers()
+			}
+		},
+	)
+})
