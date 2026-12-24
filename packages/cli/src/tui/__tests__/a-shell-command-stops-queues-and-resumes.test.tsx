@@ -94,6 +94,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 
 const { App, promptHistoryFromConversation } = await import('../App.js')
 const ctx: TuiContext = { cwd: process.cwd(), version: '0.0.0-test' }
+/** With the setting that answers a finished `!` command by itself. */
+const answering: TuiContext = { ...ctx, tui: { respondToShellCommands: true } }
 let mounted: Screen | null = null
 
 afterEach(async () => {
@@ -133,7 +135,12 @@ async function start(context: TuiContext = ctx): Promise<Screen> {
 }
 
 async function type(screen: Screen, text: string): Promise<void> {
-	screen.press(text)
+	// A `!` is typed, not pasted: a pasted line that starts with it is sent as text.
+	if (text.startsWith('!')) {
+		screen.press('!')
+		await screen.waitForRender()
+		screen.press(text.slice(1))
+	} else screen.press(text)
 	await screen.waitForRender()
 	screen.press('\r')
 }
@@ -164,8 +171,8 @@ it.each([
 	},
 )
 
-it('a message typed while a `!` command runs waits for it, and the command is answered first', async () => {
-	const screen = await start()
+it('a message sent while a `!` command runs goes at once, and the command is answered after it', async () => {
+	const screen = await start(answering)
 	// The command ends when the test writes to the pipe it reads, not after a delay.
 	const dir = mkdtempSync(join(tmpdir(), 'shell-pipe-'))
 	const pipe = join(dir, 'p')
@@ -173,25 +180,23 @@ it('a message typed while a `!` command runs waits for it, and the command is an
 	await type(screen, `!cat < ${pipe}`)
 	await waitUntil(screen, () => screen.viewport().join('\n').includes('esc to interrupt'))
 	await type(screen, 'typed while it ran')
-	await waitUntil(screen, () => screen.viewport().join('\n').includes('typed while it ran'))
-	expect(sent).toHaveLength(0)
+	await waitUntil(screen, () => sent.length === 1)
+	expect(sent[0]?.text).toBe('typed while it ran')
 	writeFileSync(pipe, '42\n')
 	rmSync(dir, { recursive: true, force: true })
 	await waitUntil(screen, () => sent.length === 2)
-	expect(sent[0]?.text).toContain('<shell-output>42</shell-output>')
-	expect(sent[1]?.text).toBe('typed while it ran')
+	expect(sent[1]?.text).toContain('<shell-output>42</shell-output>')
 })
 
-it('a `!` command typed behind a running reply is queued as itself and runs after it', async () => {
-	const screen = await start()
+it('a `!` command typed behind a running reply runs beside it, and is answered after it', async () => {
+	const screen = await start(answering)
 	holdReply = true
 	await type(screen, 'a slow question')
 	await waitUntil(screen, () => sent.length === 1)
 	await type(screen, '!echo $((40+2))')
-	await waitUntil(screen, () => screen.viewport().join('\n').includes('!echo $((40+2))'))
+	// It does not wait for the reply: its row says how it ended while the reply is still held.
+	await waitUntil(screen, () => all(screen).includes('finished (exit 0)'))
 	await settle(screen)
-	// Waiting, not run: no row for it yet, and no turn for it.
-	expect(all(screen)).not.toContain('Running echo')
 	expect(sent).toHaveLength(1)
 	release()
 	await waitUntil(screen, () => sent.length === 2)
