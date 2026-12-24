@@ -45,13 +45,17 @@ describe('landing notices', () => {
 		expect((await result()).message).toBeUndefined()
 	})
 
-	it('drops what a refused site loaded, and keeps the log of a failed load', () => {
+	it('drops what a refused site loaded, and keeps the log of a failed load', async () => {
 		const failed = setup()
 		failed.landOn('chrome-error://chromewebdata/')
+		// Once the tab is cleared, not only when the landing is first seen.
+		await failed.result()
 		expect(failed.log.size).toBe(1)
 
 		const refused = setup()
 		refused.landOn('https://unapproved.test/')
+		expect(refused.log.size).toBe(0)
+		await refused.result()
 		expect(refused.log.size).toBe(0)
 	})
 
