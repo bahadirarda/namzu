@@ -167,6 +167,8 @@
 }
 .context-panel-setting-trigger {
 	flex: none;
+	/* The panel's one control, not a side note. */
+	color: var(--foreground);
 	margin-inline-end: -5px;
 	font-variant-numeric: tabular-nums;
 }
@@ -199,6 +201,13 @@
 	font-size: var(--text-caption);
 	font-weight: var(--weight-text);
 	line-height: var(--leading-caption);
+}
+/* A size that cannot be picked is faded; why it cannot stays readable. */
+.context-panel-choices .menu-item[data-disabled] {
+	opacity: 1;
+}
+.context-panel-choices .menu-item[data-disabled] .context-panel-choice > :not(.context-panel-passed) {
+	opacity: 0.45;
 }
 .context-panel-tag {
 	padding: 0 6px;
@@ -310,6 +319,16 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 }
+/* The name gives way; where it comes from is never cut off. */
+.context-panel-item {
+	display: flex;
+	align-items: baseline;
+	column-gap: 4px;
+	min-width: 0;
+}
+.context-panel-item .context-panel-note {
+	flex: none;
+}
 .context-panel-more {
 	padding: 0;
 	border: 0;
@@ -382,5 +401,21 @@
 	}
 	.context-panel-name {
 		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.context-panel-subrow {
+		height: auto;
+		min-height: 22px;
+		padding-block: 3px;
+	}
+	.context-panel-item {
+		flex-wrap: wrap;
+	}
+	/* A long connector name takes two lines, not as many as it has parts. */
+	.context-panel-row-server .context-panel-name {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
 	}
 }

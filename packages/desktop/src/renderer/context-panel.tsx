@@ -62,9 +62,11 @@ function Items({ items }: { items: PanelItem[] }) {
 			{shown.map((item, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: the same name can appear under two sources
 				<div className="context-panel-subrow" key={`${item.name}-${index}`}>
-					<span className="context-panel-name">
-						{item.name}
-						{item.note ? <span className="context-panel-note"> {item.note}</span> : null}
+					<span className="context-panel-item">
+						<span className="context-panel-name" title={item.name}>
+							{item.name}
+						</span>{' '}
+						{item.note ? <span className="context-panel-note">{item.note}</span> : null}
 					</span>
 					<span className="context-panel-size">{item.size}</span>
 				</div>
@@ -145,7 +147,9 @@ function Server({ server }: { server: NonNullable<PanelList['servers']>[number] 
 				onClick={() => setOpen(!open)}
 			>
 				<Chevron open={open} />
-				<span className="context-panel-name">{server.name}</span>
+				<span className="context-panel-name" title={server.name}>
+					{server.name}
+				</span>
 				<span className="context-panel-size">
 					{server.count} {server.count === 1 ? 'tool' : 'tools'}
 				</span>

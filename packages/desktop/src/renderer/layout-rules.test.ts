@@ -87,6 +87,15 @@ describe('the context breakdown', () => {
 			rule(css, '.context-panel-row[data-kind="free"] .context-panel-square').border,
 		).toContain('muted-foreground')
 	})
+	it('a name that wraps in a narrow panel grows its row, and a faded size keeps its reason', () => {
+		const narrow = css.slice(css.indexOf('@container (max-width: 308px)'))
+		expect(rule(narrow, '.context-panel-subrow').height).toBe('auto')
+		expect(rule(narrow, '.context-panel-row-server .context-panel-name')['-webkit-line-clamp']).toBe(
+			'2',
+		)
+		expect(rule(css, '.context-panel-choices .menu-item[data-disabled]').opacity).toBe('1')
+		expect(rule(css, '.context-panel-setting-trigger').color).toBe('var(--foreground)')
+	})
 	it('a heading draws its chevron only while it is folded', () => {
 		const source = readFileSync(
 			fileURLToPath(new URL('./context-panel.tsx', import.meta.url)),
