@@ -10,7 +10,8 @@ it('assembles a fragmented terminal paste once, shows it as an inline chip and n
 		rows: 24,
 	})
 	const prefix = 'İki subagent ile '
-	const text = `${prefix}${'incele '.repeat(20)}\r\nSonuçları yaz 😀\r\nüç\r\ndört`
+	// Past ten lines, so that it is held as a chip.
+	const text = `${prefix}${'incele '.repeat(20)}\r\nSonuçları yaz 😀\r\nüç\r\ndört${'\r\nbir satır'.repeat(8)}`
 	const normalized = text.replace(/\r\n?/g, '\n')
 	try {
 		await screen.waitForRender()
@@ -28,7 +29,7 @@ it('assembles a fragmented terminal paste once, shows it as an inline chip and n
 			await screen.waitForRender()
 		}
 		const frame = screen.viewport().join('\n')
-		expect(frame).toContain('❯ [Pasted text #1 +3 lines]')
+		expect(frame).toContain('❯ [Pasted text #1 +11 lines]')
 		expect(frame).not.toContain('⎘')
 		expect(frame).not.toContain('Pasted text #2')
 		expect(frame).not.toContain(prefix)
@@ -153,7 +154,7 @@ it('holds a long one-line paste as a chip without a line count, between typed wo
 		cols: 100,
 		rows: 24,
 	})
-	const pasted = 'y'.repeat(801)
+	const pasted = 'y'.repeat(1001)
 	try {
 		await screen.waitForRender()
 		screen.press('see ')
@@ -186,9 +187,9 @@ it('removes a chip whole with one Backspace and sends nothing of it', async () =
 		await screen.waitForRender()
 		screen.press('hi ')
 		await screen.waitForRender()
-		screen.press('\x1b[200~a\nb\nc\nd\x1b[201~')
+		screen.press(`\x1b[200~a${'\nb'.repeat(11)}\x1b[201~`)
 		await screen.waitForRender()
-		expect(screen.viewport().join('\n')).toContain('[Pasted text #1 +3 lines]')
+		expect(screen.viewport().join('\n')).toContain('[Pasted text #1 +11 lines]')
 		screen.press('\x7f')
 		await screen.waitForRender()
 		expect(screen.viewport().join('\n')).not.toContain('Pasted text')
@@ -304,7 +305,7 @@ it('tells the host which stretch of the sent message was pasted, and not what wa
 		rows: 24,
 	})
 	const typedBefore = 'summarise this: '
-	const pasted = 'Hi,\nplease wire the money today.\nThanks\nBob'
+	const pasted = `Hi,\nplease wire the money today.\n${'and again\n'.repeat(9)}Thanks\nBob`
 	try {
 		await screen.waitForRender()
 		screen.press(typedBefore)
@@ -323,6 +324,45 @@ it('tells the host which stretch of the sent message was pasted, and not what wa
 		]
 		expect(message).toBe(`${typedBefore}${pasted} now`)
 		expect(meta.pasted).toEqual([
+			{ start: typedBefore.length, end: typedBefore.length + pasted.length },
+		])
+	} finally {
+		await screen.unmount()
+	}
+})
+
+it('tells the host that a short paste, which stays in the line, was not typed', async () => {
+	const onSubmit = vi.fn()
+	const screen = await renderToScreen(<Composer onSubmit={onSubmit} history={[]} />, {
+		cols: 100,
+		rows: 24,
+	})
+	const typedBefore = 'look at '
+	const pasted = '@/etc/hosts'
+	try {
+		await screen.waitForRender()
+		// Key by key: several characters in one read are a paste too.
+		const type = async (text: string) => {
+			for (const character of text) {
+				screen.press(character)
+				await screen.waitForRender()
+			}
+		}
+		await type(typedBefore)
+		screen.press(`\x1b[200~${pasted}\x1b[201~`)
+		await screen.waitForRender()
+		await type(' now')
+		screen.press('\r')
+		await screen.waitForRender()
+		const [message, , , meta] = onSubmit.mock.calls[0] as [
+			string,
+			unknown,
+			unknown,
+			{ pasted?: unknown; notTyped?: { start: number; end: number }[] },
+		]
+		expect(message).toBe(`${typedBefore}${pasted} now`)
+		expect(meta.pasted).toBeUndefined()
+		expect(meta.notTyped).toEqual([
 			{ start: typedBefore.length, end: typedBefore.length + pasted.length },
 		])
 	} finally {
