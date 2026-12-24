@@ -6,7 +6,7 @@ Typing `@` in the desktop app now offers folders as well as files, each with a f
 
 **If you go back to the version before** (Desktop app 0.8.105)
 
-- Once this version has shown a message box with no project, 0.8.105 cannot read the saved list of chats and drafts. Unsent words, attached files and pins are lost there, and chats with no project may leave the list.
+- Once this version has shown a message box with no project, 0.8.105 cannot read the saved list of conversations and drafts. Unsent words, attached files and pins are lost there, and conversations with no project may leave the list.
 - Before you install 0.8.105, quit Namzu and copy the `desktop-conversations*` and `desktop-draft-attachments*` files in `%APPDATA%\Namzu`. Put them back after you update again.
 - Also turn off "Download updates automatically" and "Keep the engine up to date" first, or it updates again.
-- Waiting messages do not show there. Changing its settings forgets the ones new here: after you update, Full access is on again.
+- Waiting messages do not show there. If you change a setting there, the settings new in this version are forgotten: after you update again, Full access is on in the Computer Use bar, also if you had turned it off.
