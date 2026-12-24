@@ -1,6 +1,14 @@
 import { expect, it } from 'vitest'
+import { plainErrorText } from '../shared/plain-error.js'
 import type { DesktopConversationSnapshot } from './desktop-conversation-store.js'
-import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
+import {
+	parseUntrust,
+	projectBackgroundReason,
+	projectBusyReason,
+	projectChangingReason,
+	projectConnectingReason,
+	withoutProject,
+} from './project-removal.js'
 
 const idle = (id: string, over: Record<string, unknown> = {}) => ({
 	view: { id },
@@ -23,12 +31,24 @@ it('names a running reply, a queue or a pending permission as the reason to wait
 		{ permissions: new Map([['x', 1]]) },
 	])
 		expect(projectBusyReason('App', [idle('a'), idle('b', over)], none)).toMatch(
-			/reply is still running in App/,
+			/reply is still running in “App”/,
 		)
 	expect(projectBusyReason('App', [idle('a', { reattaching: Promise.resolve() })], none)).toMatch(
 		/still changing/,
 	)
 	expect(projectBusyReason('App', [idle('a')], new Set(['a']))).toMatch(/still changing/)
+})
+
+it('reaches the person as written, whatever the folder is called', () => {
+	for (const name of ['app', 'my_app', 'App'])
+		for (const reason of [
+			projectConnectingReason(name),
+			projectChangingReason(name),
+			projectBackgroundReason(name),
+			projectBusyReason(name, [idle('a', { running: true })], new Set()) as string,
+			projectBusyReason(name, [idle('a')], new Set(['a'])) as string,
+		])
+			expect(plainErrorText(new Error(reason), 'remove it')).toBe(reason)
 })
 
 it('reduces the host answer to what a person is told', () => {

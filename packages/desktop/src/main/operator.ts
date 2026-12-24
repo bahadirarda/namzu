@@ -526,7 +526,14 @@ import {
 } from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
-import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
+import {
+	parseUntrust,
+	projectBackgroundReason,
+	projectBusyReason,
+	projectChangingReason,
+	projectConnectingReason,
+	withoutProject,
+} from './project-removal.js'
 import {
 	EngineNotAnsweringError,
 	EngineSlowError,
@@ -6867,9 +6874,7 @@ export class Operator {
 			throw new Error('Conversations without a project share a folder that cannot be removed.')
 		// A connection still starting would report itself back into the list after it was removed.
 		if (view.status === 'connecting')
-			throw new ExpectedHostAnswer(
-				`${view.name} is still connecting. Wait a moment, then remove the project.`,
-			)
+			throw new ExpectedHostAnswer(projectConnectingReason(view.name))
 		const ofProject = () =>
 			[...this.conversations.values()].filter((item) => item.view.projectId === projectId)
 		const assertIdle = () => {
@@ -6882,16 +6887,12 @@ export class Operator {
 					this.archivingConversations.has(item.view.id) ||
 					this.pendingConversationRemovals.has(item.view.id)
 				)
-					throw new ExpectedHostAnswer(
-						`${view.name} is still changing. Wait a moment, then remove the project.`,
-					)
+					throw new ExpectedHostAnswer(projectChangingReason(view.name))
 			const background = this.backgroundWork.snapshot()
 			for (const item of ofProject()) {
 				const status = background[item.view.id]
 				if (status?.state === 'known' && status.runningCount > 0)
-					throw new ExpectedHostAnswer(
-						`Background work is still running in ${view.name}. Stop it, then remove the project.`,
-					)
+					throw new ExpectedHostAnswer(projectBackgroundReason(view.name))
 			}
 		}
 		assertIdle()
@@ -6918,9 +6919,7 @@ export class Operator {
 						Array.isArray(jobs) &&
 						jobs.some((job) => job?.status === 'running' || job?.recoveryRequired)
 					)
-						throw new ExpectedHostAnswer(
-							`Background work is still running in ${view.name}. Stop it, then remove the project.`,
-						)
+						throw new ExpectedHostAnswer(projectBackgroundReason(view.name))
 				}
 				assertIdle()
 			}
