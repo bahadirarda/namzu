@@ -22,10 +22,11 @@ describe('labels', () => {
 		expect(openFolderLabel('Linux x86_64')).toBe('Open in File Manager')
 		expect(openFolderLabel('')).toBe('Open in File Manager')
 	})
-	it('counts chats', () => {
-		expect(chatCountLabel(0)).toBe('0 chats')
-		expect(chatCountLabel(1)).toBe('1 chat')
-		expect(chatCountLabel(7)).toBe('7 chats')
+	// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+	it('counts conversations', () => {
+		expect(chatCountLabel(0)).toBe('0 conversations')
+		expect(chatCountLabel(1)).toBe('1 conversation')
+		expect(chatCountLabel(7)).toBe('7 conversations')
 	})
 	it('keeps both ends of a long path', () => {
 		const path = 'C:\\Users\\someone\\Documents\\Projects\\a-rather-long-project-name\\app'
@@ -39,10 +40,10 @@ describe('labels', () => {
 })
 
 describe('projectCardModel', () => {
-	it('is the name, the chat count, the path and the pin', () => {
+	it('is the name, the conversation count, the path and the pin', () => {
 		expect(
 			projectCardModel({ project: { name: 'App', path: '/work/app' }, chatCount: 7, pinned: true }),
-		).toEqual({ name: 'App', chats: '7 chats', path: '/work/app', pinned: true })
+		).toEqual({ name: 'App', chats: '7 conversations', path: '/work/app', pinned: true })
 	})
 })
 
@@ -91,14 +92,14 @@ describe('projectMenuEntries', () => {
 		onArchived: 1,
 		onRestart: 1,
 	}
-	it('lists Pin, Edit, Project settings, Open, Archive chats, then the rest, with Remove last and set apart', () => {
+	it('lists Pin, Edit, Project settings, Open, Archive conversations, then the rest, with Remove last and set apart', () => {
 		const entries = projectMenuEntries(all)
 		expect(entries.map((entry) => entry.label)).toEqual([
 			'Pin',
 			'Edit',
 			'Project settings',
 			'Open in File Explorer',
-			'Archive chats',
+			'Archive conversations',
 			'Archived conversations',
 			'Restart engine',
 			'Remove project…',
@@ -116,7 +117,7 @@ describe('projectMenuEntries', () => {
 		const last = entries[entries.length - 1]
 		expect(last).toMatchObject({ id: 'remove', destructive: true, separated: true })
 	})
-	it('reads Unpin for a pinned project and marks Archive chats unavailable with no chats', () => {
+	it('reads Unpin for a pinned project and marks Archive conversations unavailable with none', () => {
 		const entries = projectMenuEntries({ ...all, pinned: true, archiveChatsDisabled: true })
 		expect(entries[0]?.label).toBe('Unpin')
 		expect(entries.find((entry) => entry.id === 'archive')?.disabled).toBe(true)

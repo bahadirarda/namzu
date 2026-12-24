@@ -45,10 +45,10 @@ it('draws the Pal bar as a bar: name, state, actions, profile and computer, with
 	expect(html).toContain('aria-label="Actions for Kiro"')
 	expect(html).toContain('aria-label="Show Kiro profile"')
 	expect(html).toContain('aria-label="Open Kiro’s computer"')
-	expect(html).not.toContain('Hide chat panel')
+	expect(html).not.toContain('Hide conversation panel')
 })
 
-it('says the profile is open, and offers the chat controls and a way out while the computer is in front', () => {
+it('says the profile is open, and offers the conversation controls and a way out while the computer is in front', () => {
 	const html = render({
 		computerTabOpen: true,
 		activeTab: 'computer',
@@ -56,8 +56,9 @@ it('says the profile is open, and offers the chat controls and a way out while t
 		chatOpen: true,
 	})
 	expect(html).toContain('aria-label="Hide Kiro profile"')
-	expect(html).toContain('aria-label="Hide chat panel"')
-	expect(html).toContain('aria-label="Show floating chat"')
+	// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+	expect(html).toContain('aria-label="Hide conversation panel"')
+	expect(html).toContain('aria-label="Show floating conversation"')
 	expect(html).toContain('aria-label="Close Kiro’s computer"')
 	expect(html).not.toContain('role="tab')
 })

@@ -594,10 +594,21 @@ describe('a saved model whose service is gone', () => {
 	}
 	const saved = { provider: 'anthropic', model: 'claude-sonnet-5-5' }
 
-	it('shows the model the conversation really runs on, not the saved one', () => {
+	// .changeset/nothing-sent-elsewhere.md: a saved model stays the conversation's.
+	it('keeps the saved model while its service is gone, and lets one nobody chose give way', () => {
 		expect(
 			resolveComposerModelChoice({ providers: live, draftChoice: saved, sessionId: 's1' }),
-		).toEqual({ provider: 'codex', model: 'gpt-6.1-terra' })
+		).toBe(saved)
+		const nobodys = { ...saved, auto: true }
+		const resolve = (started: boolean) =>
+			resolveComposerModelChoice({
+				providers: live,
+				draftChoice: nobodys,
+				sessionId: 's1',
+				started,
+			})
+		expect(resolve(false)).toEqual({ provider: 'codex', model: 'gpt-6.1-terra' })
+		expect(resolve(true)).toBe(nobodys)
 	})
 
 	it('keeps a saved model whose service is listed, and an outside engine own choice', () => {
@@ -613,11 +624,19 @@ describe('a saved model whose service is gone', () => {
 
 	it('says once, in plain words, what happened and which model is used', () => {
 		const shown = { provider: 'codex', model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }
-		expect(replacedModelNotice(live, saved, shown)).toEqual({
-			text: 'Switched to GPT-6.1 Terra. Claude needs signing in again.',
+		// The conversation's own model is the missing one: it stays there and cannot send.
+		expect(replacedModelNotice(live, saved, saved)).toEqual({
+			text: 'Claude isn’t available, so this conversation can’t send. Start it or sign in again, or choose another model.',
 			signIn: true,
 			key: 'anthropic|sign-in',
 			own: true,
+		})
+		// Nothing was saved for it: it says what it was switched to.
+		expect(replacedModelNotice(live, undefined, shown)).toEqual({
+			text: 'Switched to GPT-6.1 Terra. Claude needs signing in again.',
+			signIn: true,
+			key: 'anthropic|sign-in',
+			own: false,
 		})
 		expect(
 			replacedModelNotice(
