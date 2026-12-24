@@ -163,7 +163,7 @@ describe('ending what the app owns, bounded', () => {
 		await vi.advanceTimersByTimeAsync(2_000)
 		const result = await done
 		expect(m.kill).toHaveBeenCalledTimes(1)
-		expect(m.kill).toHaveBeenCalledWith(301)
+		expect(m.kill).toHaveBeenCalledWith(301, { pid: 301, role: 'service', kind: 'service' })
 		expect(result.holders).toEqual([])
 		expect(result.killed).toBe(1)
 	})
@@ -278,7 +278,7 @@ describe('a real outside holder', () => {
 		await vi.advanceTimersByTimeAsync(10_000)
 		const result = await done
 		expect(kill).toHaveBeenCalledTimes(1)
-		expect(kill).toHaveBeenCalledWith(301)
+		expect(kill).toHaveBeenCalledWith(301, { pid: 301, role: 'service', kind: 'service' })
 		expect(result.holders).toEqual([{ pid: 400, role: 'copy' }])
 		expect(result.serviceEnded).toBe(true)
 	})
@@ -534,7 +534,7 @@ describe('closing Namzu’s own processes by what they are', () => {
 		const done = m.run()
 		await vi.advanceTimersByTimeAsync(10_000)
 		await done
-		expect(m.kill).toHaveBeenCalledWith(500)
+		expect(m.kill).toHaveBeenCalledWith(500, { pid: 500, role: 'app', kind: 'helper' })
 	})
 
 	it('keeps the process numbers and kinds only in what it records', async () => {
