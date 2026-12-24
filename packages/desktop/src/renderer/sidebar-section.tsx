@@ -15,7 +15,8 @@ import './sidebar-section.css'
 /**
  * One foldable group in the sidebar. The heading is a button (label and chevron) that opens and
  * closes the body; `actions` sit beside it and never fold the section. While folded, `attention`
- * puts a small dot on the heading so something that needs the person is not missed. The body is
+ * puts a small dot on the heading so something that needs the person is not missed; `waiting`
+ * colours it for something that waits for them. The body is
  * hidden, not unmounted, so folding never closes a tab or changes the open conversation.
  */
 export function SidebarSection({
@@ -23,6 +24,7 @@ export function SidebarSection({
 	collapsed,
 	onCollapsedChange,
 	attention,
+	waiting,
 	onAttention,
 	actions,
 	className,
@@ -36,6 +38,8 @@ export function SidebarSection({
 	collapsed?: boolean
 	onCollapsedChange?: (collapsed: boolean) => void
 	attention?: string
+	/** Something inside waits for the person: the dot takes the waiting colour. */
+	waiting?: boolean
 	onAttention?: () => void
 	actions?: ReactNode
 	className?: string
@@ -68,7 +72,12 @@ export function SidebarSection({
 						<span>{label}</span>
 						<ChevronDownIcon className="sidebar-section-chevron" aria-hidden="true" />
 						{folded && attention && !onAttention && (
-							<i className="sidebar-section-attention" title={attention} data-attention>
+							<i
+								className="sidebar-section-attention"
+								title={attention}
+								data-attention
+								data-waiting={waiting || undefined}
+							>
 								<span className="sr-only">{attention}</span>
 							</i>
 						)}
@@ -82,7 +91,11 @@ export function SidebarSection({
 						aria-label="Show conversations that need you"
 						onClick={onAttention}
 					>
-						<i className="sidebar-section-attention" data-attention />
+						<i
+							className="sidebar-section-attention"
+							data-attention
+							data-waiting={waiting || undefined}
+						/>
 					</button>
 				)}
 				{actions}

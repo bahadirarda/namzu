@@ -78,7 +78,11 @@ import {
 import { SidebarGroupSortMenu } from './sidebar-group-sort.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
-import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
+import {
+	conversationWaits,
+	conversationsAttention,
+	hasVisibleBackgroundWork,
+} from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
 import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
@@ -753,6 +757,9 @@ export function Sidebar({
 						}}
 						{...sectionProps('projectsKind')}
 						attention={sectionAttention(groups)}
+						waiting={groups.some((group) =>
+							group.rows.some((row) => conversationWaits(threads[row.id])),
+						)}
 						actions={
 							<Button
 								variant="ghost-muted"
