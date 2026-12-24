@@ -79,6 +79,14 @@ export function ComposerPlanApproval({
 		<section
 			className="approval-surface question-surface"
 			aria-label="Plan approval"
+			// A held key answers once: its repeats would open the menu and then pick from it. Caught
+			// here on the way down, so neither a button nor a menu item hears them.
+			onKeyDownCapture={(event) => {
+				if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+				if (!(event.target as Element).closest('button, [role="menuitem"]')) return
+				event.preventDefault()
+				event.stopPropagation()
+			}}
 			onKeyDown={(event) => {
 				// Esc answers nothing here by itself: a plan is turned down with words, so it goes to the
 				// box for them and the reply keeps running.
@@ -133,10 +141,6 @@ export function ComposerPlanApproval({
 									}
 									data-tone="accept"
 									disabled={guarding}
-									onKeyDown={(event) => {
-										if (event.repeat && (event.key === 'Enter' || event.key === ' '))
-											event.preventDefault()
-									}}
 									onClick={() => approve(first.mode)}
 								>
 									{first.label}

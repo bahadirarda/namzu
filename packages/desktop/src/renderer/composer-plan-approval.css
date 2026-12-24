@@ -19,3 +19,13 @@
 .plan-approval-split .approval-split-divider {
 	background: color-mix(in srgb, var(--message-action-foreground) 32%, transparent);
 }
+/* The half that has the keyboard shows it: the fill alone would win over the usual focus tint. */
+.approval-split.plan-approval-split .approval-button:focus-visible {
+	background: color-mix(in srgb, var(--message-action-foreground) 28%, transparent);
+}
+@media (forced-colors: active) {
+	.approval-split.plan-approval-split .approval-button:focus-visible {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+}

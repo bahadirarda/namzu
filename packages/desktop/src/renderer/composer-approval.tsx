@@ -683,6 +683,8 @@ export function ComposerApproval({
 	const browserApp = appAccess?.browser === true
 	const macKeys = macApprovalKeys()
 	const acceptShortcut = macKeys ? 'Cmd+Enter' : 'Ctrl+Enter'
+	// A yes that also lets the screen be looked at from now on lasts longer than "once".
+	const allowWord = permission.sharesScreen ? 'Allow' : 'Allow once'
 	const acceptTip = appAccess
 		? browserApp
 			? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
@@ -692,8 +694,8 @@ export function ComposerApproval({
 				? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
 				: `Allow this app · ${acceptShortcut}. Enter denies.`
 			: risky
-				? `Allow once · ${acceptShortcut}. This one looks risky, so Enter denies it.`
-				: 'Allow once · Enter'
+				? `${allowWord} · ${acceptShortcut}. This one looks risky, so Enter denies it.`
+				: `${allowWord} · Enter`
 	const rejectTip = appAccess || screenMoment || risky ? 'Deny · Enter or Esc' : 'Deny · Esc'
 	return (
 		// One card: its own ring and fill, directly above the box, with nothing drawn behind both.
@@ -1199,7 +1201,7 @@ export function ComposerApproval({
 												? screenMoment.browser
 													? 'Allow for this conversation'
 													: 'Allow this app'
-												: 'Allow once'}
+												: allowWord}
 									<span className="approval-key" aria-hidden="true">
 										{macKeys ? '⌘↵' : acceptShortcut}
 									</span>
