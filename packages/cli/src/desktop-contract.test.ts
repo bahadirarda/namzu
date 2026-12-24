@@ -43,10 +43,19 @@ import {
 } from './commands/desktop-computer-feed.js'
 import { COMPUTER_FRAME_JPEG_CAPABILITY } from './commands/desktop-computer-feed.js'
 import { EXTENSIONS_METHODS, EXTENSIONS_STATE_NOTIFICATION } from './commands/desktop-extensions.js'
-import { MICROSOFT_SIGN_IN_CAPABILITY } from './commands/desktop-host-signin.js'
+import {
+	BROWSER_SIGN_IN_CAPABILITY,
+	MICROSOFT_SIGN_IN_CAPABILITY,
+} from './commands/desktop-host-signin.js'
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
+import { THREADS_APART_CAPABILITY } from './commands/desktop-project-context.js'
 import { TITLE_NOTIFICATION } from './commands/desktop-title-feed.js'
+import {
+	TOOL_SERVERS_CAPABILITY,
+	TOOL_SERVERS_NOTIFICATION,
+} from './commands/desktop-tool-servers.js'
+import { TURN_NOTICE_NOTIFICATION } from './commands/desktop-turn-notices.js'
 import { USAGE_NOTIFICATION } from './commands/desktop-usage-feed.js'
 import { readPalComputerBundle } from './computer/bundle.js'
 import { COMPUTER_HELP, runComputerCommand } from './computer/run.js'
@@ -314,6 +323,8 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli WORKFLOW_ENDED_NOTIFICATION': WORKFLOW_ENDED_NOTIFICATION,
 			'cli WORK_ENDED_NOTIFICATION': WORK_ENDED_NOTIFICATION,
 			'cli LIMITS_NOTIFICATION': LIMITS_NOTIFICATION,
+			'cli TOOL_SERVERS_NOTIFICATION': TOOL_SERVERS_NOTIFICATION,
+			'cli TURN_NOTICE_NOTIFICATION': TURN_NOTICE_NOTIFICATION,
 			'cli TERMINAL_NOTIFICATIONS.data': TERMINAL_NOTIFICATIONS.data,
 			'cli TERMINAL_NOTIFICATIONS.exit': TERMINAL_NOTIFICATIONS.exit,
 			'cli EXTENSIONS_STATE_NOTIFICATION': EXTENSIONS_STATE_NOTIFICATION,
@@ -339,8 +350,11 @@ describe('every recorded name still exists in what the host offers', () => {
 			BROWSER_PANE_NEW_TAB_CAPABILITY,
 			SCHEDULE_CARD_CAPABILITY,
 			WORKFLOW_CAPABILITY,
+			THREADS_APART_CAPABILITY,
 			MICROSOFT_SIGN_IN_CAPABILITY,
+			BROWSER_SIGN_IN_CAPABILITY,
 			COMPUTER_FRAME_JPEG_CAPABILITY,
+			TOOL_SERVERS_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),
