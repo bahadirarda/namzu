@@ -823,7 +823,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep listening after each request',
 		description:
-			'Pausing sends your request. The microphone stays on until you mute it, end voice or close the bar.',
+			'Pausing sends your request. The microphone stays on until you mute it, press Stop or close the bar.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

@@ -40,6 +40,10 @@ interface VoiceCallbacks {
 	sounds?: boolean
 	/** The person is typing in the bar. */
 	typing?: boolean
+	/** The bar has no task, request or question under way. */
+	atRest?: boolean
+	/** The answer in words to what was last said. */
+	spokenReply?: string
 	/** The name of the chosen microphone; absent is the system default. */
 	microphone?: string
 	onActivity?(activity?: ScreenVoiceActivity): void
@@ -108,6 +112,16 @@ interface CaptureRun {
 	away?: boolean
 	/** The person's own mute. It lasts across reconnects, and only they lift it. */
 	muted?: boolean
+	/** Muted and nothing under way: voice ends when this runs out. */
+	rest?: ReturnType<typeof setTimeout>
+	/** Until when the answer to what was said before the mute may still come. */
+	answerBy?: number
+	/** When an answer in words last came. */
+	repliedAt?: number
+	/** Stops the level meter of a subscription voice that shares no screen. */
+	meter?: AbortController
+	/** The level last drawn of a voice that shares no screen. */
+	level?: number
 	/** The start sound is playing and the microphone is held back until it is over. */
 	cueing?: ReturnType<typeof setTimeout>
 	/** Counting down to the next attempt. */
@@ -212,6 +226,12 @@ const MICROPHONE_START_MS = 3000
 /** How long until a share whose first connection still opens is given its gate. */
 const FIRST_CONNECTION_MS = 500
 const NO_INPUT = 'Could not start microphone input. Check your input device and try again.'
+/** A muted voice with nothing under way ends this long after the last thing that happened. */
+const MUTED_SETTLE_MS = 1_500
+/** How long the answer to what was said just before a mute is waited for. */
+const MUTED_ANSWER_MS = 6_000
+/** A spoken request's answer in words goes with the voice: it is on the bar this long first. */
+const MUTED_REPLY_MS = 10_000
 /** A lost screen session is opened again after 1, 2, 4, 8, 10 and 10 seconds, then voice ends. */
 const RECONNECT_ATTEMPTS = 6
 const RECONNECT_LONGEST_S = 10
@@ -270,6 +290,8 @@ function withBoundary<Size extends object>(
 export class ControlBarVoiceController {
 	private current: CaptureRun | undefined
 	private typing = false
+	/** The bar shows nothing under way: no task, request or question. */
+	private idle = false
 	/** Until when the end sound still plays. */
 	private soundEnds = 0
 
@@ -290,6 +312,63 @@ export class ControlBarVoiceController {
 		if (typing === this.typing) return
 		this.typing = typing
 		if (this.current) this.applyHold(this.current)
+	}
+
+	/** The bar has something under way, or no longer does. */
+	atRest = (idle: boolean): void => {
+		if (idle === this.idle) return
+		this.idle = idle
+		if (this.current) this.rest(this.current)
+	}
+
+	/** An answer in words is on the bar now. */
+	replied = (): void => {
+		const run = this.current
+		if (!run) return
+		run.repliedAt = performance.now()
+		run.answerBy = undefined
+		this.rest(run)
+	}
+
+	/** Something of a muted session happened: what comes of it is waited for again. */
+	private stirred(run: CaptureRun): void {
+		if (this.current !== run || !run.muted) return
+		run.answerBy = undefined
+		this.rest(run)
+	}
+
+	/** A muted voice with nothing left to do ends by itself, so that muting is enough to be done.
+	 * It waits for what was said before the mute to be answered and for running work to end. */
+	private rest(run: CaptureRun): void {
+		clearTimeout(run.rest)
+		run.rest = undefined
+		if (this.current !== run || !run.muted || !run.heard || !this.idle) return
+		const now = performance.now()
+		const at = Math.max(
+			now + MUTED_SETTLE_MS,
+			run.answerBy ?? 0,
+			run.repliedAt === undefined ? 0 : run.repliedAt + MUTED_REPLY_MS,
+		)
+		run.rest = setTimeout(() => void this.finishMuted(run), at - now)
+	}
+
+	private async finishMuted(run: CaptureRun): Promise<void> {
+		run.rest = undefined
+		// The host alone knows of typing and clicks that are still going out.
+		const rested = (await this.api.voiceAtRest?.().catch(() => false)) ?? true
+		// Unmuted, ended or stirred while it answered.
+		if (this.current !== run || !run.muted || !this.idle || run.rest !== undefined) return
+		if (!rested) return this.rest(run)
+		this.end('endDone')
+	}
+
+	/** The level of a voice that shares no screen, in the steps the shared screen's meter draws. */
+	private drawLevel(run: CaptureRun, rms: number): void {
+		if (this.current !== run) return
+		const height = Math.round(Math.min(1, Math.sqrt(rms * 12)) * 16) / 16
+		if (height === (run.level ?? 0)) return
+		run.level = height
+		this.callbacks.onLevel?.(height)
 	}
 
 	/** Another microphone was chosen while a live session listens. */
@@ -341,6 +420,7 @@ export class ControlBarVoiceController {
 		run.peer?.hold(this.held(run), this.discards(run))
 		// A level, a wait or a counter from before says nothing about what is sent now.
 		if (this.discards(run)) run.feedback?.reset()
+		if (this.held(run)) this.drawLevel(run, 0)
 		run.resetAudioCheck?.()
 	}
 
@@ -351,6 +431,7 @@ export class ControlBarVoiceController {
 		run.heard = true
 		if (!first || this.callbacks.sounds === false || !this.play('start')) {
 			this.callbacks.onPhase('listening')
+			this.rest(run)
 			return
 		}
 		run.cueing = setTimeout(() => {
@@ -358,6 +439,7 @@ export class ControlBarVoiceController {
 			if (this.current !== run) return
 			this.applyHold(run)
 			this.callbacks.onPhase('listening')
+			this.rest(run)
 		}, VOICE_CUE_MS)
 		this.applyHold(run)
 	}
@@ -443,6 +525,9 @@ export class ControlBarVoiceController {
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		run.selecting = undefined
 		clearTimeout(run.retry)
+		clearTimeout(run.rest)
+		run.meter?.abort()
+		if (run.level) this.callbacks.onLevel?.(0)
 		run.unwatch?.()
 		run.unview?.()
 		this.callbacks.onScreenHidden?.(undefined)
@@ -591,6 +676,11 @@ export class ControlBarVoiceController {
 		if (request.text !== text || !peer.type(request)) return false
 		run.feedback?.reset()
 		run.typedTurn?.()
+		// Typed words are answered too, also in a muted session.
+		if (run.muted) {
+			run.answerBy = performance.now() + MUTED_ANSWER_MS
+			this.rest(run)
+		}
 		return true
 	}
 
@@ -741,7 +831,11 @@ export class ControlBarVoiceController {
 		run.generation++
 		run.waiting = true
 		run.screenEvents?.abort()
+		run.meter?.abort()
+		this.drawLevel(run, 0)
 		run.feedback?.reset()
+		// What was said before the loss gets no answer any more.
+		run.answerBy = undefined
 		const words = run.peer?.unconfirmed?.()
 		run.peer?.close()
 		run.peer = undefined
@@ -803,6 +897,11 @@ export class ControlBarVoiceController {
 
 	private send(run: CaptureRun, samples: Float32Array): void {
 		if (this.current !== run) return
+		if (!this.held(run)) {
+			let sum = 0
+			for (const sample of samples) sum += sample * sample
+			this.drawLevel(run, samples.length ? Math.sqrt(sum / samples.length) : 0)
+		}
 		// Silence keeps the host's timing while nothing of the microphone is to be sent.
 		const sent = this.api
 			.voiceAudio(this.held(run) ? new Float32Array(samples.length) : samples)
@@ -967,6 +1066,20 @@ export class ControlBarVoiceController {
 					() => this.held(run),
 				)
 			: undefined
+		let level: ((track: MediaStreamTrack) => void) | undefined
+		if (!screen) {
+			run.meter?.abort()
+			run.meter = new AbortController()
+			level = prepareMicrophoneObserver(
+				run.meter.signal,
+				{ sample: (rms) => this.drawLevel(run, rms), reset: () => this.drawLevel(run, 0) },
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				() => this.held(run),
+			)
+		}
 		let warned = false
 		const screenWarning = () => {
 			if (warned || this.current !== run || !run.screenStalled) return
@@ -1002,6 +1115,7 @@ export class ControlBarVoiceController {
 			},
 			microphone: (track) => {
 				if (this.current !== run) return
+				level?.(track)
 				const recent = observe?.(track)
 				if (run.shareScreen && !recent) noMeter()
 				this.syncAccess(this.callbacks.fullAccess)
@@ -1039,6 +1153,7 @@ export class ControlBarVoiceController {
 							event.type === 'computer.safety.started'))
 				)
 					boundary = undefined
+				if (commands) this.stirred(run)
 				// Measuring may synchronously report a picture gap. Retire the
 				// old utterance before binding a review to this packet.
 				const size =
@@ -1185,7 +1300,9 @@ export class ControlBarVoiceController {
 				})
 			// A command that ran is the reply to what was said, also with no words and nothing shown.
 			const unsubscribeActed = this.api.onScreenVoiceActed?.((plannedAt) => {
-				if (this.current === run) run.feedback?.answered(plannedAt)
+				if (this.current !== run) return
+				run.feedback?.answered(plannedAt)
+				this.stirred(run)
 			})
 			if (unsubscribeActed)
 				run.screenEvents.signal.addEventListener('abort', () => unsubscribeActed(), {
@@ -1490,11 +1607,15 @@ export class ControlBarVoiceController {
 		// A session that goes on is muted, not ended: the screen and running work stay.
 		if (run.continuous || run.shareScreen) {
 			run.muted = !run.muted
+			// Read before the hold resets the meter: was something said that may still be answered?
+			run.answerBy =
+				run.muted && run.feedback?.awaiting ? performance.now() + MUTED_ANSWER_MS : undefined
 			// The sentence under way is still to be written down: it goes too. A screen session's
 			// service is told by the hold itself.
 			if (!run.shareScreen) void this.api.voiceDiscard?.(run.muted).catch(() => {})
 			this.applyHold(run)
 			this.callbacks.onMuted?.(run.muted)
+			this.rest(run)
 			return
 		}
 		if (!run.listening) return this.end('endMicToggle')
@@ -1562,6 +1683,10 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		[api],
 	)
 	useEffect(() => voice.connect(), [voice])
+	useEffect(() => voice.atRest(callbacks.atRest === true), [voice, callbacks.atRest])
+	useEffect(() => {
+		if (callbacks.spokenReply) voice.replied()
+	}, [voice, callbacks.spokenReply])
 	// Before the bar is drawn again: it never says paused while the microphone still sends.
 	useLayoutEffect(() => voice.hold(callbacks.typing === true), [voice, callbacks.typing])
 	useEffect(() => {

@@ -903,6 +903,17 @@ export class ControlBar {
 			}
 		})
 		call('voice-cancel', (p) => this.cancelVoice(p))
+		call('voice-at-rest', (p) => {
+			const { running, approval } = p.session.state
+			return !(
+				running ||
+				approval ||
+				p.question ||
+				p.live?.working ||
+				p.shared?.unfinished ||
+				p.plan?.replies.view?.running
+			)
+		})
 		const helper = options.helper
 		if (helper) {
 			call('helper-check', async (p) => {

@@ -1,4 +1,4 @@
-import { AudioLines, History, MicOff, PhoneOff, ScreenShare } from 'lucide-react'
+import { AudioLines, History, Loader, MicOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -362,6 +362,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		sounds: state?.voiceSounds !== false,
 		// Dictation that sends once goes on hearing while the queue is edited.
 		typing: keys.typing && continuous,
+		// What a muted voice waits for before it ends by itself.
+		atRest: !busy && !sending && !keys.typing && !state?.checking,
+		spokenReply: state?.voiceNote?.id,
 		onActivity: setActivity,
 		onReconnect: setReconnect,
 		onMicrophone: setMicrophoneAway,
@@ -544,11 +547,31 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}
 	const cancelQuestion = liveQuestion ? voice.cancel : question.cancel
+	/** A task runs or waits for a yes. */
+	const running = !!(state?.running || state?.approval)
+	// Voice is on: hearing, muted or paused, also while its connection is opened again.
+	const voiceOn = dictating && (voice.phase === 'listening' || reconnecting)
+	// One control ends the work, the voice and the screen sharing, and says which of them there are.
 	const stopLabel = liveQuestion
-		? 'Cancel question and stop sharing'
+		? 'Cancel question, voice and screen sharing'
 		: asking
 			? 'Cancel screen question'
-			: 'Stop task'
+			: !dictating
+				? 'Stop task'
+				: !continuous
+					? 'Cancel dictation'
+					: voice.sharingScreen
+						? running
+							? 'Stop task, voice and screen sharing'
+							: 'Stop voice and screen sharing'
+						: running
+							? 'Stop task and voice'
+							: 'Stop voice'
+	const stopEverything = () => {
+		if (asking) cancelQuestion()
+		if (dictating) voice.cancel()
+		if (running) api.stop()
+	}
 
 	useLayoutEffect(() => {
 		const element = bar.current
@@ -593,7 +616,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
 			// Escape during a countdown or an attempt ends voice and everything it holds.
-			if (reconnecting) return voice.cancel()
+			if (reconnecting) {
+				voice.cancel()
+				if (running) api.stop()
+				return
+			}
 			if (asking) return cancelQuestion()
 			if (chooseVoice) {
 				setChooseVoice(false)
@@ -643,6 +670,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		voice.sharingScreen,
 		continuous,
 		voice.toggle,
+		running,
 	])
 
 	// The sharing indicator carries the stream state. Keep one stable label
@@ -709,7 +737,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const notch = state?.notch
 	const showStatus = !!status && (!draft || !canType)
-	const notchMeter = !!notch && showStatus && listening && status === 'Listening'
 	const detail = busy && preparing && !state?.approval ? step : status
 	const statusTitle = hiddenNote ?? (busy && state?.app ? `${state.app} · ${detail}` : detail)
 	const screens = state?.screens ?? 1
@@ -748,50 +775,62 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								? `Sharing ${displayed} with ChatGPT. Microphone muted.`
 								: `Sharing ${displayed} and microphone with ChatGPT`
 				: undefined
+	/** What the microphone shows, one look each. */
+	const microphoneState = !dictating
+		? 'off'
+		: voice.phase === 'transcribing' || (voice.phase === 'starting' && !reconnecting)
+			? 'starting'
+			: muted
+				? 'muted'
+				: paused || reconnecting
+					? 'paused'
+					: 'hearing'
 	const mic =
-		continuous || voice.sharingScreen
-			? dictating
-				? muted
-					? 'Unmute microphone'
-					: 'Mute microphone'
+		microphoneState === 'off'
+			? !continuous
+				? voiceLabels.off
 				: shareScreenAvailable && chooseSource
 					? 'Choose voice input'
 					: sharesScreen
 						? 'Start listening and screen sharing'
-						: busy
-							? 'Unmute microphone'
-							: 'Start listening. Send after a pause.'
-			: voiceLabels[voice.phase]
+						: 'Start listening. Send after a pause.'
+			: microphoneState === 'starting'
+				? voice.phase === 'transcribing'
+					? voiceLabels.transcribing
+					: voice.sharingScreen
+						? 'Cancel starting voice and screen sharing'
+						: voiceLabels.starting
+				: !continuous
+					? voiceLabels.listening
+					: muted
+						? 'Unmute microphone'
+						: 'Mute microphone'
 	const muteKeys = /Mac/.test(navigator.platform) ? '⌘⇧M' : 'Ctrl+Shift+M'
-	// Mute leaves the session as it is, so ending it has a control of its own.
-	const endLabel = voice.sharingScreen ? 'End voice and screen sharing' : 'End voice'
-	const endVoice = (
-		<button
-			type="button"
-			aria-label={endLabel}
-			title={endLabel}
-			className="control-action"
-			onClick={voice.cancel}
-		>
-			<PhoneOff className="size-4" aria-hidden="true" />
-		</button>
-	)
+	const mutable = dictating && continuous && microphoneState !== 'starting'
+	const heard = muted
+		? 'Microphone muted'
+		: reconnecting
+			? 'Reconnecting'
+			: paused
+				? pausedLabel
+				: liveAudio && activity === 'audio'
+					? 'Audio detected'
+					: 'Microphone on'
 	const microphone = (
 		<button
 			type="button"
 			aria-label={mic}
-			aria-pressed={dictating && !muted}
-			title={
-				dictating && continuous
-					? `${muted ? 'Microphone muted' : paused ? pausedLabel : liveAudio && activity === 'audio' ? 'Audio detected' : 'Microphone on'} · ${mic} (${muteKeys})`
-					: mic
-			}
-			aria-keyshortcuts={dictating && continuous ? 'Meta+Shift+M Control+Shift+M' : undefined}
+			aria-pressed={dictating && !muted && microphoneState !== 'starting'}
+			title={mutable ? `${heard} · ${mic} (${muteKeys})` : mic}
+			aria-keyshortcuts={mutable ? 'Meta+Shift+M Control+Shift+M' : undefined}
 			className="control-action control-mic"
-			data-active={!paused && !muted && (notch ? voice.phase === 'listening' : dictating)}
+			data-voice={microphoneState}
+			data-audio={voice.sharingScreen ? activity === 'audio' : undefined}
+			data-active={microphoneState === 'hearing'}
 			disabled={!state || (sending && !voice.sharingScreen)}
 			onClick={() => {
 				setIssue(undefined)
+				if (microphoneState === 'starting') return voice.cancel()
 				if (dictating) {
 					void voice.toggle()
 					return
@@ -803,16 +842,33 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				startVoice(liveChoice && source === 'plan' ? 'plan' : 'local', sharesScreen)
 			}}
 		>
-			{!continuous && dictating ? (
-				<span className="control-square" aria-hidden="true" />
-			) : muted || (paused && keys.typing) || (busy && !dictating) ? (
-				// Off only where it is off: a microphone that delivers nothing can be heard again at any time.
+			{microphoneState === 'starting' ? (
+				<Loader className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+			) : microphoneState === 'muted' ? (
 				<MicOff className="size-4" aria-hidden="true" />
-			) : !notchMeter && liveAudio && activity === 'audio' ? (
+			) : microphoneState === 'hearing' ? (
 				<AudioLines className="control-wave size-4" aria-hidden="true" />
 			) : (
 				<MicrophoneIcon className="size-4" aria-hidden="true" />
 			)}
+		</button>
+	)
+	const close = (
+		<button
+			type="button"
+			aria-label="Close Computer Use"
+			title="Close Computer Use"
+			className="control-close"
+			onClick={() => {
+				voice.cancel()
+				question.cancel()
+				// The window goes with the sound it is making, so it waits for its end.
+				const wait = voice.cueLeft?.() ?? 0
+				if (wait) setTimeout(() => api.close(), wait)
+				else api.close()
+			}}
+		>
+			<XIcon className="size-4" aria-hidden="true" />
 		</button>
 	)
 	const taskError = state?.error
@@ -893,6 +949,24 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		</svg>
 	)
 
+	// Beside a draft's buttons there is no room for the badges right of the camera.
+	const badgesLeft = !!notch && canSend && !busy
+	const fullAccessBadge = state?.fullAccess === true && (
+		<span
+			className="control-full-access"
+			role="img"
+			aria-label="Full access is on"
+			title="Full access is on"
+		>
+			<TriangleAlertIcon width={14} height={14} />
+		</span>
+	)
+	const sharingBadge = sharing && (
+		<span className="control-screen-sharing" role="img" aria-label={sharing} title={sharing}>
+			<ScreenShare size={14} aria-hidden="true" />
+		</span>
+	)
+
 	return (
 		<main
 			ref={bar}
@@ -906,27 +980,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			{!notch && mark}
 			<div className="control-pill">
 				<div className="control-primary">
+					{notch && close}
 					{notch && mark}
 					{showStatus && (
 						<output
 							className="control-status"
 							title={statusTitle}
-							data-listening={listening && !paused}
-							data-meter={notchMeter || undefined}
+							data-listening={listening && !paused && !muted}
 							data-working={working}
 						>
-							{notchMeter ? (
-								<>
-									<AudioLines
-										className="control-wave control-notch-wave"
-										data-audio={liveAudio && activity === 'audio'}
-										aria-hidden="true"
-									/>
-									<span className="sr-only">Microphone listening</span>
-								</>
-							) : (
-								<span>{notch ? compactStatus : status}</span>
-							)}
+							<span>{notch ? compactStatus : status}</span>
 						</output>
 					)}
 					<textarea
@@ -956,45 +1019,14 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							if (canSend) void send(draft)
 						}}
 					/>
+					{badgesLeft && fullAccessBadge}
+					{badgesLeft && sharingBadge}
 				</div>
 				<div className="control-actions">
-					<button
-						type="button"
-						aria-label="Close Computer Use"
-						title="Close Computer Use"
-						className="control-close"
-						onClick={() => {
-							voice.cancel()
-							question.cancel()
-							// The window goes with the sound it is making, so it waits for its end.
-							const wait = voice.cueLeft?.() ?? 0
-							if (wait) setTimeout(() => api.close(), wait)
-							else api.close()
-						}}
-					>
-						<XIcon className="size-4" aria-hidden="true" />
-					</button>
-					{state?.fullAccess === true && (
-						<span
-							className="control-full-access"
-							role="img"
-							aria-label="Full access is on"
-							title="Full access is on"
-						>
-							<TriangleAlertIcon width={14} height={14} />
-						</span>
-					)}
+					{!notch && close}
+					{!badgesLeft && fullAccessBadge}
 					{queueAvailable && <QueueToggle {...tasks} />}
-					{sharing && (
-						<span
-							className="control-screen-sharing"
-							role="img"
-							aria-label={sharing}
-							title={sharing}
-						>
-							<ScreenShare size={14} aria-hidden="true" />
-						</span>
-					)}
+					{!badgesLeft && sharingBadge}
 					{api.history && !busy && !dictating && !asking && !reconnecting && !draft && (
 						<button
 							type="button"
@@ -1006,12 +1038,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<History size={16} aria-hidden="true" />
 						</button>
 					)}
-					{!asking &&
-						!reconnecting &&
-						((busy && continuous) ||
-							(!busy && (voice.sharingScreen || paused || muted) && canSend)) &&
-						microphone}
-					{!asking && !reconnecting && continuous && dictating && endVoice}
 					{canAsk && (
 						<button
 							type="button"
@@ -1027,30 +1053,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<ScreenShare size={16} aria-hidden="true" />
 						</button>
 					)}
-					{reconnecting ? (
-						<button
-							type="button"
-							className="control-action control-stop"
-							aria-label="Stop reconnecting"
-							title="Stop reconnecting and end voice"
-							onClick={voice.cancel}
-						>
-							<span className="control-square" aria-hidden="true" />
-						</button>
-					) : busy ? (
-						<button
-							type="button"
-							className="control-action control-stop"
-							aria-label={stopLabel}
-							title={stopLabel}
-							onClick={() => {
-								if (asking) cancelQuestion()
-								else api.stop()
-							}}
-						>
-							<span className="control-square" aria-hidden="true" />
-						</button>
-					) : canSend ? (
+					{canSend && !busy && !reconnecting && (
 						<button
 							type="button"
 							aria-label="Send request"
@@ -1060,8 +1063,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						>
 							<ArrowUpIcon className="size-4" aria-hidden="true" />
 						</button>
-					) : (
-						microphone
+					)}
+					{/* Always in this order at the end: the microphone, then the one stop. */}
+					{(dictating || (!asking && (!busy || continuous))) && microphone}
+					{(busy || voiceOn) && (
+						<button
+							type="button"
+							className="control-action control-stop"
+							aria-label={stopLabel}
+							title={stopLabel}
+							onClick={stopEverything}
+						>
+							<span className="control-square" aria-hidden="true" />
+						</button>
 					)}
 				</div>
 			</div>
@@ -1071,7 +1085,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<h2>Choose voice input</h2>
 						<p>
 							{shareScreenAvailable
-								? `Subscription shares ${toShare}, including everything visible, and your microphone live with ChatGPT. Mute stops your voice; the display is shared until you end voice.`
+								? `Subscription shares ${toShare}, including everything visible, and your microphone live with ChatGPT. Muting stops your voice. The display is shared until voice ends: when you press Stop, or by itself once you have muted and nothing is left to do.`
 								: 'Subscription sends microphone audio to ChatGPT.'}
 							{shareScreenAvailable &&
 								state?.fullAccess &&

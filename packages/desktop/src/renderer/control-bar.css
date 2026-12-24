@@ -98,12 +98,29 @@
 	border-radius: 50%;
 	color: #dedee1;
 }
+/* The field has a fixed corner, and the close mark's centre sits on it at 45 degrees, 5 px in from
+   the box at any height. */
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill {
+	border-radius: 18px;
+}
+/* With voice on the pill holds its two controls beside the words, and more beside a draft. */
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill:has(.control-stop) {
+	width: min(100%, 280px);
+}
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill:has(.control-send) {
+	width: min(100%, 340px);
+}
+.control-bar:not([data-notch="true"])
+	.control-pill:has(.control-stop, .control-send)
+	.control-actions {
+	gap: 4px;
+}
 .control-close {
 	position: absolute;
-	top: -7px;
-	left: -6px;
-	width: 22px;
-	height: 22px;
+	top: -5px;
+	left: -5px;
+	width: 20px;
+	height: 20px;
 }
 @media (hover: hover) {
 	.control-pill:not(:hover) .control-close:not(:focus-visible) {
@@ -111,19 +128,27 @@
 		pointer-events: none;
 	}
 }
+@media (prefers-reduced-motion: no-preference) {
+	.control-close {
+		transition: opacity 0.2s, transform 0.2s;
+	}
+	.control-pill:not(:hover) .control-close:not(:focus-visible) {
+		transform: scale(0.8);
+		transition: opacity 0.14s ease-out, transform 0.14s ease-out;
+	}
+}
 .control-close::before {
 	content: "";
 	position: absolute;
-	width: 18px;
-	height: 18px;
+	inset: 0;
 	border-radius: 50%;
 	background: #49494c;
 	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 11%), var(--shadow-1);
 }
 .control-close svg {
 	position: relative;
-	width: 12px;
-	height: 12px;
+	width: 10px;
+	height: 10px;
 }
 .control-close:is(:hover, :focus-visible)::before {
 	background: #66666a;
@@ -248,7 +273,7 @@
 	gap: 10px;
 	color: #dedee1;
 }
-.control-status[data-listening="true"]:not([data-meter])::before {
+.control-status[data-listening="true"]::before {
 	content: "";
 	flex: none;
 	width: 8px;
@@ -257,7 +282,7 @@
 	background: #ff9c75;
 }
 @media (prefers-reduced-motion: no-preference) {
-	.control-status[data-listening="true"]:not([data-meter])::before {
+	.control-status[data-listening="true"]::before {
 		animation: control-listening 1.4s ease-in-out infinite;
 	}
 }
@@ -389,18 +414,6 @@
 	height: 22px;
 	margin: 0;
 }
-.control-status[data-meter="true"] {
-	justify-content: center;
-	color: #b3e0ff;
-}
-.control-notch-wave {
-	flex: none;
-	width: 26px;
-	height: 16px;
-}
-.control-notch-wave[data-audio="false"] {
-	--mic-level: 0;
-}
 .control-bar[data-notch="true"] .control-primary textarea:not([data-over-status]) {
 	flex: 1 1 auto;
 	width: 140px;
@@ -411,12 +424,24 @@
 	height: 18px;
 	background: transparent;
 }
+/* The field's top is the screen's edge, so the mark sits on its left edge, as high as the screen
+   allows. */
+.control-bar[data-notch="true"] .control-primary {
+	max-width: calc(100% - 10px);
+}
 .control-bar[data-notch="true"] .control-close {
-	position: absolute;
-	top: calc(var(--notch-height) / 2);
-	left: auto;
-	right: -16px;
-	transform: translateY(-50%);
+	top: 0;
+	left: -10px;
+}
+.control-bar[data-notch="true"]
+	.control-primary
+	:is(.control-full-access, .control-screen-sharing) {
+	position: relative;
+	z-index: 1;
+}
+.control-bar[data-notch="true"] .control-screen-sharing {
+	width: 18px;
+	height: 18px;
 }
 .control-bar[data-notch="true"][data-busy="true"] .control-close {
 	display: grid;
@@ -511,6 +536,14 @@
 .control-mic[data-active="true"] {
 	background: #37485a;
 	color: #b3e0ff;
+}
+/* On, and nothing of it is sent for now: a ring, not the fill of a microphone that is heard. */
+.control-mic[data-voice="paused"] {
+	box-shadow: inset 0 0 0 1.5px #56708a;
+	color: #8fb4d4;
+}
+.control-mic[data-audio="false"] {
+	--mic-level: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
 	.control-wave path {
