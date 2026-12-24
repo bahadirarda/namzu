@@ -301,6 +301,7 @@
 }
 .tool-arguments {
 	display: grid;
+	align-items: baseline;
 	grid-template-columns: fit-content(144px) minmax(0, 1fr);
 	column-gap: 16px;
 	row-gap: 3px;
