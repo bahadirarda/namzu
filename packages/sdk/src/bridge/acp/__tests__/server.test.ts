@@ -1208,6 +1208,8 @@ describe('stop reasons', () => {
 		expect(fixture.sent.find((m) => m.id === 3)?.result).toEqual({
 			stopReason: 'error',
 			reason: 'something_new',
+			// The gateway reported no terminal event, so there is no classification to give.
+			stopDetail: { code: 'unknown', retries: 0 },
 		})
 	})
 })

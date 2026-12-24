@@ -9,6 +9,7 @@ import {
 	BashTool,
 	DISABLE_BACKGROUND_TASKS_ENV,
 	FOREGROUND_HANDOFF_AFTER_MS,
+	execHostShell,
 	handedOffMessage,
 } from '../bash.js'
 
@@ -209,7 +210,27 @@ describe('a running foreground command the person hands to the background', () =
 })
 
 describe('an interrupt while a foreground command runs', () => {
-	it('moves the command to the background when the person pressed Esc', async () => {
+	/** An abort that ends the turn so a waiting message can go first, not a Stop. */
+	const madeWay = () => new TurnCancelled('user', { keepCommands: true })
+
+	it('stops the command when the person stopped the reply', async () => {
+		vi.useFakeTimers()
+		const registry = new BackgroundJobRegistry()
+		const child = runningCommand()
+		const abort = new AbortController()
+		const pending = BashTool.execute(
+			{ command: 'make all', timeout: 600_000 },
+			turn(registry, { abortSignal: abort.signal }),
+		).catch((err: unknown) => err)
+		vi.advanceTimersByTime(FOREGROUND_HANDOFF_AFTER_MS)
+		abort.abort(new TurnCancelled('user'))
+		expect(stopTree).toHaveBeenCalledWith(expect.anything(), 'SIGTERM')
+		child.finish(null)
+		await pending
+		expect(registry.list('turn-1')).toHaveLength(0)
+	})
+
+	it('moves the command to the background when the reply ends for a waiting message', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry()
 		const child = runningCommand()
@@ -219,12 +240,12 @@ describe('an interrupt while a foreground command runs', () => {
 			turn(registry, { abortSignal: abort.signal }),
 		)
 		child.stdout.write('compiling a\n')
-		abort.abort(new TurnCancelled('user'))
+		abort.abort(madeWay())
 		const result = await pending
 		const [job] = registry.list('turn-1')
 		expect(job).toMatchObject({ command: 'make all', status: 'running' })
-		expect(result.output).toContain(handedOffMessage(job?.id ?? '', 'interrupt'))
-		expect(result.data).toMatchObject({ backgroundedBy: 'interrupt', movedToBackground: true })
+		expect(result.output).toContain(handedOffMessage(job?.id ?? '', 'message'))
+		expect(result.data).toMatchObject({ backgroundedBy: 'message', movedToBackground: true })
 		expect(stopTree).not.toHaveBeenCalled()
 		child.finish(0)
 	})
@@ -238,9 +259,28 @@ describe('an interrupt while a foreground command runs', () => {
 			{ command: 'sleep 5 && make', timeout: 600_000 },
 			turn(registry, { abortSignal: abort.signal }),
 		)
-		abort.abort(new TurnCancelled('user'))
+		abort.abort(madeWay())
 		await pending
 		expect(registry.list('turn-1')).toHaveLength(1)
+		child.finish(0)
+	})
+
+	it('still hands a stopped command over for a caller of execHostShell that asks', async () => {
+		const child = runningCommand()
+		const abort = new AbortController()
+		const adopt = vi.fn(() => 'job-1')
+		const pending = execHostShell('make all', {
+			cwd: '/workspace',
+			env: {},
+			maxBuffer: 1024,
+			signal: abort.signal,
+			adopt,
+			adoptOnInterrupt: true,
+		})
+		abort.abort(new TurnCancelled('user'))
+		await expect(pending).resolves.toMatchObject({ backgroundedJobId: 'job-1' })
+		expect(adopt).toHaveBeenCalledOnce()
+		expect(stopTree).not.toHaveBeenCalled()
 		child.finish(0)
 	})
 
@@ -272,7 +312,7 @@ describe('an interrupt while a foreground command runs', () => {
 			{ command: 'make all', timeout: 600_000 },
 			turn(undefined, { abortSignal: abort.signal }),
 		).catch((err: unknown) => err)
-		abort.abort(new TurnCancelled('user'))
+		abort.abort(madeWay())
 		expect(stopTree).toHaveBeenCalledWith(expect.anything(), 'SIGTERM')
 		child.finish(null)
 		await pending
@@ -288,7 +328,7 @@ describe('an interrupt while a foreground command runs', () => {
 			{ command: 'make all', timeout: 600_000 },
 			turn(registry, { abortSignal: abort.signal }),
 		).catch((err: unknown) => err)
-		abort.abort(new TurnCancelled('user'))
+		abort.abort(madeWay())
 		expect(stopTree).toHaveBeenCalledWith(expect.anything(), 'SIGTERM')
 		child.finish(null)
 		await pending

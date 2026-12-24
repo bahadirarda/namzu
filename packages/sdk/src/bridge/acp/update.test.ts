@@ -741,22 +741,28 @@ describe('public message and reasoning lifecycle', () => {
 
 	it.each([
 		{
-			failure: {
-				code: 'provider_error',
-				message: 'zen — could not reach the provider: model "glm-5.3-flash": request timed out',
-				retryable: true,
+			fault: {
+				failure: {
+					code: 'provider_error',
+					message: 'zen — could not reach the provider: model "glm-5.3-flash": request timed out',
+					retryable: true,
+				},
 			},
+			typed: { retryable: true },
 		},
 		{
-			providerError: {
-				providerId: 'zen',
-				kind: 'network',
-				detail: 'request timed out',
+			fault: {
+				providerError: {
+					providerId: 'zen',
+					kind: 'network',
+					detail: 'request timed out',
+				},
 			},
+			typed: { kind: 'network', providerId: 'zen', retryable: false },
 		},
 	])(
 		'preserves a checkpointed provider failure explanation without calling the turn cancelled',
-		(fault) => {
+		({ fault, typed }) => {
 			const reason = 'zen — could not reach the provider: model "glm-5.3-flash": request timed out'
 			expect(
 				toAcpSessionUpdate(
@@ -776,6 +782,7 @@ describe('public message and reasoning lifecycle', () => {
 				stopReason: 'cancelled',
 				reason: 'paused',
 				error: reason,
+				failure: typed,
 			})
 		},
 	)

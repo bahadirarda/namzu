@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
+import { TurnCancelled } from '../../../types/session/cancel-cause.js'
 import type { ToolContext } from '../../../types/tool/index.js'
 import type { CommandShellProbe } from '../../command-shell.js'
 import {
@@ -358,6 +359,24 @@ describe('the timeout and the long wait', () => {
 		const result = await pending
 		expect(result.success).toBe(false)
 		expect(result.error).toContain('timed out after 1000ms')
+	})
+
+	it('stops the command when the person stopped the reply, with a registry to hand', async () => {
+		vi.useFakeTimers()
+		const registry = new BackgroundJobRegistry()
+		const c = child()
+		const bound = bindOwner(registry, 'turn-1', { workingDirectory: sandboxless })
+		const abort = new AbortController()
+		const pending = PowerShellTool.execute(
+			{ command: 'npm run build', timeout: 120_000 },
+			turn({ backgroundJobs: bound as never, abortSignal: abort.signal }),
+		).catch((err: unknown) => err)
+		await vi.advanceTimersByTimeAsync(0)
+		abort.abort(new TurnCancelled('user'))
+		expect(stopTree).toHaveBeenCalledWith(expect.anything(), 'SIGTERM')
+		c.finish(null, 'SIGTERM')
+		await pending
+		expect(registry.list('turn-1')).toHaveLength(0)
 	})
 
 	it('does not move a command that is only waiting', async () => {
