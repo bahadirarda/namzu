@@ -1348,15 +1348,16 @@ export function toolTranscriptPresentation(
 	} else if (WEB_TOOLS.has(tool.title)) {
 		const web = WEB_TOOLS.get(tool.title) ?? 'browser'
 		kind = web
-		if (web === 'browser') {
-			// The call says what was done on the page; a saved conversation keeps only the tool.
-			label = callCaption || plainToolLabel(title, state)
-		} else {
-			label = pageRowLabel(web, state, callCaption)
-			if (siteOf(callCaption)) tooltip = clip(callCaption ?? '', 200)
+		// A saved conversation keeps no call: its view then holds the words the call came with, or says
+		// the step was skipped. A result is never the row's name.
+		const said = callCaption || (view.kind === 'generic' ? caption(view) : undefined)
+		if (web === 'browser') label = said || plainToolLabel(title, state)
+		else {
+			label = pageRowLabel(web, state, said)
+			if (siteOf(said)) tooltip = clip(said ?? '', 200)
 		}
-		// A view that only repeats the address has nothing to open.
-		if (view.kind === 'generic' && (!view.label.trim() || view.label.trim() === callCaption))
+		// A view that only repeats those words has nothing to open.
+		if (view.kind === 'generic' && (!view.label.trim() || view.label.trim() === said))
 			detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to

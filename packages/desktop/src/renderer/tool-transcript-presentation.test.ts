@@ -890,4 +890,30 @@ describe('steps that work with web pages', () => {
 			expect(actionRunLabel([runActionOf(row)], false)).toBe(label)
 		}
 	})
+
+	it('keeps the words a saved step came with, and says when one was skipped', () => {
+		for (const [title, saved, label] of [
+			['browser_act', 'Click Confirm', 'Click Confirm'],
+			['web_fetch', 'https://www.example.com/a', 'Fetched example.com'],
+			['open_url', 'https://docs.example.org/', 'Opened docs.example.org in your browser'],
+		] as const) {
+			const view = { kind: 'generic', label: saved, presentation: 'activity' } as const
+			const thread = result(start(view, title), view, 'completed', title)
+			thread.running = false
+			thread.tools[key] = { ...thread.tools[key]!, callView: undefined }
+			const row = toolTranscriptPresentation(thread, key)!
+			expect(row.label).toBe(label)
+			expect(row.detailView).toBeUndefined()
+		}
+		const view = { kind: 'generic', label: 'Skipped browser', presentation: 'activity' } as const
+		const thread = result(start(view, 'browser'), view, 'completed', 'browser')
+		thread.running = false
+		thread.tools[key] = {
+			...thread.tools[key]!,
+			callView: undefined,
+			detailUnavailable: true,
+			historicalStatus: 'skipped',
+		}
+		expect(toolTranscriptPresentation(thread, key)!.label).toBe('Skipped browser')
+	})
 })
