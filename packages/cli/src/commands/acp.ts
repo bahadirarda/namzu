@@ -3667,6 +3667,44 @@ export function createCliAcpRuntime(
 		const size = record.session.autoCompactReading?.().sizeTokens
 		return size !== undefined && size < window ? { ...event, contextWindowTokens: size } : event
 	}
+	/** Says a conversation's usage again, outside a reply: its window or its size changed. */
+	const announceUsage = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		modelKey: string | undefined,
+	): Promise<void> => {
+		try {
+			let figures: {
+				readonly tokens?: number
+				readonly windowTokens?: number
+				readonly measuredBy?: 'provider' | 'estimate'
+				readonly sizeOutOfDate?: boolean
+			} | null = contextTracker.figures(sessionId) ?? null
+			// Reopened and not replied to yet: the log's last count is what the app shows.
+			if (!figures?.windowTokens && record.conversations) {
+				const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+				figures = storedContext(saved.records, saved.messages)
+			}
+			if (!figures?.windowTokens) return
+			const size = record.session.autoCompactReading?.(modelKey ? { modelKey } : {}).sizeTokens
+			const window = limitedWindow(figures.windowTokens, size)
+			runtimeOptions.observeWindow?.(sessionId, window)
+			const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
+			const cost = log ? await readDesktopSavedCost(log).catch(() => undefined) : undefined
+			runtimeOptions.announce?.(USAGE_NOTIFICATION, {
+				sessionId,
+				...(figures.tokens !== undefined ? { contextTokens: figures.tokens } : {}),
+				contextWindowTokens: window,
+				// A size out of date is no longer the provider's count, whatever first measured it.
+				...(figures.measuredBy
+					? { contextMeasuredBy: figures.sizeOutOfDate ? 'estimate' : figures.measuredBy }
+					: {}),
+				...cost,
+			})
+		} catch {
+			// What changed is saved; a ring that could not be redrawn follows at the next reply.
+		}
+	}
 	/** Says the usage again for every open conversation of a model whose size just changed. */
 	const announceWindows = async (key: string): Promise<void> => {
 		for (const [sessionId, record] of records) {
@@ -3675,34 +3713,21 @@ export function createCliAcpRuntime(
 			const used = autoIsActive(sessionId, bootstrapCtx.config, false)
 				? read().modelKey
 				: autoCompactModelKey(record.provider, record.model)
-			if (used !== key) continue
-			try {
-				let figures: {
-					readonly tokens?: number
-					readonly windowTokens?: number
-					readonly measuredBy?: 'provider' | 'estimate'
-				} | null = contextTracker.figures(sessionId) ?? null
-				// Reopened and not replied to yet: the log's last count is what the app shows.
-				if (!figures?.windowTokens && record.conversations) {
-					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
-					figures = storedContext(saved.records, saved.messages)
-				}
-				if (!figures?.windowTokens) continue
-				const window = limitedWindow(figures.windowTokens, read({ modelKey: key }).sizeTokens)
-				runtimeOptions.observeWindow?.(sessionId, window)
-				const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
-				const cost = log ? await readDesktopSavedCost(log).catch(() => undefined) : undefined
-				runtimeOptions.announce?.(USAGE_NOTIFICATION, {
-					sessionId,
-					...(figures.tokens !== undefined ? { contextTokens: figures.tokens } : {}),
-					contextWindowTokens: window,
-					...(figures.measuredBy ? { contextMeasuredBy: figures.measuredBy } : {}),
-					...cost,
-				})
-			} catch {
-				// The pick is saved; a ring that could not be redrawn follows at the next reply.
-			}
+			if (used === key) await announceUsage(sessionId, record, key)
 		}
+	}
+	/**
+	 * A summary made by hand reports no usage: the size now is the last count less what the summary
+	 * shed, and the app is told so before the answer.
+	 */
+	const announceSummarised = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		tokensBefore: number,
+		tokensAfter: number,
+	): Promise<void> => {
+		contextTracker.shed(sessionId, tokensBefore - tokensAfter, tokensAfter)
+		await announceUsage(sessionId, record, undefined)
 	}
 	/** The views a turn's events feed, new or retried. */
 	const observeViews = (sessionId: string, record: AcpRuntimeRecord, event: SessionEvent): void => {
@@ -5610,12 +5635,11 @@ export function createCliAcpRuntime(
 				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
 				const result = await record.session.compact(history as Message[], instructions)
 				if (!result) return { outcome: { outcome: 'nothing' } }
+				const tokensBefore = estimateHistoryTokens(history as Message[])
+				const tokensAfter = estimateHistoryTokens(result.messages)
+				await announceSummarised(sessionId, record, tokensBefore, tokensAfter)
 				return {
-					outcome: {
-						outcome: 'done',
-						tokensBefore: estimateHistoryTokens(history as Message[]),
-						tokensAfter: estimateHistoryTokens(result.messages),
-					},
+					outcome: { outcome: 'done', tokensBefore, tokensAfter },
 					history: result.messages,
 				}
 			} catch (error) {

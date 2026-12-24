@@ -88,6 +88,7 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 				instructionFiles: [],
 				mcpStatus: () => ({ connected: [], failed: [] }),
 				autoCompactReading,
+				compact: async () => ({ messages: [{ role: 'user', content: 'the summary' }] }),
 			}
 		},
 	} as unknown as AcpRuntimeDependencies
@@ -203,4 +204,18 @@ it('offers nothing and keeps a small reserve with summarising off', async () => 
 	const { report } = await open({ autoCompact: false })
 	const off = await report()
 	expect(off?.autoCompact).toEqual({ enabled: false, bufferTokens: 3_000 })
+})
+
+it('says the smaller size after a summary made by hand, before it answers', async () => {
+	const { runtime, report, notices } = await open()
+	await runtime.compactConversation?.({
+		sessionId: 'session-size',
+		cwd,
+		signal: new AbortController().signal,
+		history: [{ role: 'user', content: 'word '.repeat(40_000) }],
+	} as unknown as Parameters<NonNullable<typeof runtime.compactConversation>>[0])
+	const said = notices.at(-1) as { contextTokens: number; contextMeasuredBy: string }
+	expect(said.contextMeasuredBy).toBe('estimate')
+	expect(said.contextTokens).toBeLessThan(101_000)
+	expect((await report())?.totalTokens).toBe(said.contextTokens)
 })

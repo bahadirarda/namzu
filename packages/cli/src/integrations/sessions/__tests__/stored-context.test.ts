@@ -56,6 +56,23 @@ describe('the context a log remembers', () => {
 		})
 	})
 
+	it('takes what a summary made by hand shed from the last count', () => {
+		const got = storedContext(
+			[
+				usage({ contextTokens: 240_000, contextWindowTokens: 400_000 }),
+				rec({
+					type: 'compaction',
+					strategy: 'structured',
+					trigger: 'manual',
+					tokensBefore: 200_000,
+					tokensAfter: 18_000,
+				}),
+			],
+			[],
+		)
+		expect(got).toMatchObject({ tokens: 58_000, measuredBy: 'provider', sizeOutOfDate: true })
+	})
+
 	it('carries the out-of-date flag into what a history read hands the ring', () => {
 		const stale = storedContext(
 			[

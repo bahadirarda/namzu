@@ -142,6 +142,12 @@ const finite = (value: unknown): value is number =>
 export interface ContextTracker {
 	observe(sessionId: string, event: SessionEvent): void
 	figures(sessionId: string): ContextFigures | undefined
+	/**
+	 * A summary made between replies reports no usage: `tokens` leave the last count, which is
+	 * never taken under `atLeast`, and the size is out of date until the next one. The count stays
+	 * what measured it, so the parts it covers are not added to it a second time.
+	 */
+	shed(sessionId: string, tokens: number, atLeast: number): void
 	forget(sessionId: string): void
 }
 
@@ -191,6 +197,13 @@ export function createContextTracker(): ContextTracker {
 			}
 		},
 		figures: (sessionId) => sessions.get(sessionId),
+		shed(sessionId, tokens, atLeast) {
+			const figures = sessions.get(sessionId)
+			if (figures?.tokens === undefined || !(tokens > 0)) return
+			figures.tokens = Math.max(atLeast, figures.tokens - tokens)
+			figures.sizeOutOfDate = true
+			figures.version += 1
+		},
 		forget: (sessionId) => {
 			sessions.delete(sessionId)
 		},

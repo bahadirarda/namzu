@@ -86,7 +86,14 @@ export function storedContext(
 ): StoredContext | null {
 	const tracker = createContextTracker()
 	const key = 'stored'
-	for (const record of records) tracker.observe(key, record as unknown as SessionEvent)
+	for (const record of records) {
+		tracker.observe(key, record as unknown as SessionEvent)
+		// A summary made between replies, by hand or while idle, reports no usage of its own: the
+		// size is the last count less what it shed.
+		if (record.type !== 'compaction' || record.turnId !== undefined) continue
+		if (record.strategy !== 'fork')
+			tracker.shed(key, record.tokensBefore - record.tokensAfter, record.tokensAfter)
+	}
 	const figures = tracker.figures(key)
 	if (figures?.windowTokens && figures.windowTokens > 0 && figures.tokens !== undefined) {
 		return {
