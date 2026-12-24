@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
 	DRAFT_LIMIT,
+	composerBoxDescription,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
@@ -87,11 +88,16 @@ describe('the empty box hint', () => {
 		mac: false,
 	}
 
-	it('names the slash list in an open conversation, and only when nothing else is to be said', () => {
+	// One short invitation; what a message does is said on the send button and to screen readers
+	// (.changeset/desktop-box-and-cards.md).
+	it('names the slash list in an open conversation, a running one included', () => {
 		expect(composerPlaceholder({ ...base, slashMenu: true })).toBe('Type / for commands')
 		expect(composerPlaceholder({ ...base, slashMenu: true, running: true })).toBe(
-			'Enter sends after this reply',
+			'Type / for commands',
 		)
+		expect(
+			composerPlaceholder({ ...base, slashMenu: true, running: true, liveInputSupported: true }),
+		).toBe('Ctrl+Enter to queue')
 	})
 
 	it('keeps the plain prompts while nothing runs', () => {
@@ -118,29 +124,30 @@ describe('the empty box hint', () => {
 	})
 
 	it('does not promise a queue chord on an engine that cannot take a message mid-reply', () => {
-		const hint = composerPlaceholder({ ...base, running: true })
-		expect(hint).toBe('Enter sends after this reply')
-		expect(composerPlaceholder({ ...base, running: true, compact: true })).toBe(hint)
+		expect(composerPlaceholder({ ...base, running: true })).toBe('Ask Namzu anything')
+		expect(composerPlaceholder({ ...base, running: true, compact: true })).toBe('Send a message')
+		expect(composerBoxDescription({ ...base, running: true })).toBe('Enter sends after this reply.')
 	})
 
-	it('still points at a waiting message first', () => {
-		expect(
-			composerPlaceholder({
-				...base,
-				running: true,
-				waitingOnPerson: true,
-				liveInputSupported: true,
-			}),
-		).toBe('Waiting for you. A message here closes the request.')
+	it('offers no queue key while a request waits, and tells a screen reader what a message does', () => {
+		const waiting = { ...base, running: true, waitingOnPerson: true }
+		expect(composerPlaceholder({ ...waiting, liveInputSupported: true })).toBe('Ask Namzu anything')
+		expect(composerBoxDescription({ ...waiting, liveInputSupported: true })).toBe(
+			'A message here closes the request.',
+		)
 		// A send that cannot reach the reply is queued behind it, and the card stays: never promise it closes.
-		expect(composerPlaceholder({ ...base, running: true, waitingOnPerson: true })).toBe(
-			'Waiting for you. A message here queues; the request stays open.',
+		expect(composerBoxDescription(waiting)).toBe('A message here queues; the request stays open.')
+	})
+
+	it('says how a waiting message is taken back, only while nothing is typed', () => {
+		const queued = { ...base, running: true, liveInputSupported: true, editableQueued: true }
+		expect(composerBoxDescription(queued)).toBe('Press ↑ to edit queued messages.')
+		expect(composerBoxDescription({ ...queued, hasDraft: true })).toBeUndefined()
+		// A key the person changed is named, and one they removed is not offered.
+		expect(composerBoxDescription({ ...queued, recallKey: 'Alt+Up' })).toBe(
+			'Press Alt+Up to edit queued messages.',
 		)
-		expect(composerPlaceholder({ ...base, running: true, editableQueued: true })).toBe(
-			'Press ↑ to edit queued messages',
-		)
-		expect(
-			composerPlaceholder({ ...base, running: true, editableQueued: true, hasDraft: true }),
-		).toBe('Enter sends after this reply')
+		expect(composerBoxDescription({ ...queued, recallKey: null })).toBeUndefined()
+		expect(composerBoxDescription({ ...base, cliMode: true, running: true })).toBeUndefined()
 	})
 })
