@@ -210,7 +210,10 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 
 		// Nothing the viewer drew went to the network, and the main window's policy only gained the viewer's frame.
 		const requests = await w.app.evaluate(() => globalThis.__requests);
-		assert.deepEqual(requests.filter((url) => /^https?:/.test(url)), []);
+		// The app's own question to the package registry, which version of an engine on this computer is the
+		// newest, is not the viewer's; the harness points it at a closed local port.
+		const versionCheck = /^http:\/\/127\.0\.0\.1:9\/@(openai\/codex|anthropic-ai\/claude-code|namzu\/cli|namzu\/sdk)\/latest$/;
+		assert.deepEqual(requests.filter((url) => /^https?:/.test(url) && !versionCheck.test(url)), []);
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

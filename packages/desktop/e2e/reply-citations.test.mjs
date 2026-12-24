@@ -48,7 +48,7 @@ test("a reply shows its sources, copies with them, and holds at 900 px", { timeo
 		mkdirSync(SHOTS, { recursive: true });
 		await send(world, "when does the park open");
 		// The first reply waits for the engine to start.
-		await expect(page.getByText("The park opens at nine and tickets cost five.")).toBeVisible({ timeout: 60000 });
+		await expect(page.getByText("The park opens at nine and tickets cost five.", { exact: true })).toBeVisible({ timeout: 60000 });
 
 		const sources = page.locator("[data-reply-sources]");
 		await expect(sources).toBeVisible();
@@ -115,7 +115,7 @@ test("a reply shows its sources, copies with them, and holds at 900 px", { timeo
 		// A reply that cited nothing has no sources and no second copy button.
 		await size(world, 1280, 820);
 		await send(world, "say hello");
-		await expect(page.getByText("Hello there.")).toBeVisible({ timeout: 30000 });
+		await expect(page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: 30000 });
 		await expect(page.locator("[data-reply-sources]")).toHaveCount(1);
 		await page.locator(".message.assistant").last().hover();
 		await expect(page.getByRole("button", { name: "Copy with citations" })).toHaveCount(1);

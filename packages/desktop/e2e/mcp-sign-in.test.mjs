@@ -96,8 +96,10 @@ test("authorizes a tool server from its page and offers its tool on the next sen
 		await page.getByRole("button", { name: "Open calendar", exact: true }).click();
 		const row = page.locator(".customize-panel");
 		// The page asks the engine where the connector stands, which has to try the server first.
-		await expect(row.getByText("Needs sign-in", { exact: true })).toBeVisible({ timeout: 60_000 });
-		await expect(row.getByText("This server needs authorization.", { exact: true })).toBeVisible();
+		// Its Status row reads the state with the reason under it, in the same cell.
+		const status = row.locator("dt", { hasText: /^Status$/ }).locator("+ dd");
+		await expect(status).toHaveText("Needs sign-inThis server needs authorization.", { timeout: 60_000 });
+		await expect(status.getByText("This server needs authorization.", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Test", exact: true })).toBeVisible();
 		await row.getByRole("button", { name: "Sign in", exact: true }).click();
 		await expect(row.getByRole("button", { name: "Cancel sign-in" })).toBeVisible();

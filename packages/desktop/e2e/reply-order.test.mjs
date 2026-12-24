@@ -29,7 +29,13 @@ async function shot(w, name) {
 
 /** The conversation's messages top to bottom as "role:first words". */
 async function order(w) {
-	return (await messages(w).evaluateAll((els) => els.map((el) => `${el.getAttribute("data-message-role")}:${(el.textContent ?? "").trim().slice(0, 24)}`)));
+	return (await messages(w).evaluateAll((els) => els.map((el) => {
+		// Each message starts with a heading only a screen reader meets ("You said: ..."); it repeats
+		// the words and is taken out, so what is read here is what the message draws.
+		const drawn = el.cloneNode(true);
+		for (const heading of drawn.querySelectorAll("[data-turn-heading]")) heading.remove();
+		return `${el.getAttribute("data-message-role")}:${(drawn.textContent ?? "").trim().slice(0, 24)}`;
+	})));
 }
 
 const at = (list, text) => list.findIndex((line) => line.includes(text));
