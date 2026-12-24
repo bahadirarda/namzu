@@ -320,6 +320,18 @@ describe('continuous screen command deadline', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
+	it('compares nothing with a text that was already too long when it expired', () => {
+		const { events, result, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), delta('x'.repeat(4097))))
+		vi.advanceTimersByTime(15_000)
+		events.receive(batch(2, delta('y')))
+		events.receive(batch(3, ready(`${'x'.repeat(4097)}y`)))
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledWith('screenTextTooLong')
+		expect(issue).not.toHaveBeenCalledWith('screenMismatch')
+	})
+
 	it('preserves an unrelated answer across a packet containing only a retired completion', () => {
 		const { events, result, failed, invalidate } = fixture(vi.fn())
 		events.receive(created)
@@ -2634,7 +2646,8 @@ describe('a drag, recorded until its release', () => {
 		const { events, native, dragEnded, ids, result } = dragging()
 		events.receive(batch(1, to('start', 400, 300), drag(), begin('t'), ready(text, 't')), picture)
 		expect(ids()).toEqual([['start', 'drag@1']])
-		expect(dragEnded).toHaveBeenCalledExactlyOnceWith(1)
+		// With the run of what came after it in that packet, which the host ends with the drag.
+		expect(dragEnded).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ broken: false }))
 		expect(dragEnded.mock.invocationCallOrder[0]).toBeGreaterThan(
 			native.mock.invocationCallOrder[0],
 		)

@@ -1653,7 +1653,8 @@ describe('screen and microphone on a private panel', () => {
 		async (scenario) => {
 			const panel = setup(true)
 			const { send, event, computerLiveInput, bar } = panel
-			Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+			const show = vi.fn()
+			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
 			await pointerAndName(panel, scenario, {
 				pointer: scenario === 'no audio' ? undefined : 7,
 				name: scenario === 'different turn' ? 8 : scenario === 'no audio' ? undefined : 7,
@@ -1679,7 +1680,7 @@ describe('screen and microphone on a private panel', () => {
 							]
 						: [
 								// A move places the session's own pointer, which presses nothing.
-								scenario === 'no local size'
+								scenario === 'no local size' || scenario === 'different display'
 									? answered('location', 'skipped', 'stale_context')
 									: answered('location', 'succeeded'),
 								sent.includes('click')
@@ -1689,6 +1690,8 @@ describe('screen and microphone on a private panel', () => {
 							],
 				),
 			)
+			// No pointer is drawn from a point of a display that is no longer the shared one.
+			if (scenario === 'different display') expect(show).not.toHaveBeenCalled()
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
@@ -1854,6 +1857,12 @@ describe('screen and microphone on a private panel', () => {
 		voice.unfinished = true
 		await expect(call('voice-at-rest')).resolves.toEqual({ value: false })
 		voice.unfinished = false
+		// A reply of the conversation that still runs, and nothing else.
+		const shown = bar['panel']?.session.state as { running: boolean }
+		shown.running = true
+		await expect(call('voice-at-rest')).resolves.toEqual({ value: false })
+		shown.running = false
+		await expect(call('voice-at-rest')).resolves.toEqual({ value: true })
 		task(1)
 		await vi.advanceTimersByTimeAsync(0)
 		session.observe({ kind: 'state', sessionId: 'reserved', running: true, queued: [] })

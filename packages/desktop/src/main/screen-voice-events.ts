@@ -348,9 +348,10 @@ interface ScreenVoiceEventsOptions {
 		id: string,
 		ink?: { readonly command: Record<string, unknown>; readonly picture: LivePictureSize },
 	) => void
-	/** Something other than a move, a pause or the release came while this drag recorded, after the
-	 * native commands of the same packet were handed over. The drag is never sent. */
-	readonly dragEnded?: (drag: number) => void
+	/** Something other than a move, a pause or the release came while this drag recorded. It is told
+	 * between the native commands of its packet: after those that came before it, before those that
+	 * came after, whose `run` it gets. Nothing is dropped. */
+	readonly dragEnded?: (drag: number, run?: NativeRun) => void
 }
 
 interface ActiveCommand {
@@ -557,8 +558,8 @@ interface CommandBatch {
 	/** How each text this packet refused for a reason of its own is answered. A text with none here was
 	 * refused for the packet as a whole, and is answered by the packet's cause. */
 	refusals?: Map<string, TextSkip>
-	/** A drag this packet ended without its release. */
-	dragEnded?: number
+	/** A drag this packet ended without its release, and how many of `natives` came before that. */
+	dragEnded?: { readonly drag: number; readonly at: number }
 }
 
 // Keep enough framing to drain late fragments without retaining any text.
@@ -1174,13 +1175,15 @@ export class ScreenVoiceEvents {
 		const drag = this.dragging
 		if (!drag) return
 		this.dragging = 0
-		if (batch) batch.dragEnded = drag
+		if (batch) batch.dragEnded = { drag, at: batch.natives.length }
 		else this.options.dragEnded?.(drag)
 	}
 
-	/** After the packet's native commands, so that the host ends the drag after what came before. */
+	/** A drag ended by a packet whose native commands are not handed over still ends. */
 	private dragOver(batch: CommandBatch) {
-		if (batch.dragEnded && this.isReady()) this.options.dragEnded?.(batch.dragEnded)
+		const ended = batch.dragEnded
+		batch.dragEnded = undefined
+		if (ended && this.isReady()) this.options.dragEnded?.(ended.drag, batch.run)
 	}
 
 	/** The host dropped the drag itself: an interruption, a picture gap, Escape. */
@@ -1513,7 +1516,6 @@ export class ScreenVoiceEvents {
 		// Native commands run in order, each answered on its own. The text intents of the same
 		// packet are published below, in the same turn of the event loop.
 		this.handOver(batch)
-		this.dragOver(batch)
 		hearStops()
 		// Only a standalone ready request can affect the current sender. It
 		// cannot consume a local utterance or authorize a neighboring command.
@@ -1625,14 +1627,22 @@ export class ScreenVoiceEvents {
 	}
 
 	private handOver(batch: CommandBatch) {
-		if (!batch.natives.length || !this.isReady()) return
+		// The host ends a drag in its place: after what came before its end, before what came after.
+		const at = batch.dragEnded?.at ?? batch.natives.length
+		this.handOverNatives(batch.natives.slice(0, at), batch.run)
+		this.dragOver(batch)
+		this.handOverNatives(batch.natives.slice(at), batch.run)
+	}
+
+	private handOverNatives(natives: readonly NativeReady[], run: NativeRun) {
+		if (!natives.length || !this.isReady()) return
 		this.options.native?.(
-			batch.natives.map((native) =>
+			natives.map((native) =>
 				this.blind || this.blindBegun.delete(native.id)
 					? { ...native, blind: true as const }
 					: native,
 			),
-			batch.run,
+			run,
 		)
 	}
 
@@ -1876,6 +1886,7 @@ export class ScreenVoiceEvents {
 				active.text,
 				!!active.typing,
 				active.interrupted === true,
+				active.oversized === true,
 			)
 		// A delayed click or name may not have an ID yet. Keep it attached to
 		// the expired picture instead of interpreting it as a new utterance.
@@ -1897,6 +1908,8 @@ export class ScreenVoiceEvents {
 		text: string,
 		answeredElsewhere = false,
 		interrupted = false,
+		/** Its body had already grown past what this host takes, so none of it was kept. */
+		oversized = false,
 	) {
 		// Compare exactly the JS string's code units, even if a surrogate pair
 		// straddles a packet boundary. Do not keep the old draft in the ID map.
@@ -1908,7 +1921,8 @@ export class ScreenVoiceEvents {
 		}
 		this.seen.set(id, {
 			type,
-			length: text.length,
+			// Past what is taken, it is not compared with how it ends.
+			length: oversized ? MAX_BODY_LENGTH + 1 : text.length,
 			fragments: createHash('sha256').update(text, 'utf16le'),
 			...(answeredElsewhere ? { answeredElsewhere: true } : {}),
 			...(interrupted ? { interrupted: true } : {}),

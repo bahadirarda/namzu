@@ -1748,7 +1748,10 @@ describe('ongoing live work', () => {
 					['start', 'succeeded'],
 					['drag', 'interrupted', 'user_input'],
 				])
-				expect(statuses()[2]?.[1]).not.toBe('succeeded')
+				expect(statuses().slice(2)).toEqual([
+					['end', 'failed', 'execution_failed'],
+					['release', 'succeeded'],
+				])
 				voice.close()
 			},
 		)
@@ -1858,12 +1861,12 @@ describe('ongoing live work', () => {
 				await settle()
 				// Part of it may have run: it is never answered as one that did not, and nothing is sent again.
 				expect(statuses()[2]).toEqual(['end', 'interrupted', 'user_input'])
-				expect(
-					statuses()
-						.slice(3)
-						.map(([, status]) => status),
-				).not.toContain('failed')
-				expect(statuses().find(([id]) => id === 'after')?.[1]).not.toBe('succeeded')
+				expect(statuses().slice(3)).toEqual([
+					['release', 'succeeded'],
+					when === 'the picture stops'
+						? ['after', 'skipped', 'stale_context']
+						: ['after', 'interrupted', 'user_input'],
+				])
 				expect(kinds()).toEqual(['hold', 'move', 'release'])
 				voice.close()
 			},
@@ -1954,6 +1957,133 @@ describe('ongoing live work', () => {
 				['start', 'succeeded'],
 				['drag', 'succeeded'],
 			])
+		})
+
+		const spoken = [
+			{ op: 'begin', command_id: 'say', command_type: 'computer.text' },
+			{
+				op: 'ready',
+				command_id: 'say',
+				command: {
+					type: 'computer.text',
+					text: JSON.stringify({ kind: 'reply', text: 'Ankara.' }),
+				},
+			},
+		]
+
+		it.each([
+			['with them', false],
+			['after the drag was already under way', true],
+		])(
+			'drops nothing, and runs nothing after it, when a spoken answer and the release come %s',
+			async (_, later) => {
+				const d = dragging()
+				const { voice, send, to, drag, release, statuses, kinds, settle } = d
+				const start = [to('start', 800, 450), drag(), to('end', 1200, 450)]
+				const rest = [...spoken, release(), key('delete', 'delete')]
+				if (later) {
+					send(...start)
+					await settle()
+					send(...rest)
+				} else send(...start, ...rest)
+				await settle()
+				expect(statuses().filter(([id]) => id !== 'say')).toEqual([
+					['start', 'succeeded'],
+					['drag', 'succeeded'],
+					['end', 'succeeded'],
+					['release', 'succeeded'],
+					['delete', 'failed', 'execution_failed'],
+				])
+				expect(kinds()).toEqual(['hold', 'move', 'release'])
+				expect(voice.unfinished).toBe(false)
+				voice.close()
+			},
+		)
+
+		it.each(['a typed question is being answered', 'there is no picture of the screen'])(
+			'lifts a held button with no drop at a release while %s',
+			async (when) => {
+				const d = dragging()
+				const { voice, send, to, drag, release, statuses, kinds, settle } = d
+				send(to('start', 800, 450), drag(), to('end', 1200, 450))
+				await settle()
+				if (when === 'a typed question is being answered') {
+					const asked = voice.ask('What time is it?')
+					voice.receive({
+						type: 'input.accepted',
+						client_event_id: asked?.eventId,
+						delivery: 'inference_transport',
+					})
+					expect(voice.view?.running).toBe(true)
+				} else voice.awaitPicture()
+				expect(kinds()).toEqual(['hold', 'move'])
+				// The release comes with no picture of its own.
+				if (when === 'a typed question is being answered') send(release())
+				else voice.receive({ type: 'computer.commands', batch_seq: 2, updates: [release()] })
+				await settle()
+				expect(kinds()).toEqual(['hold', 'move', 'release'])
+				expect(statuses().at(-1)).toEqual(['release', 'interrupted', 'user_input'])
+				voice.close()
+			},
+		)
+
+		it('runs nothing planned with a button the engine let go on its own', async () => {
+			const d = dragging()
+			const { voice, send, to, drag, release, statuses, inputs, kinds, settle } = d
+			send(to('start', 800, 450), drag())
+			await settle()
+			const lease = inputs()[0]?.lease as number
+			const gone = { keys: 0, button: false, lost: 'idle' }
+			// A notice of another lease ends nothing of this one.
+			voice.heldNow(lease + 1, gone)
+			send(to('end', 1200, 450))
+			await settle()
+			expect(kinds()).toEqual(['hold', 'move'])
+			voice.heldNow(lease, gone)
+			send(release(), key('after'))
+			await settle()
+			expect(kinds()).toEqual(['hold', 'move', 'release'])
+			expect(statuses().slice(3)).toEqual([
+				['release', 'interrupted', 'user_input'],
+				['after', 'failed', 'execution_failed'],
+			])
+			voice.close()
+		})
+
+		it.each([
+			['the button', { type: 'computer.drag', button: 'left' }],
+			['a key', { type: 'computer.hold', key: 'shift' }],
+		])(
+			'does not say a press of %s was skipped when it went out as the picture stopped',
+			async (_, command) => {
+				const d = dragging()
+				const { voice, send, to, native, statuses, kinds, settle } = d
+				const press = underWay(d, 'hold')
+				if (command.type === 'computer.drag') send(to('start', 800, 450))
+				send(native('press', command))
+				await settle()
+				voice.pictureGap(session)
+				press.settle({ status: 'sent' })
+				await settle()
+				// A button that came up where it went down was a click: it is not asked for again.
+				expect(statuses().at(-1)).toEqual(['press', 'interrupted', 'user_input'])
+				// Asked for once more: the lift may have arrived before what it lifts.
+				expect(kinds().filter((kind) => kind !== 'move')).toEqual(['hold', 'release', 'release'])
+				voice.close()
+			},
+		)
+
+		it('is not at rest while an input is still going out', async () => {
+			const d = dragging()
+			const { voice, send, settle } = d
+			const press = underWay(d, 'key')
+			send(key('key'))
+			await settle()
+			expect(voice.unfinished).toBe(true)
+			press.settle({ status: 'sent' })
+			await settle()
+			expect(voice.unfinished).toBe(false)
+			voice.close()
 		})
 	})
 
@@ -3822,6 +3952,18 @@ describe('native keyboard, wheel and timing commands', () => {
 				})),
 			})
 		const send = (...commands: object[]) => packet(false, commands)
+		/** Planned on a picture taken at `at`. */
+		const sendAt = (at: number, ...commands: object[]) =>
+			voice.receive({
+				type: 'computer.commands',
+				batch_seq: ++seq,
+				updates: commands.map((command, i) => ({
+					op: 'ready',
+					command_id: `c${seq}-${i}`,
+					command,
+					input_video_capture_ntp_ms: at + 2_208_988_800_000,
+				})),
+			})
 		/** Planned on a picture taken now, as the service dates what it sends. */
 		const sendDated = (...commands: object[]) => packet(true, commands)
 		const inputs = () =>
@@ -3835,6 +3977,7 @@ describe('native keyboard, wheel and timing commands', () => {
 			results,
 			liveInput,
 			send,
+			sendAt,
 			sendDated,
 			inputs,
 			kinds,
@@ -3932,6 +4075,61 @@ describe('native keyboard, wheel and timing commands', () => {
 			expiresAt: expect.any(Number),
 		})
 		expect(results[1]).toEqual(ok('c2-0'))
+	})
+
+	it.each(['names no picture', 'was planned before the stop'])(
+		'does not send a key that %s, right after a stop',
+		async (which) => {
+			const { voice, results, kinds, send, sendAt, sendDated } = native()
+			sendDated({ type: 'computer.press', key: 'a' })
+			await vi.runAllTimersAsync()
+			const before = Date.now()
+			await vi.advanceTimersByTimeAsync(10)
+			voice.receive({ type: 'computer.input.nack' })
+			await vi.advanceTimersByTimeAsync(10)
+			if (which === 'names no picture') send({ type: 'computer.press', key: 'return' })
+			else sendAt(before, { type: 'computer.press', key: 'return' })
+			await vi.runAllTimersAsync()
+			expect(kinds()).toEqual(['key'])
+			expect(results[1]).toEqual(
+				expect.objectContaining({ commandId: 'c2-0', status: 'skipped', code: 'stale_context' }),
+			)
+		},
+	)
+
+	it('types into the search it opened, and nowhere once it may not have opened', async () => {
+		const opened = native({ reply: { status: 'sent', search: true } })
+		opened.send({ type: 'computer.hotkey', name: 'spotlight' })
+		await vi.runAllTimersAsync()
+		opened.send({ type: 'computer.type', text: 'calc' })
+		await vi.runAllTimersAsync()
+		expect(opened.inputs()[1]).toEqual(expect.objectContaining({ kind: 'text', search: true }))
+		opened.voice.close()
+
+		const unsure = native({ reply: { status: 'sent' } })
+		unsure.sendDated({ type: 'computer.press', key: 'a' })
+		await vi.runAllTimersAsync()
+		const before = Date.now()
+		await vi.advanceTimersByTimeAsync(10)
+		unsure.send({ type: 'computer.hotkey', name: 'spotlight' })
+		await vi.runAllTimersAsync()
+		unsure.sendAt(before, { type: 'computer.type', text: 'calc' })
+		await vi.runAllTimersAsync()
+		expect(unsure.kinds()).toEqual(['key', 'hotkey'])
+		expect(unsure.results.at(-1)).toEqual(
+			expect.objectContaining({ commandId: 'c3-0', status: 'skipped', code: 'stale_context' }),
+		)
+	})
+
+	it('does not type unrestricted after the search no longer had the keyboard', async () => {
+		const { voice, liveInput, send, inputs } = native({ reply: { status: 'sent', search: true } })
+		send({ type: 'computer.hotkey', name: 'spotlight' })
+		await vi.runAllTimersAsync()
+		liveInput.mockResolvedValue({ status: 'refused', cause: 'text_owner' })
+		send({ type: 'computer.type', text: 'calc' })
+		await vi.runAllTimersAsync()
+		expect(inputs().slice(1)).toEqual([expect.objectContaining({ kind: 'text', search: true })])
+		voice.close()
 	})
 
 	it('runs a release the interrupted reply had queued, and nothing else of it', async () => {
