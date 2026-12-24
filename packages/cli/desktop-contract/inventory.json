@@ -26,7 +26,8 @@
         "namzu/microsoft-sign-in",
         "namzu/browser-sign-in",
         "namzu/computer-frame-jpeg",
-        "namzu/tool-servers"
+        "namzu/tool-servers",
+        "namzu/retry-live-input"
       ],
       "clientInfoName": "namzu-desktop"
     },
