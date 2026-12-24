@@ -70,7 +70,12 @@ describe('which engines go to sleep', () => {
 describe('when memory is short', () => {
 	it('is under a twelfth free', async () => {
 		const { lowOnMemory } = await import('./engine-sleep.js')
-		expect(lowOnMemory(1 * GiB, 16 * GiB)).toBe(true)
-		expect(lowOnMemory(2 * GiB, 16 * GiB)).toBe(false)
+		expect(lowOnMemory(1 * GiB, 16 * GiB, 'linux')).toBe(true)
+		expect(lowOnMemory(2 * GiB, 16 * GiB, 'linux')).toBe(false)
+		expect(lowOnMemory(1 * GiB, 16 * GiB, 'win32')).toBe(true)
+	})
+	it('is never read from the free count of a Mac, which leaves out memory given back on demand', async () => {
+		const { lowOnMemory } = await import('./engine-sleep.js')
+		expect(lowOnMemory(0, 16 * GiB, 'darwin')).toBe(false)
 	})
 })
