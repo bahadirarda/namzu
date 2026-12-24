@@ -16,6 +16,9 @@ function deferred<T>() {
 	return { promise, resolve }
 }
 
+// A choice belongs to one installation: where it comes from, its scope, its folder and its name.
+const LEDGER = JSON.stringify(['folder', 'project', '/project/.namzu/plugins/ledger', 'ledger'])
+
 function fixture(
 	ownedPal = false,
 	extras: {
@@ -48,8 +51,11 @@ function fixture(
 			yield { kind: 'done', stopReason: 'end_turn' } as const
 		})(),
 	)
-	const createSession = vi.fn(async () => {
-		let status = 'enabled'
+	type Choices = ReadonlyMap<string, boolean>
+	const createSession = vi.fn(async (...args: unknown[]) => {
+		// As the real session does: a plugin switched off for this conversation does not start.
+		const choices = (args[2] as { pluginChoices?: Choices } | undefined)?.pluginChoices
+		let status = choices?.get(LEDGER) === false ? 'disabled' : 'enabled'
 		const plugin: CliPluginInfo = {
 			name: 'ledger',
 			version: '1.0.0',
@@ -207,7 +213,9 @@ describe('a new conversation takes the saved settings', () => {
 		const f = fixture(false, { refreshed: { config: { limits: { maxResponseTokens: 777 } } } })
 		try {
 			await f.prompt()
-			expect(f.refreshProjectContext).toHaveBeenCalledOnce()
+			// Read again as the conversation is built and as its reply starts, never from the copy
+			// the host was launched with.
+			expect(f.refreshProjectContext).toHaveBeenCalled()
 			expect(f.resolveProjectContext).not.toHaveBeenCalled()
 			expect((f.createSession.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({
 				limits: { maxResponseTokens: 777 },
@@ -574,7 +582,11 @@ describe('ACP plugin controls do not start executable sessions from a menu', () 
 			await f.runtime.selectProvider(f.sessionId, 'zen', 'replacement')
 			await f.prompt()
 			expect(f.sessions[0]?.close).toHaveBeenCalledOnce()
-			expect(f.sessions[1]?.setEnabled).toHaveBeenCalledExactlyOnceWith('ledger', false)
+			// The choice is given to the new session before any plugin starts, not applied after.
+			expect(f.createSession.mock.calls[1]?.[2]).toMatchObject({
+				pluginChoices: new Map([[LEDGER, false]]),
+			})
+			expect(f.sessions[1]?.setEnabled).not.toHaveBeenCalled()
 			expect(await f.runtime.plugins('/project', f.sessionId)).toMatchObject({
 				plugins: [{ status: 'disabled', startupEnabled: true }],
 			})
@@ -593,6 +605,7 @@ describe('ACP plugin controls do not start executable sessions from a menu', () 
 			).rejects.toThrow('Could not change')
 			await f.runtime.selectProvider(f.sessionId, 'zen', 'replacement')
 			await f.prompt()
+			expect(f.createSession.mock.calls[1]?.[2]).not.toHaveProperty('pluginChoices')
 			expect(f.sessions[1]?.setEnabled).not.toHaveBeenCalled()
 			expect(await f.runtime.plugins('/project', f.sessionId)).toMatchObject({
 				plugins: [{ status: 'enabled' }],
