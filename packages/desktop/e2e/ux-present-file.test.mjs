@@ -1,7 +1,8 @@
-// A file the agent hands over with present_file shows as a chip in the conversation, after the paragraph
-// that introduces it: a type badge, its name and size, and Show in folder / Save a copy / Open
-// through the chip's menu; pressing it opens the preview beside the conversation. The file lives in a scratch folder outside the project, which is the case the tool
-// is for. Real Electron, real CLI host, scripted model.
+// A file the agent hands over with present_file is a card at the end of the reply: its mark, a title made
+// from its name and what kind it is, with "Open" on hover and "Show in folder" and "Save a copy" in the
+// menu beside it; two or more cards that can be saved get "Save all"; pressing a card opens the preview
+// beside the conversation. The file lives in a scratch folder outside the project, which is the case the
+// tool is for. Real Electron, real CLI host, scripted model.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-present-file.test.mjs
 // Pictures: PRESENT_SHOTS=<dir> (default e2e-pictures/present-file).
 import assert from "node:assert/strict";
@@ -15,7 +16,7 @@ const SHOTS = pictureDir(process.env.PRESENT_SHOTS, resolve(repoRoot, "e2e-pictu
 mkdirSync(SHOTS, { recursive: true });
 const shot = (w, name) => picture(w.page, { path: join(SHOTS, `${name}.png`) });
 
-test("a file handed over from a scratch folder shows as a chip with its actions", { timeout: 280000 }, async () => {
+test("a file handed over from a scratch folder is a card at the end of the reply, with its actions", { timeout: 280000 }, async () => {
 	let world;
 	const scratch = (name) => join(world.root, "scratch", name);
 	world = await createWorld({
@@ -90,12 +91,15 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(2, { timeout: T });
-		await expect(cards.nth(0)).toContainText("quarterly-report.md");
-		await expect(cards.nth(0)).toContainText("MD");
-		await expect(cards.nth(0)).toContainText(/\d+(\.\d)? kB/);
-		await expect(cards.nth(1)).toContainText("numbers.csv");
-		await expect(cards.nth(1)).toContainText("CSV");
-		// No reply names them, so both chips stack after the reply's last paragraph, one a line.
+		await expect(cards.nth(0).locator(".output-file-title")).toHaveText("Quarterly report");
+		await expect(cards.nth(0).locator(".output-file-kind")).toHaveText("Document · MD");
+		await expect(cards.nth(0).getByRole("button", { name: "quarterly-report.md, Document · MD. Open beside the conversation.", exact: true })).toBeVisible();
+		await expect(cards.nth(1).locator(".output-file-title")).toHaveText("Numbers");
+		await expect(cards.nth(1).locator(".output-file-kind")).toHaveText("Spreadsheet · CSV");
+		// A card says what the file is, not how big it is.
+		for (const i of [0, 1]) assert.doesNotMatch(await cards.nth(i).innerText(), /\d+(\.\d)? kB/);
+		await expect(w.page.getByRole("button", { name: "Save all", exact: true })).toHaveCount(1);
+		// No reply names them, so both cards stack after the reply's last paragraph, one a line.
 		const stack = await w.page.evaluate(() => {
 			const chips = [...document.querySelectorAll("[data-output-chip]")].map((el) => el.getBoundingClientRect());
 			const text = [...document.querySelectorAll("p")].find((el) => el.textContent === "Both files are ready for you.")?.getBoundingClientRect();
@@ -104,13 +108,16 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		assert.equal(stack.below, true);
 		assert.equal(stack.lines, true);
 		assert.equal(await w.page.locator("[data-output-card]").count(), 0, "no big card");
-		// Show in folder and Open go through the host, for the file outside the project; the chip's menu holds them.
+		// Show in folder and Open go through the host, for the file outside the project. Open is on the card
+		// under the pointer; the menu beside it holds the other two.
 		await cards.nth(0).hover();
 		await cards.nth(0).getByRole("button", { name: "More actions for quarterly-report.md" }).click();
+		await expect(w.page.getByRole("menuitem")).toHaveText(["Show in folder", "Save a copy"]);
 		await w.page.getByRole("menuitem", { name: "Show in folder" }).click();
 		await cards.nth(0).hover();
-		await cards.nth(0).getByRole("button", { name: "More actions for quarterly-report.md" }).click();
-		await w.page.getByRole("menuitem", { name: "Open in default app", exact: true }).click();
+		const openButton = cards.nth(0).getByRole("button", { name: "Open quarterly-report.md with the app for this kind of file", exact: true });
+		await expect(openButton).toHaveText("Open");
+		await openButton.click();
 		await expect.poll(() => w.app.evaluate(() => globalThis.__opened.length), { timeout: T }).toBe(2);
 		const opened = await w.app.evaluate(() => globalThis.__opened);
 		assert.deepEqual(opened.map((entry) => entry[0]).sort(), ["folder", "open"]);
@@ -134,21 +141,21 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		});
 		console.log("column", JSON.stringify(column));
 		await shot(w, "chips-open");
-		// The reply names the file in its first paragraph: the chip follows that paragraph, and the name in
-		// the next paragraph is a link besides.
+		// The reply names the file: its card still stands at the end of the reply, and the name in the text
+		// is a link besides.
 		await send(w, "hand me the word file");
 		await expect(w.page.getByText("Tell me if anything should change.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(cards).toHaveCount(4, { timeout: T });
 		const word = w.page.locator('[data-output-chip$="ornek-dokuman.docx"]');
-		await expect(word).toContainText("DOCX");
-		await expect(word).toContainText("10.8 kB");
+		await expect(word.locator(".output-file-title")).toHaveText("Ornek dokuman");
+		await expect(word.locator(".output-file-kind")).toHaveText("Document · DOCX");
 		const order = await w.page.evaluate(() => {
 			const chip = document.querySelector('[data-output-chip$="ornek-dokuman.docx"]')?.getBoundingClientRect();
 			const paragraphs = [...document.querySelectorAll("p")].filter((el) => /Word file|Tell me if/.test(el.textContent ?? "")).map((el) => el.getBoundingClientRect());
-			return { afterFirst: chip.top >= paragraphs[0].bottom - 1, beforeSecond: chip.bottom <= paragraphs[1].top + 1 };
+			return { afterLast: chip.top >= paragraphs.at(-1).bottom - 1, paragraphs: paragraphs.length };
 		});
-		assert.deepEqual(order, { afterFirst: true, beforeSecond: true });
+		assert.deepEqual(order, { afterLast: true, paragraphs: 3 });
 		await expect(w.page.locator("p code").getByRole("button", { name: "ornek-dokuman.docx" })).toBeVisible();
 		await w.page.waitForTimeout(1500);
 		await shot(w, "chips-word-file");
@@ -157,7 +164,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		await expect(w.page.getByText("That was a folder, so nothing was shared.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(cards).toHaveCount(4);
-		// Layout audit: no chip is wider than the column, none overlaps the next, no page scroll.
+		// Layout audit: no card is wider than the column, none overlaps the next, no page scroll.
 		const audit = await w.page.evaluate(() => {
 			const rows = [...document.querySelectorAll("[data-output-chip]")].map((el) => el.getBoundingClientRect());
 			const group = document.querySelector("[data-output-chips]")?.getBoundingClientRect();
