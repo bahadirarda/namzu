@@ -164,7 +164,8 @@ it('shows "Shortening the conversation…" while a pass runs, then a done note, 
 		update: { kind: 'agent_message_chunk', text: 'Hello' },
 	})
 	expect(thread.compaction).toBeUndefined()
-	expect(livePhaseLabel(thread)).not.toContain('ompact')
+	// Nothing is named any more: the live line says "Working" by itself.
+	expect(livePhaseLabel(thread)).toBeUndefined()
 })
 
 it('clears a running compaction when the turn ends or a new prompt starts', () => {

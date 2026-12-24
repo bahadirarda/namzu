@@ -89,7 +89,8 @@ describe('the actions matrix', () => {
 		// A reply in progress does not block it (deleting stops it); other pending work does.
 		expect(find(input({ can: deletable, running: true }), 'delete')?.reason).toBeUndefined()
 		expect(find(input({ can: deletable, permissions: 1 }), 'delete')?.reason).toMatch(/approval/)
-		expect(find(input({ can: deletable, queued: 1 }), 'delete')?.reason).toMatch(/queued/)
+		// Waiting messages do not block it (.changeset/waiting-messages-survive-quit.md).
+		expect(find(input({ can: deletable, queued: 1 }), 'delete')?.reason).toBeUndefined()
 		expect(find(input({ can: deletable, backgroundRunning: 1 }), 'delete')?.reason).toMatch(
 			/background/,
 		)
@@ -183,9 +184,12 @@ describe('the actions matrix', () => {
 		)
 	})
 	it('keeps the archive rules and names the blocker', () => {
-		expect(find(input({ running: true }), 'archive')?.reason).toMatch(/Stop the reply/)
+		// A reply in progress is not a blocker: one question, then it is stopped.
+		expect(find(input({ running: true }), 'archive')?.reason).toBeUndefined()
 		expect(find(input({ permissions: 1 }), 'archive')?.reason).toMatch(/approval/)
-		expect(find(input({ queued: 2 }), 'archive')?.reason).toMatch(/queued/)
+		expect(find(input({ queued: 2 }), 'archive')?.reason).toBeUndefined()
+		// A reply in progress is stopped first, so its open approval does not block either.
+		expect(find(input({ running: true, permissions: 1 }), 'archive')?.reason).toBeUndefined()
 		expect(find(input({ backgroundRunning: 1 }), 'archive')?.reason).toMatch(/background/)
 		expect(find(input(), 'archive')?.reason).toBeUndefined()
 		expect(find(input(), 'archive')?.label).toBe('Archive')
@@ -201,9 +205,12 @@ describe('the actions matrix', () => {
 		expect(ids(input({ can: openIn, hasProjectPath: false }))).not.toContain('open-in')
 		expect(ids(input({ can: openIn, isPal: true }))).not.toContain('open-in')
 		expect(ids(input({ can: openIn }))).toEqual(
-			expect.arrayContaining(['open-in', 'open-file-manager', 'open-terminal']),
+			expect.arrayContaining(['open-in', 'open-file-manager']),
 		)
 		expect(ids(input({ can: openIn }))).not.toContain('open-editor')
+		// A terminal is offered only where one opens (.changeset/open-documents-in-their-app.md).
+		expect(ids(input({ can: openIn }))).not.toContain('open-terminal')
+		expect(ids(input({ can: { ...openIn, openTerminal: true } }))).toContain('open-terminal')
 	})
 	it('names the editor the host will use', () => {
 		const result = find(
