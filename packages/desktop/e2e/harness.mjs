@@ -377,6 +377,37 @@ export async function addExistingFolder(world, path, { trust = true } = {}) {
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
 }
 
+/**
+ * The same as `addExistingFolder`, the way the app offers it now that the sidebar has one + beside
+ * Projects (it opens the New project form): the sidebar's Search, then "Add project: use an existing
+ * folder". The chooser returns `path`; `trust: false` leaves the "Trust this folder?" question alone,
+ * for a folder that raises its notice instead of asking.
+ */
+export async function addFolderFromSearch(world, path, { trust = true } = {}) {
+	const { page } = world;
+	await world.app.evaluate((_e, folder) => {
+		globalThis.__e2eDialog.open = [folder];
+	}, path);
+	await page.locator("[data-sidebar-search]").click();
+	await page.getByRole("option", { name: /^Add project: use an existing folder/ }).click();
+	if (!trust) return;
+	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
+	await expect(consent).toBeVisible({ timeout: 30000 });
+	await consent.getByRole("button", { name: "Trust this folder" }).click();
+}
+
+/**
+ * A new conversation in the project just opened, on its home screen: the greeting or the project's
+ * heading over the box, and the project picker under it. `openProject` leaves the project's own chat
+ * on screen, which has neither.
+ */
+export async function openProjectHome(world) {
+	await openProject(world);
+	await world.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+	await expect(world.page.locator("[data-composer-home]")).toBeVisible({ timeout: 60000 });
+	await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: 60000 });
+}
+
 export async function send(world, text) {
 	const box = world.page.getByRole("textbox", { name: "Message Namzu" });
 	await box.fill(text);
