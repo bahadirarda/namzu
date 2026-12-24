@@ -125,7 +125,9 @@ describe('/resume on a parked turn', () => {
 	it('resumes it under the operator’s plan mode, read live', async () => {
 		const harness = render(<App ctx={ctx} />)
 		mounted.push(harness)
-		await until(() => (harness.lastFrame() ?? '').includes('Type a message'), 'the composer')
+		// The composer is drawn before the session is, and a mode key pressed without a session
+		// does nothing: wait for the footer to name the session's model.
+		await until(() => (harness.lastFrame() ?? '').includes('a-model'), 'the session')
 		await tick(60)
 
 		// prompt → accept-edits → plan
