@@ -1,13 +1,19 @@
 ---
 '@namzu/cli': patch
+'@namzu/desktop': patch
 ---
 
-A reply that is continued has what a new reply has, and no wider permission than it was begun with:
+**In the terminal, a paused reply that you continued (Enter, `/resume` or an automatic try) never asked you anything.** In the default permission mode, edits and commands that need your approval ran without it, and a question from the model got no answer. A continued reply now asks like any other reply.
 
-- `namzu drain` continues a reply under the permission mode it was running under, not in auto mode. A plan reply stays read-only and a strict one runs only what your rules allow. Replies recorded before this keep the old behaviour.
-- A scheduled run continued in the terminal has the job's tools only, and the terminal leaves a reply the scheduler is still working on to it. Opening in plan mode no longer answers or declines a waiting run, and plan mode refuses its change without asking first.
-- Where a turn's tools leave out `web_search`, the model service's own web search is no longer used either, in new replies too.
-- Pressing Enter after a pause goes on from the saved step, also after file, task-list and background tools. A paused reply under a spend limit can be continued.
-- The reply keeps its token target and response size limit, and a Pal keeps its reasoning and Stop-hook limits. The "Worked for" line no longer counts the time Namzu was closed.
-- Messages queued behind a paused reply run once it has continued, also when the first try to continue failed.
-- In the desktop app, Retry goes on with the model Auto chose, is still offered with the same approval settings after the engine restarts, gives the conversation its title, and does not repeat a notice about finished background work.
+A continued reply now has what a new reply has, and keeps what it was begun with, in the terminal, the desktop app, headless runs and scheduled runs:
+
+- Your effort, fast mode and hypermode apply, messages you type while it runs reach it, and background commands, monitors and workflows are offered. A long standalone `sleep` is refused.
+- It keeps its time, spend, token and response size limits, its auto-continue and Stop-hook limits, a Pal's reasoning limit and the text hooks added. Your `turn_start`, `user_prompt_submit` and `subagent_start` hooks are not run again when a paused reply is continued. Changed project instructions are read.
+- A message delivered during the reply, and a tool call waiting for approval, stay in the history.
+- In the terminal, the plan and a "Worked for" line for the whole reply are printed at its end.
+- Enter after a pause goes on from the saved step, also after file, task-list and background tools. A paused reply under a spend limit can be continued. Messages queued behind it run once it has continued, also if the first try failed.
+- `namzu drain` continues a reply under the permission mode and tool list it was running with, not in auto mode. Replies recorded before this upgrade are still continued as before.
+- A scheduled run continued in a terminal keeps the job's rules, mode and tools, also through further pauses and for its agents, and follows a permission change made while it runs. A terminal leaves a reply the scheduler is still working on to the scheduler. Opening a conversation in plan mode no longer answers or declines a waiting run.
+- In the desktop app, Retry keeps the model Auto chose and a narrowed tool set, and is still offered after a restart. It updates usage, context and the title, and does not repeat a notice about finished background work.
+
+A reply whose tools leave out `web_search` no longer uses the model service's own web search. This applies to new replies too.

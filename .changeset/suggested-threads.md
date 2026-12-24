@@ -8,4 +8,4 @@
 
 A project conversation can now suggest threads without starting them: the suggestion shows with a Start button on each, and one to start them all. Pressing sends your go as an ordinary message.
 
-`@namzu/sdk` adds a `thread_suggestions` member to `ToolFacts`, sent over ACP and admitted by `admitToolFacts`. Code that switches over every `ToolFacts` kind needs a case for it. The CLI adds the read-only `suggest_threads` tool for project conversations of such applications.
+`@namzu/sdk` adds a `thread_suggestions` member to `ToolFacts`, sent over ACP and admitted by `admitToolFacts`. The CLI adds the read-only `suggest_threads` tool for project conversations of such applications.

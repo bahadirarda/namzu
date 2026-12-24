@@ -2,4 +2,4 @@
 '@namzu/cli': patch
 ---
 
-`/restore` names each checkpoint by what you typed. A continued reply was listed under Namzu's own note to the model, and a message with an `@` file under the file's text.
+`/restore` names a checkpoint by what you typed also when your message had an `@` file. It was listed under the file's text.

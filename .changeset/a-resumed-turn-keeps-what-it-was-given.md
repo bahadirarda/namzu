@@ -1,14 +1,22 @@
 ---
-'@namzu/sdk': minor
-'@namzu/cli': patch
+'@namzu/sdk': major
 ---
 
-A turn that is resumed, or that carries on a reply that was cut off, keeps what it had:
+**What breaks:** a reply that is already under way no longer runs the once-per-message plugin hooks again.
 
-- Input guardrails see a message queued for the turn also when an approved tool call is waiting, and a failed read of the project instructions leaves the message queued and the call unrun.
-- Time spent on a request that failed counts towards the time limit, a model without a price no longer stops a resumed turn under a cost limit, and the auto-continue and Stop-hook limits are not started again.
-- A finished worker's result delivered before the provider paused the reply is still there after the resume.
-- Stored attachments of a queued message and the text hooks added earlier reach the model.
-- Resuming after a tool call no longer records a shortening of the conversation that did not happen.
+- `turn_start` no longer runs on a resumed turn.
+- `user_prompt_submit` and `subagent_start` no longer run on a resumed turn, or on a new turn whose only new message is a runtime reminder. Before, they could be handed an empty or runtime-written prompt. What they added the first time is recorded and given to the continued turn. A message queued during a pause is still submitted.
 
-A turn now records the approval policy it was begun under, as an ignorable `turn_approval_policy_recorded` record, exported as `TurnApprovalPolicyRecordedRecordSchema`. `TurnRecorder.trailingTurnContext` is new, `TurnRecorder.awaitRestored` also accepts `undefined`, and logs without the record read as before.
+**What to do:** do not rely on these hooks to run on every resume. Do such work in your host before you call `query()` with `resumeFromCheckpoint`. There is no setting for the old behaviour. A turn paused by an earlier release runs `user_prompt_submit` once more, with the words it began with.
+
+`lastPromptText` now skips project instruction messages and the runtime's own reminders, so it returns what a person asked.
+
+A turn that is resumed, or that goes on from a cut reply, now keeps what it had:
+
+- Changed project instructions are read and input guardrails see them. Guardrails also see a queued message when an approved tool call is waiting, and a turn they refuse no longer leaves its approval pending.
+- A queued message whose turn cannot start stays queued, and its stored attachments reach the model.
+- Time spent, failed requests included, and the auto-continue and Stop-hook limits carry over.
+- A title or summary request to a model without a price no longer stops it under a cost limit.
+- A pause after a completion check or a nudge resumes with the answer and the request. A finished worker's result delivered before the pause is still there. Resuming after a tool call no longer records a shortening that did not happen.
+
+New: the session log gains two ignorable records, `turn_hook_context_recorded` and `turn_approval_policy_recorded` (`TurnHookContextRecordedRecordSchema`, `TurnApprovalPolicyRecordedRecordSchema`). `TurnRecorder.awaitRestored` and `trailingTurnContext`, `CheckpointManager.carryElapsed`, `SessionTokenBudget.uncostedDescendantTokens` and `hookContext` on a turn's begin draft are new too. Logs without the records read as before.
