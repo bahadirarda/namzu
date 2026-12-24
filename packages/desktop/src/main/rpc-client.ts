@@ -47,7 +47,10 @@ function stopContext(
 		...(typeof retries === 'number' ? { stopRetries: retries } : {}),
 	}
 }
-/** Reads that only look at background work: they neither count as use nor wake a sleeping engine's owner. */
+/**
+ * Reads that only look: they do not count as use. They still start a sleeping engine, like any
+ * request, so a caller that repeats one asks `isSleeping` first.
+ */
 const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 	'namzu/jobs/list',
 	'namzu/workflows/list',

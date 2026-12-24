@@ -10834,8 +10834,9 @@ export class Operator {
 					8_000,
 				)
 				if (!Array.isArray(jobs) || jobs.some((job) => job?.status === 'running')) return false
+				let reply: { runs?: unknown } | undefined
 				if (client.supportsWorkflows()) {
-					const reply = (await client.request(
+					reply = (await client.request(
 						'namzu/workflows/list',
 						{ sessionId: session.runtimeSessionId },
 						8_000,
@@ -10846,6 +10847,8 @@ export class Operator {
 					)
 						return false
 				}
+				// What the tasks list shows while the engine sleeps: nothing in it is still running.
+				this.workflowReadings.set(session, workflowJobRows(reply))
 			} catch {
 				return false
 			}
@@ -16581,9 +16584,14 @@ export class Operator {
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId)) return
 		await this.readTasksSnapshot(session, true)
 	}
+	/** The workflow runs of each conversation at its last read, for while its engine sleeps. */
+	private readonly workflowReadings = new WeakMap<Conversation, unknown[]>()
 	async jobs(sessionId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (session.projection.messages.length === 0 && !session.running) return []
+		// Read every few seconds while the list is on screen: no reason to start a sleeping engine.
+		// Only workflow runs are saved: a command and its output go with the engine that ran it.
+		if (session.client.isSleeping?.()) return this.workflowReadings.get(session) ?? []
 		const rows = jobRows(
 			await session.client.request('namzu/jobs/list', {
 				sessionId: session.runtimeSessionId,
@@ -16594,7 +16602,9 @@ export class Operator {
 		const runs = await session.client
 			.request('namzu/workflows/list', { sessionId: session.runtimeSessionId })
 			.catch(() => undefined)
-		return [...rows, ...workflowJobRows(runs)]
+		const workflows = workflowJobRows(runs)
+		this.workflowReadings.set(session, workflows)
+		return [...rows, ...workflows]
 	}
 	/**
 	 * Where a conversation's window goes, from the engine that serves it. Null when the engine has
