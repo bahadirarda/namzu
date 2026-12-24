@@ -100,7 +100,8 @@ or boxes in place of letters. Say what you checked.
 
 One sentence naming the file as a link, then the page count, what you checked,
 and anything you could not do and why. In Desktop, hand the finished file over
-with `present_file` (load it with `search_tools` if it is not in your list).
+with `present_file` where you have it (load it with `search_tools` if it is not
+in your list).
 
 ## Never
 
