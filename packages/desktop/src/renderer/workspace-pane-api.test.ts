@@ -358,6 +358,22 @@ describe('pane write admission', () => {
 		expect(older.api.undoPreview).toBeUndefined()
 	})
 
+	it('answers a draft read asked after a save with the words that save carried', async () => {
+		let stored = ''
+		const controller = createWorkspacePaneApi(
+			bridge({
+				saveDraft: async (_owner, value) => {
+					stored = value
+				},
+				draft: async () => stored,
+			}),
+			{ owns: () => true, blocked: () => false },
+		)
+		const saving = controller.api.saveDraft('owned', 'carried words')
+		expect(await controller.api.draft('owned')).toBe('carried words')
+		await saving
+	})
+
 	it('copies a frozen context bridge and blocks another pane without mutating the original API', async () => {
 		const saveDraft = vi.fn<DesktopApi['saveDraft']>().mockResolvedValue(undefined)
 		const original = Object.freeze(bridge({ saveDraft }))

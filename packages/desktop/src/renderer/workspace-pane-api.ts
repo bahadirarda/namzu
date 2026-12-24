@@ -198,6 +198,12 @@ export function createWorkspacePaneApi(
 	// its non-configurable methods would violate JavaScript's Proxy invariants.
 	const api: DesktopApi = {
 		...base,
+		// A save waits its turn before it is sent, so a read sent at once would reach the host
+		// first and answer with the words from before it.
+		draft: (owner) => {
+			const read = () => base.draft(owner)
+			return ownerWrites.get(owner)?.then(read, read) ?? read()
+		},
 		...(localSpeechConfigure
 			? {
 					localSpeechConfigure: (settings) => {
