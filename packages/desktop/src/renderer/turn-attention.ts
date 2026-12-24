@@ -1,6 +1,9 @@
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
-import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
+import {
+	type ToolTranscriptPresentation,
+	toolTranscriptPresentation,
+} from './tool-transcript-presentation.js'
 
 /**
  * The bad news a finished piece of work holds, counted from what its rows say: a command that
@@ -18,6 +21,83 @@ export interface AttentionFlag {
 	/** `error` for work that failed; `warn` for work that was refused. */
 	tone: 'error' | 'warn'
 	text: string
+}
+
+type Tool = ThreadState['tools'][string]
+
+/** The path a call was about, from what it asked for first: the same words for the try that failed and the one that worked. */
+function targetPath(tool: Tool, presentation: ToolTranscriptPresentation): string | undefined {
+	const call = tool.callView
+	if (call?.kind === 'diff' && call.path) return call.path
+	const asked = call?.kind === 'generic' ? call.facts : undefined
+	for (const facts of [asked, tool.facts]) {
+		if (facts?.kind === 'read' || facts?.kind === 'write' || facts?.kind === 'edit') {
+			if (facts.path) return facts.path
+		} else if (facts?.kind === 'failure' && facts.subject) return facts.subject
+	}
+	return presentation.file?.path
+}
+
+/**
+ * What one action was, so that a later try of it can be known as the same: a command by its whole
+ * text, anything else by its tool and what it acted on. Nothing to tell it by means nothing later
+ * can stand for it.
+ */
+function actionKey(tool: Tool, presentation: ToolTranscriptPresentation): string | undefined {
+	if (presentation.kind === 'command') {
+		const asked = tool.callView?.kind === 'generic' ? tool.callView.facts : undefined
+		const command = [
+			tool.facts?.kind === 'command' ? tool.facts.command : undefined,
+			asked?.kind === 'command' ? asked.command : undefined,
+			tool.view.kind === 'terminal' ? tool.view.command : undefined,
+			tool.callView?.kind === 'terminal' ? tool.callView.command : undefined,
+		].find((text) => text?.trim())
+		return command ? JSON.stringify(['command', command.trim()]) : undefined
+	}
+	const target =
+		targetPath(tool, presentation) ??
+		(tool.callView?.kind === 'generic' ? tool.callView.label.trim() || undefined : undefined)
+	return target ? JSON.stringify([tool.title, target]) : undefined
+}
+
+/** Where each action of a turn last worked, read once for one state of the conversation. */
+const workedAt = new WeakMap<ThreadState, Map<number, Map<string, number>>>()
+
+function lastSuccesses(thread: ThreadState, turn: number): Map<string, number> {
+	let turns = workedAt.get(thread)
+	if (!turns) {
+		turns = new Map()
+		workedAt.set(thread, turns)
+	}
+	let found = turns.get(turn)
+	if (found) return found
+	found = new Map()
+	for (const [at, entry] of thread.timeline.entries()) {
+		if (entry.kind !== 'tool' || entry.turn !== turn) continue
+		const tool = thread.tools[entry.id]
+		if (tool?.status !== 'completed') continue
+		const presentation = toolTranscriptPresentation(thread, entry.id)
+		if (presentation?.state !== 'completed') continue
+		const key = actionKey(tool, presentation)
+		if (key) found.set(key, at)
+	}
+	turns.set(turn, found)
+	return found
+}
+
+/** A failure the same turn went on to get right: the same action, later, completed. */
+function recovered(
+	thread: ThreadState,
+	entry: Extract<TimelineEntry, { kind: 'tool' }>,
+	tool: Tool,
+	presentation: ToolTranscriptPresentation,
+): boolean {
+	const key = actionKey(tool, presentation)
+	if (!key) return false
+	const worked = lastSuccesses(thread, entry.turn).get(key)
+	if (worked === undefined) return false
+	const at = thread.timeline.findIndex((other) => other.kind === 'tool' && other.id === entry.id)
+	return at >= 0 && worked > at
 }
 
 export function turnAttention(
@@ -49,6 +129,8 @@ export function turnAttention(
 		}
 		const presentation = toolTranscriptPresentation(thread, entry.id)
 		if (presentation?.state !== 'failed') continue
+		// Its row still says it failed; the line of the finished work does not.
+		if (recovered(thread, entry, tool, presentation)) continue
 		if (presentation.kind === 'command') failedCommands += 1
 		// The plan's own bookkeeping and a tool being loaded have no row to look for.
 		else if (!isTaskEntry(thread, entry) && !isToolLoadEntry(thread, entry)) failedActions += 1
