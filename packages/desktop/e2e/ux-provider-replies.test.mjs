@@ -163,7 +163,9 @@ headlineFlow(
 	}, { "x-request-id": "req_9f8e7e" }),
 	// The service asked for more than a minute and a half (the scripted 429 asks for five minutes), so the
 	// line names the time to try again instead of saying to give it a minute (and the day, when that is tomorrow).
-	/^OpenAI asked Namzu to slow down\. Try again (on [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} )?at \d{1,2}:\d{2}(\s?[AP]M)?\.$/,
+	new RegExp(
+		`^${PROVIDER_NAME} asked Namzu to slow down\\. Try again (on [A-Z][a-z]{2}, [A-Z][a-z]{2} \\d{1,2} )?at \\d{1,2}:\\d{2}(\\s?[AP]M)?\\.$`,
+	),
 	["Retry"],
 	new RegExp(
 		`${PROVIDER_NAME}: rate limited by the provider\\nStatus: 429 · Provider said: “Rate limit reached for gpt-5 on requests per min. Limit: 3, Used: 3” · Type: rate_limit_error · Code: rate_limit_exceeded\\nRequest ID: req_9f8e7e`,
