@@ -133,7 +133,12 @@ import {
 	ownAppNamesWith,
 } from './brand.js'
 import { BringBack } from './bring-back.js'
-import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import {
+	AGENT_PERSISTENT_PARTITION,
+	BrowserPaneHost,
+	pageUserAgent,
+	partitionOf,
+} from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
@@ -540,6 +545,8 @@ if (!app.requestSingleInstanceLock()) {
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('ai.namzu.desktop')
+// Set before the first session, so every page, frame and worker reads the same identity.
+app.userAgentFallback = pageUserAgent(app.userAgentFallback)
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.

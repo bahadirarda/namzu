@@ -151,6 +151,20 @@ function tabUrl(tab: Tab): string {
 	return tab.restored?.url ?? tab.view.webContents.getURL()
 }
 
+/**
+ * The identity pages are given: the engine's own, without the names of the app and of the shell it
+ * is built on, which some sites refuse to sign a person in to. The Chromium version stays as it is.
+ * The app sets it as its default before any session exists: an override on a session does not
+ * reach shared workers, service workers or frames of another site. The client hints name only
+ * Chromium already.
+ */
+export function pageUserAgent(userAgent: string): string {
+	return userAgent.replace(
+		/(\(KHTML, like Gecko\)).*?(\sChrome\/\S+).*?(\sSafari\/\S+).*$/,
+		'$1$2$3',
+	)
+}
+
 interface Browser {
 	tabs: Tab[]
 	personActive?: string

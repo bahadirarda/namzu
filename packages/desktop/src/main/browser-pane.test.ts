@@ -2,7 +2,12 @@ import type { BrowserWindow, Input, Session, WebContentsView } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
 import { browserTabsKey } from '../shared/state-registry.js'
-import { type BrowserPaneDeps, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import {
+	type BrowserPaneDeps,
+	BrowserPaneHost,
+	pageUserAgent,
+	partitionOf,
+} from './browser-pane.js'
 
 type Before = (
 	details: { url: string; webContentsId?: number },
@@ -386,4 +391,13 @@ it('forwards only pane focus chords from the attached guest', () => {
 		expect(pane.forward).toHaveBeenLastCalledWith(expect.stringContaining(action))
 	}
 	expect(pane.forward).toHaveBeenCalledTimes(3)
+})
+
+it('gives a page the engine’s identity without the app’s name or the shell’s', () => {
+	const agent =
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Some Brand/1.2.3 Chrome/152.0.1.2 Electron/44.9.1 Safari/537.36'
+	const expected =
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.1.2 Safari/537.36'
+	expect(pageUserAgent(agent)).toBe(expected)
+	expect(pageUserAgent(expected)).toBe(expected)
 })
