@@ -84,6 +84,16 @@ async function ask(w, text) {
 	await box.fill(text);
 	await w.page.getByRole("button", { name: "Send message" }).click();
 }
+/**
+ * The Session pane, shown. It may already be: the panel the project's own chat opens stays beside the
+ * next conversation, and pressing its button then would close it.
+ */
+async function showSession(w) {
+	const toggle = w.page.getByTestId("session-panel-toggle");
+	await expect(toggle).toBeVisible({ timeout: T });
+	if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+	await expect(toggle).toHaveAttribute("aria-pressed", "true");
+}
 async function conversationId(w) {
 	return w.page.evaluate(async () => {
 		const project = (await window.namzu.projects())[0];
@@ -143,17 +153,17 @@ flow(
 
 		await only(async () => {
 			assert.equal(await w.page.locator("[data-output-chip]").count(), 0, "a page is not drawn as a chip");
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(1, { timeout: T });
 			await expect(w.page.locator("[data-output-row]").first()).toContainText("index.html");
 
 			// The host's own note of what Desktop shows reached the model, once, in its environment facts.
 			const first = w.model.requests.find((request) => !JSON.stringify(request.messages).includes("Resolve a conversation-history"));
 			const system = JSON.stringify(first.messages);
-			assert.match(system, /Desktop shows the \.html page you write in its Browser pane, and the \.md and image files you write in its Files pane/);
+			assert.match(system, /When your reply ends, Desktop may open an \.html page or picture you wrote in its Browser pane, and a PDF in its Files pane: to show a page or document, write the file and name it\./);
 			assert.match(system, /Start a server only when the project has its own dev or start script/);
 			assert.doesNotMatch(system, /file: address/);
-			assert.equal((system.match(/Desktop shows the/g) ?? []).length, 1, "said once");
+			assert.equal((system.match(/Desktop may open/g) ?? []).length, 1, "said once");
 
 			// The conversation is named by the model: the sidebar row and the header say it.
 			await expect(w.page.getByText(TITLE, { exact: true }).first()).toBeVisible({ timeout: T });
@@ -212,7 +222,7 @@ flow(
 );
 
 flow(
-	"a document the turn writes is shown formatted",
+	"a document the turn writes does not open by itself, and opens formatted from the outputs",
 	{
 		title: "Menu document",
 		rules: [
@@ -230,10 +240,14 @@ flow(
 		await openProjectHome(w);
 		await ask(w, "write a short menu document for the coffee shop");
 		await acceptUntil(w, /I wrote docs\/menu\.md/);
-		if (after) await expect(w.page.locator('[data-output-preview="markdown"]')).toBeVisible({ timeout: T });
-		else await new Promise((resolve) => setTimeout(resolve, 1500));
+		// The reply has ended (its foot is drawn), which is when a file would open by itself.
+		await expect(w.page.getByRole("button", { name: "Copy message" }).first()).toBeAttached({ timeout: T });
 		await shot(w, "document");
 		await only(async () => {
+			await expect(w.page.locator("[data-output-preview]")).toHaveCount(0);
+			await expect(w.page.getByRole("region", { name: "Files", exact: true })).toHaveCount(0);
+			await showSession(w);
+			await w.page.locator('[data-output-row$="docs/menu.md"]').click();
 			const doc = w.page.locator('[data-output-preview="markdown"]');
 			await expect(doc.getByRole("heading", { name: "Menu" })).toBeVisible();
 			await expect(doc.locator("li")).toHaveCount(3);
@@ -275,7 +289,7 @@ flow(
 		await only(async () => {
 			// A script does not open by itself; its row in the Session pane's outputs opens it in the Files pane.
 			await expect(w.page.locator('[data-output-preview]')).toHaveCount(0);
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await w.page.locator('[data-output-row$="tools/count.js"]').click();
 			const code = w.page.getByRole("region", { name: "Files", exact: true }).locator(".file-source");
 			await expect(code).toBeVisible({ timeout: T });
@@ -363,7 +377,7 @@ flow(
 			await w.page.locator('[data-pane-button="changes"]').click();
 			await expect(w.page.locator('[data-pane="changes"]')).toBeVisible({ timeout: T });
 			// Both files are outputs: the Session pane lists them.
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(2);
 		});
 	},
