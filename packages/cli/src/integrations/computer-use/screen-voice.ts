@@ -214,7 +214,7 @@ export function readEarlierSessions(value: unknown): readonly EarlierSessions[] 
 
 /** The one input that lets a replacing session go on with work the loss cut off. */
 export const screenResumeBrief =
-	'Go on silently with the unfinished tasks from the new picture. Earlier actions may already have taken effect: check their effects before repeating one, and use only positions from the current picture.'
+	'You take over from a session that was cut off. Look at the screen as it is now and finish what is still open, without announcing it. A step tried before the cut can have worked: leave out every step whose result you already see, and aim only at what this screen shows.'
 
 /** Added to the instructions of a session that replaces a lost one. `direct` is Full access, which asks
  * nothing. */

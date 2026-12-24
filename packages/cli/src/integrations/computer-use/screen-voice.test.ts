@@ -39,9 +39,8 @@ describe('what a live session is told of work under way', () => {
 	})
 
 	it('goes on silently with unfinished tasks, checking what already happened', () => {
-		expect(screenResumeBrief).toBe(
-			'Go on silently with the unfinished tasks from the new picture. Earlier actions may already have taken effect: check their effects before repeating one, and use only positions from the current picture.',
-		)
+		expect(screenResumeBrief).toContain('finish what is still open, without announcing it')
+		expect(screenResumeBrief).toContain('leave out every step whose result you already see')
 	})
 
 	it('says that the person stopped the work, or that none shows', () => {
