@@ -1045,6 +1045,8 @@ export class ScreenVoice {
 		if (
 			!this.events.idle ||
 			this.queuedNative.size ||
+			// Words going out alone: what is left of them, a Return included, has not been sent.
+			this.nativeRunning ||
 			this.button ||
 			this.pendingBoundary ||
 			this.heldSkips.length

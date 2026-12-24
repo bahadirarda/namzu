@@ -4429,6 +4429,29 @@ describe('native keyboard, wheel and timing commands', () => {
 			},
 		])
 		expect(liveInput).not.toHaveBeenCalled()
+		expect(link.settle.mock.calls).toEqual(settled ? [[3]] : [])
+	})
+
+	it('ends a text that is going out alone when the person types words', async () => {
+		const sent: (() => void)[] = []
+		const { voice, host, results, liveInput, send } = native()
+		host.liveInput.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					sent.push(() => resolve({ status: 'sent' }))
+				}),
+		)
+		send({ type: 'computer.text', text: `${'a'.repeat(400)}\n` })
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(liveInput).toHaveBeenCalledTimes(1)
+		expect(voice.type('stop, not that')).toBeDefined()
+		for (const resolve of sent) resolve()
+		await vi.runAllTimersAsync()
+		// Nothing of the rest goes out, the Return least of all.
+		expect(liveInput).toHaveBeenCalledTimes(1)
+		expect(results.map(({ status, code }) => [status, code])).toEqual([
+			['interrupted', 'user_input'],
+		])
 	})
 
 	it('holds a modifier down, sends the key with it, lets go, and answers every command', async () => {
