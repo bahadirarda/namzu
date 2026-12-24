@@ -1236,8 +1236,8 @@ function historyWork(
 					record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
 			)
 	let presentationBytes = 0
-	// Counted apart, so the arguments of a call never cost another row its result.
-	let inputBytes = 0
+	// What a connected server's tools were asked, given room after every row has its own.
+	const inputs: { view: HistoryToolView; input: Readonly<Record<string, unknown>> }[] = []
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
 	const receipts: HistoryToolView[] = []
@@ -1319,17 +1319,12 @@ function historyWork(
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
-		let input = toolInputForDisplay(call.name, call.input)
-		if (input) {
-			const size = Buffer.byteLength(JSON.stringify(input))
-			if (inputBytes + size > 64 * 1024) input = undefined
-			else inputBytes += size
-		}
+		const input = toolInputForDisplay(call.name, call.input)
 		const asked =
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
 				: undefined
-		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push({
+		const view: HistoryToolView = {
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -1337,7 +1332,6 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
-			...(input ? { input } : {}),
 			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
@@ -1352,7 +1346,16 @@ function historyWork(
 			...(latest.type !== 'tool_completed' || recordedAt(latest) === undefined
 				? {}
 				: { endedAt: recordedAt(latest) }),
-		})
+		}
+		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push(view)
+		if (input) inputs.push({ view, input })
+	}
+	// The same room as the presentations, so the arguments never cost a row its result.
+	for (const { view, input } of inputs) {
+		const size = Buffer.byteLength(JSON.stringify(input))
+		if (presentationBytes + size > 128 * 1024) continue
+		presentationBytes += size
+		view.input = input
 	}
 	const hostedCalls = new Map<
 		string,

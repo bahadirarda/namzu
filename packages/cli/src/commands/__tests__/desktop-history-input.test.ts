@@ -110,3 +110,53 @@ it('keeps what a connected server’s tool was asked, and nothing for another to
 		await f.close()
 	}
 })
+
+it('gives the arguments only the room every row’s own details leave', async () => {
+	const f = await fixture()
+	try {
+		const text = 'word '.repeat(4_000)
+		await drainQuery({
+			provider: new MockLLMProvider({
+				turns: [
+					{
+						toolCalls: Array.from({ length: 9 }, (_, index) => ({
+							id: `call_${index}`,
+							name: 'mcp__docs__page',
+							args: { query: `page ${index}`, text },
+						})),
+					},
+					{ text: 'Read.' },
+				],
+			}),
+			toolsets: [toolset('fixture', [connector('mcp__docs__page')])],
+			resumeHandler: async () => ({ action: 'approve_tools' }),
+			sessionLog: f.log,
+			agentId: 'reader',
+			agentName: 'Reader',
+			messages: [{ role: 'user', content: 'Read the pages.' }],
+			workingDirectory: cwd,
+			turnConfig: { model: 'mock', tokenBudget: 500_000, timeoutMs: 5_000, maxIterations: 4 },
+			projectId: f.state.projectId,
+			sessionId: f.sessionId,
+			topicId: f.state.topicId,
+			tenantId: f.state.tenantId,
+		})
+		const tools = (await f.history()).work?.tools ?? []
+		expect(tools).toHaveLength(9)
+		// Each is about 16 KiB, so not all nine fit in 128 KiB; no row loses its own details.
+		const carried = tools.filter((tool) => tool.input)
+		expect(carried.length).toBeGreaterThan(0)
+		expect(carried.length).toBeLessThan(9)
+		const bytes = tools.reduce(
+			(sum, tool) =>
+				sum +
+				Buffer.byteLength(JSON.stringify(tool.presentation ?? '')) +
+				(tool.input ? Buffer.byteLength(JSON.stringify(tool.input)) : 0),
+			0,
+		)
+		expect(bytes).toBeLessThanOrEqual(128 * 1024 + 1024)
+		expect(tools.every((tool) => !tool.detailUnavailable)).toBe(true)
+	} finally {
+		await f.close()
+	}
+})
