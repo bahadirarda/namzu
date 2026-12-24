@@ -30,7 +30,7 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await openProject(world);
 		await send(world, "shortcut exercise");
 		// The first turn starts the engine, which takes as long as the machine needs: wait for the reply itself.
-		await expect(world.page.getByText("Ready for shortcut exercise.")).toBeVisible({ timeout: 60000 });
+		await expect(world.page.getByText("Ready for shortcut exercise.", { exact: true })).toBeVisible({ timeout: 60000 });
 		const page = world.page;
 		await keyboard(page);
 		await bind(page, "Toggle Files pane", "Control+F9", "Ctrl+F9");

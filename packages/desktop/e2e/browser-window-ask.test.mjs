@@ -104,8 +104,8 @@ const clicks = (w) =>
 		: [];
 const questionCard = (w) =>
 	w.page.getByRole("region", { name: "A question about a browser window" });
-// Every computer action is a "Permission to act" card first (Accept is the person's, the scripted model never answers
-// it). Accept those until `target` shows. The browser is asked about once: Desktop's own per-application card is
+// Every computer action is a "Permission to act" card first (the yes is the person's, the scripted model never answers
+// it). Allow those until `target` shows. The browser is asked about once: Desktop's own per-application card is
 // never drawn for the acting step, and the cards that name Brave are recorded in w.braveCards so a test can count them.
 // Looking is free for the browser card: the first look at the window (the script's screenshot) raises Desktop's ordinary
 // app card, and only the click is asked in the browser's words.
@@ -143,7 +143,7 @@ async function acceptUntil(w, target) {
 						.click();
 				else if (await act.count())
 					await act
-						.getByRole("button", { name: "Accept", exact: true })
+						.getByRole("button", { name: /^Allow( once)?$/ })
 						.click();
 				return false;
 			},
@@ -179,7 +179,7 @@ flow(
 			}),
 		).toBeVisible();
 		await expect(
-			questionCard(w).getByRole("button", { name: "Not now" }),
+			questionCard(w).getByRole("button", { name: "Deny", exact: true }),
 		).toBeVisible();
 		await expect(
 			questionCard(w).getByRole("button", { name: "Allow once" }),
@@ -206,7 +206,7 @@ flow(
 );
 
 flow(
-	"Not now keeps the window look-only and the click never happens",
+	"Deny keeps the window look-only and the click never happens",
 	undefined,
 	async (w) => {
 		await send(
@@ -215,7 +215,7 @@ flow(
 		);
 		await acceptUntil(w, questionCard(w));
 		assert.deepEqual(braveCards(w), [LOOK_CARD, BROWSER_CARD], "the look's app card, then one browser card");
-		await questionCard(w).getByRole("button", { name: "Not now" }).click();
+		await questionCard(w).getByRole("button", { name: "Deny", exact: true }).click();
 		await acceptUntil(w, finished(w));
 		assert.deepEqual(clicks(w), [], "no click reached the browser");
 		await settled(w);
@@ -245,9 +245,13 @@ flow("act clicks with no question", "act", async (w) => {
 
 for (const fallback of ["yes", "no"]) {
 	flow(`computer use details show the backend (fallback ${fallback})`, "look", async (w) => {
+		// The project's own chat has the threads panel in this place; a conversation beside it has the details.
+		await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+		await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0);
 		await send(w, "Inspect computer use");
 		await acceptUntil(w, finished(w));
-		await w.page.getByRole("button", { name: "Session", exact: true }).click();
+		// The project chat opened the side panel, and it stays open into this conversation as its details.
+		await expect(w.page.getByRole("button", { name: "Session", exact: true })).toHaveAttribute("aria-pressed", "true");
 		const backend = fallback === "yes" ? "powershell 5.1" : "cua-driver 0.73.1";
 		await expect(w.page.getByText(backend, { exact: true })).toBeVisible();
 		const notice = w.page.getByTestId("computer-backend-fallback");

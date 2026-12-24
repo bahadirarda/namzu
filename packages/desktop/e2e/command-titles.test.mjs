@@ -41,7 +41,7 @@ function flow(name, options, body) {
 }
 
 const card = (w) => w.page.getByRole('region', { name: 'Permission to act' })
-const accept = (w) => card(w).getByRole('button', { name: 'Accept', exact: true })
+const accept = (w) => card(w).getByRole('button', { name: 'Allow once', exact: true })
 
 flow(
 	'a running command is titled in the present tense and a finished one in the past',
@@ -90,7 +90,7 @@ flow(
 	},
 	async (w) => {
 		await send(w, 'Please check the project')
-		await expect(w.page.getByText('All four ran.')).toBeVisible({ timeout: T })
+		await expect(w.page.getByText('All four ran.', { exact: true })).toBeVisible({ timeout: T })
 		const turn = w.page.locator('.turn-activity').first()
 		await turn.locator('.activity-trigger').first().click()
 		for (const title of [
