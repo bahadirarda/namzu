@@ -457,7 +457,10 @@ it('draws a pause a tool asked for with what to do, no checkpoint id and no raw 
 it('draws a finished ! command as a level dot and a sentence, not a tick or a bang line', async () => {
 	const screen = await boot()
 	try {
-		await submit(screen, '!echo hello')
+		// Typed, not pasted: a pasted line that starts with `!` is sent as text.
+		screen.press('!')
+		await screen.waitForRender()
+		await submit(screen, 'echo hello')
 		await until(screen, () => text(screen).includes('echo hello finished (exit 0)'))
 		const shown = text(screen)
 		expect(shown).toContain('● echo hello finished (exit 0)')
