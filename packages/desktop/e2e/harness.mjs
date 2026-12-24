@@ -113,6 +113,8 @@ export async function createWorld(opts = {}) {
 		noCli: opts.noCli === true,
 		pageNeverLoads: opts.pageNeverLoads === true,
 		firstRun: opts.firstRun,
+		/** A CommonJS file loaded into the app's main process before the app's own code. */
+		mainPreload: opts.mainPreload,
 	};
 	await opts.seed?.(world);
 	return world;
@@ -170,7 +172,7 @@ export async function launch(world) {
 	const app = await _electron.launch(
 		quietLaunch({
 			executablePath: require("electron"),
-			args: [appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
+			args: [...(world.mainPreload ? ["-r", world.mainPreload] : []), appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
 			env,
 		}),
 	);
