@@ -191,7 +191,10 @@ export function buildPageMenu(params: PageMenuParams, options: PageMenuOptions):
 
 	const link = params.linkURL
 	if (link) {
-		const entries = [item('Open link in new tab', () => options.openInTab(link))]
+		// A mail or script link has no page to put in a tab.
+		const entries = /^(https?|file):/i.test(link)
+			? [item('Open link in new tab', () => options.openInTab(link))]
+			: []
 		if (openOutside && plainWebAddress(link))
 			entries.push(item('Open link in default browser', () => openOutside(link)))
 		if (copyText) entries.push(item('Copy link address', () => copyText(link)))

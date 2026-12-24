@@ -193,6 +193,14 @@ describe('buildPageMenu', () => {
 		expect(labels(items)).not.toContain('Open link in default browser')
 	})
 
+	it('opens no tab for a link that names no page', () => {
+		for (const linkURL of ['mailto:person@example.test', 'javascript:void(0)']) {
+			const items = buildPageMenu({ ...page, linkURL }, options())
+			expect(labels(items)).not.toContain('Open link in new tab')
+			expect(labels(items)).toContain('Copy link address')
+		}
+	})
+
 	it('has the edit lines and the spelling of a field', () => {
 		const chosen = options()
 		const items = buildPageMenu(

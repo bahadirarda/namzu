@@ -1111,6 +1111,8 @@ export class BrowserPaneHost {
 				const front = this.browser(sessionId).active
 				const opened = this.create(sessionId, url, space)
 				if (!opened) return
+				// A link to a file leaves nothing to show: the tab goes once the file is dealt with.
+				opened.awaitsPage = true
 				// Behind the page being read, as a browser opens a link from its menu.
 				this.browser(sessionId).active = front
 				this.emit(sessionId)
@@ -1119,7 +1121,20 @@ export class BrowserPaneHost {
 			...(this.deps.copyText ? { copyText: this.deps.copyText } : {}),
 			contents,
 		})
-		if (items.length) this.deps.popupMenu?.(items)
+		if (!items.length) return
+		this.deps.popupMenu?.(
+			items.map((item) =>
+				'type' in item
+					? item
+					: {
+							...item,
+							// The menu can outlast its page, as when a popup closes under it.
+							click: () => {
+								if (!contents.isDestroyed()) item.click()
+							},
+						},
+			),
+		)
 	}
 
 	/** A picture of the page as the person sees it, saved where they say. */
