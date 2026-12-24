@@ -583,14 +583,34 @@ describe('a continued turn keeps what it was started with', () => {
 		expect(resumed().permissionMode).toBe('accept-edits')
 	})
 
-	it('does not take up a mode the settings now refuse', async () => {
+	it('runs only preapproved calls when the settings now refuse its mode', async () => {
 		ranUnder('classify')
 		const { ctx } = contextCapturing()
 		;(ctx.config as { permissionSettings?: unknown }).permissionSettings = {
 			disableAutoMode: true,
 		}
 		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
+		expect(resumed().permissionMode).toBe('strict')
+	})
+
+	it("keeps the drain's own mode for a turn recorded before modes were saved", async () => {
+		const { ctx } = contextCapturing()
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
 		expect(resumed()).not.toHaveProperty('permissionMode')
+	})
+
+	it('does not continue another turn with the tool list it read', async () => {
+		// One turn when the list is read; another by the time the pass looks.
+		spies.activeTurn.mockResolvedValueOnce({
+			turnId: 'turn_earlier',
+			state: 'interrupted',
+			paused: false,
+		})
+		const { ctx, errors } = contextCapturing()
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(1)
+		expect(resumeDurable).not.toHaveBeenCalled()
+		expect(errors.join(' ')).toContain('run namzu drain again')
+		expect(spies.releaseSession).toHaveBeenCalledTimes(1)
 	})
 
 	it('has no more tools than the turn was started with', async () => {
@@ -647,11 +667,14 @@ describe('what the pass reports', () => {
 	})
 
 	it('surfaces a refusal from the log rather than reporting an empty pass', async () => {
-		spies.activeTurn.mockRejectedValue(new Error('Session log chain is broken at seq 4'))
+		// Once: the first read alone failing must stop the pass, or the turn is continued without
+		// the tool list that read was for.
+		spies.activeTurn.mockRejectedValueOnce(new Error('Session log chain is broken at seq 4'))
 		const { ctx, errors } = contextCapturing()
 		// "Nothing was parked" and "this log cannot be read" are opposite facts.
 		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(1)
 		expect(errors.join(' ')).toContain('chain is broken')
+		expect(resumeDurable).not.toHaveBeenCalled()
 	})
 
 	it('reports a lease it could not hand back', async () => {
