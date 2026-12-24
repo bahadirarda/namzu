@@ -127,7 +127,9 @@ function launch(
 	const work = join(root, 'work')
 	mkdirSync(join(home, '.namzu'), { recursive: true })
 	mkdirSync(work)
-	if (config) writeFileSync(join(work, 'namzu.config.json'), JSON.stringify(config(root)))
+	// The person's own settings file (JSON is YAML): a hook in the folder's files would wait for
+	// their approval instead of running.
+	if (config) writeFileSync(join(home, '.namzu', 'config.yaml'), JSON.stringify(config(root)))
 	const child = spawn(
 		process.execPath,
 		[
