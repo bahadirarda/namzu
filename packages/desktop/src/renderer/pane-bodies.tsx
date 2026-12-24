@@ -452,11 +452,14 @@ function Downloads({
 						<span className="browser-download-words" title={words}>
 							{words}
 						</span>
+						{/* Said once, when the file is done or has failed; progress is not read out. */}
+						<output className="sr-only">{running ? '' : words}</output>
 						{download.state === 'done' && (
 							<Button
 								type="button"
 								size="xs"
 								variant="outline"
+								aria-label={`Show ${download.name} in folder`}
 								onClick={() => act?.({ kind: 'download', id: download.id, action: 'show' })}
 							>
 								Show in folder
@@ -466,7 +469,9 @@ function Downloads({
 							type="button"
 							size="icon-xs"
 							variant="ghost-muted"
-							aria-label={label}
+							aria-label={
+								running ? `Stop downloading ${download.name}` : `Remove ${download.name} from list`
+							}
 							title={label}
 							onClick={() =>
 								act?.({ kind: 'download', id: download.id, action: running ? 'stop' : 'remove' })

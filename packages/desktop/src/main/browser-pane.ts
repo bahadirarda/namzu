@@ -640,8 +640,16 @@ export class BrowserPaneHost {
 			if (path) download.view.name = basename(path)
 			return path
 		}
-		item.on('updated', () => {
+		item.on('updated', (_event, state) => {
 			chosen()
+			// A broken transfer is reported here and never finishes by itself, and nothing resumes it.
+			if (state === 'interrupted') {
+				if (download.view.state !== 'progressing') return
+				download.view.state = 'failed'
+				item.cancel()
+				this.emit(sessionId)
+				return
+			}
 			download.view.received = item.getReceivedBytes()
 			download.view.total = item.getTotalBytes()
 			this.emit(sessionId)
@@ -654,7 +662,8 @@ export class BrowserPaneHost {
 			const path = chosen()
 			const browser = this.browsers.get(sessionId)
 			if (!browser) return
-			if (state === 'cancelled') {
+			// A broken one is called off above and keeps the line that says it failed.
+			if (state === 'cancelled' && download.view.state !== 'failed') {
 				browser.downloads = browser.downloads?.filter((entry) => entry !== download)
 			} else if (state === 'completed') {
 				download.path = path
@@ -663,6 +672,7 @@ export class BrowserPaneHost {
 				if (dirname(path) === folder) download.view.inDownloads = true
 				saving.finished?.(path)
 			} else download.view.state = 'failed'
+			this.trimDownloads(browser, download)
 			this.emit(sessionId)
 		})
 		return true
@@ -670,15 +680,26 @@ export class BrowserPaneHost {
 
 	private addDownload(sessionId: string, download: Download): Download {
 		const browser = this.browser(sessionId)
-		const downloads = [...(browser.downloads ?? []), download]
+		browser.downloads = [...(browser.downloads ?? []), download]
+		this.trimDownloads(browser, download)
+		this.emit(sessionId)
+		return download
+	}
+
+	/**
+	 * Takes the oldest finished lines past the limit, never the one that just changed. A file still
+	 * coming keeps its line, so the list can be longer for a while.
+	 */
+	private trimDownloads(browser: Browser, latest: Download): void {
+		const downloads = [...(browser.downloads ?? [])]
 		while (downloads.length > MAX_DOWNLOADS) {
-			const finished = downloads.findIndex((entry) => entry.view.state !== 'progressing')
+			const finished = downloads.findIndex(
+				(entry) => entry !== latest && entry.view.state !== 'progressing',
+			)
 			if (finished < 0) break
 			downloads.splice(finished, 1)
 		}
 		browser.downloads = downloads
-		this.emit(sessionId)
-		return download
 	}
 
 	private actOnDownload(sessionId: string, id: string, action: 'stop' | 'show' | 'remove'): void {

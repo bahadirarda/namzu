@@ -612,6 +612,42 @@ describe('a file a page offers', () => {
 		expect(shown()).toBeUndefined()
 	})
 
+	it('says a transfer that broke has failed, and calls it off', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		pane.downloads.get(partition)?.(
+			{ preventDefault: vi.fn() },
+			file.item,
+			pane.views[0]?.webContents,
+		)
+		file.says('updated', 'interrupted')
+		expect(file.item.cancel).toHaveBeenCalledTimes(1)
+		file.says('done', 'cancelled')
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toMatchObject([
+			{ name: 'report.pdf', state: 'failed' },
+		])
+	})
+
+	it('keeps five lines once more files than that have finished', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const files = [1, 2, 3, 4, 5, 6, 7].map((number) => fakeDownload(`${number}.zip`))
+		for (const file of files)
+			pane.downloads.get(partition)?.(
+				{ preventDefault: vi.fn() },
+				file.item,
+				pane.views[0]?.webContents,
+			)
+		const names = () =>
+			pane.host.handle('a', { kind: 'state' }).downloads?.map((download) => download.name)
+		expect(names()).toHaveLength(7)
+		for (const file of files) file.says('done', 'completed')
+		expect(names()).toEqual(['3.zip', '4.zip', '5.zip', '6.zip', '7.zip'])
+	})
+
 	it('leaves no line when the person calls the save off', () => {
 		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
 		pane.host.handle('a', { kind: 'new' })

@@ -254,8 +254,12 @@
 	width: 12px;
 	height: 12px;
 }
+/* Many files at once scroll here, so the page under the list keeps its room. */
 .browser-downloads {
-	flex: none;
+	flex: 0 1 auto;
+	min-height: 0;
+	max-height: 10.5rem;
+	overflow-y: auto;
 	margin: 0;
 	padding: 0;
 	list-style: none;
