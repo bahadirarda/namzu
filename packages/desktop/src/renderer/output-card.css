@@ -21,7 +21,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
-	cursor: pointer;
 }
 .output-group-more:hover,
 .output-group-more:focus-visible {
@@ -65,7 +64,7 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: default;
 }
 div.output-card-main {
 	cursor: default;
@@ -170,7 +169,6 @@ div.output-card-main {
 	border-radius: var(--radius-chip);
 	background: none;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .output-card-action svg {
 	width: 16px;
@@ -272,7 +270,7 @@ div.output-card-main {
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: default;
 }
 span.output-chip-main {
 	cursor: default;
@@ -318,7 +316,6 @@ span.output-chip-main {
 	border-radius: var(--radius-chip);
 	background: none;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	opacity: 0;
 }
 .output-chip-more svg {

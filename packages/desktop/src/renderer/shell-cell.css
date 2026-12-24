@@ -37,7 +37,6 @@
 	border: 0;
 	color: var(--muted-foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .shell-cell-more:hover,
 .shell-cell-more:focus-visible {
@@ -78,11 +77,27 @@
 	opacity: 1;
 }
 
-/* A command step opened as input and output: the command box, the exit code line, the output. */
+/* A command step opened as input and output is one box: the command, a hairline, then how it ended,
+   what it printed and the words under it. */
 .shell-cell[data-structured] {
 	display: grid;
-	gap: 6px;
 	margin-top: 4px;
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--code-background);
+	color: var(--code-foreground);
+}
+.shell-cell[data-structured] > .command-input {
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+.shell-cell[data-structured] > .command-input + :not([data-empty]) {
+	border-top: 1px solid var(--border);
+}
+.shell-cell[data-structured] .shell-cell-foot {
+	padding: 4px 12px 8px;
 }
 .command-input {
 	position: relative;
@@ -142,6 +157,9 @@
 .shell-cell[data-structured] {
 	position: relative;
 }
+.shell-cell[data-structured] .shell-cell-output {
+	padding: 0 12px 8px;
+}
 .shell-cell-plain {
 	display: contents;
 }
@@ -155,6 +173,7 @@
 	justify-content: space-between;
 	gap: 8px;
 	min-height: 24px;
+	padding: 4px 4px 0 12px;
 }
 .command-output-head .command-exit {
 	min-width: 0;

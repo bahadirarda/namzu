@@ -167,7 +167,7 @@ export function ThreadCard({
 							aria-current={active ? 'page' : undefined}
 							onClick={onClick}
 							className={cn(
-								'group/sidebar-row sidebar-conversation-button relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-hidden select-none focus-visible:bg-(--focus-tint)!',
+								'group/sidebar-row sidebar-conversation-button relative w-full overflow-hidden rounded-md text-left outline-hidden select-none focus-visible:bg-(--focus-tint)!',
 								active
 									? 'bg-sidebar-row-active text-sidebar-foreground'
 									: 'bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover',

@@ -136,13 +136,11 @@ export function PalChatTranscript({
 	const slow = useSlowReply(thread, !past)
 	const indicator = liveIndicator(thread, { slow, now, provider: providerName, stopping })
 	const status = palChatStatus(thread, { now, provider: providerName })
-	// The dots say that the Pal is at work; only a wait, a pause or a named cause is written out.
+	// The dots say that the Pal is at work, and one word beside them says at what, before the time.
 	const busy = sending || status === 'Typing…' || status === 'Working…'
 	// A retry's countdown changes every second: it is seen, and a screen reader hears the wait once.
 	const counting = !busy && thread.providerWait !== undefined
 	const words = busy ? indicator.words : status
-	// The word for an open thought, after the time, beside the dots.
-	const thought = busy ? indicator.tail : undefined
 	const total = sending ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
 	const elapsed =
 		busy && indicator.clock && total !== undefined && total >= SHOWN_ELAPSED_MS
@@ -292,23 +290,12 @@ export function PalChatTranscript({
 							<span />
 						</span>
 					)}
-					{busy && (
-						<span className="sr-only">
-							{words ??
-								thought ??
-								(threadPhase(thread) === 'responding' ? status : indicator.spoken)}
-						</span>
-					)}
+					{busy && <span className="sr-only">{words}</span>}
 					{counting && <span className="sr-only">{indicator.spoken}</span>}
 					{words && <span aria-hidden={busy || counting ? true : undefined}>{words}</span>}
 					{elapsed && (
 						<span className="pal-chat-elapsed" aria-hidden="true">
-							{words ? `· ${elapsed}` : elapsed}
-						</span>
-					)}
-					{thought && (
-						<span className="pal-chat-thought" aria-hidden="true">
-							{elapsed ? `· ${thought}` : thought}
+							· {elapsed}
 						</span>
 					)}
 				</output>

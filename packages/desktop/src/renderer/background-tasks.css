@@ -41,7 +41,6 @@
 	border: 0;
 	border-radius: var(--control-radius);
 	background: transparent;
-	cursor: pointer;
 }
 .tasks-heading-button:hover {
 	background: var(--accent);

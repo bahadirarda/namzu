@@ -20,7 +20,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .project-threads-tabs button:hover {
 	color: var(--foreground);
@@ -99,7 +98,6 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
 }
 .thread-row-main:hover {
 	background: var(--accent);
@@ -227,7 +225,6 @@
 	background: none;
 	color: inherit;
 	font: inherit;
-	cursor: pointer;
 }
 .project-threads-resolved svg {
 	width: 12px;
@@ -254,7 +251,7 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: default;
 }
 .context-card:hover {
 	background: var(--accent);

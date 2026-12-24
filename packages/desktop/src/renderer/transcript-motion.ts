@@ -9,6 +9,7 @@ import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
+	declinedPhrase,
 	elapsedLabel,
 	runActionOf,
 	thoughtLabel,
@@ -91,11 +92,10 @@ export const SLOW_REPLY = 'Still waiting for a reply'
 export const STEP_DWELL_MS = 2_000
 
 export interface LiveIndicator {
-	/** Something is under way; separate from the words, which are often none. */
+	/** Something is under way. */
 	present: boolean
+	/** What is going on, in one word or phrase, said before the time. Unset only with nothing under way. */
 	words?: string
-	/** A thought is open: one word, said after the time and never in place of a named cause. */
-	tail?: typeof THINKING
 	mark: 'running' | 'waiting'
 	clock: boolean
 	/** What a screen reader hears. */
@@ -111,9 +111,9 @@ const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, 
 
 /**
  * The one place the live status is decided: the mark, the clock and the words of the work header,
- * of the row under the conversation and of the other chats. Words are for a named cause, and stand
- * before the time; an open thought is one word after it. Nothing is guessed for a model that
- * reports no thinking.
+ * of the row under the conversation and of the other chats. There is always one word or phrase and
+ * then the time: a named cause or the running step, else "Thinking" while a thought is open, else
+ * "Working". No thought is guessed for a model that reports no thinking.
  */
 export function liveIndicator(
 	thread: ThreadState,
@@ -134,20 +134,21 @@ export function liveIndicator(
 	const sending = sendingSince(thread) !== undefined
 	if (phase === 'idle' && !sending) return nothing
 	const quiet = sending ? 'Sending' : 'Working'
-	const say = (words: string | undefined, rest: Partial<LiveIndicator> = {}): LiveIndicator => ({
+	const say = (words: string, rest: Partial<LiveIndicator> = {}): LiveIndicator => ({
 		present: true,
-		...(words ? { words } : {}),
+		words,
 		mark: 'running',
 		clock: true,
-		spoken: words ?? quiet,
+		spoken: words,
 		...rest,
 	})
 	const still = { mark: 'waiting', clock: false } as const
 	const { step, slow } = input
 	const thinking = phase === 'thinking'
-	if (sending) return say(slow ? SLOW_REPLY : undefined)
+	if (sending) return say(slow ? SLOW_REPLY : quiet)
 	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
-	if (thread.activity?.phase === 'computer-paused') return say(engineActivityLabel(thread), still)
+	if (thread.activity?.phase === 'computer-paused')
+		return say(engineActivityLabel(thread) ?? quiet, still)
 	if (thread.compaction) return say(compactionText(thread.compaction))
 	if (thread.providerWait) {
 		const name = input.provider ?? 'the provider'
@@ -155,7 +156,7 @@ export function liveIndicator(
 			spoken: providerWaitAnnouncement(thread.providerWait, name),
 		})
 	}
-	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread))
+	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread) ?? quiet)
 	// An agent whose call has returned works on beside the reply: its own row names it, not this
 	// line, whose words would otherwise change with every short thought of the reply.
 	if (step && !step.detached)
@@ -163,8 +164,7 @@ export function liveIndicator(
 	if (slow && phase === 'working') return say(SLOW_REPLY)
 	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
 	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
-	if (thinking && !stopping) return say(undefined, { tail: THINKING, spoken: THINKING })
-	return say(undefined)
+	return say(thinking && !stopping ? THINKING : quiet)
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
@@ -457,7 +457,7 @@ export function turnActivityLabel(thread: ThreadState, turn: number): string {
 const entriesOf = (thread: ThreadState, turn: number): TimelineEntry[] =>
 	thread.timeline.filter((entry) => entry.turn === turn)
 
-/** How many actions a turn took: its tool calls, not the plan's own bookkeeping. */
+/** How many actions a turn took: its tool calls, not the plan's own bookkeeping or the declined ones. */
 export function turnStepCount(
 	thread: ThreadState,
 	turn: number,
@@ -469,10 +469,18 @@ export function turnStepCount(
 			entry.kind === 'tool' &&
 			!isTaskEntry(thread, entry) &&
 			!isToolLoadEntry(thread, entry) &&
-			!isDecisionEntry(thread, entry)
+			!isDecisionEntry(thread, entry) &&
+			!isDeclinedByPerson(thread, entry)
 		)
 			steps++
 	return steps
+}
+
+/** Whether the person said No to this call. A refusal by a rule carries its reason and is not one. */
+function isDeclinedByPerson(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind !== 'tool') return false
+	const presentation = toolTranscriptPresentation(thread, entry.id)
+	return presentation?.state === 'declined' && presentation.reason === undefined
 }
 
 function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
@@ -481,11 +489,14 @@ function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
 	return Boolean(tool && isDecisionTool(tool))
 }
 
-/** The actions among `entries` in the words of a group of steps; a refused one only when asked for. */
+/**
+ * The actions among `entries` in the words of a group of steps. A declined one is named as declined;
+ * one a rule refused is left to the line's "not allowed" flag, unless `refused` asks for it too.
+ */
 function sentenceOf(
 	thread: ThreadState,
 	entries: readonly TimelineEntry[],
-	declined = false,
+	refused = false,
 ): string {
 	const actions = entries.flatMap((entry) => {
 		if (entry.kind !== 'tool' || isTaskEntry(thread, entry) || isToolLoadEntry(thread, entry))
@@ -493,7 +504,9 @@ function sentenceOf(
 		// A question or a plan has its own row outside the work; the sentence does not count it.
 		if (isDecisionEntry(thread, entry)) return []
 		const presentation = toolTranscriptPresentation(thread, entry.id)
-		if (!presentation || (!declined && presentation.state === 'declined')) return []
+		if (!presentation) return []
+		if (!refused && presentation.state === 'declined' && presentation.reason !== undefined)
+			return []
 		return [runActionOf(presentation)]
 	})
 	return actions.length ? actionRunLabel(actions, false) : ''
@@ -551,6 +564,7 @@ export function foldParts(
 		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
 	if (completed) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
+		// A declined one did not happen either: the sentence says it was declined.
 		const text = sentenceOf(thread, entries)
 		if (text) {
 			const milliseconds = turnDurationMs(thread, turn)
@@ -573,10 +587,15 @@ export function foldParts(
 	}
 	const label = turnActivityLabel(thread, turn)
 	const steps = turnStepCount(thread, turn, entries)
-	if (steps === 0) return { text: label, sentence: false }
-	const count = `${steps} ${steps === 1 ? 'step' : 'steps'}`
+	const declined = entries.filter((entry) => isDeclinedByPerson(thread, entry)).length
+	const count = steps ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : ''
+	const counted = !count
+		? label
+		: label.startsWith('Worked for ')
+			? `${label}, ${count}`
+			: `${label} · ${count}`
 	return {
-		text: label.startsWith('Worked for ') ? `${label}, ${count}` : `${label} · ${count}`,
+		text: declined ? `${counted}, ${declinedPhrase(declined)}` : counted,
 		sentence: false,
 	}
 }

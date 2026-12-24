@@ -74,7 +74,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	line-height: 28px;
-	cursor: pointer;
 	transition: color 150ms var(--motion-ease);
 }
 .schedule-tab:hover,
@@ -103,7 +102,6 @@
 	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .schedule-icon-button svg {
@@ -193,7 +191,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .schedule-tile {
 	display: grid;
@@ -337,7 +334,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	white-space: nowrap;
-	cursor: pointer;
 }
 .schedule-run svg {
 	width: 13px;
@@ -360,7 +356,6 @@
 	border: 0;
 	border-radius: var(--radius-pill);
 	background: var(--sidebar-row-active);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .schedule-switch::after {
@@ -398,7 +393,6 @@
 	background: transparent;
 	color: var(--muted-foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .schedule-foot-note button:hover,
 .schedule-link:hover {
@@ -474,7 +468,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .schedule-template:hover {
 	background: var(--sidebar-row-hover);
@@ -537,7 +530,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .schedule-primary:disabled {
 	opacity: 0.5;
@@ -567,7 +559,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .schedule-back:hover {
 	color: var(--foreground);
@@ -849,7 +840,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-interface);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .schedule-project-filter svg {

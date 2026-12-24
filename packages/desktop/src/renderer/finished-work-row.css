@@ -51,7 +51,6 @@
 	background: none;
 	color: var(--foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .row-action:hover {
 	text-decoration: underline;

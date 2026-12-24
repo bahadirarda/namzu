@@ -80,7 +80,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .extension-list-row:hover {
 	background: var(--sidebar-row-hover, color-mix(in srgb, var(--foreground) 5%, transparent));

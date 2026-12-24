@@ -45,7 +45,7 @@
 	background: none;
 	color: var(--muted-foreground);
 	font: inherit;
-	cursor: pointer;
+	cursor: default;
 }
 .extension-page-strip-links button:hover,
 .extension-page-info:hover {

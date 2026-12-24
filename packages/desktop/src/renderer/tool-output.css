@@ -74,7 +74,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .tool-output-more:hover {
 	color: var(--foreground);

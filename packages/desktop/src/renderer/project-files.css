@@ -178,7 +178,6 @@ h3.context-card-title {
 	font: inherit;
 	font-size: var(--text-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .pf-row-main:focus-visible {
 	background-color: var(--focus-tint);

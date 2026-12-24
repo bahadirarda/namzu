@@ -93,10 +93,6 @@
 .pal-chat-elapsed {
 	font-variant-numeric: tabular-nums;
 }
-/* The word for an open thought belongs to the time before it: one space apart, not a gap. */
-.pal-chat-elapsed + .pal-chat-thought {
-	margin-inline-start: -4px;
-}
 .pal-chat-notice {
 	margin: 0;
 	padding: 6px 14px;

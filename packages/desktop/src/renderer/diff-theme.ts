@@ -188,7 +188,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"])[data-expand-index]
   [data-unmodified-lines] {
-  cursor: pointer;
+  cursor: default;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"])
@@ -230,7 +230,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
     [data-expand-button]
   )
   [data-separator-content] {
-  cursor: pointer;
+  cursor: default;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"]):has(

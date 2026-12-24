@@ -50,9 +50,6 @@
 	line-height: var(--leading-caption);
 	white-space: nowrap;
 }
-.local-speech-toggle {
-	cursor: pointer;
-}
 .local-speech-toggle input {
 	flex: none;
 	cursor: inherit;

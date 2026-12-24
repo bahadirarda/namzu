@@ -221,6 +221,11 @@ function categoryPhrase(
 	return live ? counted(count, doing, doingMany) : counted(count, done, doneMany)
 }
 
+/** The words for actions the person said No to. */
+export function declinedPhrase(count: number): string {
+	return count === 1 ? 'declined an action' : `declined ${count} actions`
+}
+
 /**
  * The summary of a run of consecutive actions: counted, in the order each kind first appears.
  * "Edited a file, ran 2 commands"; while the run is live, "Editing a file, running 2 commands".
@@ -305,7 +310,7 @@ export function actionRunLabel(
 		]
 	}
 	// A folded run must not read as all done when some of it failed.
-	if (declined) phrases.push(declined === 1 ? 'declined an action' : `declined ${declined} actions`)
+	if (declined) phrases.push(declinedPhrase(declined))
 	if (skipped) phrases.push(skipped === 1 ? 'skipped an action' : `skipped ${skipped} actions`)
 	// The count is the header's own (`turnAttention`), so a label and a header never disagree.
 	if (failures)
@@ -324,11 +329,11 @@ export function actionRunLabel(
 export const openRunLimit = 5
 
 /**
- * Whether a run is open before the person chooses: while it works, while it is short, or when a
- * command in it failed or an action was refused, so the output and the reason are in view.
+ * Whether a run is open before the person chooses: while it works, while it is short, or when an
+ * action was refused, so the reason is in view.
  */
-export function runDefaultOpen(live: boolean, actions: number, badNews = false): boolean {
-	return live || badNews || actions <= openRunLimit
+export function runDefaultOpen(live: boolean, actions: number, refused = false): boolean {
+	return live || refused || actions <= openRunLimit
 }
 
 /** Which kind names the icon of a run's summary row: an edit wins, else the most common kind. */

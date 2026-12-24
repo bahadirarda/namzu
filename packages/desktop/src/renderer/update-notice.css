@@ -21,7 +21,6 @@
 	min-height: var(--frame-row-height);
 	padding: 5px var(--frame-row-padding);
 	text-align: start;
-	cursor: pointer;
 }
 .update-notice-row:hover {
 	background: var(--sidebar-row-hover);

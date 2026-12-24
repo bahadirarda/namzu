@@ -172,7 +172,6 @@
 	border-radius: var(--radius-control);
 	color: var(--muted-foreground);
 	background: transparent;
-	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick)
 		var(--ease-out);
 }
@@ -261,7 +260,6 @@
 	color: var(--foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out);
 }
 .model-picker-back svg {
@@ -383,7 +381,6 @@
 	background: transparent;
 	color: inherit;
 	text-align: left;
-	cursor: pointer;
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	transition: background-color var(--dur-quick) var(--ease-out);
@@ -571,7 +568,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-align: left;
-	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out);
 }
 .model-picker-fold:hover {
@@ -618,7 +614,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-align: left;
-	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out);
 }
 .model-picker-fold:hover {
@@ -651,7 +646,6 @@
 	color: var(--foreground);
 	font: inherit;
 	text-decoration: underline;
-	cursor: pointer;
 }
 .model-picker-retry:focus-visible {
 	background-color: var(--focus-tint);
@@ -676,7 +670,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out);
 }
 .model-picker-more::before,

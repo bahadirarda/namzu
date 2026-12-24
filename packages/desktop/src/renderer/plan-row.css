@@ -79,7 +79,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .plan-more:hover,
 .plan-more:focus-visible {
