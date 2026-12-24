@@ -1,3 +1,4 @@
+import { Menu } from '@base-ui/react/menu'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
 	type PlanApprovalCard,
@@ -6,11 +7,14 @@ import {
 } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
 import { useCardDraft } from './card-drafts.js'
+import { ChevronDownIcon } from './icons.js'
 import { QUOTE_SHORTENED } from './line-reference.js'
 import { MarkdownContent } from './message.js'
 import { notify } from './notify.js'
 import { planApprovalResponse } from './plan-approval-card-model.js'
 import { QuoteSelection } from './quote-selection.js'
+import { FLOATING_PADDING } from './ui/floating.js'
+import './conversation-actions-menu.css'
 import './composer-approval.css'
 import './composer-question.css'
 import './composer-plan-approval.css'
@@ -47,6 +51,12 @@ export function ComposerPlanApproval({
 		}
 	}
 
+	/** Saying yes waits for the guard, as on every card. */
+	const approve = (mode: PlanApprovalCard['modes'][number]['mode']) =>
+		void respond(planApprovalResponse(card, { mode, guarding: guard.current?.active() ?? true }))
+	// The first way to go on is the button; the others are in the menu beside it.
+	const [first, ...others] = card.modes
+
 	/** A selected passage of the plan goes into what the person says should change. */
 	const quote = (passage: string) => {
 		const before = feedback.trim() ? `${feedback.trimEnd()}\n` : ''
@@ -69,10 +79,19 @@ export function ComposerPlanApproval({
 		<section
 			className="approval-surface question-surface"
 			aria-label="Plan approval"
+			// A held key answers once: its repeats would open the menu and then pick from it. Caught
+			// here on the way down, so neither a button nor a menu item hears them.
+			onKeyDownCapture={(event) => {
+				if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+				if (!(event.target as Element).closest('button, [role="menuitem"]')) return
+				event.preventDefault()
+				event.stopPropagation()
+			}}
 			onKeyDown={(event) => {
 				// Esc answers nothing here by itself: a plan is turned down with words, so it goes to the
 				// box for them and the reply keeps running.
-				if (event.key !== 'Escape') return
+				// The menu draws in a portal but its events still bubble here; its own keys are its own.
+				if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return
 				event.preventDefault()
 				event.stopPropagation()
 				event.currentTarget.querySelector('textarea')?.focus()
@@ -111,29 +130,62 @@ export function ComposerPlanApproval({
 						>
 							No, keep planning
 						</button>
-						{card.modes.map(({ mode, label }) => (
-							<button
-								key={mode}
-								type="button"
-								className="approval-button"
-								data-tone="accept"
-								disabled={guarding}
-								onKeyDown={(event) => {
-									if (event.repeat && (event.key === 'Enter' || event.key === ' '))
-										event.preventDefault()
-								}}
-								onClick={() =>
-									void respond(
-										planApprovalResponse(card, {
-											mode,
-											guarding: guard.current?.active() ?? true,
-										}),
-									)
-								}
+						{first && (
+							<div
+								className={others.length > 0 ? 'approval-split plan-approval-split' : 'contents'}
 							>
-								{label}
-							</button>
-						))}
+								<button
+									type="button"
+									className={
+										others.length > 0 ? 'approval-button approval-split-label' : 'approval-button'
+									}
+									data-tone="accept"
+									disabled={guarding}
+									onClick={() => approve(first.mode)}
+								>
+									{first.label}
+								</button>
+								{others.length > 0 && (
+									<>
+										<span className="approval-split-divider" aria-hidden="true" />
+										<Menu.Root>
+											<Menu.Trigger
+												className="approval-button approval-split-more"
+												data-tone="accept"
+												aria-label="More ways to continue"
+												title="More ways to continue"
+												disabled={guarding}
+											>
+												<ChevronDownIcon aria-hidden="true" />
+											</Menu.Trigger>
+											<Menu.Portal>
+												<Menu.Positioner
+													collisionPadding={FLOATING_PADDING}
+													className="conversation-actions-positioner"
+													sideOffset={4}
+													align="end"
+												>
+													<Menu.Popup
+														className="conversation-actions-popup approval-menu"
+														aria-label="More ways to continue"
+													>
+														{others.map(({ mode, label }) => (
+															<Menu.Item
+																key={mode}
+																className="conversation-actions-item"
+																onClick={() => approve(mode)}
+															>
+																<span className="conversation-actions-label">{label}</span>
+															</Menu.Item>
+														))}
+													</Menu.Popup>
+												</Menu.Positioner>
+											</Menu.Portal>
+										</Menu.Root>
+									</>
+								)}
+							</div>
+						)}
 					</div>
 				</footer>
 			</div>

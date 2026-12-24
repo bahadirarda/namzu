@@ -147,7 +147,6 @@
 	border-radius: var(--radius-pill);
 	background: var(--background);
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 
 .subagent-pane-back {

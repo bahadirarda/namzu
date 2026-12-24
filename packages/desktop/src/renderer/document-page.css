@@ -135,7 +135,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: start;
-	cursor: pointer;
 	overflow-wrap: anywhere;
 }
 .document-outline-item[data-depth="0"] {

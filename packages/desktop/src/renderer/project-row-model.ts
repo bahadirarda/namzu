@@ -53,9 +53,7 @@ export interface ProjectAttention {
 	kind: ProjectAttentionKind
 	/** How many conversations are in that state. */
 	count: number
-	/** The words on the badge: short, with the count once more than one is in that state. */
-	text: string
-	/** The sentence for the hover card and for screen readers. */
+	/** The sentence for the hover card, the mark's tooltip and screen readers. */
 	label: string
 }
 
@@ -64,7 +62,7 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /**
- * The one state a project row shows for its conversations. A conversation waiting for the person (an
+ * The one state a set of a project's conversations comes to. A conversation waiting for the person (an
  * approval or a question) wins over a running one, then a failed turn, then a new reply. It reads the
  * same projected state as each conversation's own mark, so the two never disagree. With the marks
  * turned off in Settings the project has none either.
@@ -88,7 +86,6 @@ export function projectAttention(
 		return {
 			kind: 'waiting',
 			count: counts.waiting,
-			text: plural(counts.waiting, 'Waiting', 'waiting'),
 			label: plural(
 				counts.waiting,
 				'A conversation is waiting for you',
@@ -99,21 +96,18 @@ export function projectAttention(
 		return {
 			kind: 'running',
 			count: counts.running,
-			text: plural(counts.running, 'Running', 'running'),
 			label: plural(counts.running, 'A conversation is running', 'conversations are running'),
 		}
 	if (counts.error > 0)
 		return {
 			kind: 'error',
 			count: counts.error,
-			text: plural(counts.error, 'Needs attention', 'need attention'),
 			label: plural(counts.error, 'A conversation needs attention', 'conversations need attention'),
 		}
 	if (counts.unread > 0)
 		return {
 			kind: 'unread',
 			count: counts.unread,
-			text: plural(counts.unread, 'New reply', 'new replies'),
 			label: plural(
 				counts.unread,
 				'A conversation has a new reply',

@@ -12,6 +12,57 @@
 	outline: none;
 }
 
+/* Controls keep the arrow; the hand is for links. Unlayered, so it stands over a utility class, and
+   `:where` keeps it under any rule that asks for another cursor (a grip, a resize edge). Text that
+   acts as a link (`.link-button`, `.underline`) is left to its own rules. */
+:where(
+		button:not(.link-button, .underline),
+		[role="button"]:not(a[href]),
+		[role="tab"]:not(a[href]),
+		[role^="menuitem"]:not(a[href]),
+		[role="option"],
+		[role="switch"],
+		[role="checkbox"],
+		[role="radio"],
+		[role="combobox"]:not(input),
+		select,
+		input[type="checkbox"],
+		input[type="radio"],
+		label:has(input[type="checkbox"], input[type="radio"])
+	) {
+	cursor: default;
+}
+/* The sidebar, message box, search and plugin rows ask for the hand by class; here they keep the
+   arrow too. */
+:root
+	:is(
+		.command-palette-close,
+		.command-palette-item,
+		.command-palette-status button,
+		.approval-button,
+		.approval-more-button,
+		.composer-effort-model,
+		.composer-effort-control,
+		.question-step,
+		.question-row,
+		.question-skip,
+		.question-send,
+		.composer-permission-option,
+		.composer-project-row,
+		.composer-send,
+		.composer-stop,
+		.plugins-item-main,
+		.plugins-included-toggle,
+		.plugins-show-all,
+		.plugins-card-main,
+		.plugins-included-open,
+		.sidebar-search-row,
+		.sidebar-list-disclosure > button,
+		.sidebar-section-toggle
+	):where(:not(:disabled)) {
+	cursor: default;
+}
+
 html,
 body,
 #root {
@@ -418,7 +469,6 @@ pre {
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
-	cursor: pointer;
 }
 .sidebar-new-conversation {
 	/* The first row clears the header band by the frame's first-row offset. */
@@ -534,7 +584,6 @@ pre {
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 	transition: background-color 120ms var(--motion-ease);
 }
 .starter-actions button > span {
@@ -838,12 +887,22 @@ pre {
 .composer-input {
 	display: block;
 }
+/* While a card is above the box the draft stops much sooner, so the card stays in the window. */
+[data-box-holds] {
+	--box-text-cap: calc(25vh - 4rem);
+}
 .composer-input textarea {
 	display: block;
 	field-sizing: content;
 	width: 100%;
 	min-height: 40px;
-	max-height: min(208px, 30vh);
+	/* A long draft grows to two fifths of the window, no further than 24rem, and ends on a whole
+	   line: the height counts lines and then adds the text's own inset. */
+	max-height: calc(
+		round(down, max(1lh, min(24rem, var(--box-text-cap, 40vh))), 1lh) +
+		2 *
+		var(--box-text-inset, 4px)
+	);
 	margin: -4px;
 	padding: 4px;
 	resize: none;
@@ -1066,7 +1125,7 @@ pre {
 	min-width: 0;
 	min-height: 24px;
 	padding: 2px 0;
-	cursor: pointer;
+	cursor: default;
 	text-align: left;
 	line-height: var(--leading-interface);
 	transition: background-color var(--dur-quick);
@@ -1086,9 +1145,6 @@ pre {
 }
 .tool-kind-delegate .tool-delegate-title {
 	color: var(--foreground);
-}
-.tool-kind-delegate button.tool-trigger {
-	cursor: pointer;
 }
 .tool-kind-delegate .tool-trigger:hover {
 	background: none;
@@ -1140,7 +1196,6 @@ pre {
 	border-radius: var(--radius-control);
 	background: none;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	opacity: 0;
 	transition: opacity var(--dur-quick), background-color var(--dur-quick);
 }

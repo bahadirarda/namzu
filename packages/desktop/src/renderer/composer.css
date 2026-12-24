@@ -914,11 +914,6 @@
 .composer-wrap[data-home] [data-slot="composer-host"]:focus-within::after {
 	border-color: var(--ink-4);
 }
-.composer-wrap[data-home] .composer-send:disabled {
-	background: var(--ink-2);
-	color: var(--muted-foreground);
-	opacity: 1;
-}
 /* Above the text, files can use the space over the plus button as well. */
 .composer-wrap[data-home]
 	[data-chat-composer-body]
@@ -1094,34 +1089,7 @@
 	}
 }
 
-/* While a question waits for the person the box stays one row: the plus, the waiting words, Stop.
-   The question is the card above it, and the row of settings stays under it. */
-.normal-composer-shell .composer-waiting [data-chat-composer-body]:has(.composer-input) {
-	position: relative;
-}
-.normal-composer-shell .composer-waiting [data-chat-composer-body]:has(.composer-input)::before {
-	content: "";
-	position: absolute;
-	top: 50%;
-	left: 4px;
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	background: var(--warning-foreground);
-	translate: 0 -50%;
-}
-.normal-composer-shell .composer-waiting [data-chat-composer-body] .composer-input {
-	padding-left: 16px;
-}
-.normal-composer-shell .composer-waiting .composer-input textarea {
-	min-height: var(--box-send);
-	--box-text-inset: calc((var(--box-send) - var(--leading-small)) / 2);
-	margin: 0;
-	padding: var(--box-text-inset) 0;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-}
-/* Send: 28 by 28, 8 corners, the lime fill. */
+/* Send: 28 by 28, 8 corners, the lime fill once there is something to send. */
 .composer-send {
 	display: grid;
 	flex: none;
@@ -1143,7 +1111,10 @@
 .composer-send[aria-disabled="true"] {
 	opacity: 0.64;
 }
+/* With nothing to send it stands in its place, quiet: the arrow alone, no fill. */
 .composer-send:disabled {
+	background: transparent;
+	color: var(--muted-foreground);
 	pointer-events: none;
 }
 .composer-send:focus-visible {

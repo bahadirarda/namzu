@@ -80,9 +80,6 @@
 	height: 16px;
 	color: var(--muted-foreground);
 }
-.session-row-button {
-	cursor: pointer;
-}
 .session-row-button:hover:not(:disabled) {
 	background: var(--accent);
 }
@@ -216,7 +213,6 @@
 	background: transparent;
 	color: inherit;
 	font: inherit;
-	cursor: pointer;
 }
 .session-changes-open:hover {
 	background: var(--accent);
@@ -290,7 +286,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 }
 .session-link:hover {
 	color: var(--foreground);
@@ -325,7 +320,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
 }
 .session-output:hover {
 	background: var(--accent);
@@ -349,7 +343,6 @@
 	color: inherit;
 	font: inherit;
 	font-size: var(--text-caption);
-	cursor: pointer;
 }
 .session-output-save:hover {
 	background: var(--accent);

@@ -143,6 +143,10 @@
 	transition: background-color 100ms ease, color 100ms ease, transform 100ms var(--motion-ease);
 	animation: command-palette-row-enter 140ms var(--motion-ease);
 }
+.command-palette-item:has(> .command-palette-text) {
+	height: auto;
+	padding-block: 6px;
+}
 .command-palette-item[data-highlighted] {
 	background: var(--sidebar-row-active);
 	color: var(--foreground);
@@ -191,30 +195,32 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* The project name gives way, and the date keeps its full width however narrow the row gets. */
 .command-palette-meta {
+	display: grid;
+	grid-template-columns: minmax(0, max-content) max-content;
 	flex: 0 1 auto;
+	min-width: min-content;
 	max-width: 28%;
 	overflow: hidden;
 	color: var(--muted-foreground);
-	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.command-palette-place {
+	grid-column: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.command-palette-day {
+	grid-column: 2;
+	white-space: pre;
 }
 .command-palette-shortcut {
 	display: flex;
 	flex: none;
 	align-items: center;
 	gap: 2px;
-}
-.command-palette-meta,
-.command-palette-shortcut {
-	display: none;
-}
-/* Only the highlighted row shows its right-hand hints. */
-.command-palette-item[data-highlighted] .command-palette-meta {
-	display: block;
-}
-.command-palette-item[data-highlighted] .command-palette-shortcut {
-	display: flex;
 }
 .command-palette-shortcut kbd,
 .command-palette-footer kbd {

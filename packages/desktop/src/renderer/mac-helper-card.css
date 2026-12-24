@@ -97,7 +97,6 @@
 	background: none;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .mac-helper-grant > span:last-child {
 	flex: none;

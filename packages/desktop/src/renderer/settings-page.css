@@ -178,7 +178,6 @@
 	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .settings-row-help svg {
 	width: 14px;
@@ -294,7 +293,6 @@
 	border-radius: var(--radius-pill);
 	background: transparent;
 	box-shadow: inset 0 0 0 1px var(--settings-off-edge);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), box-shadow 150ms var(--motion-ease);
 }
 .settings-switch::after {
@@ -342,7 +340,6 @@
 	padding: 8px 10px;
 	border: 1px solid transparent;
 	border-radius: var(--radius-control);
-	cursor: pointer;
 }
 .settings-choice:hover {
 	background: var(--sidebar-row-hover);
@@ -361,7 +358,6 @@
 	border-radius: 50%;
 	background: transparent;
 	box-shadow: inset 0 0 0 1px var(--settings-off-edge);
-	cursor: pointer;
 }
 .settings-choice input[type="checkbox"] {
 	border-radius: var(--radius-code);
@@ -650,7 +646,6 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .settings-results li button:hover {
 	background: var(--sidebar-row-hover);
@@ -884,7 +879,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: start;
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .settings-sidebar-navigation button:hover,
@@ -1578,7 +1572,6 @@ input.settings-config-number {
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 	white-space: nowrap;
 }
 .settings-segment span,
@@ -1612,7 +1605,6 @@ input.settings-config-number {
 	height: 100%;
 	margin: 0;
 	opacity: 0;
-	cursor: pointer;
 }
 .settings-segment svg {
 	width: 14px;
@@ -1649,7 +1641,6 @@ select.settings-config-input {
 	color: var(--foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .settings-font-note {
 	font-size: var(--text-small);
@@ -1726,7 +1717,6 @@ select.settings-config-input {
 	min-width: 150px;
 	height: var(--settings-control-height);
 	text-align: left;
-	cursor: pointer;
 	font-variant-numeric: tabular-nums;
 }
 .settings-shortcut-box[data-recording] {
@@ -1815,7 +1805,6 @@ select.settings-config-input {
 	font: inherit;
 	text-align: left;
 	overflow-wrap: anywhere;
-	cursor: pointer;
 }
 .memory-find-hit:hover,
 .memory-find-hit:focus-visible {
@@ -1854,7 +1843,6 @@ select.settings-config-input {
 	border: 0;
 	color: inherit;
 	font: inherit;
-	cursor: pointer;
 }
 .memory-item:hover,
 .memory-item:focus-visible {

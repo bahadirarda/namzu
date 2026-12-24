@@ -109,7 +109,6 @@
 	font: inherit;
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 }
 .limits-link svg {
 	width: 14px;

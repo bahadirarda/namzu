@@ -9,8 +9,10 @@ import {
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from 'react'
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { commandHint } from '../shared/commands.js'
 import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
@@ -48,6 +50,7 @@ import {
 	PASTE_FILED_NOTICE,
 	PASTE_HELD_BACK_NOTICE,
 	UNSUPPORTED_ATTACHMENTS_HINT,
+	composerBoxDescription,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
@@ -99,13 +102,13 @@ import { automaticChoiceNote } from './first-open-note.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
 import { HomeBelow, HomeHeading, useHomeTravel } from './home-screen.js'
 import {
+	ArrowUpIcon,
 	FileDiffIcon,
 	ListPlusIcon,
 	ListTodoIcon,
 	LoaderCircleIcon,
 	PaperclipIcon,
 	PlusIcon,
-	ReturnArrowIcon,
 	SearchIcon,
 	TerminalIcon,
 } from './icons.js'
@@ -162,6 +165,21 @@ const PROVIDER_EMPTY_HELP =
 /** The review state in plain words, for the pull request chip's tooltip and name. */
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
 const NO_COMMANDS: readonly DesktopCommand[] = []
+
+const TOUCH_POINTER = '(pointer: coarse)'
+
+/** Whether the main pointer is a finger, which has no Esc key to stop a reply with. */
+function useTouchPointer(): boolean {
+	return useSyncExternalStore(
+		(changed) => {
+			const query = window.matchMedia?.(TOUCH_POINTER)
+			query?.addEventListener('change', changed)
+			return () => query?.removeEventListener('change', changed)
+		},
+		() => window.matchMedia?.(TOUCH_POINTER).matches === true,
+		() => false,
+	)
+}
 
 /** Whether this run has already told the person how to take a suggestion. */
 let suggestionHintGiven = false
@@ -533,7 +551,7 @@ export function Composer({
 		cliMode && attachments.length === 0 && !references.some((reference) => reference.pr)
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
-	// Something to send: text or an attachment. Only then does the box show its send control.
+	// Something to send: text or an attachment. Until then the send button stands disabled.
 	const hasContent = hasPrompt || attachments.length > 0
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
@@ -1103,6 +1121,47 @@ export function Composer({
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
 	const editableRows = pending.rows.filter((row) => row.editable)
+	const touch = useTouchPointer()
+	const sendDisabled = terminalSend
+		? !choice.provider || sending || !connected
+		: !hasContent ||
+			!choice.provider ||
+			sending ||
+			attachmentsBusy ||
+			attachmentsStranded ||
+			!connected
+	// Send and Stop have one place at the end of the row. While a reply runs it is Stop's, until there
+	// is something that can be sent; Esc still stops then. Both are kept where Esc cannot do that: a
+	// finger has none, and while a card is above the box Esc answers the card.
+	const stopOffered = running || stoppable
+	const sendTakesPlace = hasContent && !sendDisabled
+	const bothKept = touch || permissions.length > 0
+	const stopShown = stopOffered && (bothKept || !sendTakesPlace)
+	const sendShown = !stopOffered || bothKept || sendTakesPlace
+	// A Stop that leaves takes its tooltip with it.
+	useEffect(() => {
+		if (!stopShown) setStopTipOpen(false)
+	}, [stopShown])
+	// The keys as the person has them, which the hints name.
+	const sendKey = commandHint('send-message', mac, commandShortcuts) ?? null
+	const sendHint = sendKey ? ` · ${sendKey}` : ''
+	const recallKey = commandHint('composer-older', mac, commandShortcuts) ?? null
+	const boxInput = {
+		cliMode,
+		editableQueued: editableRows.length > 0,
+		waitingOnPerson: waiting,
+		hasDraft,
+		running,
+		// A draft with a file waits behind the reply, whatever the engine can take.
+		liveInputSupported: liveInputSupported && attachments.length === 0,
+		mac,
+	}
+	const boxDescription = composerBoxDescription({
+		...boxInput,
+		editableQueued: boxInput.editableQueued && !editingPending,
+		sendKey,
+		recallKey: recallKey === 'Up' ? '↑' : recallKey,
+	})
 	const popoverPlus = (
 		<Popover open={plusOpen} onOpenChange={setPlusOpen}>
 			<PopoverTrigger
@@ -1304,6 +1363,8 @@ export function Composer({
 				)}
 				<div
 					data-chat-composer-stack
+					// A card above the box leaves a long draft less room.
+					data-box-holds={permissions.length > 0 || undefined}
 					className="composer-column group/composer-stack pointer-events-auto relative z-10"
 				>
 					{speechStatus}
@@ -1584,33 +1645,26 @@ export function Composer({
 											className="composer-input"
 											aria-label="Message Namzu"
 											aria-describedby={centered ? headingId : undefined}
+											aria-description={boxDescription}
 											ref={inputRef}
 											value={draft}
 											maxLength={DRAFT_LIMIT}
 											disabled={draftDisabled}
-											title={composerPlaceholderTitle({
-												cliMode,
-												editableQueued: editableRows.length > 0,
-												waitingOnPerson: waiting,
-												hasDraft,
-												running,
-												liveInputSupported,
-												mac,
-											})}
+											title={composerPlaceholderTitle(boxInput)}
 											placeholder={
 												suggestionShown
 													? ''
 													: composerPlaceholder({
+															...boxInput,
 															compact,
-															cliMode,
 															cliLabel,
-															editableQueued: editableRows.length > 0,
-															waitingOnPerson: waiting,
-															hasDraft,
-															running,
-															liveInputSupported,
-															mac,
 															slashMenu: commandsEnabled && !centered,
+															...(commandShortcuts?.['queue-message'] === undefined
+																? {}
+																: {
+																		queueKey:
+																			commandHint('queue-message', mac, commandShortcuts) ?? null,
+																	}),
 														})
 											}
 											onChange={(event) => {
@@ -1843,13 +1897,16 @@ export function Composer({
 													{...(contextPanel ? { panel: contextPanel } : {})}
 												/>
 											))}
-										{running && liveInputSupported && onQueue && !(waiting && !hasContent) && (
+										{running && liveInputSupported && onQueue && (
 											<Tooltip>
 												<TooltipTrigger
 													render={
 														<Button
 															variant="ghost-muted"
 															size="icon-xs"
+															// With a question open and nothing typed it keeps its place, unseen, so the
+															// first letter moves nothing.
+															className={waiting && !hasContent ? 'invisible' : undefined}
 															aria-label="Queue message for the next reply"
 															disabled={
 																sending || draftDisabled || attachmentsStranded || !hasContent
@@ -1866,7 +1923,7 @@ export function Composer({
 											</Tooltip>
 										)}
 										{!waiting && speechControl}
-										{(running || stoppable) && (
+										{stopShown && (
 											<Tooltip open={stopTipOpen} onOpenChange={setStopTipOpen}>
 												<TooltipTrigger
 													onPointerMove={() => setStopTipOpen(true)}
@@ -1912,7 +1969,7 @@ export function Composer({
 												</TooltipPopup>
 											</Tooltip>
 										)}
-										{(cliMode ? !running || hasContent : hasContent) && (
+										{sendShown && (
 											<Tooltip>
 												<TooltipTrigger
 													render={
@@ -1932,16 +1989,7 @@ export function Composer({
 																				: 'Send message'
 															}
 															aria-busy={sending}
-															disabled={
-																terminalSend
-																	? !choice.provider || sending || !connected
-																	: !hasContent ||
-																		!choice.provider ||
-																		sending ||
-																		attachmentsBusy ||
-																		attachmentsStranded ||
-																		!connected
-															}
+															disabled={sendDisabled}
 															onClick={(event) => {
 																if (noProvider) {
 																	focusConnectCard()
@@ -1963,21 +2011,25 @@ export function Composer({
 													) : terminalSend ? (
 														<TerminalIcon className="size-3.5" />
 													) : (
-														<ReturnArrowIcon className="size-3.5" />
+														<ArrowUpIcon className="size-4" />
 													)}
 												</TooltipTrigger>
 												<TooltipPopup>
 													{terminalSend
-														? `Open ${cliLabel} in a terminal · Enter`
+														? `Open ${cliLabel} in a terminal${sendHint}`
 														: noProvider
 															? 'Connect a model to send'
 															: sending
 																? 'Sending'
 																: running
 																	? liveInputSupported && attachments.length === 0
-																		? 'Add this to the reply in progress. It keeps the current model and approvals.'
-																		: 'Queue for the next reply'
-																	: 'Send message · Enter'}
+																		? waiting
+																			? `Send${sendHint}. A message here closes the request.`
+																			: `Add this to the reply in progress${sendHint}. It keeps the current model and approvals.`
+																		: waiting
+																			? `Queue for the next reply${sendHint}. The request stays open.`
+																			: `Queue for the next reply${sendHint}`
+																	: `Send message${sendHint}`}
 												</TooltipPopup>
 											</Tooltip>
 										)}

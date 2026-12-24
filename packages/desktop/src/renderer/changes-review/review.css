@@ -27,7 +27,6 @@
 	height: var(--frame-control-size);
 	border-radius: var(--radius-chip);
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .changes-icon-button:hover {
 	background: var(--accent);
@@ -58,7 +57,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .changes-flat-row:hover,
 .changes-flat-row[data-active] {
@@ -114,7 +112,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .changes-tree-row:hover,
 .changes-tree-row[data-active] {
@@ -196,7 +193,6 @@
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .changes-gate-button:hover {
 	background: var(--accent);
@@ -283,7 +279,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .changes-chip:hover,
 .changes-chip[data-popup-open] {
@@ -441,7 +436,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .changes-goto-row[data-active] {
 	background: var(--menu-highlight);
@@ -559,7 +553,6 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 	text-align: left;
-	cursor: pointer;
 }
 .changes-file-chevron {
 	flex: none;

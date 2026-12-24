@@ -9,3 +9,23 @@
 	background: transparent;
 	color: var(--foreground);
 }
+/* One filled button for going on: its own way, and beside it the menu of the others. */
+.approval-split.plan-approval-split {
+	background: var(--message-action);
+}
+.approval-split.plan-approval-split .approval-button:hover:not(:disabled) {
+	background: var(--message-action-hover);
+}
+.plan-approval-split .approval-split-divider {
+	background: color-mix(in srgb, var(--message-action-foreground) 32%, transparent);
+}
+/* The half that has the keyboard shows it: the fill alone would win over the usual focus tint. */
+.approval-split.plan-approval-split .approval-button:focus-visible {
+	background: color-mix(in srgb, var(--message-action-foreground) 28%, transparent);
+}
+@media (forced-colors: active) {
+	.approval-split.plan-approval-split .approval-button:focus-visible {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+}

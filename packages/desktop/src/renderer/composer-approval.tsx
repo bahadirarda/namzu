@@ -683,26 +683,20 @@ export function ComposerApproval({
 	const browserApp = appAccess?.browser === true
 	const macKeys = macApprovalKeys()
 	const acceptShortcut = macKeys ? 'Cmd+Enter' : 'Ctrl+Enter'
+	// A yes that also lets the screen be looked at from now on lasts longer than "once".
+	const allowWord = permission.sharesScreen ? 'Allow' : 'Allow once'
 	const acceptTip = appAccess
 		? browserApp
-			? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
-			: `Allow · ${acceptShortcut}. Enter says no.`
+			? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
+			: `Allow · ${acceptShortcut}. Enter denies.`
 		: screenMoment
 			? screenMoment.browser
-				? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
-				: `Allow this app · ${acceptShortcut}. Enter says not now.`
+				? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
+				: `Allow this app · ${acceptShortcut}. Enter denies.`
 			: risky
-				? `Accept · ${acceptShortcut}. This one looks risky, so Enter rejects it.`
-				: 'Accept · Enter'
-	const rejectTip = appAccess
-		? browserApp
-			? 'Not now · Enter or Esc'
-			: 'Deny · Enter or Esc'
-		: screenMoment
-			? 'Not now · Enter or Esc'
-			: risky
-				? 'Reject · Enter or Esc'
-				: 'Reject · Esc'
+				? `${allowWord} · ${acceptShortcut}. This one looks risky, so Enter denies it.`
+				: `${allowWord} · Enter`
+	const rejectTip = appAccess || screenMoment || risky ? 'Deny · Enter or Esc' : 'Deny · Esc'
 	return (
 		// One card: its own ring and fill, directly above the box, with nothing drawn behind both.
 		<section
@@ -815,7 +809,7 @@ export function ComposerApproval({
 				{folderOffer && (
 					<p className="approval-note approval-script approval-folder">
 						<span title={folderOffer.path}>
-							Accept allows this once. Or give the project the folder{' '}
+							“Allow once” covers this time only. Or give the project the folder{' '}
 							{middleEllipsis(tildePath(folderOffer.path), 48)}.
 						</span>
 						<button
@@ -1059,15 +1053,7 @@ export function ComposerApproval({
 									aria-keyshortcuts="Escape"
 									onClick={reject}
 								>
-									{model.workflow
-										? 'Don’t start'
-										: appAccess
-											? browserApp
-												? 'Not now'
-												: 'Deny'
-											: screenMoment
-												? 'Not now'
-												: 'Reject'}
+									{model.workflow ? 'Don’t start' : 'Deny'}
 									<span className="approval-key" aria-hidden="true">
 										Esc
 									</span>
@@ -1215,7 +1201,7 @@ export function ComposerApproval({
 												? screenMoment.browser
 													? 'Allow for this conversation'
 													: 'Allow this app'
-												: 'Accept'}
+												: allowWord}
 									<span className="approval-key" aria-hidden="true">
 										{macKeys ? '⌘↵' : acceptShortcut}
 									</span>

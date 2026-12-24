@@ -57,7 +57,7 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	line-height: var(--leading-small);
-	cursor: pointer;
+	cursor: default;
 }
 .context-panel-header,
 .context-panel-header-static {
@@ -166,9 +166,6 @@
 	+ .context-panel-row[data-kind="deferred"][data-group-start] {
 	margin-top: 6px;
 }
-.context-panel-row-open {
-	cursor: pointer;
-}
 .context-panel-row-open .context-panel-name {
 	text-decoration: underline;
 	text-decoration-color: var(--input);
@@ -176,7 +173,6 @@
 }
 .context-panel-row-server {
 	grid-template-columns: minmax(0, 1fr) auto auto;
-	cursor: pointer;
 }
 .context-panel-square {
 	width: 10px;
@@ -242,7 +238,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-caption);
-	cursor: pointer;
 }
 /* The folded server row: a chevron, the label, and the count at the right. */
 .context-panel-group {
@@ -260,7 +255,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 	text-align: left;
-	cursor: pointer;
 }
 .context-panel-group svg {
 	width: 10px;

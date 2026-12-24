@@ -74,9 +74,6 @@
 	opacity: 0;
 	cursor: grab;
 }
-.control-bar button {
-	cursor: pointer;
-}
 .control-bar button:disabled {
 	cursor: default;
 }
