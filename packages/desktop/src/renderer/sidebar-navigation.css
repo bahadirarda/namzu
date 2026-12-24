@@ -645,6 +645,19 @@
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
+/*
+ * The buttons on the Projects and Recents headings show when the heading is reached: under the
+ * pointer, on keyboard focus and while a menu of theirs is open. They keep their room, so nothing
+ * moves, and stay in the Tab order. One that stands for something switched on (a filter, a changed
+ * order, the archive) stays, and where there is no pointer to hover with they are all there.
+ */
+@media (hover: hover) {
+	.sidebar-section-heading:not(:hover, :has(:focus-visible)) .sidebar-add-project:not([data-keep]),
+	.sidebar-recents-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
+		> button:not([data-keep], [data-changed]) {
+		opacity: 0;
+	}
+}
 /* A note under a heading starts where the heading and the flat list's titles do. */
 .sidebar-empty-note {
 	margin: 0;

@@ -345,6 +345,7 @@ export function Sidebar({
 				project.missing ||
 				project.id === (projectId ?? ''),
 		)
+	const noProjectNote = groups.length === 0 && (projectsLoaded || projects.length > 0)
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
@@ -745,6 +746,8 @@ export function Sidebar({
 								aria-label={NEW_PROJECT_LABEL}
 								title={NEW_PROJECT_LABEL}
 								disabled={opening || !onCreateProject}
+								// The note in an empty list names this button.
+								data-keep={noProjectNote || undefined}
 								onClick={onCreateProject}
 							>
 								<PlusIcon aria-hidden="true" />
@@ -753,16 +756,16 @@ export function Sidebar({
 					>
 						<nav className="conversations sidebar-project-navigation" aria-label="Projects">
 							{groups.map(renderGroup)}
-							{groups.length === 0 &&
-								(projectsLoaded || projects.length > 0 ? (
-									<p className="sidebar-empty-note" data-sidebar-projects-empty>
-										Use + to add a project.
-									</p>
-								) : (
-									<output className="sidebar-skeleton" aria-busy="true">
-										<span className="sr-only">Loading projects</span>
-									</output>
-								))}
+							{noProjectNote && (
+								<p className="sidebar-empty-note" data-sidebar-projects-empty>
+									Use + to add a project.
+								</p>
+							)}
+							{groups.length === 0 && !noProjectNote && (
+								<output className="sidebar-skeleton" aria-busy="true">
+									<span className="sr-only">Loading projects</span>
+								</output>
+							)}
 						</nav>
 					</SidebarSection>
 					{(filter !== 'all' ||
@@ -795,6 +798,7 @@ export function Sidebar({
 										size="xs"
 										aria-label={`Recents filter: ${filterLabels[filter]}`}
 										title={`Show ${filterLabels[nextSidebarFilter[filter]]}`}
+										data-keep={filter !== 'all' || undefined}
 										onClick={() => changeFilter(nextSidebarFilter[filter])}
 									>
 										{filterLabels[filter]}
@@ -818,6 +822,7 @@ export function Sidebar({
 													aria-label={archiveToggleLabel(archiveView)}
 													aria-pressed={archiveView === 'archived'}
 													data-archive-toggle
+													data-keep={archiveView === 'archived' || undefined}
 													onClick={() => {
 														clearSelection()
 														archive.onViewChange(nextArchiveView(archiveView))
