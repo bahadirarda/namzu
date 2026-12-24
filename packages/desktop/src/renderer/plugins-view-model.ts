@@ -122,6 +122,15 @@ export function shipsSubtitle(row: PluginRow, withKind = true): string {
 	return row.author ? `${head} · By ${row.author}` : `${head} · ${row.origin}`
 }
 
+/**
+ * True when the row's second line already says what its badge would, so the badge is not drawn. A
+ * plugin with an author is named by the author there, and its badge is then the one place saying it.
+ */
+export function badgeSaidByOrigin(row: PluginRow): boolean {
+	if (!row.badge || BADGE_WORDS[row.badge] !== row.origin) return false
+	return !(row.kind === 'plugin' && row.author)
+}
+
 /** "Included: a, b, c and 3 more": nothing when the row includes nothing. */
 export function includedLine(row: PluginRow, limit = 3): string | undefined {
 	if (row.included.length === 0) return undefined
