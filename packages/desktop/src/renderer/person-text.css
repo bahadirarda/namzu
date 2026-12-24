@@ -13,7 +13,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .person-text-more:hover {
 	color: var(--foreground);

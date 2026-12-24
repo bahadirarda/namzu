@@ -37,7 +37,6 @@
 	border: 0;
 	color: var(--muted-foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .shell-cell-more:hover,
 .shell-cell-more:focus-visible {
@@ -82,6 +81,7 @@
    what it printed and the words under it. */
 .shell-cell[data-structured] {
 	display: grid;
+	margin-top: 4px;
 	min-width: 0;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
@@ -98,7 +98,6 @@
 }
 .shell-cell[data-structured] .shell-cell-foot {
 	padding: 4px 12px 8px;
-	margin-top: 4px;
 }
 .command-input {
 	position: relative;
@@ -157,9 +156,9 @@
 /* The output has a header row: how it ended at the left, its copy button at the right, so the button never covers text. */
 .shell-cell[data-structured] {
 	position: relative;
+}
 .shell-cell[data-structured] .shell-cell-output {
 	padding: 0 12px 8px;
-}
 }
 .shell-cell-plain {
 	display: contents;
@@ -173,8 +172,8 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	padding: 4px 4px 0 12px;
 	min-height: 24px;
+	padding: 4px 4px 0 12px;
 }
 .command-output-head .command-exit {
 	min-width: 0;

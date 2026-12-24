@@ -430,7 +430,6 @@ function ToolRun({
 	)
 }
 
-function ActivityEntries({
 /** The entries a fold draws: not the plan's own bookkeeping, not a tool being loaded. */
 function rowEntries(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry[] {
 	return entries.filter(
@@ -447,6 +446,7 @@ function hasOneGroup(thread: ThreadState, entries: TimelineEntry[]): boolean {
 	return splitActivity(rowEntries(thread, entries)).filter((part) => 'run' in part).length === 1
 }
 
+function ActivityEntries({
 	entries,
 	thread,
 	turn,
@@ -647,8 +647,8 @@ function TurnActivity({
 		turnLive: liveLine,
 		workDisclosures,
 		onWorkDisclosureChange,
-	}
 		sole: hasOneGroup(thread, entries),
+	}
 	const plan =
 		planTurn === turn ? (
 			<PlanRow

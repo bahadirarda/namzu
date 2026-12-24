@@ -562,7 +562,6 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .file-tree-row:hover {
 	background: var(--accent);
@@ -755,7 +754,6 @@
 	background: transparent;
 	color: var(--foreground);
 	text-align: left;
-	cursor: pointer;
 }
 .conversation-files-row:hover {
 	background: color-mix(in srgb, var(--foreground) 6%, transparent);

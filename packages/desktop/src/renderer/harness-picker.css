@@ -32,7 +32,6 @@
 	color: var(--foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .engine-panel-back svg {
@@ -59,7 +58,6 @@
 	border-radius: var(--radius-chip);
 	background: transparent;
 	color: var(--foreground);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .engine-chip-label {
@@ -102,7 +100,6 @@
 	color: var(--foreground);
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .harness-picker-row:has(.harness-picker-name small) {
@@ -167,7 +164,6 @@
 	font: inherit;
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .surface-switch button[data-selected] {

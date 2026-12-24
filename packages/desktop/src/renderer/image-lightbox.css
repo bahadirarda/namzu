@@ -91,7 +91,6 @@
 	border-radius: var(--radius-pill);
 	background: transparent;
 	color: inherit;
-	cursor: pointer;
 }
 .image-lightbox-tool:hover:not(:disabled),
 .image-lightbox-tool[aria-pressed="true"] {
@@ -150,7 +149,6 @@
 	border-radius: var(--radius-pill);
 	background: transparent;
 	color: #fff;
-	cursor: pointer;
 }
 .image-lightbox-close:hover,
 .image-lightbox-step:hover:not(:disabled) {
@@ -180,7 +178,6 @@
 	border-radius: var(--radius-pill);
 	background: transparent;
 	color: inherit;
-	cursor: pointer;
 }
 .image-lightbox-step:disabled {
 	opacity: 0.35;

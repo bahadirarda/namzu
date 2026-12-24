@@ -94,8 +94,8 @@ export const STEP_DWELL_MS = 2_000
 export interface LiveIndicator {
 	/** Something is under way. */
 	present: boolean
-	words?: string
 	/** What is going on, in one word or phrase, said before the time. Unset only with nothing under way. */
+	words?: string
 	mark: 'running' | 'waiting'
 	clock: boolean
 	/** What a screen reader hears. */

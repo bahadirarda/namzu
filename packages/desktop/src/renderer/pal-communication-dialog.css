@@ -77,7 +77,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
-	cursor: pointer;
 }
 .pal-communication-tab-list button[data-active] {
 	color: var(--foreground);
