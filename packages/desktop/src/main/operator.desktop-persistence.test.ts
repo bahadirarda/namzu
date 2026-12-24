@@ -375,6 +375,8 @@ it.each(['Newer authored request', '', 'Reject turn with fixture'])(
 		expect(
 			events.filter((event) => event.kind === 'state' && event.restoredDraft !== undefined),
 		).toEqual([])
+		// The file is written off the main thread: what was queued is on disk before it is read.
+		owner.flushDrafts()
 		expect(new DesktopConversationStore(root).read()?.conversations[0]?.draft).toBe(nextDraft)
 	},
 )
