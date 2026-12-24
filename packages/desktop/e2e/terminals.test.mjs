@@ -325,7 +325,8 @@ flow(
 		assert.match(shown, /test message/, "the first message is the first user row");
 		assert.equal(shown.split("Scripted first reply.").length, 2, "it was sent exactly once");
 		// The composer was cleared once the tab opened and the message was handed over.
-		await w.page.locator("[data-tab-id]").last().getByRole("tab").click();
+		// The strip holds the project's chat, then the conversation that was written in, then the terminal.
+		await w.page.locator("[data-tab-id]").getByRole("tab", { name: "New conversation" }).click();
 		await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("", {
 			timeout: T,
@@ -556,9 +557,17 @@ flow("Shift+F10 on + opens the same menu, and a conversation can open below", {}
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({
 		timeout: T,
 	});
-	await w.page.getByRole("button", { name: "New conversation tab" }).focus();
-	await w.page.keyboard.press("Shift+F10");
-	const menu = w.page.getByRole("menu", { name: "New tab" });
+	// Shift+F10 is how Windows and Linux ask for a right-click menu from the keyboard. A Mac has no such
+	// key, and there the arrow beside the + opens the same menu.
+	if (process.platform === "darwin") {
+		await w.page.getByRole("button", { name: "More ways to add a tab" }).focus();
+		await w.page.keyboard.press("Enter");
+	} else {
+		await w.page.getByRole("button", { name: "New conversation tab" }).focus();
+		await w.page.keyboard.press("Shift+F10");
+	}
+	// The menu opened from the arrow is named after the arrow.
+	const menu = w.page.getByRole("menu", { name: process.platform === "darwin" ? "More ways to add a tab" : "New tab" });
 	await expect(menu).toBeVisible();
 	await menu.getByRole("menuitem", { name: "New conversation below" }).click();
 	await expect(w.page.locator(".conversation-tab-list")).toHaveCount(2, { timeout: T });
