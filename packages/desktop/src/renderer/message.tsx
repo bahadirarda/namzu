@@ -5,11 +5,14 @@ import {
 	Fragment,
 	type HTMLAttributes,
 	type ReactNode,
+	type Ref,
 	createContext,
+	isValidElement,
 	memo,
 	useContext,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 } from 'react'
 import Markdown, { type Components, defaultUrlTransform } from 'react-markdown'
@@ -29,12 +32,14 @@ import { codeRef, keepsLocalLinkTarget, linkRef } from './file-panel/project-ref
 import { cn } from './lib/utils.js'
 import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
-import { markdownBlockSources } from './markdown-blocks.js'
+import { markdownBlocks } from './markdown-blocks.js'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
 import { MarkdownTable } from './markdown-table.js'
+import { blockFade, rehypeRunFade } from './reply-fade.js'
 import { isDataImage } from './reply-image.js'
+import type { Run } from './reply-pace.js'
 import { ReplyImage } from './reply-picture.js'
-import { useThrottledText } from './throttled-text.js'
+import { useReplyText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
 import { Button } from './ui/button.js'
 import './message-footer.css'
@@ -77,6 +82,8 @@ const LinkPreviewContext = createContext<LinkPreviewHandle | null>(null)
 function plainText(children: ReactNode): string {
 	if (typeof children === 'string' || typeof children === 'number') return String(children)
 	if (Array.isArray(children)) return children.map(plainText).join('')
+	// The words of a link may stand in the spans of a run that is still fading.
+	if (isValidElement<{ children?: ReactNode }>(children)) return plainText(children.props.children)
 	return ''
 }
 
@@ -217,6 +224,31 @@ function MarkdownCode({
 		)
 	const url = !block && text && /^https?:\/\/\S+$/.test(text) ? externalWebUrl(text) : undefined
 	return <code {...props}>{url ? <MessageLink href={url}>{text}</MessageLink> : children}</code>
+}
+
+/** One run of new characters. Its place in the fade is fixed when it is first drawn. */
+function FadingRun({ at, children }: { at: number; children?: ReactNode }) {
+	// A run drawn again (its block re-made) goes on from where it was instead of starting over.
+	const [delay] = useState(() => Math.min(0, at - Date.now()))
+	return (
+		<span className="reply-run" data-run-at={at} style={{ animationDelay: `${delay}ms` }}>
+			{children}
+		</span>
+	)
+}
+
+function MarkdownSpan({
+	node: _node,
+	children,
+	'data-run-at': at,
+	...props
+}: ComponentPropsWithoutRef<'span'> & { node?: unknown; 'data-run-at'?: number }) {
+	if (at === undefined) return <span {...props}>{children}</span>
+	return (
+		<FadingRun key={at} at={Number(at)}>
+			{children}
+		</FadingRun>
+	)
 }
 
 /** A known clock only; source stays explicit in its full-date tooltip. */
@@ -389,23 +421,36 @@ export interface DocumentOptions {
 export const MarkdownContent = memo(function MarkdownContent({
 	text,
 	settled = false,
+	writing = false,
+	done = false,
 	document,
 	literalHtml,
 }: {
 	text: string
 	settled?: boolean
+	/** The reply is being written here: it is drawn in paced runs that fade in. */
+	writing?: boolean
+	/** The model has finished the message being written. */
+	done?: boolean
 	document?: DocumentOptions
 	/** Show markup written in the text instead of leaving it out. */
 	literalHtml?: boolean
 }) {
 	const [handle] = useState(() => PreviewCardCreateHandle<LinkPreviewPayload>())
-	// A reply that is still streaming is shown at most every 50 ms; a settled one at once.
-	const shown = useThrottledText(text, !settled && !document)
+	const body = useRef<HTMLDivElement>(null)
+	const { text: shown, runs } = useReplyText(text, {
+		live: !settled && !document,
+		writing: writing && !settled && !document,
+		done,
+		node: body,
+	})
 	const refs = useResolvedRefs(shown, settled && !document)
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
 				<MarkdownBody
+					ref={body}
+					runs={runs}
 					text={shown}
 					document={document}
 					settled={settled}
@@ -446,6 +491,7 @@ function LinkPreviews({ handle }: { handle: LinkPreviewHandle }) {
 const markdownComponents: Components = {
 	// Remote media stays inert; web links require the owned main bridge.
 	a: ({ node: _node, href, children }) => <MessageLink href={href}>{children}</MessageLink>,
+	span: MarkdownSpan,
 	pre: MarkdownPre,
 	code: MarkdownCode,
 	img: ({ alt, src }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
@@ -532,14 +578,24 @@ function rehypeDirection() {
 	}
 }
 
-const directionPlugins = [rehypeDirection]
+type RehypePlugins = NonNullable<ComponentProps<typeof Markdown>['rehypePlugins']>
+
+const directionPlugins: RehypePlugins = [rehypeDirection]
 
 const MarkdownBlock = memo(function MarkdownBlock({
 	text,
 	document,
 	settled,
 	literalHtml,
-}: { text: string; document?: DocumentOptions; settled: boolean; literalHtml?: boolean }) {
+	fade,
+}: {
+	text: string
+	document?: DocumentOptions
+	settled: boolean
+	literalHtml?: boolean
+	/** The runs of this block still fading (`blockFade`). */
+	fade?: string
+}) {
 	const plugins = useMemo(
 		(): RemarkPlugins => [
 			remarkGfm,
@@ -553,11 +609,16 @@ const MarkdownBlock = memo(function MarkdownBlock({
 		() => (document ? documentComponents(document) : markdownComponents),
 		[document],
 	)
+	const rehype = useMemo(
+		(): RehypePlugins =>
+			fade ? [...directionPlugins, [rehypeRunFade, { fade }]] : directionPlugins,
+		[fade],
+	)
 	return (
 		<SettledBlockContext.Provider value={settled}>
 			<Markdown
 				remarkPlugins={plugins}
-				rehypePlugins={directionPlugins}
+				rehypePlugins={rehype}
 				skipHtml
 				components={components}
 				urlTransform={localLinkTransform}
@@ -574,12 +635,17 @@ const MarkdownBlock = memo(function MarkdownBlock({
  * relative links belong to the file, not to a block.
  */
 export const MarkdownBody = memo(function MarkdownBody({
+	ref,
+	runs,
 	text,
 	document,
 	split = true,
 	settled = false,
 	literalHtml,
 }: {
+	ref?: Ref<HTMLDivElement>
+	/** The runs of `text` still fading in. */
+	runs?: readonly Run[]
 	text: string
 	literalHtml?: boolean
 	document?: DocumentOptions
@@ -587,23 +653,25 @@ export const MarkdownBody = memo(function MarkdownBody({
 	settled?: boolean
 }) {
 	const blocks = useMemo(
-		() => (document || !split ? [text] : markdownBlockSources(text)),
+		() => (document || !split ? [{ source: text, start: 0 }] : markdownBlocks(text)),
 		[text, document, split],
 	)
 	return (
 		<div
+			ref={ref}
 			className={cn(
 				'message-text chat-markdown w-full min-w-0 type-reading text-foreground [overflow-wrap:anywhere] [word-break:break-word]',
 				document && 'document-markdown',
 			)}
 		>
-			{blocks.map((block, index) => (
+			{blocks.map(({ source: block, start }, index) => (
 				<Fragment
 					// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
 					key={index}
 				>
 					<MarkdownBlock
 						text={block}
+						fade={runs && blockFade(runs, start, block.length)}
 						document={document}
 						literalHtml={literalHtml}
 						// Only the tail of a streaming reply can still change; a finished reply, a document and every
@@ -624,9 +692,15 @@ export function MessageContent({
 	text,
 	markdown,
 	settled,
+	writing,
+	done,
 	literalHtml,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
+	/** The reply is being written here. */
+	writing?: boolean
+	/** The model has finished the message being written. */
+	done?: boolean
 	/** Show markup written in markdown text instead of leaving it out. */
 	literalHtml?: boolean
 	text?: string
@@ -644,7 +718,13 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent text={text} settled={settled} literalHtml={literalHtml} />
+				<MarkdownContent
+					text={text}
+					settled={settled}
+					writing={writing}
+					done={done}
+					literalHtml={literalHtml}
+				/>
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}

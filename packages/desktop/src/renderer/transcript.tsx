@@ -51,6 +51,7 @@ import { useSavedToolOutput } from './saved-tool-output.js'
 import { ScheduledResultRow } from './scheduled-results.js'
 import { ThreadCards, startedThreads } from './thread-cards.js'
 import { ThreadSuggestions, suggestionState, suggestionsIn } from './thread-suggestions.js'
+import { ReplyArrivalContext } from './throttled-text.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
@@ -87,6 +88,7 @@ import {
 	useStepDwell,
 	useTranscriptEntryMotion,
 	useTranscriptPhaseMotion,
+	writingMessage,
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
@@ -122,8 +124,11 @@ function Entry({
 	showTime = true,
 	footerBelow = false,
 	streaming = false,
+	writing,
 	part = false,
 }: {
+	/** The reply is being written in this entry; `done` once the model has finished the message. */
+	writing?: { done: boolean }
 	/**
 	 * The reply's text as one piece of the reply's column: no container, no footer of its own. The
 	 * column carries the one footer after its last piece.
@@ -195,7 +200,14 @@ function Entry({
 				data-streaming={streaming ? '' : undefined}
 				data-transcript-entry-key={transcriptEntryKey(entry)}
 			>
-				<MessageContent className="message-body" text={message.text} markdown settled={settled} />
+				<MessageContent
+					className="message-body"
+					text={message.text}
+					markdown
+					settled={settled}
+					writing={writing !== undefined}
+					done={writing?.done}
+				/>
 				{message.attachments && (
 					<div className="mt-2">
 						<AttachmentList attachments={message.attachments} />
@@ -1239,6 +1251,7 @@ function replyColumns({
 }): TranscriptColumn[] {
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const streamingMessage = narrationBeingWritten(thread)
+	const written = writingMessage(thread)
 	// Where each turn first touched its plan: the run that holds that call draws it.
 	const planEntries = new Map<number, TimelineEntry>()
 	for (const segment of group.segments)
@@ -1384,6 +1397,9 @@ function replyColumns({
 							action={actions[entryKey(entry)]}
 							part
 							streaming={entry.kind === 'message' && entry.index === streamingMessage}
+							writing={
+								entry.kind === 'message' && entry.index === written?.index ? written : undefined
+							}
 							showTime={clock?.at === 'answer' && clock.entry === entry}
 							footerBelow={footerBelow && clockEntry === entry}
 						/>
@@ -1609,6 +1625,12 @@ export function Transcript({
 	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
 	useTranscriptEntryMotion(ref, thread, animate)
+	// Set after a drawing of the conversation as it stands, so only what arrives after it is paced
+	// from its start.
+	const arrived = useRef(false)
+	useEffect(() => {
+		arrived.current = animate
+	})
 	// The caller builds these handlers anew on every render. A settled turn must not redraw for
 	// that, so each is passed as one function that calls the newest one.
 	const handlers = useRef({
@@ -1747,165 +1769,167 @@ export function Transcript({
 	})
 	return (
 		<ThreadSuggestionsContext.Provider value={suggestions}>
-			<SlowReplyContext.Provider value={slow}>
-				<StoppingContext.Provider value={stopping}>
-					<div className="normal-transcript" ref={ref}>
-						{!past && thread.historyWorkPartial && (
-							<p className="notice">Some saved work details are unavailable.</p>
-						)}
-						{groups.map((group, position) => {
-							const live =
-								thread.running && thread.stopReason === undefined && thread.turn === group.turn
-							const groupSeparators: Record<string, number> = {}
-							const actions: Record<string, ReactNode> = {}
-							for (const entry of group.segments.flatMap((segment) => [
-								...segment.user,
-								...segment.answer,
-							])) {
-								const at = separators.get(entryKey(entry))
-								if (at !== undefined) groupSeparators[entryKey(entry)] = at
-								if (renderUnsentAction && entry.kind === 'message') {
-									const unsent = thread.messages[entry.index]
-									if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+			<ReplyArrivalContext.Provider value={arrived}>
+				<SlowReplyContext.Provider value={slow}>
+					<StoppingContext.Provider value={stopping}>
+						<div className="normal-transcript" ref={ref}>
+							{!past && thread.historyWorkPartial && (
+								<p className="notice">Some saved work details are unavailable.</p>
+							)}
+							{groups.map((group, position) => {
+								const live =
+									thread.running && thread.stopReason === undefined && thread.turn === group.turn
+								const groupSeparators: Record<string, number> = {}
+								const actions: Record<string, ReactNode> = {}
+								for (const entry of group.segments.flatMap((segment) => [
+									...segment.user,
+									...segment.answer,
+								])) {
+									const at = separators.get(entryKey(entry))
+									if (at !== undefined) groupSeparators[entryKey(entry)] = at
+									if (renderUnsentAction && entry.kind === 'message') {
+										const unsent = thread.messages[entry.index]
+										if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+									}
+									if (renderPromptAction && entry.kind === 'message') {
+										const message = thread.messages[entry.index]
+										const ordinal = message && promptOrdinals.get(message)
+										if (ordinal !== undefined)
+											actions[entryKey(entry)] = renderPromptAction(message, ordinal)
+									}
 								}
-								if (renderPromptAction && entry.kind === 'message') {
-									const message = thread.messages[entry.index]
-									const ordinal = message && promptOrdinals.get(message)
-									if (ordinal !== undefined)
-										actions[entryKey(entry)] = renderPromptAction(message, ordinal)
-								}
-							}
-							if (renderMessageAction)
-								for (const entry of group.answer) {
-									const message =
-										entry.kind === 'message' ? thread.messages[entry.index] : undefined
-									if (
-										entry.kind === 'message' &&
-										message?.role === 'assistant' &&
-										message.text.trim() &&
-										replySettled(thread, entry, message)
-									)
-										actions[entryKey(entry)] = renderMessageAction(
-											message,
-											entryKey(entry),
-											replyTextOf(thread.messages, message),
+								if (renderMessageAction)
+									for (const entry of group.answer) {
+										const message =
+											entry.kind === 'message' ? thread.messages[entry.index] : undefined
+										if (
+											entry.kind === 'message' &&
+											message?.role === 'assistant' &&
+											message.text.trim() &&
+											replySettled(thread, entry, message)
 										)
-								}
-							return (
-								<Fragment key={group.turn}>
-									{placed[position]?.before.map(resultRow)}
-									<TurnGroupView
-										within={placed[position]?.within}
-										readSavedOutput={readSavedOutput}
-										sessionId={sessionId}
-										thread={thread}
-										delegation={delegation}
-										group={group}
-										separators={groupSeparators}
-										actions={actions}
-										changes={changes.get(group.turn)}
-										live={live}
-										left={leftNote(thread, group.turn)}
-										refusal={refusalNote(
-											thread.turns[group.lastTurn]?.refusal
-												? (thread.turns[group.lastTurn] ?? {})
-												: (thread.turns[group.turn] ?? {}),
-											thread.running && group.lastTurn === thread.turn,
-										)}
-										deferred={position < groups.length - 2}
-										animate={animate}
-										// Only the turn being written shows an elapsed clock; a turn started for background
-										// work is drawn in the group of the reply it follows.
-										now={live || (working && group.lastTurn === thread.turn) ? now : 0}
-										workDisclosures={workDisclosures}
-										undoKept={undoKept}
-										projectRoot={projectRoot}
-										onWorkDisclosureChange={
-											onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
-										}
-										onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
-										onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
-										onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
-										onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
-										onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
-										onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
-										planTurn={planTurn}
-										onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
-										clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
-									/>
-								</Fragment>
-							)
-						})}
-						{posted.slice(taken).map(resultRow)}
-						{scheduledResultsProblem && <p className="notice">{scheduledResultsProblem}</p>}
-						{pending && pendingActions && (
-							<PendingTail
-								pending={pending}
-								actions={pendingActions}
-								editing={pendingEditing}
-								onEditingChange={onPendingEditingChange ?? (() => {})}
-							/>
-						)}
-						{!past && (
-							<>
-								<LiveStatus
-									thread={thread}
-									animate={animate}
-									now={now}
-									headerEntries={headerEntries}
+											actions[entryKey(entry)] = renderMessageAction(
+												message,
+												entryKey(entry),
+												replyTextOf(thread.messages, message),
+											)
+									}
+								return (
+									<Fragment key={group.turn}>
+										{placed[position]?.before.map(resultRow)}
+										<TurnGroupView
+											within={placed[position]?.within}
+											readSavedOutput={readSavedOutput}
+											sessionId={sessionId}
+											thread={thread}
+											delegation={delegation}
+											group={group}
+											separators={groupSeparators}
+											actions={actions}
+											changes={changes.get(group.turn)}
+											live={live}
+											left={leftNote(thread, group.turn)}
+											refusal={refusalNote(
+												thread.turns[group.lastTurn]?.refusal
+													? (thread.turns[group.lastTurn] ?? {})
+													: (thread.turns[group.turn] ?? {}),
+												thread.running && group.lastTurn === thread.turn,
+											)}
+											deferred={position < groups.length - 2}
+											animate={animate}
+											// Only the turn being written shows an elapsed clock; a turn started for background
+											// work is drawn in the group of the reply it follows.
+											now={live || (working && group.lastTurn === thread.turn) ? now : 0}
+											workDisclosures={workDisclosures}
+											undoKept={undoKept}
+											projectRoot={projectRoot}
+											onWorkDisclosureChange={
+												onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
+											}
+											onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
+											onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
+											onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
+											onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+											onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
+											onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
+											planTurn={planTurn}
+											onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
+											clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
+										/>
+									</Fragment>
+								)
+							})}
+							{posted.slice(taken).map(resultRow)}
+							{scheduledResultsProblem && <p className="notice">{scheduledResultsProblem}</p>}
+							{pending && pendingActions && (
+								<PendingTail
+									pending={pending}
+									actions={pendingActions}
+									editing={pendingEditing}
+									onEditingChange={onPendingEditingChange ?? (() => {})}
 								/>
-								<FailureAnnouncement thread={thread} />
-								{requestObserved && <ReplyAnnouncement thread={thread} />}
-							</>
-						)}
-						{thread.saving && (
-							<output className="notice" data-saving-notice>
-								{savingNote(thread.saving)}
-							</output>
-						)}
-						{thread.mediaNotice && (
-							<output className="notice" data-media-notice>
-								{thread.mediaNotice}
-							</output>
-						)}
-						{thread.settingsWaiting && (
-							<output className="notice">
-								Your changed settings apply once the background work here ends. To use them with
-								your next message, stop it in Background tasks.
-							</output>
-						)}
-						{notice && <p className="notice">{notice}</p>}
-						{!thread.running && !sending && threadNews && threadNews.length > 0 && (
-							<output className="thread-news" data-thread-news>
-								{threadNews.map((news, index) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
-									<span key={`${index}:${news.title}`} className="notice">
-										{threadNewsLine(news, threadNewsNoun)}
-									</span>
-								))}
-								<span className="notice">{THREAD_NEWS_HINT}</span>
-							</output>
-						)}
-						{notice && closedWhileRunning && (
-							<div className="stopped-continue">
-								{stoppedWorkSummary(thread) && (
-									<p className="notice">{stoppedWorkSummary(thread)}</p>
-								)}
-								{onContinueStopped && (
-									<>
-										<Button variant="outline" size="sm" onClick={onContinueStopped}>
-											Ask Namzu to continue
-										</Button>
-										<p className="notice">
-											This sends a new message. The stopped reply cannot be resumed.
-										</p>
-									</>
-								)}
-							</div>
-						)}
-					</div>
-				</StoppingContext.Provider>
-			</SlowReplyContext.Provider>
+							)}
+							{!past && (
+								<>
+									<LiveStatus
+										thread={thread}
+										animate={animate}
+										now={now}
+										headerEntries={headerEntries}
+									/>
+									<FailureAnnouncement thread={thread} />
+									{requestObserved && <ReplyAnnouncement thread={thread} />}
+								</>
+							)}
+							{thread.saving && (
+								<output className="notice" data-saving-notice>
+									{savingNote(thread.saving)}
+								</output>
+							)}
+							{thread.mediaNotice && (
+								<output className="notice" data-media-notice>
+									{thread.mediaNotice}
+								</output>
+							)}
+							{thread.settingsWaiting && (
+								<output className="notice">
+									Your changed settings apply once the background work here ends. To use them with
+									your next message, stop it in Background tasks.
+								</output>
+							)}
+							{notice && <p className="notice">{notice}</p>}
+							{!thread.running && !sending && threadNews && threadNews.length > 0 && (
+								<output className="thread-news" data-thread-news>
+									{threadNews.map((news, index) => (
+										// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
+										<span key={`${index}:${news.title}`} className="notice">
+											{threadNewsLine(news, threadNewsNoun)}
+										</span>
+									))}
+									<span className="notice">{THREAD_NEWS_HINT}</span>
+								</output>
+							)}
+							{notice && closedWhileRunning && (
+								<div className="stopped-continue">
+									{stoppedWorkSummary(thread) && (
+										<p className="notice">{stoppedWorkSummary(thread)}</p>
+									)}
+									{onContinueStopped && (
+										<>
+											<Button variant="outline" size="sm" onClick={onContinueStopped}>
+												Ask Namzu to continue
+											</Button>
+											<p className="notice">
+												This sends a new message. The stopped reply cannot be resumed.
+											</p>
+										</>
+									)}
+								</div>
+							)}
+						</div>
+					</StoppingContext.Provider>
+				</SlowReplyContext.Provider>
+			</ReplyArrivalContext.Provider>
 		</ThreadSuggestionsContext.Provider>
 	)
 }

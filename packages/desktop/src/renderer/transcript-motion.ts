@@ -6,6 +6,7 @@ import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js
 import { reducedMotion } from './motion-setting.js'
 import { type SendRecord, sentMessages } from './outgoing-message.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
+import { runFadeMs } from './reply-pace.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
@@ -41,6 +42,28 @@ const waitingMessageFrames: Keyframe[] = [
 	{ opacity: 1, transform: 'none' },
 ]
 const waitingMessageTiming = { duration: 200, easing: 'cubic-bezier(0.165, 0.84, 0.44, 1)' }
+
+/**
+ * What can follow a reply's words: a line of work, a reply's action row, cards. One that arrives
+ * while words above it are still fading waits for them, all but their last 100 ms.
+ */
+const FOLLOWERS =
+	'.turn-activity, .message.assistant > .message-footer, .output-files, .thread-cards, .thread-suggestions, .plan-box'
+const followTiming = { duration: 200, easing: 'ease-out', fill: 'backwards' } as const
+/** The one keyframe: each comes up to whatever opacity it rests at. */
+const followFrames: Keyframe[] = [{ opacity: 0, offset: 0 }]
+const FOLLOW_EARLY_MS = 100
+
+/** How long the words that stand above `element` still have to fade, in milliseconds. */
+function textStillFading(runs: readonly Element[], element: Element, now: number): number {
+	let left = 0
+	for (const run of runs) {
+		// Only words that are read before it: 4 is DOCUMENT_POSITION_FOLLOWING.
+		if (run.contains(element) || !(run.compareDocumentPosition(element) & 4)) continue
+		left = Math.max(left, Number(run.getAttribute('data-run-at')) + runFadeMs - now)
+	}
+	return left
+}
 
 /** A sent message not drawn within this long after Enter arrives without a movement. */
 const LATE_FOR_POP_MS = 2_000
@@ -367,6 +390,19 @@ export function narrationBeingWritten(thread: ThreadState): number | undefined {
 		: undefined
 }
 
+/**
+ * The message a live turn is writing: the newest drawn thing, when that is the model's own words.
+ * Once a step or a thought follows it, or the turn ends, it is no longer being written.
+ */
+export function writingMessage(thread: ThreadState): { index: number; done: boolean } | undefined {
+	if (!thread.running || thread.stopReason !== undefined) return undefined
+	const newest = drawnEntries(thread).at(-1)
+	if (newest?.kind !== 'message') return undefined
+	// A call whose row is being prepared is already what comes next.
+	if (thread.timeline.at(-1)?.kind === 'tool') return undefined
+	return { index: newest.index, done: thread.messages[newest.index]?.status === 'completed' }
+}
+
 /** The action a live line names. */
 export interface LiveStep {
 	label: string
@@ -653,6 +689,8 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 	/** Sent messages this transcript has moved, and waiting ones it has seen, by message id. */
 	const settled = new Set<string>()
 	const waited = new Set<string>()
+	/** What can follow a reply's words and has been drawn before. */
+	const followed = new WeakSet<Element>()
 	const effects = new Set<Animation>()
 	const cancel = () => {
 		for (const effect of effects) effect.cancel()
@@ -709,6 +747,12 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				waited.add(id)
 				if (mounted && !record.has(`live:${id}`)) arrived.push(row)
 			}
+			const followers: HTMLElement[] = []
+			for (const element of node.querySelectorAll<HTMLElement>(FOLLOWERS)) {
+				if (followed.has(element)) continue
+				followed.add(element)
+				if (eligible) followers.push(element)
+			}
 			previous = {
 				keys,
 				running: thread.running,
@@ -751,6 +795,22 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				else sent.push({ key, id })
 			}
 			for (const key of own) added.delete(key)
+			const fading =
+				added.size || followers.length ? [...node.querySelectorAll('[data-run-at]')] : []
+			/** Starts `element` after the words above it, when they are still on their way. */
+			const follow = (element: HTMLElement) => {
+				if (!fading.length || !element.animate) return false
+				const left = textStillFading(fading, element, now)
+				if (left <= 0) return false
+				run(
+					element,
+					followFrames,
+					{ ...followTiming, delay: Math.max(0, left - FOLLOW_EARLY_MS) },
+					'namzu-transcript-follow',
+				)
+				return true
+			}
+			for (const element of followers) follow(element)
 			if (!added.size && !sent.length) return
 			const rows = new Map<string, HTMLElement>()
 			for (const row of node.querySelectorAll<HTMLElement>('[data-transcript-entry-key]'))
@@ -769,6 +829,9 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 			for (const key of added) {
 				const row = rows.get(key)
 				if (!row?.animate) continue
+				// Words bring their own fade; anything else that follows words waits for them.
+				if (!row.classList?.contains('message') && !row.classList?.contains('message-part'))
+					if (follow(row)) continue
 				run(
 					row,
 					[{ opacity: 0.65 }, { opacity: 1 }],

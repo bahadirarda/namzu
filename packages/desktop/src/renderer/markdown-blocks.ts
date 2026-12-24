@@ -36,10 +36,21 @@ export function splitMarkdownBlocks(text: string): string[] {
  * inside an open fence or indented code keeps them, because there they are code.
  */
 export function markdownBlockSources(text: string): string[] {
+	return markdownBlocks(text).map((block) => block.source)
+}
+
+/** The sources of `markdownBlockSources`, each with where it starts in `text`. */
+export function markdownBlocks(text: string): { source: string; start: number }[] {
 	const { pieces, keepEnd } = scan(text)
-	return pieces.map((piece, index) =>
-		keepEnd && index === pieces.length - 1 ? piece : piece.replace(/(?:\r?\n)+$/, ''),
-	)
+	let start = 0
+	return pieces.map((piece, index) => {
+		const block = {
+			source: keepEnd && index === pieces.length - 1 ? piece : piece.replace(/(?:\r?\n)+$/, ''),
+			start,
+		}
+		start += piece.length
+		return block
+	})
 }
 
 /** `keepEnd`: the last piece's ending is content (an open fence, indented code) or the text was left whole. */
