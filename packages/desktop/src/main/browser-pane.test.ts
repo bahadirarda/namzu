@@ -48,6 +48,7 @@ function fakeView(
 		reload: vi.fn(),
 		reloadIgnoringCache: vi.fn(),
 		stop: vi.fn(),
+		print: vi.fn(),
 		focus: vi.fn(),
 		downloadURL: vi.fn(),
 		on: (event: string, listener: (...args: never[]) => void) => {

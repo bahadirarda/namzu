@@ -4,6 +4,7 @@ import type {
 	BrowserWindow,
 	ContextMenuParams,
 	DownloadItem,
+	NativeImage,
 	Rectangle,
 	Session,
 	WebContents,
@@ -83,6 +84,7 @@ const MAX_TABS = MAX_BROWSER_TABS
 const MAX_CLOSED_TABS = 10
 /** How many files' lines the pane keeps; the oldest finished one goes first. */
 const MAX_DOWNLOADS = 5
+const CANNOT_SAVE_PICTURE = 'Couldn’t save the screenshot. Try again.'
 /** How long an agent's tab still reads as working after its last call, so a run of calls shows as one. */
 export const WORKING_LINGER_MS = 600
 /** The size an agent's tab has while it is not on screen, so its page still lays out like a window. */
@@ -172,6 +174,10 @@ function agentHolds(tab: Tab): boolean {
 	return tab.owner === 'agent' && tab.control === 'agent'
 }
 
+function isWeb(url: string): boolean {
+	return url.startsWith('http://') || url.startsWith('https://')
+}
+
 /** A page's zoom in percent, when it is not the usual one. The engine keeps it over a reload. */
 function zoomOf(contents: WebContents): { zoom?: number } {
 	const percent = Math.round((contents.getZoomFactor?.() ?? 1) * 100)
@@ -254,6 +260,8 @@ interface Browser {
 	notice?: string
 	/** The picture standing in for the page while something lies over it. */
 	still?: string
+	/** The same picture as it was taken, for a screenshot asked for from a menu over the page. */
+	frozen?: { tabId: string; image: NativeImage }
 	/** The addresses of the person's closed tabs, newest last. */
 	closed?: string[]
 	downloads?: Download[]
@@ -325,6 +333,8 @@ export interface BrowserPaneDeps {
 		ask: (item: DownloadItem, suggested: string) => void
 		show: (path: string) => void
 		finished?: (path: string) => void
+		/** Saves a picture of a page where the person says; undefined when they call it off. */
+		picture: (suggested: string, png: Buffer) => Promise<string | undefined>
 	}
 }
 
@@ -1011,6 +1021,38 @@ export class BrowserPaneHost {
 		if (items.length) this.deps.popupMenu?.(items)
 	}
 
+	/** A picture of the page as the person sees it, saved where they say. */
+	private async savePicture(sessionId: string): Promise<void> {
+		const tab = this.activeTab(sessionId)
+		const saving = this.deps.saving
+		if (!tab || !saving) return
+		try {
+			const frozen = this.browser(sessionId).frozen
+			// A menu over the pane has the page off the screen; the picture taken then is the page.
+			const image =
+				this.attached?.tab !== tab && frozen?.tabId === tab.id
+					? frozen.image
+					: await tab.view.webContents.capturePage()
+			if (image.isEmpty()) throw new Error('empty')
+			const path = await saving.picture('screenshot.png', image.toPNG())
+			if (!path || this.disposed || !this.browsers.has(sessionId)) return
+			saving.finished?.(path)
+			this.addDownload(sessionId, {
+				view: {
+					id: randomUUID(),
+					name: basename(path),
+					state: 'done',
+					received: 0,
+					total: 0,
+					...(dirname(path) === saving.folder() ? { inDownloads: true } : {}),
+				},
+				path,
+			})
+		} catch {
+			this.refuse(sessionId, CANNOT_SAVE_PICTURE)
+		}
+	}
+
 	private fail(sessionId: string, tab: Tab, error: BrowserPageError): void {
 		if (!this.browsers.get(sessionId)?.tabs.includes(tab)) return
 		tab.error = error
@@ -1181,9 +1223,13 @@ export class BrowserPaneHost {
 		if (!tab || this.attached?.tab !== tab) return
 		const token = ++this.stillToken
 		let still: string | undefined
+		let picture: NativeImage | undefined
 		try {
 			const image = await tab.view.webContents.capturePage()
-			if (!image.isEmpty()) still = `data:image/jpeg;base64,${image.toJPEG(80).toString('base64')}`
+			if (!image.isEmpty()) {
+				picture = image
+				still = `data:image/jpeg;base64,${image.toJPEG(80).toString('base64')}`
+			}
 		} catch {
 			// No picture: the area stays blank while the menu is open.
 		}
@@ -1191,6 +1237,7 @@ export class BrowserPaneHost {
 		if (this.disposed || token !== this.stillToken) return
 		const browser = this.browser(sessionId)
 		if (still) browser.still = still
+		browser.frozen = picture ? { tabId: tab.id, image: picture } : undefined
 		this.placed = undefined
 		this.detach()
 		this.emit(sessionId)
@@ -1655,6 +1702,26 @@ export class BrowserPaneHost {
 			case 'reopen':
 				this.reopen(sessionId)
 				break
+			case 'open-outside': {
+				const tab = browser.tabs.find((tab) => tab.id === request.tabId)
+				const url = tab ? tabUrl(tab) : ''
+				if (isWeb(url)) this.deps.openOutside?.(url)
+				break
+			}
+			case 'copy-link': {
+				const tab = this.activeTab(sessionId)
+				const address = tab ? addressText(tabUrl(tab)) : ''
+				if (address) this.deps.copyText?.(address)
+				break
+			}
+			case 'screenshot':
+				void this.savePicture(sessionId)
+				break
+			case 'print': {
+				const tab = this.activeTab(sessionId)
+				if (tab && !tab.restored?.dormant && !tab.error) tab.view.webContents.print()
+				break
+			}
 			case 'download':
 				this.actOnDownload(sessionId, request.id, request.action)
 				this.emit(sessionId)

@@ -170,6 +170,12 @@ export type BrowserPaneRequest =
 	| { kind: 'key'; chord: BrowserChord }
 	/** Open the tab the person closed last again. */
 	| { kind: 'reopen' }
+	/** Open a tab's web page in the computer's own browser. */
+	| { kind: 'open-outside'; tabId: string }
+	| { kind: 'copy-link' }
+	/** Save a picture of the page to a file the person names. */
+	| { kind: 'screenshot' }
+	| { kind: 'print' }
 	/** Stop a file being saved, show a saved one in its folder, or take its line away. */
 	| { kind: 'download'; id: string; action: 'stop' | 'show' | 'remove' }
 	| { kind: 'state' }
@@ -232,6 +238,7 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'takeover':
 		case 'handback':
 		case 'close':
+		case 'open-outside':
 			return { kind: request.kind, tabId: text(request.tabId, 100) }
 		case 'reload':
 			return request.hard === true ? { kind: 'reload', hard: true } : { kind: 'reload' }
@@ -247,6 +254,9 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'forward':
 		case 'stop':
 		case 'reopen':
+		case 'copy-link':
+		case 'screenshot':
+		case 'print':
 		case 'state':
 		case 'freeze':
 			return { kind: request.kind }

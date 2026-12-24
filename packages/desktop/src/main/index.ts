@@ -5684,6 +5684,16 @@ async function createWindow(
 			ask: (item, suggested) => item.setSaveDialogOptions({ defaultPath: suggested }),
 			show: (path) => shell.showItemInFolder(path),
 			finished: (path) => app.dock?.downloadFinished(path),
+			picture: async (name, png) => {
+				if (window.isDestroyed()) return undefined
+				const picked = await dialog.showSaveDialog(window, {
+					defaultPath: join(app.getPath('downloads'), name),
+					filters: [{ name: 'PNG image', extensions: ['png'] }],
+				})
+				if (picked.canceled || !picked.filePath) return undefined
+				await writeFile(picked.filePath, png)
+				return picked.filePath
+			},
 		},
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),

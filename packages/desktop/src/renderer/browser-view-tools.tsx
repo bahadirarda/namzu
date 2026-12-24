@@ -239,7 +239,7 @@ function Row({
 const sameSize = (a: BrowserDevice, b: BrowserDevice): boolean =>
 	a.width === b.width && a.height === b.height && a.mobile === b.mobile
 
-/** The bar's one menu about how the page is shown: find, zoom and page size. */
+/** The bar's one menu about the page: find, what to do with it, zoom and page size. */
 export function BrowserPageOptions({
 	tab,
 	act,
@@ -256,6 +256,10 @@ export function BrowserPageOptions({
 	const zoomable = usable && tab !== undefined && tabTakesViewSize(tab)
 	const sized = usable && tab !== undefined && tabTakesPageSize(tab)
 	const zoom = tab?.zoom ?? 100
+	// A blank tab and a page that did not load have nothing to copy, picture or print.
+	const addressed = usable && Boolean(tab?.address)
+	const shown = addressed && !tab?.error
+	const web = addressed && /^https?:/i.test(tab?.address ?? '')
 	const custom = Boolean(
 		tab?.device && !BROWSER_DEVICES.some((d) => sameSize(d, tab.device as BrowserDevice)),
 	)
@@ -289,6 +293,22 @@ export function BrowserPageOptions({
 			>
 				<div role="menu" aria-label="Page options" className="browser-options" onKeyDown={walk}>
 					<Row onSelect={then(onFind)}>Find in page</Row>
+					<div className="menu-separator" aria-hidden="true" />
+					<Row disabled={!addressed} onSelect={then(() => act?.({ kind: 'copy-link' }))}>
+						Copy link
+					</Row>
+					<Row disabled={!shown} onSelect={then(() => act?.({ kind: 'screenshot' }))}>
+						Save screenshot
+					</Row>
+					<Row disabled={!shown} onSelect={then(() => act?.({ kind: 'print' }))}>
+						Print…
+					</Row>
+					<Row
+						disabled={!web}
+						onSelect={then(() => tab && act?.({ kind: 'open-outside', tabId: tab.id }))}
+					>
+						Open in default browser
+					</Row>
 					<div className="menu-separator" aria-hidden="true" />
 					<div className="menu-caption">Zoom · {zoom}%</div>
 					<Row disabled={!zoomable} onSelect={then(() => act?.({ kind: 'zoom', step: 'in' }))}>
