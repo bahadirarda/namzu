@@ -159,6 +159,16 @@ it.each(['takes', 'refuses'])(
 		vi.spyOn(RuntimeClient.prototype, 'supportsConversationAllows').mockReturnValue(true)
 		const told: unknown[] = []
 		const order: string[] = []
+		const outcomes: unknown[] = []
+		// The engine's reply to the allowance waits until the case has looked.
+		let reply: () => void = () => undefined
+		const held = new Promise<void>((done) => {
+			reply = done
+		})
+		let reached: () => void = () => undefined
+		const sent = new Promise<void>((done) => {
+			reached = done
+		})
 		const request = RuntimeClient.prototype.request
 		vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
 			this: RuntimeClient,
@@ -170,6 +180,8 @@ it.each(['takes', 'refuses'])(
 				return await request.call(this, method, params, timeout)
 			told.push((params as { allows: unknown }).allows)
 			order.push('allows')
+			reached()
+			await held
 			if (engine === 'refuses') throw new Error('Not kept.')
 			return {}
 		})
@@ -179,6 +191,7 @@ it.each(['takes', 'refuses'])(
 			...args
 		) {
 			order.push('answer')
+			outcomes.push((args[1] as { outcome: string }).outcome)
 			return answer.apply(this, args)
 		})
 		const project = await owner.openProject(process.cwd())
@@ -190,8 +203,15 @@ it.each(['takes', 'refuses'])(
 			(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
 		)
 		owner.respondPermission(session.id, review.id, { outcome: 'approve', remember: true })
+		await sent
+		await new Promise((done) => setImmediate(done))
+		// Nothing is answered while the engine has neither taken nor refused the allowance.
+		expect(order).toEqual(['allows'])
+		reply()
 		await ended
 		expect(order).toEqual(['allows', 'answer'])
+		// One plain yes either way, never the engine's blanket one.
+		expect(outcomes).toEqual(['approve'])
 		expect(told).toEqual([[prefix]])
 		const listed = async () =>
 			(await owner.openConversation(project.id, session.id)).thread?.conversationAllows ?? []

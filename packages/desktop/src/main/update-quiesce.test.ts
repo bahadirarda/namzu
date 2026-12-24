@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+	type Holder,
 	type ProcInfo,
 	blockedMessage,
 	canCloseCopies,
@@ -23,6 +24,8 @@ const root = 'C:\\Users\\Şahin Çelik\\AppData\\Local\\Programs\\Namzu'
 const app = `${root}\\app-0.8.74\\Namzu-app.exe`
 const launcher = `${root}\\Namzu.exe`
 const APP = 100
+/** When a listed process of these cases started. */
+const started = 1_800_000_000_000
 
 const proc = (pid: number, parentPid: number, image: string, commandLine = ''): ProcInfo => ({
 	pid,
@@ -153,7 +156,7 @@ describe('ending what the app owns, bounded', () => {
 		const m = machine(
 			() => [
 				proc(300, 4, launcher),
-				...(live.has(301) ? [proc(301, 300, app, 'schedule service daemon')] : []),
+				...(live.has(301) ? [{ ...proc(301, 300, app, 'schedule service daemon'), started }] : []),
 			],
 			(pid) => live.delete(pid),
 		)
@@ -163,7 +166,14 @@ describe('ending what the app owns, bounded', () => {
 		await vi.advanceTimersByTimeAsync(2_000)
 		const result = await done
 		expect(m.kill).toHaveBeenCalledTimes(1)
-		expect(m.kill).toHaveBeenCalledWith(301, { pid: 301, role: 'service', kind: 'service' })
+		// The whole identity goes with the number, so that no later process given it is ended.
+		expect(m.kill).toHaveBeenCalledWith(301, {
+			pid: 301,
+			role: 'service',
+			kind: 'service',
+			started,
+			image: app,
+		})
 		expect(result.holders).toEqual([])
 		expect(result.killed).toBe(1)
 	})
@@ -269,7 +279,7 @@ describe('a real outside holder', () => {
 			ownPid: APP,
 			table: async () => [
 				proc(300, 4, launcher),
-				...(live.has(301) ? [proc(301, 300, app, 'schedule service daemon')] : []),
+				...(live.has(301) ? [{ ...proc(301, 300, app, 'schedule service daemon'), started }] : []),
 				proc(400, 4, app, `"${app}"`),
 			],
 			kill,
@@ -278,7 +288,13 @@ describe('a real outside holder', () => {
 		await vi.advanceTimersByTimeAsync(10_000)
 		const result = await done
 		expect(kill).toHaveBeenCalledTimes(1)
-		expect(kill).toHaveBeenCalledWith(301, { pid: 301, role: 'service', kind: 'service' })
+		expect(kill).toHaveBeenCalledWith(301, {
+			pid: 301,
+			role: 'service',
+			kind: 'service',
+			started,
+			image: app,
+		})
 		expect(result.holders).toEqual([{ pid: 400, role: 'copy' }])
 		expect(result.serviceEnded).toBe(true)
 	})
@@ -420,7 +436,7 @@ describe('closing Namzu’s own processes by what they are', () => {
 			live,
 			kill,
 			record,
-			run: (extra: { closeCopies?: boolean } = {}) =>
+			run: (extra: { closeCopies?: boolean; covered?: Holder[] } = {}) =>
 				quiesceInstall({
 					root,
 					ownPid: APP,
@@ -503,6 +519,22 @@ describe('closing Namzu’s own processes by what they are', () => {
 		expect(result.holders).toEqual([])
 		// No grace for a copy the person asked to close.
 		expect(result.waitedMs).toBe(250)
+	})
+
+	const shown: Holder = { pid: 400, role: 'copy', started, image: app }
+	const other = `${root}\\app-0.8.75\\Namzu-app.exe`
+	it.each([
+		['the copy the person was shown', { started, image: app }, true],
+		['a later process given its number', { started: started + 1, image: app }, false],
+		['another program given its number', { started, image: other }, false],
+		['one whose start is not known', { image: app }, false],
+	])('closes, on the person’s word, only %s', async (_, identity, closed) => {
+		const m = machine([{ ...proc(400, 4, identity.image, `"${identity.image}"`), ...identity }])
+		const done = m.run({ closeCopies: true, covered: [shown] })
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		expect(m.kill.mock.calls.map(([pid]) => pid)).toEqual(closed ? [400] : [])
+		expect(result.holders.map(({ pid }) => pid)).toEqual(closed ? [] : [400])
 	})
 
 	it('forces a process that will not exit by itself, and reports one that still stays after the wait', async () => {

@@ -394,6 +394,9 @@ describe('the working pill', () => {
 				const detail = approval?.detail ?? ''
 				// Said where this yes is what shares the screen with the model, and only there.
 				expect(detail.includes(SCREEN_CONSENT_NOTE)).toBe(sharesScreen)
+				// In its own words, so that the note itself cannot lose what it has to say.
+				expect(detail.includes('sent to your model provider')).toBe(sharesScreen)
+				expect(detail.includes('for the rest of this conversation')).toBe(sharesScreen)
 				expect(detail.includes('can include the whole screen')).toBe(mayCaptureDisplay)
 			}
 		},
@@ -437,6 +440,17 @@ describe('the working pill', () => {
 		const approval = pill.approvalFor('s1')
 		expect(approval?.title).toBe('Allow Namzu to bring "Draft" in TextEdit to the front?')
 		expect(approval?.detail).toBe(SCREEN_CONSENT_NOTE)
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.detail).toContain('for the rest of this conversation')
+	})
+
+	it('says where what it sees goes on the card that lets it look', () => {
+		const { pill } = setup()
+		pill.observe(ask('look', { appRequest: { apps: ['TextEdit'], look: true } }))
+		const approval = pill.approvalFor('s1')
+		expect(approval?.title).toBe('Allow Namzu to see and use TextEdit in this conversation?')
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.choices).not.toContain('once')
 	})
 
 	it('names a whole-screen grant and its conversation scope', () => {
