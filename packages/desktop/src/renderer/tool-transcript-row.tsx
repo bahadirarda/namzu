@@ -359,11 +359,13 @@ export function ToolTranscriptRow({
 	// A paused delegation is headlined so: the call's own "failed" would contradict it.
 	const trailing = (
 		<>
-			<span
-				className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
-			>
-				{paused ? 'Paused' : statusLabel}
-			</span>
+			{(paused || statusLabel) && (
+				<span
+					className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+				>
+					{paused ? 'Paused' : statusLabel}
+				</span>
+			)}
 			{!quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />}
 		</>
 	)

@@ -1453,7 +1453,11 @@ export function toolTranscriptPresentation(
 		...(subagent ? { subagent } : {}),
 		// A refusal is not a failure: the rules stopped it before it ran, so the row reads as declined.
 		state: refused && state === 'failed' ? 'declined' : state,
-		statusLabel: statusLabels[refused && state === 'failed' ? 'declined' : state],
+		// A question waits for an answer, not for an approval: the row says so itself, with no status.
+		statusLabel:
+			asked && state === 'waiting'
+				? ''
+				: statusLabels[refused && state === 'failed' ? 'declined' : state],
 		...(observed && state === 'completed' ? { quietCompleted: true as const } : {}),
 		...(observed && tool.callView?.kind === 'generic' && tool.callView.label.trim()
 			? { callDetail: tool.callView }
