@@ -2680,7 +2680,8 @@ export interface DesktopApi {
 		/** `stop`: the person asked to stop the running reply first. */
 		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
-	providers(projectId: string, sessionId?: string): Promise<ProviderView>
+	/** `lookAgain` has the engine look at the computer's services anew before it answers. */
+	providers(projectId: string, sessionId?: string, lookAgain?: boolean): Promise<ProviderView>
 	modelMemory?(): Promise<ModelMemory>
 	setModelMemory?(
 		kind: 'favourites' | 'hidden',

@@ -257,6 +257,7 @@ export function Composer({
 	reviewModes,
 	notice,
 	topSlot,
+	noticeSlot,
 	permissionEngine,
 	permissionScope,
 	onLeaveProject,
@@ -466,6 +467,8 @@ export function Composer({
 	onStopHandoff?: (() => unknown) | undefined
 	/** A card above the box that is not an approval: a finished screen recording waiting for Send. */
 	topSlot?: ReactNode
+	/** A note above the box that stays mounted, out of sight, while an approval stands there. */
+	noticeSlot?: ReactNode
 	attachments: AttachmentView[]
 	draftDisabled?: boolean
 	attachmentsBusy: boolean
@@ -1463,6 +1466,7 @@ export function Composer({
 							{...(onShowHandoffTab ? { onShowTab: onShowHandoffTab } : {})}
 						/>
 					)}
+					{noticeSlot && <div hidden={Boolean(permissions[0])}>{noticeSlot}</div>}
 					{!permissions[0] && topSlot}
 					{/* A note about the conversation itself sits above the box, never inside what you type in. */}
 					{deferredModel && (

@@ -320,12 +320,12 @@ import {
 	modelCatalogueDisplayCacheForApi,
 } from './model-catalogue-display-cache.js'
 import {
-	MODEL_UNAVAILABLE_REFUSAL,
 	ModelUnavailableRefusal,
-	choiceGone,
+	blockedService,
 	effortToSend,
 	followsPalModel,
 	isUnchosen,
+	modelRefusal,
 	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
@@ -3226,12 +3226,22 @@ export function App({
 		readDismissed(viewState),
 	)
 	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
+	const autoRouting = resolveAutoRouting({
+		providers: activeProviders,
+		saved: savedSettings.value.autoRouting,
+		palConversation: Boolean(pal),
+		engine: permissionEngine,
+	})
 	const replacedNotice =
-		providerReady && !pal && permissionEngine === 'namzu'
+		providerReady &&
+		!savedSettings.loading &&
+		!pal &&
+		permissionEngine === 'namzu' &&
+		// Auto picks for itself: a saved model it does not use stops nothing.
+		!autoRouting.active
 			? replacedModelNotice(
 					activeProviders,
-					// Auto picks for itself: a saved model it does not use stops nothing.
-					savedSettings.value.autoRouting === true ? undefined : savedSettings.value.choice,
+					savedSettings.value.choice,
 					choice,
 					thread.messages.length > 0 || thread.running,
 				)
@@ -3249,28 +3259,15 @@ export function App({
 				})),
 	)
 	useEffect(() => {
-		if (!providerReady || pal || permissionEngine !== 'namzu') return
-		const pruned = pruneDismissed(replacedDismissed, replacedNotice?.key)
+		if (!providerReady) return
+		const pruned = pruneDismissed(
+			replacedDismissed,
+			activeProviders.available.map((row) => row.id),
+		)
 		if (pruned.length === replacedDismissed.length) return
 		setReplacedDismissed(pruned)
 		writeDismissed(viewState, pruned)
-	}, [providerReady, pal, permissionEngine, replacedNotice?.key, replacedDismissed])
-	const replacedKey = replacedNotice?.key
-	useEffect(() => {
-		if (!replacedKey || !replacedShown) return
-		markAnnounced(replacedKey)
-		setReplacedHere((now) =>
-			now?.key === replacedKey && now.sessionId === sessionId
-				? now
-				: { key: replacedKey, sessionId },
-		)
-	}, [replacedKey, replacedShown, sessionId])
-	const autoRouting = resolveAutoRouting({
-		providers: activeProviders,
-		saved: savedSettings.value.autoRouting,
-		palConversation: Boolean(pal),
-		engine: permissionEngine,
-	})
+	}, [providerReady, activeProviders, replacedDismissed])
 	/** The settings to save with a change: the person's Auto choice rides along unless it is being set. */
 	const keepAuto = (value: DraftSettings): DraftSettings => ({
 		...(savedSettings.value.autoRouting !== undefined
@@ -3286,12 +3283,47 @@ export function App({
 		auto: boolean,
 	): Promise<void> => {
 		if (auto && api.selectAuto) return api.selectAuto(target)
-		// The saved model's service is not on this computer's list: say so instead of asking the
-		// engine for it, and never put another in its place.
-		if (!pal && !externalHarness && choiceGone(activeProviders, route))
-			return Promise.reject(new ModelUnavailableRefusal())
-		return api.selectProvider(target, route.provider, route.model)
+		const select = () => api.selectProvider(target, route.provider, route.model)
+		// A model that cannot be reached is not asked of the engine, and no other is put in its place.
+		const blocked = blockedFor(route)
+		if (!blocked) return select()
+		return lookAgain(blocked).then((back) => {
+			// A scheduled run's service being back does not make another model the run's.
+			if (!back || blocked !== route.provider) throw new ModelUnavailableRefusal(activeProviders)
+			return select()
+		})
 	}
+	/** The service that keeps this conversation from sending on `route`, if one does. */
+	const blockedFor = (route: { provider: string }) =>
+		pal || externalHarness
+			? undefined
+			: blockedService(activeProviders, savedSettings.value.choice, route)
+	/**
+	 * Reads this conversation's services after the engine has looked at the computer anew: a program
+	 * started or a sign-in made outside the app is there then. True when `provider` is back.
+	 */
+	const lookAgain = async (provider: string): Promise<boolean> => {
+		if (!project) return false
+		const owner = providerKey
+		const epoch = providerGeneration.current
+		const view = await api
+			.providers(project.id, sessionId || undefined, true)
+			.catch(() => undefined)
+		if (!view || providerReadOwner.current !== owner || providerGeneration.current !== epoch)
+			return false
+		setProviders(view)
+		setProviderOwner(owner)
+		return view.available.some((row) => row.id === provider)
+	}
+	// Coming back to the app is when a program may have been started: look, while one is missing.
+	const missingService = blockedFor(choice)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the read is this conversation's.
+	useEffect(() => {
+		if (!missingService) return
+		const look = () => void lookAgain(missingService)
+		window.addEventListener('focus', look)
+		return () => window.removeEventListener('focus', look)
+	}, [missingService, providerKey, project?.id])
 	const choiceUnchosen =
 		!pal &&
 		isUnchosen({
@@ -9051,6 +9083,13 @@ export function App({
 					: words.trim() && !attached.loaded
 						? 'Still getting ready. Press Enter again in a moment.'
 						: undefined
+			// A terminal opened with words would take them out of the box to a model that cannot answer.
+			const unreachable = !wait && words.trim() && !autoRouting.active && blockedFor(choice)
+			if (unreachable) {
+				void lookAgain(unreachable)
+				notify(`${modelRefusal(activeProviders)} Your message is kept.`, { tone: 'warning' })
+				return
+			}
 			if (wait) {
 				notify(wait, { tone: 'warning' })
 				return
@@ -9090,6 +9129,15 @@ export function App({
 		const boxFiles = ownWords
 			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
 			: []
+		// Words added to the running reply stay on its model; only a new message needs the chosen one.
+		const addsToReply =
+			delivery === 'current' &&
+			thread.running &&
+			thread.liveInputSupported &&
+			boxFiles.length === 0 &&
+			!palConversation
+		const blocked = addsToReply || autoRouting.active ? undefined : blockedFor(choice)
+		const unreachable = blocked && `${modelRefusal(activeProviders)} Your message is kept.`
 		// An Enter that cannot send says why; an empty box has nothing to say.
 		const refusal =
 			!words.trim() && boxFiles.length === 0
@@ -9102,17 +9150,20 @@ export function App({
 							? 'Still getting ready. Press Enter again in a moment.'
 							: attached.isBusy(draftOwner)
 								? 'Files are still being added. Press Enter again in a moment.'
-								: !choice.provider
-									? 'Choose a model first. Your message is kept.'
-									: !pal &&
-											!externalHarness &&
-											!autoRouting.active &&
-											choiceGone(activeProviders, choice)
-										? MODEL_UNAVAILABLE_REFUSAL
-										: undefined
+								: (unreachable ??
+									(!choice.provider ? 'Choose a model first. Your message is kept.' : undefined))
+		let back = false
 		if (refusal && !loading && !restoringTabs) {
-			notify(refusal, { tone: 'warning' })
-			return
+			// The program may have been started since the list was read: one look before saying no.
+			if (blocked && refusal === unreachable) {
+				const owner = draftOwner
+				sendingRef.current.add(owner)
+				back = await lookAgain(blocked).finally(() => sendingRef.current.delete(owner))
+			}
+			if (!back || blocked !== choice.provider) {
+				notify(refusal, { tone: 'warning' })
+				return
+			}
 		}
 		if (
 			loading ||
@@ -9124,7 +9175,7 @@ export function App({
 			!choice.provider ||
 			!providerReady ||
 			// Free keyless models are offered, not a connection; the composer says what to do.
-			usableProviders(activeProviders).length === 0 ||
+			(!back && usableProviders(activeProviders).length === 0) ||
 			!attached.loaded ||
 			savedSettings.loading ||
 			harnessBusy ||
@@ -10222,21 +10273,23 @@ export function App({
 	const sendRefusal = () =>
 		!choice.provider || !providerReady
 			? 'No model is connected. Connect one first.'
-			: context.current.frozen ||
-					loading ||
-					restoringTabs ||
-					!attached.loaded ||
-					savedSettings.loading ||
-					harnessBusy ||
-					sendingRef.current.has(draftOwner)
-				? 'This conversation is not ready yet. Try again in a moment.'
-				: holdsSend({
-							online,
-							providerVia: activeProviders.available.find((item) => item.id === choice.provider)
-								?.via,
-						})
-					? 'There is no connection. Try again when it is back.'
-					: undefined
+			: !autoRouting.active && blockedFor(choice)
+				? modelRefusal(activeProviders)
+				: context.current.frozen ||
+						loading ||
+						restoringTabs ||
+						!attached.loaded ||
+						savedSettings.loading ||
+						harnessBusy ||
+						sendingRef.current.has(draftOwner)
+					? 'This conversation is not ready yet. Try again in a moment.'
+					: holdsSend({
+								online,
+								providerVia: activeProviders.available.find((item) => item.id === choice.provider)
+									?.via,
+							})
+						? 'There is no connection. Try again when it is back.'
+						: undefined
 	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
 	const sendWords = async (words: string) => {
 		if (!thread.running) return retryReply(words, { again: true })
@@ -11727,7 +11780,7 @@ export function App({
 	}
 	const runNotice =
 		!pal && permissionEngine === 'namzu' && !replacedNotice?.own
-			? runUnavailableNotice(activeProviders)
+			? runUnavailableNotice(activeProviders, savedSettings.value.choice)
 			: undefined
 	const boxNotice = runNotice ?? (replacedNotice && replacedShown ? replacedNotice : undefined)
 	const anotherModel = usableProviders(activeProviders).length > 0
@@ -11737,6 +11790,13 @@ export function App({
 			text={boxNotice.text}
 			onSignIn={boxNotice.signIn ? () => openSettings('models', 'models') : undefined}
 			onSwitch={anotherModel ? () => setModelMenuRequest((count) => count + 1) : undefined}
+			// Said once per run of the app, and only counted as said once it is on screen.
+			shownAs={!runNotice && replacedNotice ? `${replacedNotice.key}\n${sessionId}` : undefined}
+			onShown={() => {
+				if (!replacedNotice) return
+				markAnnounced(replacedNotice.key)
+				setReplacedHere({ key: replacedNotice.key, sessionId })
+			}}
 			onDismiss={
 				runNotice || !replacedNotice || replacedNotice.own
 					? undefined
@@ -13824,9 +13884,12 @@ export function App({
 										<span className="sr-only">Opening conversation…</span>
 									</output>
 								) : (
-									<output className="notice conversation-failed">
-										Conversation could not be loaded.
-									</output>
+									// The error card, when up, already says why and offers the retry.
+									!error && (
+										<output className="notice conversation-failed">
+											Conversation could not be loaded.
+										</output>
+									)
 								))}
 							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
 								<output className="sr-only">
@@ -14446,9 +14509,9 @@ export function App({
 											}
 										: undefined
 								}
+								noticeSlot={toolServersNotice || undefined}
 								topSlot={
 									modelNotice ||
-									toolServersNotice ||
 									homeNotice ||
 									(emptyStage && offlineLine) ||
 									subagentChip ||
@@ -14457,7 +14520,6 @@ export function App({
 									scheduledDock ||
 									editBar ? (
 										<>
-											{toolServersNotice}
 											{modelNotice}
 											{homeNotice}
 											{emptyStage && offlineLine}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderView } from '../shared/protocol.js'
 import {
+	blockedService,
 	chipUnavailableReason,
 	effortLabel,
 	effortOrder,
@@ -9,6 +10,7 @@ import {
 	followsPalModel,
 	isUnchosen,
 	modelDisplayLabel,
+	modelRefusal,
 	modelSections,
 	pickOfferedPalModel,
 	recommendedRow,
@@ -627,14 +629,14 @@ describe('a saved model whose service is gone', () => {
 		const shown = { provider: 'codex', model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }
 		// The conversation's own model is the missing one: it stays there and cannot send.
 		expect(replacedModelNotice(live, saved, saved)).toEqual({
-			text: 'Claude needs signing in again, so this conversation can’t send. Sign in again, or choose another model.',
+			text: 'Claude isn’t connected, so this conversation can’t send. Sign in again, or choose another model.',
 			signIn: true,
 			key: 'anthropic|sign-in',
 			own: true,
 		})
 		// Nothing was saved for it: it says what it was switched to.
 		expect(replacedModelNotice(live, undefined, shown)).toEqual({
-			text: 'Switched to GPT-6.1 Terra. Claude needs signing in again.',
+			text: 'Switched to GPT-6.1 Terra. Claude isn’t connected.',
 			signIn: true,
 			key: 'anthropic|sign-in',
 			own: false,
@@ -665,7 +667,7 @@ describe('a saved model whose service is gone', () => {
 	it('follows the default with a model nobody chose only while nothing was said', () => {
 		const settled = { provider: 'codex', model: 'gpt-6.1-terra', auto: true as const }
 		expect(replacedModelNotice(live, settled, settled)?.text).toBe(
-			'Switched to gpt-6.1-terra. Claude needs signing in again.',
+			'Switched to gpt-6.1-terra. Claude isn’t connected.',
 		)
 		expect(replacedModelNotice(live, settled, settled, true)).toBeUndefined()
 	})
@@ -682,12 +684,22 @@ describe('why this conversation’s model cannot answer', () => {
 	const notice = (providers: ProviderView, provider: string) =>
 		replacedModelNotice(providers, on(provider), on(provider))
 
-	it('says a local program is not running, and offers no sign-in', () => {
+	it('claims a sign-in ran out only where the account is known to have been signed in', () => {
+		expect(notice(without([{ id: 'codex-x', label: 'x' }]), 'anthropic')).toMatchObject({
+			text: 'Claude isn’t connected, so this conversation can’t send. Sign in again, or choose another model.',
+			signIn: true,
+		})
+		expect(
+			notice(without([{ id: 'anthropic', label: 'Claude', via: 'sign-in' }]), 'anthropic')?.text,
+		).toContain('Claude needs signing in again')
+	})
+
+	it('says a local program cannot be reached, and offers no sign-in', () => {
 		expect(notice(without(), 'ollama')).toMatchObject({
-			text: 'Ollama isn’t running, so this conversation can’t send. Start it, or choose another model.',
+			text: 'Namzu can’t reach Ollama, so this conversation can’t send. Start it, or choose another model.',
 			signIn: false,
 		})
-		expect(notice(without(), 'lmstudio')?.text).toContain('LM Studio isn’t running')
+		expect(notice(without(), 'lmstudio')?.text).toContain('Namzu can’t reach LM Studio')
 	})
 
 	it('says what the engine found wrong with a sign-in', () => {
@@ -729,7 +741,8 @@ describe('why this conversation’s model cannot answer', () => {
 				on('ollama'),
 			),
 		).toMatchObject({
-			text: 'Ollama isn’t running, so this conversation can’t send. Start it, or connect another model.',
+			// Connecting one is the card's to ask.
+			text: 'Namzu can’t reach Ollama, so this conversation can’t send. Start it.',
 			own: true,
 		})
 	})
@@ -740,7 +753,7 @@ describe('why this conversation’s model cannot answer', () => {
 			selected: { id: 'codex', replaced: { id: 'ollama', label: 'ollama' } },
 		}
 		expect(replacedModelNotice(providers, undefined, on('codex'))).toMatchObject({
-			text: 'Switched to m. Ollama isn’t running.',
+			text: 'Switched to m. Namzu can’t reach Ollama.',
 			signIn: false,
 			own: false,
 		})
@@ -757,8 +770,43 @@ describe('why this conversation’s model cannot answer', () => {
 			signIn: true,
 		})
 		expect(runUnavailableNotice(ran('ollama'))).toEqual({
-			text: 'This task ran on Ollama, which isn’t running. Start it, or choose another model, to continue it.',
+			text: 'This task ran on Ollama, which Namzu can’t reach. Start it, or choose another model, to continue it.',
 			signIn: false,
+		})
+		// A model picked here that can answer ends it; one nobody chose does not.
+		const picked = { provider: 'codex', model: 'm' }
+		expect(runUnavailableNotice(ran('ollama'), picked)).toBeUndefined()
+		expect(runUnavailableNotice(ran('ollama'), { ...picked, auto: true })).toBeDefined()
+	})
+
+	it('keeps a scheduled run from going on, on another model, until one is picked', () => {
+		const providers: ProviderView = { ...without(), runSignedOut: { id: 'ollama', label: 'o' } }
+		expect(blockedService(providers, undefined, on('codex'))).toBe('ollama')
+		expect(blockedService(providers, on('codex'), on('codex'))).toBeUndefined()
+		expect(blockedService(providers, on('lmstudio'), on('lmstudio'))).toBe('ollama')
+		expect(blockedService(without(), undefined, on('codex'))).toBeUndefined()
+	})
+
+	it('holds back a send when the only source has gone, and asks to connect one', () => {
+		const none: ProviderView = {
+			available: [],
+			selected: null,
+			dropped: [{ id: 'ollama', label: 'Ollama (local)' }],
+		}
+		expect(blockedService(none, on('ollama'), on('ollama'))).toBe('ollama')
+		expect(modelRefusal(none)).toBe('Connect a model, then try again.')
+		expect(modelRefusal(without())).toBe('Choose another model, then try again.')
+	})
+
+	it('says why when the free models were all there was', () => {
+		const none: ProviderView = {
+			available: [],
+			selected: null,
+			dropped: [{ id: 'zen', label: 'Zen', freeRemoved: true }],
+		}
+		expect(replacedModelNotice(none, undefined, { provider: '', model: '' })).toMatchObject({
+			text: 'The free models were removed, so this conversation can’t send.',
+			own: true,
 		})
 	})
 })

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { InfoIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
 
@@ -10,12 +11,22 @@ export function ModelReplacedNotice({
 	onSignIn,
 	onSwitch,
 	onDismiss,
+	shownAs,
+	onShown,
 }: {
 	text: string
 	onSignIn?: () => void
 	onSwitch?: () => void
 	onDismiss?: () => void
+	/** Names what is on screen; `onShown` runs once for each name, only while the line is mounted. */
+	shownAs?: string
+	onShown?: () => void
 }) {
+	const shown = useRef(onShown)
+	shown.current = onShown
+	useEffect(() => {
+		if (shownAs !== undefined) shown.current?.()
+	}, [shownAs])
 	return (
 		<output className="mb-2 flex w-full justify-center" data-model-notice>
 			<div className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2">
