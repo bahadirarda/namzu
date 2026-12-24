@@ -316,8 +316,8 @@ describe('screen voice presentation', () => {
 			2,
 		)
 		expect(host.dispatch).not.toHaveBeenCalled()
-		expect(voice.view?.approval).toBeUndefined()
-		expect(voice.view?.error).toContain('repeat')
+		// The bar asks for nothing: the drop is for the model and the record.
+		expect(voice.view).toBeUndefined()
 	})
 
 	it('keeps the next utterance available when a previous answer finishes late', () => {
@@ -462,8 +462,7 @@ describe('screen voice presentation', () => {
 		'expired',
 		'other session',
 		'no click',
-	])('only reports a definite refusal of a current, owned click (%s)', (mode) => {
-		const { voice, host } = fixture()
+	])('answers a click as failed only on a definite refusal (%s)', (mode) => {
 		const clickResult = vi.fn()
 		const dispatch = vi.fn(() => {
 			if (mode === 'throw') throw new Error('uncertain')
@@ -471,7 +470,8 @@ describe('screen voice presentation', () => {
 			if (mode === 'expired') vi.advanceTimersByTime(5000)
 			return mode === 'accepted'
 		})
-		Object.assign(host, {
+		// As the app has it: results can be sent from the start of the session.
+		const host = {
 			direct: true,
 			clickResult,
 			dispatch: mode === 'missing' ? undefined : dispatch,
@@ -481,21 +481,26 @@ describe('screen voice presentation', () => {
 				screenId: mode === 'other session' ? 'other' : session,
 				current: () => true,
 			}),
-		})
+			available: () => true,
+			refresh: vi.fn(),
+			completed: vi.fn(),
+			failed: vi.fn(),
+		}
+		const voice = new ScreenVoice(host)
+		voice.attach(session)
+		voice.receive(created)
 		const updates = pointerUpdates(mode !== 'no click')
 		const batch = { type: 'computer.commands', batch_seq: 1, updates }
 		const send = () => voice.receive(batch, 1, { width: 1600, height: 900 })
 		if (mode === 'throw') expect(send).toThrow('uncertain')
 		else send()
-		if (mode === 'refused') {
-			expect(voice.view?.error).toContain('access')
-			send()
-			expect(clickResult).toHaveBeenCalledExactlyOnceWith({
-				sessionId: session,
-				commandId: 'c',
-				status: 'failed',
-			})
-		} else expect(clickResult).not.toHaveBeenCalled()
+		send()
+		// A host that took it, or cannot say, is the one to answer it.
+		const refused = !['accepted', 'missing', 'throw'].includes(mode)
+		expect(clickResult.mock.calls.map(([r]) => [r.commandId, r.status])).toEqual(
+			refused ? [['t', 'failed'], ...(mode === 'no click' ? [] : [['c', 'failed']])] : [],
+		)
+		expect(voice.view?.error).toBeUndefined()
 		expect(dispatch).toHaveBeenCalledTimes(mode === 'missing' ? 0 : 1)
 		voice.close()
 	})
@@ -586,7 +591,7 @@ describe('screen voice presentation', () => {
 		const id = voice.view?.approval?.id ?? ''
 		complete('b', 'task', 'Open Mail.\nOpen Notes.')
 		expect(voice.takeProposal(id, true)).toBeUndefined()
-		expect(voice.view?.error).toBe('I couldn’t safely run that action. Still listening.')
+		expect(voice.view).toBeUndefined()
 		expect(host.failed).not.toHaveBeenCalled()
 		complete('c', 'reply', 'Hello')
 		expect(voice.view?.result).toBe('Hello')
@@ -781,13 +786,25 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('clears a rejection after 3200 ms without authorizing another action on the spent turn', () => {
+	it('says nothing of a rejection, and gives the spent turn no other action', () => {
 		const { host, voice, push } = harness()
 		push(1, { kind: 'target', text: 'Private label' })
 		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentTarget')
-		expect(voice.view?.error).toMatch(/click/i)
-		expect(voice.view?.error).not.toContain('Private label')
+		expect(voice.view).toBeUndefined()
+		push(1, { kind: 'task', text: 'Open Notes.' })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		voice.close()
+	})
+	const blocked = (voice: ScreenVoice) => {
+		voice.receive({ type: 'computer.safety.started' })
+		voice.receive({ type: 'computer.safety.finished', outcome: 'blocked' })
+	}
+	it('clears a safety check\u2019s notice after 3200 ms', () => {
+		const { host, voice } = harness()
+		blocked(voice)
 		const notice = voice.view
+		expect(notice?.error).toMatch(/safety check stopped/u)
 		host.refresh.mockClear()
 		vi.advanceTimersByTime(3199)
 		expect(voice.view).toBe(notice)
@@ -795,15 +812,11 @@ describe('ongoing live work', () => {
 		vi.advanceTimersByTime(1)
 		expect(voice.view).toBeUndefined()
 		expect(host.refresh).toHaveBeenCalledOnce()
-		push(1, { kind: 'task', text: 'Open Notes.' })
-		expect(host.dispatch).not.toHaveBeenCalled()
-		expect(host.failed).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('removes the rejection at the next begin and keeps the new reply past the old deadline', () => {
-		const { host, voice, push, receive, begin, ready } = harness()
-		push(1, { kind: 'unrecognized', text: 'private' })
-		expect(voice.view?.error).toBeTruthy()
+	it('removes that notice at the next begin and keeps the new reply past the old deadline', () => {
+		const { host, voice, receive, begin, ready } = harness()
+		blocked(voice)
 		vi.advanceTimersByTime(1000)
 		host.refresh.mockClear()
 		receive(2, begin('fresh'))
@@ -824,7 +837,7 @@ describe('ongoing live work', () => {
 		receive(0, begin('incomplete'))
 		vi.advanceTimersByTime(15_000)
 		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentPartial')
-		expect(voice.view?.error).toMatch(/still listening/i)
+		expect(voice.view).toBeUndefined()
 		receive(1, ready('incomplete', { kind: 'task', text: 'Open Maps.' }))
 		expect(host.dispatch).not.toHaveBeenCalled()
 		push(1, { kind: 'task', text: 'Open Notes.' })
@@ -835,25 +848,18 @@ describe('ongoing live work', () => {
 		voice.close()
 	})
 	it.each([
-		[0, 'voiceTurnUnbound', /repeat the request/i],
-		[{ speaking: 1 }, 'voiceTurnSpeaking', undefined],
+		[0, 'voiceTurnUnbound'],
+		[{ speaking: 1 }, 'voiceTurnSpeaking'],
 	] as const)(
-		'expires a %s notice without offering or replaying the task',
-		(turn, code, reason) => {
+		'records a task on no finished turn (%s) without offering or replaying it',
+		(turn, code) => {
 			const { host, voice, push } = harness()
 			push(turn, { kind: 'task', text: 'Open Notes.' })
 			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
 			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
-			if (reason) {
-				expect(voice.view?.error).toMatch(reason)
-				expect(voice.view?.error).not.toContain('Notes')
-			} else expect(voice.view).toBeUndefined()
-			expect(voice.view?.approval).toBeUndefined()
+			expect(voice.view).toBeUndefined()
 			voice.receive({ type: 'computer.inspect.started' }, 1)
-			vi.advanceTimersByTime(3199)
-			if (reason) expect(voice.view?.error).toMatch(reason)
-			else expect(voice.view).toBeUndefined()
-			vi.advanceTimersByTime(1)
+			vi.advanceTimersByTime(3200)
 			expect(voice.view).toBeUndefined()
 			expect(host.dispatch).not.toHaveBeenCalled()
 			expect(host.steer).not.toHaveBeenCalled()
@@ -895,12 +901,7 @@ describe('ongoing live work', () => {
 			send(2, last, ready('draft', value))
 			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
 			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
-			expect(voice.view?.approval).toBeUndefined()
-			if (code === 'voiceTurnSpeaking') expect(voice.view).toBeUndefined()
-			else {
-				expect(voice.view?.error).toBeTruthy()
-				expect(voice.view?.error).not.toMatch(/Private|Notes/u)
-			}
+			expect(voice.view).toBeUndefined()
 			vi.advanceTimersByTime(3200)
 			expect(voice.view).toBeUndefined()
 			expect(host.prepareDraft).not.toHaveBeenCalled()
@@ -2176,7 +2177,8 @@ describe('ongoing live work', () => {
 					expect(task).toMatchObject({ task: 'Click "Calendar".', point: { named: true } })
 					expect(host.locate).toHaveBeenCalledTimes(2)
 				} else expect(task).toBeUndefined()
-				if (when === 'expired') expect(voice.view?.error).toMatch(/expired/)
+				// The card goes; the bar says nothing of it.
+				if (when === 'expired') expect(voice.view).toBeUndefined()
 				expect(host.dispatch).not.toHaveBeenCalled()
 				voice.close()
 			},
@@ -2239,7 +2241,7 @@ describe('ongoing live work', () => {
 			['pressed', true],
 			['already had the keyboard', false],
 		] as const)(
-			'answers a refused draft task as failed only when its field was not pressed: %s',
+			'answers a refused draft task as failed only where nothing went out, else as interrupted: %s',
 			async (_, pressed) => {
 				const clickResult = vi.fn()
 				const draftRoute = vi.fn()
@@ -2255,8 +2257,10 @@ describe('ongoing live work', () => {
 					.filter((result) => result.commandId === 'draft')
 				if (pressed) {
 					// The press went out: failed would say nothing ran, and invite the same click again.
-					expect(answers).toEqual([])
-					expect(draftRoute).toHaveBeenCalledWith('voiceDraftUnanswered')
+					expect(answers).toEqual([
+						{ sessionId: session, commandId: 'draft', status: 'interrupted', code: 'user_input' },
+					])
+					expect(draftRoute).not.toHaveBeenCalledWith('voiceDraftAnswered.failed')
 				} else
 					expect(answers).toEqual([
 						{ sessionId: session, commandId: 'draft', status: 'failed', code: 'execution_failed' },
@@ -2290,6 +2294,15 @@ describe('ongoing live work', () => {
 				status: 'failed',
 				code: 'execution_failed',
 			}
+			/** Something may have gone out: never said to be unrun, so nothing invites it again. */
+			const cut = {
+				sessionId: session,
+				commandId: 'draft',
+				status: 'interrupted',
+				code: 'user_input',
+			}
+			/** The field the focus check found, with the window it is in. */
+			const found = { ...draftBoundary, atEnd: false, hwnd: 77, pid: 501 }
 
 			it('clicks the field with the virtual pointer, then types the text into the window it clicked', async () => {
 				const { voice, host, focus, send, command, liveInput, clickResult, routes } = typing()
@@ -2333,13 +2346,24 @@ describe('ongoing live work', () => {
 
 			it('types only the text when the field already has the keyboard but its end is unknown', async () => {
 				const { voice, focus, send, command, liveInput } = typing()
+				focus.mockResolvedValue({ ...found, pressed: false })
+				send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
+				await vi.advanceTimersByTimeAsync(200)
+				// Only to the window that was checked.
+				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
+					expect.objectContaining({ kind: 'text', text: 'Hello', window }),
+				])
+				voice.close()
+			})
+
+			it('types nothing into a focused field whose window the check did not name', async () => {
+				const { voice, host, focus, send, command, liveInput, answers } = typing()
 				focus.mockResolvedValue({ ...draftBoundary, atEnd: false, pressed: false })
 				send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
 				await vi.advanceTimersByTimeAsync(200)
-				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
-					expect.objectContaining({ kind: 'text', text: 'Hello' }),
-				])
-				expect(liveInput.mock.calls[0]?.[0]).not.toHaveProperty('window')
+				expect(liveInput).not.toHaveBeenCalled()
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftClickUnbound')
+				expect(answers()).toEqual([failed])
 				voice.close()
 			})
 
@@ -2367,14 +2391,17 @@ describe('ongoing live work', () => {
 					await vi.advanceTimersByTimeAsync(5000)
 					expect(liveInput).toHaveBeenCalledOnce()
 					expect(host.turnIssue).toHaveBeenCalledWith(word)
-					expect(voice.view?.error).toMatch(/Nothing was typed/)
+					// Only a press that may have gone out is the person's to check.
+					if (word === 'voiceDraftClickUncertain')
+						expect(voice.view?.error).toMatch(/Nothing was typed/)
+					else expect(voice.view?.error).toBeUndefined()
 					expect(routes()).toContain(word)
-					// Only a refused click certainly sent nothing; one that may have gone out is never answered.
+					// Only a refused click certainly sent nothing; one that may have gone out is interrupted.
 					if (reply.status === 'refused') {
 						expect(answers()).toEqual([failed])
 						expect(routes()).toContain('voiceDraftAnswered.failed')
 					} else {
-						expect(answers()).toEqual([])
+						expect(answers()).toEqual([cut])
 						expect(routes()).toContain('voiceDraftUnanswered')
 					}
 					voice.close()
@@ -2384,7 +2411,7 @@ describe('ongoing live work', () => {
 			it.each([
 				['refused before the engine was asked', new LiveInputNotSent('The shared screen changed.')],
 				['lost after it may have gone out', new Error('The engine connection was lost.')],
-			])('answers a click that was %s only when nothing went out', async (_, error) => {
+			])('answers a click that was %s as failed only when nothing went out', async (_, error) => {
 				const { voice, focus, send, command, liveInput, routes, answers } = typing()
 				liveInput.mockRejectedValueOnce(error)
 				focus.mockRejectedValue(unreadable)
@@ -2392,7 +2419,7 @@ describe('ongoing live work', () => {
 				await vi.advanceTimersByTimeAsync(5000)
 				expect(liveInput).toHaveBeenCalledOnce()
 				const unsent = error instanceof LiveInputNotSent
-				expect(answers()).toEqual(unsent ? [failed] : [])
+				expect(answers()).toEqual(unsent ? [failed] : [cut])
 				expect(routes()).toContain(
 					unsent ? 'voiceDraftClickRefused.unsent' : 'voiceDraftClickUncertain',
 				)
@@ -2413,7 +2440,7 @@ describe('ongoing live work', () => {
 				['lost', async () => Promise.reject(new Error('lost')), 'voiceTextUncertain'],
 				['uncertain', async () => ({ status: 'uncertain' }), 'voiceTextUncertain'],
 			])(
-				'leaves the draft unanswered when its text was %s after a click that went out',
+				'answers the draft as interrupted when its text was %s after a click that went out',
 				async (_, text, word) => {
 					const { voice, host, focus, send, command, liveInput, routes, answers } = typing()
 					liveInput.mockImplementation(async (input: { kind: string }) =>
@@ -2425,7 +2452,7 @@ describe('ongoing live work', () => {
 					expect(liveInput).toHaveBeenCalledTimes(2)
 					expect(liveInput.mock.calls.filter(([input]) => input.kind === 'click')).toHaveLength(1)
 					expect(host.turnIssue).toHaveBeenCalledWith(word)
-					expect(answers()).toEqual([])
+					expect(answers()).toEqual([cut])
 					expect(routes()).toContain('voiceDraftUnanswered')
 					if (word.startsWith('voiceDraftTextRefused')) expect(routes()).toContain(word)
 					voice.close()
@@ -2439,17 +2466,17 @@ describe('ongoing live work', () => {
 						status: 'refused',
 						cause: 'visual_secure',
 					}))
-					focus.mockResolvedValue({ ...draftBoundary, atEnd: false, pressed })
+					focus.mockResolvedValue({ ...found, pressed })
 					send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
 					await vi.advanceTimersByTimeAsync(200)
 					expect(liveInput).toHaveBeenCalledOnce()
-					expect(answers()).toEqual(pressed ? [] : [failed])
+					expect(answers()).toEqual(pressed ? [cut] : [failed])
 					expect(routes()).toContain('voiceDraftTextRefused.visual_secure')
 					voice.close()
 				},
 			)
 
-			it('never presses again, types or answers after a press that may have gone out', async () => {
+			it('never presses again or types after a press that may have gone out', async () => {
 				const { voice, host, focus, send, command, liveInput, clickResult, routes } = typing()
 				focus.mockRejectedValue(
 					Object.assign(new Error('no'), {
@@ -2460,7 +2487,7 @@ describe('ongoing live work', () => {
 				send(1, picture, ...command('draft', draft))
 				await vi.advanceTimersByTimeAsync(5000)
 				expect(liveInput).not.toHaveBeenCalled()
-				expect(clickResult).not.toHaveBeenCalled()
+				expect(clickResult).toHaveBeenCalledExactlyOnceWith(cut)
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftPressUncertain')
 				expect(routes()).toEqual([
 					'voiceDraftCheck.focus_timeout',
@@ -2486,7 +2513,7 @@ describe('ongoing live work', () => {
 					'voiceDraftOwner',
 					'voiceDraftAnswered.failed',
 				])
-				expect(voice.view?.error).toMatch(/different app.*Nothing was typed/)
+				expect(voice.view?.error).toBeUndefined()
 				voice.close()
 			})
 
@@ -3047,11 +3074,11 @@ describe('ongoing live work', () => {
 		})
 
 		it.each([
-			['quiet', 0, true],
-			['still speaking', 1, false],
+			['quiet', 0],
+			['still speaking', 1],
 		] as const)(
-			'answers a selection on a current picture with no local turn as failed, and asks again only when %s',
-			(_, speaking, shown) => {
+			'answers a selection on a current picture with no local turn as failed while %s',
+			(_, speaking) => {
 				const clickResult = vi.fn()
 				const { host, voice, send, command } = selectionSession({ clickResult })
 				voice.pictureGap(session)
@@ -3061,7 +3088,7 @@ describe('ongoing live work', () => {
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentTurn')
 				expect(host.turnIssue).not.toHaveBeenCalledWith('voiceIntentFrame')
 				expect(host.issue).toHaveBeenCalledWith('screenFrameNoTurn')
-				expect(voice.view?.error).toBe(shown ? 'Please repeat the request.' : undefined)
+				expect(voice.view?.error).toBeUndefined()
 				if (speaking) {
 					expect(clickResult).not.toHaveBeenCalled()
 					voice.speechSettled(1, undefined, session)
@@ -3079,7 +3106,7 @@ describe('ongoing live work', () => {
 			},
 		)
 
-		it('answers a selection on a stale picture as skipped, and says the picture was out of date', () => {
+		it('answers a selection on a stale picture as skipped, and puts nothing on the bar', () => {
 			const clickResult = vi.fn()
 			const { host, voice, send, command } = selectionSession({ clickResult })
 			const previous = stamp()
@@ -3087,7 +3114,7 @@ describe('ongoing live work', () => {
 			vi.advanceTimersByTime(100)
 			send(1, picture, ...command('calendar', select, previous))
 			expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentFrame')
-			expect(voice.view?.error).toMatch(/out of date/u)
+			expect(voice.view?.error).toBeUndefined()
 			expect(clickResult).toHaveBeenCalledExactlyOnceWith({
 				sessionId: session,
 				commandId: 'calendar',
@@ -3302,14 +3329,14 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).not.toHaveBeenCalled()
 		// Only a correction stops the running work. Nothing starts in its place.
 		expect(host.interrupt).toHaveBeenCalledTimes(value.kind === 'correct' ? 1 : 0)
-		expect(voice.voiceNote?.text).toContain('repeat')
+		expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenTaskBlocked')
+		expect(voice.voiceNote).toBeUndefined()
 		voice.close()
 	})
 	it('keeps one card per step where the session reviews every action', () => {
 		const { host, voice, push } = harness(false)
 		push(1, flagged[0][1])
-		expect(voice.view?.approval).toBeUndefined()
-		expect(voice.view?.error).toContain('one step at a time')
+		expect(voice.view).toBeUndefined()
 		push(2, flagged[1][1])
 		expect(voice.view?.approval?.detail).toBe('Launch Mail then click "送信".')
 		expect(host.dispatch).not.toHaveBeenCalled()
@@ -3365,10 +3392,10 @@ describe('ongoing live work', () => {
 		expect(host.completed).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('removes an unmatched turn notice at the next begin and preserves the new answer', () => {
+	it('keeps the next answer after a task on no turn', () => {
 		const { host, voice, receive, begin, ready, push } = harness()
 		push(0, { kind: 'task', text: 'Open Notes.' })
-		expect(voice.view?.error).toBeTruthy()
+		expect(voice.view).toBeUndefined()
 		vi.advanceTimersByTime(100)
 		receive(2, begin('next'))
 		expect(voice.view).toBeUndefined()
@@ -3385,10 +3412,10 @@ describe('ongoing live work', () => {
 		push({ speaking: 1 }, task)
 		receive({ speaking: 1 }, begin('early'))
 		receive(1, ready('early', task))
-		expect(voice.view?.error).toMatch(/repeat/i)
+		expect(voice.view).toBeUndefined()
 		receive(1, begin('late'))
 		receive(2, ready('late', task))
-		expect(voice.view?.error).toMatch(/repeat/i)
+		expect(voice.view).toBeUndefined()
 		expect(host.dispatch).not.toHaveBeenCalled()
 		push(2, task)
 		push(2, task)
@@ -3514,9 +3541,8 @@ describe('ongoing live work', () => {
 			settle(shown)
 			await Promise.resolve()
 			expect(voice.view).toEqual(
-				shown
-					? { running: false, replyId: expect.any(String) }
-					: { running: false, error: 'I couldn’t show that on the shared screen.' },
+				// A point that did not show is not the person's to act on: the bar says nothing of it.
+				shown ? { running: false, replyId: expect.any(String) } : undefined,
 			)
 			expect(host.dispatch).not.toHaveBeenCalled()
 		},
@@ -3556,10 +3582,7 @@ describe('ongoing live work', () => {
 		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Here is the list.')
 		host.point.mockReturnValue(false)
 		push(3, { kind: 'point', text: '25,50' })
-		expect(voice.view).toEqual({
-			running: false,
-			error: 'I couldn’t locate that on the shared screen.',
-		})
+		expect(voice.view).toBeUndefined()
 	})
 	it('preserves the reply boundary when the next utterance begins in the same packet', () => {
 		const { voice, receive, begin, ready } = harness()
@@ -3584,9 +3607,12 @@ describe('ongoing live work', () => {
 		expect(voice.view?.result).toBe('Home.')
 		expect(voice.view?.replyId).not.toBe(first)
 		expect(host.completed).toHaveBeenCalledTimes(2)
+		const shown = voice.view
+		// A command id that comes again is ignored, and the session goes on.
 		receive(2, begin('duplicate'), ready('duplicate', answer))
-		expect(host.issue).toHaveBeenCalledWith('screenReplay')
-		expect(host.failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(voice.view).toBe(shown)
+		expect(host.completed).toHaveBeenCalledTimes(2)
+		expect(host.failed).not.toHaveBeenCalled()
 	})
 
 	it('keeps distinct answer fragments and does not extend the stitching window on an echo', () => {
@@ -3671,7 +3697,7 @@ describe('ongoing live work', () => {
 		expect(host.failed).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('takes a correction in the same breath once the task ran, and consumes stop once', () => {
+	it('takes a correction in the same breath once the task ran, and hears every stop', () => {
 		const { host, push } = harness()
 		host.available.mockReturnValue(false)
 		host.working.mockReturnValue(true)
@@ -3686,21 +3712,22 @@ describe('ongoing live work', () => {
 			['Open Maps', true],
 			['Open Files', true],
 		])
-		expect(host.interrupt).toHaveBeenCalledOnce()
+		// No stop is dropped for the utterance it counts to; stopping twice is harmless.
+		expect(host.interrupt.mock.calls).toEqual([[true], [true]])
 		expect(host.dispatch).not.toHaveBeenCalled()
 	})
 	it.each(['task', 'correct'] as const)(
-		'asks the user to repeat a blocked request (%s) without retrying or replacing the task',
+		'drops a blocked request (%s) without retrying or replacing the task',
 		(kind) => {
 			const { voice, host, push } = harness()
 			host.available.mockReturnValue(false)
 			host.working.mockReturnValue(true)
 			host.steer.mockReturnValue(false)
 			push(1, { kind, text: 'Open Maps' })
-			expect(voice.voiceNote?.text).toContain('repeat')
-			expect(voice.voiceNote?.text).not.toContain('Maps')
+			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenTaskBlocked')
+			expect(voice.voiceNote).toBeUndefined()
 			expect(voice.view).toBeUndefined()
-			expect(host.refresh).toHaveBeenCalledOnce()
+			expect(host.refresh).not.toHaveBeenCalled()
 			push(1, { kind, text: 'Open Maps' })
 			expect(host.steer).toHaveBeenCalledOnce()
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -3710,7 +3737,6 @@ describe('ongoing live work', () => {
 			push(2, { kind, text: 'Open Files' })
 			expect(host.steer).toHaveBeenLastCalledWith('Open Files', kind === 'correct')
 			expect(voice.voiceNote).toBeUndefined()
-			expect(host.refresh).toHaveBeenCalledTimes(2)
 		},
 	)
 	it('does not steer or grant a second task while a reviewed task is running', () => {
@@ -3718,7 +3744,8 @@ describe('ongoing live work', () => {
 		host.available.mockReturnValue(false)
 		host.working.mockReturnValue(true)
 		push(1, { kind: 'task', text: 'Open Maps' })
-		expect(voice.voiceNote?.text).toContain('repeat')
+		expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenTaskBlocked')
+		expect(voice.voiceNote).toBeUndefined()
 		expect(voice.view).toBeUndefined()
 		expect(host.steer).not.toHaveBeenCalled()
 		expect(host.dispatch).not.toHaveBeenCalled()
@@ -3744,13 +3771,14 @@ describe('ongoing live work', () => {
 		expect(host.liveLaunch).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('continues after a cancelled partial but refuses reuse of its command id', () => {
-		const { voice, host, begin, receive } = harness()
+	it('continues after a cancelled partial and never runs its command id', () => {
+		const { voice, host, begin, ready, receive } = harness()
 		receive(1, begin('a'), { op: 'cancelled', command_id: 'a' })
 		expect(host.interrupt).toHaveBeenCalledOnce()
 		expect(voice.signaled).toBe(true)
-		receive(2, begin('a'))
-		expect(host.failed).toHaveBeenCalledWith('protocol')
+		receive(2, begin('a'), ready('a', { kind: 'task', text: 'Open Maps' }))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
 	})
 })
 
