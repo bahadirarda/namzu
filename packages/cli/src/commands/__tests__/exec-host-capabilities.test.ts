@@ -23,6 +23,13 @@ vi.mock('../../integrations/trust/store.js', () => ({
 	trustDir: () => {},
 }))
 
+// The settings as they are on disk while the run goes on: the switch is read from there again.
+const reloadConfig = vi.hoisted(() => vi.fn())
+vi.mock('../../config/load.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../config/load.js')>()),
+	loadConfig: reloadConfig,
+}))
+
 vi.mock('../../tui/agent.js', () => ({
 	probeAgentSession: vi.fn(async () => ({
 		preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
@@ -66,11 +73,16 @@ describe.each([
 	it('mounts the tool as the terminal does when the person turned it on, with nobody to ask', async () => {
 		const seen = await run({ computerUse: { enabled: true, deniedApps: ['Banking'] } }, args)
 		expect(seen.enableComputerUse).toBe(true)
+		reloadConfig.mockReturnValue({ computerUse: { enabled: true, deniedApps: ['Wallet'] } })
 		expect((seen.computerUseSwitch as () => boolean)()).toBe(true)
 		expect(seen.computerUseUnattended).toBe(true)
 		expect(seen.deniedComputerApps).toEqual(['Banking'])
 		// Nobody can answer a question about a window, so it stays look-only.
 		expect(seen.browserWindows).toBe('look')
+		// What the person takes back while the run goes on applies to it.
+		expect((seen.readDeniedComputerApps as () => string[])()).toEqual(['Banking', 'Wallet'])
+		reloadConfig.mockReturnValue({ computerUse: { enabled: false } })
+		expect((seen.computerUseSwitch as () => boolean)()).toBe(false)
 	})
 
 	it('has the switch off by default, which mounts no tool and costs no tokens', async () => {

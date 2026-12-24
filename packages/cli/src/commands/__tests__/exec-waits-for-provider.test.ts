@@ -105,6 +105,13 @@ describe('a paused turn, given time to wait', () => {
 			checkpointId: '227436b6-3082-4bdc-a441-7e828e479876',
 			// Aborted when the run is stopped by a signal (`termination.ts`).
 			signal: expect.any(AbortSignal),
+			// The continued segment is given what the first one was. The waits for a connection take
+			// from the one budget of the run: the second spent on the pause is gone from it.
+			connectionWait: { allowance: { remainingMs: 29_000 }, maxDelayMs: expect.any(Number) },
+			typedInput: 'hello',
+			workflowReview: { currentPermissionMode: expect.any(Function) },
+			onConversationMessages: expect.any(Function),
+			onAutoModeLimit: expect.any(Function),
 		})
 		expect(printed.join('')).toBe(
 			'first half, second half from 227436b6-3082-4bdc-a441-7e828e479876',
