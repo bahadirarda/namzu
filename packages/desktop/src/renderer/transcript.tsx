@@ -6,6 +6,7 @@ import {
 	useContext,
 	useEffect,
 	useId,
+	useLayoutEffect,
 	useMemo,
 	useReducer,
 	useRef,
@@ -58,7 +59,7 @@ import { ThreadCards, startedThreads } from './thread-cards.js'
 import { ThreadSuggestions, suggestionState, suggestionsIn } from './thread-suggestions.js'
 import { ReplyArrivalContext } from './throttled-text.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
-import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
+import { ToolTranscriptRow, actionIcon, countedLines } from './tool-transcript-row.js'
 import {
 	actionRunKind,
 	actionRunLabel,
@@ -81,6 +82,7 @@ import {
 import { turnInputsUnchanged } from './transcript-memo.js'
 import {
 	SHOWN_ELAPSED_MS,
+	correctedAfter,
 	foldParts,
 	liveIndicator,
 	liveStep,
@@ -118,7 +120,12 @@ function replySettled(
 ): boolean {
 	return (
 		message?.status !== 'pending' &&
-		(!thread.running || entry.turn !== thread.turn || !!thread.turns[entry.turn]?.stopReason)
+		(!thread.running ||
+			entry.turn !== thread.turn ||
+			!!thread.turns[entry.turn]?.stopReason ||
+			// A correction delivered since has parted it from what is still being written, so its
+			// action row is there before the turn ends and nothing above the correction grows then.
+			correctedAfter(thread, entry))
 	)
 }
 
@@ -133,7 +140,10 @@ function Entry({
 	writing,
 	part = false,
 	headless = false,
+	disclosure,
 }: {
+	/** Set when the open state of an action's row is kept outside it. */
+	disclosure?: { open: boolean; onOpenChange: (open: boolean) => void }
 	/** The reply is being written in this entry; `done` once the model has finished the message. */
 	writing?: { done: boolean }
 	/** A thought alone in its fold: the fold's line stands for its head. */
@@ -170,7 +180,7 @@ function Entry({
 				data-timeline-turn={entry.turn}
 				data-transcript-entry-key={transcriptEntryKey(entry)}
 			>
-				<ToolTranscriptRow thread={thread} id={entry.id} quiet={quiet} />
+				<ToolTranscriptRow thread={thread} id={entry.id} quiet={quiet} {...disclosure} />
 			</div>
 		) : null
 	}
@@ -464,11 +474,14 @@ function ActivityEntries({
 	onWorkDisclosureChange,
 	sole,
 	headless,
+	lone,
 }: {
 	entries: TimelineEntry[]
 	thread: ThreadState
 	turn: number
 	turnLive: boolean
+	/** The one action the fold holds, and whether the person opened its row. */
+	lone?: { id: string; open: boolean; onOpenChange: (open: boolean) => void }
 	/** The fold holds one thought and nothing else. */
 	headless?: boolean
 	/** The fold holds one group of actions (`hasOneGroup`). */
@@ -477,6 +490,10 @@ function ActivityEntries({
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 }) {
 	const parts = splitActivity(rowEntries(thread, entries))
+	const disclosureOf = (entry: TimelineEntry) =>
+		lone && entry.kind === 'tool' && entry.id === lone.id
+			? { open: lone.open, onOpenChange: lone.onOpenChange }
+			: undefined
 	return parts.map((part, index) => {
 		if ('entry' in part)
 			return (
@@ -485,6 +502,7 @@ function ActivityEntries({
 					entry={part.entry}
 					thread={thread}
 					headless={headless}
+					disclosure={disclosureOf(part.entry)}
 					quiet
 				/>
 			)
@@ -492,7 +510,15 @@ function ActivityEntries({
 		if (!first) return null
 		// One action is just its row; the summary starts at two.
 		if (part.run.length === 1)
-			return <Entry key={entryKey(first)} entry={first} thread={thread} quiet />
+			return (
+				<Entry
+					key={entryKey(first)}
+					entry={first}
+					thread={thread}
+					disclosure={disclosureOf(first)}
+					quiet
+				/>
+			)
 		return (
 			<ToolRun
 				key={entryKey(first)}
@@ -646,11 +672,7 @@ function TurnActivity({
 	const took = fold?.took ?? run?.took
 	const added = fold?.added ?? run?.added
 	const removed = fold?.removed ?? run?.removed
-	// The counts in words, for the line's accessible name.
-	const counted = [
-		...(added ? [`${added} ${added === 1 ? 'line' : 'lines'} added`] : []),
-		...(removed ? [`${removed} ${removed === 1 ? 'line' : 'lines'} removed`] : []),
-	]
+	const counted = countedLines(added, removed)
 	const sentence = fold ? fold.sentence : Boolean(run)
 	// Bad news is said on the line, while the work runs and after it, so it never looks fine while a
 	// command failed. It opens nothing by itself: a first red test run is part of the work.
@@ -704,6 +726,22 @@ function TurnActivity({
 	// The plan drawn in the fold is a second thing in it.
 	const only = shown.length === 1 && (planAt < 0 || planOutside) ? shown[0] : undefined
 	const loneThought = only?.kind === 'reasoning'
+	// The one action keeps its own open choice, apart from the line's: a work line opened while it
+	// ran does not open the action when its row comes to stand as that line.
+	const [stepChosen, setStepChosen] = useState<boolean>()
+	const stepKey =
+		only?.kind === 'tool' ? workDisclosureKey(turn, `step:${entryKey(only)}`) : undefined
+	const loneStep =
+		only?.kind === 'tool'
+			? {
+					id: only.id,
+					open: (controlled && stepKey ? workDisclosures?.[stepKey] : stepChosen) ?? false,
+					onOpenChange: (open: boolean) => {
+						if (stepKey && onWorkDisclosureChange) onWorkDisclosureChange(stepKey, open)
+						else setStepChosen(open)
+					},
+				}
+			: undefined
 	// One action and nothing else, in a reply that ended well: its row says what the line would say
 	// and opens at once, so no line is drawn over it. A line that shows the time stays.
 	const loneAction =
@@ -714,6 +752,19 @@ function TurnActivity({
 		isOrdinaryAction(thread, only.id)
 			? only
 			: undefined
+	// The line and the row that replaces it are different elements, so focus inside is carried over.
+	// It is read while the old one is still on screen.
+	const box = useRef<HTMLDivElement>(null)
+	const wasLone = useRef(Boolean(loneAction))
+	const carryFocus = useRef(false)
+	if (loneAction && !wasLone.current)
+		carryFocus.current = Boolean(box.current?.contains(document.activeElement))
+	wasLone.current = Boolean(loneAction)
+	useLayoutEffect(() => {
+		if (!carryFocus.current) return
+		carryFocus.current = false
+		box.current?.querySelector<HTMLElement>('.tool-trigger')?.focus({ preventScroll: true })
+	})
 	const lineTime = savedDuration
 		? 'How long this work took'
 		: live
@@ -763,6 +814,7 @@ function TurnActivity({
 			<>
 				{planBox}
 				<div
+					ref={box}
 					className="turn-activity turn-activity-lone"
 					data-activity-turn={turn}
 					title={lineTime}
@@ -773,13 +825,12 @@ function TurnActivity({
 							data-timeline-turn={loneAction.turn}
 							data-transcript-entry-key={transcriptEntryKey(loneAction)}
 						>
-							{/* It keeps the line's saved choice, so a work line a person opened stays open. */}
 							<ToolTranscriptRow
 								thread={thread}
 								id={loneAction.id}
 								lineTitle={lineTime}
-								open={blockOpen}
-								onOpenChange={setBlockOpen}
+								open={loneStep?.open}
+								onOpenChange={loneStep?.onOpenChange}
 								quiet
 							/>
 						</div>
@@ -792,6 +843,7 @@ function TurnActivity({
 		<>
 			{planBox}
 			<Collapsible
+				ref={box}
 				className="turn-activity"
 				// Fold when the model writes, not after it: folding later shrinks the page under a reader at the end.
 				open={blockOpen}
@@ -858,7 +910,7 @@ function TurnActivity({
 					<div className="activity-entries" data-lone-thought={loneThought || undefined}>
 						<div className="activity-block">
 							{planAt < 0 || planOutside ? (
-								<ActivityEntries {...rows} entries={entries} />
+								<ActivityEntries {...rows} lone={loneStep} entries={entries} />
 							) : (
 								<>
 									<ActivityEntries {...rows} entries={entries.slice(0, planAt)} />
@@ -1911,7 +1963,10 @@ export function Transcript({
 							)}
 							{groups.map((group, position) => {
 								const live =
-									thread.running && thread.stopReason === undefined && thread.turn === group.turn
+									thread.running &&
+									thread.stopReason === undefined &&
+									// A wake-up's turn is joined to the reply before it, which is then the live one.
+									thread.turn === group.lastTurn
 								const groupSeparators: Record<string, number> = {}
 								const actions: Record<string, ReactNode> = {}
 								for (const entry of group.segments.flatMap((segment) => [
@@ -1987,7 +2042,7 @@ export function Transcript({
 											onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
 											planTurn={planTurn}
 											onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
-											clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
+											clockShownBelow={stopShownBelow && !live && group.lastTurn === thread.turn}
 										/>
 									</Fragment>
 								)

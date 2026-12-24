@@ -890,11 +890,11 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 function replyFooterOf(node: HTMLElement): HTMLElement | undefined {
 	const turns = node.closest('.normal-transcript')?.querySelectorAll('.transcript-turn')
 	const turn = turns?.[turns.length - 1]
-	return (
-		turn?.querySelector<HTMLElement>(
-			'.message.assistant:not(.turn-clock) > .message-footer, .message.assistant.reply-footer-below > .message-footer',
-		) ?? undefined
+	// The last one: a reply a correction parted keeps the rows of its earlier parts above it.
+	const footers = turn?.querySelectorAll<HTMLElement>(
+		'.message.assistant:not(.turn-clock) > .message-footer, .message.assistant.reply-footer-below > .message-footer',
 	)
+	return footers?.[footers.length - 1]
 }
 
 /**

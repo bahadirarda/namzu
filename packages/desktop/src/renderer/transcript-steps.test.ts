@@ -9,6 +9,7 @@ import { ToolTranscriptRow } from './tool-transcript-row.js'
 import { foldParts } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
 import { turnAttention } from './turn-attention.js'
+import { workDisclosureKey } from './workspace-presentation.js'
 
 function begin(): ThreadState {
 	return applyEvent(
@@ -118,12 +119,7 @@ describe('a failure nothing can be shown to have made good', () => {
 			label: 'pnpm test',
 			facts: { kind: 'command', command: 'pnpm test', background: true, jobId: 'j' },
 		}
-		const thread = act(
-			act(begin(), 'a', 'bash', shell('pnpm test'), 'failed'),
-			'b',
-			'bash',
-			view,
-		)
+		const thread = act(act(begin(), 'a', 'bash', shell('pnpm test'), 'failed'), 'b', 'bash', view)
 		expect(turnAttention(thread, thread.timeline).failedCommands).toBe(1)
 	})
 })
@@ -226,5 +222,76 @@ describe('an opened group of steps', () => {
 		expect(motion).toContain('box-shadow: inset 0 0 0 1px var(--turn-edge)')
 		expect(motion).toContain('border: 1px solid CanvasText')
 		expect(css('tool-output.css')).toContain('background: var(--muted);')
+	})
+})
+
+describe('the reply’s rows around its one action, a correction and a wake-up', () => {
+	const drawn = (thread: ThreadState, props: Record<string, unknown> = {}) =>
+		renderToStaticMarkup(createElement(Transcript, { thread, ...props }))
+	const actions = {
+		renderMessageAction: () => createElement('button', { type: 'button' }, 'Copy'),
+	}
+	const footers = (html: string) =>
+		html.match(/class="message-footer" data-footer-side="start"/g)?.length ?? 0
+
+	it('does not open the one action because its work line was open', () => {
+		const thread = finished(act(begin(), 'a', 'bash', shell('ls')))
+		const line = workDisclosureKey(1, 'tool-1:a') as string
+		const step = workDisclosureKey(1, 'step:tool-1:a') as string
+		const row = (choices: Record<string, boolean>) =>
+			drawn(thread, { workDisclosures: choices, onWorkDisclosureChange: () => {} })
+		expect(row({ [line]: true })).toContain('aria-expanded="false"')
+		expect(row({ [step]: true })).toContain('aria-expanded="true"')
+	})
+
+	it('says the counts of an edit that stands as its own line', () => {
+		const edit: ToolCallView = { kind: 'diff', path: 'a.ts', before: 'a\nb\n', after: 'c\n' }
+		const thread = finished(act(begin(), 'a', 'edit', edit))
+		expect(drawn(thread, { onOpenChangedFile: () => {}, onOpenTurnChanges: () => {} })).toContain(
+			'aria-label="Edited a.ts. 1 line added. 2 lines removed"',
+		)
+	})
+
+	it('gives the part before a delivered correction its action row while the turn runs', () => {
+		let thread = update(begin(), { kind: 'agent_message_chunk', text: 'First.', messageId: 'a' })
+		thread = update(thread, {
+			kind: 'agent_message',
+			status: 'completed',
+			messageId: 'a',
+			stopReason: 'tool_calls',
+		} as AcpSessionUpdate)
+		for (const status of ['pending', 'delivered'] as const)
+			thread = applyEvent(thread, {
+				kind: 'live-input',
+				sessionId: 's',
+				inputId: 'i',
+				prompt: 'The other one',
+				status,
+			})
+		thread = update(thread, { kind: 'agent_message_chunk', text: 'Second.', messageId: 'b' })
+		expect(footers(drawn(thread, actions))).toBe(1)
+		const ended = applyEvent(update(thread, { kind: 'turn_ended', stopReason: 'end_turn' }, 9000), {
+			kind: 'state',
+			sessionId: 's',
+			running: false,
+			queued: [],
+		})
+		expect(footers(drawn(ended, actions))).toBe(2)
+	})
+
+	it('keeps a reply a wake-up joined busy and without its row while the new turn runs', () => {
+		const first = finished(begin())
+		let thread = applyEvent(first, {
+			kind: 'prompt',
+			sessionId: 's',
+			prompt: '',
+			wake: true,
+			at: 10_000,
+		})
+		thread = applyEvent(thread, { kind: 'state', sessionId: 's', running: true, queued: [] })
+		thread = update(thread, { kind: 'agent_message_chunk', text: 'It ended.', messageId: 'w' })
+		const html = drawn(thread, actions)
+		expect(html).toContain('aria-busy="true"')
+		expect(footers(html)).toBe(0)
 	})
 })

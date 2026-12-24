@@ -160,6 +160,14 @@ function withTook(text: string, took: string | undefined): string {
 	return took ? `${text} · ${took}` : text
 }
 
+/** An edit's counts in words, for the accessible name of the line or row that shows them. */
+export function countedLines(added = 0, removed = 0): string[] {
+	return [
+		...(added ? [`${added} ${added === 1 ? 'line' : 'lines'} added`] : []),
+		...(removed ? [`${removed} ${removed === 1 ? 'line' : 'lines'} removed`] : []),
+	]
+}
+
 /** One admitted action: a one-line row, with a disclosure only when there is output to inspect. */
 export function ToolTranscriptRow({
 	thread,
@@ -490,7 +498,7 @@ export function ToolTranscriptRow({
 				<button
 					type="button"
 					className="tool-trigger tool-open"
-					aria-label={label}
+					aria-label={[label, ...countedLines(stats?.added, stats?.removed)].join('. ')}
 					onClick={() => openAction(actions, file.path)}
 					{...focusProps}
 				>
