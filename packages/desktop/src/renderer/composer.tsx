@@ -49,6 +49,7 @@ import {
 	PASTE_FILED_NOTICE,
 	PASTE_HELD_BACK_NOTICE,
 	UNSUPPORTED_ATTACHMENTS_HINT,
+	composerBoxDescription,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
@@ -1138,6 +1139,16 @@ export function Composer({
 	useEffect(() => {
 		if (!stopShown) setStopTipOpen(false)
 	}, [stopShown])
+	const boxInput = {
+		cliMode,
+		editableQueued: editableRows.length > 0,
+		waitingOnPerson: waiting,
+		hasDraft,
+		running,
+		liveInputSupported,
+		mac,
+	}
+	const boxDescription = composerBoxDescription(boxInput)
 	const popoverPlus = (
 		<Popover open={plusOpen} onOpenChange={setPlusOpen}>
 			<PopoverTrigger
@@ -1619,32 +1630,20 @@ export function Composer({
 											className="composer-input"
 											aria-label="Message Namzu"
 											aria-describedby={centered ? headingId : undefined}
+											aria-description={boxDescription}
 											ref={inputRef}
 											value={draft}
 											maxLength={DRAFT_LIMIT}
 											disabled={draftDisabled}
-											title={composerPlaceholderTitle({
-												cliMode,
-												editableQueued: editableRows.length > 0,
-												waitingOnPerson: waiting,
-												hasDraft,
-												running,
-												liveInputSupported,
-												mac,
-											})}
+											title={composerPlaceholderTitle(boxInput)}
 											placeholder={
 												suggestionShown
 													? ''
 													: composerPlaceholder({
+															...boxInput,
 															compact,
-															cliMode,
 															cliLabel,
-															editableQueued: editableRows.length > 0,
-															waitingOnPerson: waiting,
-															hasDraft,
-															running,
-															liveInputSupported,
-															mac,
+															planPending: waiting && Boolean(permissions[0]?.planApproval),
 															slashMenu: commandsEnabled && !centered,
 														})
 											}
@@ -2004,8 +2003,12 @@ export function Composer({
 																? 'Sending'
 																: running
 																	? liveInputSupported && attachments.length === 0
-																		? 'Add this to the reply in progress. It keeps the current model and approvals.'
-																		: 'Queue for the next reply'
+																		? waiting
+																			? 'Send · Enter. A message here closes the request.'
+																			: 'Add this to the reply in progress · Enter. It keeps the current model and approvals.'
+																		: waiting
+																			? 'Queue for the next reply · Enter. The request stays open.'
+																			: 'Queue for the next reply · Enter'
 																	: 'Send message · Enter'}
 												</TooltipPopup>
 											</Tooltip>
