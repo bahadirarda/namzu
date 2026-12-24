@@ -251,7 +251,7 @@ export class BrowserPaneHost {
 	/** Counts every placing and every freezing, so a picture that arrives late can tell it is stale. */
 	private stillToken = 0
 	/** Each request to show a tab that waits for the window to put it on screen. */
-	private readonly showing = new Set<() => void>()
+	private readonly showing = new Set<{ tab: Tab; look: () => void }>()
 
 	constructor(private readonly deps: BrowserPaneDeps) {}
 
@@ -632,9 +632,9 @@ export class BrowserPaneHost {
 		view.setBounds({ ...HIDDEN_SIZE })
 		if (!this.deps.window.isDestroyed()) this.deps.window.contentView.addChildView(view)
 		browser.tabs.push(tab)
-		// A tab Namzu opens does not take the pane from the person in it; a popup of the page they are
-		// in is theirs, and comes forward.
-		if (opener === browser.active || !this.personHasPane(sessionId)) browser.active = tab.id
+		// A tab Namzu opens stays behind the one in the pane, where the person may be typing. It comes
+		// forward when it is asked to be shown; a popup of the page in the pane does at once.
+		if (!browser.active || opener === browser.active) browser.active = tab.id
 		browser.notice = undefined
 		this.watch(sessionId, tab)
 		this.refreshPlacement(sessionId)
@@ -745,26 +745,38 @@ export class BrowserPaneHost {
 		this.emulate(tab)
 		// The page is back where it was: the picture that stood in for it goes.
 		if (stale) this.emit(sessionId)
-		for (const look of [...this.showing]) look()
+		for (const waiting of [...this.showing]) waiting.look()
 	}
 
-	/** The person is in this conversation's pane: they took over its tab, or their cursor is in its page. */
-	private personHasPane(sessionId: string): boolean {
-		const tab = this.activeTab(sessionId)
-		if (!tab) return false
-		if (tab.control === 'person') return true
-		return this.attached?.tab === tab && tab.view.webContents.isFocused()
+	/**
+	 * Whether the person would lose a page by this tab coming up: the one selected in this
+	 * conversation that they took over, or the one on screen, of any conversation (the window has one),
+	 * that they took over or have their cursor in.
+	 */
+	private personKeeps(sessionId: string, coming: Tab): boolean {
+		return [this.activeTab(sessionId), this.attached?.tab].some(
+			(tab) =>
+				tab !== undefined &&
+				tab !== coming &&
+				(tab.control === 'person' ||
+					(this.attached?.tab === tab && tab.view.webContents.isFocused())),
+		)
 	}
 
 	/** Whether the person can see this tab's page: it is laid in a window that is up. */
 	private onScreen(tab: Tab): boolean {
 		const { window } = this.deps
-		return (
-			this.attached?.tab === tab &&
-			!window.isDestroyed() &&
-			window.isVisible() &&
-			!window.isMinimized()
+		if (
+			this.attached?.tab !== tab ||
+			window.isDestroyed() ||
+			!window.isVisible() ||
+			window.isMinimized()
 		)
+			return false
+		// A pane scrolled past the window's edge holds the page where nobody sees it.
+		const { x, y, width, height } = tab.view.getBounds()
+		const [across = 0, down = 0] = window.getContentSize()
+		return x < across && y < down && x + width > 0 && y + height > 0
 	}
 
 	/**
@@ -778,19 +790,24 @@ export class BrowserPaneHost {
 		const tab = browser?.tabs.find((tab) => tab.id === tabId && tab.owner === 'agent')
 		if (this.disposed || !browser || !tab) return false
 		if (this.onScreen(tab)) return true
-		if (browser.active !== tab.id && this.personHasPane(sessionId)) return false
-		if (this.placed?.sessionId !== sessionId) browser.active = tab.id
+		// A pane that is not laid out is set to the tab for when they look, unless they took its own.
+		if (this.placed?.sessionId !== sessionId && this.activeTab(sessionId)?.control !== 'person')
+			browser.active = tab.id
+		if (this.personKeeps(sessionId, tab)) return false
 		const laid = new Promise<void>((resolve) => {
 			const done = () => {
 				clearTimeout(timer)
-				this.showing.delete(look)
+				this.showing.delete(waiting)
 				resolve()
 			}
-			const look = () => {
-				if (this.attached?.tab === tab) done()
+			const waiting = {
+				tab,
+				look: () => {
+					if (this.attached?.tab === tab) done()
+				},
 			}
 			const timer = setTimeout(done, SHOW_WAIT_MS)
-			this.showing.add(look)
+			this.showing.add(waiting)
 		})
 		this.deps.send({ ...this.view(sessionId), show: tab.id })
 		await laid
@@ -881,6 +898,11 @@ export class BrowserPaneHost {
 	/** Whether this window holds any tab of the conversation. */
 	holds(sessionId: string): boolean {
 		return (this.browsers.get(sessionId)?.tabs.length ?? 0) > 0
+	}
+
+	/** Whether this window has had the conversation's pane, with or without a tab in it. */
+	knows(sessionId: string): boolean {
+		return this.browsers.has(sessionId)
 	}
 
 	/** The conversations that have an agent tab in this window. */
@@ -1121,6 +1143,14 @@ export class BrowserPaneHost {
 					this.activateRestored(sessionId, tab)
 					if (tab.owner === 'person') this.saveTabs(sessionId, browser)
 				}
+				break
+			}
+			case 'present': {
+				// The window takes up a request to show a tab. It counts only while the request still
+				// waits and the person has not taken the pane since it was made.
+				const tab = browser.tabs.find((tab) => tab.id === request.tabId)
+				const asked = [...this.showing].some((waiting) => waiting.tab === tab)
+				if (tab && asked && !this.personKeeps(sessionId, tab)) browser.active = tab.id
 				break
 			}
 			case 'takeover':

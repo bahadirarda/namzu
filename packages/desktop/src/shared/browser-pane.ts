@@ -109,6 +109,8 @@ export type BrowserPaneRequest =
 	/** An address typed into the bar. */
 	| { kind: 'go'; address: string }
 	| { kind: 'select' | 'switch'; tabId: string }
+	/** The window takes up a request to show an agent's tab (`BrowserPaneState.show`). */
+	| { kind: 'present'; tabId: string }
 	/** The person takes an agent's tab (the agent is paused) or hands it back. */
 	| { kind: 'takeover'; tabId: string }
 	| { kind: 'handback'; tabId: string }
@@ -147,6 +149,7 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 			return { kind: 'go', address: text(request.address, 4096) }
 		case 'select':
 		case 'switch':
+		case 'present':
 		case 'takeover':
 		case 'handback':
 		case 'close':

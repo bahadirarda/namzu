@@ -591,9 +591,12 @@ export class AgentPaneRelay {
 
 	private hostFor(conversationId: string): BrowserPaneHost | undefined {
 		for (const host of this.hosts.keys()) if (host.agentTabs(conversationId).length > 0) return host
+		// A window that has had the conversation comes first: a tab opened in another is never seen there.
+		const known = [...this.hosts.keys()].filter((host) => host.knows(conversationId))
 		const preferred = this.deps.preferredHost?.()
-		if (preferred && this.hosts.has(preferred)) return preferred
-		return this.hosts.keys().next().value
+		if (preferred && this.hosts.has(preferred) && (!known.length || known.includes(preferred)))
+			return preferred
+		return known[0] ?? this.hosts.keys().next().value
 	}
 
 	private find(conversationId: string, tabId: string): Driven | undefined {
@@ -788,10 +791,6 @@ export class AgentPaneRelay {
 			this.deps.note?.('refused', { method, code: screened.code })
 			throw new RelayError(screened.code, screened.message)
 		}
-		// A request to show the tab to the person is the pane's to answer, not the page's: the pane puts
-		// it in front and says whether it is there. The window is never raised.
-		if (method === 'Page.bringToFront' && screened.params?.show === true && !sessionId)
-			return { inFront: await record.host.presentAgentTab(conversationId, tabId) }
 		const requestBytes = sizeOf(screened.params)
 		if (requestBytes > MAX_REQUEST_BYTES) {
 			this.deps.note?.('too-large', { method, bytes: requestBytes })
@@ -799,6 +798,16 @@ export class AgentPaneRelay {
 		}
 		if (this.inFlight(conversationId) >= MAX_IN_FLIGHT)
 			throw new RelayError('busy', 'Too many calls are waiting on this conversation’s tabs.')
+		// A request to show the tab to the person is the pane's to answer, not the page's: the pane puts
+		// it in front and says whether it is there. The window is never raised.
+		if (method === 'Page.bringToFront' && screened.params?.show === true && !sessionId) {
+			record.inFlight++
+			try {
+				return { inFront: await record.host.presentAgentTab(conversationId, tabId) }
+			} finally {
+				if (--record.inFlight === 0) record.host.setWorking(conversationId, tabId, false)
+			}
+		}
 		const timeout =
 			method === 'Page.captureScreenshot'
 				? (this.deps.screenshotMs ?? SCREENSHOT_MS)

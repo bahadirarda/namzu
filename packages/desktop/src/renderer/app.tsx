@@ -2277,16 +2277,13 @@ export function App({
 		const host = paneRoot.current
 		const room = host?.clientWidth ?? window.innerWidth
 		const overlaid = host?.dataset.paneMode === 'overlay' || columnCapacity(room) === 0
-		if (cursorHeldInPane(document.activeElement, overlaid)) return
-		browserActRef.current?.({ kind: 'select', tabId })
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = placePane(paneLayout, 'browser', height)
+		if (cursorHeldInPane(document.activeElement, overlaid, openKinds(next))) return
+		browserActRef.current?.({ kind: 'present', tabId })
 		openPane('browser')
 		setOverlayPane('browser')
-		const height = host?.clientHeight ?? window.innerHeight
-		if (
-			room > 0 &&
-			paneLayout.sessionWanted &&
-			fitPanes(placePane(paneLayout, 'browser', height), room, height).yielded
-		)
+		if (room > 0 && paneLayout.sessionWanted && fitPanes(next, room, height).yielded)
 			setSessionPanelOpen(false)
 	}
 	const [referenceJump, setReferenceJump] = useState<ReferenceJump & { owner?: string }>()

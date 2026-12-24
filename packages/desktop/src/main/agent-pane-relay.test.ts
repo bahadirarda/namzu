@@ -1412,6 +1412,8 @@ describe('putting an agent tab in front of the person', () => {
 		const made = setup()
 		const first = await made.relay.open({ conversationId: 'a' })
 		const second = await made.relay.newTab({ conversationId: 'a', tabId: first.tabId })
+		// A new tab stays behind the one in the pane: put the second up to show the first from behind it.
+		made.host.handle('a', { kind: 'select', tabId: second.tabId })
 		const ask = (tabId: string) =>
 			made.relay.cdp({
 				conversationId: 'a',
@@ -1451,8 +1453,54 @@ describe('putting an agent tab in front of the person', () => {
 		// Where the pane is laid out, the window decides: it may know the person's cursor is there.
 		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
 		expect(asked()).toEqual([first])
-		host.handle('a', { kind: 'select', tabId: first })
+		host.handle('a', { kind: 'present', tabId: first })
 		await expect(answer).resolves.toEqual({ inFront: true })
+	})
+
+	it('switches nothing for a window that takes a request up too late', async () => {
+		vi.useFakeTimers()
+		const { host, first, second, ask } = await opened()
+		host.handle('a', { kind: 'place', bounds })
+		const given = ask(first)
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(given).resolves.toEqual({ inFront: false })
+		host.handle('a', { kind: 'present', tabId: first })
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		// Nor for one the person answered first by taking the tab in the pane.
+		const overtaken = ask(first)
+		host.handle('a', { kind: 'takeover', tabId: second })
+		host.handle('a', { kind: 'present', tabId: first })
+		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+		await vi.advanceTimersByTimeAsync(SHOW_WAIT_MS)
+		await expect(overtaken).resolves.toEqual({ inFront: false })
+	})
+
+	it('leaves another conversation’s page on screen while the person holds it', async () => {
+		const { relay, host, first, ask, asked } = await opened()
+		const other = await relay.open({ conversationId: 'b' })
+		host.handle('b', { kind: 'place', bounds })
+		host.handle('b', { kind: 'takeover', tabId: other.tabId })
+		await expect(ask(first)).resolves.toEqual({ inFront: false })
+		expect(asked()).toEqual([])
+		// The conversation that is not on screen still has the tab selected for later.
+		expect(host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+
+	it('answers not in front for a pane that lies past the window’s edge', async () => {
+		vi.useFakeTimers()
+		const { host, first, ask } = await opened()
+		host.handle('a', { kind: 'select', tabId: first })
+		const answer = ask(first)
+		host.handle('a', { kind: 'place', bounds: { ...bounds, x: 1100 } })
+		await expect(answer).resolves.toEqual({ inFront: false })
+	})
+
+	it('keeps a new tab behind the one in the pane until it is shown', async () => {
+		const { host, first, second } = await opened()
+		host.handle('a', { kind: 'select', tabId: first })
+		const third = host.newAgentTab('a')
+		expect(third?.id).not.toBe(second)
+		expect(host.handle('a', { kind: 'state' }).active).toBe(first)
 	})
 
 	it('answers not in front where the window never lays it, with the tab selected for later', async () => {
