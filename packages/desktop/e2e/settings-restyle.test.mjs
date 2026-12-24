@@ -109,7 +109,11 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		await openSection(w, "Computer use");
 		const full = page.getByRole("switch", { name: "Full access", exact: true });
 		const enable = page.getByRole("button", { name: "Turn on full access", exact: true });
+		// The bar starts with Full access on. Turning it off asks nothing; turning it on again asks.
+		await expect(full).toBeChecked();
+		await full.click();
 		await expect(full).not.toBeChecked();
+		await expect(enable).toHaveCount(0);
 		await full.click();
 		await expect(enable).toBeVisible();
 		await page.getByRole("button", { name: "Cancel", exact: true }).last().click();
@@ -117,8 +121,6 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		await full.click();
 		await enable.click();
 		await expect(full).toBeChecked();
-		await full.click();
-		await expect(full).not.toBeChecked();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
