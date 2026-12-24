@@ -610,6 +610,7 @@ import {
 } from '../integrations/sessions/conversation-search.js'
 import { createConversationEvidenceRecall } from '../integrations/sessions/evidence-recall.js'
 import { buildPastConversationSearchTool } from '../integrations/sessions/past-conversations.js'
+import { wordsOf } from '../integrations/sessions/person-words.js'
 import {
 	type ConversationContext,
 	conversationLogPath,
@@ -8335,10 +8336,7 @@ export async function createAgentSession(
 			// A turn that carries the person's own picture must not be routed to a
 			// model that cannot read it: the kernel would refuse it. Ask each tier's
 			// driver first; a tier whose provider cannot be built counts as unknown.
-			const latestUser = [...messages].reverse().find((m) => m.role === 'user')
-			const hasImage =
-				latestUser?.role === 'user' &&
-				(latestUser.attachments ?? []).some((a) => (a.type ?? 'image') === 'image')
+			const { task, hasImage } = routedRequest(messages)
 			const textOnlyTiers = new Set<string>()
 			if (hasImage) {
 				for (const target of [routing.tiers?.fast, routing.tiers?.big]) {
@@ -8361,7 +8359,7 @@ export async function createAgentSession(
 			}
 			const routed = await routeModel(
 				{
-					task: lastPromptText(messages),
+					task,
 					config: routing,
 					features: {
 						conversationLength: messages.length,
@@ -12244,6 +12242,34 @@ export interface SessionScope {
 export type { SessionDirectories } from '../context/directories.js'
 
 /** The newest user turn's text, for labels. */
+/**
+ * What `model: auto` reads of a request: the person's latest words, and whether what they asked for
+ * carries a picture. The latest user message is not always theirs: a cut reply goes on under the
+ * runtime's own reminder. The request reaches back to the last reply that ended, so a picture sent
+ * before what they added while it ran still counts.
+ */
+export function routedRequest(messages: readonly Message[]): {
+	readonly task: string
+	readonly hasImage: boolean
+} {
+	let at = messages.length - 1
+	while (at >= 0 && wordsOf(messages[at]) === undefined) at--
+	const task = wordsOf(messages[at]) ?? lastPromptText(messages)
+	let from = Math.max(at, 0)
+	while (from > 0) {
+		const before = messages[from - 1]
+		if (before?.role === 'assistant' && !before.toolCalls?.length) break
+		from--
+	}
+	const hasImage = messages
+		.slice(from)
+		.some(
+			(m) =>
+				m.role === 'user' && (m.attachments ?? []).some((a) => (a.type ?? 'image') === 'image'),
+		)
+	return { task, hasImage }
+}
+
 /** How far back `conversationDrovePc` looks: the current stretch of work, not the whole history. */
 const DESKTOP_USE_LOOKBACK = 20
 
