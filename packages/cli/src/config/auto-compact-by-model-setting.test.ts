@@ -20,30 +20,30 @@ const load = (user?: string, project?: string) => loadConfig(folders(user, proje
 describe('autoCompactByModel', () => {
 	it('reads sizes and auto from the user file, a size held to 100k..1m', () => {
 		expect(
-			load('autoCompactByModel:\n  anthropic/a: 400000\n  anthropic/b: auto\n  codex/c: 5000000\n')
+			load('autoCompactByModel:\n  sample/a: 400000\n  sample/b: auto\n  codex/c: 5000000\n')
 				.autoCompactByModel,
 		).toEqual({
-			'anthropic/a': 400_000,
-			'anthropic/b': 'auto',
+			'sample/a': 400_000,
+			'sample/b': 'auto',
 			'codex/c': 1_000_000,
 		})
 	})
 
 	it('says and leaves out an entry it cannot read', () => {
 		takeConfigWarnings()
-		const config = load('autoCompactByModel:\n  anthropic/a: lots\n  anthropic/b: 300000\n')
-		expect(config.autoCompactByModel).toEqual({ 'anthropic/b': 300_000 })
-		expect(takeConfigWarnings().join('\n')).toMatch(/anthropic\/a/u)
+		const config = load('autoCompactByModel:\n  sample/a: lots\n  sample/b: 300000\n')
+		expect(config.autoCompactByModel).toEqual({ 'sample/b': 300_000 })
+		expect(takeConfigWarnings().join('\n')).toMatch(/sample\/a/u)
 	})
 
 	it('cannot be set by a project', () => {
 		const project = JSON.stringify({
-			autoCompactByModel: { 'anthropic/a': 300_000 },
+			autoCompactByModel: { 'sample/a': 300_000 },
 		})
 		expect(load(undefined, project).autoCompactByModel).toBeUndefined()
-		expect(
-			load('autoCompactByModel:\n  anthropic/a: 400000\n', project).autoCompactByModel,
-		).toEqual({ 'anthropic/a': 400_000 })
+		expect(load('autoCompactByModel:\n  sample/a: 400000\n', project).autoCompactByModel).toEqual({
+			'sample/a': 400_000,
+		})
 	})
 })
 
