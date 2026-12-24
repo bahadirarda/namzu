@@ -12,9 +12,11 @@
 
 import {
 	DiskSessionLog,
+	DiskSessionTokenBudgetStore,
 	type Message,
 	type SessionId,
 	type SessionRecord,
+	SessionTokenBudget,
 	type TurnId,
 	abandonTurn,
 	createToolMessage,
@@ -23,7 +25,7 @@ import {
 	readSessionLease,
 	turnHolder,
 } from '@namzu/sdk'
-import { type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
+import { type TurnGuards, ranMs, resolveTurnGuards } from '../config/turn-guards.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import { type CliSessions, readConversationRecords } from '../integrations/sessions/store.js'
 import { activeRunOf } from '../schedule/park.js'
@@ -116,7 +118,8 @@ export async function continuationOf(
 		return turn.paused ? { from: 'saved-step' } : { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
 	if (!records.some((record) => record.type === 'message' && record.turnId === turn.turnId))
 		return { from: 'nothing-saved' }
-	if (limitsLeft(records, turn.turnId) === 'spent')
+	const spent = await ledgerSpend(sessions, sessionId, turn.turnId)
+	if (limitsLeft(records, turn.turnId, spent) === 'spent')
 		return { from: 'nowhere', why: SPENT_REPLY_LINE }
 	return { from: 'whole-conversation' }
 }
@@ -138,7 +141,11 @@ export async function closeCutReply(
 	try {
 		const read = await readConversationRecords(sessions, sessionId, 'tolerant')
 		if (read?.activeTurn?.turnId !== turnId) return undefined
-		const limits = limitsLeft(read.records, turnId)
+		const limits = limitsLeft(
+			read.records,
+			turnId,
+			await ledgerSpend(sessions, sessionId, turnId as TurnId),
+		)
 		if (limits === 'spent') return undefined
 		await abandonTurn(
 			sessionId,
@@ -217,23 +224,14 @@ function recordedResults(records: readonly SessionRecord[], turnId: string): Mes
 function limitsLeft(
 	records: readonly SessionRecord[],
 	turnId: string,
+	ledger?: { readonly tokens: number; readonly cost: number },
 ): TurnGuards | 'spent' | undefined {
 	let stored: TurnGuards | undefined
 	let calls = 0
 	let tokens = 0
 	let cost = 0
-	// Time counts while a process ran the turn, not while it was paused or closed.
-	let ran = 0
-	let from: number | undefined
-	let last = 0
 	for (const record of records) {
 		if (!('turnId' in record) || record.turnId !== turnId) continue
-		const at = Date.parse(record.ts)
-		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
-			if (from !== undefined) ran += last - from
-			from = at
-		}
-		last = at
 		if (record.type === 'turn_started') {
 			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = record.config
 			stored = resolveTurnGuards({ tokenBudget, maxIterations, timeoutMs, costLimitUsd })
@@ -254,7 +252,10 @@ function limitsLeft(
 		}
 	}
 	if (!stored) return undefined
-	ran += from === undefined ? 0 : last - from
+	// The account holds what children spent after the last figure the reply recorded.
+	tokens = Math.max(tokens, ledger?.tokens ?? 0)
+	cost = Math.max(cost, ledger?.cost ?? 0)
+	const ran = ranMs(records, turnId)
 	const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = stored
 	if (
 		(tokenBudget > 0 && tokens >= tokenBudget) ||
@@ -269,6 +270,26 @@ function limitsLeft(
 		maxIterations: maxIterations && maxIterations - calls,
 		timeoutMs: timeoutMs && timeoutMs - ran,
 		...(costLimitUsd !== undefined ? { costLimitUsd: costLimitUsd - cost } : {}),
+	}
+}
+
+/** What the turn's token account holds as spent by it and everything it delegated. */
+async function ledgerSpend(
+	sessions: CliSessions,
+	sessionId: SessionId,
+	turnId: string,
+): Promise<{ tokens: number; cost: number } | undefined> {
+	try {
+		const saved = await new DiskSessionTokenBudgetStore({ paths: sessions.paths }).load({
+			rootSessionId: sessionId,
+			rootTurnId: turnId as TurnId,
+		})
+		if (!saved) return undefined
+		const account = SessionTokenBudget.restore(saved, { save: async () => {} })
+		return { tokens: account.treeTokens, cost: account.treeCost?.totalCost ?? 0 }
+	} catch {
+		// An account that cannot be read leaves the figures the reply recorded.
+		return undefined
 	}
 }
 

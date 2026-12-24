@@ -784,6 +784,8 @@ interface AcpRuntimeRecord {
 		turnId: string
 		settings: ReturnType<typeof validateComposerSendSettings>
 		computer?: { generation: number; environmentId: string }
+		/** What the host set for this reply beyond the composer's settings; a retry keeps it. */
+		asSent?: Pick<SendOptions, 'onlyTools' | 'smallModel' | 'typedInput'>
 	}
 	route: ((event: SessionEvent) => void) | undefined
 }
@@ -3541,6 +3543,20 @@ export function createCliAcpRuntime(
 		waitForOperator: inbox.wait,
 		answerWhileCallsRun: false,
 	})
+	/** The views a turn's events feed, new or retried. */
+	const observeViews = (sessionId: string, record: AcpRuntimeRecord, event: SessionEvent): void => {
+		try {
+			contextTracker.observe(sessionId, event)
+			runtimeOptions.observeEvent?.(
+				sessionId,
+				event,
+				record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
+			)
+			titleFeed?.observe(sessionId, event)
+		} catch {
+			/* An observer is a view of the turn, never part of it. */
+		}
+	}
 	const prompts = {
 		load: async (sessionId: string, requestedCwd?: string) => {
 			if (!requestedCwd) throw new Error('A project is required to load a conversation.')
@@ -3760,17 +3776,7 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
-				try {
-					contextTracker.observe(sessionId, event)
-					runtimeOptions.observeEvent?.(
-						sessionId,
-						event,
-						record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
-					)
-					titleFeed?.observe(sessionId, event)
-				} catch {
-					/* An observer is a view of the turn, never part of it. */
-				}
+				observeViews(sessionId, record, event)
 			}
 			record.route = routedEvent
 			record.turnPolicy?.begin()
@@ -3948,22 +3954,9 @@ export function createCliAcpRuntime(
 						throw new Error('The computer session ended.')
 					panelScope = ['computer_use', 'computer_task']
 				}
-				for await (const event of record.session.send(messages, {
-					...settings,
-					permissionMode: turn.mode,
-					// The configuration's per-turn choices: hypermode, refusal fallback.
-					...record.turnOptions,
-					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
-					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
-					...(replaceFrom ? { replaceFrom } : {}),
-					// The composer's own choice for this conversation wins over the saved one, and is
-					// never sent while dynamic workflows are off.
-					...(record.workflowsOff || livePoint
-						? { hypermode: undefined }
-						: settings.hypermode !== undefined
-							? { hypermode: settings.hypermode }
-							: {}),
-					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+				// What this host sets for the reply itself, kept for a retry of it.
+				const asSent = {
+					...(panelScope ? { onlyTools: panelScope } : {}),
 					// The words the person sent: a target such as +500k is read from these only, never
 					// from what they pasted or quoted.
 					typedInput:
@@ -3983,6 +3976,24 @@ export function createCliAcpRuntime(
 								smallModel: true as const,
 							}
 						: {}),
+				}
+				for await (const event of record.session.send(messages, {
+					...settings,
+					permissionMode: turn.mode,
+					// The configuration's per-turn choices: hypermode, refusal fallback.
+					...record.turnOptions,
+					...(panelScope ? { permissionMode: 'prompt' as const } : {}),
+					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					...(replaceFrom ? { replaceFrom } : {}),
+					// The composer's own choice for this conversation wins over the saved one, and is
+					// never sent while dynamic workflows are off.
+					...(record.workflowsOff || livePoint
+						? { hypermode: undefined }
+						: settings.hypermode !== undefined
+							? { hypermode: settings.hypermode }
+							: {}),
+					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+					...asSent,
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
@@ -4033,6 +4044,7 @@ export function createCliAcpRuntime(
 								...original,
 								turnId: event.turnId,
 								settings: { ...settings, permissionMode: turn.mode },
+								asSent,
 							}
 							// A browser with no window is closed so `namzu browser login` can take its profile.
 							const browser = record.session.browser
@@ -4127,6 +4139,7 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
+				observeViews(sessionId, record, event)
 			}
 			await assertSpeedAvailable(record, settings.speed)
 			const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
@@ -4177,6 +4190,7 @@ export function createCliAcpRuntime(
 					// What a new message carries from the composer and the configuration.
 					...settings,
 					...record.turnOptions,
+					...original?.asSent,
 					...(record.workflowsOff
 						? { hypermode: undefined }
 						: settings.hypermode !== undefined

@@ -56,6 +56,11 @@ export { type ScheduledHandoff, type ScheduledPark, findScheduledPark }
 
 const STRICTER: readonly PermissionMode[] = ['plan', 'strict']
 
+/** The mode a resumed scheduled turn is decided under: the job's, or the operator's stricter one. */
+export function scheduledMode(operator: PermissionMode, job: PermissionMode): PermissionMode {
+	return STRICTER.includes(operator) ? operator : job
+}
+
 /** What the TUI session a scheduled turn would resume in actually runs with. */
 export interface ResumeEnvironment {
 	readonly cwd: string
@@ -168,6 +173,8 @@ export type ScheduledResumeParams = Pick<
 	| 'model'
 	| 'systemNote'
 > & {
+	/** The job's own mode: what stands when the operator's is not stricter. */
+	readonly jobMode: PermissionMode
 	/**
 	 * For a job with a browser grant: the profile and sites the session's
 	 * browser must run under while the turn continues (`BrowserControl.runAs`),
@@ -268,7 +275,8 @@ export async function prepareScheduledResume(input: {
 	readonly say: (text: string) => void
 }): Promise<ScheduledResume | undefined> {
 	const waiting = waitingRunOf(input.home, input.sessionId)
-	const park = waiting && (await readScheduledPark(input.home, waiting.job, waiting.run))
+	const park =
+		waiting && (await readScheduledPark(input.home, waiting.job, waiting.run, { anyPause: true }))
 	if (!waiting || !park) return undefined
 	const mismatch = scheduledResumeMismatch(park.job, input.environment)
 	if (mismatch.length > 0) {
@@ -314,6 +322,7 @@ export async function prepareScheduledResume(input: {
 			: `${park.job.name} was just answered elsewhere, so your answer was not used.`
 	}
 	const resumeWith = (pendingDecision?: HITLResumeDecision): ScheduledResumeParams => ({
+		jobMode: policy.mode,
 		// The answer goes to this decision, never to one the turn opened since.
 		...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
 		...(pendingDecision ? { pendingDecision } : {}),
@@ -321,7 +330,7 @@ export async function prepareScheduledResume(input: {
 		systemNote: currentTimeLine(new Date(), zone),
 		onPermission: ask,
 		rules: policy.rules,
-		permissionMode: STRICTER.includes(input.operatorMode) ? input.operatorMode : policy.mode,
+		permissionMode: scheduledMode(input.operatorMode, policy.mode),
 		model: park.model,
 		...(grant
 			? {
@@ -329,6 +338,8 @@ export async function prepareScheduledResume(input: {
 				}
 			: {}),
 	})
+	// Paused with nothing to answer (the service failed after the answer): it goes on.
+	if (!park.handoff && !park.checkpointId) return resumeWith()
 	if (park.handoff) {
 		const choice = await chooseHandoffContinuation(park, input.choose, input.say)
 		if (choice !== 'leave') {

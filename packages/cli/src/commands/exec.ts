@@ -1066,6 +1066,7 @@ async function execPrint(
 	}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
+	const typedInput = expansion.kind === 'expanded' ? prompt : finalPrompt
 	const startFirstTurn = () =>
 		consume(
 			session.send([...prior, ...shellMessages, firstMessage], {
@@ -1075,7 +1076,7 @@ async function execPrint(
 					turnRecorded = recorded
 					if (recorded) keepUnsentShell()
 				},
-				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
+				typedInput,
 			}),
 		)
 	onTurnStart()
@@ -1151,6 +1152,7 @@ async function execPrint(
 			session.resumePaused({
 				...turnOptions,
 				...connectionWait,
+				typedInput,
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
 			}),

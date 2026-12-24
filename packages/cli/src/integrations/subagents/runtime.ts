@@ -592,6 +592,13 @@ export interface SubagentRuntimeOptions {
 	readonly tokenBudget?: number
 	/** Immutable settings captured by the invoking turn, including TUI overrides. */
 	readonly resolveLimits?: (turnId: TurnId) => TurnLimitsConfig | undefined
+	/**
+	 * The invoking turn's own gate, where its rules are not the session's (a scheduled run
+	 * answered in the terminal). Absent for a turn that has none: `authorizationGate` holds.
+	 */
+	readonly resolveAuthorizationGate?: (
+		turnId: TurnId,
+	) => SubagentRuntimeOptions['authorizationGate']
 	/** When the turn began (epoch ms). Its time limit counts from here; absent, from the turn's first helper. */
 	readonly resolveTurnStartedAt?: (turnId: TurnId) => number | undefined
 	/** Main-loop iterations for built-in children. Omitted or 0 is unlimited. */
@@ -1186,9 +1193,12 @@ export async function createSubagentRuntime(
 	const teamParents = new Map<TurnId, SubagentParent>()
 	const teamReviews = new Map<TurnId, ResumeHandler | undefined>()
 	const teamReviewAllowed = new Map<TurnId, (() => boolean) | undefined>()
+	const teamGates = new Map<TurnId, SubagentRuntimeOptions['authorizationGate']>()
 	const opts: SubagentRuntimeOptions = {
 		...input,
 		resolveParent: async (turnId) => teamParents.get(turnId) ?? input.resolveParent(turnId),
+		resolveAuthorizationGate: (turnId) =>
+			teamGates.get(turnId) ?? input.resolveAuthorizationGate?.(turnId),
 		...(input.resolveResumeHandler
 			? {
 					resolveResumeHandler: (turnId) =>
@@ -4692,6 +4702,9 @@ export async function createSubagentRuntime(
 		if (review) teamReviews.set(turn, review)
 		const reviewAllowed = input.resolveReviewAllowedCalls?.(context.turnId)
 		if (reviewAllowed) teamReviewAllowed.set(turn, reviewAllowed)
+		// The team answers to the rules of whoever last spoke to it.
+		if (context.turnId !== turn)
+			teamGates.set(turn, input.resolveAuthorizationGate?.(context.turnId))
 		return turn
 	}
 
@@ -6714,6 +6727,10 @@ function buildDefinition(
 				: toolsets
 			const folders = opts.additionalDirectories?.()
 			const contextSteps = await opts.childContextSteps?.()
+			const gate =
+				(options.parentTurnId
+					? opts.resolveAuthorizationGate?.(asTurnId(options.parentTurnId))
+					: undefined) ?? opts.authorizationGate
 			const environment = await opts.readEnvironment?.(
 				childCwd,
 				resolvedToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name)),
@@ -6777,7 +6794,7 @@ function buildDefinition(
 							projectInstructionContext: opts.projectInstructionContext(childCwd),
 						}
 					: {}),
-				...(opts.authorizationGate ? { authorizationGate: opts.authorizationGate } : {}),
+				...(gate ? { authorizationGate: gate } : {}),
 				...(opts.sandboxProvider ? { sandboxProvider: opts.sandboxProvider } : {}),
 				...(opts.sandboxProvider && opts.sandboxWorkspace
 					? { sandbox: { workspace: opts.sandboxWorkspace } }

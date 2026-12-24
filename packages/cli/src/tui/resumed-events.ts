@@ -35,8 +35,8 @@ export async function* resumedEvents(
 	let wake: (() => void) | undefined
 	let closed = false
 	let settled = false
-	const sessionLog = params.sessionLog
-	if (!sessionLog) throw new Error('A resumed turn needs its session log.')
+	// A resumed turn is always built with its log.
+	const sessionLog = params.sessionLog as NonNullable<typeof params.sessionLog>
 	const outcome = resumeSession({
 		...params,
 		...resume,

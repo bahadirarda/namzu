@@ -232,6 +232,7 @@ import {
 	type SessionLease,
 	type SessionLog,
 	SessionPaths,
+	type SessionRecord,
 	type SessionStartedRecord,
 	type SessionTokenBudgetSummary,
 	type Skill,
@@ -287,6 +288,7 @@ import {
 	describeToolCatalogTokens,
 	ensureProject,
 	filtered,
+	findPendingCheckpoint,
 	frameOperatorHookContext,
 	generateSessionId,
 	generateTenantId,
@@ -398,6 +400,7 @@ import {
 } from '../config/tool-result-screens.js'
 import {
 	type TurnGuards,
+	ranMs,
 	readStoredTurnGuards,
 	resolveTurnGuards,
 	turnConfigFields,
@@ -1718,7 +1721,7 @@ export interface ResumeDurableParams {
 
 /**
  * A reply that goes on from a saved step takes what a new one takes: a host
- * hands it the same options. What names or limits a NEW turn is left out; the
+ * hands it the same options. What names or numbers a NEW turn is left out; the
  * continued turn keeps its own.
  */
 export interface ResumePausedParams
@@ -1730,9 +1733,6 @@ export interface ResumePausedParams
 		| 'goalRound'
 		| 'abandonInterrupted'
 		| 'replaceFrom'
-		| 'typedInput'
-		| 'onlyTools'
-		| 'smallModel'
 		| 'livePoint'
 	> {
 	/** The turn the `paused` event named. */
@@ -6565,6 +6565,10 @@ export async function createAgentSession(
 			maxIterations: options.limits?.maxIterations,
 			maxResponseTokens: options.limits?.maxResponseTokens,
 			resolveLimits: (turnId) => delegationLimits.get(turnId),
+			resolveAuthorizationGate: (turnId) => {
+				const rules = delegationRules.get(turnId)
+				return rules ? gateFor(rules) : undefined
+			},
 			resolveTurnStartedAt: (turnId) => delegationStartedAt.get(turnId),
 			resolveTurnModel: (turnId) => delegationModels.get(turnId),
 			childRetry: (selection) => {
@@ -8402,6 +8406,10 @@ export async function createAgentSession(
 			return undefined
 		}
 	}
+	/** The rules of a turn another policy started, for what it delegates. */
+	const delegationRules = new Map<TurnId, readonly AuthorizationRule[]>()
+	/** Where Auto sent each reply of this session, for one that goes on from its saved step. */
+	const autoRouted = new Map<TurnId, { provider: string; model: string }>()
 	/** The turn's own limits, as its `turn_started` recorded them. */
 	const continuedTurnLimits = async ({ sessionLog, entry }: Continuation): Promise<TurnGuards> => {
 		const configured = resolveTurnGuards(options.limits)
@@ -8822,6 +8830,7 @@ export async function createAgentSession(
 				if (opts?.onModelSwitch) modelSwitchHandlers.set(turnId, opts.onModelSwitch)
 				if (opts?.waitForInbound) delegatedInputWaiters.set(turnId, opts.waitForInbound)
 				delegationScopes.set(turnId, turnScope)
+				if (continuation?.rules) delegationRules.set(turnId, continuation.rules)
 				latestTurn = { sessionId: turnScope.sessionId, turnId }
 				curation?.turnStarted()
 				memoryLifecycle.turnStarted()
@@ -8875,19 +8884,31 @@ export async function createAgentSession(
 				// runs — midnight passes, and the agent checks out a branch itself.
 				// Its text only changes when a fact changes, so it costs a prompt-cache
 				// miss exactly when a hit would have been a stale claim.
-				const pinned = await pinnedResumeRoute(continuation?.model, turnScope.sessionId, signal)
+				// A reply Auto sent elsewhere goes on there, unless a model is named for it.
+				const routedTo = continuation && !continuation.model ? autoRouted.get(turnId) : undefined
+				if (continuation) turnRouteTarget = routedTo
+				const pinned = await pinnedResumeRoute(
+					continuation?.model ?? routedTo,
+					turnScope.sessionId,
+					signal,
+				)
 				const smallTurn =
 					opts?.smallModel && !resolvePoint && !turnLaunch && !clarification
 						? await sideModel?.smallProvider(turnScope.sessionId, signal)
 						: undefined
 				if (panel) turnRouteTarget = undefined
+				// The small model a new reply would have taken stands before the pin.
 				let autoRoute = continuation
-					? pinned
+					? smallTurn
+						? { provider: smallTurn.provider, model: smallTurn.model }
+						: pinned
 					: panel
 						? undefined
 						: smallTurn
 							? { provider: smallTurn.provider, model: smallTurn.model }
 							: await autoRouteFor(messages, turnScope.sessionId, signal)
+				if (!continuation && !panel && !smallTurn && autoRoute && turnRouteTarget)
+					autoRouted.set(turnId, turnRouteTarget)
 				// Which model runs the screen steps this turn, decided before building the tool list.
 				if (clarification && barLaunch) {
 					const provider = barLaunch.panelLaunchClarificationProvider(clarification)
@@ -9352,7 +9373,10 @@ export async function createAgentSession(
 				}
 				claimTurn(turnId)
 				if (continuation) {
-					delegationStartedAt.set(turnId, Date.now())
+					const records: SessionRecord[] = []
+					for await (const { record } of continuation.sessionLog.read({ mode: 'tolerant' }))
+						records.push(record as SessionRecord)
+					delegationStartedAt.set(turnId, Date.now() - ranMs(records, turnId))
 					// What it starts runs where it does.
 					if (pinned && continuation.model)
 						delegationModels.set(turnId, {
@@ -9545,6 +9569,34 @@ export async function createAgentSession(
 						}
 					}
 				}
+				// Plan mode refuses a change in a new reply, and in a batch parked before it: the
+				// approval of that batch leaves only what the mode itself refuses to be refused.
+				let pendingDecision = continuation?.pendingDecision
+				if (
+					continuation &&
+					pendingDecision?.action === 'approve_tools' &&
+					modeControl.current() === 'plan'
+				) {
+					const park = await findPendingCheckpoint(continuation.sessionLog)
+					if (park?.pending.request.type === 'tool_review') {
+						const held = await makeResumeHandler(
+							{ all: false },
+							async () => ({ kind: 'approve' }),
+							'plan',
+							reviewExemptionFor(
+								'plan',
+								runManager,
+								(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+								startsThreadsUnasked,
+							),
+							{ unattendedSandboxEscape },
+							undefined,
+							planModeWrite,
+							reviewExtras(undefined, runManager),
+						)(park.pending.request)
+						if (held.action === 'reject_tools') pendingDecision = held
+					}
+				}
 				const roots = [...directories]
 				turnRoots.add(roots)
 				turnFolders.list = roots
@@ -9560,7 +9612,7 @@ export async function createAgentSession(
 					let finished = true
 					for await (const event of runTurn({
 						retry: retryFor(
-							continuation?.model?.provider ??
+							(smallTurn ? undefined : continuation?.model?.provider) ??
 								(autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id),
 							{
 								...terminalProviderRetry(opts?.restartableOutput === true),
@@ -9629,7 +9681,13 @@ export async function createAgentSession(
 						paths,
 						...(ephemeralLog ? { sessionLog: ephemeralLog } : {}),
 						...(continuation
-							? { sessionLog: continuation.sessionLog, continued: resumedFrom(continuation) }
+							? {
+									sessionLog: continuation.sessionLog,
+									continued: resumedFrom({
+										...continuation,
+										...(pendingDecision ? { pendingDecision } : {}),
+									}),
+								}
 							: {}),
 						claimTurn,
 						...(goalConfirmation ? { goalConfirmation } : {}),
@@ -9845,6 +9903,7 @@ export async function createAgentSession(
 					modelSwitchHandlers.delete(turnId)
 					delegatedInputWaiters.delete(turnId)
 					delegationScopes.delete(turnId)
+					delegationRules.delete(turnId)
 					delegationLimits.delete(turnId)
 					workflowTokenTargets.delete(turnId)
 					delegatedWorkflowAuth.delete(turnId)

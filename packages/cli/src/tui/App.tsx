@@ -12,7 +12,12 @@ import {
 	waitsForApproval,
 } from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
-import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
+import {
+	type TurnGuardKey,
+	type TurnGuards,
+	ranMs,
+	resolveTurnGuards,
+} from '../config/turn-guards.js'
 import { TURN_LIMIT_FIELDS, turnLimitCommands } from './turn-limits-settings.js'
 /**
  * TUI root. Composes the banner, transcript, composer, status bar, and
@@ -948,7 +953,7 @@ import {
 } from './rewind.js'
 import { schedulerLine } from './schedule/host-commands.js'
 import { type ScheduleIntegration, createScheduleIntegration } from './schedule/integration.js'
-import type { ScheduledResumeParams } from './schedule/resume.js'
+import { type ScheduledResumeParams, scheduledMode } from './schedule/resume.js'
 import {
 	type ScreenActionResult,
 	applyScreenValue,
@@ -1878,6 +1883,8 @@ type StreamState = {
 	request?: string
 	/** When this turn began, for the closing line of a turn that delegated. */
 	startedAt?: number
+	/** How long a reply going on had already run, for its closing line. */
+	workedBeforeMs?: number
 	/** What the pause clock read when this turn began, so waiting for the person is left out of its time. */
 	pausedAtStart?: number
 	/**
@@ -2197,6 +2204,8 @@ interface ResumePrompt {
 	readonly turnId: TurnId
 	/** Reserved before the saved step was read, so an Esc meanwhile stops it. */
 	readonly controller: AbortController
+	/** The hold already taken on the conversation, which is this reply's from here on. */
+	readonly token: object
 	/** A scheduled run goes on as its job runs: these stand in for what this screen would give. */
 	readonly scheduled?: Omit<ScheduledResumeParams, 'browser'>
 	/** What the model is told about going on, when there is something to tell. */
@@ -10952,7 +10961,7 @@ function AppBody({
 					return true
 				}
 				scheduledRun = scheduled !== undefined
-				const { browser: jobBrowser, ...scheduledParams } = scheduled ?? {}
+				const { browser: jobBrowser, ...scheduledParams } = scheduled ?? { jobMode: undefined }
 				// A job's browser grant: this turn drives the job's profile, held
 				// to its sites, and the session's own comes back when it ends.
 				if (jobBrowser && session.browser) {
@@ -10981,7 +10990,10 @@ function AppBody({
 					text: '',
 					turnId: active.turnId as TurnId,
 					controller: ac,
-					...(scheduled ? { scheduled: scheduledParams } : {}),
+					token: turnToken,
+					...(scheduled
+						? { scheduled: scheduledParams as Omit<ScheduledResumeParams, 'browser'> }
+						: {}),
 					...(note ? { note } : {}),
 					cutReply,
 					onEvent: (event) => {
@@ -15440,7 +15452,7 @@ function AppBody({
 						) {
 							const earlier = closingWaitRef.current
 							closingWaitRef.current = {
-								since: earlier?.since ?? since,
+								since: earlier?.since ?? since - (st.workedBeforeMs ?? 0),
 								pausedMs: (earlier?.pausedMs ?? 0) + pausedMs,
 								lastEndedAt: Date.now(),
 							}
@@ -15450,7 +15462,7 @@ function AppBody({
 						const closing =
 							closingWaitRef.current === null && (delegated.length > 0 || st.completed)
 								? settleLine(
-										Date.now() - since - pausedMs,
+										Date.now() - since - pausedMs + (st.workedBeforeMs ?? 0),
 										delegated,
 										new Date(),
 										undefined,
@@ -16061,11 +16073,17 @@ function AppBody({
 				contextTexts: triggerContextTexts(turnTriggers),
 			}
 			liveStreamRef.current = st
+			if (goesOn !== undefined && turnSessions && destination) {
+				const read = await readConversationRecords(turnSessions, destination, 'tolerant').catch(
+					() => undefined,
+				)
+				st.workedBeforeMs = read ? ranMs(read.records, goesOn) : 0
+			}
 			// A skill activated with /skills <name> stays in the prompt of every
 			// later conversation too; a turn run under one already used a skill.
 			if (st.learning && activeSkills.length > 0) st.learning.skillUsed = true
 			const ac = prompt.kind === 'resume' ? prompt.controller : new AbortController()
-			const turnToken = {}
+			const turnToken = prompt.kind === 'resume' ? prompt.token : {}
 			let abnormalTerminal:
 				| {
 						token: object
@@ -16401,9 +16419,13 @@ function AppBody({
 				) {
 					// Keep these notices pending until a completed send commits them.
 					// An early throw or abort never proves the model received context.
-					wakeSnapshot = wakeLedgerRef.current.snapshot(session)
-					monitorSnapshot = snapshotMonitorNotices()
-					const operatorShellSnapshot = drainOperatorShell()
+					// A scheduled run is handed none of this screen's news, so none is marked told.
+					const jobs = prompt.kind === 'resume' && prompt.scheduled !== undefined
+					if (!jobs) {
+						wakeSnapshot = wakeLedgerRef.current.snapshot(session)
+						monitorSnapshot = snapshotMonitorNotices()
+					}
+					const operatorShellSnapshot = jobs ? undefined : drainOperatorShell()
 					// "Press Enter to try again, or type a new message": a reply that
 					// stopped on a provider failure waits for no person, so the new
 					// message closes it and runs on the model chosen now, whichever
@@ -16428,8 +16450,23 @@ function AppBody({
 							)
 						}
 					}
+					// A reply that goes on keeps what was typed for it: a token target set there.
+					const askedBefore =
+						goesOn === undefined
+							? undefined
+							: historyBeforeTurn
+									.filter((message) => message.role === 'user' && message.source === undefined)
+									.at(-1)
 					const typedInput =
-						planHandover || prompt.kind === 'resume' ? undefined : typedInputOf(prompt)
+						askedBefore?.role === 'user'
+							? typedInputOf({
+									kind: 'human',
+									text: typedTextOf(askedBefore.content).text,
+									...(askedBefore.pasted ? { pasted: askedBefore.pasted } : {}),
+								})
+							: planHandover || prompt.kind === 'resume'
+								? undefined
+								: typedInputOf(prompt)
 					// What the session is handed for a reply, new or going on from a saved step.
 					const replyOptions = (): SendOptions => ({
 						signal: ac.signal,
@@ -16599,6 +16636,7 @@ function AppBody({
 					const resumeOnce = (resumed: ResumePrompt) => {
 						handedToSession = true
 						const { signal, onTurnRecord, onConversationMessages, ...screen } = replyOptions()
+						const { jobMode, ...job } = resumed.scheduled ?? { jobMode: undefined }
 						const { restartableOutput, connectionWait } = screen
 						const extraSystem = screen.extraSystem
 						return session.resumePaused({
@@ -16608,11 +16646,15 @@ function AppBody({
 										restartableOutput,
 										connectionWait,
 										...(extraSystem ? { extraSystem } : {}),
-										...resumed.scheduled,
+										...job,
+										// The operator's stricter mode holds it, read at every decision.
+										currentPermissionMode: () =>
+											scheduledMode(permissionModeRef.current, jobMode as PermissionMode),
 									}
 								: screen),
 							turnId: resumed.turnId,
 							signal,
+							...(typedInput !== undefined ? { typedInput } : {}),
 							onTurnRecord,
 							onConversationMessages,
 							...(resumed.note
