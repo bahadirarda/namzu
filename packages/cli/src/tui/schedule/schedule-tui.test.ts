@@ -227,12 +227,18 @@ describe('answering a parked scheduled run', () => {
 
 		// After the parked batch's result, the model asks for two more commands.
 		const requestedModels: unknown[] = []
+		const offeredTools: string[][] = []
 		vi.stubGlobal(
 			'fetch',
 			answerModelsListing(
 				vi.fn<typeof fetch>(async (_input, init) => {
 					const body = String(init?.body ?? '')
 					requestedModels.push((JSON.parse(body) as { model?: unknown }).model)
+					offeredTools.push(
+						(JSON.parse(body) as { tools?: { function: { name: string } }[] }).tools?.map(
+							(tool) => tool.function.name,
+						) ?? [],
+					)
 					if (!body.includes('call_2'))
 						return completion({
 							name: 'bash',
@@ -289,6 +295,11 @@ describe('answering a parked scheduled run', () => {
 		// Every request of the resumed turn went to the job's model, not the session's.
 		expect(requestedModels.length).toBeGreaterThan(0)
 		expect(new Set(requestedModels)).toEqual(new Set(['deepseek-chat']))
+		// Offered what the run was: the job's own tool, and none only an attended session has.
+		for (const tools of offeredTools) {
+			expect(tools).toContain('schedule_self')
+			expect(tools).not.toContain('monitor')
+		}
 		// Every prompt was put to the screen as batch-only: no "allow all" on it.
 		expect(asked.every((request) => request.batchOnly === true)).toBe(true)
 
