@@ -705,8 +705,7 @@ export const drainCommand: CommandDef = {
 					// only preapproved calls run.
 					const recorded = await recordedPermissionMode(log, turnId)
 					const mode =
-						recorded &&
-						launchRefusal(recorded, { settings: ctx.config.permissionSettings })
+						recorded && launchRefusal(recorded, { settings: ctx.config.permissionSettings })
 							? 'strict'
 							: recorded
 					return session.resumeDurable({

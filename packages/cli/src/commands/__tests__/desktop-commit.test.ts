@@ -349,7 +349,11 @@ describe('the commit', () => {
 			message: 'Rename one, remove one',
 			fingerprints: fingerprintsOf(preview.files),
 		})
-		const named = (...args: string[]) => git(dir, ...args).split('\n').filter(Boolean).sort()
+		const named = (...args: string[]) =>
+			git(dir, ...args)
+				.split('\n')
+				.filter(Boolean)
+				.sort()
 		// What was committed, and then what the person's own index holds afterwards.
 		expect(named('ls-tree', '-r', '--name-only', 'HEAD')).toEqual(['.gitignore', 'A.txt'])
 		expect(named('ls-files')).toEqual(['.gitignore', 'A.txt'])

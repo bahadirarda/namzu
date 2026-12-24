@@ -316,10 +316,7 @@ describe('answering a parked scheduled run', () => {
 		'gives a continued run the tool for its own job, unless a job rule denies it (denied: %s)',
 		async (denied) => {
 			const marker = join(sb.project, 'marker')
-			const { job, run } = await parkedRun(
-				marker,
-				denied ? { schedule_self: 'deny' } : undefined,
-			)
+			const { job, run } = await parkedRun(marker, denied ? { schedule_self: 'deny' } : undefined)
 			const other = confirmedJob(sb, { name: 'other' })
 			const asked: ScreenPermissionRequest[] = []
 			const scheduled = (await prepareScheduledResume({

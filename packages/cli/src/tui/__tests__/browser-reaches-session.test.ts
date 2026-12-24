@@ -212,7 +212,9 @@ describe('browser session reachability', () => {
 			// drain into the mocked kernel boundary
 		}
 		expect(querySystemPrompt).toContain('Passwords and one-time codes are typed by the person')
-		expect(querySystemPrompt).toContain('before buying, show the item and the total and wait for a yes')
+		expect(querySystemPrompt).toContain(
+			'before buying, show the item and the total and wait for a yes',
+		)
 		expect(querySystemPrompt).toContain('(sending, posting, submitting personal data, deleting,')
 		const described = (name: string) =>
 			queryTools.find((tool) => tool.function.name === name)?.function.description ?? ''
