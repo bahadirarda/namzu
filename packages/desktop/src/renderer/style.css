@@ -823,7 +823,26 @@ pre {
 	left: 50%;
 	z-index: 3;
 	translate: -50% 0;
-	animation: content-arrive var(--dur-quick) var(--ease-out);
+	/* It fades both ways (`FADE_MS`). */
+	transition: opacity 200ms var(--ease-out);
+}
+@starting-style {
+	.transcript-latest {
+		opacity: 0;
+	}
+}
+.transcript-latest[data-leaving],
+.transcript-latest[data-yields]:not(:hover) {
+	opacity: 0;
+}
+.transcript-latest[data-leaving] {
+	pointer-events: none;
+}
+/* While the reply is worked on the button holds the working mark; the arrow is back under the pointer
+   and the keyboard. */
+.transcript-latest[data-working]:not(:hover, :focus-visible) > svg,
+.transcript-latest:is(:hover, :focus-visible) > .working-mark {
+	display: none;
 }
 .transcript-latest {
 	/* Opaque enough that the line of text behind it does not read through the arrow. */
@@ -831,7 +850,7 @@ pre {
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .transcript-latest {
-		animation: none;
+		transition: none;
 	}
 }
 .message {

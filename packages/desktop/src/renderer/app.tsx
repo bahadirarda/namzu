@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
+import { MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
@@ -302,6 +302,7 @@ import {
 	useReportInView,
 	useWindowCover,
 } from './in-view.js'
+import { JumpToLatest } from './jump-to-latest.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { useLineComments } from './line-comments.js'
 import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
@@ -14367,18 +14368,12 @@ export function App({
 									)}
 								</div>
 							</div>
-							{transcriptScroll.showLatest && !historyPending && (
-								<Button
-									className="transcript-latest"
-									variant="glass"
-									size="icon"
-									aria-label="Jump to latest messages"
-									title="Jump to latest messages"
-									onClick={transcriptScroll.jumpToLatest}
-								>
-									<ArrowDown aria-hidden="true" />
-								</Button>
-							)}
+							<JumpToLatest
+								key={`latest:${sessionId}`}
+								shown={transcriptScroll.showLatest && !historyPending}
+								working={thread.running && thread.stopReason === undefined}
+								onJump={transcriptScroll.jumpToLatest}
+							/>
 							{!emptyStage && offlineLine}
 							{sessionId &&
 								draftReadable &&
