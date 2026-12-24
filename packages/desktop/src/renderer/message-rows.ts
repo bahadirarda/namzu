@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef } from 'react'
+import { readingEvent } from './scroll-follow.js'
 
 /** The rows of a conversation that are messages: what the person sent and what was answered. */
 export const messageRows =
@@ -28,9 +29,21 @@ export function rowBeside(from: number, key: string, count: number): number | un
 export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: boolean) {
 	const held = useRef<Element | null>(null)
 	const rows = () => [...(ref.current?.parentElement?.querySelectorAll(messageRows) ?? [])]
+	const numbered = useRef<{ rows: Element[]; stop: number }>({ rows: [], stop: -1 })
 	const number = () => {
 		const all = rows()
 		const stop = tabStop(all.length, held.current ? all.indexOf(held.current) : -1)
+		const before = numbered.current
+		const same =
+			before.rows.length === all.length && all.every((row, index) => row === before.rows[index])
+		numbered.current = { rows: all, stop }
+		// The same rows in the same places: only the one Tab stops at can have changed.
+		if (same) {
+			if (before.stop === stop) return
+			all[before.stop]?.setAttribute('tabindex', '-1')
+			all[stop]?.setAttribute('tabindex', '0')
+			return
+		}
 		all.forEach((row, index) => {
 			row.setAttribute('role', 'article')
 			row.setAttribute('aria-posinset', String(index + 1))
@@ -69,6 +82,8 @@ export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: bool
 			const next = to === undefined ? undefined : all[to]
 			if (!(next instanceof HTMLElement)) return
 			event.preventDefault()
+			// Said first, so neither the following nor a saved place moves the row away again.
+			row.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
 			next.focus({ preventScroll: true })
 			next.scrollIntoView({ block: 'nearest' })
 		}

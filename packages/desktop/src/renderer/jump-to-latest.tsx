@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { Button } from './ui/button.js'
 import { WorkMark } from './work-mark.js'
 
@@ -36,18 +36,16 @@ export function JumpToLatest({
 	onJump: () => void
 }) {
 	const ref = useRef<HTMLButtonElement>(null)
-	// It stays drawn while it fades out.
-	const [leaving, setLeaving] = useState(false)
 	const [yields, setYields] = useState(false)
+	// It stays drawn, the same button, while it fades out.
 	const drawn = useRef(shown)
 	if (shown) drawn.current = true
+	const [, redraw] = useReducer((count: number) => count + 1, 0)
 	useEffect(() => {
-		if (shown) return setLeaving(false)
-		if (!drawn.current) return
-		setLeaving(true)
+		if (shown || !drawn.current) return
 		const timer = window.setTimeout(() => {
 			drawn.current = false
-			setLeaving(false)
+			redraw()
 		}, FADE_MS)
 		return () => window.clearTimeout(timer)
 	}, [shown])
@@ -77,7 +75,7 @@ export function JumpToLatest({
 			document.removeEventListener('scroll', check, true)
 		}
 	}, [shown])
-	if (!shown && !leaving) return null
+	if (!shown && !drawn.current) return null
 	return (
 		<Button
 			ref={ref}
@@ -89,8 +87,9 @@ export function JumpToLatest({
 			data-leaving={shown ? undefined : ''}
 			data-working={working ? '' : undefined}
 			data-yields={yields ? '' : undefined}
-			// On its way out it is neither pressed nor reached with Tab.
+			// On its way out it is neither pressed nor reached with Tab, and unseen it is no Tab stop.
 			inert={!shown}
+			tabIndex={yields ? -1 : undefined}
 			onClick={onJump}
 		>
 			{working && <WorkMark />}

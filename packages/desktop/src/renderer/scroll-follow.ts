@@ -155,6 +155,19 @@ export function wantsEarlier(
 	)
 }
 
+/** Sent up from a row the keyboard moved to: the reader is there, so the view holds still. */
+export const readingEvent = 'namzu:reading'
+
+/**
+ * Whether something between `target` and the conversation's scroller has its own way up to go: a
+ * wheel or an Up key there moves that box, not the conversation.
+ */
+export function risesInside(target: Element | null, scroller: Element): boolean {
+	for (let at = target; at && at !== scroller; at = at.parentElement)
+		if (at.scrollTop > 0) return true
+	return false
+}
+
 /** A row of the conversation: a message, a step, or anything else a turn draws. */
 export const transcriptRows =
 	'.message, .pal-chat-message, [data-transcript-entry-key], .transcript-turn'

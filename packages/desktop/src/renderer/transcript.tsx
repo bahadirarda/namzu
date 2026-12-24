@@ -1737,8 +1737,14 @@ export function Transcript({
 	past = false,
 	requestObserved = true,
 	stopping = false,
+	messageNavigation = true,
 }: {
 	thread: ThreadState
+	/**
+	 * Whether Up and Down move between this transcript's messages. A transcript that is one page of
+	 * a longer one leaves them alone: the pages share a scroller and each would number all of them.
+	 */
+	messageNavigation?: boolean
 	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
 	past?: boolean
 	/** False where the reply's request cannot be watched: no line then says it is still awaited. */
@@ -1809,7 +1815,7 @@ export function Transcript({
 	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
 	useTranscriptEntryMotion(ref, thread, animate)
-	useMessageRows(ref, !past)
+	useMessageRows(ref, !past && messageNavigation)
 	// Set after a drawing of the conversation as it stands, so only what arrives after it is paced
 	// from its start.
 	const arrived = useRef(false)

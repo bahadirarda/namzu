@@ -258,7 +258,7 @@ describe('the reply’s rows around its one action, a correction and a wake-up',
 			kind: 'agent_message',
 			status: 'completed',
 			messageId: 'a',
-			stopReason: 'tool_calls',
+			stopReason: 'end_turn',
 		} as AcpSessionUpdate)
 		for (const status of ['pending', 'delivered'] as const)
 			thread = applyEvent(thread, {

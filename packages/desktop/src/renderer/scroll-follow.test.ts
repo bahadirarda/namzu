@@ -8,6 +8,7 @@ import {
 	panelPausesFollow,
 	readScroll,
 	readsHere,
+	risesInside,
 	transcriptRows,
 	wantsEarlier,
 } from './scroll-follow.js'
@@ -203,5 +204,18 @@ describe('whether going up reads the earlier page', () => {
 	it('not while a page is on its way, nor by itself after a failure', () => {
 		expect(wantsEarlier({ ...history, loading: true }, view)).toBe(false)
 		expect(wantsEarlier({ ...history, failed: 'no' }, view)).toBe(false)
+	})
+})
+
+describe('a wheel or an Up key inside the conversation', () => {
+	const box = (scrollTop: number, parentElement: Element | null) =>
+		({ scrollTop, parentElement }) as unknown as Element
+
+	it('belongs to a box that can still go up, not to the conversation', () => {
+		const scroller = box(0, null)
+		const output = box(40, box(0, scroller))
+		expect(risesInside(box(0, output), scroller)).toBe(true)
+		expect(risesInside(box(0, box(0, scroller)), scroller)).toBe(false)
+		expect(risesInside(scroller, scroller)).toBe(false)
 	})
 })

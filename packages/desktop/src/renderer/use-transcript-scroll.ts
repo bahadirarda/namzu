@@ -8,6 +8,7 @@ import {
 	latestThreshold,
 	panelPausesFollow,
 	readScroll,
+	readingEvent,
 	readsHere,
 } from './scroll-follow.js'
 
@@ -93,6 +94,8 @@ export function useTranscriptScroll(
 		}
 		const cancelJump = () => {
 			if (disclosure !== undefined) disclosureMoved = true
+			// A smooth scroll still under way would carry on to the end; it stops where it is.
+			if (explicitJump) node.scrollTo({ top: node.scrollTop, behavior: 'instant' })
 			explicitJump = false
 			follow.current = false
 		}
@@ -205,6 +208,7 @@ export function useTranscriptScroll(
 		node.addEventListener('touchmove', onTouchMove, { passive: true })
 		node.addEventListener('touchend', onTouchEnd, { passive: true })
 		node.addEventListener('keydown', onKey)
+		node.addEventListener(readingEvent, cancelJump)
 		node.addEventListener('pointerdown', onPointerDown, { passive: true })
 		window.addEventListener('pointerup', onPointerUp, true)
 		window.addEventListener('pointermove', onPointerMove, true)
@@ -241,6 +245,7 @@ export function useTranscriptScroll(
 			node.removeEventListener('touchmove', onTouchMove)
 			node.removeEventListener('touchend', onTouchEnd)
 			node.removeEventListener('keydown', onKey)
+			node.removeEventListener(readingEvent, cancelJump)
 			node.removeEventListener('pointerdown', onPointerDown)
 			window.removeEventListener('pointerup', onPointerUp, true)
 			window.removeEventListener('pointermove', onPointerMove, true)

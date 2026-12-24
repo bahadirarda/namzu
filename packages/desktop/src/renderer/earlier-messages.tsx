@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { type ThreadState, withWholeText } from '../shared/projection.js'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
-import { createReaderInput, wantsEarlier } from './scroll-follow.js'
+import { createReaderInput, risesInside, wantsEarlier } from './scroll-follow.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
 
@@ -204,22 +204,22 @@ function useLoadOnTheWayUp(end: { current: HTMLDivElement | null }, earlier: Ear
 			lastTop = top
 			if (movedUp && reader.recent()) near()
 		}
-		// At the very top, or in a view too short to scroll, only the gesture itself says "up".
+		// At the very top, or in a view too short to scroll, only the gesture itself says "up", and
+		// only where no box inside the conversation takes it.
+		const atTop = (target: EventTarget | null) =>
+			scroller.scrollTop <= 0 && !risesInside(target instanceof Element ? target : null, scroller)
 		const onWheel = (event: WheelEvent) => {
 			reader.touch()
-			if (event.deltaY < 0) near()
+			if (event.deltaY < 0 && atTop(event.target)) near()
 		}
 		const onTouch = () => reader.touch(1_500)
 		const onKey = (event: KeyboardEvent) => {
-			reader.touch()
 			const target = event.target
-			if (
-				scroller.scrollTop <= 0 &&
-				upKeys.includes(event.key) &&
-				target instanceof Node &&
-				scroller.contains(target)
-			)
-				near()
+			const inside = target instanceof Node && scroller.contains(target)
+			// A key pressed in another pane or a box beside this one says nothing about this scroll.
+			if (!inside && target !== document.body) return
+			reader.touch()
+			if (inside && upKeys.includes(event.key) && atTop(target)) near()
 		}
 		const onPointerDown = (event: PointerEvent) => {
 			if (event.target === scroller) reader.hold()
