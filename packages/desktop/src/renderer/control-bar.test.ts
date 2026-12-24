@@ -1,7 +1,9 @@
-import { type ReactNode, createElement, isValidElement } from 'react'
+import { type ReactNode, act, createElement, isValidElement } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
+import { type ControlBarApi, type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import * as voice from './control-bar-voice.js'
 import { ControlBarView, watchControlBar } from './control-bar.js'
 import * as questions from './control-screen-question.js'
@@ -29,6 +31,40 @@ function render(state?: ControlBarState, api = bridge()) {
 	return renderToStaticMarkup(createElement(ControlBarView, { api, state }))
 }
 
+/** The buttons of a server render, by their label, with what each does when pressed. */
+function pressable(state: ControlBarState, api: ControlBarApi) {
+	const buttons = new Map<string, () => void>()
+	function visit(node: ReactNode) {
+		if (Array.isArray(node)) return node.forEach(visit)
+		if (!isValidElement<Record<string, unknown>>(node)) return
+		if (node.type === 'button' && typeof node.props['aria-label'] === 'string')
+			buttons.set(node.props['aria-label'], node.props.onClick as () => void)
+		visit(node.props.children as ReactNode)
+	}
+	function View() {
+		const view = ControlBarView({ state, api })
+		buttons.clear()
+		visit(view)
+		return view
+	}
+	const html = renderToStaticMarkup(createElement(View))
+	return { html, buttons }
+}
+
+/** The one stop square. */
+const stops = (html: string) => html.match(/class="control-action control-stop"/g) ?? []
+
+function voiceSession(overrides: Partial<ReturnType<typeof voice.useControlBarVoice>> = {}) {
+	return {
+		phase: 'listening' as const,
+		sharingScreen: false,
+		ask: vi.fn(),
+		toggle: vi.fn(),
+		cancel: vi.fn(),
+		...overrides,
+	}
+}
+
 it('opens as a single empty prompt without listening, sending, or asking for permissions', () => {
 	const api = bridge()
 	const html = render({ running: false }, api)
@@ -54,6 +90,11 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toMatch(/<textarea[^>]*data-over-status="true"/)
 	expect(active).not.toMatch(/<textarea[^>]*(?:disabled|hidden|placeholder)/)
 	expect(render({ running: true, step: '  ' })).toContain('>Working…</span>')
+	// No line for each step: the model's name for its work is what is said.
+	expect(render({ running: true, step: 'Click sent' })).not.toContain('Click sent')
+	expect(render({ running: true, step: 'Click sent', title: 'Filling the form' })).toContain(
+		'>Filling the form</span>',
+	)
 	for (const step of ['Preparing…', 'Starting the computer helper']) {
 		const view = render({ running: true, step })
 		expect(view).toContain('>Working…</span>')
@@ -75,9 +116,9 @@ it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height',
 		step: 'Reading a long document',
 		fullAccess: true,
 	})
-	expect(busy).toContain('title="Reading a long document"')
+	expect(busy).toContain('title="Working…"')
 	expect(busy).toContain('>Working…</span>')
-	expect(busy).not.toContain('>Reading a long document</span>')
+	expect(busy).not.toContain('Reading a long document')
 	expect(busy).not.toContain('Control computer')
 	expect(busy).toContain('data-over-status="true"')
 	expect(busy).toContain('aria-label="Stop task"')
@@ -136,9 +177,8 @@ it('marks only active work for the status shimmer', () => {
 		continuous: true,
 		notch: { width: 221, height: 28 },
 	})
-	expect(notchListening).not.toContain('<span>Listening</span>')
-	expect(notchListening).toContain('class="sr-only">Microphone listening</span>')
-	expect(notchListening).toMatch(/control-notch-wave[^>]*data-audio="false"/)
+	expect(notchListening).toContain('<span>Listening</span>')
+	expect(notchListening).toContain('data-voice="hearing"')
 	expect(notchListening).toMatch(/<textarea[^>]*data-over-status="true"/)
 	expect(notchListening).toContain('aria-pressed="true"')
 	const notchWorking = render({
@@ -148,9 +188,8 @@ it('marks only active work for the status shimmer', () => {
 		notch: { width: 221, height: 28 },
 	})
 	expect(notchWorking).toContain('>Working…</span>')
-	expect(notchWorking).toContain('title="Opening the application"')
+	expect(notchWorking).not.toContain('Opening the application')
 	expect(notchWorking).toContain('aria-pressed="true"')
-	expect(notchWorking).not.toContain('control-notch-wave')
 	const listening = render({ running: false, continuous: true })
 	expect(listening).toContain('data-listening="true"')
 	expect(listening).toContain('>Listening</span>')
@@ -175,6 +214,8 @@ it('keeps the active task and separates a voice answer from approvals and errors
 it.each([
 	['waiting', 'Waiting for reply…'],
 	['sent', 'Audio packets sent'],
+	['unanswered', 'No reply yet'],
+	['low', 'No reply yet'],
 ] as const)('keeps routine %s feedback out of the listening bar', (_activity, noisyLabel) => {
 	const api = {
 		...bridge(),
@@ -200,8 +241,9 @@ it.each([
 	try {
 		const html = render({ running: false, continuous: true, shareScreenAvailable: true }, api)
 		expect(html).not.toContain(noisyLabel)
-		expect(html).toContain('Listening')
-		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+		expect(html).toContain('>Listening</span>')
+		expect(html).toContain('aria-label="Mute microphone"')
+		expect(html).toContain('aria-label="Stop voice and screen sharing"')
 		expect(html).toContain('aria-pressed="true"')
 		firstRender = true
 		const notch = render(
@@ -214,18 +256,14 @@ it.each([
 			api,
 		)
 		expect(notch).not.toContain(noisyLabel)
-		expect(notch).toMatch(/control-notch-wave[^>]*data-audio="false"/)
+		expect(notch).toContain('<span>Listening</span>')
+		expect(notch).toContain('data-audio="false"')
 	} finally {
 		vi.restoreAllMocks()
 	}
 })
 
-it.each([
-	['stalled', 'Voice connection stalled. Restart listening.'],
-	['screenStalled', 'Waiting for screen…'],
-	['unanswered', 'No reply yet'],
-	['low', 'No reply yet'],
-] as const)('retains useful %s feedback', (_activity, usefulLabel) => {
+it('keeps a stalled voice connection said', () => {
 	const api = {
 		...bridge(),
 		planVoiceStart: vi.fn(),
@@ -237,35 +275,20 @@ it.each([
 	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
 		if (firstRender) {
 			firstRender = false
-			callbacks.onActivity?.(_activity)
+			callbacks.onActivity?.('stalled')
 		}
-		return {
-			phase: 'listening',
-			sharingScreen: true,
-			ask: vi.fn(),
-			toggle: vi.fn(),
-			cancel: vi.fn(),
-		}
+		return voiceSession({ sharingScreen: true })
 	})
 	try {
-		const html = render({ running: false, continuous: true, shareScreenAvailable: true }, api)
-		expect(html).toContain(usefulLabel)
-		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+		const state = { running: false, continuous: true, shareScreenAvailable: true }
+		const html = render(state, api)
+		expect(html).toContain('Voice connection stalled. Restart listening.')
+		expect(html).toContain('aria-label="Mute microphone"')
+		expect(html).toContain('aria-label="Stop voice and screen sharing"')
 		firstRender = true
-		const notch = render(
-			{
-				running: false,
-				continuous: true,
-				shareScreenAvailable: true,
-				notch: { width: 221, height: 28 },
-			},
-			api,
-		)
-		expect(notch).toContain(usefulLabel)
-		if (_activity === 'screenStalled') expect(notch).toContain('>Screen paused</span>')
-		if (_activity === 'stalled') expect(notch).toContain('>Restart voice</span>')
-		expect(notch).toContain('aria-label="Mute microphone and stop screen sharing"')
-		expect(notch).not.toContain('control-notch-wave')
+		const notch = render({ ...state, notch: { width: 221, height: 28 } }, api)
+		expect(notch).toContain('>Restart voice</span>')
+		expect(notch).toContain('aria-label="Stop voice and screen sharing"')
 	} finally {
 		vi.restoreAllMocks()
 	}
@@ -310,32 +333,40 @@ it('shows natural reply text without formatting, navigation, markup, or reply co
 	expect(render({ running: false, error: 'Task stopped.' })).toContain('role="alert">Task stopped.')
 })
 
-it('renews the reply timer for a new delivery of the same words, never for a status update', () => {
+it('keeps the answer of a task until the next request, and shows a new delivery of it afresh', () => {
 	// React keys are consumed by reconciliation and do not appear in static HTML.
-	function noteKey(state: ControlBarState) {
+	function replyOf(state: ControlBarState) {
 		let key: string | null | undefined
+		let timed = false
 		function visit(node: ReactNode) {
 			if (Array.isArray(node)) return node.forEach(visit)
-			if (!isValidElement<{ label?: string; children?: ReactNode }>(node)) return
-			if (node.props.label === 'Task result') key = node.key
-			else visit(node.props.children)
+			if (!isValidElement<{ durationMs?: number; children?: ReactNode }>(node)) return
+			const child = node.props.children
+			if (
+				isValidElement<{ text?: string }>(child) &&
+				typeof child.props.text === 'string' &&
+				child.props.text === state.result
+			) {
+				key = node.key
+				timed = node.props.durationMs !== undefined
+			}
+			visit(child)
 		}
 		function Capture() {
 			visit(ControlBarView({ state, api: bridge() }))
 			return null
 		}
 		renderToStaticMarkup(createElement(Capture))
-		return key
+		return { key, timed }
 	}
 	const delivery = { running: false, result: 'TextEdit', replyId: 'first' }
-	const first = noteKey(delivery)
-	expect(first).toBe('first')
-	expect(noteKey({ ...delivery, docked: true })).toBe(first)
-	expect(noteKey({ ...delivery, replyId: 'next' })).toBe('next')
-	expect(noteKey({ running: false, result: delivery.result })).toBe(delivery.result)
+	expect(replyOf(delivery)).toEqual({ key: 'first', timed: false })
+	expect(replyOf({ ...delivery, docked: true }).key).toBe('first')
+	expect(replyOf({ ...delivery, replyId: 'next' }).key).toBe('next')
+	expect(replyOf({ running: false, result: delivery.result }).key).toBe(delivery.result)
 })
 
-it('lets the error of a finished task go away, and keeps one about a running task', () => {
+it('keeps what went wrong until it is dismissed, and lets the word of a stop go away', () => {
 	function note(state: ControlBarState) {
 		let found: { durationMs?: number; paused?: boolean } | undefined
 		function visit(node: ReactNode) {
@@ -360,8 +391,17 @@ it('lets the error of a finished task go away, and keeps one about a running tas
 		return found
 	}
 	const error = 'I couldn’t verify the click. Check the control before trying again.'
-	expect(note({ running: false, error })).toMatchObject({ durationMs: 12000, paused: false })
-	expect(note({ running: true, error })).toMatchObject({ paused: true })
+	for (const running of [false, true]) {
+		expect(note({ running, error })?.durationMs).toBeUndefined()
+		expect(render({ running, error })).toMatch(
+			/role="alert">I couldn’t verify the click\..*>Dismiss</,
+		)
+	}
+	expect(note({ running: false, error: TASK_STOPPED })).toMatchObject({
+		durationMs: 3200,
+		paused: false,
+	})
+	expect(note({ running: true, error: TASK_STOPPED })).toMatchObject({ paused: true })
 	expect(note({ running: false })).toBeUndefined()
 })
 
@@ -392,24 +432,22 @@ it('does not replace a new approval with a late snapshot or apply a snapshot aft
 		expect(off).toHaveBeenCalledOnce()
 	}
 })
-it('offers mute alongside stop during continuous tasks and does not open the mic on mount', () => {
+it('offers one microphone beside one stop during continuous tasks and does not open the mic on mount', () => {
 	const api = { ...bridge(), planVoiceStart: vi.fn() }
 	const html = render({ running: true, continuous: true }, api)
-	expect(html).toContain('aria-label="Unmute microphone"')
+	expect(html).toContain('aria-label="Start listening. Send after a pause."')
+	expect(html).toContain('data-voice="off"')
+	expect(html.match(/class="control-action control-mic"/g)).toHaveLength(1)
 	expect(html).toContain('aria-label="Stop task"')
+	expect(stops(html)).toHaveLength(1)
 	expect(render({ running: false, continuous: true }, api)).toContain('Send after a pause.')
 	expect(api.voiceStart).not.toHaveBeenCalled()
 	expect(api.planVoiceStart).not.toHaveBeenCalled()
 })
 
-it('shows the active screen share and lets the user stop it alongside a busy task', () => {
-	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
-		phase: 'listening',
-		sharingScreen: true,
-		ask: vi.fn(),
-		toggle: vi.fn(),
-		cancel: vi.fn(),
-	})
+it('ends the task, voice and screen sharing with the one stop', () => {
+	const session = voiceSession({ sharingScreen: true })
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue(session)
 	try {
 		const api = {
 			...bridge(),
@@ -418,26 +456,31 @@ it('shows the active screen share and lets the user stop it alongside a busy tas
 			screenVoiceStart: vi.fn(),
 			screenVoiceEvent: vi.fn(),
 		}
-		const html = render(
+		const { html, buttons } = pressable(
 			{
 				running: true,
 				continuous: true,
 				shareScreenAvailable: true,
 				step: 'Clicking',
-				app: 'Microsoft Teams',
+				app: 'Example app',
 			},
 			api,
 		)
 		const [pill, notes] = html.split('<div class="control-notes"')
-		expect(pill).toContain('>Clicking</span>')
-		expect(pill).toContain('title="Microsoft Teams · Clicking"')
+		expect(pill).toContain('>Working…</span>')
+		expect(pill).toContain('title="Example app · Working…"')
+		expect(html).not.toContain('Clicking')
 		expect(pill).toContain('aria-label="Sharing your entire display and microphone with ChatGPT"')
 		expect(pill).toContain('title="Sharing your entire display and microphone with ChatGPT"')
 		expect(notes).not.toContain('control-screen-sharing')
 		expect(html).not.toContain('Control computer')
-		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
-		expect(html).toContain('aria-label="Stop task"')
+		expect(html).toContain('aria-label="Mute microphone"')
+		expect(stops(html)).toHaveLength(1)
+		expect(html).not.toContain('End voice')
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+		buttons.get('Stop task, voice and screen sharing')?.()
+		expect(session.cancel).toHaveBeenCalledOnce()
+		expect(api.stop).toHaveBeenCalledOnce()
 	} finally {
 		vi.restoreAllMocks()
 	}
@@ -465,43 +508,29 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 	try {
 		const pending = render(state, api)
 		expect(pending).toContain('Starting display and microphone sharing with ChatGPT')
-		expect(pending).toContain('aria-label="Mute microphone and stop screen sharing"')
+		// While it starts the microphone itself takes it back, and there is nothing else to stop.
+		expect(pending).toContain('aria-label="Cancel starting voice and screen sharing"')
+		expect(stops(pending)).toHaveLength(0)
 		const notch = render({ ...state, notch: { width: 221, height: 28 } }, api)
 		expect(notch).toContain('title="Starting voice…"')
 		expect(notch).toContain('<span>Starting…</span>')
 		expect(notch).not.toContain('Microphone listening')
-		expect(notch).not.toContain('control-notch-wave')
-		expect(notch).toContain('class="control-action control-mic" data-active="false"')
-		expect(
-			render(
-				{
-					...state,
-					running: true,
-					step: 'Listening',
-					notch: { width: 221, height: 28 },
-				},
-				api,
-			),
-		).not.toContain('control-notch-wave')
+		expect(notch).toContain(
+			'class="control-action control-mic" data-voice="starting" data-audio="false" data-active="false"',
+		)
 	} finally {
 		vi.restoreAllMocks()
 	}
 })
 
-it('shows measured audio in the notch status and keeps a separate mute button', () => {
+it('shows measured audio on the one microphone, beside the camera too', () => {
 	let firstRender = true
 	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
 		if (firstRender) {
 			firstRender = false
 			callbacks.onActivity?.('audio')
 		}
-		return {
-			phase: 'listening',
-			sharingScreen: true,
-			ask: vi.fn(),
-			toggle: vi.fn(),
-			cancel: vi.fn(),
-		}
+		return voiceSession({ sharingScreen: true })
 	})
 	try {
 		const html = render({
@@ -509,12 +538,170 @@ it('shows measured audio in the notch status and keeps a separate mute button', 
 			continuous: true,
 			notch: { width: 221, height: 28 },
 		})
-		const [left, right] = html.split('<div class="control-actions"')
-		expect(left).toMatch(/control-notch-wave[^>]*data-audio="true"/)
-		expect(right).toContain('aria-label="Mute microphone and stop screen sharing"')
-		expect(right).not.toContain('control-wave')
+		const [, right] = html.split('<div class="control-actions"')
+		expect(right).toContain('aria-label="Mute microphone"')
+		expect(right).toContain('title="Audio detected · Mute microphone (')
+		expect(right).toContain('data-voice="hearing" data-audio="true"')
+		expect(right).toContain('aria-label="Stop voice and screen sharing"')
 	} finally {
 		vi.restoreAllMocks()
+	}
+})
+
+it('shows a muted voice on the same microphone, which unmutes it', () => {
+	const session = voiceSession({ muted: true })
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue(session)
+	try {
+		const { html, buttons } = pressable(
+			{ running: false, continuous: true },
+			{ ...bridge(), planVoiceStart: vi.fn() },
+		)
+		expect(html).toContain('data-voice="muted"')
+		expect(html).toContain('>Microphone muted</span>')
+		expect(stops(html)).toHaveLength(1)
+		buttons.get('Unmute microphone')?.()
+		expect(session.toggle).toHaveBeenCalledOnce()
+		expect(session.cancel).not.toHaveBeenCalled()
+		buttons.get('Stop voice')?.()
+		expect(session.cancel).toHaveBeenCalledOnce()
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
+// Only React's DOM mutations, for what the bar says after time has passed: no layout or events.
+class MemoryNode {
+	namespaceURI = 'http://www.w3.org/1999/xhtml'
+	parentNode: MemoryNode | null = null
+	childNodes: MemoryNode[] = []
+	attributes = new Map<string, string>()
+	style = { setProperty() {} }
+	nodeValue = ''
+	nodeName: string
+	tagName: string
+	constructor(
+		tag: string,
+		readonly ownerDocument: unknown,
+		readonly nodeType = 1,
+	) {
+		this.tagName = this.nodeName = tag.toUpperCase()
+	}
+	get firstChild() {
+		return this.childNodes[0] ?? null
+	}
+	get nextSibling() {
+		const siblings = this.parentNode?.childNodes ?? []
+		return siblings[siblings.indexOf(this) + 1] ?? null
+	}
+	get textContent(): string {
+		return this.childNodes.length
+			? this.childNodes.map((child) => child.textContent).join('')
+			: this.nodeValue
+	}
+	set textContent(value: string) {
+		for (const child of this.childNodes) child.parentNode = null
+		this.childNodes = []
+		this.nodeValue = value
+	}
+	appendChild(child: MemoryNode) {
+		child.parentNode?.removeChild(child)
+		this.childNodes.push(child)
+		child.parentNode = this
+		return child
+	}
+	insertBefore(child: MemoryNode, before: MemoryNode) {
+		child.parentNode?.removeChild(child)
+		this.childNodes.splice(this.childNodes.indexOf(before), 0, child)
+		child.parentNode = this
+		return child
+	}
+	removeChild(child: MemoryNode) {
+		this.childNodes.splice(this.childNodes.indexOf(child), 1)
+		child.parentNode = null
+		return child
+	}
+	setAttribute(name: string, value: string) {
+		this.attributes.set(name, value)
+	}
+	removeAttribute(name: string) {
+		this.attributes.delete(name)
+	}
+	getBoundingClientRect() {
+		return { height: 0 }
+	}
+	focus() {}
+	addEventListener() {}
+	removeEventListener() {}
+}
+
+it('speaks of a delayed screen only once the gap has lasted', async () => {
+	vi.useFakeTimers()
+	const document = {
+		nodeType: 9,
+		hidden: false,
+		activeElement: null,
+		defaultView: {
+			HTMLIFrameElement: class {},
+			addEventListener() {},
+			removeEventListener() {},
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		createElement: (tag: string): MemoryNode => new MemoryNode(tag, document),
+		createElementNS: (_namespace: string, tag: string) => new MemoryNode(tag, document),
+		createTextNode: (text: string) => {
+			const node = new MemoryNode('#text', document, 3)
+			node.nodeValue = text
+			return node
+		},
+	}
+	vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+	vi.stubGlobal('window', document.defaultView)
+	vi.stubGlobal('document', document)
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	)
+	let activity: ((value: 'screenStalled' | 'audio') => void) | undefined
+	const session = voiceSession({ sharingScreen: true })
+	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
+		activity = callbacks.onActivity
+		return session
+	})
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	const container = document.createElement('div')
+	const root = createRoot(container as unknown as HTMLElement)
+	const said = () => container.textContent
+	try {
+		const state = {
+			running: false,
+			continuous: true,
+			shareScreenAvailable: true,
+			notch: { width: 221, height: 28 },
+		}
+		await act(() => flushSync(() => root.render(createElement(ControlBarView, { api, state }))))
+		await act(() => activity?.('screenStalled'))
+		await act(() => vi.advanceTimersByTimeAsync(1_499))
+		expect(said()).toContain('Listening')
+		expect(said()).not.toContain('Screen delayed')
+		await act(() => vi.advanceTimersByTimeAsync(1))
+		expect(said()).toContain('Screen delayed')
+		await act(() => activity?.('audio'))
+		expect(said()).not.toContain('Screen delayed')
+		await act(() => flushSync(() => root.unmount()))
+	} finally {
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
+		vi.useRealTimers()
 	}
 })
 
@@ -625,7 +812,8 @@ describe('typed screen questions', () => {
 		expect(html).toContain(
 			'Ask in this live session · Uses the display already shared. Microphone stays on.',
 		)
-		expect(html).toContain('Mute microphone and stop screen sharing')
+		expect(html).toContain('aria-label="Mute microphone"')
+		expect(html).toContain('aria-label="Stop voice and screen sharing"')
 		expect(html).toContain('Send request')
 		expect(session.ask).not.toHaveBeenCalled()
 		session.ask.mockResolvedValueOnce(false)
@@ -680,8 +868,10 @@ describe('typed screen questions', () => {
 		expect(html).not.toContain('Reading screen…')
 		expect(html).toMatch(/<textarea[^>]*disabled[^>]*>What is on screen\?<\/textarea>/)
 		expect(html).not.toMatch(/Stop task|Send request|Ask about screen|Queue a task/)
-		buttons.get('Cancel question and stop sharing')?.()
-		expect(session.cancel).toHaveBeenCalledOnce()
+		buttons.get('Cancel question, voice and screen sharing')?.()
+		// The one stop cancels the question, which here is the voice, and the voice. A voice that is
+		// already ended ignores the second.
+		expect(session.cancel).toHaveBeenCalled()
 		expect(api.stop).not.toHaveBeenCalled()
 		expect(oneShot).not.toHaveBeenCalled()
 	})

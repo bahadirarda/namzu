@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { PermissionView } from '../shared/protocol.js'
 import {
+	SLOW_REPLY,
 	WAITING_FOR_YOU,
+	liveIndicator,
 	livePhaseLabel,
 	liveRecentSteps,
 	liveStep,
@@ -14,7 +16,7 @@ import {
 } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
 
-/** The live line says the step with its own seconds and the total, and a wait for the person stops the total. */
+/** The live line says one word or phrase and the turn's total, and a wait for the person stops the total. */
 
 const START = 10_000
 function started(): ThreadState {
@@ -125,10 +127,13 @@ describe('engine activity', () => {
 			phase: 'model',
 			at: START + 3_000,
 		})
-		expect(livePhaseLabel(thread)).toBe('Waiting for the model reply')
+		// A silent model has no words of its own: the line is Working until a long wait is said.
+		expect(livePhaseLabel(thread)).toBeUndefined()
 		vi.setSystemTime(START + 63_000)
 		const waiting = render(thread)
-		expect(plain(waiting)).toContain('Still waiting for the model reply')
+		expect(plain(waiting)).toContain('Working')
+		expect(plain(waiting)).not.toContain('model reply')
+		expect(liveIndicator(thread, { slow: true }).words).toBe(SLOW_REPLY)
 		expect(waiting).not.toContain('data-live-step-clock')
 		expect(waiting).not.toContain('Loading tools')
 		vi.setSystemTime(START + 64_000)
@@ -143,8 +148,10 @@ describe('engine activity', () => {
 			},
 			START + 64_000,
 		)
-		expect(liveStep(thread, thread.timeline)?.label).toBe('List windows')
-		expect(plain(render(thread))).not.toContain('Still waiting for the model reply')
+		const step = liveStep(thread, thread.timeline)
+		expect(step?.label).toBe('List windows')
+		expect(liveIndicator(thread, { step, slow: true }).words).toBe('List windows')
+		expect(plain(render(thread))).toContain('List windows')
 	})
 
 	it('names a running subagent by its title alone', () => {
@@ -163,7 +170,7 @@ describe('engine activity', () => {
 		expect(liveStep(thread, thread.timeline)?.label).toBe('Test agent: search for README files')
 	})
 
-	it('keeps naming a subagent that is still working after the call that started it is done', () => {
+	it('leaves a subagent that works on after its call is done to its own row, not the line', () => {
 		const thread = update(
 			started(),
 			{
@@ -180,10 +187,14 @@ describe('engine activity', () => {
 			},
 			START + 2_000,
 		)
-		expect(liveStep(thread, thread.timeline)).toEqual({
+		const step = liveStep(thread, thread.timeline)
+		expect(step).toEqual({
 			label: 'Test agent: list working directory',
 			state: 'running',
+			detached: true,
 		})
+		expect(liveIndicator(thread, { step }).words).toBe('Working')
+		expect(plain(render(thread))).toContain('Test agent: list working directory')
 	})
 
 	it('titles a running command with what the model said it is for, never its raw line', () => {
@@ -231,7 +242,7 @@ describe('engine activity', () => {
 		expect(plain(render(thread))).not.toContain('Paused:')
 	})
 
-	it('uses the helper startup clock and ends the wait when startup settles', () => {
+	it('says the helper is starting for as long as it takes, until startup settles', () => {
 		let thread = applyEvent(started(), {
 			kind: 'activity',
 			sessionId: 's',
@@ -241,14 +252,17 @@ describe('engine activity', () => {
 		vi.setSystemTime(START + 61_999)
 		expect(plain(render(thread))).toContain('Starting the computer helper')
 		vi.advanceTimersByTime(1)
-		expect(plain(render(thread))).toContain('Still waiting for the computer helper to start')
+		expect(plain(render(thread))).toContain('Starting the computer helper')
+		// A named cause is never replaced by the line for a silent reply.
+		expect(liveIndicator(thread, { slow: true }).words).toBe('Starting the computer helper')
 		thread = applyEvent(thread, {
 			kind: 'activity',
 			sessionId: 's',
 			phase: 'preparing',
 			at: START + 62_000,
 		})
-		expect(plain(render(thread))).toContain('Preparing the next step')
+		expect(plain(render(thread))).toContain('Working')
+		expect(plain(render(thread))).not.toContain('computer helper')
 	})
 })
 
@@ -272,40 +286,51 @@ describe('a wait for the person', () => {
 		expect(liveStepMs(thread, START + 70_000)).toBe(5_000)
 	})
 
-	it('is said in the header once there is work, with the total held', () => {
-		const thread = applyEvent(
-			update(
-				started(),
-				{
-					kind: 'agent_message_chunk',
-					text: 'I am creating the page.',
-					phase: 'commentary',
-					messageId: 'n',
-				} as AcpSessionUpdate,
-				START + 1_000,
-			),
-			{ kind: 'permission', request: request('r1'), at: START + 13_000 },
-		)
+	it('is said on the line of the steps once there are any, with no time while it waits', () => {
+		const thread = applyEvent(command(started(), 'a', 'pending', START + 1_000), {
+			kind: 'permission',
+			request: request('r1'),
+			at: START + 13_000,
+		})
+		expect(turnActiveMs(thread, 1, START + 600_000)).toBe(13_000)
 		vi.setSystemTime(START + 600_000)
 		const html = render(thread)
-		expect(html).toContain('aria-label="Waiting for you for 13s"')
-		expect(html).toContain('class="turn-activity-elapsed">· 13s<')
+		expect(html).toContain('aria-label="Waiting for you"')
+		expect(html).toContain('class="working-mark live-mark" data-state="waiting"')
+		expect(html).not.toContain('turn-activity-elapsed')
+		// The line above names it: the row under the conversation says it to a screen reader only.
+		expect(html).toContain('transcript-status-only')
 	})
 
 	it('is said by the status line when no work header exists yet, also with the total held', () => {
 		// The run where nothing told the person to answer: the status line was kept out of sight
 		// while an approval was open, and no header drew it either.
-		const thread = applyEvent(started(), {
-			kind: 'permission',
-			request: request('r1'),
-			at: START + 3_000,
-		})
-		vi.setSystemTime(START + 600_000)
-		const html = render(thread)
-		expect(plain(html)).toContain('Waiting for you')
-		expect(html).not.toContain('transcript-status-only')
-		expect(html).toContain('class="working-elapsed" aria-hidden="true">3s<')
-		expect(html).not.toContain('data-live-step-clock')
+		// A note the model wrote is no step, so there is still no header.
+		const noted = update(
+			started(),
+			{
+				kind: 'agent_message_chunk',
+				text: 'I am creating the page.',
+				phase: 'commentary',
+				messageId: 'n',
+			} as AcpSessionUpdate,
+			START + 1_000,
+		)
+		for (const before of [started(), noted]) {
+			const thread = applyEvent(before, {
+				kind: 'permission',
+				request: request('r1'),
+				at: START + 3_000,
+			})
+			expect(turnActiveMs(thread, 1, START + 600_000)).toBe(3_000)
+			vi.setSystemTime(START + 600_000)
+			const html = render(thread)
+			expect(plain(html)).toContain('Waiting for you')
+			expect(html).toContain('class="working waiting"')
+			expect(html).not.toContain('transcript-status-only')
+			expect(html).not.toContain('working-elapsed')
+			expect(html).not.toContain('data-live-step-clock')
+		}
 	})
 })
 
@@ -319,7 +344,7 @@ describe('the last two steps', () => {
 		}
 		return thread
 	}
-	it('keeps two finished steps in view and folds the rest behind a count, the running one is in the header', () => {
+	it('folds the whole run of steps into its one line, which names the running one', () => {
 		const thread = run(5)
 		const entries = thread.timeline.filter((entry) => entry.turn === thread.turn)
 		const recent = liveRecentSteps(thread, entries)
@@ -327,14 +352,14 @@ describe('the last two steps', () => {
 		expect(recent.more).toBe(2)
 		vi.setSystemTime(START + 9_000)
 		const html = render(thread)
-		expect(html).toContain('data-live-steps=""')
-		expect(html).toContain('2 more steps')
-		const live = html.slice(html.indexOf('data-live-steps'))
-		// Two finished steps are listed, each by its plain title with the command beside it.
-		expect(plain(live).match(/Ran a command/g)).toHaveLength(2)
-		expect(plain(live)).toContain('run s3')
-		expect(plain(live)).toContain('run s4')
-		expect(plain(live)).not.toContain('run s2')
+		// No tail of finished steps is listed under the line any more.
+		expect(html).not.toContain('data-live-steps')
+		expect(html).not.toContain('more steps')
+		expect(html).toContain('aria-expanded="false"')
+		expect(html).toContain('aria-label="Running a command for 9s"')
+		// Every step keeps its row inside the closed fold, each with the command it ran.
+		const fold = plain(html.slice(html.indexOf('data-slot="collapsible-panel"')))
+		for (let index = 1; index <= 5; index++) expect(fold).toContain(`run s${index}`)
 	})
 	it('draws no tail when the only action is the running one', () => {
 		const thread = run(1)
