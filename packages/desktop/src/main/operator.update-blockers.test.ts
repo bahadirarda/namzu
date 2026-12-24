@@ -81,7 +81,8 @@ it('counts active replies and known jobs once across tracked conversations', () 
 			d: { ...known, runningCount: 0 },
 		},
 	)
-	expect(owner.shutdownActivity()).toEqual({ replies: 2, backgroundJobs: 1 })
+	// Messages waiting in line are counted too, so a quit can say they are kept.
+	expect(owner.shutdownActivity()).toEqual({ replies: 2, backgroundJobs: 1, waiting: 2 })
 	expect(fixture({}, { a: known, b: { ...known, runningCount: 2 } }).shutdownActivity()).toEqual({
 		replies: 0,
 		backgroundJobs: 3,

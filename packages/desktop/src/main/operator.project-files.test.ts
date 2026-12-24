@@ -55,7 +55,7 @@ it('lists, indexes, reads and resolves only inside the trusted project', async (
 	expect(
 		await owner.resolveProjectLinks(view.id, [`${join(project, 'src', 'a.ts')}:3`, 'leak.txt']),
 	).toEqual([
-		{ ref: `${join(project, 'src', 'a.ts')}:3`, path: 'src/a.ts', line: 3 },
+		{ ref: `${join(project, 'src', 'a.ts')}:3`, path: 'src/a.ts', line: 3, root: project },
 		{ ref: 'leak.txt' },
 	])
 })

@@ -128,10 +128,10 @@ describe('scheduled run notices', () => {
 		expect(runSentence('skipped')).toBeUndefined()
 	})
 
-	it('holds a safety stop as news that needs a look', () => {
+	it('holds a run that could not start as news that needs a look', () => {
 		expect(runSentence('blocked-config')).toEqual({
 			kind: 'failed',
-			text: 'Held back by a safety setting.',
+			text: 'Could not start. Open the task to see why.',
 		})
 	})
 
