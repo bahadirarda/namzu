@@ -236,6 +236,17 @@ export async function enableTerminalDebug(world) {
 	await world.page.waitForLoadState("domcontentloaded");
 }
 
+/**
+ * Close Namzu as a person does: close its last window, or on a Mac, where the app stays running with no
+ * window, quit it. Both ask what a quit asks.
+ */
+export async function closeNamzu(world) {
+	await world.app.evaluate(({ app, BrowserWindow }) => {
+		if (process.platform === "darwin") app.quit();
+		else BrowserWindow.getAllWindows()[0].close();
+	});
+}
+
 export async function relaunch(world) {
 	await world.app?.close().catch(() => undefined);
 	return launch(world);
