@@ -251,7 +251,7 @@ describe('pane write admission', () => {
 			blocked: () => false,
 		})
 		const draft = controller.api.saveDraft('owned', 'Unsaved text')
-		const removal = controller.api.removeConversation?.('owned')
+		const removal = controller.api.removeConversation?.('owned', { stop: true })
 		await entered.promise
 		expect(removeConversation).not.toHaveBeenCalled()
 		const flushed = controller.flush()
@@ -259,7 +259,8 @@ describe('pane write admission', () => {
 		await removeStarted.promise
 		removed.resolve({ sessionId: 'owned', removed: true, archived: true })
 		await Promise.all([draft, removal, flushed])
-		expect(removeConversation).toHaveBeenCalledExactlyOnceWith('owned')
+		// The yes to stopping a reply goes through (.changeset/waiting-messages-survive-quit.md).
+		expect(removeConversation).toHaveBeenCalledExactlyOnceWith('owned', { stop: true })
 	})
 	it('fences communication consent by its conversation owner and drains admitted metadata writes before transfer', async () => {
 		const started = deferred<void>()
