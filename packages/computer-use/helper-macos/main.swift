@@ -2279,6 +2279,8 @@ private struct PointNode: Equatable {
             (!protectedPointKinds.contains(subrole) || (onSurface && systemWindowKinds.contains(subrole)))
     }
 
+    var isPassword: Bool { protected == true || [role, subrole].contains("AXSecureTextField") }
+
     var careful: Bool {
         modal == true || isDefault || carefulPointKinds.contains(role) || carefulPointKinds.contains(subrole)
     }
@@ -2411,7 +2413,7 @@ private func isDefaultButton(_ element: AXUIElement) -> Bool {
 /// session, for the window that the window server named. Where the app answers it with an element that is not the
 /// window's own, the system is asked once more, and its answer counts only if all of it is the window's own. An
 /// answer about another window of the program, or about none, is then no reason to refuse: nothing is described
-/// there, except that a password field stays one.
+/// there. A password field that either answer holds stays one.
 private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
                          deadline: TimeInterval, spoken: Bool = false) throws -> PointTarget {
     // Set on the system-wide element, the limit covers every element that this process reads.
@@ -2435,6 +2437,7 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         if strict { throw visualFailure("visual_label") }
         return PointTarget(element: nil, node: nil, control: false)
     }
+    var password = false
     /// The element and its parents, up to its window or popover, or the first one that is not the window's own.
     func walk(from start: AXUIElement) throws -> [(element: AXUIElement, node: PointNode)] {
         var element = start, chain: [(element: AXUIElement, node: PointNode)] = []
@@ -2442,6 +2445,7 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
             let (node, parent) = try readPointNode(element, in: entry)
             chain.append((element, node))
+            if node.isPassword { password = true }
             // A popover is a window of its own, and its parent is in the window that opened it.
             guard node.owned, !node.isTop, node.role != "AXPopover", let parent, !CFEqual(parent, element)
             else { break }
@@ -2461,12 +2465,23 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         return chain
     }
     var chain = try walk(from: element)
-    if spoken, !chain.allSatisfy({ $0.node.owned }), let owned = ownedBySystemTest() { chain = owned }
+    if spoken, !chain.allSatisfy({ $0.node.owned }) {
+        if let owned = ownedBySystemTest() {
+            chain = owned
+        } else if password {
+            // The system's answer does not count as a whole, yet the password field it met does.
+            throw visualFailure("visual_surface").because("element_protected")
+        }
+    }
     // The walk ends at the first element that is not the window's own, so what is left is the window's. A password
     // field is never taken for nothing.
-    if spoken, let last = chain.last?.node, last.foreign == "element_other_window", last.protected != true,
-       ![last.role, last.subrole].contains("AXSecureTextField") { chain.removeLast() }
-    guard !chain.isEmpty else { return PointTarget(element: nil, node: nil, control: false) }
+    if spoken, let last = chain.last?.node, last.foreign == "element_other_window", !last.isPassword {
+        chain.removeLast()
+    }
+    guard !chain.isEmpty else {
+        if strict { throw visualFailure("visual_label") }
+        return PointTarget(element: nil, node: nil, control: false)
+    }
     if let index = chain.firstIndex(where: { $0.node.isControl }) {
         chain[index].node.isDefault = isDefaultButton(chain[index].element)
     }
@@ -2504,9 +2519,10 @@ private func prepareWindowForPress(_ entry: WindowEntry) {
 }
 
 /// A view that does not take the first click gets it only in the focused window of the app in front, so there the
-/// window is made that one first. It is done right before the button goes down, after every check: a refused press
-/// changes nothing. In any other app no window has the focus, and making one main only moves it behind the windows
-/// of the app in front.
+/// window is made that one first. It is done once the point was read and checked, so a press refused there changes
+/// nothing. Making it main takes time, in which the app can put something else at the point, so the point is read and
+/// checked again afterwards, before the button goes down. In any other app no window has the focus, and making one
+/// main only moves it behind the windows of the app in front.
 private func focusFrontWindowForPress(_ entry: WindowEntry) {
     guard frontmostPid() == entry.pid else { return }
     focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
@@ -2534,6 +2550,10 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline, spoken: spoken)
     }
     var target = try read()
+    try check()
+    // A window that already has its app's focus is pressed at once, without a wait, so a second click of a
+    // double-click lands while the first still counts.
+    focusFrontWindowForPress(entry)
     // AX can expose a control late. Reading it again is safe: nothing was sent yet.
     for _ in 0..<3 {
         let events: [CGEvent]
@@ -2552,9 +2572,6 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         let latest = try read()
         try check()
         guard latest.matches(target, spoken: spoken) else { target = latest; continue }
-        // A window that already has its app's focus is pressed at once, without a wait, so a second click of a
-        // double-click lands while the first still counts.
-        focusFrontWindowForPress(entry)
         snapshots.invalidate(entry.id)
         guard inputOwner.down(events[0], release: events[1], to: entry.pid) else { throw visualFailure("visual_event") }
         usleep(28_000)
@@ -2781,7 +2798,7 @@ private func pressPointReply(_ req: Json) throws -> Json {
     }
     // A window, notification or floating panel can be what the person saw at the point. The name then decides.
     try pressExactPoint(in: entry, point: point, name: name, strict: strict || coveredByAnotherApp(point, entry),
-                        scale: scale, deadline: deadline, check: check)
+                        scale: scale, deadline: deadline, spoken: true, check: check)
     return ["done": true, "hwnd": id]
 }
 
@@ -4136,6 +4153,8 @@ private func liveDragReply(_ req: Json) throws -> Json {
         try pointTarget(at: first, in: entry, name: "", strict: false, deadline: deadline, spoken: true)
     }
     var target = try read(), settled = false
+    try check()
+    focusFrontWindowForPress(entry)
     for _ in 0..<3 {
         let latest = try read()
         try check()
@@ -4151,7 +4170,6 @@ private func liveDragReply(_ req: Json) throws -> Json {
     let moves = livePhysicalRevision(), escapes = escapeWatcher.count, pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
-    focusFrontWindowForPress(entry)
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: first, up: lift, startUp: lift,
                                           pasteboard: pasteboard,
@@ -4323,6 +4341,8 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
         try pointTarget(at: point, in: entry, name: "", strict: false, deadline: deadline, spoken: true)
     }
     var target = try read(), settled = false
+    try check()
+    focusFrontWindowForPress(entry)
     for _ in 0..<3 {
         let latest = try read()
         try check()
@@ -4339,7 +4359,6 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     let pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
-    focusFrontWindowForPress(entry)
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: point, up: up, startUp: up,
                                           pasteboard: pasteboard,
