@@ -12,6 +12,7 @@ import {
 import { discoverProviders, findDetected, signedInSubscriptionProviders } from './discover.js'
 import { claudeCredentialsPath, codexCredentialsPath } from './harness-credentials.js'
 import * as keychain from './keychain.js'
+import { noteDeadGrant } from './sign-in-renewal.js'
 
 function tmpHome(): string {
 	const home = makeTempDir('namzu-discover-')
@@ -306,6 +307,29 @@ describe('discoverProviders — installed harness sessions', () => {
 			apiKey: 'namzu-codex',
 			source: { kind: 'stored' },
 			codex: { accountId: 'namzu-account' },
+		})
+	})
+
+	it('passes over its own sign-in only once it has ended and its grant was refused', async () => {
+		const home = tmpHome()
+		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
+		writeFileSync(
+			claudeCredentialsPath(home, {}),
+			JSON.stringify({ claudeAiOauth: { accessToken: 'device-claude' } }),
+		)
+		writeStoredSubscriptionCredential(
+			{ accessToken: 'ended', refreshToken: 'its-grant', expiresAt: Date.now() - 1_000 },
+			home,
+		)
+		const chosen = async () =>
+			findDetected(await discoverProviders({ ...HERMETIC, env: {}, home }), 'anthropic')
+
+		// It can still be renewed, so it stays ahead of the device session.
+		expect(await chosen()).toMatchObject({ source: { kind: 'stored' } })
+		noteDeadGrant('claude', 'its-grant', home)
+		expect(await chosen()).toMatchObject({
+			apiKey: 'device-claude',
+			source: { kind: 'claude-file' },
 		})
 	})
 
