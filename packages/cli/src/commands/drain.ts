@@ -51,6 +51,7 @@ import {
 	HOSTS,
 	capabilityOptionsFromConfig,
 	oneTurnSessionOptions,
+	turnOptionsFromConfig,
 } from '../config/session-options.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_FAIL, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
@@ -664,6 +665,8 @@ export const drainCommand: CommandDef = {
 						// that stalled past its lease cannot write over whoever
 						// took the session over.
 						lease,
+						// The `hypermode` and `refusalFallback` config keys, as in a new headless reply.
+						...turnOptionsFromConfig(ctx.config),
 					}),
 				abandon: (turnId, lease, reason) =>
 					abandonTurn(scope.sessionId, turnId, reason, { log, lease }),
