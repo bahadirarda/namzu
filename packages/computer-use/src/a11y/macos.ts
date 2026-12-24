@@ -1334,7 +1334,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	 * One click at a point, physical pixels of the window list, for the window seen there: the left
 	 * button unless another is named, with the modifiers in `flags` held for it. With `owner`, that
 	 * window's process, the helper looks again when the window moved before anything was posted. Resolves
-	 * with the window it went to, and that window's process when the helper names it.
+	 * with the window it went to, and that window's process when the helper names it. `focused` is the
+	 * window of that process which kept its focus when the helper brought it to the front.
 	 */
 	async liveClick(
 		request: {
@@ -1356,7 +1357,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
 		stop?: AbortSignal,
-	): Promise<{ readonly hwnd: number; readonly pid?: number }> {
+	): Promise<{ readonly hwnd: number; readonly pid?: number; readonly focused?: number }> {
 		const { windowId, flags = [], ...rest } = request
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.stoppableInput(
@@ -1369,10 +1370,12 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
-		const { pid } = reply
-		return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff
-			? { hwnd, pid }
-			: { hwnd }
+		const { pid, focused } = reply
+		if (!(typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff))
+			return { hwnd }
+		return typeof focused === 'number' && Number.isSafeInteger(focused) && focused > 0
+			? { hwnd, pid, focused }
+			: { hwnd, pid }
 	}
 
 	/**

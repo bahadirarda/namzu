@@ -345,8 +345,9 @@ func frontmostPid() -> pid_t? {
     onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 }
 
-func focusedWindowId(pid: pid_t) -> Int? {
+func focusedWindowId(pid: pid_t, timeout: Float? = nil) -> Int? {
     let app = appElement(pid)
+    if let timeout { AXUIElementSetMessagingTimeout(app, timeout) }
     guard let w = attr(app, kAXFocusedWindowAttribute as String) else { return nil }
     var id: CGWindowID = 0
     if _AXUIElementGetWindow(w as! AXUIElement, &id) == .success, id != 0 { return Int(id) }
@@ -1775,13 +1776,14 @@ func change(_ el: AXUIElement, _ attribute: String, _ value: CFTypeRef) throws -
 }
 
 /// Brings an app to the front. The gate is asked on the main thread, right before, so that a wait for that
-/// thread is never acted on late.
-private func bringForward(_ pid: pid_t, _ options: NSApplication.ActivationOptions = []) throws {
+/// thread is never acted on late. False where the request was not sent.
+@discardableResult
+private func bringForward(_ pid: pid_t, _ options: NSApplication.ActivationOptions = []) throws -> Bool {
     let ticket = inputOwner.current
-    try onMain {
+    return try onMain {
         try inputOwner.with(ticket) {
-            guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-            try inputOwner.act { _ = app.activate(options: options) }
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+            return try inputOwner.act { app.activate(options: options) }
         }
     }
 }
@@ -2518,19 +2520,82 @@ private func prepareWindowForPress(_ entry: WindowEntry) {
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
 }
 
-/// A view that does not take the first click gets it only in the focused window of the app in front, so there the
-/// window is made that one first. It is done once the point was read and checked, so a press refused there changes
-/// nothing. Making it main takes time, in which the app can put something else at the point, so the point is read and
-/// checked again afterwards, before the button goes down. In any other app no window has the focus, and making one
-/// main only moves it behind the windows of the app in front.
-private func focusFrontWindowForPress(_ entry: WindowEntry) {
-    guard frontmostPid() == entry.pid else { return }
-    focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
-        guard let window = axWindowElement(entry) else { return false }
+/// Brings the window of an app behind to where a person's click in it leaves it: its app the active one, that window
+/// on top. `activate` asks for the app, and once it is in front `raise` asks for the window. Both are waited for,
+/// together at most `limit`, and only while `going`. Nothing is refused: what did not happen leaves the press to go
+/// out as it is.
+func bringWindowForPress(activate: () -> Bool, front: () -> Bool, raise: () -> Void, arrived: () -> Bool,
+                         going: () -> Bool, limit: TimeInterval = 0.6,
+                         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                         pause: () -> Void = { usleep(5_000) }) {
+    let until = now() + limit
+    guard going(), activate() else { return }
+    while !front() {
+        guard going(), now() < until else { return }
+        pause()
+    }
+    raise()
+    while going(), now() < until, !arrived() { pause() }
+}
+
+/// What a person's click does to a window before the window gets it, done for a press that goes to its app alone.
+/// In the app in front, a view that does not take the first click gets it only in the focused window, so there the
+/// window is made that one. An app behind comes to the front with the window on top, except with command held and for
+/// a right or control click, which leave the windows where they are. It is done once the point was read and checked,
+/// so a press refused there changes nothing. It takes time, in which the app can put something else at the point, so
+/// the point is read and checked again afterwards, before the button goes down. True where an app behind was asked to
+/// the front: the time that took does not count against the checks that follow. `elsewhere` is then told the window
+/// of that app which has its focus, where that is not this one.
+private func readyWindowForPress(_ entry: WindowEntry, point: CGPoint, button: LiveButton, flags: CGEventFlags,
+                                 passing: [pid_t], elsewhere: (Int) -> Void = { _ in }) -> Bool {
+    func window() -> AXUIElement? {
+        guard let window = axWindowElement(entry) else { return nil }
         var id: CGWindowID = 0
-        guard _AXUIElementGetWindow(window, &id) == .success, Int(id) == entry.id else { return false }
-        return (try? change(window, kAXMainAttribute, kCFBooleanTrue)) == .success
-    })
+        guard _AXUIElementGetWindow(window, &id) == .success, Int(id) == entry.id else { return nil }
+        return window
+    }
+    if frontmostPid() == entry.pid {
+        focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
+            guard let window = window() else { return false }
+            return (try? change(window, kAXMainAttribute, kCFBooleanTrue)) == .success
+        })
+        return false
+    }
+    let secondary = button == .right || (button == .left && flags.contains(.maskControl))
+    guard !flags.contains(.maskCommand), !secondary else { return false }
+    // A popover or a sheet is not among its app's windows: there the app alone comes forward.
+    let target = window()
+    // The lookup can take a while. A window that is not at the point any more brings nothing forward.
+    guard visibleAt(point, entry) || takesPress(point, entry, passing: passing) else { return false }
+    // The app is given a short while for each answer here, so that a busy one does not stretch the wait.
+    let app = appElement(entry.pid), answer: Float = 0.2
+    AXUIElementSetMessagingTimeout(app, answer)
+    if let target { AXUIElementSetMessagingTimeout(target, answer) }
+    // An app brings its main window forward, so the window is made that one first, and no other comes along. Behind
+    // another app that moves it just under the front app's front window: up, for a window under that one. A window
+    // above it would move down, under what may lie at the point, so it is made main only once its app is in front.
+    // Where the front app has no window, there is none to move under.
+    let windows = listWindowEntries(), front = frontmostPid()
+    let frontAt = windows.firstIndex(where: { $0.pid == front })
+    let under = windows.firstIndex(where: { $0.id == entry.id }).map { at in frontAt.map { $0 < at } ?? true }
+    bringWindowForPress(activate: {
+        if under == true, let target { _ = try? change(target, kAXMainAttribute, kCFBooleanTrue) }
+        let asked = (try? bringForward(entry.pid)) == true
+        let set = (try? change(app, kAXFrontmostAttribute, kCFBooleanTrue)) == .success
+        return asked || set
+    }, front: { frontmostPid() == entry.pid }, raise: {
+        guard let target else { return }
+        _ = try? perform(target, "AXRaise")
+        _ = try? change(target, kAXMainAttribute, kCFBooleanTrue)
+    }, arrived: {
+        // The window server moves the window a moment after the app answers for it.
+        (target == nil || focusedWindowId(pid: entry.pid, timeout: answer) == entry.id) &&
+            takesPress(point, entry, passing: passing)
+    }, going: { (try? inputOwner.requireGoing()) != nil })
+    if target != nil, let other = focusedWindowId(pid: entry.pid, timeout: answer), other != entry.id {
+        elsewhere(other)
+    }
+    return true
 }
 
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
@@ -2540,7 +2605,9 @@ private func focusFrontWindowForPress(_ entry: WindowEntry) {
 private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String, strict: Bool, scale: Double,
                              deadline: TimeInterval, button: LiveButton = .left, flags: CGEventFlags = [],
                              clickCount: Int = 1, needsDetail: Bool = true, spoken: Bool = false,
-                             check: () throws -> Void) throws -> TimeInterval {
+                             passing: [pid_t] = [], elsewhere: (Int) -> Void = { _ in }, check: () throws -> Void,
+                             renewed: () throws -> TimeInterval) throws -> TimeInterval {
+    var deadline = deadline
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else {
         throw visualFailure("visual_surface").because("app_protected")
@@ -2551,24 +2618,30 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
     }
     var target = try read()
     try check()
+    // Where the app describes no control, only pixels show that something is drawn at the point. A live click
+    // needs no such proof: an empty text area or canvas is one flat color.
+    func unproved() -> Bool { needsDetail && !(target.control || target.node?.isInput == true) }
+    func drawn() -> Bool {
+        guard let box = pointPatch(in: entry.bounds, point: point),
+              let image = captureWithScreenCaptureKit(windowId: entry.id, scale: scale, rect: entry.bounds,
+                                                      part: box, deadline: deadline).0,
+              let pixels = patchBytes(image, CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        else { return false }
+        return patchHasDetail(pixels)
+    }
     // A window that already has its app's focus is pressed at once, without a wait, so a second click of a
-    // double-click lands while the first still counts.
-    focusFrontWindowForPress(entry)
+    // double-click lands while the first still counts. A press the pixels will refuse brings no app forward.
+    if !unproved() || frontmostPid() == entry.pid || drawn(),
+       readyWindowForPress(entry, point: point, button: button, flags: flags, passing: passing,
+                           elsewhere: elsewhere) {
+        deadline = try renewed()
+    }
     // AX can expose a control late. Reading it again is safe: nothing was sent yet.
     for _ in 0..<3 {
         let events: [CGEvent]
         do { events = try windowEvents(point, in: entry, button: button, flags: flags, clickCount: clickCount) }
         catch { throw visualFailure("visual_event") }
-        // Where the app describes no control, only pixels show that something is drawn at the point. A live click
-        // needs no such proof: an empty text area or canvas is one flat color.
-        if needsDetail, !(target.control || target.node?.isInput == true) {
-            guard let box = pointPatch(in: entry.bounds, point: point),
-                  let image = captureWithScreenCaptureKit(windowId: entry.id, scale: scale, rect: entry.bounds,
-                                                          part: box, deadline: deadline).0,
-                  let pixels = patchBytes(image, CGRect(x: 0, y: 0, width: image.width, height: image.height)),
-                  patchHasDetail(pixels)
-            else { try check(); throw visualFailure("visual_patch") }
-        }
+        if unproved(), !drawn() { try check(); throw visualFailure("visual_patch") }
         let latest = try read()
         try check()
         guard latest.matches(target, spoken: spoken) else { target = latest; continue }
@@ -2776,7 +2849,8 @@ private func pressPointReply(_ req: Json) throws -> Json {
     let actions = personActionRevision()
     let remaining = expires / 1000 - Date().timeIntervalSince1970
     guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
-    let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 2), point = CGPoint(x: x, y: y)
+    var deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 2)
+    let point = CGPoint(x: x, y: y)
     guard let entry = listWindowEntries().first(where: { $0.id == id }), Double(entry.pid) == pid, entry.pid != getpid(),
           entry.owner == app, mainScale() == scale, entry.bounds.contains(point),
           number(b["x"]) == (entry.bounds.minX * scale).rounded(), number(b["y"]) == (entry.bounds.minY * scale).rounded(),
@@ -2798,7 +2872,10 @@ private func pressPointReply(_ req: Json) throws -> Json {
     }
     // A window, notification or floating panel can be what the person saw at the point. The name then decides.
     try pressExactPoint(in: entry, point: point, name: name, strict: strict || coveredByAnotherApp(point, entry),
-                        scale: scale, deadline: deadline, spoken: true, check: check)
+                        scale: scale, deadline: deadline, spoken: true, check: check, renewed: {
+        deadline = ProcessInfo.processInfo.systemUptime + min(max(expires / 1000 - Date().timeIntervalSince1970, 0), 2)
+        return deadline
+    })
     return ["done": true, "hwnd": id]
 }
 
@@ -3962,12 +4039,15 @@ private func liveClickReply(_ req: Json) throws -> Json {
               let scale = request.scale, let id = request.hwnd else {
             throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
         }
-        let inputs = try liveInputGuard(request)
+        let mark = PersonMark(actions: actions, escapes: escapes)
+        var inputs = try liveInputGuard(request, since: mark)
         // As long as `inputs` allows.
-        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+        var deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
         // A window that moved before anything was posted is looked at again. Only for a click that names the
         // window's process.
         var looks = request.owner == nil ? 1 : 3
+        // The window that kept its app's focus, where bringing the app forward did not give it to the clicked one.
+        var focused: Int?
         while true {
             // The person comes first: what they did may be what moved the window.
             try inputs()
@@ -4006,7 +4086,13 @@ private func liveClickReply(_ req: Json) throws -> Json {
                 let up = entry.layer == 0
                     ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale,
                                           deadline: deadline, button: request.button, flags: flags, clickCount: count,
-                                          needsDetail: false, spoken: true, check: check)
+                                          needsDetail: false, spoken: true, passing: request.exclude,
+                                          elsewhere: { focused = $0 }, check: check, renewed: {
+                        inputs = try liveInputGuard(request, since: mark)
+                        deadline = ProcessInfo.processInfo.systemUptime +
+                            min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+                        return deadline
+                    })
                     : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline,
                                             button: request.button, flags: flags, clickCount: count,
                                             excluded: request.exclude, check: check)
@@ -4015,8 +4101,10 @@ private func liveClickReply(_ req: Json) throws -> Json {
                                             escapes: escapes), since: turn)
                 // Text can be meant for an ordinary window that was clicked. A menu or a panel passes the keyboard
                 // on by its own rules, so its click names no process.
-                return entry.layer == 0 ? ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
-                    : ["done": true, "hwnd": entry.id]
+                guard entry.layer == 0 else { return ["done": true, "hwnd": entry.id] }
+                var reply: Json = ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+                if let focused { reply["focused"] = focused }
+                return reply
             } catch let error as HelperError where error.check == "window_moved" && looks > 1 {
                 // Only `check` says this, and it runs before anything goes out.
                 looks -= 1
@@ -4103,13 +4191,14 @@ private func liveDragReply(_ req: Json) throws -> Json {
     let path = request.path, scale = request.scale, button = request.button, flags = inputModifiers(request.flags)
     let aborted = HelperError(code: "aborted", message: "The drag was stopped before its button went down.")
     guard !inputOwner.over else { throw aborted }
-    let inputs = try liveInputGuard(request.guarded)
+    let mark = personMarkNow()
+    var inputs = try liveInputGuard(request.guarded, since: mark)
     // The window the host named must still be the one a person sees where the button goes down.
     guard let entry = listWindowEntries().first(where: { $0.bounds.contains(first) }), entry.id == request.hwnd else {
         throw visualFailure("visual_owner")
     }
     // The checks before the button goes down have the live input checks' own second.
-    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    var deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
     func check() throws {
         guard !inputOwner.over else { throw aborted }
         guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
@@ -4154,7 +4243,11 @@ private func liveDragReply(_ req: Json) throws -> Json {
     }
     var target = try read(), settled = false
     try check()
-    focusFrontWindowForPress(entry)
+    if readyWindowForPress(entry, point: first, button: button, flags: flags, passing: request.exclude) {
+        inputs = try liveInputGuard(request.guarded, since: mark)
+        deadline = ProcessInfo.processInfo.systemUptime +
+            min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    }
     for _ in 0..<3 {
         let latest = try read()
         try check()
@@ -4321,11 +4414,12 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     try inputOwner.requireGoing()
     guard !inputOwner.buttonDown else { throw visualFailure("visual_held") }
     let button = request.button, flags = inputModifiers(request.flags)
-    let inputs = try liveInputGuard(request)
+    let mark = personMarkNow()
+    var inputs = try liveInputGuard(request, since: mark)
     guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
         throw visualFailure("visual_owner")
     }
-    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    var deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
     func check() throws {
         try inputOwner.requireGoing()
         guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
@@ -4342,7 +4436,11 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     }
     var target = try read(), settled = false
     try check()
-    focusFrontWindowForPress(entry)
+    if readyWindowForPress(entry, point: point, button: button, flags: flags, passing: request.exclude) {
+        inputs = try liveInputGuard(request, since: mark)
+        deadline = ProcessInfo.processInfo.systemUptime +
+            min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    }
     for _ in 0..<3 {
         let latest = try read()
         try check()

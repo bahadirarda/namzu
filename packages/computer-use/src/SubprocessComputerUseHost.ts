@@ -326,13 +326,16 @@ interface LiveMemory {
 	 * and drops nothing, and the helper posts nothing more of any other input. */
 	readonly over: AbortController
 	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
-	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
+	 * window's app only. The helper brings an app behind to the front first, as a person's click does, but with
+	 * command held, or where that did not happen, another app stays in front. */
 	clicked?:
 		| {
 				readonly windowId: string
 				readonly pid: number
 				readonly apps: readonly string[]
 				readonly front?: string
+				/** A window of the clicked one's app that kept its focus when that app came forward. */
+				readonly focused?: string
 				/** The person's keys, buttons and wheel at the click. Once they act, it says nothing. */
 				readonly actions?: number
 		  }
@@ -1022,10 +1025,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 		/**
 		 * Where a key or text goes: the window that has the keyboard. After a live click in a window behind
-		 * it that is the clicked one, as a person's click would have made it, until something else has come
-		 * to the front. The helper then gives it the keyboard first (`take`), as it does for the app in front
-		 * while the session's own bar still has it. One meant for the system search goes to that search while
-		 * it has the keyboard, and nowhere else.
+		 * it that is the clicked one, as a person's click would have made it, until the first key or text
+		 * after it, or until something else has come to the front. The helper then gives it the keyboard first
+		 * (`take`), as it does for the app in front while the session's own bar still has it. One meant for the
+		 * system search goes to that search while it has the keyboard, and nowhere else.
 		 */
 		const keyboardTarget = async () => {
 			const seen = await read(() => helper.presence(signal))
@@ -1053,7 +1056,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				: clicked &&
 						clicked.actions === seen.actionRevision &&
 						had !== clicked.windowId &&
-						had === clicked.front
+						(had === clicked.front || (clicked.focused !== undefined && had === clicked.focused))
 					? {
 							windowId: clicked.windowId,
 							pid: clicked.pid,
@@ -1124,7 +1127,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 					stop,
 				)
-				if (target.take) live.clicked = undefined
+				// The first text or key after a click uses up what it said, also where its window has the keyboard.
+				live.clicked = undefined
 				live.typed = { pid: target.pid, windowId: target.windowId }
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain', typed }
 			}
@@ -1178,7 +1182,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					held,
 					stop,
 				)
-				if (target.take) live.clicked = undefined
+				live.clicked = undefined
 			} else if (input.kind === 'hold' || input.kind === 'move') {
 				const { x, y } = input
 				if (input.kind === 'hold' && !LIVE_BUTTONS.includes(input.button)) return refused('button')
@@ -1264,7 +1268,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					stop,
 				)
 				took(done)
-				if (target.take) live.clicked = undefined
+				live.clicked = undefined
 				live.typed = {
 					pid: target.pid,
 					...(target.windowId ? { windowId: target.windowId } : {}),
@@ -1293,6 +1297,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')
+				// It can bring another app forward, so what was clicked before no longer says where the keyboard is.
+				live.clicked = undefined
 				await helper.liveDrag(
 					{
 						windowId: target.windowId,
@@ -1354,6 +1360,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							pid: clicked.pid,
 							apps: target.apps,
 							...(had ? { front: String(had.windowId) } : {}),
+							...(clicked.focused !== undefined ? { focused: String(clicked.focused) } : {}),
 							...(before.actionRevision !== undefined ? { actions: before.actionRevision } : {}),
 						}
 					// The window the click went to, so that text meant for it goes nowhere else.
