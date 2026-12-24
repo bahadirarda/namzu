@@ -457,7 +457,11 @@ flow(
 	"a crashed host keeps the conversation on screen, reconnects by itself and clears the error",
 	{
 		rules: [{ match: /hello/i, steps: [{ text: "Scripted hello back." }] }],
-		allow: allowing(/Error occurred in handler for 'namzu:(madeSessionFiles|projectPr)': Error: Namzu is not connected to this project\./),
+		allow: allowing(
+			/Error occurred in handler for 'namzu:(madeSessionFiles|projectPr)': Error: Namzu is not connected to this project\./,
+			// The project's chat asks for its threads every two seconds; a question under way at the kill is refused.
+			/Error occurred in handler for 'namzu:listAgents': Error: The Namzu connection closed\./,
+		),
 	},
 	async (w) => {
 		await openProject(w);
