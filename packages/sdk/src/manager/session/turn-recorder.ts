@@ -36,6 +36,7 @@ import {
 } from '../../types/common/index.js'
 import { NamzuError } from '../../types/errors/index.js'
 import type { MessageId, SessionId, TenantId, TurnId } from '../../types/ids/index.js'
+import { isTurnContextEntry } from '../../types/message/index.js'
 import type { AssistantMessage, Message } from '../../types/message/index.js'
 import type { ProviderErrorInfo } from '../../types/provider/index.js'
 import type { AuditEvent, AuditEventInput } from '../../types/session/audit.js'
@@ -156,6 +157,8 @@ export interface TurnBeginDraft {
 	 * once the prompt is in the log has them to go on with.
 	 */
 	readonly hookContext?: ReadonlyMap<TurnHookContextRecordedRecord['event'], readonly string[]>
+	/** The approval policy the host named for the turn, recorded ahead of the prompt too. */
+	readonly approvalPolicyName?: string
 }
 
 /** Default lease time-to-live: renewed at half-life while the turn runs. */
@@ -303,6 +306,11 @@ export class TurnRecorder {
 	 * these needs no re-basing, so no `compaction` record is written for it.
 	 */
 	#foldIdsAtResume: readonly MessageId[] | undefined
+	/** The same fold's messages, for what a restored context left off its end. */
+	#foldAtResume: readonly {
+		readonly message: Message
+		readonly messageId?: MessageId
+	}[] = []
 	/** What the log folds to for a message a replacement or an edit changed, as of the resume. */
 	#foldEditedAtResume = new Map<MessageId, Message>()
 	/** When a resumed turn began: its `turn_started` record, not this process's start. */
@@ -1015,6 +1023,14 @@ export class TurnRecorder {
 					// The reference is a convenience of the reader; the turn does not depend on it.
 				}
 			}
+			if (draft.approvalPolicyName) {
+				await this.#append({
+					type: 'turn_approval_policy_recorded',
+					turnId: this.turnId,
+					ignorable: true,
+					name: draft.approvalPolicyName,
+				})
+			}
 			for (const [event, texts] of draft.hookContext ?? []) {
 				await this.#append({
 					type: 'turn_hook_context_recorded',
@@ -1098,7 +1114,29 @@ export class TurnRecorder {
 			if (latestChange.get(entry.messageId) === 'edited' && entry.spill === undefined)
 				this.#foldEditedAtResume.set(entry.messageId, entry.message)
 		}
+		this.#foldAtResume = [...fold.entries()]
 		return allRecorded ? ids : undefined
+	}
+
+	/**
+	 * The turn-context entries the log holds after everything restored so far: written for a
+	 * request that never answered, after the step a resume goes on from. Restoring them keeps
+	 * what the model was told and leaves the fold as it is. Empty when anything else follows.
+	 */
+	trailingTurnContext(): readonly {
+		readonly message: Message
+		readonly messageId: MessageId
+	}[] {
+		const restored = this.#view.filter((entry) => !entry.transient)
+		if (restored.some((entry, index) => entry.id !== this.#foldAtResume[index]?.messageId))
+			return []
+		const tail = this.#foldAtResume.slice(restored.length)
+		return tail.every(
+			(entry): entry is { message: Message; messageId: MessageId } =>
+				entry.messageId !== undefined && isTurnContextEntry(entry.message),
+		)
+			? tail
+			: []
 	}
 
 	/** The recorded context is exactly what the log folds to: a resume changed nothing. */
@@ -1395,7 +1433,7 @@ export class TurnRecorder {
 	 * a re-base on the context without it would drop it from the fold, and leave
 	 * its results answering no call.
 	 */
-	awaitRestored(messageId: MessageId): void {
+	awaitRestored(messageId: MessageId | undefined): void {
 		this.#awaitedRestore = messageId
 	}
 

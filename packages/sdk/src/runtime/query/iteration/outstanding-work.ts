@@ -245,6 +245,9 @@ export async function* holdForOutstandingWork(
 	if (arrived.length === 0 && !exited && !monitored && late.length === 0 && inbound === 0) {
 		return false
 	}
+	// A notice delivered is gone from its inbox: a resume after a failed request
+	// reads it from a checkpoint, or not at all. A delivered message wrote one.
+	if (inbound === 0) await ctx.checkpointMgr.create(ctx.recorder, iterationNum)
 	await ctx.emitEvent({
 		type: 'iteration_completed',
 		turnId: ctx.recorder.turnId,

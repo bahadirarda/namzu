@@ -56,6 +56,14 @@ export class GuardCoordinator {
 		this.startTime = Date.now() - Math.max(0, elapsedMs)
 	}
 
+	/** Unpriced tokens a resumed turn's ledger holds from requests made beside it. */
+	private unpricedBesideTurn = 0
+
+	/** Leave those out of the cost check, as the run that made them did. */
+	discountUnpriced(tokens: number): void {
+		this.unpricedBesideTurn = Math.max(0, tokens)
+	}
+
 	/**
 	 * Wall-clock left before this turn is asked to start finishing.
 	 *
@@ -129,7 +137,7 @@ export class GuardCoordinator {
 			aborted: abortSignal.aborted,
 			totalTokens: recorder.tokenUsage.totalTokens,
 			totalCost: cost.totalCost,
-			unpricedTokens: cost.unpricedTokens,
+			unpricedTokens: Math.max(0, cost.unpricedTokens - this.unpricedBesideTurn),
 			currentIteration: recorder.currentIteration,
 			startTime: this.startTime,
 		}

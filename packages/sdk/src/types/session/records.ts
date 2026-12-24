@@ -744,7 +744,20 @@ export const TurnSystemPromptReferencedRecordSchema = inTurn('turn_system_prompt
 export const TurnHookContextRecordedRecordSchema = inTurn('turn_hook_context_recorded', {
 	ignorable: z.literal(true),
 	event: z.enum(['user_prompt_submit', 'subagent_start']),
-	texts: z.array(text).min(1),
+	/** Empty for a `user_prompt_submit` that ran and added nothing. */
+	texts: z.array(text),
+})
+
+/**
+ * The approval policy the host named when the turn began or was resumed. A
+ * change while it runs is its own `approval_policy_changed` event, so the last
+ * of the two is the policy the turn runs under: what a process that picks the
+ * turn up later continues it with. Flagged `ignorable`: a release that does not
+ * know the type skips it.
+ */
+export const TurnApprovalPolicyRecordedRecordSchema = inTurn('turn_approval_policy_recorded', {
+	ignorable: z.literal(true),
+	name: text.min(1),
 })
 
 export const LogRepairedRecordSchema = recordSchema('log_repaired', {
@@ -793,6 +806,7 @@ const RECORD_ONLY_SCHEMAS = {
 	skill_hooks_attached: SkillHooksAttachedRecordSchema,
 	turn_system_prompt_referenced: TurnSystemPromptReferencedRecordSchema,
 	turn_hook_context_recorded: TurnHookContextRecordedRecordSchema,
+	turn_approval_policy_recorded: TurnApprovalPolicyRecordedRecordSchema,
 } as const
 
 export type SessionRecordOnlyType = keyof typeof RECORD_ONLY_SCHEMAS
@@ -1236,6 +1250,10 @@ export type TurnSystemPromptReferencedRecord = z.infer<
 >
 export type TurnHookContextRecordedRecord = z.infer<typeof TurnHookContextRecordedRecordSchema>
 
+export type TurnApprovalPolicyRecordedRecord = z.infer<
+	typeof TurnApprovalPolicyRecordedRecordSchema
+>
+
 export type SessionRecordOnly =
 	| SessionStartedRecord
 	| SessionUpdatedRecord
@@ -1260,6 +1278,7 @@ export type SessionRecordOnly =
 	| SkillHooksAttachedRecord
 	| TurnSystemPromptReferencedRecord
 	| TurnHookContextRecordedRecord
+	| TurnApprovalPolicyRecordedRecord
 
 /** One line of a session log. */
 export type SessionRecord = SessionEventRecord | SessionRecordOnly

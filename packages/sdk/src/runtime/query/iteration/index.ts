@@ -676,7 +676,6 @@ export class IterationOrchestrator {
 		const tracer = getTracer()
 		// Initial durable input arrives before checkpoints, plan gates or inference.
 		await this.deliverInitialDurable()
-		if (this.ctx.resumedInput) this.restoreContinuationCounts()
 		// Resume hydration happens after construction, before the loop starts.
 		this.latestUserMessage = this.ctx.checkpointMgr.restoredLatestUserMessage
 		this.answerReviewAttempts = this.ctx.checkpointMgr.restoredAnswerReviewAttempts ?? 0
@@ -1357,6 +1356,7 @@ export class IterationOrchestrator {
 					const forcedChoiceRefused =
 						(forcedAction && (forcedChoiceAnswer !== true || thinkingOn)) ||
 						(!forcedAction && stepChoiceForced && forcedChoiceAnswer === false)
+					await this.ctx.checkpointMgr.coverFirstRequest?.(recorder)
 					const operatorInputAtDispatch = this.latestUserMessage
 					const onRequest = this.ctx.tools.declareOnRequest?.(messages, stepAllowedTools)
 					const sent = onRequest?.messages ?? messages
@@ -2948,8 +2948,12 @@ export class IterationOrchestrator {
 		return delivered
 	}
 
-	/** What had kept the turn going since its last tool call, read back from its messages. */
-	private restoreContinuationCounts(): void {
+	/**
+	 * What had kept the turn going since its last tool call, read back from the
+	 * messages it has so far: called for a reply that goes on from another,
+	 * before anything new is added to it.
+	 */
+	restoreContinuationCounts(): void {
 		let refusals = 0
 		let cuts = 0
 		const messages = this.ctx.recorder.messages
@@ -2957,6 +2961,8 @@ export class IterationOrchestrator {
 			const message = messages[i]
 			if (message?.role === 'assistant' && !message.toolCalls?.length) continue
 			if (message?.role === 'system') continue
+			// The project's instructions, sent again when they change, end nothing.
+			if (message?.role === 'user' && message.source?.type === 'project-instructions') continue
 			if (message?.role !== 'user' || message.source?.type !== 'runtime-context') break
 			const { kind } = message.source
 			if (kind === 'hook-feedback' && message.content.startsWith(STOP_HOOK_FEEDBACK_LEAD)) {

@@ -2,7 +2,7 @@ import type { SessionLog } from '../../store/session-log/index.js'
 import type { TurnId } from '../../types/ids/index.js'
 import type { Message } from '../../types/message/index.js'
 import { isRuntimeReminder, isTurnContextEntry } from '../../types/message/index.js'
-import type { TurnHookContextRecordedRecord } from '../../types/session/records.js'
+import type { MessageRecord, TurnHookContextRecordedRecord } from '../../types/session/records.js'
 
 /** The hooks that run once for a message and add to what the model is told. */
 export type HookContextEvent = TurnHookContextRecordedRecord['event']
@@ -44,22 +44,39 @@ export function bringsAMessage(
 
 /**
  * What the hooks of `turnId` added to it, by hook; without `turnId`, of the
- * last turn the log began.
+ * last turn the log began. `prompt` is the text that turn began with.
  */
 export async function readRecordedHookContext(
 	log: SessionLog,
 	turnId?: TurnId,
-): Promise<ReadonlyMap<HookContextEvent, readonly string[]>> {
-	const found = new Map<HookContextEvent, readonly string[]>()
+): Promise<{
+	readonly texts: ReadonlyMap<HookContextEvent, readonly string[]>
+	readonly prompt: string | undefined
+}> {
+	const texts = new Map<HookContextEvent, readonly string[]>()
 	let latest = turnId
+	let promptId: string | undefined
+	let prompt: string | undefined
 	for await (const { record } of log.read({ mode: 'tolerant' })) {
-		if (turnId === undefined && record.type === 'turn_started') {
-			latest = record.turnId
-			found.clear()
+		if (record.type === 'turn_started') {
+			const started = record as unknown as {
+				turnId: TurnId
+				userMessageId: string
+			}
+			if (turnId === undefined) {
+				latest = started.turnId
+				texts.clear()
+			}
+			if (started.turnId === latest) promptId = started.userMessageId
+		} else if (record.type === 'message') {
+			const message = record as MessageRecord
+			const content = message.content as Message
+			if (message.messageId === promptId && typeof content.content === 'string')
+				prompt = content.content
 		} else if (record.type === 'turn_hook_context_recorded') {
 			const recorded = record as TurnHookContextRecordedRecord
-			if (recorded.turnId === latest) found.set(recorded.event, recorded.texts)
+			if (recorded.turnId === latest) texts.set(recorded.event, recorded.texts)
 		}
 	}
-	return found
+	return { texts, prompt }
 }

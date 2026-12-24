@@ -317,6 +317,7 @@ export class CheckpointManager {
 	private turnCreatedAt?: string
 	/** The turn where its iteration loop began; see {@link markLoopStart}. */
 	private loopStart?: CheckpointState
+	private firstRequestCovered = false
 
 	constructor(recorder: CheckpointRecords, store: SessionCheckpointStore, scope: CheckpointScope) {
 		this.recorder = recorder
@@ -422,6 +423,23 @@ export class CheckpointManager {
 	 */
 	async markLoopStart(recorder: TurnRecorder): Promise<void> {
 		this.loopStart = await this.captureState(recorder)
+	}
+
+	/**
+	 * Take in what was recorded for the loop's first request (reminders, context
+	 * entries), so a resume that pauses on the loop's start still holds it. The
+	 * guards stay as the loop began.
+	 */
+	async coverFirstRequest(recorder: TurnRecorder): Promise<void> {
+		if (!this.loopStart || this.firstRequestCovered || this.lastCheckpointId) return
+		this.firstRequestCovered = true
+		const head = await recorder.head()
+		if (!head) return
+		this.loopStart = {
+			...this.loopStart,
+			throughSeq: head.pointer.seq,
+			throughSha256: head.pointer.sha256,
+		}
 	}
 
 	/**

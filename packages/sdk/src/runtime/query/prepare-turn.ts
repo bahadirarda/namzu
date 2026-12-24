@@ -119,7 +119,12 @@ export interface PreparedTurn {
 	readonly historyIds: ReadonlyMap<Message, MessageId>
 	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
 	readonly replacing: TurnBeginDraft['replacing']
+	/** What was taken from the topic queue, as the host left it. */
 	readonly queuedForThisRun: readonly Message[]
+	/** The same messages with their stored attachments resolved, in the same order. */
+	readonly queuedResolved: readonly Message[]
+	/** What the caller's messages add to what the log holds; empty on a resume. */
+	readonly callerInput: readonly Message[]
 	readonly selectedResumeState: SelectedResumeState | undefined
 	readonly attachmentResolutionCancelled: boolean
 	readonly streamIdleTimeoutMs: number
@@ -695,6 +700,8 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			resolvedInitialMessages = [...seeded]
 			attachmentResolutionCancelled = true
 		}
+		// Before anything is placed among them: the queue's messages lead the list.
+		const queuedResolved = resolvedInitialMessages.slice(0, queuedForThisRun.length)
 		// A resumed turn's history is its checkpoint, which the resume reads them against.
 		if (
 			!attachmentResolutionCancelled &&
@@ -962,6 +969,8 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			historyIds,
 			replacing,
 			queuedForThisRun,
+			queuedResolved,
+			callerInput: input,
 			selectedResumeState,
 			attachmentResolutionCancelled,
 			streamIdleTimeoutMs,
