@@ -132,6 +132,7 @@ import { GuardCoordinator } from './guard.js'
 import { runInputGuardrails } from './guardrails.js'
 import {
 	type HookContextEvent,
+	bringsAMessage,
 	bringsOnlyReminders,
 	readRecordedHookContext,
 } from './hook-context-record.js'
@@ -2411,6 +2412,38 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			let answeredParkId: CheckpointId | undefined
 			/** Tool results recovered from the transcript; see the restore path. */
 			let recoveredResults: ReadonlyMap<string, { result: string; isError: boolean }> = new Map()
+			/**
+			 * What a resume brings after the restored history: the project's
+			 * instructions, read again as a new turn reads them (a changed snapshot
+			 * is sent once more), and the messages left for the next turn.
+			 */
+			const addResumedArrivals = async (): Promise<void> => {
+				if (!params.resumeFromCheckpoint) return
+				const readInstructions = params.projectInstructionContext?.prepareInitialSnapshot
+				if (readInstructions) {
+					const signal = ctx.abortController.signal
+					const snapshot = await awaitProjectInstructionCallback(signal, () =>
+						readInstructions.call(params.projectInstructionContext, {
+							messages: [...ctx.recorder.messages],
+							signal,
+						}),
+					)
+					signal.throwIfAborted()
+					const standing = latestProjectInstructionSnapshot(ctx.recorder.messages)
+					const unchanged = snapshot
+						? standing !== undefined && sameProjectInstructionSnapshot(standing, snapshot)
+						: standing === undefined
+					if (snapshot !== undefined && !unchanged) {
+						ctx.recorder.replaceMessages(
+							replaceProjectInstructionSnapshot(ctx.recorder.messages, snapshot),
+						)
+					}
+				}
+				// The queue is drained unconditionally above, so leaving this out would
+				// take a host's "start with this" off the record and deliver it nowhere.
+				// After the restored history: it is the newest thing said.
+				for (const queued of queuedForThisRun) ctx.recorder.pushMessage(queued)
+			}
 
 			try {
 				// A consumer coming back gets what it missed BEFORE the turn says
@@ -2466,9 +2499,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 
 				// A child session is starting: its hooks may add context for the
 				// child's turn, before the child's first prompt is seen.
-				if (continues) {
-					for (const [event, texts] of hookContext) addHookContext(event, texts)
-				} else if (params.pluginManager && params.parentSessionId !== undefined) {
+				for (const [event, texts] of hookContext) addHookContext(event, texts)
+				if (!continues && params.pluginManager && params.parentSessionId !== undefined) {
 					const startResults = await params.pluginManager.executeHooks(
 						'subagent_start',
 						{
@@ -2492,7 +2524,12 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				// refuse it — the turn ends here, before a prompt is built — or add
 				// to what the model is told; the addition rides the prompt as a
 				// dynamic contribution so every iteration of the turn carries it.
-				if (params.pluginManager && !continues) {
+				// A message left for the next turn arrives with a resume: it is
+				// submitted now, and its hooks have not seen it.
+				const submits =
+					!continues ||
+					(params.resumeFromCheckpoint !== undefined && bringsAMessage(initialMessages, historyIds))
+				if (params.pluginManager && submits) {
 					const hookResults = await params.pluginManager.executeHooks(
 						'user_prompt_submit',
 						{
@@ -2503,10 +2540,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						},
 						eventTranslator.emitEvent,
 					)
-					addHookContext(
-						'user_prompt_submit',
-						applyLifecycleHookResults('user_prompt_submit', hookResults),
-					)
+					addHookContext('user_prompt_submit', [
+						...(hookContext.get('user_prompt_submit') ?? []),
+						...applyLifecycleHookResults('user_prompt_submit', hookResults),
+					])
 					yield* eventTranslator.drainPending()
 				}
 
@@ -2575,6 +2612,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						checkpoint.document.guards.iteration,
 					)
 					guard.restoreElapsed(checkpoint.document.guards.elapsedMs)
+					checkpointMgr.carryElapsed(checkpoint.document.guards.elapsedMs)
 
 					// Adopt the working state the earlier summary was built from.
 					// The `[COMPACTED CONTEXT]` block below is preserved precisely
@@ -2756,40 +2794,13 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						pushRestored(msg, checkpoint.messageIds)
 					}
 
-					// The project's instructions are read again, as a new turn reads
-					// them: a changed snapshot is sent once more, at the tail.
-					const readInstructions = params.projectInstructionContext?.prepareInitialSnapshot
-					if (readInstructions) {
-						const signal = ctx.abortController.signal
-						const snapshot = await awaitProjectInstructionCallback(signal, () =>
-							readInstructions.call(params.projectInstructionContext, {
-								messages: [...ctx.recorder.messages],
-								signal,
-							}),
-						)
-						signal.throwIfAborted()
-						const standing = latestProjectInstructionSnapshot(ctx.recorder.messages)
-						const unchanged =
-							snapshot !== null &&
-							snapshot !== undefined &&
-							standing !== undefined &&
-							sameProjectInstructionSnapshot(standing, snapshot)
-						if (snapshot !== undefined && !unchanged) {
-							ctx.recorder.replaceMessages(
-								replaceProjectInstructionSnapshot(ctx.recorder.messages, snapshot),
-							)
-						}
+					// The parked batch's own assistant message is out of the context
+					// until it is applied below: the log is not re-based without it,
+					// and what arrives with the resume is added after it.
+					if (pendingResumeAssistantId) {
+						ctx.recorder.awaitRestored(pendingResumeAssistantId)
 					}
-
-					// The queue, on the resume path too. It is drained
-					// unconditionally above, so leaving this out would take a
-					// host's "start with this" off the record and deliver it
-					// nowhere — the one outcome a durable queue must not have.
-					//
-					// AFTER the restored history rather than before it: on a
-					// resume the conversation already exists, and a message left
-					// for "the next turn" is the newest thing said, not the oldest.
-					for (const queued of queuedForThisRun) ctx.recorder.pushMessage(queued)
+					if (!pendingResume) await addResumedArrivals()
 				} else if (params.continuationMode) {
 					for (const msg of initialMessages) pushRestored(msg, historyIds)
 				} else {
@@ -2841,17 +2852,17 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						...(params.origin ? { origin: params.origin } : {}),
 						...(params.abandonInterrupted ? { abandonInterrupted: true } : {}),
 						...(replacing ? { replacing } : {}),
+						// Kept with this turn, for a reply that goes on from it.
+						...(added.size > 0 ? { hookContext: added } : {}),
 					})
-					// Kept with this turn, for a reply that goes on from it.
-					for (const [event, texts] of added) {
-						await ctx.recorder.appendRecord({
-							type: 'turn_hook_context_recorded',
-							turnId: ctx.turnId,
-							ignorable: true,
-							event,
-							texts: [...texts],
-						})
-					}
+				} else if (submits && added.has('user_prompt_submit')) {
+					await ctx.recorder.appendRecord({
+						type: 'turn_hook_context_recorded',
+						turnId: ctx.turnId,
+						ignorable: true,
+						event: 'user_prompt_submit',
+						texts: [...(added.get('user_prompt_submit') ?? [])],
+					})
 				}
 				yield* eventTranslator.drainPending()
 
@@ -3184,6 +3195,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						pendingResumeAssistantId,
 					)
 					iterationOrchestrator.setResumedToolResults(resumedBatch.results)
+					await addResumedArrivals()
 					await iterationOrchestrator.outcomeObserve(
 						ctx.recorder.currentIteration,
 						pendingResume.response,

@@ -48,7 +48,7 @@ import {
 import type { HandBack } from '../../types/session/hand-back.js'
 import type { ProjectId, TopicId } from '../../types/session/ids.js'
 import type { TurnOutcome } from '../../types/session/outcome.js'
-import type { SessionRecord } from '../../types/session/records.js'
+import type { SessionRecord, TurnHookContextRecordedRecord } from '../../types/session/records.js'
 import type { StepResult } from '../../types/session/step.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
 import {
@@ -151,6 +151,11 @@ export interface TurnBeginDraft {
 		readonly summary: readonly Message[]
 		readonly keptMessageIds: readonly MessageId[]
 	}
+	/**
+	 * What the turn's hooks added, recorded ahead of the prompt: a reply cut off
+	 * once the prompt is in the log has them to go on with.
+	 */
+	readonly hookContext?: ReadonlyMap<TurnHookContextRecordedRecord['event'], readonly string[]>
 }
 
 /** Default lease time-to-live: renewed at half-life while the turn runs. */
@@ -283,6 +288,8 @@ export class TurnRecorder {
 	#turnSystemPrompt: string | undefined
 	/** Set by {@link resume}: the next reconciliation re-bases the fold on the restored context. */
 	#rebasePending = false
+	/** A recorded message a resume has yet to put back; the log is not re-based before it. */
+	#awaitedRestore: MessageId | undefined
 	/** What the pass that is about to be re-based on measured; see {@link noteCompaction}. */
 	#pendingCompaction: CompactionFacts | undefined
 	/** Tokens all earlier compactions of this session dropped; read from the log when the first compaction of this recorder is written. */
@@ -1008,6 +1015,15 @@ export class TurnRecorder {
 					// The reference is a convenience of the reader; the turn does not depend on it.
 				}
 			}
+			for (const [event, texts] of draft.hookContext ?? []) {
+				await this.#append({
+					type: 'turn_hook_context_recorded',
+					turnId: this.turnId,
+					ignorable: true,
+					event,
+					texts: [...texts],
+				})
+			}
 			return begun
 		})
 		this.#phase = 'active'
@@ -1327,6 +1343,7 @@ export class TurnRecorder {
 		} = {},
 	): void {
 		if (options.messageId) {
+			if (options.messageId === this.#awaitedRestore) this.#awaitedRestore = undefined
 			this.#ids.set(message, options.messageId)
 			this.#recorded.set(message, options.messageId)
 			stampMessageId(message, options.messageId)
@@ -1370,6 +1387,16 @@ export class TurnRecorder {
 		return this.#foldSummary.some(
 			(held) => held.role === message.role && isDeepStrictEqual(held.content, message.content),
 		)
+	}
+
+	/**
+	 * A resume holds back the parked batch's assistant message until the batch is
+	 * applied. Until it is pushed again under `messageId`, nothing is reconciled:
+	 * a re-base on the context without it would drop it from the fold, and leave
+	 * its results answering no call.
+	 */
+	awaitRestored(messageId: MessageId): void {
+		this.#awaitedRestore = messageId
 	}
 
 	/** Replace the context without replacing the turn; recorded as one `compaction`. */
@@ -1511,6 +1538,7 @@ export class TurnRecorder {
 	 */
 	#syncMessages(): void {
 		if (this.#phase !== 'active') return
+		if (this.#rebasePending && this.#awaitedRestore !== undefined) return
 		if (this.#rebasePending) {
 			this.#rebasePending = false
 			const unchanged = this.#viewMatchesFold()

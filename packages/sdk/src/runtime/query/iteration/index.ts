@@ -202,6 +202,8 @@ const CLOSING_RESPONSE_GUIDANCE =
 
 export { awaitedJobGraceMs, settleGraceMs } from './outstanding-work.js'
 
+const STOP_HOOK_FEEDBACK_LEAD = 'A hook asked for more before this turn ends:'
+
 /** One provider's model, as {@link IterationOrchestrator} remembers it. */
 function textOnlyKey(providerId: string, model: string): string {
 	return `${providerId}\u0000${model}`
@@ -674,6 +676,7 @@ export class IterationOrchestrator {
 		const tracer = getTracer()
 		// Initial durable input arrives before checkpoints, plan gates or inference.
 		await this.deliverInitialDurable()
+		if (this.ctx.resumedInput) this.restoreContinuationCounts()
 		// Resume hydration happens after construction, before the loop starts.
 		this.latestUserMessage = this.ctx.checkpointMgr.restoredLatestUserMessage
 		this.answerReviewAttempts = this.ctx.checkpointMgr.restoredAnswerReviewAttempts ?? 0
@@ -1967,6 +1970,8 @@ export class IterationOrchestrator {
 									'auto-continuation',
 								),
 							)
+							// A pause on the next request resumes with the request to go on.
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2231,10 +2236,11 @@ export class IterationOrchestrator {
 							if (feedback !== undefined) {
 								recorder.pushMessage(
 									createRuntimeContextMessage(
-										`A hook asked for more before this turn ends:\n${feedback}`,
+										`${STOP_HOOK_FEEDBACK_LEAD}\n${feedback}`,
 										'hook-feedback',
 									),
 								)
+								await this.ctx.checkpointMgr.create(recorder, iterationNum)
 								continue
 							}
 						}
@@ -2555,7 +2561,10 @@ export class IterationOrchestrator {
 					// and never deliver it. Placed here rather than at the top of
 					// the next iteration so a message queued during THIS turn is
 					// in the history the next request is built from.
-					await this.deliverInbound()
+					// A notice delivered is gone from its inbox: the checkpoint holds it.
+					if ((await this.deliverInbound()) === 0 && unheard.length > 0) {
+						await this.ctx.checkpointMgr.create(recorder, iterationNum)
+					}
 
 					await runAdvisoryPhase(this.ctx, iterationNum, response, this.getAdvisoryTurnContext())
 
@@ -2930,7 +2939,35 @@ export class IterationOrchestrator {
 			this.ctx.durableInbound,
 			this.ctx.abortController.signal,
 		)
-		return queued.length + (stranded ? 1 : 0) + durable
+		const delivered = queued.length + (stranded ? 1 : 0) + durable
+		// A message delivered has left its inbox: a resume after a failed request
+		// reads it from the checkpoint, or not at all.
+		if (delivered > 0) {
+			await this.ctx.checkpointMgr.create(this.ctx.recorder, this.ctx.recorder.currentIteration)
+		}
+		return delivered
+	}
+
+	/** What had kept the turn going since its last tool call, read back from its messages. */
+	private restoreContinuationCounts(): void {
+		let refusals = 0
+		let cuts = 0
+		const messages = this.ctx.recorder.messages
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i]
+			if (message?.role === 'assistant' && !message.toolCalls?.length) continue
+			if (message?.role === 'system') continue
+			if (message?.role !== 'user' || message.source?.type !== 'runtime-context') break
+			const { kind } = message.source
+			if (kind === 'hook-feedback' && message.content.startsWith(STOP_HOOK_FEEDBACK_LEAD)) {
+				refusals++
+			} else if (kind === 'auto-continuation' && refusals === 0) {
+				cuts++
+			}
+		}
+		this.consecutiveHookRefusals = refusals
+		this.stopHookActive = refusals > 0
+		this.outputContinuations = cuts
 	}
 
 	private recordStep(input: {
