@@ -9,7 +9,6 @@ import {
 } from 'react'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
-import { runningLabel } from '../shared/project-threads.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import {
@@ -46,6 +45,7 @@ import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
 	type ProjectAttention,
+	type ProjectAttentionKind,
 	type ProjectCardModel,
 	archivableChats,
 	openFolderLabel,
@@ -487,15 +487,32 @@ export function Sidebar({
 	const projectIsOpen = (project: ProjectView, rows: readonly ConversationView[]) =>
 		(hideProjectChat && rows.some((item) => item.overview === true && item.id === sessionId)) ||
 		(!sessionId && projectId === project.id)
-	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) =>
-		project.missing ? (
-			<MissingProjectRow
-				key={project.id}
-				project={project}
-				onLocate={onLocateProject}
-				onRemove={onRemoveProject}
-			/>
-		) : (
+	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) => {
+		if (project.missing)
+			return (
+				<MissingProjectRow
+					key={project.id}
+					project={project}
+					onLocate={onLocateProject}
+					onRemove={onRemoveProject}
+				/>
+			)
+		const listed = listRows(rows).filter((item) => !(pinnedApart && item.pinned))
+		// A conversation with a row on screen carries its own mark; the project's row speaks only for
+		// the others: all of them while folded, else those behind "Show more" or without a row here.
+		const folded = collapsedProjects[project.id] !== false
+		const onScreen = new Set(
+			folded
+				? []
+				: expandedLists[project.id]
+					? listed
+					: visibleProjectRows(listed, { sessionId, threads, backgroundWork }),
+		)
+		const unseen = folded
+			? rows
+			: rows.filter((item) => !onScreen.has(item) && !(pinnedApart && item.pinned))
+		const mark = projectAttention(unseen, threads, unread, marksOn)
+		return (
 			<Collapsible
 				key={project.id}
 				className="sidebar-project-group"
@@ -529,7 +546,7 @@ export function Sidebar({
 					onOpenProjectFolder={onOpenProjectFolder}
 					onOpenArchived={archive?.onShowArchived}
 				>
-					{({ menuOpen, card, attention }) => (
+					{({ menuOpen, card }) => (
 						<>
 							<CollapsibleTrigger
 								aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
@@ -573,7 +590,8 @@ export function Sidebar({
 								}
 								className="project-row"
 								aria-label={`Open ${project.name}`}
-								aria-describedby={attention ? projectAttentionId(project.id) : undefined}
+								// Names nothing while the row has no mark.
+								aria-describedby={projectAttentionId(project.id)}
 								aria-current={projectIsOpen(project, rows) ? 'page' : undefined}
 								onClick={() => {
 									panelTravels(project.id)
@@ -588,11 +606,7 @@ export function Sidebar({
 									{project.name}
 								</span>
 								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
-								<ProjectThreadMark
-									projectId={project.id}
-									besideChats={attention?.kind === 'running' && attention.count > 1}
-								/>
-								{attention && <ProjectAttentionMark projectId={project.id} attention={attention} />}
+								<ProjectMark projectId={project.id} attention={mark} />
 							</ProjectRowWithCard>
 						</>
 					)}
@@ -606,7 +620,7 @@ export function Sidebar({
 						onClose={onCloseTerminal}
 					/>
 					<ThreadList
-						rows={listRows(rows).filter((item) => !(pinnedApart && item.pinned))}
+						rows={listed}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
@@ -631,6 +645,7 @@ export function Sidebar({
 				</CollapsiblePanel>
 			</Collapsible>
 		)
+	}
 
 	return (
 		<>
@@ -1026,32 +1041,56 @@ function MissingProjectRow({
 /** The row: toggle and name from the caller, plus the "…" menu and the same menu on right-click. */
 const projectAttentionId = (projectId: string) => `project-attention-${projectId}`
 
-/** The badge on a project row: an icon and short words, with the full sentence for a screen reader. */
-function ProjectAttentionMark({
+/**
+ * The one mark at the end of a project's row, for what has no row on screen: conversations that are
+ * folded away or behind "Show more", and the project's threads. A mark without a word; the sentence
+ * is its tooltip and the row's description.
+ */
+function ProjectMark({
 	projectId,
 	attention,
-}: { projectId: string; attention: ProjectAttention }) {
-	const threads = useRunningThreads(projectId)
-	const both = attention.kind === 'running' && threads > 0
-	const threadWords = threads === 1 ? 'A thread is running' : `${threads} threads are running`
-	const label = both ? `${attention.label}. ${threadWords}` : attention.label
-	// One chat and its threads are one thing to say; more chats are a count of their own.
-	if (both && attention.count === 1)
-		return (
-			<span id={projectAttentionId(projectId)} className="sr-only">
-				{label}
-			</span>
-		)
+}: { projectId: string; attention: ProjectAttention | undefined }) {
+	const running = useRunningThreads(projectId)
+	const waiting = useNeedsYouThreads(projectId)
+	if (!attention && running === 0 && waiting === 0) return null
+	const kind: ProjectAttentionKind =
+		attention?.kind === 'waiting' || waiting > 0
+			? 'waiting'
+			: running > 0
+				? 'running'
+				: (attention?.kind ?? 'running')
+	const label = [
+		attention?.label,
+		running === 0
+			? undefined
+			: running === 1
+				? 'A thread is running'
+				: `${running} threads are running`,
+		waiting === 0
+			? undefined
+			: waiting === 1
+				? 'A thread needs you'
+				: `${waiting} threads need you`,
+	]
+		.filter(Boolean)
+		.join('. ')
 	return (
-		<span className="sidebar-project-attention" data-kind={attention.kind} title={label}>
-			{attention.kind === 'waiting' ? (
+		<span
+			className="sidebar-project-mark"
+			data-kind={kind}
+			data-project-running={running > 0 || undefined}
+			data-project-needs-you={waiting > 0 || undefined}
+			title={label}
+		>
+			{kind === 'waiting' ? (
 				<ShieldQuestionIcon aria-hidden="true" />
-			) : attention.kind === 'running' ? (
+			) : kind === 'running' ? (
 				<LoaderCircleIcon className="thread-running-indicator" aria-hidden="true" />
-			) : null}
-			<span className="sidebar-project-attention-text" aria-hidden="true">
-				{both ? `${attention.count} chats` : attention.text}
-			</span>
+			) : kind === 'error' ? (
+				<span className="connection-dot error" aria-hidden="true" />
+			) : (
+				<span className="thread-unread-dot" aria-hidden="true" />
+			)}
 			<span id={projectAttentionId(projectId)} className="sr-only">
 				{label}
 			</span>
@@ -1093,11 +1132,7 @@ function ProjectHeading({
 	onOpenProjectFolder?: (project: ProjectView) => void
 	onOpenArchived?: () => void
 	/** Called with whether the menu is open and the hover card's words for this project. */
-	children: (state: {
-		menuOpen: boolean
-		card: ProjectCardModel
-		attention: ProjectAttention | undefined
-	}) => ReactNode
+	children: (state: { menuOpen: boolean; card: ProjectCardModel }) => ReactNode
 }) {
 	const row = useRef<HTMLDivElement>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
@@ -1146,7 +1181,7 @@ function ProjectHeading({
 			: undefined
 	const body = (
 		<>
-			{children({ menuOpen, card, attention })}
+			{children({ menuOpen, card })}
 			{actions && (
 				<ProjectMoreMenu
 					label={`${project.name} actions`}
@@ -1174,37 +1209,6 @@ function ProjectHeading({
 		>
 			{body}
 		</ProjectContextMenu>
-	)
-}
-
-/**
- * How many of a project's threads run now, said at the end of its row. Nothing when none does.
- * `besideChats` when the row counts running chats too, so this count names what it counts.
- */
-function ProjectThreadMark({
-	projectId,
-	besideChats,
-}: { projectId: string; besideChats: boolean }) {
-	const threads = useRunningThreads(projectId)
-	const words =
-		besideChats && threads > 0
-			? `${threads} ${threads === 1 ? 'thread' : 'threads'}`
-			: runningLabel(threads)
-	const waiting = useNeedsYouThreads(projectId)
-	if (!words && waiting === 0) return null
-	return (
-		<span className="sidebar-project-threads">
-			{words && <span data-project-running>{words}</span>}
-			{waiting > 0 && (
-				<span
-					className="sidebar-project-needs-you"
-					data-project-needs-you
-					role="img"
-					aria-label={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
-					title={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
-				/>
-			)}
-		</span>
 	)
 }
 
