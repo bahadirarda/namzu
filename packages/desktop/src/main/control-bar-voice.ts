@@ -28,8 +28,6 @@ interface Dictation {
 	samples: number
 	busyThrough: number
 	taskStart: number
-	/** Speech that began before this sample was muted by the person before it was heard out. */
-	discardBefore: number
 	/** Where the sentence collected and not yet reported began. Goes with its words. */
 	firstSample: number
 	rate: VoiceChunkRateLimit
@@ -57,6 +55,11 @@ export class ControlBarVoice {
 		return !!this.current?.session?.open && this.active
 	}
 
+	/** A sentence was heard and has not been handed on yet. A muted voice waits for it. */
+	get unfinished(): boolean {
+		return this.current?.session?.unfinished === true
+	}
+
 	// Both a running task and an open approval block automatic dispatch. Record the
 	// edge on the audio timeline, even when VAD or decoding is still catching up.
 	noteTask(running: boolean): void {
@@ -72,7 +75,6 @@ export class ControlBarVoice {
 			samples: 0,
 			busyThrough: 0,
 			taskStart: 0,
-			discardBefore: 0,
 			firstSample: Number.POSITIVE_INFINITY,
 			rate: new VoiceChunkRateLimit(),
 			abort: new AbortController(),
@@ -146,11 +148,6 @@ export class ControlBarVoice {
 					run.session?.recognition(true)
 					try {
 						const text = await service.transcribe(samples, signal)
-						// Begun before a mute: it joins nothing said after it.
-						if (start < run.discardBefore) {
-							this.muted(run, text, start)
-							return ''
-						}
 						if (text.trim() && !isInventedTranscript(text))
 							run.firstSample = Math.min(run.firstSample, start)
 						return text
@@ -199,24 +196,6 @@ export class ControlBarVoice {
 		}
 		this.cancel()
 		throw new ExpectedHostAnswer(messages.audio)
-	}
-
-	/** The person muted: a sentence still being heard or written down is not sent. A stop is. */
-	discard(): void {
-		const run = this.current
-		if (!run) return
-		run.discardBefore = run.samples
-		const first = run.firstSample
-		run.firstSample = Number.POSITIVE_INFINITY
-		const heard = run.session?.take()
-		// Judged by when it was said, not by when the mute fell.
-		if (heard) this.muted(run, heard, first)
-	}
-
-	/** Speech from before a mute: only a stop of the task it was said during counts. */
-	private muted(run: Dictation, text: string, start: number): void {
-		if (this.current !== run || !this.taskRunning || start < run.taskStart) return
-		if (isControlStop(text)) this.options.stopTask?.()
 	}
 
 	async stop(): Promise<string> {

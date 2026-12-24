@@ -62,7 +62,6 @@ const panel: ControlBarApi = {
 	voiceStart: (continuous) => call('voice-start', continuous === true),
 	voiceAudio: (samples) => call('voice-audio', samples),
 	voiceStop: () => call('voice-stop'),
-	voiceDiscard: (muted) => call('voice-discard', muted),
 	voiceAtRest: () => call<boolean>('voice-at-rest'),
 	voiceCancel: (done) => call('voice-cancel', done),
 	onVoiceTranscript: (listener) =>

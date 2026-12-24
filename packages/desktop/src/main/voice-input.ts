@@ -122,9 +122,9 @@ export class VoiceSession {
 		this.speech.push(frame)
 	}
 
-	/** Takes back what was heard and is not yet a message. */
-	take(): string {
-		return this.endpointer.take((this.samples * 1000) / VOICE_INPUT_SAMPLE_RATE)
+	/** Something was heard that is not a reported message yet. */
+	get unfinished(): boolean {
+		return this.endpointer.unfinished
 	}
 
 	/** The shared recognizer is working or idle. */

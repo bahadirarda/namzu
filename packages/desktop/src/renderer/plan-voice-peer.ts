@@ -1008,6 +1008,7 @@ export class PlanVoicePeer {
 		const track = await this.openMicrophone()
 		if (this.closed || !track) return
 		await this.attachMicrophone(audio, track)
+		if (!this.closed) this.options.microphone?.(track)
 	}
 
 	private async openMicrophone() {

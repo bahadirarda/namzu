@@ -177,6 +177,11 @@ export class ScreenVoiceFeedback {
 		else if (this.state) this.reset()
 	}
 
+	/** What was heard has been written down. Speech still going on is not. */
+	written() {
+		if (this.state !== 'audio') this.reset()
+	}
+
 	reset() {
 		this.meter(0)
 		clearTimeout(this.timer)
