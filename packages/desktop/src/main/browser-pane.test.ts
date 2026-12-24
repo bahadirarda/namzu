@@ -82,6 +82,7 @@ function setup(
 	let next = 1
 	const requests = new Map<string, Before>()
 	const views: WebContentsView[] = []
+	const downloads = new Map<string, (event: unknown, item: unknown, contents: unknown) => void>()
 	const keyListeners: BeforeInput[] = []
 	const forward = vi.fn().mockResolvedValue(undefined)
 	const host = new BrowserPaneHost({
@@ -100,7 +101,7 @@ function setup(
 				setPermissionRequestHandler: () => undefined,
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
-				on: () => undefined,
+				on: (_event: string, handler: never) => downloads.set(partition, handler),
 				webRequest: { onBeforeRequest: (handler: Before) => requests.set(partition, handler) },
 			}) as unknown as Session,
 		workFolder: (sessionId) => workFolders[sessionId],
@@ -113,6 +114,7 @@ function setup(
 	})
 	return {
 		host,
+		downloads,
 		keyListeners,
 		forward,
 		requests,
@@ -532,6 +534,130 @@ describe('a page with unsaved changes', () => {
 		pane.host.setControl('a', opened.tab.id, 'person')
 		expect(leaving(1)).toBe(false)
 		expect(askToLeave).toHaveBeenCalledOnce()
+	})
+})
+
+/** A file a page offers, as Electron hands it to the session. */
+function fakeDownload(name: string) {
+	const listeners = new Map<string, (event: unknown, state: string) => void>()
+	let path = ''
+	const item = {
+		getFilename: () => name,
+		getTotalBytes: () => 2048,
+		getReceivedBytes: () => 1024,
+		getSavePath: () => path,
+		on: (event: string, listener: (event: unknown, state: string) => void) =>
+			listeners.set(event, listener),
+		once: (event: string, listener: (event: unknown, state: string) => void) =>
+			listeners.set(event, listener),
+		cancel: vi.fn(),
+	}
+	return {
+		item,
+		/** The person named the place in the dialog. */
+		savedTo: (to: string) => {
+			path = to
+		},
+		says: (event: string, state = '') => listeners.get(event)?.({}, state),
+	}
+}
+
+function fakeSaving() {
+	return {
+		folder: () => '/home/downloads',
+		ask: vi.fn(),
+		show: vi.fn(),
+		finished: vi.fn(),
+		picture: vi.fn().mockResolvedValue(undefined),
+	}
+}
+
+describe('a file a page offers', () => {
+	it('is saved from the person’s tab, where they say, with its progress and result', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, file.item, pane.views[0]?.webContents)
+		expect(event.preventDefault).not.toHaveBeenCalled()
+		expect(saving.ask).toHaveBeenCalledWith(file.item, '/home/downloads/report.pdf')
+		const shown = () => pane.host.handle('a', { kind: 'state' }).downloads?.[0]
+		expect(shown()).toMatchObject({ name: 'report.pdf', state: 'progressing', total: 2048 })
+		file.savedTo('/home/downloads/report (1).pdf')
+		file.says('updated')
+		expect(shown()).toMatchObject({ name: 'report (1).pdf', received: 1024 })
+		file.says('done', 'completed')
+		expect(shown()).toMatchObject({ state: 'done', inDownloads: true })
+		const id = shown()?.id ?? ''
+		pane.host.handle('a', { kind: 'download', id, action: 'show' })
+		expect(saving.show).toHaveBeenCalledWith('/home/downloads/report (1).pdf')
+		pane.host.handle('a', { kind: 'download', id, action: 'remove' })
+		expect(shown()).toBeUndefined()
+	})
+
+	it('leaves no line when the person calls the save off', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		pane.downloads.get(partition)?.(
+			{ preventDefault: vi.fn() },
+			file.item,
+			pane.views[0]?.webContents,
+		)
+		file.says('done', 'cancelled')
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toBeUndefined()
+	})
+
+	it('is refused to a tab Namzu drives, and the driver is told its name', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		const told: unknown[] = []
+		pane.host.subscribeAgent((event) => {
+			told.push(event)
+		})
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		const file = fakeDownload('secret.zip')
+		pane.downloads.get(partition)?.(event, file.item, pane.views[0]?.webContents)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(saving.ask).not.toHaveBeenCalled()
+		expect(told).toContainEqual(
+			expect.objectContaining({ kind: 'download-refused', name: 'secret.zip' }),
+		)
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toBeUndefined()
+	})
+
+	it('is refused to a tab of Namzu’s space the person has taken, and says so to them only', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		const told: { kind: string }[] = []
+		pane.host.subscribeAgent((event) => {
+			told.push(event)
+		})
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		pane.host.handle('a', { kind: 'takeover', tabId: opened.tab.id })
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, fakeDownload('a.zip').item, pane.views[0]?.webContents)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(pane.host.handle('a', { kind: 'state' }).notice).toBe('This tab can’t download files.')
+		expect(told.map((entry) => entry.kind)).not.toContain('download-refused')
+	})
+
+	it('is refused when no tab of this window offered it', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, fakeDownload('a.zip').item, undefined)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(saving.ask).not.toHaveBeenCalled()
 	})
 })
 

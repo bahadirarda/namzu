@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
 import type {
 	BrowserWindow,
+	DownloadItem,
 	Rectangle,
 	Session,
 	WebContents,
@@ -12,6 +14,7 @@ import {
 	type BrowserBounds,
 	type BrowserChord,
 	type BrowserDevice,
+	type BrowserDownload,
 	type BrowserPageError,
 	type BrowserPaneRequest,
 	type BrowserPaneState,
@@ -56,8 +59,9 @@ import type { StateStore } from './state-store/store.js'
  * sign-in in it lasts is the person's choice (`browserCookies`, read when a tab is made): one
  * partition shared by every conversation and gone when the app closes, a `persist:` partition kept
  * across restarts, or a partition for each conversation, gone when the app closes. Every permission a
- * page can ask for (camera, microphone, notifications, location, a device) is denied, a download
- * is refused, and `window.open` opens a tab in this pane instead of a window. A page may load
+ * page can ask for (camera, microphone, notifications, location, a device) is denied, and
+ * `window.open` opens a tab in this pane instead of a window. A file is downloaded only from a tab of
+ * the person's own space, and only to the place they name in the save dialog. A page may load
  * `http` and `https` addresses; a `file:` address, whether typed, linked, redirected to or
  * fetched by a page as a script, style or image, is allowed only inside the conversation's work
  * folder (see `browser-address.ts`).
@@ -74,6 +78,8 @@ import type { StateStore } from './state-store/store.js'
 const MAX_TABS = MAX_BROWSER_TABS
 /** How many closed tabs of the person's can be opened again. */
 const MAX_CLOSED_TABS = 10
+/** How many files' lines the pane keeps; the oldest finished one goes first. */
+const MAX_DOWNLOADS = 5
 /** How long an agent's tab still reads as working after its last call, so a run of calls shows as one. */
 export const WORKING_LINGER_MS = 600
 /** The size an agent's tab has while it is not on screen, so its page still lays out like a window. */
@@ -107,6 +113,8 @@ interface Tab {
 	find?: { text: string; count: number; at: number }
 	/** Why there is no page: the pane draws this and keeps the view off the screen. */
 	error?: BrowserPageError
+	/** Opened by a page for an address that has not shown a page yet, as a link to a file does. */
+	awaitsPage?: boolean
 }
 /** Whether `next` is no looser than `current`: every deny kept, and an allow list only narrower. */
 export function siteRulesTighten(current: SiteRules, next: SiteRules): boolean {
@@ -245,11 +253,20 @@ interface Browser {
 	still?: string
 	/** The addresses of the person's closed tabs, newest last. */
 	closed?: string[]
+	downloads?: Download[]
+}
+
+interface Download {
+	view: BrowserDownload
+	item?: DownloadItem
+	/** Where the finished file is. */
+	path?: string
 }
 
 /** What the host says about an agent's tab, to whoever drives it. */
 export type AgentTabEvent =
 	| { kind: 'added'; sessionId: string; tabId: string; openerTabId?: string }
+	| { kind: 'download-refused'; sessionId: string; tabId: string; name: string }
 	| { kind: 'closed'; sessionId: string; tabId: string }
 	| { kind: 'control'; sessionId: string; tabId: string; control: BrowserTabControl }
 
@@ -291,6 +308,15 @@ export interface BrowserPaneDeps {
 	askToLeave?: () => boolean
 	/** The keys the person chose, read at each press. */
 	shortcuts?: () => CommandShortcuts
+	/** How a file from the person's tabs is saved. Without it no file is saved. */
+	saving?: {
+		/** The downloads folder, where the save dialog starts. */
+		folder: () => string
+		/** Has the person name the place; by default the engine's own save dialog. */
+		ask: (item: DownloadItem, suggested: string) => void
+		show: (path: string) => void
+		finished?: (path: string) => void
+	}
 }
 
 /** The partition of the built-in browser's tabs: where its cookies and storage live. */
@@ -461,7 +487,6 @@ export class BrowserPaneHost {
 		ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
 		ses.setPermissionCheckHandler(() => false)
 		ses.setDevicePermissionHandler(() => false)
-		ses.on('will-download', (event) => event.preventDefault())
 		// One handler per session, however many windows share it: Electron keeps only the last handler
 		// set on a session, so each window joins a registry and the one handler asks them all.
 		let peers = hostsOfSession.get(ses)
@@ -473,6 +498,14 @@ export class BrowserPaneHost {
 		hostsOfSession.set(ses, peers)
 		knownSessions.add(new WeakRef(ses))
 		const hosts = peers
+		ses.on('will-download', (event, item, contents) => {
+			for (const host of hosts) {
+				const allowed = host.judgeDownload(item, contents?.id)
+				if (allowed === true) return
+				if (allowed === false) break
+			}
+			event.preventDefault()
+		})
 		ses.webRequest.onBeforeRequest((details, callback) => {
 			let verdict: boolean | undefined
 			for (const host of hosts) {
@@ -483,6 +516,99 @@ export class BrowserPaneHost {
 			callback({ cancel: verdict ?? details.url.startsWith('file:') })
 		})
 		return partition
+	}
+
+	/**
+	 * Whether a file one of this window's tabs offers may be saved: only from the person's own space,
+	 * and only where they say. Undefined when none of this window's tabs offered it. A refusal in a tab
+	 * Namzu holds is told to whoever drives it; in a tab the person holds, to the person.
+	 */
+	judgeDownload(item: DownloadItem, webContentsId: number | undefined): boolean | undefined {
+		const asked = this.tabOfContents(webContentsId)
+		if (!asked) return undefined
+		const { sessionId, tab } = asked
+		const name = basename(item.getFilename()) || 'download'
+		const saving = this.deps.saving
+		if (agentHolds(tab)) {
+			void this.tell({
+				kind: 'download-refused',
+				sessionId,
+				tabId: tab.id,
+				name: name.slice(0, 200),
+			})
+			return false
+		}
+		if (!personsSpace(tab) || !saving) {
+			this.refuse(sessionId, 'This tab can’t download files.')
+			return false
+		}
+		const folder = saving.folder()
+		saving.ask(item, join(folder, name))
+		const download = this.addDownload(sessionId, {
+			view: {
+				id: randomUUID(),
+				name,
+				state: 'progressing',
+				received: 0,
+				total: item.getTotalBytes(),
+			},
+			item,
+		})
+		const chosen = () => {
+			const path = item.getSavePath()
+			if (path) download.view.name = basename(path)
+			return path
+		}
+		item.on('updated', () => {
+			chosen()
+			download.view.received = item.getReceivedBytes()
+			download.view.total = item.getTotalBytes()
+			this.emit(sessionId)
+		})
+		item.once('done', (_event, state) => {
+			// A tab that was opened only to fetch this file has nothing to show.
+			if (tab.awaitsPage && this.browsers.get(sessionId)?.tabs.includes(tab))
+				this.closeTab(sessionId, tab.id)
+			download.item = undefined
+			const path = chosen()
+			const browser = this.browsers.get(sessionId)
+			if (!browser) return
+			if (state === 'cancelled') {
+				browser.downloads = browser.downloads?.filter((entry) => entry !== download)
+			} else if (state === 'completed') {
+				download.path = path
+				download.view.state = 'done'
+				download.view.received = item.getReceivedBytes()
+				if (dirname(path) === folder) download.view.inDownloads = true
+				saving.finished?.(path)
+			} else download.view.state = 'failed'
+			this.emit(sessionId)
+		})
+		return true
+	}
+
+	private addDownload(sessionId: string, download: Download): Download {
+		const browser = this.browser(sessionId)
+		const downloads = [...(browser.downloads ?? []), download]
+		while (downloads.length > MAX_DOWNLOADS) {
+			const finished = downloads.findIndex((entry) => entry.view.state !== 'progressing')
+			if (finished < 0) break
+			downloads.splice(finished, 1)
+		}
+		browser.downloads = downloads
+		this.emit(sessionId)
+		return download
+	}
+
+	private actOnDownload(sessionId: string, id: string, action: 'stop' | 'show' | 'remove'): void {
+		const browser = this.browser(sessionId)
+		const download = browser.downloads?.find((entry) => entry.view.id === id)
+		if (!download) return
+		if (action === 'stop') download.item?.cancel()
+		else if (action === 'show') {
+			if (download.path) this.deps.saving?.show(download.path)
+		} else if (download.view.state !== 'progressing')
+			browser.downloads = browser.downloads?.filter((entry) => entry !== download)
 	}
 
 	private view(sessionId: string): BrowserPaneState {
@@ -514,6 +640,9 @@ export class BrowserPaneHost {
 			...(browser.active ? { active: browser.active } : {}),
 			...(browser.notice ? { notice: browser.notice } : {}),
 			...(browser.still ? { still: browser.still } : {}),
+			...(browser.downloads?.length
+				? { downloads: browser.downloads.map((download) => ({ ...download.view })) }
+				: {}),
 		}
 	}
 
@@ -607,6 +736,7 @@ export class BrowserPaneHost {
 			status = code
 			if (tab.restored?.url !== contents.getURL()) tab.title = ''
 			tab.restored = undefined
+			tab.awaitsPage = false
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
 			this.emulate(tab)
 			if (tab.error) {
@@ -701,6 +831,7 @@ export class BrowserPaneHost {
 				createWindow: (options) => {
 					const made = (options as { webContents?: WebContents }).webContents
 					const popup = this.create(sessionId, undefined, space, made) as Tab
+					popup.awaitsPage = !blank
 					const shown = popup.view.webContents
 					// A page that closes its own window takes its tab with it.
 					shown.once('destroyed', () => {
@@ -1481,6 +1612,10 @@ export class BrowserPaneHost {
 				break
 			case 'reopen':
 				this.reopen(sessionId)
+				break
+			case 'download':
+				this.actOnDownload(sessionId, request.id, request.action)
+				this.emit(sessionId)
 				break
 			case 'stop':
 				this.activeTab(sessionId)?.view.webContents.stop()

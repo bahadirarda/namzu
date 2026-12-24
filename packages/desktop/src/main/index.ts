@@ -5668,6 +5668,12 @@ async function createWindow(
 				noLink: true,
 			}) === 1,
 		shortcuts: () => settingsStore.get().commandShortcuts,
+		saving: {
+			folder: () => app.getPath('downloads'),
+			ask: (item, suggested) => item.setSaveDialogOptions({ defaultPath: suggested }),
+			show: (path) => shell.showItemInFolder(path),
+			finished: (path) => app.dock?.downloadFinished(path),
+		},
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',

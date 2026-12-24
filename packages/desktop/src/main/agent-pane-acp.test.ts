@@ -226,6 +226,17 @@ it('says each relay event with the engine’s session id and nothing of the conv
 		reason: 'closed',
 	})
 	expect(
+		paneNotification(
+			{ kind: 'download-refused', conversationId: 'c', tabId: 't', name: 'a.zip' },
+			'engine',
+		)?.params,
+	).toEqual({
+		sessionId: 'engine',
+		kind: 'download-refused',
+		tabId: 't',
+		name: 'a.zip',
+	})
+	expect(
 		paneNotification({ kind: 'state', conversationId: 'c', tabId: 't', state: 'person' }, 'engine'),
 	).toEqual({
 		method: AGENT_PANE_NOTIFICATIONS.state,

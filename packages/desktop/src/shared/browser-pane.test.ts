@@ -51,6 +51,7 @@ describe('the requests of the tab keys, the menus and the files', () => {
 			{ kind: 'reload', hard: true },
 			{ kind: 'key', chord: { do: 'close' } },
 			{ kind: 'key', chord: { do: 'select', number: 9 } },
+			{ kind: 'download', id: 'd', action: 'stop' },
 		])
 			expect(readBrowserRequest(request)).toEqual(request)
 	})
@@ -60,6 +61,7 @@ describe('the requests of the tab keys, the menus and the files', () => {
 			{ kind: 'key', chord: { do: 'quit' } },
 			{ kind: 'key', chord: { do: 'select', number: 10 } },
 			{ kind: 'key' },
+			{ kind: 'download', id: 'd', action: 'open' },
 		])
 			expect(() => readBrowserRequest(request)).toThrow('Invalid browser request.')
 	})

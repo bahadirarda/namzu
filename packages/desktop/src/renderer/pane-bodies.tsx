@@ -1,9 +1,11 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type {
+	BrowserDownload,
 	BrowserPageError,
 	BrowserPaneRequest,
 	BrowserPaneState,
 } from '../shared/browser-pane.js'
+import { formatSize } from '../shared/format-size.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
@@ -284,6 +286,63 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 	)
 }
 
+/** The line of a file being saved, or saved, from one of the person's tabs. */
+export function downloadWords(download: BrowserDownload): string {
+	const { name, state, received, total } = download
+	if (state === 'failed') return `${name} failed to download`
+	if (state === 'done')
+		return download.inDownloads ? `Saved ${name} to Downloads` : `${name} downloaded`
+	if (total > 0) return `Downloading ${name} · ${formatSize(received)} of ${formatSize(total)}`
+	return received > 0 ? `Downloading ${name} · ${formatSize(received)}` : `Downloading ${name}`
+}
+
+function Downloads({
+	downloads,
+	act,
+}: {
+	downloads: readonly BrowserDownload[]
+	act: BrowserPane['act'] | undefined
+}) {
+	return (
+		<ul className="browser-downloads" aria-label="Downloads">
+			{downloads.map((download) => {
+				const running = download.state === 'progressing'
+				const label = running ? 'Stop downloading' : 'Remove from list'
+				const words = downloadWords(download)
+				return (
+					<li key={download.id} className="browser-download" data-state={download.state}>
+						<span className="browser-download-words" title={words}>
+							{words}
+						</span>
+						{download.state === 'done' && (
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								onClick={() => act?.({ kind: 'download', id: download.id, action: 'show' })}
+							>
+								Show in folder
+							</Button>
+						)}
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost-muted"
+							aria-label={label}
+							title={label}
+							onClick={() =>
+								act?.({ kind: 'download', id: download.id, action: running ? 'stop' : 'remove' })
+							}
+						>
+							<XIcon aria-hidden="true" />
+						</Button>
+					</li>
+				)
+			})}
+		</ul>
+	)
+}
+
 /**
  * Something in the window that is drawn above the page's rectangle. A page is a native view laid
  * over the app's own page, so a menu or a dialog that reaches it would sit behind it; the page
@@ -496,6 +555,7 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				</div>
 			)}
 			{notice && <output className="browser-notice">{notice}</output>}
+			{state?.downloads && <Downloads downloads={state.downloads} act={act} />}
 			<div className="browser-page" data-loading={tab?.loading || undefined}>
 				<div
 					className="browser-frame"

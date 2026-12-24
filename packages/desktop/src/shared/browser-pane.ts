@@ -50,6 +50,19 @@ export function tabTakesPageSize(tab: {
 	return tabTakesViewSize(tab) || tab.control === 'person'
 }
 
+/** A file the person is saving from one of their own tabs. */
+export interface BrowserDownload {
+	id: string
+	/** The file's name, without its folder. */
+	name: string
+	state: 'progressing' | 'done' | 'failed'
+	received: number
+	/** 0 when the server did not say how long the file is. */
+	total: number
+	/** Set on a finished file that landed in the downloads folder. */
+	inDownloads?: boolean
+}
+
 /**
  * What a key does while the Browser pane has the keyboard. The tab keys are the ones the window
  * uses for its own tabs, so a person who changed them changes both.
@@ -120,6 +133,8 @@ export interface BrowserPaneState {
 	show?: string
 	/** Plain words when the last address was refused; cleared by the next one that works. */
 	notice?: string
+	/** The files saved, or being saved, from the person's tabs here, oldest first. */
+	downloads?: BrowserDownload[]
 	/**
 	 * A picture of the active page, kept while a menu or dialog lies over the pane: the page itself is
 	 * a view above the app's own page and would hide the menu, so it steps aside and this stands in.
@@ -155,6 +170,8 @@ export type BrowserPaneRequest =
 	| { kind: 'key'; chord: BrowserChord }
 	/** Open the tab the person closed last again. */
 	| { kind: 'reopen' }
+	/** Stop a file being saved, show a saved one in its folder, or take its line away. */
+	| { kind: 'download'; id: string; action: 'stop' | 'show' | 'remove' }
 	| { kind: 'state' }
 	| { kind: 'zoom'; step: 'in' | 'out' | 'reset' }
 	/** Look for words in the active page; the same words again move on, an empty text ends it. */
@@ -220,6 +237,12 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 			return request.hard === true ? { kind: 'reload', hard: true } : { kind: 'reload' }
 		case 'key':
 			return { kind: 'key', chord: readChord(request.chord) }
+		case 'download': {
+			const { action } = request
+			if (action !== 'stop' && action !== 'show' && action !== 'remove')
+				throw new Error('Invalid browser request.')
+			return { kind: 'download', id: text(request.id, 100), action }
+		}
 		case 'back':
 		case 'forward':
 		case 'stop':
