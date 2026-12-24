@@ -7,6 +7,7 @@ const ctx = (dirs: readonly string[]) =>
 	({
 		cwd: '/tmp',
 		jobs: () => [],
+		userCommands: [],
 		compaction: null,
 		directories: () => dirs,
 	}) as unknown as SlashContext

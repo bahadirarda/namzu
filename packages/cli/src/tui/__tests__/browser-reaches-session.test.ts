@@ -295,7 +295,8 @@ describe('headless surfaces never ask for the browser', () => {
 	it('acp asks for it only for the desktop application, never for a bare client', () => {
 		const text = readFileSync(new URL('../../commands/acp.ts', import.meta.url), 'utf8')
 		expect(text).toMatch(/runtimeOptions\.computerUse === true && !palEnvironment/)
-		expect(text).toMatch(/\.\.\.\(browserSites\s*\?\s*\{\s*browser:/)
+		// The private computer bar offers only the computer tools, so it loads no browser driver.
+		expect(text).toMatch(/\.\.\.\(browserSites\s*&&\s*!computer\s*\?\s*\{\s*browser:/)
 	})
 
 	it('the TUI does', () => {
