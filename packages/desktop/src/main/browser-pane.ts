@@ -819,6 +819,8 @@ export class BrowserPaneHost {
 			const origin = originOf(contents.getURL())
 			void pageIcon(contents, urls).then((data) => {
 				if (asked !== icons || !data || contents.isDestroyed()) return
+				// The page has moved to another site while the picture was fetched.
+				if (originOf(contents.getURL()) !== origin) return
 				tab.icon = { data, origin }
 				changed()
 			})
@@ -858,10 +860,14 @@ export class BrowserPaneHost {
 		// Counts what was committed or failed, so a late answer about one page does not land on the next.
 		let commits = 0
 		let status = 0
+		// The address last shown: reading it again keeps its title, which the engine does not repeat.
+		let committed = ''
 		contents.on('did-navigate', (_event, _url, code) => {
 			commits++
 			status = code
-			if (tab.restored?.url !== contents.getURL()) tab.title = ''
+			const url = contents.getURL()
+			if (url !== committed && tab.restored?.url !== url) tab.title = ''
+			committed = url
 			tab.restored = undefined
 			tab.refused = undefined
 			tab.awaitsPage = false
@@ -874,14 +880,21 @@ export class BrowserPaneHost {
 			}
 			save()
 		})
-		contents.on('did-navigate-in-page', save)
+		contents.on('did-navigate-in-page', () => {
+			committed = contents.getURL()
+			save()
+		})
 		contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
 			// -3 is a load that was called off: another address, a download, staying on the page.
 			if (!isMainFrame || code === -3) return
 			commits++
 			status = 0
-			// The title is still the previous page's: the address says what this tab is now.
+			// The title and picture are still the previous page's: the address says what this tab is now.
 			tab.title = ''
+			tab.icon = undefined
+			icons++
+			committed = ''
+			tab.awaitsPage = false
 			this.fail(sessionId, tab, {
 				kind: failureKind(code, url),
 				host: hostOf(url),
@@ -1076,8 +1089,14 @@ export class BrowserPaneHost {
 		const tab = browser.tabs.find((candidate) => candidate.id === tabId)
 		if (!tab) return
 		if (personsSpace(tab) && !tab.view.webContents.isDestroyed()) {
-			const url = restorableAddress(tabUrl(tab), this.rules(sessionId))
-			if (url) browser.closed = [...(browser.closed ?? []), url].slice(-MAX_CLOSED_TABS)
+			const url = tabUrl(tab)
+			if (restorableAddress(url, this.rules(sessionId))) {
+				// Kept in memory only, so with its search words; what goes to disk is stripped.
+				const address = new URL(url)
+				address.username = ''
+				address.password = ''
+				browser.closed = [...(browser.closed ?? []), address.href].slice(-MAX_CLOSED_TABS)
+			}
 		}
 		this.closeTab(sessionId, tabId)
 	}

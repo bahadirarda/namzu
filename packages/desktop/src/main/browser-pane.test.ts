@@ -735,6 +735,49 @@ it('closes the tab a menu link opened once its file is saved', () => {
 	expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
 })
 
+describe('what a tab says about its page', () => {
+	it('keeps the title on a reload and drops it, with the picture, on a page that failed', async () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:1/' })
+		const tab = () => pane.host.handle('a', { kind: 'state' }).tabs[0]
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:1/', 200)
+		pageDoes(1, 'page-title-updated', {}, 'Page one')
+		pageDoes(1, 'page-favicon-updated', {}, ['data:image/png;base64,AA=='])
+		await Promise.resolve()
+		await Promise.resolve()
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:1/', 200)
+		expect(tab()).toMatchObject({ title: 'Page one', favicon: 'data:image/png;base64,AA==' })
+		pageDoes(1, 'did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://nowhere.test/', true)
+		expect(tab()?.title).not.toBe('Page one')
+		expect(tab()?.favicon).toBeUndefined()
+	})
+
+	it('gives no page a picture that arrived after it was left', async () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:1/' })
+		pageDoes(1, 'page-favicon-updated', {}, ['data:image/png;base64,AA=='])
+		// Gone to another site before the picture arrives.
+		void pane.views[0]?.webContents.loadURL('http://localhost:2/')
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(pane.host.handle('a', { kind: 'state' }).tabs[0]?.favicon).toBeUndefined()
+	})
+
+	it('opens a closed tab again at the whole address, without a name or password', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		Object.assign(pane.views[0]?.webContents ?? {}, {
+			getURL: () => 'http://name:word@localhost:1/find?q=red+flowers#two',
+		})
+		const id = pane.host.handle('a', { kind: 'state' }).active ?? ''
+		pane.host.handle('a', { kind: 'close', tabId: id })
+		pane.host.handle('a', { kind: 'reopen' })
+		expect(pane.views[1]?.webContents.loadURL).toHaveBeenCalledWith(
+			'http://localhost:1/find?q=red+flowers#two',
+		)
+	})
+})
+
 describe('a page that asks for the camera or microphone', () => {
 	it('is refused, and the tab says which it asked for until its next page', () => {
 		const pane = setup({})
