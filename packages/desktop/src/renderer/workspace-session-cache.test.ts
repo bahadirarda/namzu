@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-	OPENING_ATTEMPTS,
 	OpeningOverflowError,
 	WorkspaceSessionCache,
 	admitOpening,
@@ -285,13 +284,52 @@ describe('opening while something changes under the read', () => {
 			return native
 		})
 		await expect(admitOpening(f.cache, f.of, stale)).rejects.toThrow('changed while it was opening')
-		expect(stale).toHaveBeenCalledTimes(OPENING_ATTEMPTS)
+		expect(stale).toHaveBeenCalledTimes(3)
 		const flooded = vi.fn(async (): Promise<Metadata> => {
 			throw new OpeningOverflowError()
 		})
 		await expect(admitOpening(f.cache, f.of, flooded)).rejects.toThrow('latest history')
-		expect(flooded).toHaveBeenCalledTimes(OPENING_ATTEMPTS)
+		expect(flooded).toHaveBeenCalledTimes(3)
 		expect(f.cache.read('owned', 'project')).toBeUndefined()
+	})
+
+	it('admits the third read when the first two were overtaken', async () => {
+		const f = opening('project')
+		const read = vi.fn(async () => {
+			if (read.mock.calls.length > 2) return sdk
+			f.cache.invalidateProject('project')
+			return native
+		})
+		expect(await admitOpening(f.cache, f.of, read)).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(3)
+	})
+
+	it('counts a saved key against a read of a project it has admitted nothing for', async () => {
+		const f = opening('project')
+		const read = vi.fn(async () => {
+			if (read.mock.calls.length > 1) return sdk
+			f.cache.invalidateAll()
+			return native
+		})
+		expect(await admitOpening(f.cache, f.of, read)).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+
+	it('starts over only once the read before it has left nothing out', async () => {
+		const f = opening('project')
+		const left = deferred<void>()
+		const read = vi.fn(async (): Promise<Metadata> => {
+			if (read.mock.calls.length > 1) return sdk
+			f.cache.invalidateProject('project')
+			throw new Error('one of its requests failed while another is still out')
+		})
+		const admission = admitOpening(f.cache, { ...f.of, drained: () => left.promise }, read)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(read).toHaveBeenCalledTimes(1)
+		left.resolve()
+		expect(await admission).toBe(sdk)
+		expect(read).toHaveBeenCalledTimes(2)
 	})
 
 	it('reports the failure of a current read at once', async () => {

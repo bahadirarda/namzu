@@ -259,7 +259,7 @@ describe('pane write admission', () => {
 		await removeStarted.promise
 		removed.resolve({ sessionId: 'owned', removed: true, archived: true })
 		await Promise.all([draft, removal, flushed])
-		expect(removeConversation).toHaveBeenCalledExactlyOnceWith('owned')
+		expect(removeConversation).toHaveBeenCalledExactlyOnceWith('owned', undefined)
 	})
 	it('fences communication consent by its conversation owner and drains admitted metadata writes before transfer', async () => {
 		const started = deferred<void>()
@@ -372,6 +372,26 @@ describe('pane write admission', () => {
 		const saving = controller.api.saveDraft('owned', 'carried words')
 		expect(await controller.api.draft('owned')).toBe('carried words')
 		await saving
+	})
+
+	it('answers with the words a refused save carried, until a later save is stored', async () => {
+		let stored = 'older words'
+		const controller = createWorkspacePaneApi(
+			bridge({
+				saveDraft: async (_owner, value) => {
+					if (value.length > 20) throw new Error('too long')
+					stored = value
+				},
+				draft: async () => stored,
+			}),
+			{ owns: () => true, blocked: () => false },
+		)
+		const long = 'older words and the carried ones'
+		await expect(controller.api.saveDraft('owned', long)).rejects.toThrow('too long')
+		expect(await controller.api.draft('owned')).toBe(long)
+		await controller.api.saveDraft('owned', 'shorter')
+		stored = 'changed by the host'
+		expect(await controller.api.draft('owned')).toBe('changed by the host')
 	})
 
 	it('copies a frozen context bridge and blocks another pane without mutating the original API', async () => {

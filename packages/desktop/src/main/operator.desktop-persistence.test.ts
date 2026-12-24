@@ -16,7 +16,7 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
-function operator(directory: string, log: string) {
+function operator(directory: string, log: string, emit: (event: DesktopEvent) => void = () => {}) {
 	const owner = new Operator(
 		{
 			program: process.execPath,
@@ -27,7 +27,7 @@ function operator(directory: string, log: string) {
 				FIXTURE_REQUEST_LOG: log,
 			},
 		},
-		() => {},
+		emit,
 		directory,
 	)
 	owners.push(owner)
@@ -494,7 +494,13 @@ it('shows a stored conversation when a reply starts while its history is being r
 		projectDrafts: [],
 		attachments: [],
 	})
-	const owner = operator(root, log)
+	let drawn!: () => void
+	const prompted = new Promise<void>((done) => {
+		drawn = done
+	})
+	const owner = operator(root, log, (event) => {
+		if (event.kind === 'prompt') drawn()
+	})
 	await owner.openProject(process.cwd())
 	const request = RuntimeClient.prototype.request
 	let release!: () => void
@@ -522,6 +528,8 @@ it('shows a stored conversation when a reply starts while its history is being r
 	const opening = owner.openConversation(projectId, view.id)
 	await asked
 	await owner.send(view.id, 'Sent while it was being read')
+	// The reply reads the history for itself and then draws the message on it.
+	await prompted
 	release()
 	expect((await opening).messages).toContainEqual(
 		expect.objectContaining({ role: 'user', text: 'Sent while it was being read' }),

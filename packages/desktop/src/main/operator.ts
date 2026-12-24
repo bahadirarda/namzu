@@ -547,6 +547,7 @@ import { SignInAttempts } from './sign-in-attempts.js'
 import { isSignedOutRefusal } from './signed-out.js'
 import {
 	ConversationHostChangedError,
+	OvertakenReadError,
 	SupersededConversationSettingsError,
 	readCurrent,
 } from './superseded-settings.js'
@@ -10374,7 +10375,7 @@ export class Operator {
 			() => {
 				assertCurrent()
 				if ((session.executionRevision ?? 0) !== executionRevision || session.running)
-					throw new ExpectedHostAnswer(
+					throw new OvertakenReadError(
 						'This reply changed while it was loading. Open the conversation again.',
 					)
 			},
@@ -12730,7 +12731,7 @@ export class Operator {
 				'Namzu couldn’t check whether this reply can be tried again. Try again in a moment.',
 			)
 		if ((session.executionRevision ?? 0) !== executionRevision || session.running)
-			throw new ExpectedHostAnswer(
+			throw new OvertakenReadError(
 				'This reply changed while Namzu checked it. Open the conversation again.',
 			)
 		if (
@@ -12738,7 +12739,7 @@ export class Operator {
 			session.selectionPending ||
 			this.changingPlugins.has(session.view.id)
 		)
-			throw new ExpectedHostAnswer(
+			throw new OvertakenReadError(
 				'This conversation’s settings changed while Namzu checked it. Open the conversation again.',
 			)
 		if (

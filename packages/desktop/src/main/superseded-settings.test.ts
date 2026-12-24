@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
 	ConversationHostChangedError,
+	OvertakenReadError,
 	SUPERSEDED_READ_LIMIT,
 	SupersededConversationSettingsError,
 	readCurrent,
@@ -102,4 +103,28 @@ it('lets any other failure through untouched', async () => {
 			() => undefined,
 		),
 	).rejects.toBe(failure)
+})
+
+it('reads again when a reply overtook it, and after the bound says what was in the way', async () => {
+	let reads = 0
+	await expect(
+		readCurrent(
+			async () => {
+				if (++reads === 1) throw new OvertakenReadError('A reply started.')
+				return 'fresh'
+			},
+			() => undefined,
+		),
+	).resolves.toBe('fresh')
+	reads = 0
+	await expect(
+		readCurrent(
+			async () => {
+				reads++
+				throw new OvertakenReadError('A reply started.')
+			},
+			() => undefined,
+		),
+	).rejects.toThrow('A reply started.')
+	expect(reads).toBe(SUPERSEDED_READ_LIMIT + 1)
 })

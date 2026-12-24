@@ -32,6 +32,8 @@ export function createWorkspacePaneApi(
 	const pending = new Set<Pending>()
 	const ownerWrites = new Map<string, Promise<unknown>>()
 	const outcomes = new Map<string, WriteOutcome>()
+	// Words whose save failed are still the box's words: the host only holds older ones.
+	const unsaved = new Map<string, string>()
 	const speechRequests = new Map<string, string | undefined>()
 	const {
 		selectHarness,
@@ -201,7 +203,10 @@ export function createWorkspacePaneApi(
 		// A save waits its turn before it is sent, so a read sent at once would reach the host
 		// first and answer with the words from before it.
 		draft: (owner) => {
-			const read = () => base.draft(owner)
+			const read = () => {
+				const words = unsaved.get(owner)
+				return words === undefined ? base.draft(owner) : Promise.resolve(words)
+			}
 			return ownerWrites.get(owner)?.then(read, read) ?? read()
 		},
 		...(localSpeechConfigure
@@ -371,10 +376,20 @@ export function createWorkspacePaneApi(
 				{ global: true },
 			),
 		saveDraft: (owner, value) =>
-			invoke(() => base.saveDraft(owner, value), [owner], {
-				serializeOwner: owner,
-				persistentKey: `draft:${owner}`,
-			}),
+			invoke(
+				() =>
+					base.saveDraft(owner, value).then(
+						() => {
+							unsaved.delete(owner)
+						},
+						(error) => {
+							unsaved.set(owner, value)
+							throw error
+						},
+					),
+				[owner],
+				{ serializeOwner: owner, persistentKey: `draft:${owner}` },
+			),
 		saveDraftSettings: (owner, value) => {
 			const snapshot = structuredClone(value)
 			return invoke(() => base.saveDraftSettings(owner, snapshot), [owner], {

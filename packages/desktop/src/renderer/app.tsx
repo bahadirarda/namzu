@@ -1128,6 +1128,7 @@ export function App({
 	// The project whose last Try again ended in the same failed state.
 	const [stillFailingId, setStillFailingId] = useState('')
 	const [tabRestoreAttempt, setTabRestoreAttempt] = useState(0)
+	const [restoreAsked, setRestoreAsked] = useState(0)
 	const restoreNavigation = useRef(-1)
 	// The tab whose restore a deliberate navigation retired before it ran: when that navigation ends, the
 	// restore must not wake up and pull the screen back to that tab (a slow start shows this: a project
@@ -1235,6 +1236,14 @@ export function App({
 	const [drafts, setDrafts] = useState<Record<string, string>>({})
 	const draftsRef = useRef<Record<string, string>>({})
 	const draftEditRevisions = useRef(new Map<string, number>())
+	// A conversation that left this pane may be written in elsewhere: what is stored is read when it
+	// comes back.
+	const draftTabs = useRef(group.tabs)
+	useEffect(() => {
+		const departed = draftTabs.current.filter((id) => !group.tabs.includes(id))
+		for (const id of departed) delete draftsRef.current[id]
+		draftTabs.current = group.tabs
+	}, [group.tabs])
 	const draftAdmissions = useRef(
 		new Map<
 			string,
@@ -2436,6 +2445,8 @@ export function App({
 			pending.sessionId !== sessionId ||
 			pending.generation !== navigation.current ||
 			historyPending ||
+			// The transcript is not drawn yet; the frames below would run out waiting for it.
+			restoreHold ||
 			(historyDisplay?.sessionId === sessionId && historyDisplay.saved) ||
 			workDisclosureView.sessionId !== sessionId
 		)
@@ -2482,6 +2493,7 @@ export function App({
 		historyPending,
 		historyDisplay?.sessionId,
 		historyDisplay?.saved,
+		restoreHold,
 		workDisclosureView,
 	])
 	// Reads back one page at a time until the message a reader was on is drawn.
@@ -5159,7 +5171,11 @@ export function App({
 			draftsRef.current[to] = words
 			draftsRef.current[from] = ''
 			setDrafts((all) => ({ ...all, [to]: words, [from]: '' }))
-			void api.saveDraft(to, words).catch((failure) => showError(failure, 'save your draft'))
+			void api.saveDraft(to, words).catch((failure) => {
+				showError(failure, 'save your draft')
+				// Refused there, the carried words stay stored where they were.
+				if (!draftsRef.current[from]) void api.saveDraft(from, latest).catch(() => undefined)
+			})
 			void api.saveDraft(from, '').catch((failure) => showError(failure, 'save your draft'))
 		}
 		if (files) await attached.promote(from, to)
@@ -5519,11 +5535,16 @@ export function App({
 						groupId: context.current.group.id,
 					})
 					const destination = next.layout.windows.find((item) => item.id === windowId)
-					if (
-						generation !== navigation.current ||
-						destination?.focusedGroupId !== context.current.group.id
-					)
+					if (generation !== navigation.current) return
+					if (destination?.focusedGroupId !== context.current.group.id) {
+						// Another pane holds it and took the focus. What this pane was still opening is
+						// still wanted, and its answers were let go when this click began: ask again.
+						if (restoringNow.current) {
+							activation.current = null
+							setRestoreAsked((asked) => asked + 1)
+						}
 						return
+					}
 					abandonTabRestore()
 					// A Pal has one tab: opening its newest conversation replaces an older one.
 					// With the strip hidden the conversation just opened takes the place of the one before.
@@ -5551,6 +5572,8 @@ export function App({
 				let read: NonNullable<typeof snapshotRead.current> | undefined
 				if (remembered) snapshotRead.current = null
 				let shown = false
+				/** The messages on screen were read before the pane was told of a change. */
+				let overtakenHistory = false
 				const showConversation = () => {
 					if (shown) return
 					shown = true
@@ -5597,12 +5620,20 @@ export function App({
 				try {
 					let status = remembered?.providers
 					if (!remembered) {
+						// The panes' stores join a read still out, so one from before a change has to end
+						// before it is asked again.
+						let outstanding: Promise<unknown> = Promise.resolve()
+						/** The stored words this opening put in the box. */
+						let shownDraft: string | undefined
 						const admitted = await admitOpening(
 							warmSessions.current,
 							{
 								sessionId: view.id,
 								projectId: view.projectId,
+								drained: () => outstanding,
+								// A pane that closed must not ask again: asking opens the tab again.
 								wanted: () =>
+									mounted.current &&
 									generation === navigation.current &&
 									!removedConversations.current.has(view.id) &&
 									!removedProjects.current.has(view.projectId),
@@ -5642,7 +5673,7 @@ export function App({
 									// Words put in the box after the stored draft was asked for, carried
 									// from another box, are newer than what was stored.
 									const boxed = draftsRef.current[view.id]
-									return Promise.all([
+									const reads = [
 										api.providers(view.projectId, view.id),
 										api.draft(view.id).then((savedDraft) => {
 											// The owned local draft can be displayed while model readiness
@@ -5650,15 +5681,18 @@ export function App({
 											if (
 												generation === navigation.current &&
 												draftsRef.current[view.id] === boxed &&
-												(restoring || boxed === undefined)
+												(restoring || boxed === undefined || boxed === shownDraft)
 											) {
+												shownDraft = savedDraft
 												draftsRef.current[view.id] = savedDraft
 												setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
 											}
 										}),
 										savedSettings.refresh(view.id),
 										attached.reload(view.id),
-									])
+									] as const
+									outstanding = Promise.allSettled(reads)
+									return Promise.all(reads)
 								}
 								// A retained session already exists in main. Its independent metadata
 								// can overlap history; first opens wait for main registration.
@@ -5667,6 +5701,7 @@ export function App({
 								const history = await api.openConversation(view.projectId, view.id)
 								if (generation !== navigation.current) return
 								if (arriving.overflow) throw new OpeningOverflowError()
+								overtakenHistory = !warmSessions.current.current(ticket)
 								const replay = [...arriving.events]
 								if (snapshotRead.current === arriving) snapshotRead.current = null
 								setThreads((all) => {
@@ -5720,7 +5755,9 @@ export function App({
 				} catch (failure) {
 					if (generation === navigation.current) {
 						setHistoryDisplay((current) =>
-							current?.sessionId === view.id ? { ...current, refreshing: false } : current,
+							current?.sessionId === view.id
+								? { ...current, saved: current.saved || overtakenHistory, refreshing: false }
+								: current,
 						)
 						throw failure
 					}
@@ -5883,6 +5920,7 @@ export function App({
 	}, [projectsLoaded, catalogueReady, catalogueEpoch, projects, conversations])
 	useEffect(() => {
 		void metadataEpoch
+		void restoreAsked
 		setOpenTabIds([...group.tabs])
 		if (paneHold.current) {
 			if (paneHold.current === sessionId && !group.tabs.includes(sessionId)) {
@@ -6041,6 +6079,7 @@ export function App({
 		conversations,
 		projects,
 		metadataEpoch,
+		restoreAsked,
 		openConversation,
 		sessionId,
 		onLoadFailure,

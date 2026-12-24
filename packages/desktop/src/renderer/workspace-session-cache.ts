@@ -3,6 +3,7 @@ export interface WorkspaceSessionTicket {
 	readonly projectId: string
 	readonly membership: number
 	readonly connection: number
+	readonly keys: number
 }
 
 /** Only fully admitted sessions in this pane may reuse their live renderer state. */
@@ -10,6 +11,8 @@ export class WorkspaceSessionCache<T> {
 	private members = new Set<string>()
 	private readonly memberships = new Map<string, number>()
 	private readonly connections = new Map<string, number>()
+	/** Saved keys change what every project answers, also one nothing has been admitted for. */
+	private keys = 0
 	private readonly admitted = new Map<string, { ticket: WorkspaceSessionTicket; value: T }>()
 	private readonly mutations = new Map<
 		string,
@@ -28,6 +31,7 @@ export class WorkspaceSessionCache<T> {
 			projectId,
 			membership: this.memberships.get(sessionId) ?? 0,
 			connection: this.connections.get(projectId) ?? 0,
+			keys: this.keys,
 		}
 	}
 
@@ -41,7 +45,8 @@ export class WorkspaceSessionCache<T> {
 			this.members.has(ticket.sessionId) &&
 			!this.mutations.has(ticket.sessionId) &&
 			ticket.membership === (this.memberships.get(ticket.sessionId) ?? 0) &&
-			ticket.connection === (this.connections.get(ticket.projectId) ?? 0)
+			ticket.connection === (this.connections.get(ticket.projectId) ?? 0) &&
+			ticket.keys === this.keys
 		)
 	}
 
@@ -101,6 +106,7 @@ export class WorkspaceSessionCache<T> {
 	}
 
 	invalidateAll(): void {
+		this.keys++
 		const projects = new Set([...this.admitted.values()].map((saved) => saved.ticket.projectId))
 		for (const projectId of projects) this.invalidateProject(projectId)
 	}
@@ -130,14 +136,21 @@ export class OpeningOverflowError extends Error {
  * answers may be from before that, so none of them is kept and everything is asked for again. A
  * read that failed while it was stale is read again too; a failure of a current read is the
  * caller's. Nothing is returned, and nothing is said, when the conversation is no longer wanted.
+ * A read starts over only after `drained` says the last one left nothing out.
  */
 export async function admitOpening<T>(
 	cache: WorkspaceSessionCache<T>,
-	opening: { sessionId: string; projectId: string; wanted: () => boolean },
+	opening: {
+		sessionId: string
+		projectId: string
+		wanted: () => boolean
+		drained?: () => Promise<unknown>
+	},
 	read: (ticket: WorkspaceSessionTicket, attempt: number) => Promise<T | undefined>,
 ): Promise<T | undefined> {
 	const { sessionId, projectId, wanted } = opening
 	for (let attempt = 1; ; attempt++) {
+		if (attempt > 1) await opening.drained?.()
 		await cache.whenSettled(sessionId)
 		if (!wanted() || (attempt > 1 && !cache.member(sessionId))) return undefined
 		const ticket = cache.ticket(sessionId, projectId)
