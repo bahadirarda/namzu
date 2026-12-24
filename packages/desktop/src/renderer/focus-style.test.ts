@@ -59,7 +59,8 @@ describe('no coloured border for focus or selection', () => {
 	})
 
 	it('leaves out only the system focus colour, and only under forced colours', () => {
-		const forced = (body: string) => `@media (forced-colors: active) {\n\ta:focus {\n\t\t${body}\n\t}\n}`
+		const forced = (body: string) =>
+			`@media (forced-colors: active) {\n\ta:focus {\n\t\t${body}\n\t}\n}`
 		expect(withoutSystemFocus(forced('outline: 2px solid Highlight;'))).not.toContain('outline')
 		expect(withoutSystemFocus(forced('outline: 2px solid var(--primary);'))).toContain('outline')
 		expect(withoutSystemFocus('a:focus {\n\toutline: 2px solid Highlight;\n}')).toContain('outline')

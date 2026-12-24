@@ -438,7 +438,10 @@ describe('the rail and a program that is behind', () => {
 			),
 		)
 	it('marks nothing, with or without an app updater', () => {
-		for (const markup of [rail(controls(state(codex)), { status: 'idle' }), rail(controls(state(codex)))]) {
+		for (const markup of [
+			rail(controls(state(codex)), { status: 'idle' }),
+			rail(controls(state(codex))),
+		]) {
 			expect(markup).toContain('aria-label="Settings"')
 			expect(markup).not.toContain('data-update')
 			expect(markup).not.toContain('Codex CLI')

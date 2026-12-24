@@ -743,8 +743,7 @@ describe('the rendered row', () => {
 			},
 			'failed',
 		)
-		const draw = () =>
-			renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
+		const draw = () => renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
 		// Closed until it is opened; the row itself says that it failed.
 		expect(draw()).toContain('aria-expanded="false"')
 		expect(draw()).toMatch(/class="tool-status">Failed</)

@@ -143,7 +143,9 @@ describe('the foot of the sidebar', () => {
 			'Settings',
 			'Computer Use',
 		])
-		expect(markup.indexOf('data-update-notice')).toBeLessThan(markup.indexOf('class="sidebar-foot"'))
+		expect(markup.indexOf('data-update-notice')).toBeLessThan(
+			markup.indexOf('class="sidebar-foot"'),
+		)
 		expect(markup).toContain('fill-rule="evenodd"')
 		expect(rule(read('./navigation-rail.css'), '.sidebar-foot > .computer-use-launcher')).toContain(
 			'margin-inline-start: auto',

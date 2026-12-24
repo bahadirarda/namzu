@@ -25,7 +25,7 @@ vi.mock('./settings-dialog.js', () => ({
 			{ 'aria-label': props.title },
 			createElement('p', null, props.description),
 			props.children,
-			createElement('button', { disabled: !props.canSubmit }, props.submitLabel),
+			createElement('button', { type: 'button', disabled: !props.canSubmit }, props.submitLabel),
 		),
 }))
 
@@ -186,7 +186,7 @@ describe('the Add custom connector form', () => {
 			'Only use connectors from developers you trust. Namzu cannot verify what their tools do or that they will not change.',
 		])
 			expect(markup).toContain(text)
-		expect(markup).toContain('<button disabled="">Add connector</button>')
+		expect(markup).toContain('<button type="button" disabled="">Add connector</button>')
 	})
 })
 

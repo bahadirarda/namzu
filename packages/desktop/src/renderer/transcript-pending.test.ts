@@ -64,7 +64,8 @@ function render(thread: ThreadState, over: { editing?: string | null } = {}): st
 }
 
 /** What is drawn for the eye: without the headings a screen reader meets at each message. */
-const seen = (html: string): string => html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+const seen = (html: string): string =>
+	html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
 
 const at = (html: string, needle: string) => html.indexOf(needle)
 

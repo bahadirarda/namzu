@@ -38,7 +38,8 @@ function render(thread: ThreadState, intro?: { id: string; text: string }): stri
  * What is drawn to be read with the eyes: without the headings only a screen reader meets, one per
  * message, that say who wrote it and how it begins (.changeset/screen-reader-follows-conversation.md).
  */
-const seen = (html: string): string => html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+const seen = (html: string): string =>
+	html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
 
 function freeze<T>(value: T): T {
 	if (value && typeof value === 'object') {

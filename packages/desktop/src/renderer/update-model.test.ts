@@ -182,11 +182,7 @@ describe('rendered dialog', () => {
 		const model = updateDialogModel({ status: 'installing', version: '0.2.0', phase: 'preparing' })
 		if (!model) throw new Error('no dialog')
 		const markup = renderToStaticMarkup(
-			createElement(
-				Dialog.Root,
-				{ open: true },
-				createElement(UpdateDialogContent, { model }),
-			),
+			createElement(Dialog.Root, { open: true }, createElement(UpdateDialogContent, { model })),
 		)
 		expect(markup).toContain('Restarting to update')
 		expect(markup).toContain('Namzu closes and opens again when this is done.')

@@ -182,20 +182,20 @@ describe('the live line', () => {
 		const thinking = think(live(), '**Checking the styles**')
 		expect(words(thinking)).toBe('Thinking')
 		expect(words(thinking, { stopping: true })).toBe('Working')
-		expect(words(tool(thinking, 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' }))).toBe(
-			'Working',
-		)
+		expect(
+			words(tool(thinking, 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' })),
+		).toBe('Working')
 	})
 
 	it('says a named step over the thought, and holds still while the person is asked', () => {
 		const thinking = think(live(), '**Planning**')
-		expect(liveIndicator(thinking, { step: { label: 'Running command', state: 'running' } })).toMatchObject(
-			{ words: 'Running command', step: true, clock: true },
-		)
-		// An agent that works on beside the reply is named by its own row, not by this line.
 		expect(
-			words(thinking, { step: { label: 'Agent', state: 'running', detached: true } }),
-		).toBe('Thinking')
+			liveIndicator(thinking, { step: { label: 'Running command', state: 'running' } }),
+		).toMatchObject({ words: 'Running command', step: true, clock: true })
+		// An agent that works on beside the reply is named by its own row, not by this line.
+		expect(words(thinking, { step: { label: 'Agent', state: 'running', detached: true } })).toBe(
+			'Thinking',
+		)
 		const asked = send(thinking, {
 			kind: 'permission',
 			request: { id: 'p', sessionId: 's', projectId: 'x', calls: [] },
