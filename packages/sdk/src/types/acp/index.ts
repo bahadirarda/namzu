@@ -431,6 +431,12 @@ export type AcpSessionUpdate =
 			readonly title: string
 			readonly status: 'pending' | 'completed' | 'failed'
 			/**
+			 * What the call asked of a connected server's tool, on its first, pending update. Bounded
+			 * in size, with what the logs hide as secrets hidden. Absent for every other tool, and
+			 * from an older engine.
+			 */
+			readonly input?: Readonly<Record<string, unknown>>
+			/**
 			 * The call did not run: a pre-tool hook skipped it. `status` is still `completed`, and
 			 * nothing the call would have done happened.
 			 */

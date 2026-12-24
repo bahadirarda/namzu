@@ -311,7 +311,10 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(phaseLabels(render(thread))).toEqual(['Ran a command', 'Ran a command'])
+		// Each run is one command: its row is its line now that the reply has ended.
+		const ended = render(thread)
+		expect(phaseLabels(ended)).toEqual([])
+		expect(ended.match(/turn-activity-lone/g)).toHaveLength(2)
 	})
 	it('keeps one timed line with the step in the kernel\u2019s words while a tool runs', () => {
 		const thread = pendingCommand()
@@ -522,15 +525,14 @@ describe('single live transcript status', () => {
 			queued: [],
 		})
 		const html = seen(render(thread))
-		expect(phaseLabels(html)).toEqual(['Ran a command'])
-		expect(html).toContain('aria-label="Ran a command · 47s"')
-		expect(lineOpen(html)).toEqual(['false'])
-		// The note stays in view above the fold; only the steps are behind the line.
-		const fold = html.indexOf('data-slot="collapsible"')
+		// One step: its closed row is the line, and no other line stands over it.
+		expect(phaseLabels(html)).toEqual([])
+		expect(html).toContain('turn-activity-lone')
+		expect(html).toMatch(/data-tool-call-id="check"[^>]*>(?:(?!<\/button>).)*aria-expanded="false"/)
+		// The note stays in view above the step.
 		expect(html.split('Checking the evidence')).toHaveLength(2)
-		expect(html.indexOf('Checking the evidence')).toBeLessThan(fold)
-		expect(html.indexOf('data-tool-call-id="check"')).toBeGreaterThan(
-			html.indexOf('data-slot="collapsible-panel"'),
+		expect(html.indexOf('Checking the evidence')).toBeLessThan(
+			html.indexOf('data-tool-call-id="check"'),
 		)
 		expect(html.indexOf('Final answer is ready')).toBeGreaterThan(
 			html.indexOf('data-tool-call-id="check"'),
@@ -574,8 +576,17 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(draw(settled)).toEqual(['false'])
-		expect(draw(settled, true)).toEqual(['true'])
+		// Once it has ended the one step is its own line, and it keeps the choice.
+		const row = (choice?: boolean) =>
+			renderToStaticMarkup(
+				createElement(Transcript, {
+					thread: settled,
+					workDisclosures: choice === undefined ? {} : { [key!]: choice },
+					onWorkDisclosureChange: vi.fn(),
+				}),
+			).match(/data-tool-call-id="command"[^>]*>(?:(?!<\/button>).)*?aria-expanded="(\w+)"/)?.[1]
+		expect(row()).toBe('false')
+		expect(row(true)).toBe('true')
 	})
 
 	it('does not create details from an empty commentary event', () => {
@@ -611,7 +622,7 @@ describe('single live transcript status', () => {
 	})
 
 	it.each([
-		['end_turn', undefined, 'Ran a command'],
+		['end_turn', undefined, undefined],
 		['cancelled', undefined, 'Stopped · 47s · 1 step'],
 		['cancelled', 'paused', 'Paused · 47s · 1 step'],
 		['cancelled', 'structured_output_failed', 'Work incomplete · 47s · 1 step'],
@@ -624,7 +635,9 @@ describe('single live transcript status', () => {
 			queued: [],
 		})
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual([label])
+		// A reply that ended well names its one step by the step's own row.
+		expect(phaseLabels(html)).toEqual(label ? [label] : [])
+		expect(html.includes('turn-activity-lone')).toBe(!label)
 		expect(html).not.toContain('Work details')
 		expect(announced(html)).toEqual([])
 	})

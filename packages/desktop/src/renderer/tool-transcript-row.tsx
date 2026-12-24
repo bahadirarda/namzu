@@ -34,6 +34,7 @@ import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ShellCell } from './shell-cell-view.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { SkillSavedCard } from './skill-saved-card.js'
+import { ConnectorStep } from './tool-input-view.js'
 import { ToolBodyView } from './tool-output-view.js'
 import { plainTerminalText } from './tool-output.js'
 import {
@@ -165,10 +166,16 @@ export function ToolTranscriptRow({
 	id,
 	onOpenChange,
 	quiet = false,
+	open,
+	lineTitle,
 }: {
 	thread: ThreadState
 	id: string
 	onOpenChange?: (open: boolean) => void
+	/** Set when the row's open state is kept outside it. */
+	open?: boolean
+	/** The row stands as the line of its work: the tooltip that line would have had. */
+	lineTitle?: string
 	/** Inside a Worked block: no visible clock; the time stays in the row's tooltip. */
 	quiet?: boolean
 }) {
@@ -233,6 +240,7 @@ export function ToolTranscriptRow({
 		reason,
 		reasonDetail,
 		blockedCommand,
+		connector,
 	} = presentation
 	const Icon = actionIcon(kind)
 	const openMemory = useContext(OpenMemoryContext) ?? undefined
@@ -255,7 +263,7 @@ export function ToolTranscriptRow({
 		tool.progress?.message === 'Writing a reply' && tool.progress.fraction === undefined
 			? undefined
 			: tool.progress
-	const expandable = !shell && Boolean(callDetail || detailView || body || progress)
+	const expandable = !shell && Boolean(callDetail || detailView || body || progress || connector)
 	// A declined change never happened, so there is no file to open; its note is what the row opens to.
 	// A call that failed for want of the file has nothing to open.
 	const opens =
@@ -357,14 +365,19 @@ export function ToolTranscriptRow({
 		kind === 'delegate' &&
 		(liveAgent ? liveAgent.pausedCause !== undefined : delegate?.paused === true)
 	// A paused delegation is headlined so: the call's own "failed" would contradict it.
+	// How it ended follows the words; the clock stands at the far edge, past the chevron.
+	const status = (paused || statusLabel) && (
+		<span
+			className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+		>
+			{paused ? 'Paused' : statusLabel}
+		</span>
+	)
+	const clock = !quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />
 	const trailing = (
 		<>
-			<span
-				className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
-			>
-				{paused ? 'Paused' : statusLabel}
-			</span>
-			{!quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />}
+			{status}
+			{clock}
 		</>
 	)
 	const props = {
@@ -374,7 +387,7 @@ export function ToolTranscriptRow({
 		// A row with its own hover tooltip carries the time for screen readers only.
 		title:
 			!file && !presentation.tooltip
-				? [quietTime, took].filter(Boolean).join('. ') || undefined
+				? (lineTitle ?? ([quietTime, took].filter(Boolean).join('. ') || undefined))
 				: undefined,
 	}
 	const childStatus = tool.childStatus ?? delegate?.childStatus
@@ -490,15 +503,16 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}
+					{status}
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-					{trailing}
+					{clock}
 				</CollapsibleTrigger>
 				{thumb}
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<ShellCell
 						structured
 						cell={{ ...shell, clipped: shell.clipped || clipped }}
@@ -562,17 +576,18 @@ export function ToolTranscriptRow({
 	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
 	if (blockedCommand)
 		return (
-			<Collapsible {...props} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<div className="tool-blocked-line">
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</CollapsibleTrigger>
 					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
 				</div>
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<div className="command-input" data-command-input data-blocked-command>
 						<pre
 							className="command-input-text"
@@ -611,8 +626,9 @@ export function ToolTranscriptRow({
 					>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</button>
 				) : (
 					<div
@@ -657,18 +673,20 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props} onOpenChange={onOpenChange}>
+		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 				<Icon className="tool-icon" aria-hidden="true" />
 				{text}
+				{status}
 				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-				{trailing}
+				{clock}
 			</CollapsibleTrigger>
 			{thumb}
-			<CollapsiblePanel>
+			<CollapsiblePanel instant>
 				{callDetail && <ToolView view={callDetail} state={state} />}
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
+				{connector && <ConnectorStep detail={connector} state={state} />}
 				{failure && (
 					<CopyButton
 						className="tool-copy-action"

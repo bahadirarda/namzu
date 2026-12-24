@@ -125,8 +125,8 @@ describe('the turn tokens', () => {
 		expect(defined.sort()).toEqual([...Object.keys(EXPECTED), ...DERIVED].sort())
 	})
 
-	// Opened steps are indented lines, not a bordered table (.changeset/one-object-one-surface.md).
-	it('draws no box around the open steps', () => {
+	// The ring is a group's (`.tool-group-entries[data-card]`): the block under a line has no box.
+	it('draws no box around the block of open steps', () => {
 		const boxed = all.filter(
 			(d) =>
 				d.selector === '.normal-transcript .activity-block' &&

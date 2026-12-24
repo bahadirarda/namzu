@@ -1297,6 +1297,7 @@ export {
 	toAcpSessionUpdate,
 	toAcpStopReason,
 	toAcpTurnFailure,
+	toolInputForDisplay,
 	toResumeDecision,
 } from './bridge/acp/index.js'
 export type {

@@ -37,6 +37,7 @@ import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
 import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
+import { watchCutLabel } from './label-cut.js'
 import { useMessageRows } from './message-rows.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
@@ -50,7 +51,9 @@ import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { ReplyAnnouncement } from './reply-announcement.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ScheduledResultRow } from './scheduled-results.js'
+import { savedSkillOfTool } from './skill-save-card-model.js'
 import { ThreadCards, startedThreads } from './thread-cards.js'
 import { ThreadSuggestions, suggestionState, suggestionsIn } from './thread-suggestions.js'
 import { ReplyArrivalContext } from './throttled-text.js'
@@ -86,6 +89,7 @@ import {
 	sendingSince,
 	transcriptEntryKey,
 	turnActiveMs,
+	turnCompleted,
 	useSlowReply,
 	useStepDwell,
 	useTranscriptEntryMotion,
@@ -128,9 +132,12 @@ function Entry({
 	streaming = false,
 	writing,
 	part = false,
+	headless = false,
 }: {
 	/** The reply is being written in this entry; `done` once the model has finished the message. */
 	writing?: { done: boolean }
+	/** A thought alone in its fold: the fold's line stands for its head. */
+	headless?: boolean
 	/**
 	 * The reply's text as one piece of the reply's column: no container, no footer of its own. The
 	 * column carries the one footer after its last piece.
@@ -179,7 +186,9 @@ function Entry({
 				data-transcript-entry-key={transcriptEntryKey(entry)}
 				title={timeDescription(thought.startedTime ?? thought.endedTime)}
 			>
-				{thoughtLabel(thought) && <p className="reasoning-head">{thoughtLabel(thought)}</p>}
+				{!headless && thoughtLabel(thought) && (
+					<p className="reasoning-head">{thoughtLabel(thought)}</p>
+				)}
 				<MessageContent text={thought.text} markdown />
 			</section>
 		) : null
@@ -318,6 +327,7 @@ export { WorkMark }
 function PhaseLabel({ label, animate, live }: { label: string; animate: boolean; live: boolean }) {
 	const ref = useRef<HTMLSpanElement>(null)
 	useTranscriptPhaseMotion(ref, label, animate, false, live)
+	useEffect(() => (ref.current ? watchCutLabel(ref.current) : undefined), [])
 	return (
 		<span className="transcript-phase-label" ref={ref} aria-hidden="true">
 			<span className="transcript-phase-text">{label}</span>
@@ -414,7 +424,12 @@ function ToolRun({
 				</CollapsibleTrigger>
 			)}
 			<CollapsiblePanel keepMounted instant={bare} className={bare ? 'contents' : undefined}>
-				<div className="tool-group-entries" data-sole={bare || undefined}>
+				<div
+					className="tool-group-entries"
+					data-sole={bare || undefined}
+					// Steps of one kind of work are one card; a list of subagents or background commands is not.
+					data-card={(!groupRows && entries.length > 1) || undefined}
+				>
 					{entries.map((entry) => (
 						<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
 					))}
@@ -448,11 +463,14 @@ function ActivityEntries({
 	workDisclosures,
 	onWorkDisclosureChange,
 	sole,
+	headless,
 }: {
 	entries: TimelineEntry[]
 	thread: ThreadState
 	turn: number
 	turnLive: boolean
+	/** The fold holds one thought and nothing else. */
+	headless?: boolean
 	/** The fold holds one group of actions (`hasOneGroup`). */
 	sole: boolean
 	workDisclosures?: WorkDisclosureChoices
@@ -461,7 +479,15 @@ function ActivityEntries({
 	const parts = splitActivity(rowEntries(thread, entries))
 	return parts.map((part, index) => {
 		if ('entry' in part)
-			return <Entry key={entryKey(part.entry)} entry={part.entry} thread={thread} quiet />
+			return (
+				<Entry
+					key={entryKey(part.entry)}
+					entry={part.entry}
+					thread={thread}
+					headless={headless}
+					quiet
+				/>
+			)
 		const first = part.run[0]
 		if (!first) return null
 		// One action is just its row; the summary starts at two.
@@ -529,6 +555,32 @@ function hasRunRows(entries: TimelineEntry[], thread: ThreadState): boolean {
 	})
 }
 
+/** The rows a fold shows: a thought that kept no words shows none. */
+function drawnEntries(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry[] {
+	return rowEntries(thread, entries).filter(
+		(entry) => entry.kind !== 'reasoning' || Boolean(thread.reasoning[entry.id]?.text.trim()),
+	)
+}
+
+/**
+ * An action whose own row can stand as the line of its work: not a question or a plan, not a card,
+ * not a subagent or a command left running.
+ */
+function isOrdinaryAction(thread: ThreadState, id: string): boolean {
+	const tool = thread.tools[id]
+	if (!tool || isDecisionTool(tool) || savedSkillOfTool(tool) || scheduleCreatedOfTool(tool))
+		return false
+	const presentation = toolTranscriptPresentation(thread, id)
+	return Boolean(
+		presentation &&
+			!presentation.decision &&
+			presentation.kind !== 'delegate' &&
+			presentation.kind !== 'delegation' &&
+			presentation.kind !== 'workflow' &&
+			presentation.shell?.background !== true,
+	)
+}
+
 /** One run of the model's steps: one line, closed once it is done, with its rows behind it. */
 function TurnActivity({
 	thread,
@@ -593,6 +645,12 @@ function TurnActivity({
 		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live)
 	const took = fold?.took ?? run?.took
 	const added = fold?.added ?? run?.added
+	const removed = fold?.removed ?? run?.removed
+	// The counts in words, for the line's accessible name.
+	const counted = [
+		...(added ? [`${added} ${added === 1 ? 'line' : 'lines'} added`] : []),
+		...(removed ? [`${removed} ${removed === 1 ? 'line' : 'lines'} removed`] : []),
+	]
 	const sentence = fold ? fold.sentence : Boolean(run)
 	// Bad news is said on the line, while the work runs and after it, so it never looks fine while a
 	// command failed. It opens nothing by itself: a first red test run is part of the work.
@@ -642,7 +700,29 @@ function TurnActivity({
 		if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
 		else setChosenOpen(open)
 	}
+	const shown = drawnEntries(thread, entries)
+	// The plan drawn in the fold is a second thing in it.
+	const only = shown.length === 1 && (planAt < 0 || planOutside) ? shown[0] : undefined
+	const loneThought = only?.kind === 'reasoning'
+	// One action and nothing else, in a reply that ended well: its row says what the line would say
+	// and opens at once, so no line is drawn over it. A line that shows the time stays.
+	const loneAction =
+		only?.kind === 'tool' &&
+		!live &&
+		!fold?.duration &&
+		turnCompleted(thread, turn) &&
+		isOrdinaryAction(thread, only.id)
+			? only
+			: undefined
+	const lineTime = savedDuration
+		? 'How long this work took'
+		: live
+			? undefined
+			: [timeDescription(savedTime), took ? `Took ${took}` : undefined]
+					.filter(Boolean)
+					.join('. ') || undefined
 	const rows = {
+		headless: loneThought,
 		thread,
 		turn,
 		// A run the model has written after takes no more actions, though its turn still works.
@@ -678,6 +758,36 @@ function TurnActivity({
 				<RedirectNotes thread={thread} entries={entries} />
 			</>
 		)
+	if (loneAction)
+		return (
+			<>
+				{planBox}
+				<div
+					className="turn-activity turn-activity-lone"
+					data-activity-turn={turn}
+					title={lineTime}
+				>
+					<div className="activity-block">
+						<div
+							className="tool-list"
+							data-timeline-turn={loneAction.turn}
+							data-transcript-entry-key={transcriptEntryKey(loneAction)}
+						>
+							{/* It keeps the line's saved choice, so a work line a person opened stays open. */}
+							<ToolTranscriptRow
+								thread={thread}
+								id={loneAction.id}
+								lineTitle={lineTime}
+								open={blockOpen}
+								onOpenChange={setBlockOpen}
+								quiet
+							/>
+						</div>
+					</div>
+				</div>
+				<RedirectNotes thread={thread} entries={entries} />
+			</>
+		)
 	return (
 		<>
 			{planBox}
@@ -694,18 +804,11 @@ function TurnActivity({
 					className="activity-trigger"
 					aria-label={[
 						elapsed ? `${label} for ${elapsed}` : took ? `${label} · ${took}` : label,
+						...counted,
 						...(run?.outcome ? [run.outcome] : []),
 						...flags.map((flag) => flag.text),
 					].join('. ')}
-					title={
-						savedDuration
-							? 'How long this work took'
-							: live
-								? undefined
-								: [timeDescription(savedTime), took ? `Took ${took}` : undefined]
-										.filter(Boolean)
-										.join('. ') || undefined
-					}
+					title={lineTime}
 					data-duration-source={savedDuration ? 'recorded-runtime' : undefined}
 					data-live={liveLine ? '' : undefined}
 					data-sentence={sentence ? '' : undefined}
@@ -728,9 +831,18 @@ function TurnActivity({
 								· {fold.duration}
 							</span>
 						)}
-						{added ? (
-							<span className="turn-activity-added" data-tone="added">
-								+{added}
+						{added || removed ? (
+							<span className="turn-activity-counts">
+								{added ? (
+									<span className="turn-activity-added" data-tone="added">
+										+{added}
+									</span>
+								) : null}
+								{removed ? (
+									<span className="turn-activity-removed" data-tone="removed">
+										−{removed}
+									</span>
+								) : null}
 							</span>
 						) : null}
 						{run?.outcome && (
@@ -743,7 +855,7 @@ function TurnActivity({
 					<FoldChevron />
 				</CollapsibleTrigger>
 				<CollapsiblePanel keepMounted>
-					<div className="activity-entries">
+					<div className="activity-entries" data-lone-thought={loneThought || undefined}>
 						<div className="activity-block">
 							{planAt < 0 || planOutside ? (
 								<ActivityEntries {...rows} entries={entries} />

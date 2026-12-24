@@ -27,6 +27,7 @@ import {
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
+	toolInputForDisplay,
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -616,6 +617,8 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
+	/** What a connected server's tool was asked, bounded and with secrets hidden. */
+	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
 	asked?: { question: string; header?: string }[]
 	attachments?: Extract<SessionRecord, { type: 'tool_completed' }>['attachments']
@@ -1233,6 +1236,8 @@ function historyWork(
 					record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
 			)
 	let presentationBytes = 0
+	// Counted apart, so the arguments of a call never cost another row its result.
+	let inputBytes = 0
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
 	const receipts: HistoryToolView[] = []
@@ -1314,6 +1319,12 @@ function historyWork(
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
+		let input = toolInputForDisplay(call.name, call.input)
+		if (input) {
+			const size = Buffer.byteLength(JSON.stringify(input))
+			if (inputBytes + size > 64 * 1024) input = undefined
+			else inputBytes += size
+		}
 		const asked =
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
@@ -1326,6 +1337,7 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
+			...(input ? { input } : {}),
 			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }

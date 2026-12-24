@@ -87,7 +87,7 @@ function plainText(children: ReactNode): string {
 	return ''
 }
 
-function MessageLink({ children, href }: { children?: ReactNode; href?: string }) {
+export function MessageLink({ children, href }: { children?: ReactNode; href?: string }) {
 	const [failed, setFailed] = useState(false)
 	const handle = useContext(LinkPreviewContext)
 	const refs = useContext(ResolvedRefsContext)
