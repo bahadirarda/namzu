@@ -3196,14 +3196,27 @@ function AppBody({
 	 * when the session opens and again when another conversation is resumed:
 	 * the run may have been cut short when the person left it.
 	 */
+	const recoveringRef = useRef<Promise<void>>(Promise.resolve())
 	const announceUnfinishedRuns = useCallback((): void => {
 		const source = session?.workflows
 		if (!source) return
 		// The conversation itself, not its id: a switch clears the notices before the id moves.
 		const asked = conversationGenRef.current
-		void source
+		recoveringRef.current = source
 			.recoverUnfinished()
-			.then((notices) => {
+			.then(async (notices) => {
+				// Where the reply is offered too, going on with it tells the model of the agents,
+				// so their line names no other way. Asked of the log: the offer may not be up yet.
+				const sessions = sessionsRef.current
+				const sessionId = scopeRef.current?.sessionId
+				const besideReply =
+					sessions &&
+					sessionId &&
+					notices.some((notice) => notice.lineBesideReply !== undefined) &&
+					(await import('./unfinished-reply.js')
+						.then((m) => m.unfinishedReply(sessions, sessionId))
+						.then((found) => found?.turnId !== undefined)
+						.catch(() => false))
 				if (previousSessionRef.current !== session || appLifetime.signal.aborted) return
 				// Looked up for a conversation that has been left: it is asked again on return.
 				if (conversationGenRef.current !== asked) return
@@ -3212,7 +3225,7 @@ function AppBody({
 					// Already waiting for the model: not named to the person twice.
 					if (wakeLedgerRef.current.workflowIds().includes(key)) continue
 					wakeLedgerRef.current.noteWorkflowEnd(key, notice.text)
-					pushMessage('system', notice.line)
+					pushMessage('system', (besideReply && notice.lineBesideReply) || notice.line)
 				}
 			})
 			.catch(() => undefined)
@@ -5842,7 +5855,8 @@ function AppBody({
 			session?.onSubagentReport?.((report) => {
 				if (
 					previousSessionRef.current !== session ||
-					scopeRef.current?.sessionId !== report.parentSessionId
+					scopeRef.current?.sessionId !== report.parentSessionId ||
+					report.parentSessionId === leavingConversationRef.current
 				)
 					return
 				const label = 'Child follow-up ended. Its report is available to the parent.'
@@ -5870,7 +5884,8 @@ function AppBody({
 		return session?.onSubagentMessage?.((message) => {
 			if (
 				previousSessionRef.current !== session ||
-				scopeRef.current?.sessionId !== message.parentSessionId
+				scopeRef.current?.sessionId !== message.parentSessionId ||
+				message.parentSessionId === leavingConversationRef.current
 			) {
 				// A teammate outlives a cleared conversation, and its mail is already marked read: say
 				// so on screen instead of letting the answer vanish. The model of this conversation
@@ -5923,6 +5938,7 @@ function AppBody({
 				if (
 					previousSessionRef.current !== session ||
 					scopeRef.current?.sessionId !== completion.parentSessionId ||
+					completion.parentSessionId === leavingConversationRef.current ||
 					completion.stoppedBy === 'user'
 				)
 					return
@@ -10895,6 +10911,32 @@ function AppBody({
 				// Said once the turn really continues: a scheduled park can still
 				// be left waiting or abandoned above.
 				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
+				// What was cut short, found on opening, is told to the model as a new reply is. A saved
+				// step takes no later news, so the finding of it is waited for.
+				if (!scheduled) {
+					await recoveringRef.current
+					if (!stillHere() || ac.signal.aborted) return true
+				}
+				const cutShort = new Map(
+					scheduled
+						? []
+						: [...wakeLedgerRef.current.snapshot(session).workflows].filter(([id]) =>
+								id.startsWith(ORPHAN_NOTICE_PREFIX),
+							),
+				)
+				const note = [
+					resume?.handoffReason
+						? handoffContinuationNote(
+								resume.handoffReason,
+								undefined,
+								undefined,
+								resume.operatorNote,
+							)
+						: undefined,
+					describePendingWorkflowNotices(cutShort),
+				]
+					.filter(Boolean)
+					.join('\n\n')
 				for await (const event of session.resumePaused({
 					turnId: active.turnId,
 					signal: ac.signal,
@@ -10918,16 +10960,7 @@ function AppBody({
 								// The screens a new turn asks on: with none, the kernel approves by itself.
 								onPermission: turnAsksRef.current?.permission(stillHere, ac.signal),
 								onQuestion: turnAsksRef.current?.question,
-								...(resume?.handoffReason
-									? {
-											systemNote: handoffContinuationNote(
-												resume.handoffReason,
-												undefined,
-												undefined,
-												resume.operatorNote,
-											),
-										}
-									: {}),
+								...(note ? { systemNote: note } : {}),
 							}),
 				})) {
 					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
@@ -10936,6 +10969,12 @@ function AppBody({
 				if (stillHere()) {
 					flushStream(st)
 					if (st.assistantId) finalizeMessage(st.assistantId)
+					// Paused again: nothing but the person may close it, as after any reply.
+					if (st.queuePauseOutcome === 'paused') setQueuePause({ outcome: 'paused' })
+					if (st.completed && cutShort.size > 0) {
+						for (const id of cutShort.keys()) wakeLedgerRef.current.dropWorkflow(id)
+						markOrphanNoticesDelivered([...cutShort.keys()])
+					}
 				}
 				// The resumed segment was appended to the log; the fold is the context
 				// the next prompt continues from.
@@ -10978,9 +11017,11 @@ function AppBody({
 			finalizeMessage,
 			flushStream,
 			handleAutoModeLimit,
+			markOrphanNoticesDelivered,
 			pushMessage,
 			session,
 			setHandoffPark,
+			setQueuePause,
 			state,
 			pushSystem,
 			takeToolServerSwitches,

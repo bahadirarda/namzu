@@ -77,15 +77,20 @@ async function cutAgent(child: SavedChild, turnId: string): Promise<CutAgent | u
 	}
 }
 
-/** The line the person reads. */
-function personLine(total: number, continuable: number): string {
+/**
+ * The line the person reads. Beside an offer to go on with the reply it tells only what happened:
+ * two lines naming two ways to go on would have the person choose between them.
+ */
+function personLine(total: number, continuable: number, besideReply: boolean): string {
 	const head = `${total} ${total === 1 ? 'agent' : 'agents'} did not finish before the last session ended.`
 	const why = 'had a role of its own or worked in its own checkout'
 	if (continuable === total)
-		return `${head} Say continue to go on with ${total === 1 ? 'it' : 'them'}.`
+		return besideReply ? head : `${head} Say continue to go on with ${total === 1 ? 'it' : 'them'}.`
 	if (continuable === 0)
-		return `${head} ${total === 1 ? `It ${why} and cannot` : 'They cannot'} be continued: ask again if the work is still needed.`
-	return `${head} Say continue to go on with ${continuable} of them; the rest cannot be continued.`
+		return `${head} ${total === 1 ? `It ${why} and cannot` : 'They cannot'} be continued${besideReply ? '.' : ': ask again if the work is still needed.'}`
+	return besideReply
+		? `${head} ${continuable} of them can be continued; the rest cannot.`
+		: `${head} Say continue to go on with ${continuable} of them; the rest cannot be continued.`
 }
 
 function modelText(agents: readonly CutAgent[]): string {
@@ -117,13 +122,15 @@ export async function findCutAgents(scope: SavedChildScope): Promise<readonly Or
 	}
 	if (agents.length === 0) return []
 	const runIds = agents.map((agent) => agent.id)
+	const continuable = agents.filter((agent) => agent.continuable).length
 	return [
 		{
 			runId: runIds[0] as string,
 			runIds,
 			name: 'agents',
 			text: modelText(agents),
-			line: personLine(agents.length, agents.filter((agent) => agent.continuable).length),
+			line: personLine(agents.length, continuable, false),
+			lineBesideReply: personLine(agents.length, continuable, true),
 		},
 	]
 }

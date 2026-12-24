@@ -128,6 +128,8 @@ interface Board {
 	readonly closing: Set<() => void>
 	/** The page's own name for each drawing, by the name the model gave it or one made here. */
 	readonly drawings: Map<string, string>
+	/** The count of changes when each name was last drawn, also while the page has yet to draw it. */
+	readonly asked: Map<string, number>
 	readonly items: Map<string, Item>
 	/** Where each drawing that is not a panel lies, by its name, once the page has said. */
 	readonly things: Map<string, Thing>
@@ -329,6 +331,7 @@ export class LiveBoard {
 		}
 		const name = known ?? `d${board.next++}`
 		if (!known) board.drawings.set(key, name)
+		board.asked.set(key, ++this.revision)
 		// An old drawing makes room only for one that stays: words still arriving may yet be withdrawn.
 		if (added && !arriving(key)) {
 			const staying = [...board.drawings].filter(([other]) => other !== key && !arriving(other))
@@ -477,6 +480,16 @@ export class LiveBoard {
 			return [thing]
 		})
 		this.watch()
+	}
+
+	/** A way to take away later the drawing that has this name now: one drawn again since stays. */
+	standing(key: string): (() => void) | undefined {
+		const board = this.board
+		if (!board?.drawings.has(key)) return
+		const asked = board.asked.get(key)
+		return () => {
+			if (this.board === board && board.asked.get(key) === asked) this.remove(key)
+		}
 	}
 
 	/** Takes one drawing away, such as a label whose command was withdrawn. */
@@ -1112,6 +1125,7 @@ export class LiveBoard {
 			ready,
 			closing,
 			drawings: new Map(),
+			asked: new Map(),
 			items: new Map(),
 			things: new Map(),
 			inkAreas: [],
@@ -1160,7 +1174,8 @@ function closeIn(size: { readonly width: number; readonly height: number }): Rec
 
 /**
  * One board for each display, so that drawing on one leaves what is on the others. A drawing with the
- * name of one on another display takes its place. What names no display is done on every board.
+ * name of one on another display takes its place, once it is shown: until then, and where it cannot
+ * be, the one there stays. What names no display is done on every board.
  */
 export class LiveBoards {
 	private readonly boards = new Map<number, LiveBoard>()
@@ -1180,16 +1195,17 @@ export class LiveBoards {
 		return board
 	}
 
-	draw(...args: Parameters<LiveBoard['draw']>): Promise<boolean> {
+	async draw(...args: Parameters<LiveBoard['draw']>): Promise<boolean> {
 		const [display, drawing, , current, takes] = args
-		if (current?.() === false) return Promise.resolve(false)
+		if (current?.() === false) return false
 		const board = this.on(display)
-		for (const other of this.boards.values()) {
-			if (other === board) continue
-			if (drawing.id !== undefined) other.remove(drawing.id)
-			if (takes !== undefined) other.remove(takes)
-		}
-		return board.draw(...args)
+		const names = [drawing.id, takes].filter((name) => name !== undefined)
+		const replaced = [...this.boards.values()]
+			.filter((other) => other !== board)
+			.flatMap((other) => names.flatMap((name) => other.standing(name) ?? []))
+		const shown = await board.draw(...args)
+		if (shown) for (const remove of replaced) remove()
+		return shown
 	}
 
 	async ink(...args: Parameters<LiveBoard['ink']>): Promise<boolean> {

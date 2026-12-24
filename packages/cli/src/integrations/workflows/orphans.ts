@@ -37,6 +37,8 @@ export interface OrphanNotice {
 	readonly text: string
 	/** The one line the operator sees in the conversation. */
 	readonly line: string
+	/** `line` beside an offer to go on with the reply, which then names the one way on. */
+	readonly lineBesideReply?: string
 }
 
 interface StoredNotice {

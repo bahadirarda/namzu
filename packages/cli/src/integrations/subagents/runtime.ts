@@ -894,8 +894,11 @@ export interface SubagentRuntime {
 	 * nothing is said here. Only with `backgroundByDefault`.
 	 */
 	onBackgroundCompletion(listener: (completion: SubagentCompletion) => void): () => void
-	/** One immutable scheduler context per actual parent turn. */
-	gatewayForTurn(turnId: TurnId): Promise<TaskScheduler>
+	/**
+	 * One immutable scheduler context per actual parent turn. `resumed` says a
+	 * released turn is running again, so an agent ending does not close it.
+	 */
+	gatewayForTurn(turnId: TurnId, options?: { readonly resumed?: boolean }): Promise<TaskScheduler>
 	/** The same inbox the parent query drains after a delegation yields. */
 	completionInboxForTurn(turnId: TurnId): Promise<CompletionInbox>
 	/**
@@ -1286,6 +1289,8 @@ export async function createSubagentRuntime(
 		readonly timeoutMs: number
 		/** Set when the turn ended with background agents still running; they outlive it. */
 		retired: boolean
+		/** The tasks a retired turn is still being waited on for. */
+		readonly watched: Set<TaskId>
 		/** Tell every child of this turn still running to save its work now; resolves when each has the notice. */
 		notifyRunning(message: string): Promise<void>
 		close(): void
@@ -1530,7 +1535,10 @@ export async function createSubagentRuntime(
 		}
 	}
 
-	const gatewayForTurn = async (turnId: TurnId): Promise<TaskScheduler> => {
+	const gatewayForTurn = async (
+		turnId: TurnId,
+		options?: { readonly resumed?: boolean },
+	): Promise<TaskScheduler> => {
 		if (closed) throw new Error('Sub-agent runtime is closed')
 		let pending = parents.get(turnId)
 		if (!pending) {
@@ -1629,6 +1637,7 @@ export async function createSubagentRuntime(
 					startedAt: Math.min(Date.now(), opts.resolveTurnStartedAt?.(turnId) ?? Date.now()),
 					timeoutMs: turnLimits.timeoutMs,
 					retired: false,
+					watched: new Set(),
 					notifyRunning: (message) => gateway.notifyRunning(message),
 					close() {
 						if (released) return
@@ -1656,6 +1665,8 @@ export async function createSubagentRuntime(
 			if (closed || parents.get(turnId) !== pending)
 				throw new Error(`Parent turn ${turnId} was released`)
 			readyParents.set(pending, runtime)
+			// A paused reply that goes on answers for its agents again, until it is released.
+			if (options?.resumed) runtime.retired = false
 			return runtime.gateway
 		} catch (error) {
 			if (parents.get(turnId) === pending) parents.delete(turnId)
@@ -1813,10 +1824,11 @@ export async function createSubagentRuntime(
 		// What finished between the turn's last look and now was never delivered.
 		const unheard = runtime.completionInbox.drain()
 		for (const handle of unheard) reportBackgroundCompletion(turnId, runtime, handle)
-		if (running.length === 0) return false
+		if (running.length === 0 && runtime.watched.size === 0) return false
 		runtime.retired = true
-		let remaining = running.length
-		for (const task of running) {
+		// A reply that went on is already waited on for what it left running before.
+		for (const task of running.filter((candidate) => !runtime.watched.has(candidate.taskId))) {
+			runtime.watched.add(task.taskId)
 			runtime.gateway
 				.waitForTask(task.taskId)
 				.then(
@@ -1824,8 +1836,10 @@ export async function createSubagentRuntime(
 					() => undefined,
 				)
 				.finally(() => {
-					remaining -= 1
-					if (remaining > 0 || parents.get(turnId) === undefined) return
+					runtime.watched.delete(task.taskId)
+					// While the reply goes on, its own release decides.
+					if (!runtime.retired || runtime.watched.size > 0) return
+					if (parents.get(turnId) === undefined) return
 					parents.delete(turnId)
 					runtime.close()
 				})
