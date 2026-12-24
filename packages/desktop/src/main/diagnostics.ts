@@ -222,6 +222,24 @@ const OPERATIONS = new Set([
 	'screenEndError',
 	'screenEndClosed',
 	'screenEndService',
+	// The service's memory of the work, and the context of a session: counts and lengths only.
+	'screenContextBytes',
+	'screenContextOver',
+	'screenContextTrimmed',
+	'screenItemsCarried',
+	'screenLeftUnfinished',
+	'screenMemoryCommitted',
+	'screenMemoryNotRestored',
+	'screenMemoryOffered',
+	'screenMemoryRefused',
+	'screenMemoryRejected',
+	'screenMemoryResumed',
+	'screenSnapshotBytes',
+	'screenTaskStopped',
+	'screenTasksCarried',
+	'screenWentOn',
+	'screenWindow',
+	'screenWindowNew',
 	'screenEventLifecycle',
 	'closeReason.clientClosed',
 	'closeReason.expired',
@@ -335,8 +353,6 @@ const OPERATIONS = new Set([
 	'voiceHangup',
 	'voiceEscape',
 	'voiceEscapeStop',
-	'voiceUnknownTaskFinish',
-	'voiceUnknownTaskDismiss',
 	'voiceUnknownStop',
 	'voiceUnknownConfirm',
 	'voiceUnknownDraw',
@@ -708,16 +724,21 @@ const OPERATIONS = new Set([
 	'namzu/computer/live-input',
 ])
 
-/** `errorCode.<word>` and `errorType.<word>` carry a service's code or type to its own attribute. */
-function serverWord(
-	operation: string,
-): { operation: 'errorCode' | 'errorType'; field: 'code' | 'type'; word: string } | undefined {
-	const match = /^(errorCode|errorType)\.(.*)$/su.exec(operation)
+/** `errorCode.<word>`, `errorType.<word>` and `eventType.<word>` carry a service's code or type to
+ * its own attribute. */
+function serverWord(operation: string):
+	| {
+			operation: 'errorCode' | 'errorType' | 'eventType'
+			field: 'code' | 'type' | 'event'
+			word: string
+	  }
+	| undefined {
+	const match = /^(errorCode|errorType|eventType)\.(.*)$/su.exec(operation)
 	if (!match) return
-	const kind = match[1] as 'errorCode' | 'errorType'
+	const kind = match[1] as 'errorCode' | 'errorType' | 'eventType'
 	return {
 		operation: kind,
-		field: kind === 'errorCode' ? 'code' : 'type',
+		field: kind === 'errorCode' ? 'code' : kind === 'errorType' ? 'type' : 'event',
 		word: serverCodeWord(match[2]),
 	}
 }

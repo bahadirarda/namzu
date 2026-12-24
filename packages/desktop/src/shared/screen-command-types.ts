@@ -2,11 +2,18 @@
 export const SCREEN_TEXT_COMMAND = 'computer.text'
 export const SCREEN_INSPECT_COMMAND = 'computer.inspect'
 
+/** Commands about a task of the service's own memory. Nothing on the screen is done for them. */
+export const TASK_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
+	'computer.task.activate',
+	'computer.task.finish',
+	'computer.task.dismiss',
+])
+
 /** Accepted for their framing only, where native commands do not run. Their body never reaches a tool. */
 export const INERT_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.click',
 	'computer.move',
-	'computer.task.activate',
+	...TASK_SCREEN_COMMANDS,
 	'computer.press',
 ])
 

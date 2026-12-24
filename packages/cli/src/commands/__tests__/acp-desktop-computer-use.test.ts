@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AcpPermissionAsker, generateSessionId, panelTools } from '@namzu/sdk'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import * as panelApps from '../../integrations/computer-use/panel-launch.js'
 import { isScreenVoiceOffer } from '../../integrations/computer-use/screen-voice.js'
@@ -111,8 +111,14 @@ it.each([
 		expect(prompt).toMatch(/Never act on a fragment.*never guess the rest of a sentence/)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
+		expect(prompt).toMatch(
+			/^You are Namzu\. When asked who or what you are, say you are Namzu and do not claim to be any other product\./,
+		)
 		expect(prompt).toContain(
-			'Never issue, finish or correct a previous action alongside its answer',
+			'A question or a remark is not a request to act: answer it and start nothing because of it. It does not end the request under way',
+		)
+		expect(prompt).toContain(
+			'a request already under way stays under way, so go on with it from the current picture',
 		)
 		expect(prompt).toContain('check the updated picture before choosing the next target')
 		expect(prompt).not.toContain('Do not wait for previous effects')
@@ -238,6 +244,7 @@ it('signals only an open screen session with the same subscription account', asy
 		expect(await runtime.computerScreenVoice?.(id, offer)).toEqual({
 			id: 'connection',
 			sdp: 'answer',
+			context: { bytes: expect.any(Number) },
 		})
 		expect(screenVoice.signal).toHaveBeenCalledWith(
 			expect.objectContaining({ accountId: 'account' }),
@@ -2326,4 +2333,107 @@ it('opens the conversation as the live screen session starts, so its first comma
 		vi.unstubAllGlobals()
 		await runtime.close()
 	}
+})
+
+describe("the service's memory of a live session", () => {
+	const offered = (id: string) => ({
+		history: { id, number: 1, resume: false, retention_days: 30, remaining_items: 0 },
+		state_snapshot: {
+			version: 1,
+			revision: 0,
+			next_task_id: 1,
+			tasks: [],
+			files: [],
+			items: [],
+			deferred_tasks: [],
+			deferred_files: [],
+		},
+	})
+	const mine = offered('11111111-1111-4111-8111-111111111111')
+	const empty = offered('22222222-2222-4222-8222-222222222222')
+
+	async function live() {
+		const id = generateSessionId()
+		const runtime = createCliAcpRuntime(
+			{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
+			{
+				probe: vi.fn(async () => ({
+					preferences: { version: 3, providers: [], subagents: { active: [] } },
+					detected: [{ entry: { id: 'codex' }, codex: { accountId: 'account' } }],
+				})),
+				resolveProjectContext: () => ({ config: { computerUse: { enabled: true } } }),
+			} as unknown as AcpRuntimeDependencies,
+			{ computerUse: true },
+		)
+		screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+		screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+		await runtime.computerSession?.(id, 'open')
+		const open = (memory?: object, question?: string, resume?: object) =>
+			runtime.computerScreenVoice?.(
+				id,
+				offer,
+				question,
+				undefined,
+				resume as never,
+				undefined,
+				undefined,
+				memory as never,
+			)
+		return { open }
+	}
+	const sentMemory = (call: number) => screenVoice.signal.mock.calls[call]?.[5]?.memory
+
+	it('offers what the app keeps of its own sign-in, and the empty one for another', async () => {
+		const { open } = await live()
+		const first = await open({ offer: mine, fresh: empty })
+		expect(first).toMatchObject({ memory: 'offered', owner: expect.any(String) })
+		if (!first || first.refused) throw new Error('Expected a session.')
+		expect(first.context?.bytes).toBeGreaterThan(1000)
+		expect(sentMemory(0)).toEqual(mine)
+		const owner = first.owner
+		expect(await open({ owner, offer: mine, fresh: empty })).toMatchObject({ memory: 'offered' })
+		expect(await open({ owner: 'someone', offer: mine, fresh: empty })).toMatchObject({
+			memory: 'fresh',
+			owner,
+		})
+		expect(sentMemory(2)).toEqual(empty)
+		// An app that offers nothing is told nothing of it.
+		expect(await open()).not.toHaveProperty('memory')
+		expect(sentMemory(3)).toBeUndefined()
+	})
+
+	it('hands nothing of a lost session to another sign-in', async () => {
+		const { open } = await live()
+		const resume = { request: 'Send the private note.', done: [], unsure: [], unfinished: true }
+		const sent = (call: number) => screenVoice.signal.mock.calls[call]
+		await open({ offer: mine, fresh: empty }, undefined, resume)
+		expect(sent(0)?.[3]).toContain('Send the private note.')
+		expect(sent(0)?.[4]).toContain('unfinished tasks')
+		await open({ owner: 'someone', offer: mine, fresh: empty }, undefined, resume)
+		expect(sent(1)?.[3]).not.toContain('Send the private note.')
+		expect(sent(1)?.[4]).toBeUndefined()
+	})
+
+	it('asks again without it where the service takes no history', async () => {
+		const { open } = await live()
+		screenVoice.signal.mockRejectedValueOnce(
+			Object.assign(new Error('unavailable'), { status: 400, unsupportedHistory: true }),
+		)
+		expect(await open({ offer: mine, fresh: empty })).toMatchObject({
+			id: 'connection',
+			memory: 'unsupported',
+		})
+		expect(screenVoice.signal).toHaveBeenCalledTimes(2)
+		expect(sentMemory(1)).toBeUndefined()
+	})
+
+	it('offers none with a typed question', async () => {
+		const { open } = await live()
+		expect(await open({ offer: mine, fresh: empty }, 'What is visible?')).toEqual({
+			id: 'connection',
+			sdp: 'answer',
+		})
+		expect(sentMemory(0)).toBeUndefined()
+		expect(screenVoice.signal.mock.calls[0]?.[3]).toMatch(/^You are Namzu\./)
+	})
 })

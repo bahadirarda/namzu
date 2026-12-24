@@ -355,11 +355,13 @@ export class ControlBarVoiceController {
 
 	private async finishMuted(run: CaptureRun): Promise<void> {
 		run.rest = undefined
+		const { generation } = run
 		// The host alone knows of typing and clicks that are still going out.
 		const rested = (await this.api.voiceAtRest?.().catch(() => false)) ?? true
 		// Unmuted, ended or stirred while it answered.
 		if (this.current !== run || !run.muted || !this.idle || run.rest !== undefined) return
-		if (!rested) return this.rest(run)
+		// An answer about a session that was lost since says nothing of the one that takes over.
+		if (!rested || run.generation !== generation) return this.rest(run)
 		this.end('endDone')
 	}
 
@@ -467,9 +469,12 @@ export class ControlBarVoiceController {
 			if (!message || message === 'Voice input stopped.') this.end('endHostStop')
 			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
-		const unsubscribeLost = this.api.onScreenVoiceLost?.(() => {
-			if (this.current) this.lose(this.current)
+		const unsubscribeLost = this.api.onScreenVoiceLost?.((startOver) => {
+			if (this.current) this.lose(this.current, startOver === true)
 		})
+		const unsubscribeMemory = this.api.onScreenMemory?.((reply) =>
+			this.current?.peer?.memoryReply(reply),
+		)
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
 			if (!run?.peer || !run.listening || run.shareScreen) return
@@ -497,6 +502,7 @@ export class ControlBarVoiceController {
 			unsubscribeProgress?.()
 			unsubscribeText?.()
 			unsubscribeLost?.()
+			unsubscribeMemory?.()
 			unsubscribe()
 			this.cancel()
 		}
@@ -821,9 +827,9 @@ export class ControlBarVoiceController {
 
 	/** The connection of a live session was lost. The microphone, and a shared display, stay as the
 	 * person chose them, nothing is sent from them, and a new session is opened after a wait. */
-	private lose(run: CaptureRun): void {
+	private lose(run: CaptureRun, startOver = false): void {
 		if (run !== this.current || !run.signal || run.waiting) return
-		if (!run.established && !run.attempts) {
+		if (!startOver && !run.established && !run.attempts) {
 			this.fail(run, messages.planTransport)
 			return
 		}
@@ -1610,6 +1616,8 @@ export class ControlBarVoiceController {
 			// Chosen anew while it opened.
 			if (microphone !== this.callbacks.microphone) this.followMicrophone()
 		} catch (error) {
+			// A first connection given up for a successor fails as it is closed: the successor goes on.
+			if (run.generation) return
 			this.fail(
 				run,
 				plan

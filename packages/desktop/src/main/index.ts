@@ -3806,7 +3806,8 @@ function register(): void {
 		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		microphone: () => settingsStore.get().microphone || undefined,
-		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
+		screenIssue: (operation, measure) =>
+			diagnostics.record('screen_voice_rejected', { operation, ...measure }),
 		voiceHealth: (operation, detail) => {
 			if (!app.isPackaged && process.env.NAMZU_VOICE_CHECK === '1')
 				diagnostics.record('screen_voice_check', { operation, ...detail })

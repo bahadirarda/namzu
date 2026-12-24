@@ -5,6 +5,7 @@ import {
 	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenInspection,
+	type ScreenMemoryReply,
 	planAllowanceMessage,
 	refusalReset,
 } from '../shared/control-bar-voice.js'
@@ -15,6 +16,7 @@ import {
 	SCREEN_TERMINAL_EVENTS,
 	type ScreenErrorInput,
 	type ScreenInputKind,
+	TASK_SCREEN_COMMANDS,
 	unsupportedScreenCommand,
 } from '../shared/screen-command-types.js'
 import { heldPictures } from './screen-denied-gate.js'
@@ -480,6 +482,8 @@ export class PlanVoicePeer {
 	/** Inspect requests still waiting for their sharp picture. */
 	private readonly inspecting = new Set<string>()
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
+	/** The commands about a task of the service's memory. */
+	private readonly taskReceipts = new Set<string>()
 	private clickReceipts?: Map<string, 'pending' | 'retired'>
 	/** The receipts above that belong to a keyboard, wheel or timing command. */
 	private nativeReceipts?: Set<string>
@@ -1865,13 +1869,16 @@ export class PlanVoicePeer {
 			// gets no second. Ids are kept for the whole session.
 			if (receipts.has(id)) continue
 			const known = command.type.startsWith('computer.') && !unsupportedScreenCommand(command.type)
+			// A command about a task of the service's memory is answered with or without a picture.
+			const task = TASK_SCREEN_COMMANDS.has(command.type)
+			if (task) this.taskReceipts.add(id)
 			// Where native commands run, a move is answered too.
 			const native =
 				NATIVE_SCREEN_COMMANDS.has(command.type) ||
 				(command.type === 'computer.move' && this.nativeReceipts !== undefined)
 			if (known) this.admitted.add(id)
 			// One that comes before the session is ready is still answered, as skipped or interrupted.
-			const eligible = known && this.connectedScreen()
+			const eligible = known && (task || this.connectedScreen())
 			receipts.set(id, eligible ? 'pending' : 'retired')
 			if (eligible && native) this.nativeReceipts?.add(id)
 			this.answerEarly(id)
@@ -2085,6 +2092,25 @@ export class PlanVoicePeer {
 		this.sendResult(native || byPerson ? result : { sessionId, commandId, status }, native)
 	}
 
+	/** The answer to an update of the service's own memory, which it may send before the session is
+	 * ready. Best effort: an update that gets no answer is sent again, and answered the same way. */
+	memoryReply(reply: ScreenMemoryReply): void {
+		const channel = this.channel
+		if (
+			!reply ||
+			// Before the session says it is ready, its id is not yet known here.
+			(this.screenSession !== undefined && reply.sessionId !== this.screenSession) ||
+			this.closed ||
+			channel?.readyState !== 'open'
+		)
+			return
+		try {
+			channel.send(JSON.stringify(reply.answer))
+		} catch {
+			this.lost()
+		}
+	}
+
 	/** Tells the live model that the person used the computer, in the service's shape. The host sends it once
 	 * for each stretch of use. */
 	inputNotice(notice: ScreenInputNotice): void {
@@ -2122,8 +2148,12 @@ export class PlanVoicePeer {
 	 * gap or a muted track never holds it back: only a peer or channel that is gone does. The ordered
 	 * channel holds it over a short disconnect. */
 	private sendResult(result: ScreenClickResult, native: boolean) {
-		// Before the session is ready, only that a command did not run can be told.
-		const unrun = result.status === 'skipped' || result.status === 'interrupted'
+		// Before the session is ready, only that a command did not run can be told, and what became of
+		// one about a task, which needs no picture.
+		const unrun =
+			result.status === 'skipped' ||
+			result.status === 'interrupted' ||
+			this.taskReceipts.has(result.commandId)
 		if ((!this.ready && !unrun) || this.closed || this.screenOnly) return
 		if (this.channel?.readyState !== 'open') return
 		if (this.screen?.getTracks()[0]?.readyState === 'ended') return

@@ -79,6 +79,11 @@ export function composeIdentity(
 
 export const NAMZU_IDENTITY = composeIdentity(() => true)
 
+/** The head of every live voice or screen text: who the agent is when somebody asks. */
+export function liveIdentity(agentName = 'Namzu'): string {
+	return `You are ${agentName}. When asked who or what you are, say you are ${agentName} and do not claim to be any other product. If asked which model works underneath, say truthfully which one if you know it, and say that you do not know if you do not.`
+}
+
 /** The identity text with every tool offered, for a host of the given name. */
 export function namzuIdentity(hostName?: string): string {
 	return composeIdentity(() => true, hostName)

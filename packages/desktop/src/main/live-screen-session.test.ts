@@ -50,6 +50,18 @@ describe('live turn ownership', () => {
 		expiresAt: Date.now() + 3000,
 		current: () => true,
 	})
+	it('ends a running task only where the command that started it is taken back', async () => {
+		const { live } = fixture()
+		expect(live.submit('First', false, selection('a'))).toBe(true)
+		expect(live.submit('Second', false, selection('b'))).toBe(true)
+		await Promise.resolve()
+		expect(live.takeBack(['other'])).toBe(false)
+		expect(live.working).toBe(true)
+		// The queued one never starts; the running one stays.
+		expect(live.takeBack(['b'])).toBe(false)
+		expect(live.working).toBe(true)
+		expect(live.takeBack(['a'])).toBe(true)
+	})
 	it('records one private outcome per owned receipt without exposing task or application data', async () => {
 		const { live, host, finish } = fixture(true)
 		host.outcome.mockImplementation(() => {
@@ -823,9 +835,12 @@ describe('live turn ownership', () => {
 			async (outcome, status) => {
 				const { live, host, finish } = fixture()
 				// A draft's press of its field went out before the task that types into it.
-				expect(live.submit('Open Notes.', false, undefined, { ...command, inputSent: true })).toBe(
-					true,
-				)
+				expect(
+					live.submit('Open Notes.', false, undefined, {
+						...command,
+						inputSent: true,
+					}),
+				).toBe(true)
 				await finish(outcome)
 				// Failed would say nothing of the command ran, and nothing of the flag reaches the answer.
 				expect(answers(host)).toEqual([
@@ -884,7 +899,10 @@ describe('live turn ownership', () => {
 			async (when, outcome) => {
 				const { live, host, finish } = fixture()
 				live.submit('Open Notes.', false, undefined, command)
-				live.submit('Open Maps.', false, undefined, { ...command, commandId: 'waiting' })
+				live.submit('Open Maps.', false, undefined, {
+					...command,
+					commandId: 'waiting',
+				})
 				const ended = finish(outcome)
 				// At once, what waited is still in its slot; a turn later it has been given up.
 				if (when !== 'at once') await ended
@@ -906,9 +924,12 @@ describe('live turn ownership', () => {
 		it('answers a queued task with its own result after the one before it', async () => {
 			const { live, host, finish } = fixture()
 			live.submit('Open Notes.', false, undefined, command)
-			expect(live.submit('Open Maps.', false, undefined, { ...command, commandId: 'text-2' })).toBe(
-				true,
-			)
+			expect(
+				live.submit('Open Maps.', false, undefined, {
+					...command,
+					commandId: 'text-2',
+				}),
+			).toBe(true)
 			await finish('reported')
 			await Promise.resolve()
 			expect(host.run).toHaveBeenLastCalledWith('Open Maps.')

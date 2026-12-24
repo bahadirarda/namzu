@@ -10,6 +10,7 @@ import {
 	SCREEN_INSPECT_COMMAND,
 	SCREEN_LIFECYCLE_EVENTS,
 	SCREEN_TEXT_COMMAND,
+	TASK_SCREEN_COMMANDS,
 	droppableScreenCommand,
 	screenErrorInput,
 	serverCodeWord,
@@ -112,6 +113,8 @@ export type ScreenProtocolIssue =
 	| 'screenTextTooLong'
 	/** What a command refused for its picture asked for. */
 	| `intent${'Draft' | 'Task' | 'Point' | 'Mark' | 'Route'}`
+	/** An event type this host does not act on, as a plain code word; once for each in a session. */
+	| `eventType.${string}`
 	/** What the service sent that can end a session, before anything is decided about it. */
 	| 'screenEndError'
 	| 'screenEndClosed'
@@ -154,6 +157,51 @@ const FATAL_ERRORS: ReadonlySet<string> = new Set([
 	'history_checkpoint_failed',
 	'task_state_conflict',
 ])
+
+/** Errors about the history the service holds for this computer. Where one was offered, another session
+ * with a new history goes on with the work. */
+const HISTORY_ERRORS: ReadonlySet<string> = new Set([
+	'state_resync_required',
+	'history_unavailable',
+	'history_store_unavailable',
+	'history_writer_fenced',
+	'history_checkpoint_failed',
+	'history_already_started',
+])
+
+/** What the service can ask of the history this computer keeps. Neither is answered here: no picture
+ * or audio is kept, and no older item is held back from what is offered. */
+const MEMORY_REQUESTS: ReadonlySet<string> = new Set([
+	'memory.history.request',
+	'memory.attachment.request',
+])
+
+/** The most event types that are told apart in one session. */
+const MOST_NOTED_EVENTS = 16
+
+/** A service that takes no history in its session request says so with one of these. */
+const UNSUPPORTED_HISTORY: ReadonlySet<unknown> = new Set([
+	'Unsupported field in session.history.',
+	'Unsupported field in session.state_snapshot.',
+])
+
+/** `lost`: another session with a new history goes on. `unsupported`: one without history does. */
+export type HistoryFailure = 'lost' | 'unsupported'
+
+function historyFailure(event: Record<string, unknown>): HistoryFailure | undefined {
+	const error = event.error
+	if (event.type !== 'error' || !record(error) || typeof error.code !== 'string') return
+	if (HISTORY_ERRORS.has(error.code)) return 'lost'
+	if (error.code === 'invalid_session' && UNSUPPORTED_HISTORY.has(error.message))
+		return 'unsupported'
+}
+
+/** The longest a memory update is, as text: the peer takes no more. */
+const MAX_MEMORY_EVENT_LENGTH = 1024 * 1024
+
+function memoryUpdate(event: Record<string, unknown> | undefined): boolean {
+	return event?.type === 'memory.update'
+}
 
 /** An error that another session would only meet again. */
 function refusal(event: Record<string, unknown>): boolean {
@@ -234,8 +282,6 @@ export interface NativeRun {
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
 export type UnknownCommandName =
-	| 'voiceUnknownTaskFinish'
-	| 'voiceUnknownTaskDismiss'
 	| 'voiceUnknownStop'
 	| 'voiceUnknownConfirm'
 	| 'voiceUnknownDraw'
@@ -251,8 +297,6 @@ const UNDRAWN_COMMANDS: ReadonlySet<unknown> = new Set([
 ])
 
 export function unknownCommandName(type: unknown): UnknownCommandName {
-	if (type === 'computer.task.finish') return 'voiceUnknownTaskFinish'
-	if (type === 'computer.task.dismiss') return 'voiceUnknownTaskDismiss'
 	if (type === 'computer.stop') return 'voiceUnknownStop'
 	if (typeof type === 'string' && type.startsWith('computer.confirm')) return 'voiceUnknownConfirm'
 	if (UNDRAWN_COMMANDS.has(type)) return 'voiceUnknownDraw'
@@ -317,7 +361,17 @@ interface ScreenVoiceEventsOptions {
 	/** The service refused the open typed question, named by its event id, as too large. True when it
 	 * was the open question, which then ends on its own. */
 	readonly questionTooLarge?: (eventId: string) => boolean
-	readonly interrupted?: () => void
+	/** What runs is interrupted. With `takenBack`, the service took those commands back: only what was
+	 * planned ends, and a task that runs goes on unless one of them started it. */
+	readonly interrupted?: (takenBack?: readonly string[]) => void
+	/** Present where a history was offered to the session: `memory.update` events go here, also before
+	 * the session is ready, and an error about the history can be gone on from. */
+	readonly memory?: (event: Record<string, unknown>) => void
+	/** False when the `session.created` did not restore what was offered. */
+	readonly created?: (event: Record<string, unknown>) => boolean
+	/** A command about a task of the service's own memory: nothing on the screen is done for it, and it
+	 * has its own answer. */
+	readonly task?: (commandId: string, taskId: unknown, type: string) => void
 	readonly questionPending?: () => boolean
 	/** `resetsAt`: when a used-up allowance comes back, in ms, where the service said so. */
 	readonly failed: (reason: ScreenVoiceFailure, resetsAt?: number) => void
@@ -549,6 +603,11 @@ function isStop(body: unknown): boolean {
 	return typeof body === 'string' && parseLiveIntent(body)?.kind === 'stop'
 }
 
+function takeBack(batch: CommandBatch, id: string) {
+	batch.takenBack ??= []
+	batch.takenBack.push(id)
+}
+
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	atomicInspect: boolean
@@ -558,7 +617,8 @@ interface CommandBatch {
 	inert: boolean
 	recovered?: Extract<ScreenProtocolIssue, `screenDropped${string}`>
 	unrecognized?: ScreenIntentIssue
-	cancelled?: boolean
+	/** The commands of this packet the service took back. */
+	takenBack?: string[]
 	expired: number
 	results: { id: string; value: LiveIntent; clickId?: string }[]
 	natives: NativeReady[]
@@ -593,6 +653,12 @@ export class ScreenVoiceEvents {
 	/** What the service's own words say about a new session after this one: `again` when it only
 	 * expired or was closed by the server, `never` when it refused or was ended on purpose. */
 	outcome?: 'again' | 'never'
+	/** Set when the session ends for its history. */
+	history?: HistoryFailure
+	/** The event types not acted on that were already noted. */
+	private readonly noted = new Set<string>()
+	/** The service asked something of the history before the session was ready. */
+	private askedMemory = false
 	private nextBatch = 1
 	/** Every command id of the session, for as long as it lasts: none is ever run twice. `unknown` is a
 	 * command this host does not know, still streaming; `inspect` one the renderer answers; `answered`
@@ -605,6 +671,8 @@ export class ScreenVoiceEvents {
 		| 'droppedTask'
 		| 'unknown'
 		| 'inspect'
+		/** A task command that is still coming. */
+		| 'task'
 		| ExpiredCommand
 	>()
 	private active?: ActiveCommand
@@ -1261,7 +1329,10 @@ export class ScreenVoiceEvents {
 				const state = this.seen.get(id)
 				if (
 					ended.has(id) ||
-					(typeof state === 'string' && state !== 'unknown' && id !== this.active?.id)
+					(typeof state === 'string' &&
+						state !== 'unknown' &&
+						state !== 'task' &&
+						id !== this.active?.id)
 				)
 					return false
 			}
@@ -1279,7 +1350,7 @@ export class ScreenVoiceEvents {
 	private cancelledOther(id: unknown): boolean {
 		if (typeof id !== 'string' || id === this.active?.id || this.pendingPointerId(id)) return false
 		const state = this.seen.get(id)
-		if (state === undefined || state === 'unknown') {
+		if (state === undefined || state === 'unknown' || state === 'task') {
 			this.seen.set(id, 'reserved')
 			return true
 		}
@@ -1327,8 +1398,11 @@ export class ScreenVoiceEvents {
 			this.expirePartial()
 			if (!this.isReady()) return
 		}
-		if (typeof raw === 'string' && raw.length > MAX_EVENT_LENGTH) return this.fail('limit')
+		// The service's memory updates are longer than any command of ours may be.
+		const long = typeof raw === 'string' && raw.length > MAX_EVENT_LENGTH
+		if (long && raw.length > MAX_MEMORY_EVENT_LENGTH) return this.fail('limit')
 		const event = decode(raw)
+		if (long && !memoryUpdate(event)) return this.fail('limit')
 		if (!event || typeof event.type !== 'string') {
 			if (this.phase === 'opening') return this.fail('handshake')
 			return this.protocol('screenEnvelope')
@@ -1341,6 +1415,15 @@ export class ScreenVoiceEvents {
 			this.diagnose('screenEndError')
 			this.diagnoseError(event)
 		} else if (SCREEN_LIFECYCLE_EVENTS.has(event.type)) this.diagnose('screenEventLifecycle')
+		// The service commits its memory whenever it likes, also before the session is ready.
+		if (memoryUpdate(event)) return this.options.memory?.(event)
+		const lost = this.options.memory ? historyFailure(event) : undefined
+		if (lost) return this.historyLost(lost)
+		// Asked before the session is ready, it does not end it.
+		if (this.options.memory && this.phase === 'opening' && MEMORY_REQUESTS.has(event.type)) {
+			this.askedMemory = true
+			return this.noteUnknownEvent(event.type)
+		}
 		if (
 			endedBeforeReady.has(event.type) &&
 			(this.phase === 'opening' || !this.options.interrupted)
@@ -1374,6 +1457,7 @@ export class ScreenVoiceEvents {
 			) {
 				return this.fail('handshake')
 			}
+			if (this.options.created && !this.options.created(event)) return this.historyLost('lost')
 			this.phase = 'ready'
 			const computer = event.session.computer
 			this.inspectAvailable = record(computer) && computer.inspect === true
@@ -1402,6 +1486,8 @@ export class ScreenVoiceEvents {
 			// One that names another command than the one streaming stops only what still has to run.
 			if (event.type === 'computer.command.cancelled' && this.cancelledOther(event.command_id))
 				return 'late-answer' as const
+			const named = event.type === 'computer.command.cancelled' ? event.command_id : undefined
+			const takenBack = typeof named === 'string' ? named : this.active?.id
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.nativeFloor = this.pictureFloor
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
@@ -1417,8 +1503,10 @@ export class ScreenVoiceEvents {
 				this.markInterrupted()
 			}
 			// A NACK is a stop. A command the service takes back is not: only what was planned ends.
-			if (event.type === 'computer.input.nack') this.stopped()
-			this.options.interrupted()
+			if (event.type === 'computer.input.nack') {
+				this.stopped()
+				this.options.interrupted()
+			} else this.options.interrupted(takenBack === undefined ? [] : [takenBack])
 			return
 		}
 
@@ -1455,7 +1543,11 @@ export class ScreenVoiceEvents {
 			else this.fail('safety')
 			return
 		}
-		if (event.type !== 'computer.commands') return
+		if (event.type !== 'computer.commands') {
+			// The title of the work is read by whoever owns the session.
+			if (event.type !== 'computer.label.updated') this.noteUnknownEvent(event.type)
+			return
+		}
 		const seq = event.batch_seq
 		if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1)
 			return this.protocol('screenSequence')
@@ -1479,7 +1571,7 @@ export class ScreenVoiceEvents {
 			run: { broken: false },
 			texts: [],
 		}
-		const fresh = this.freshUpdates(event.updates)
+		const fresh = this.freshUpdates(event.updates).filter((update) => !this.taskUpdate(update))
 		if (!fresh.length) return
 		const updates = this.pointerPrefix(fresh, batch, picture, missingTurn)
 		// A move that only aimed still runs, and is answered.
@@ -1528,11 +1620,11 @@ export class ScreenVoiceEvents {
 				else this.options.result(value)
 			}
 		}
-		if (batch.cancelled) {
+		if (batch.takenBack) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.nativeFloor = this.pictureFloor
 			this.discardActive()
-			this.options.interrupted?.()
+			this.options.interrupted?.(batch.takenBack)
 			// Nothing else of the packet runs either. The renderer drops the one the service cancelled.
 			this.skipTexts(
 				[
@@ -2124,7 +2216,7 @@ export class ScreenVoiceEvents {
 			this.dropPointer('stale_context', id)
 			this.discardActive()
 			if (this.active) this.active.interrupted = true
-			batch.cancelled = true
+			takeBack(batch, id)
 			return
 		}
 		if (update.op === 'cancelled' && this.retireNotice(id)) {
@@ -2146,7 +2238,7 @@ export class ScreenVoiceEvents {
 		if (update.op === 'cancelled' && id !== this.active?.id) {
 			if (this.cancelledOther(id)) return
 			if (!this.options.interrupted) return 'interrupted'
-			batch.cancelled = true
+			takeBack(batch, id)
 			return
 		}
 		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
@@ -2407,7 +2499,7 @@ export class ScreenVoiceEvents {
 					[id],
 					expired
 						? 'stale_context'
-						: command.type === 'computer.task.activate'
+						: TASK_SCREEN_COMMANDS.has(command.type)
 							? 'invalid_command'
 							: 'execution_failed',
 				)
@@ -2433,7 +2525,7 @@ export class ScreenVoiceEvents {
 			if (!this.options.interrupted) return 'interrupted'
 			this.clearActive()
 			this.dropPointer('stale_context', id)
-			batch.cancelled = true
+			takeBack(batch, id)
 			return
 		}
 		if (update.op === 'delta') {
@@ -2524,7 +2616,7 @@ export class ScreenVoiceEvents {
 			this.skipTexts(
 				[id],
 				cutOff(active) ??
-					(active.type === 'computer.task.activate' ? 'invalid_command' : 'execution_failed'),
+					(TASK_SCREEN_COMMANDS.has(active.type) ? 'invalid_command' : 'execution_failed'),
 			)
 			return
 		}
@@ -2769,6 +2861,50 @@ export class ScreenVoiceEvents {
 			this.diagnose('screenEndService')
 			return this.fail('service')
 		}
+	}
+
+	/** The history the session was offered is not one it can go on with. */
+	private historyLost(how: HistoryFailure) {
+		this.history = how
+		this.diagnose('screenEndService')
+		return this.fail('service')
+	}
+
+	/** True when the update was of a task command, which is answered here and changes nothing else: no
+	 * turn, picture or neighbouring command. */
+	private taskUpdate(update: unknown): boolean {
+		if (!this.options.task || !record(update)) return false
+		const { command_id: id, op, command, command_type: type } = update
+		if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id)) return false
+		const state = this.seen.get(id)
+		const named = record(command) && typeof command.type === 'string' ? command.type : undefined
+		if (state === undefined) {
+			if (op === 'begin' && typeof type === 'string' && TASK_SCREEN_COMMANDS.has(type)) {
+				this.seen.set(id, 'task')
+				return true
+			}
+			if (op !== 'ready' || !named || !TASK_SCREEN_COMMANDS.has(named)) return false
+		} else if (state !== 'task' || id === this.active?.id) return false
+		if (op === 'ready') {
+			this.seen.set(id, 'reserved')
+			this.options.task(id, record(command) ? command.task_id : undefined, named ?? '')
+		} else if (op === 'cancelled') this.seen.set(id, 'reserved')
+		return true
+	}
+
+	/** The session never became ready. Where the service waited for an answer about the history, the
+	 * next one goes without it. */
+	stalled() {
+		if (this.askedMemory && this.phase === 'opening') this.history = 'unsupported'
+	}
+
+	private noteUnknownEvent(type: string) {
+		// A name with a number in it can be a new one each time, and the number can say anything.
+		const plain = /[0-9]/u.test(type) ? 'other' : serverCodeWord(type)
+		const word = this.noted.size < MOST_NOTED_EVENTS ? plain : 'other'
+		if (this.noted.has(word)) return
+		this.noted.add(word)
+		this.diagnose(`eventType.${word}`)
 	}
 
 	/** A text command that could not be run as sent. */

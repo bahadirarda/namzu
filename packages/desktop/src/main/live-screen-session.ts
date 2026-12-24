@@ -572,6 +572,20 @@ export class LiveScreenSession {
 		if (next.command) this.never(next.command)
 	}
 
+	/** The service took these commands back. A queued task one of them asked for never starts. True
+	 * when one of them started the task that runs, which then ends with it. */
+	takeBack(commandIds: readonly string[]): boolean {
+		const named = (command: Pick<ScreenClickResult, 'commandId'> | undefined) =>
+			!!command && commandIds.includes(command.commandId)
+		const queued = this.next
+		const clickId = queued?.point?.clickId
+		if (queued && (named(queued.command) || (!!clickId && commandIds.includes(clickId)))) {
+			this.next = undefined
+			this.withdraw(queued)
+		}
+		return this.running && [this.command, this.click, this.path?.command].some(named)
+	}
+
 	/** Its task never started. With an input of the command already out, it is not said to be unrun. */
 	private never(command: TextCommand) {
 		if (command.inputSent) return this.cut(command)

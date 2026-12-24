@@ -61,14 +61,47 @@ async function resetOf(response: Response): Promise<number | undefined> {
 	return Number.isNaN(date) ? undefined : date
 }
 
+/** How a service that takes no history in its session request says so. */
+const UNSUPPORTED_HISTORY: ReadonlySet<unknown> = new Set([
+	'Unsupported field in session.history.',
+	'Unsupported field in session.state_snapshot.',
+])
+
+async function refusesHistory(response: Response): Promise<boolean> {
+	const reader = response.body?.getReader()
+	if (!reader) return false
+	try {
+		const bytes: Uint8Array[] = []
+		let length = 0
+		for (;;) {
+			const part = await reader.read()
+			if (part.done) break
+			length += part.value.length
+			if (length > MAX_REFUSAL_BYTES) return false
+			bytes.push(part.value)
+		}
+		const body: unknown = JSON.parse(Buffer.concat(bytes).toString('utf8'))
+		const error = record(body) && record(body.error) ? body.error : body
+		return (
+			record(error) && error.code === 'invalid_session' && UNSUPPORTED_HISTORY.has(error.message)
+		)
+	} catch {
+		return false
+	} finally {
+		await reader.cancel().catch(() => {})
+	}
+}
+
 async function readAnswer(response: Response) {
 	if (response.status !== 201 || !response.body) {
 		const spent = response.status === 402 || response.status === 429
 		const resetsAt = spent ? await resetOf(response) : undefined
-		if (!spent) await response.body?.cancel().catch(() => {})
+		const unsupported = !spent && response.status === 400 && (await refusesHistory(response))
+		if (!spent && !response.bodyUsed) await response.body?.cancel().catch(() => {})
 		throw Object.assign(new Error('Realtime screen session unavailable'), {
 			status: response.status,
 			...(resetsAt === undefined ? {} : { resetsAt }),
+			...(unsupported ? { unsupportedHistory: true as const } : {}),
 		})
 	}
 	const reader = response.body.getReader()
@@ -146,6 +179,11 @@ export interface ScreenSessionOptions {
 	readonly drawing?: readonly ('ink' | 'annotations.clear')[]
 	/** What this client shows while a command still streams: a label's words as they arrive. */
 	readonly previews?: readonly 'label_text'[]
+	/** What this computer keeps of the service's memory of the work, for it to go on from. */
+	readonly memory?: {
+		readonly history: Readonly<Record<string, unknown>>
+		readonly state_snapshot: Readonly<Record<string, unknown>>
+	}
 }
 
 /** Signaling only. The local peer owns all media and the credential stays here. */
@@ -191,6 +229,9 @@ export async function signalScreenSession(
 			command_extensions: extensions,
 		},
 		context,
+		...(options?.memory
+			? { history: options.memory.history, state_snapshot: options.memory.state_snapshot }
+			: {}),
 		input:
 			brief === undefined
 				? []
