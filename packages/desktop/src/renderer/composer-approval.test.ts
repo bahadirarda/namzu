@@ -213,7 +213,7 @@ it('lists several things a lasting yes would cover, above the button that gives 
 })
 
 it('offers no lasting yes on a request holding a call the agent always asks about', () => {
-	for (const extra of [{ alwaysAsk: true }, { personOnly: true }]) {
+	for (const extra of [{ alwaysAsk: true as const }, { personOnly: true as const }]) {
 		const marked = draw(covered('git commit -m x', extra), undefined, undefined, true)
 		expect(marked).not.toContain('approval-split')
 		// The two ordinary answers are still there.

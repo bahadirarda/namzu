@@ -599,7 +599,7 @@ describe('a saved model whose service is gone', () => {
 		expect(
 			resolveComposerModelChoice({ providers: live, draftChoice: saved, sessionId: 's1' }),
 		).toBe(saved)
-		const nobodys = { ...saved, auto: true }
+		const nobodys = { ...saved, auto: true as const }
 		const resolve = (started: boolean) =>
 			resolveComposerModelChoice({
 				providers: live,

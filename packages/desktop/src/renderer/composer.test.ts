@@ -289,7 +289,7 @@ it('keeps restored work readable without admitting queue or turn mutations durin
 	// Files can be sent, so they hold Send's place; Stop stands where nothing can be sent.
 	for (const [shown, label] of [
 		[work, 'Remove notes.txt'],
-		[{ ...work, attachments: [] }, 'Stop reply'],
+		[{ ...work, attachments: [] as typeof work.attachments }, 'Stop reply'],
 	] as const) {
 		expect(button(render({ ...shown, draftDisabled: true }), label)).toMatch(/\bdisabled=/)
 		expect(button(render(shown), label)).not.toMatch(/\bdisabled=/)

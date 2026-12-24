@@ -547,7 +547,12 @@ describe('a failure the engine classified', () => {
 
 	it('says when a used-up allowance resets, and offers no retry before then', () => {
 		const card = describeFailure('rate limited', undefined, {
-			failure: { providerId: 'anthropic', code: 'usage_limit', retryAfterMs: 2 * 3_600_000 },
+			failure: {
+				providerId: 'anthropic',
+				code: 'usage_limit',
+				retryAfterMs: 2 * 3_600_000,
+				retryable: false,
+			},
 			at: noon,
 			now: noon,
 		})
@@ -560,7 +565,7 @@ describe('a failure the engine classified', () => {
 
 	it('asks for the sign-in of the account that failed, not another one', () => {
 		const card = describeFailure('unauthorized', undefined, {
-			failure: { providerId: 'codex', code: 'auth', status: 401 },
+			failure: { providerId: 'codex', code: 'auth', status: 401, retryable: false },
 		})
 		expect(card.text).toContain('didn’t accept your sign-in')
 		expect(card.text).not.toContain('Claude')
@@ -571,7 +576,7 @@ describe('a failure the engine classified', () => {
 	it('offers a retry of a declined request only once another model is chosen', () => {
 		const declined = (switched: boolean) =>
 			describeFailure('blocked', undefined, {
-				failure: { providerId: 'openai', code: 'content_filter' },
+				failure: { providerId: 'openai', code: 'content_filter', retryable: false },
 				switched,
 			})
 		expect(declined(false)).toMatchObject({ kind: 'declined', actions: ['model'] })
