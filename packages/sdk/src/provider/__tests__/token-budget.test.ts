@@ -267,6 +267,27 @@ describe('provider calls use the shared token account', () => {
 		expect(budget.remaining).toBeGreaterThan(900)
 	})
 
+	it('does not count a request that never left the computer as unknown spend', async () => {
+		const budget = SessionTokenBudget.create(1_000, rootScope())
+		const offline = withTokenBudget(
+			// biome-ignore lint/correctness/useYield: it fails before producing anything
+			provider(async function* () {
+				throw Object.assign(new Error('getaddrinfo ENOTFOUND'), {
+					code: 'ENOTFOUND',
+					syscall: 'getaddrinfo',
+				})
+			}),
+			budget,
+		)
+		await expect(collectChatCompletion(offline.chatStream(params))).rejects.toThrow('ENOTFOUND')
+		expect(budget.summary()).toMatchObject({
+			poisoned: false,
+			inFlightRequests: 0,
+			unresolvedRequests: 0,
+		})
+		expect(budget.remaining).toBe(1_000)
+	})
+
 	it('closes a deliberately stopped step with its partial provider and committed usage', async () => {
 		const budget = SessionTokenBudget.create(1_000, rootScope())
 		const caller = new AbortController()

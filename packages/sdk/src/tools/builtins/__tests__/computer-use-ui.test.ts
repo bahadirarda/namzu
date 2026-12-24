@@ -1249,6 +1249,7 @@ describe('computer_use UI tree', () => {
 	it('gives a control the same number in every snapshot', async () => {
 		const stable = (): UiSnapshot => ({
 			windowId: '0x1',
+			app: 'notepad',
 			root: {
 				ref: '',
 				role: 'Window',
@@ -1274,6 +1275,7 @@ describe('computer_use UI tree', () => {
 		const reads: { windowId: string | undefined; options: unknown }[] = []
 		const outline: UiSnapshot = {
 			windowId: '0x1',
+			app: 'notepad',
 			outline: true,
 			total: 2400,
 			root: {
@@ -1293,6 +1295,7 @@ describe('computer_use UI tree', () => {
 		}
 		const region: UiSnapshot = {
 			windowId: '0x1',
+			app: 'notepad',
 			region: true,
 			total: 2400,
 			root: {
@@ -1522,21 +1525,28 @@ describe('computer_use UI tree', () => {
 		expect(result.data).toMatchObject({ uiSnapshot: { truncated: true } })
 	})
 
-	it('says which calls send the screen to the provider', () => {
-		const tool = createComputerUseTool(makeUiHost().host)
+	it('says which calls send the screen to the provider', async () => {
+		const tool = createComputerUseTool(makeUiHost().host, { settleMs: 0 })
 		const captures = (input: unknown) => tool.capturesScreen?.(tool.inputSchema.parse(input))
 		expect(captures({ type: 'screenshot' })).toBe(true)
 		expect(captures({ type: 'ui_snapshot' })).toBe(true)
 		expect(captures({ type: 'list_windows' })).toBe(true)
 		expect(captures({ type: 'zoom', region: { x: 0, y: 0, width: 5, height: 5 } })).toBe(true)
-		// An action returns a screenshot after it; the cursor position does not.
+		// An action returns a screenshot after it; the cursor position does not, except that before
+		// any screenshot it is read off one taken for it.
 		expect(captures({ type: 'ui_act', ref: 'e1', action: 'invoke' })).toBe(true)
+		expect(captures({ type: 'cursor_position' })).toBe(true)
+		await run(tool, { type: 'screenshot' })
 		expect(captures({ type: 'cursor_position' })).toBe(false)
 		const blind = createComputerUseTool(makeUiHost().host, {
 			screenshotAfterActions: false,
+			settleMs: 0,
 		})
-		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(false)
+		// With no picture yet, a key is answered with one; after that it shares nothing.
+		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(true)
 		expect(blind.capturesScreen?.({ type: 'screenshot' })).toBe(true)
+		await run(blind, { type: 'screenshot' })
+		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(false)
 		const unavailable = createComputerUseTool(makeUiHost().host, {
 			unavailableReason: 'no images',
 		})
@@ -1928,6 +1938,20 @@ describe('computer_use advisor', () => {
 			value: 'merhaba',
 		})
 		expect(set.success).toBe(true)
+	})
+
+	it('ui_do acts where the snapshot named its application and no window', async () => {
+		const { host, acts } = makeUiHost({
+			snapshot: (generation) => ({ ...calculator(generation), windowId: undefined }),
+		})
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			advisor: advisor(async () => ranked(['e2', 0.9]), true),
+		})
+		await run(tool, { type: 'ui_snapshot' })
+		const result = await run(tool, { type: 'ui_do', target: 'five', action: 'invoke' })
+		expect(result.success).toBe(true)
+		expect(acts).toHaveLength(1)
 	})
 
 	it('ui_do rides in a batch', async () => {

@@ -43,6 +43,28 @@ describe('evaluateJob', () => {
 		expect(late.nextState.nextFireAt?.toISOString()).toBe('2026-09-24T03:00:00.000Z')
 	})
 
+	it('never comes due for a job that runs only when asked', () => {
+		const d = evaluateJob(
+			input(job({ kind: 'manual' }), '2026-09-01T00:00:00Z', '2026-09-23T10:00:00Z'),
+		)
+		expect(d).toMatchObject({ skip: [] })
+		expect(d.fire).toBeUndefined()
+		expect(d.missed).toBeUndefined()
+		expect(d.jobTransition).toBeUndefined()
+		expect(d.nextState.nextFireAt).toBeUndefined()
+	})
+
+	it('expires a one-shot whose time is already behind it, unless a run is going', () => {
+		const once = job({ kind: 'at', at: '2026-09-21T09:00:00.000Z' })
+		const after = input(once, '2026-09-22T00:00:00Z', '2026-09-23T00:00:00Z')
+		expect(evaluateJob(after).jobTransition).toBe('expired')
+		const going = {
+			...after,
+			state: { ...after.state, activeRun: {} as NonNullable<typeof after.state.activeRun> },
+		}
+		expect(evaluateJob(going).jobTransition).toBeUndefined()
+	})
+
 	it('down six days: one catch-up for the latest and one missed record of five', () => {
 		const d = evaluateJob(
 			input(job(daily), '2026-09-17T04:00:00Z', '2026-09-23T10:00:00Z', {

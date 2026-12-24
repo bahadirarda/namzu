@@ -29,6 +29,8 @@ function fixture() {
 	inbox.expect('owned' as TaskId)
 	inbox.deferDelivery('owned' as TaskId, tracking.promise)
 	const messages: unknown[] = []
+	// How many messages the turn held each time a checkpoint was written.
+	const saved: number[] = []
 	const ctx = {
 		completionInbox: inbox,
 		guard: new GuardCoordinator({ tokenBudget: 100_000, timeoutMs: 20_000 }),
@@ -40,6 +42,12 @@ function fixture() {
 				messages.push(message)
 			},
 		},
+		// A delivered notice is checkpointed; `a-pause-holds-what-the-turn-was-told` reads it back.
+		checkpointMgr: {
+			create: async () => {
+				saved.push(messages.length)
+			},
+		},
 		emitEvent: async () => {},
 		drainPending: function* () {},
 	} as unknown as IterationContext
@@ -48,6 +56,7 @@ function fixture() {
 		inbox,
 		tracking,
 		messages,
+		saved,
 		finish: () =>
 			announce({
 				taskId: 'owned' as TaskId,
@@ -104,6 +113,8 @@ describe('tracking does not extend the outstanding-work settle hold', () => {
 		expect(await held).toBe(true)
 		expect(f.messages).toHaveLength(1)
 		expect(f.inbox.hasPendingWork).toBe(false)
+		// The notice has left its inbox, so a checkpoint written after it holds it.
+		expect(f.saved).toEqual([1])
 	})
 
 	it('delivers inbound steering without waiting again on arrived tracking', async () => {

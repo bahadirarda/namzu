@@ -974,3 +974,12 @@ it('does not attach a failure note to parent cancellation during retrieval', asy
 	await expect(recall({ ...context(), signal: controller.signal })).rejects.toBe(stopped)
 	expect(stopped).not.toHaveProperty('context')
 })
+
+it('searches only after content was lost when asked to, and from then on in the same turn', async () => {
+	const { retrieve, recall } = fixture([candidate()], { onlyAfterLoss: true })
+	const before = context('DELTA tracking code', false)
+	expect(await recall(before)).toBeUndefined()
+	expect(retrieve).not.toHaveBeenCalled()
+	await recall({ ...before, messages: [shedSummary(), ...before.messages] })
+	expect(retrieve).toHaveBeenCalled()
+})

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isLeaseLive } from '../lease.js'
 import { currentPlace, parseTurnHolder, placeOf, turnHolder } from '../turn-holder.js'
 
 describe('a turn holder name', () => {
@@ -92,5 +93,25 @@ describe('the place of a process', () => {
 		const token = placeOf({ hostName: 'ubuntu', machineId: 'c'.repeat(32) })
 		expect(token).not.toContain('ubuntu')
 		expect(token).not.toContain('cccc')
+	})
+})
+
+describe('a lease whose holding process is gone', () => {
+	const other = process.pid + 1
+	const live = (holder: string, exists: boolean) =>
+		isLeaseLive({ holder, expiresAt: 2_000 }, 1_000, () => exists)
+
+	it('is free at once when the turn ran here and no process has its id', () => {
+		expect(live(turnHolder('t', { pid: other }), false)).toBe(false)
+		expect(live(turnHolder('t', { pid: other }), true)).toBe(true)
+	})
+
+	it.each([
+		['another place', turnHolder('t', { pid: other, place: '0123456789ab' })],
+		['no place, written by an older version', `namzu:${other}:t`],
+		['another writer', 'host-that-is-gone'],
+		['this very process', turnHolder('t')],
+	])('lasts its term for a holder of %s', (_name, holder) => {
+		expect(live(holder, false)).toBe(true)
 	})
 })

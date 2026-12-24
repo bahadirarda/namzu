@@ -1262,3 +1262,49 @@ describe('a page that failed to open reads as not loaded', () => {
 		expect(result.error ?? result.output).not.toMatch(/NOT LOADED/)
 	})
 })
+
+describe("a page's console and requests", () => {
+	it('are offered only by a host that keeps them', () => {
+		const enumOf = (host: FakeHost) =>
+			(tools(host).browser.modelInputSchema as { properties: { action: { enum: string[] } } })
+				.properties.action.enum
+		for (const action of ['read_console', 'read_network']) {
+			expect(enumOf(fakeHost())).not.toContain(action)
+			expect(enumOf(fakeHost({ pageLog: true }))).toContain(action)
+		}
+	})
+
+	it('are read with the values of addresses and headers blanked', async () => {
+		const host = fakeHost({ pageLog: true })
+		host.next = {
+			page: host.live,
+			console: [
+				{ level: 'error', text: 'Authorization: Bearer abc123def' },
+				{ level: 'log', text: 'loaded https://shop.example.com/pay?card=4111&ref=x#part' },
+			],
+		}
+		const result = await run(host, 'browser', { action: 'read_console' })
+		expect(result.output).toContain('2 console messages, 1 error.')
+		expect(result.output).toContain('/pay?card=…&ref=…#…')
+		expect(result.output).not.toMatch(/abc123def|4111/)
+		// What the page wrote is inside the envelope.
+		const enveloped = result.output.slice(result.output.indexOf('<namzu-untrusted'))
+		expect(untrustedEnvelopeBody(enveloped)).toContain('[error] Authorization')
+	})
+
+	it('give only the lines containing the query', async () => {
+		const host = fakeHost({ pageLog: true })
+		const request = { method: 'GET', kind: 'fetch' }
+		host.next = {
+			page: host.live,
+			network: [
+				{ ...request, url: 'https://shop.example.com/api/cart', status: 500 },
+				{ ...request, url: 'https://shop.example.com/logo.png', status: 200 },
+			],
+		}
+		const result = await run(host, 'browser', { action: 'read_network', query: 'CART' })
+		expect(result.output).toContain('1 request, 1 failed.')
+		expect(result.output).toContain('500 GET https://shop.example.com/api/cart (fetch)')
+		expect(result.output).not.toContain('logo.png')
+	})
+})

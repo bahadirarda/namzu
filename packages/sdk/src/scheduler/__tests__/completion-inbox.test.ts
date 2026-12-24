@@ -636,6 +636,18 @@ describe('the notification says which task and what it produced', () => {
 		expect(text).toContain('Partial findings remain useful.')
 	})
 
+	it('calls a paused agent paused, and says whether a message continues it', () => {
+		const task = handleFor('tsk_paused', 'Half of the work.')
+		if (!task.result) throw new Error('Expected a task result')
+		task.result.stopReason = 'paused'
+		const shared = formatCompletionNotification([task])
+		expect(shared).toContain('outcome: paused')
+		expect(shared).toContain('a message to this task continues it')
+		expect(
+			formatCompletionNotification([{ ...task, workspace: {} as TaskHandle['workspace'] }]),
+		).toContain('cannot be continued')
+	})
+
 	it('retains visible partial prose when a hard stop produced no final answer', () => {
 		const task = handleFor('tsk_partial', '')
 		if (!task.result) throw new Error('Expected a task result')

@@ -2226,6 +2226,8 @@ interface UiRef {
 	/** The window the snapshot that showed it was of. */
 	readonly windowId: string | undefined
 	readonly observedWindow?: WindowInfo
+	/** The application that snapshot named, kept when it named no window. */
+	readonly named?: Pick<WindowInfo, 'app' | 'bundleName'>
 }
 
 function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
@@ -2535,6 +2537,8 @@ export function createComputerUseTool(
 	const shownRefs = new Map<string, Set<string>>()
 	/** The application each window's latest snapshot named. */
 	const snapshotApps = new Map<string, Pick<WindowInfo, 'app' | 'bundleName'>>()
+	/** The application the latest snapshot named, when it named no window. */
+	let unboundSnapshotApp: Pick<WindowInfo, 'app' | 'bundleName'> | undefined
 	// The last whole-window read of each window, for showing only what changed next time.
 	const uiSnapshotMemory = new Map<
 		string,
@@ -2629,6 +2633,8 @@ export function createComputerUseTool(
 	// (`concurrencySafe: false`), so one variable is enough; every host call below
 	// passes it so an interrupted turn stops waiting for the desktop.
 	let callSignal: AbortSignal | undefined
+	/** The call being served, for a check that can only be made once a step has chosen its control. */
+	let callContext: ToolContext | undefined
 
 	const timing = new AsyncLocalStorage<{
 		callStart: number
@@ -3742,15 +3748,21 @@ export function createComputerUseTool(
 						const chosen = describeUiRef(ref) ?? ref
 						prefix = `chose ${chosen} for ${quotedText(target)} (${Math.round(best.confidence * 100)}% sure)`
 					}
-					const ran = await plan(
-						{
-							type: 'ui_act',
-							ref,
-							action: item.action,
-							...(item.value !== undefined ? { value: item.value } : {}),
-						},
-						undefined,
-					).run(signal)
+					const act = {
+						type: 'ui_act' as const,
+						ref,
+						action: item.action,
+						...(item.value !== undefined ? { value: item.value } : {}),
+					}
+					// With no window to choose in, only the chosen control says what would take this.
+					if (windowId === undefined && callContext) {
+						const nothing = 'This action was not sent.'
+						const refused =
+							(await deniedAppRefusal(act, callContext, nothing)) ??
+							(await appTierRefusal(act, callContext))
+						if (refused) throw new StepFailure(refused)
+					}
+					const ran = await plan(act, undefined).run(signal)
 					return typeof ran === 'string'
 						? `${prefix}: ${ran}`
 						: { ...ran, note: `${prefix}: ${ran.note}` }
@@ -3823,6 +3835,13 @@ export function createComputerUseTool(
 		const id = `u${uiSnapshots}`
 		const refs = new Map<string, UiRef>()
 		const windowId = snapshot.windowId ?? requestedWindowId
+		const named =
+			snapshot.app === undefined
+				? undefined
+				: {
+						app: snapshot.app,
+						...(snapshot.bundleName ? { bundleName: snapshot.bundleName } : {}),
+					}
 		const latest = frames.latest()
 		const frame = latest?.window ? undefined : latest
 		// The bar reads fresh window lists between AX snapshots. A screenshot
@@ -3932,6 +3951,7 @@ export function createComputerUseTool(
 							element,
 							windowId,
 							...(observedWindow ? { observedWindow } : {}),
+							...(windowId === undefined && named ? { named } : {}),
 						})
 					}
 				}
@@ -3951,11 +3971,9 @@ export function createComputerUseTool(
 			}
 		}
 		uiSnapshotWindowId = snapshot.windowId ?? requestedWindowId
-		if (snapshot.app !== undefined && uiSnapshotWindowId !== undefined)
-			snapshotApps.set(windowKey(uiSnapshotWindowId), {
-				app: snapshot.app,
-				...(snapshot.bundleName ? { bundleName: snapshot.bundleName } : {}),
-			})
+		unboundSnapshotApp = uiSnapshotWindowId === undefined ? named : undefined
+		if (named && uiSnapshotWindowId !== undefined)
+			snapshotApps.set(windowKey(uiSnapshotWindowId), named)
 		{
 			const key = windowKey(uiSnapshotWindowId)
 			const now = new Set(refs.keys())
@@ -5496,22 +5514,53 @@ export function createComputerUseTool(
 		if (item.type === 'ui_do') return uiSnapshotWindowId
 		return undefined
 	}
+	/** A window known by nothing but the application a snapshot named for it. */
+	const windowOfNamedApp = (
+		id: string,
+		named: Pick<WindowInfo, 'app' | 'bundleName'>,
+	): WindowInfo => ({
+		id,
+		...named,
+		title: '',
+		pid: 0,
+		bounds: { x: 0, y: 0, width: 0, height: 0 },
+		focused: false,
+		minimized: false,
+	})
 	/** A window the list does not hold, as the snapshot that read it named its application. */
 	const unlistedWindow = (id: string): WindowInfo | undefined => {
 		const named = snapshotApps.get(windowKey(id))
-		return named === undefined
-			? undefined
-			: {
-					id,
-					...named,
-					title: '',
-					pid: 0,
-					bounds: { x: 0, y: 0, width: 0, height: 0 },
-					focused: false,
-					minimized: false,
-				}
+		return named === undefined ? undefined : windowOfNamedApp(id, named)
 	}
-	const windowsKnown = (input: unknown, namedOnly = false): WindowInfo[] => {
+	/** The stand-ins for a browser control whose window no list holds: there is no window to ask about. */
+	const unplacedBrowsers = new WeakSet<WindowInfo>()
+	/**
+	 * A control whose snapshot named its application but no window. A browser is answered for window
+	 * by window, so its control is judged as that browser's listed window: the one in front, or else
+	 * its only one.
+	 */
+	const controlWithoutWindow = (item: Record<string, unknown>): WindowInfo | undefined => {
+		const named =
+			item.type === 'ui_act' && typeof item.ref === 'string'
+				? uiRefs.get(item.ref)?.named
+				: item.type === 'ui_do'
+					? unboundSnapshotApp
+					: undefined
+		if (!named?.app.trim()) return undefined
+		const window = windowOfNamedApp(`snapshot:${named.app}`, named)
+		if (appTier(judgedApp(window)) !== 'view') return window
+		const own = knownWindows.filter(
+			(listed) => !listed.minimized && browserKey(listed.app) === browserKey(named.app),
+		)
+		const listed = own.find((one) => one.focused) ?? (own.length === 1 ? own[0] : undefined)
+		if (listed) return listed
+		unplacedBrowsers.add(window)
+		return window
+	}
+	/** A `ui_do` with no window to choose in: what it works on is known once it has chosen a control. */
+	const choosesLater = (item: Record<string, unknown>): boolean =>
+		item.type === 'ui_do' && uiSnapshots > 0 && boundWindowId(item) === undefined
+	const windowsKnown = (input: unknown, namedOnly = false, judging = false): WindowInfo[] => {
 		const found: WindowInfo[] = []
 		const add = (window: WindowInfo | undefined): void => {
 			if (window && !found.some((seen) => windowKey(seen.id) === windowKey(window.id)))
@@ -5520,6 +5569,8 @@ export function createComputerUseTool(
 		const items = batchActions(input) ?? [input]
 		for (const item of items) {
 			if (!isRecord(item)) continue
+			// Judged when it has chosen: the latest snapshot's application need not be the control's.
+			if (judging && choosesLater(item)) continue
 			if (item.type === 'focus_window_by_title') {
 				if (available.has(item.type)) add(namedWindow(item))
 				continue
@@ -5530,6 +5581,11 @@ export function createComputerUseTool(
 					knownWindows.find((window) => windowKey(window.id) === windowKey(bound)) ??
 						unlistedWindow(bound),
 				)
+				continue
+			}
+			const control = controlWithoutWindow(item)
+			if (control) {
+				add(control)
 				continue
 			}
 			if (readsFrontWindow(item)) {
@@ -5760,7 +5816,7 @@ export function createComputerUseTool(
 			if (!placeable || (stale && (id !== undefined || readsFrontWindow(item))))
 				return `computer_use cannot tell which application that window belongs to, and some applications are off limits. ${nothing}`
 		}
-		const app = windowsKnown(input, readOnly).find((window) => isDenied(window, denied))?.app
+		const app = windowsKnown(input, readOnly, true).find((window) => isDenied(window, denied))?.app
 		if (app === undefined) return undefined
 		return `computer_use does not act in ${applicationName(app)}: the person put it off limits. ${nothing} Use another application, or tell the person you need it and let them change the list.`
 	}
@@ -5772,6 +5828,13 @@ export function createComputerUseTool(
 		const { app, id } = window
 		const name = applicationName(app)
 		const key = browserWindowKey(window)
+		if (unplacedBrowsers.has(window)) {
+			const setting = readBrowserSetting()
+			if (setting === 'act') return undefined
+			return setting === 'look'
+				? `Browser windows is set to Only look, so computer_use only observes ${name} windows. No action ran. The person can change Browser windows in Settings (computerUse.browserWindows) to Ask me, or click there themselves while you guide them from screenshots.`
+				: `Acting in ${name} requires approval for its window, and computer_use cannot tell which window that control is in. No action ran.`
+		}
 		// The browser tool, when it is attached to this very window, does the work there; the
 		// person is not asked for a second route.
 		const attached = await options
@@ -5825,6 +5888,9 @@ export function createComputerUseTool(
 			if (!isRecord(item)) return false
 			if (!TYPING_ACTIONS.has(String(item.type)) && !POINTING_ACTIONS.has(String(item.type)))
 				return false
+			// A browser is answered for by window, so its control without one is matched to a fresh list.
+			const control = controlWithoutWindow(item)
+			if (control && appTier(judgedApp(control)) === 'view') return true
 			const bound = boundWindowId(item)
 			if (bound !== undefined) {
 				if (knownWindows.some((window) => windowKey(window.id) === windowKey(bound))) return false
@@ -5865,12 +5931,15 @@ export function createComputerUseTool(
 				(type === 'ui_act' || type === 'ui_do') &&
 				(item.action === 'set_value' || typeof item.value === 'string')
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
+			if (choosesLater(item)) continue
 			const placed = windowsKnown(withShot(item))
 			// A control is driven only in an application that is known: nothing else says what would take it.
-			if (
-				(type === 'ui_act' || type === 'ui_do') &&
-				(placed.length === 0 || placed.some((window) => !window.app.trim()))
-			)
+			// A ref no snapshot showed, and ui_do before any snapshot, name no control: the step says
+			// so itself and sends nothing.
+			const namesControl =
+				(type === 'ui_act' && uiRefs.has(String(item.ref))) || (type === 'ui_do' && uiSnapshots > 0)
+			const noControl = (type === 'ui_act' || type === 'ui_do') && !namesControl
+			if (namesControl && (placed.length === 0 || placed.some((window) => !window.app.trim())))
 				return 'computer_use cannot tell which application that control belongs to. Nothing was done. Take a new ui_snapshot of the window and try again.'
 			for (const window of placed) {
 				const app = judgedApp(window)
@@ -5890,6 +5959,8 @@ export function createComputerUseTool(
 				)
 					return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue. If focus has since moved to another field, take a fresh ui_snapshot first.`
 				if (tier === 'view') {
+					// Nobody is asked about a browser window for a call that names no control.
+					if (noControl && readBrowserSetting() === 'ask') continue
 					const refused = await checkBrowserWindowAccess(window, context)
 					if (refused) return refused
 					// A granted browser still never gets a secret typed by the tool: the person types it.
@@ -5926,6 +5997,7 @@ export function createComputerUseTool(
 		}
 		host.beginTurn?.(context.turnId)
 		callSignal = context.abortSignal
+		callContext = context
 		if (host.endTurn) {
 			const release = () => void Promise.resolve(host.endTurn?.()).catch(() => undefined)
 			if (context.abortSignal.aborted) release()

@@ -5,7 +5,9 @@ import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
 	appTier,
 	createComputerUseTool,
+	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
+	liveShortcutAllowed,
 	liveWheelAllowed,
 } from '../computer-use.js'
 
@@ -129,7 +131,12 @@ describe('appTier', () => {
 		['Navigator', 'view'],
 		['jetbrains-idea', 'click'],
 		['studio', 'full'],
-		['zen', 'full'],
+		['zen', 'view'],
+		['Dia', 'view'],
+		['Comet', 'view'],
+		['ChatGPT Atlas', 'view'],
+		['Orion', 'view'],
+		['SigmaOS', 'view'],
 		['arc', 'full'],
 		['nova', 'full'],
 		['', 'full'],
@@ -356,5 +363,193 @@ describe('keys and wheel input a live voice session may send', () => {
 		expect(liveWheelAllowed('Terminal')).toBe(true)
 		expect(liveWheelAllowed('Google Chrome', ['Google Chrome'])).toBe(false)
 		expect(liveWheelAllowed('')).toBe(false)
+	})
+})
+
+describe('editors and shortcuts of a live voice session', () => {
+	const ask = { browserWindows: 'ask' as const }
+
+	it('types in an editor only where the caller keeps clear of its terminal', () => {
+		expect(liveEditorMayHoldTerminal('Code')).toBe(true)
+		expect(liveEditorMayHoldTerminal('Xcode')).toBe(false)
+		for (const app of ['Code', 'Xcode'])
+			expect(liveKeyAllowed(app, 'a', { ...ask, terminalChecked: true })).toBe(true)
+		// An editor whose terminal cannot be told from the rest, and a terminal itself.
+		for (const app of ['Zed', 'Terminal'])
+			expect(liveKeyAllowed(app, 'a', { ...ask, terminalChecked: true })).toBe(false)
+	})
+
+	it('keeps a system shortcut from a remote desktop and from a denied app', () => {
+		expect(liveShortcutAllowed('Terminal')).toBe(true)
+		expect(liveShortcutAllowed('AnyDesk')).toBe(false)
+		expect(liveShortcutAllowed('Notes', ['Notes'])).toBe(false)
+	})
+})
+
+describe('what names the application that takes input', () => {
+	it('judges a translated application name by its file name as well', async () => {
+		const { host, touched } = makeHost('Editeur')
+		const translated = { ...windowOf('Editeur'), bundleName: 'Visual Studio Code' }
+		host.listWindows = async () => [translated]
+		host.captureWindow = async () => ({
+			data: png,
+			mimeType: 'image/png',
+			width: 640,
+			height: 400,
+			window: translated,
+			captureId: 'w1',
+		})
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x1' })
+		const result = await run(tool, { type: 'type_text', text: 'hello' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('does not type or press keys there')
+		expect(touched).toEqual([])
+	})
+
+	it('judges a control by the application its snapshot named when it named no window', async () => {
+		// The window in front is one the tool may type in; the control is an editor's.
+		const { host, touched } = makeHost('notepad')
+		host.uiSnapshot = async () => ({
+			app: 'Code',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Editor',
+				children: [{ ref: 'h:0', role: 'Edit', name: 'Body', actions: ['set_value'] }],
+			},
+		})
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot' })
+		const result = await run(tool, { type: 'ui_act', ref: 'e1', action: 'set_value', value: 'x' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('clicks in Code but does not type')
+		expect(touched).toEqual([])
+	})
+
+	/** A snapshot that names its application and no window, holding one named field. */
+	const windowless = (app: string, ref: string, name: string, region = false) => ({
+		app,
+		...(region ? { region: true } : {}),
+		root: {
+			ref: '',
+			role: 'Window',
+			name: app,
+			children: [{ ref, role: 'Edit', name, actions: ['set_value' as const] }],
+		},
+	})
+	const write = { action: 'set_value', value: 'x' }
+
+	it('keeps a browser control that names no window to the browser setting, whatever is in front', async () => {
+		const { host, touched } = makeHost('notepad')
+		host.uiSnapshot = async () => windowless('firefox', 'h:0', 'Search')
+		const advisor = { acts: true, pick: async () => undefined }
+		const read = async (options: Parameters<typeof createComputerUseTool>[1]) => {
+			const tool = createComputerUseTool(host, {
+				settleMs: 0,
+				screenshotAfterActions: false,
+				advisor,
+				...options,
+			})
+			await run(tool, { type: 'ui_snapshot' })
+			return tool
+		}
+
+		const look = await read({})
+		for (const input of [
+			{ type: 'ui_act', ref: 'e1', ...write },
+			{ type: 'ui_do', target: 'Search', ...write },
+		]) {
+			const refused = await run(look, input)
+			expect(refused.error).toContain('only observes Firefox windows')
+		}
+		// Under Ask me the answer is about one window: with none of this browser's listed, nobody is asked.
+		const asked: string[] = []
+		const askBrowserWindow = async ({ windowId }: { windowId?: string }) => {
+			asked.push(String(windowId))
+			return 'deny' as const
+		}
+		const unlisted = await read({ browserWindows: 'ask', askBrowserWindow })
+		const nowhere = await run(unlisted, { type: 'ui_act', ref: 'e1', ...write })
+		expect(nowhere.error).toContain('cannot tell which window that control is in')
+		expect(asked).toEqual([])
+		expect(touched).toEqual([])
+
+		host.listWindows = async () => [
+			windowOf('notepad'),
+			{ ...windowOf('firefox'), id: '0x2', focused: false },
+		]
+		const listed = await read({ browserWindows: 'ask', askBrowserWindow })
+		await run(listed, { type: 'ui_act', ref: 'e1', ...write })
+		expect(asked).toEqual(['0x2'])
+		expect(touched).toEqual([])
+
+		const act = await read({ browserWindows: 'act' })
+		expect((await run(act, { type: 'ui_act', ref: 'e1', ...write })).success).toBe(true)
+		expect(touched).toEqual(['uiAct'])
+	})
+
+	it('judges the control ui_do chose by its own snapshot, not by the latest one', async () => {
+		const { host, touched } = makeHost('notepad')
+		const reads = [
+			windowless('Code', 'h:editor', 'Source'),
+			windowless('notepad', 'h:note', 'Body'),
+			windowless('Code', 'h:editor', 'Source', true),
+			windowless('notepad', 'h:note', 'Body', true),
+		]
+		host.uiSnapshot = async () => reads.shift() as never
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			screenshotAfterActions: false,
+			advisor: { acts: true, pick: async () => undefined },
+		})
+		await run(tool, { type: 'ui_snapshot' })
+		await run(tool, { type: 'ui_snapshot' })
+		// Reading a region again keeps the other application's field among the choices.
+		await run(tool, { type: 'ui_snapshot', root: 'e1' })
+		const note = await run(tool, { type: 'ui_do', target: 'Body', ...write })
+		expect(note.error).toBeUndefined()
+		expect(touched).toEqual(['uiAct'])
+
+		await run(tool, { type: 'ui_snapshot', root: 'e2' })
+		const source = await run(tool, { type: 'ui_do', target: 'Source', ...write })
+		expect(source.error).toContain('clicks in Code but does not type')
+		expect(touched).toEqual(['uiAct'])
+	})
+
+	it('reads the window in front before typing where the backend says it must', async () => {
+		const sent: string[] = []
+		let front = windowOf('WindowsTerminal')
+		const host: ComputerUseHost = {
+			id: 'front-host',
+			capabilities: {
+				displayServer: 'win32',
+				screenshot: true,
+				mouse: true,
+				keyboard: true,
+				cursorPosition: true,
+				clipboard: false,
+				frontWindow: true,
+			},
+			getDisplayGeometry: async () => ({ width: 640, height: 400, scaleFactor: 1 }),
+			execute: async (action) => {
+				sent.push(action.type)
+				return action.type === 'screenshot'
+					? {
+							type: 'screenshot',
+							result: { data: png, mimeType: 'image/png', width: 640, height: 400 },
+						}
+					: { type: 'ok' }
+			},
+			listWindows: async () => [front],
+		}
+		const tool = createComputerUseTool(host, { settleMs: 0, screenshotAfterActions: false })
+		await run(tool, { type: 'screenshot' })
+		const terminal = await run(tool, { type: 'type_text', text: 'ls' })
+		expect(terminal.error).toContain('a terminal is in front')
+		front = windowOf('')
+		const unnamed = await run(tool, { type: 'type_text', text: 'ls' })
+		expect(unnamed.error).toContain('the window in front could not be read')
+		expect(sent).toEqual(['screenshot'])
 	})
 })

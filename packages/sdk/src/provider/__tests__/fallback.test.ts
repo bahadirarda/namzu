@@ -71,6 +71,23 @@ async function drain(stream: AsyncIterable<StreamChunk>): Promise<string> {
 const noSleep = async () => {}
 
 describe('withProviderFallback', () => {
+	it('does not fail over after a member said its reply is finished', async () => {
+		const primary = member('primary', [
+			async function* () {
+				yield { id: 'c', delta: {}, finishReason: 'stop' as const }
+				throw httpError(503)
+			},
+		])
+		const fallback = member('fallback', [
+			async function* () {
+				yield chunk('A second answer.')
+			},
+		])
+		const provider = withProviderFallback([{ provider: primary }, { provider: fallback }])
+		await expect(drain(provider.chatStream(PARAMS))).rejects.toThrow('503')
+		expect(fallback.calls).toBe(0)
+	})
+
 	it('does not fail over after a completed public text snapshot', async () => {
 		const primary = member('primary', [
 			async function* () {

@@ -728,7 +728,7 @@ describe('a pixel click that shows nothing', () => {
 })
 
 describe('an action that closed its window', () => {
-	it('says so, and shows what is left of the screen', async () => {
+	it('says so, and takes no picture of the display instead', async () => {
 		const { host, fixture } = makeHost()
 		const tool = createComputerUseTool(host, { settleMs: 0 })
 		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
@@ -751,7 +751,10 @@ describe('an action that closed its window', () => {
 		expect(result.success).toBe(true)
 		expect(text(result)).toContain('is no longer open: the action closed it')
 		expect(result.data).toHaveProperty('windowClosed', '0x10')
-		expect(result.data).toHaveProperty('screenshot.display.id', 'p')
+		expect(text(result)).toContain('No display screenshot was taken')
+		expect(result.data).not.toHaveProperty('screenshot')
+		expect(fixture.events).not.toContain('display:screenshot')
+		expect(hasImage(result)).toBe(false)
 	})
 })
 
@@ -782,7 +785,8 @@ describe('a window that opened during a batch', () => {
 		})
 		expect(result.success).toBe(false)
 		expect(result.error).toContain('unfocused')
-		expect(lists).toBe(2)
+		// One read to tell which application takes the controls, then one focus check a step.
+		expect(lists).toBe(3)
 		expect(fixture.sent).toEqual(['h:Save'])
 		expect(fixture.events).toEqual(['tree'])
 	})

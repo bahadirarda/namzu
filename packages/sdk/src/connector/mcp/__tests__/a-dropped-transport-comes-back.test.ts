@@ -242,6 +242,22 @@ describe('a transport that drops is reconnected', () => {
 		expect(onReconnected).toHaveBeenCalledTimes(1)
 	})
 
+	it('asks the host again when reading the server after a reconnect failed', async () => {
+		const connect = vi.fn(async () => {})
+		const onReconnected = vi
+			.fn<() => Promise<void>>()
+			.mockRejectedValueOnce(new Error('tools/list failed'))
+			.mockResolvedValue(undefined)
+		const { client, drop } = fakeClient(connect)
+		new MCPReconnectSupervisor(client, { initialDelayMs: 10, onReconnected }).start()
+
+		drop()
+		await vi.advanceTimersByTimeAsync(5_000)
+
+		expect(onReconnected).toHaveBeenCalledTimes(2)
+		expect(connect).toHaveBeenCalledTimes(1)
+	})
+
 	it('is inert when disabled, and unsubscribes on stop', async () => {
 		const connect = vi.fn(async () => {})
 		const { client, drop, listenerCount } = fakeClient(connect)
