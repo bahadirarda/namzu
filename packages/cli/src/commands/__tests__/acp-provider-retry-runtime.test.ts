@@ -514,6 +514,8 @@ describe('CLI explicit provider retry composition', () => {
 				turnId: f.turnId,
 				permissionMode: 'plan',
 				model: { provider: 'zen', model: 'original-model', effort: 'high' },
+				// And what the host set for that reply beyond the composer's settings.
+				typedInput: 'Original request',
 			})
 		} finally {
 			await restarted.close()
