@@ -600,23 +600,18 @@ describe('settings words and paths', () => {
 		expect(markup).toContain('Safe to delete')
 	})
 
+	// .changeset/desktop-check-for-updates-by-hand.md: About lists versions only.
 	describe('About, when the registry knows a newer kernel than the one bundled', () => {
-		it('is quiet without a kernel fact', () => {
-			expect(page('about')).not.toContain('A newer version is available')
-		})
-		it('says it once under each version', () => {
+		it('says nothing of it on the page', () => {
 			const markup = page('about', {}, { cli: '51.0.1', engine: '62.12.0' })
-			expect(markup).toContain(
-				'<dd>25.3.0</dd><dd class="settings-fact-note">A newer one exists (51.0.1). It arrives with an update of this app.</dd>',
-			)
-			expect(markup).toContain(
-				'<dd>25.2.1</dd><dd class="settings-fact-note">A newer one exists (62.12.0). It arrives with an update of this app.</dd>',
-			)
+			expect(markup).toContain('<dd>25.3.0</dd>')
+			expect(markup).toContain('<dd>25.2.1</dd>')
+			for (const words of ['A newer', '51.0.1', '62.12.0']) expect(markup).not.toContain(words)
 		})
-		it('says it only where there is one', () => {
-			const markup = page('about', {}, { engine: '62.12.0' })
-			expect(markup.match(/A newer one exists/g)).toHaveLength(1)
-			expect(markup).not.toContain('(51.0.1)')
+		it('still puts it in the copied details, for a support request', () => {
+			const text = aboutDetailsText(info, { cli: '51.0.1' })
+			expect(text).toContain('51.0.1')
+			expect(text).not.toContain('62.12.0')
 		})
 	})
 
@@ -777,21 +772,21 @@ describe('the engine the app keeps current', () => {
 		expect(override).toContain('<dt>Namzu command line</dt><dd>99.0.0</dd>')
 	})
 
-	it('About shows what runs, and the installed engine with "Use it now" when it differs', () => {
-		const behind = page(
-			'about',
-			{ now: NOW },
-			undefined,
-			view({
-				runs: { source: 'bundled', commandLine: '25.3.0', engine: '25.0.0' },
-				installed: { commandLine: '26.0.0', engine: '25.9.0' },
-			}),
-		)
-		expect(behind).toContain('<dd>25.3.0</dd>')
-		expect(behind).toContain('Version 26.0.0 is installed. It starts when nothing is running.')
-		expect(behind).toContain('Use it now')
+	// .changeset/desktop-programs-are-not-updates.md: the line and its button are the engine settings'.
+	it('offers an installed engine that is not running in the engine settings, not in About', () => {
+		const differs = view({
+			runs: { source: 'bundled', commandLine: '25.3.0', engine: '25.0.0' },
+			installed: { commandLine: '26.0.0', engine: '25.9.0' },
+		})
+		const about = page('about', { now: NOW }, undefined, differs)
+		expect(about).toContain('<dd>25.3.0</dd>')
+		expect(about).not.toContain('Use it now')
+		expect(about).not.toContain('is installed.')
+		const settings = page('desktop', { now: NOW }, undefined, differs)
+		expect(settings).toContain('Version 26.0.0 is installed. It starts when nothing is running.')
+		expect(settings).toContain('Use it now')
 		// The same engine running and installed: no offer.
-		const same = page('about', { now: NOW }, undefined, fetched)
+		const same = page('desktop', { now: NOW }, undefined, fetched)
 		expect(same).not.toContain('Use it now')
 		expect(same).not.toContain('is installed.')
 	})
@@ -1280,7 +1275,7 @@ it('groups bar controls under a visible heading and keeps access and voice notic
 	expect(html).toContain('Changing this ends the current session.')
 	expect(html).toContain('id="setting-screen-task-continuous-voice"')
 	expect(html).toContain('Pausing sends your request.')
-	expect(html).toContain('mute it or close the bar')
+	expect(html).toContain('mute it, press Stop or close the bar')
 	expect(page('capabilities')).not.toContain('id="setting-screen-task-full-access"')
 })
 
