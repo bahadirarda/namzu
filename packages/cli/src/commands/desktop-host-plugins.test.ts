@@ -13,6 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MANIFEST, makeMarketplace, makePlugin, skill } from '../__fixtures__/plugin-source.js'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import {
+	INSTALLED_PLUGINS_NOTICE,
+	NO_PLUGINS_INSTALLED_NOTICE,
+} from '../integrations/plugins/inventory.js'
+import {
 	OP_PROGRESS_NOTIFICATION,
 	PLUGIN_CANCELLED_MESSAGE,
 	PLUGIN_CHANGED_MESSAGE,
@@ -690,7 +694,11 @@ describe('namzu/plugins/enable, update and uninstall', () => {
 		const stale = { plugins: [], live: false, notice: 'Plugins are off for this project.' }
 		expect((await m.withInstalled(stale)).notice).toBe(stale.notice)
 		loadingOn = true
-		expect((await m.withInstalled(stale)).notice).toBeUndefined()
+		// The rows added beside the listing then get the note that fits them, as does a listing that
+		// had said there are none.
+		expect((await m.withInstalled(stale)).notice).toBe(INSTALLED_PLUGINS_NOTICE)
+		const none = { plugins: [], live: false, notice: NO_PLUGINS_INSTALLED_NOTICE }
+		expect((await m.withInstalled(none)).notice).toBe(INSTALLED_PLUGINS_NOTICE)
 		loadingOn = false
 		// A plugin that was turned off shows as off, and a live listing says it is not loaded.
 		m.methods['namzu/plugins/enable']({ id: 'ledger@team', scope: 'user', enabled: false })
