@@ -207,11 +207,17 @@ it('keeps a pick only for a conversation an engine holds, and only as it was ask
 	try {
 		await turn(f, 'claude-sonnet-4', true)
 		const set = f.host['namzu/session/set-auto-compact']
-		const request = { sessionId: f.sessionId, model: 'claude-sonnet-4', value: 400_000 }
+		const request = {
+			sessionId: f.sessionId,
+			provider: 'mock',
+			model: 'claude-sonnet-4',
+			value: 400_000,
+		}
 		for (const bad of [
 			{ ...request, value: 5 },
 			{ ...request, value: 'all' },
 			{ ...request, model: '' },
+			{ ...request, provider: undefined },
 			{ ...request, path: '/etc' },
 		]) {
 			await expect(set?.(bad)).rejects.toThrow('Invalid summary size request.')
