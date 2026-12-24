@@ -1529,6 +1529,7 @@ export class ControlBar {
 			},
 			clickResult,
 			effectObserved: () => shared.taskEffect(),
+			textOut: () => shared.textOut(),
 			missed: (askedAt) => shared.taskMissed(askedAt),
 			turn: () => shared.takenTurn,
 			begunAt: () => shared.begunAt,

@@ -2041,6 +2041,23 @@ describe('ongoing live work', () => {
 		)
 
 		it.each([
+			['the person had taken over', 'input', ['interrupted', 'user_input']],
+			['the person pulled it', 'pointer', ['interrupted', 'user_input']],
+			['the engine had let it go', 'idle', ['failed', 'execution_failed']],
+		])('answers a release that finds %s', async (_, lost, answered) => {
+			const d = dragging()
+			const { voice, liveInput, send, to, drag, release, statuses, inputs, settle } = d
+			send(to('start', 800, 450), drag())
+			await settle()
+			expect(inputs()).toHaveLength(1)
+			liveInput.mockResolvedValueOnce({ status: 'sent', lost } as never)
+			send(release())
+			await settle()
+			expect(statuses().at(-1)).toEqual(['release', ...answered])
+			voice.close()
+		})
+
+		it.each([
 			['idle', ['failed', 'execution_failed']],
 			['target', ['failed', 'execution_failed']],
 			['input', ['interrupted', 'user_input']],
@@ -2632,6 +2649,26 @@ describe('ongoing live work', () => {
 					voice.close()
 				},
 			)
+
+			it.each([
+				['the engine names their input', 'visual_input'],
+				['they are read using the computer', undefined],
+			])('answers typing that stopped as theirs where %s', async (_, cause) => {
+				const { voice, focus, send, command, liveInput, answers } = typing()
+				liveInput.mockImplementation(async (input: { kind: string }) => {
+					if (input.kind === 'click') return clicked
+					if (!cause) voice.personBegan()
+					return { status: 'uncertain', typed: 2, ...(cause ? { cause } : {}) }
+				})
+				focus.mockRejectedValue(unreadable)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(5000)
+				expect(liveInput).toHaveBeenCalledTimes(2)
+				expect(answers()).toEqual([
+					{ sessionId: session, commandId: 'draft', status: 'interrupted', code: 'user_input' },
+				])
+				voice.close()
+			})
 
 			it('never presses again or types after a press that may have gone out', async () => {
 				const { voice, host, focus, send, command, liveInput, clickResult, routes } = typing()
@@ -4235,17 +4272,57 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(results).toEqual([ok('c1-0')])
 	})
 
-	it('keeps words going out when the person speaks again after a request that got no reply', async () => {
+	it('keeps words going out when the person speaks again, and sends nothing that follows them', async () => {
 		const { voice, results, liveInput, send, inputs } = native()
 		liveInput.mockImplementation(async () => {
 			voice.requestBegan(true)
 			return { status: 'sent' }
 		})
 		voice.requestUnanswered()
-		send({ type: 'computer.type', text: long })
+		send(
+			{ type: 'computer.type', text: long },
+			{ type: 'computer.press', key: 'return' },
+			{ type: 'computer.type', text: 'more' },
+		)
 		await vi.runAllTimersAsync()
 		expect(typed(inputs())).toBe(long)
-		expect(results).toEqual([ok('c1-0')])
+		const stale = { status: 'skipped', code: 'stale_context' }
+		expect(results).toEqual([
+			ok('c1-0'),
+			expect.objectContaining({ commandId: 'c1-1', ...stale }),
+			expect.objectContaining({ commandId: 'c1-2', ...stale }),
+		])
+	})
+
+	it('says when no words are going out any more', async () => {
+		const { voice, liveInput, send } = native()
+		expect(voice.textOut()).toBeUndefined()
+		const out = vi.fn()
+		liveInput.mockImplementation(async () => {
+			void voice.textOut()?.then(out)
+			expect(out).not.toHaveBeenCalled()
+			return { status: 'sent' }
+		})
+		send({ type: 'computer.type', text: 'words' })
+		await vi.runAllTimersAsync()
+		expect(out).toHaveBeenCalledOnce()
+		expect(voice.textOut()).toBeUndefined()
+	})
+
+	it('says only what surely went out where a later piece is not counted', async () => {
+		const { results, liveInput, send } = native()
+		liveInput.mockResolvedValueOnce({ status: 'sent' })
+		liveInput.mockResolvedValue({ status: 'uncertain' })
+		send({ type: 'computer.type', text: long })
+		await vi.runAllTimersAsync()
+		expect(results).toEqual([
+			expect.objectContaining({
+				status: 'failed',
+				output: expect.stringMatching(
+					/^At least \d+ characters of the text went out, and more may/,
+				),
+			}),
+		])
 	})
 
 	it.each([

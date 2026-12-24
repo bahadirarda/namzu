@@ -991,7 +991,7 @@ export class ScreenVoiceEvents {
 		if (this.phase === 'closed') return
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
-		this.discardActive()
+		this.discardActive(byPerson ? 'user_input' : 'stale_context')
 		this.markInterrupted(byPerson)
 	}
 
@@ -2432,7 +2432,7 @@ export class ScreenVoiceEvents {
 		if (update.op === 'cancelled') {
 			if (!this.options.interrupted) return 'interrupted'
 			this.clearActive()
-			this.dropPointer('user_input', id)
+			this.dropPointer('stale_context', id)
 			batch.cancelled = true
 			return
 		}
@@ -2829,9 +2829,10 @@ export class ScreenVoiceEvents {
 		if (batch.inspect) this.skipTexts([batch.inspect.id], 'execution_failed')
 	}
 
-	/** Stop displaying the active command while still consuming its remaining wire updates. */
-	discardActive(): void {
-		this.dropPointer('user_input')
+	/** Stop displaying the active command while still consuming its remaining wire updates. `answer`: what
+	 * a pointer still waiting for it is told, which names the person only where they stopped it. */
+	discardActive(answer: TextSkip = 'stale_context'): void {
+		this.dropPointer(answer)
 		if (this.active) {
 			this.active.discard = true
 			this.active.typing?.drop()

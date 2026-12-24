@@ -946,3 +946,64 @@ describe('live turn ownership', () => {
 		})
 	})
 })
+
+describe('a task asked for while words are going out', () => {
+	function held() {
+		const f = fixture()
+		let out: () => void = () => {}
+		const words = new Promise<void>((resolve) => {
+			out = resolve
+		})
+		const textOut = vi.fn<() => Promise<void> | undefined>(() => words)
+		Object.assign(f.host, { textOut })
+		const command = (commandId: string) => ({ sessionId: 'live', commandId })
+		const stale = (commandId: string) => ({
+			...command(commandId),
+			status: 'skipped',
+			code: 'stale_context',
+		})
+		return { ...f, out, textOut, command, stale }
+	}
+	const settle = async () => {
+		await Promise.resolve()
+		await Promise.resolve()
+	}
+
+	it('is handed over once they are out', async () => {
+		const { live, host, out, command } = held()
+		expect(live.submit('First', false, undefined, command('a'))).toBe(true)
+		await settle()
+		expect(live.working).toBe(true)
+		expect(host.run).not.toHaveBeenCalled()
+		out()
+		await settle()
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('First')
+		expect(host.clickResult).not.toHaveBeenCalled()
+	})
+
+	it('gives its place to a correction, and is answered as never run', async () => {
+		const { live, host, out, command, stale } = held()
+		live.submit('First', false, undefined, command('a'))
+		expect(live.submit('Second', true, undefined, command('b'))).toBe(true)
+		out()
+		await settle()
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('Second')
+		expect(host.halt).not.toHaveBeenCalled()
+		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith(stale('a'))
+	})
+
+	it.each([
+		['the person stops it', true],
+		['the reply is taken back', false],
+	])('is not handed over when %s', async (_, byPerson) => {
+		const { live, host, out, command, stale } = held()
+		live.submit('First', false, undefined, command('a'))
+		live.interrupt(false, byPerson)
+		out()
+		await settle()
+		expect(host.run).not.toHaveBeenCalled()
+		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith(
+			byPerson ? { ...command('a'), ...theirs } : stale('a'),
+		)
+	})
+})

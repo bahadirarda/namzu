@@ -1401,6 +1401,27 @@ describe('recovering an interrupted live command', () => {
 	})
 	afterEach(() => vi.useRealTimers())
 
+	it.each([
+		['the service takes the reply back', 'stale_context'],
+		['the person stops it', 'user_input'],
+	])('answers a click that waits for its name when %s as %s', (why, answer) => {
+		const skipped = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result: vi.fn(),
+			failed: vi.fn(),
+			issue: vi.fn(),
+			interrupted: vi.fn(),
+			skipped,
+		})
+		events.receive(created)
+		events.receive(batch(1, move, click), picture)
+		if (why === 'the person stops it') events.interrupt(true)
+		else events.receive({ type: 'computer.input.nack' })
+		expect(skipped).toHaveBeenLastCalledWith(['click'], answer)
+		events.close()
+	})
+
 	const select = '{"kind":"select","text":"Save","at":"412,685"}'
 	it.each(['effect', 'nack', 'gap'])('requires a fresh picture to point after %s', (why) => {
 		const { events, result, unrecognized, failed } = fixture(vi.fn())

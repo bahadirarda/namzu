@@ -654,8 +654,14 @@ export class ScreenVoice {
 	private lost = false
 	/** What was let go was let go for the person's own input. */
 	private lostToPerson = false
-	/** A text is going out: a new turn of the person's does not end it. */
-	private typingOut = false
+	/** The lease whose release found that the person's input had already let it go. */
+	private takenLease?: number
+	/** The command whose words are going out. A new request and a task both leave them to finish. */
+	private typingOut?: string
+	/** Who waits for those words to be out. */
+	private textWaiters: (() => void)[] = []
+	/** The command whose words were going out when a new request was heard: nothing follows it. */
+	private spared?: string
 	/** How often the person stopped the work: by Escape, Stop, their words or what they typed. */
 	private personStops = 0
 	voiceNote?: ControlBarState['voiceNote']
@@ -1040,17 +1046,32 @@ export class ScreenVoice {
 	 * runs, the microphone's level alone does not do that: any noise raises it. */
 	requestBegan(heard = false) {
 		const waited = this.typedAt !== undefined && Date.now() - this.typedAt >= UNANSWERED_MS
-		if ((this.unanswered || waited) && !(heard && (this.host.working?.() || this.typingOut))) {
+		if ((this.unanswered || waited) && !(heard && this.host.working?.())) {
 			this.unanswered = false
 			this.typedAt = undefined
 			if (this.automaticActions) {
 				this.events?.askedAgain(Date.now())
 				// What waits for its turn, for a task or for a release is of the unanswered request too.
-				this.endNativeEpoch('stale')
+				// Words that are already going out go on, and what follows them does not.
+				if (heard && this.typingOut) this.spared = this.typingOut
+				else this.endNativeEpoch('stale')
 			}
 		}
 		// From here on a command that says no picture time is for this request.
 		this.events?.requestUnderWay(heard)
+	}
+
+	/** Settles once no words are going out. Nothing where none are. */
+	textOut(): Promise<void> | undefined {
+		if (!this.typingOut) return
+		return new Promise((resolve) => this.textWaiters.push(resolve))
+	}
+
+	private textEnded() {
+		this.typingOut = undefined
+		const waiters = this.textWaiters
+		this.textWaiters = []
+		for (const wake of waiters) wake()
 	}
 
 	/** Something planned since the typed request went out ran, or began to: that is its reply. */
@@ -2357,11 +2378,12 @@ export class ScreenVoice {
 		const refuse = (
 			reason: DraftRefusal | VoiceDraftRoute = 'voiceDraftBoundary',
 			unsent = false,
+			byPerson = false,
 		) => {
 			if (this.draft?.id !== id) return
 			this.host.turnIssue?.(reason)
 			this.noteDraft(reason)
-			this.settleDraft(command, unsent ? 'failed' : undefined)
+			this.settleDraft(command, unsent ? 'failed' : undefined, byPerson)
 			this.reset()
 			const line = this.draftLine(reason)
 			if (line && this.host.available() && !this.host.working?.())
@@ -2485,7 +2507,7 @@ export class ScreenVoice {
 		/** Nothing of the draft has gone out before this, so a refusal ahead of any input here is answered. */
 		unsent: boolean,
 		key: string | undefined,
-		refuse: (reason?: DraftRefusal | VoiceDraftRoute, unsent?: boolean) => void,
+		refuse: (reason?: DraftRefusal | VoiceDraftRoute, unsent?: boolean, byPerson?: boolean) => void,
 		/** Aborted once what was planned when the draft began was ended. */
 		planned: AbortSignal,
 		command?: TextCommand,
@@ -2498,10 +2520,17 @@ export class ScreenVoice {
 		// The field was verified for what was planned then: once the person acts, or anything else ends
 		// that, nothing more of the draft goes out, and it is not asked for again.
 		let going = planned
+		const stops = this.personStops
+		/** Whether it was the person who ended it, by what was read of them or what the engine names. */
+		const byPerson = (cause?: string) =>
+			PERSON_CAUSES.has(cause ?? '') ||
+			this.personUsing ||
+			this.personStops !== stops ||
+			(going.aborted && going.reason === 'interrupted')
 		const ended = () => {
 			if (!going.aborted && !this.personUsing) return false
 			const owned = this.draft?.id === id
-			this.settleDraft(command)
+			this.settleDraft(command, undefined, byPerson())
 			if (owned) {
 				this.reset()
 				this.host.refresh()
@@ -2556,25 +2585,33 @@ export class ScreenVoice {
 			// Nothing went out, so the model hears that the step failed and may try another way.
 			if (click.status === 'refused') {
 				this.noteCheck(click.check)
-				return refuse(`voiceDraftClickRefused.${draftInputCause(click.cause)}`, unsent)
+				const theirs = byPerson(click.cause)
+				return refuse(`voiceDraftClickRefused.${draftInputCause(click.cause)}`, unsent, theirs)
 			}
 			// A click that went out, or may have, makes every older picture and point stale.
 			this.events?.retirePictures()
 			// Focus is unknown: nothing is typed, nothing is answered and nothing is clicked again.
-			if (click.status !== 'sent') return refuse('voiceDraftClickUncertain')
+			if (click.status !== 'sent')
+				return refuse(
+					'voiceDraftClickUncertain',
+					false,
+					byPerson(click.status === 'uncertain' ? click.cause : undefined),
+				)
 			this.noteDraft('voiceDraftClickSent')
 			// Without the window it went to, the text could reach another one: it is not sent.
 			if (!liveWindowIds(click.hwnd, click.pid)) return refuse('voiceDraftClickUnbound')
 			window = { hwnd: click.hwnd as number, pid: click.pid as number, app: value.app }
 		}
-		if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
+		if (this.draft?.id !== id || signal.aborted)
+			return this.settleDraft(command, undefined, byPerson())
 		// The text depends on the field that has the keyboard, not on the picture any more. Once it goes
 		// out, only its result says what is in that field, so an expiry does not take the draft away.
 		clearTimeout(this.timer)
 		if (window && !focused) {
 			// A field takes the keyboard a moment after a click, as after a person's click.
 			await pause(80, AbortSignal.any([signal, going])).catch(() => {})
-			if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
+			if (this.draft?.id !== id || signal.aborted)
+				return this.settleDraft(command, undefined, byPerson())
 		}
 		if (ended()) return
 		let typed: LiveInputReply
@@ -2596,17 +2633,21 @@ export class ScreenVoice {
 					: { status: 'uncertain' }
 		}
 		// After a click that went out the field may have changed: an answer would invite that click again.
-		if (typed.status === 'refused')
-			return refuse(`voiceDraftTextRefused.${draftInputCause(typed.cause)}`, focused && unsent)
+		if (typed.status === 'refused') {
+			const theirs = byPerson(typed.cause)
+			const nothing = focused && unsent
+			return refuse(`voiceDraftTextRefused.${draftInputCause(typed.cause)}`, nothing, theirs)
+		}
 		const owns = this.draft?.id === id
 		const shows = owns && this.host.available() && !this.host.working?.()
 		// Words that may be in the field, in part or whole, are the person's to check, also when a stop or
 		// something newer has taken the draft's place: then in the warning that stays until it is read.
 		if (typed.status !== 'sent' && !shows) this.host.warned?.(draftUnverified)
-		if (!owns) return this.settleDraft(command)
+		const theirs = byPerson(typed.status === 'uncertain' ? typed.cause : undefined)
+		if (!owns) return this.settleDraft(command, undefined, theirs)
 		this.host.turnIssue?.(typed.status === 'sent' ? 'voiceTextTyped' : 'voiceTextUncertain')
 		// Text that may have stopped partway is never answered, so it is never typed again.
-		this.settleDraft(command, typed.status === 'sent' ? 'succeeded' : undefined)
+		this.settleDraft(command, typed.status === 'sent' ? 'succeeded' : undefined, theirs)
 		this.presentKey = key
 		this.acted()
 		this.reset()
@@ -2614,12 +2655,17 @@ export class ScreenVoice {
 		this.host.refresh()
 	}
 
-	/** Answers a draft's command. Without a status an input of it may have gone out: interrupted. */
-	private settleDraft(command: TextCommand | undefined, status?: 'succeeded' | 'failed') {
+	/** Answers a draft's command. Without a status an input of it may have gone out: said as
+	 * interrupted only where the person stopped it (`byPerson`). */
+	private settleDraft(
+		command: TextCommand | undefined,
+		status?: 'succeeded' | 'failed',
+		byPerson = false,
+	) {
 		if (!command || this.closed || command.sessionId !== this.sessionId) return
 		if (!status) {
 			this.noteDraft('voiceDraftUnanswered')
-			return this.cutCommand(command)
+			return this.cutCommand(command, byPerson)
 		}
 		this.answerCommand(command, status)
 		this.noteDraft(`voiceDraftAnswered.${status}`)
@@ -2899,7 +2945,7 @@ export class ScreenVoice {
 		if (this.question) return this.endQuestion('voiceQuestionSkipped')
 		this.releaseHeld('user_input')
 		this.consumeTurn()
-		this.events?.discardActive()
+		this.events?.discardActive('user_input')
 		this.clearPresentation()
 	}
 	private clearPresentation() {
@@ -3061,8 +3107,12 @@ export class ScreenVoice {
 			new AbortController().signal,
 		)
 			.then(
-				(reply) =>
-					settled(reply.status !== 'sent' ? 'unknown' : reply.lost === undefined ? 'done' : 'lost'),
+				(reply) => {
+					if (reply.status !== 'sent') return settled('unknown')
+					// Their key or button, or their pointer on a held button.
+					if (reply.lost === 'input' || reply.lost === 'pointer') this.takenLease = lease
+					return settled(reply.lost === undefined ? 'done' : 'lost')
+				},
 				() => settled('unknown'),
 			)
 			.finally(() => {
@@ -3240,9 +3290,19 @@ export class ScreenVoice {
 					this.missSkipped = false
 					this.nativeRunning++
 					const done = await this.executeNative(command, epoch, stop, packet, passing).finally(
-						() => this.nativeRunning--,
+						() => {
+							this.nativeRunning--
+							// Also one that threw: whoever waits for its words is not left waiting.
+							if (this.typingOut === command.id) this.textEnded()
+						},
 					)
 					if (this.waitedOut) run.outdated = true
+					// A new request was heard while these words went out: nothing that follows them runs.
+					if (this.spared === command.id) {
+						this.spared = undefined
+						run.outdated = true
+						breakRun()
+					}
 					this.settleMove(command, done && epoch === this.nativeEpoch)
 					if (!done) {
 						// A key press held back only for a missed task says nothing of the rest, each of which is
@@ -3400,7 +3460,8 @@ export class ScreenVoice {
 				return stop.aborted ? stopped() : unsent('skipped', 'stale_context')
 			}
 			const dragged = !!this.button
-			const taken = this.lostToPerson || (stop.aborted && stop.reason === 'interrupted')
+			const taken = this.lostToPerson
+			const lease = this.lease ?? this.dropping
 			// The model's release drops only as part of what runs now, which a typed question is not: none of
 			// its moves ran. Otherwise the button comes up where it went down, which is always right.
 			const drop = dragged && !late && !packet.run.broken && !blind && !this.question
@@ -3408,11 +3469,16 @@ export class ScreenVoice {
 			this.lost = false
 			this.lostToPerson = false
 			const went = await this.letGo(drop)
+			// The release itself can say that the person had taken over, and they can stop it on its way.
+			const theirs =
+				taken ||
+				(went === 'lost' && lease !== undefined && this.takenLease === lease) ||
+				(stop.aborted && stop.reason === 'interrupted')
 			const done = went === 'done' && !lost && (drop || !dragged)
 			// A drop that did not happen as asked: the command the model already sends was planned on it, and
 			// so was everything queued. Both end, so that what it sends next can begin.
 			// Not while a question is answered: what is arriving then is its answer.
-			if (!done && (dragged || lost) && !this.question) this.events?.interrupt()
+			if (!done && (dragged || lost) && !this.question) this.events?.interrupt(theirs)
 			if (dragged && !done) this.endPlanned('stale')
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
@@ -3426,7 +3492,7 @@ export class ScreenVoice {
 						: undefined,
 				)
 			// What is still down, or where a drag ended, is not as asked: nothing that follows it runs.
-			const [status, code] = taken
+			const [status, code] = theirs
 				? (['interrupted', 'user_input'] as const)
 				: (['failed', 'execution_failed'] as const)
 			return answer(
@@ -3436,7 +3502,7 @@ export class ScreenVoice {
 					? 'Nothing was dropped: the button came up where the drag started.'
 					: dragged && went === 'unknown'
 						? 'The drop may or may not have happened: check the next picture.'
-						: taken
+						: theirs
 							? undefined
 							: 'What was held had been let go before this release: check the next picture.',
 			)
@@ -3702,7 +3768,7 @@ export class ScreenVoice {
 			output?: string,
 		) => {
 			// Nothing more of these words goes out.
-			this.typingOut = false
+			if (this.typingOut === id) this.textEnded()
 			await typing.ended(waiting)
 			const keep = this.sparesHold(id, epoch, 'computer.type')
 			return this.answerNative(id, status, code, output, keep)
@@ -3737,18 +3803,21 @@ export class ScreenVoice {
 			return answer('failed', 'execution_failed')
 		}
 		let sent = 0
-		// How much of a text that stopped partway is there, for what the model is told.
-		const partial = (units: number) =>
+		// How much of a text that stopped partway is there, for what the model is told. `atLeast`: the
+		// piece it stopped in went out without saying how far, so more than that may be there.
+		const partial = (units: number, atLeast = false) =>
 			units
-				? `${units} characters of the text went out. Look at the field, and do not send all of it again.`
+				? atLeast
+					? `At least ${units} characters of the text went out, and more may have. Look at the field, and do not send all of it again.`
+					: `${units} characters of the text went out. Look at the field, and do not send all of it again.`
 				: undefined
 		// Words of which some went out, or may have: never said to be unrun, and interrupted only where
 		// the person stopped them.
-		const cut = (units: number, byPerson: boolean, told?: string) => {
+		const cut = (units: number, byPerson: boolean, told?: string, atLeast = false) => {
 			const [status, code] = byPerson
 				? (['interrupted', 'user_input'] as const)
 				: (['failed', 'execution_failed'] as const)
-			const said = [partial(units) ?? (byPerson ? undefined : MAY_HAVE_GONE_OUT), told]
+			const said = [partial(units, atLeast) ?? (byPerson ? undefined : MAY_HAVE_GONE_OUT), told]
 			return answer(status, code, said.filter(Boolean).join(' ') || undefined)
 		}
 		const personStopped = () => stop.aborted && stop.reason === 'interrupted'
@@ -3785,7 +3854,8 @@ export class ScreenVoice {
 			// own picture says they were for it.
 			const redated = (this.events?.plannedAt(id) ?? dated) < dated
 			const taskMissed = (!sent || redated) && missed()
-			if (scene !== this.sceneRevision || taskMissed || (redated && outdatedNow())) {
+			const older = redated && this.spared !== id && outdatedNow()
+			if (scene !== this.sceneRevision || taskMissed || older) {
 				note(sent ? 'Uncertain' : 'Unsent')
 				if (sent) return cut(sent, personStopped())
 				this.waitedOut = true
@@ -3799,7 +3869,7 @@ export class ScreenVoice {
 			const rest = sent ? ({ continues: true } as const) : {}
 			const meant = this.meantForSearch(id)
 			let reply: LiveInputReply
-			this.typingOut = true
+			this.typingOut = id
 			try {
 				// An interruption or Escape keeps a piece that still waits from going out.
 				reply = await input(
@@ -3828,7 +3898,9 @@ export class ScreenVoice {
 				this.noteStop(reply.cause)
 				if (reply.status === 'refused') this.noteCheck(reply.check)
 				const went = sent + (reply.status === 'uncertain' ? (reply.typed ?? 0) : 0)
-				await cut(went, personStopped() || PERSON_CAUSES.has(reply.cause ?? ''))
+				const uncounted = reply.status === 'uncertain' && reply.typed === undefined
+				const byPerson = personStopped() || PERSON_CAUSES.has(reply.cause ?? '')
+				await cut(went, byPerson, undefined, uncounted)
 				return false
 			}
 			note('Refused')
@@ -4154,6 +4226,7 @@ export class ScreenVoice {
 		for (const id of this.previews) this.dropPreview(id)
 		this.pendingEdit = undefined
 		this.closed = true
+		this.textEnded()
 		this.settleConnection(false)
 		this.question = undefined
 		this.events?.close()
