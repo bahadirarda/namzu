@@ -282,14 +282,6 @@ async function recordedPermissionMode(
 	return name !== undefined && isReviewMode(name) ? name : undefined
 }
 
-/** The turn the log began last: the only one a drain can go on with. */
-async function latestTurnOf(log: Pick<SessionLog, 'read'>): Promise<TurnId | undefined> {
-	let turnId: TurnId | undefined
-	for await (const { record } of log.read({ mode: 'tolerant' }))
-		if (record.type === 'turn_started') turnId = record.turnId as TurnId
-	return turnId
-}
-
 /** Recorded on a turn closed because its process died before the first checkpoint. */
 const NO_CHECKPOINT_REASON =
 	'The process running this turn stopped before its first checkpoint, so there was nothing to continue from; closed by namzu drain.'
@@ -643,8 +635,9 @@ export const drainCommand: CommandDef = {
 			return error instanceof DrainScopeError ? EXIT_USAGE : EXIT_FAIL
 		}
 
-		// The turn keeps the tool list it was started with, as the run that started it had.
-		const turnId = await latestTurnOf(log)
+		// The turn keeps the tool list it was started with, as the run that started it had. A
+		// turn already settled lends its list to none.
+		const turnId = (await log.activeTurn().catch(() => null))?.turnId
 		const turnTools = turnId ? readTurnTools(sessionPaths, scope.sessionId, turnId) : undefined
 
 		const session = await createAgentSession(prefs, probe.detected, {
