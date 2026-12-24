@@ -57,7 +57,7 @@ import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
-import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
+import { answerMediaRequest, decideMediaCheck } from './media-permissions.js'
 import type { Operator } from './operator.js'
 import {
 	type KeySent,
@@ -82,6 +82,7 @@ import {
 } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { VoiceHistory } from './voice-history.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 // Recheck every local label form at acceptance, including the app-first and
@@ -218,12 +219,15 @@ interface ControlOptions {
 	pill: WorkingPill
 	helper?: MacHelperSetup
 	listening: LocalListeningService
-	accepted(): boolean
+	/** What the system says of the app and the microphone, asking the person where it has not. */
+	askMicrophone?(): boolean | Promise<boolean>
+	/** Opens the system's page where microphone access is given. */
+	openMicrophoneSettings?(): void
 	computerAllowed(projectId: string): boolean
 	continuous(): boolean
 	/** Whether the bar makes a sound when it starts and stops listening. On when absent. */
 	voiceSounds?(): boolean
-	/** The voice source the person started last, and where a start keeps it. */
+	/** The voice source that last started, and where a start keeps it. */
 	voiceSource?(): 'plan' | 'local' | undefined
 	/** The name of the microphone the person chose; undefined is the system default. */
 	microphone?(): string | undefined
@@ -255,6 +259,8 @@ interface ControlOptions {
 	openHistory?(): void
 	/** The app window, brought forward, for a bar that has none of its own. */
 	mainWindow?(): BrowserWindow | undefined
+	/** Shows the voice download in Settings; the window is absent while one is only now opening. */
+	openVoiceSettings?(window: BrowserWindow | undefined): void
 	/** Whether the bar has work or a voice session under way, told when that changes. */
 	running?(active: boolean): void
 	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
@@ -688,10 +694,7 @@ export class ControlBar {
 		on('screen-viewed', (p, request, shown) => {
 			if (p.view && p.view.request === request) p.view.done(shown === true)
 		})
-		call('screen-voice-start', (p, sdp) => {
-			options.rememberVoiceSource?.('plan')
-			return this.connectScreen(p, sdp)
-		})
+		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		call('screen-voice-ready', async (p) => {
 			const shared = p.shared
 			const ready = !!(
@@ -852,7 +855,6 @@ export class ControlBar {
 			}
 		})
 		call('plan-voice-start', (p, sdp, confirmed, language) => {
-			options.rememberVoiceSource?.('plan')
 			return this.connectPlan(
 				p,
 				sdp,
@@ -873,8 +875,6 @@ export class ControlBar {
 				throw new ExpectedHostAnswer('Focus the control bar before speaking.')
 			if (continuous === true && !options.continuous())
 				throw new ExpectedHostAnswer('Voice input stopped.')
-			// Only where the person had the two to pick from.
-			if (continuous === true) options.rememberVoiceSource?.('local')
 			p.dictation.clear()
 			if (continuous === true) options.history?.voice('local')
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
@@ -883,6 +883,13 @@ export class ControlBar {
 			})
 		})
 		call('voice-audio', (p, data) => p.voice.push(data))
+		// The page's microphone is open and listening. Only now is a source kept: one that could not
+		// start is not what the next press starts.
+		on('voice-listening', (p) => {
+			if (p.plan || p.shared) options.rememberVoiceSource?.('plan')
+			// Only continuous voice had the two to pick from.
+			else if (p.voice.active && p.voice.continuous) options.rememberVoiceSource?.('local')
+		})
 		on('voice-share-declined', () => options.rememberVoiceShares?.(false))
 		on('voice-ask-taken', (_p, id) => {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
@@ -943,18 +950,14 @@ export class ControlBar {
 			if (typeof height === 'number' && Number.isFinite(height)) p.position.place(height)
 		})
 		on('history', () => this.options.openHistory?.())
+		on('microphone-settings', () => this.options.openMicrophoneSettings?.())
 		on('settings', (p) => {
 			// A bar reopened from the Dock after its app window was closed has none to go back to.
 			const owner = p.owner && !p.owner.isDestroyed() ? p.owner : options.mainWindow?.()
-			if (!owner) return
 			this.interruptVoice()
-			owner.show()
-			owner.focus()
-			owner.webContents.send('namzu:event', {
-				kind: 'open-settings',
-				section: 'desktop',
-				focusId: 'voice-input',
-			} satisfies DesktopEvent)
+			// A window still opening, or not yet past its first page, hears no event: the place is
+			// kept until it asks.
+			options.openVoiceSettings?.(owner)
 		})
 	}
 
@@ -2947,7 +2950,7 @@ export class ControlBar {
 				sandbox: true,
 			},
 		})
-		const { operator, pill, accepted, listening } = this.options
+		const { operator, pill, listening } = this.options
 		const task = new ControlSession({
 			create: () => operator.newComputerSession(projectId, source),
 			send: (id, text, point) =>
@@ -2990,7 +2993,6 @@ export class ControlBar {
 		})
 		const voice = new ControlBarVoice({
 			service: listening,
-			accepted,
 			transcript: (text, review) => this.transcript(panel, text, review),
 			stopTask: () => this.spokenStop(panel),
 			failed: (message) => {
@@ -3020,11 +3022,12 @@ export class ControlBar {
 		const media = {
 			page: () => this.url,
 			isOwnWindow: (contents: unknown) => !win.isDestroyed() && contents === win.webContents,
-			accepted: () =>
+			system: () => this.options.askMicrophone?.() ?? true,
+			listening: () =>
 				this.panel === panel &&
 				panel.visible &&
 				win.isVisible() &&
-				((voice.active && accepted()) ||
+				(voice.active ||
 					((!!panel.plan?.connected || !!panel.reconnect?.plan) && this.options.continuous()) ||
 					((!!panel.shared?.signaled || !!panel.reconnect) && this.canShare(panel))),
 		}
@@ -3063,13 +3066,11 @@ export class ControlBar {
 			panel.display?.canRequest() === true &&
 			details.isMainFrame === true &&
 			details.requestingUrl === this.url
-		partition.setPermissionRequestHandler((wc, permission, reply, details) =>
-			reply(
-				isDisplayRequest(permission, details)
-					? allowDisplay(wc, details)
-					: permission === 'media' && decideMediaRequest(media, wc, permission, details),
-			),
-		)
+		partition.setPermissionRequestHandler((wc, permission, reply, details) => {
+			if (isDisplayRequest(permission, details)) return reply(allowDisplay(wc, details))
+			if (permission !== 'media') return reply(false)
+			answerMediaRequest(media, wc, permission, details, reply)
+		})
 		partition.setPermissionCheckHandler((wc, permission, _origin, details) =>
 			permission === 'display-capture'
 				? allowDisplay(wc, details)
@@ -3133,8 +3134,7 @@ export class ControlBar {
 		win.webContents.on('will-navigate', (event) => event.preventDefault())
 		win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 		win.setAlwaysOnTop(true, 'screen-saver')
-		if (process.platform !== 'linux')
-			win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+		if (process.platform !== 'linux') showOnEveryDesktop(win)
 		win.setContentProtection(true)
 		markProtectedByDefault(win)
 		panel.position.place(78)

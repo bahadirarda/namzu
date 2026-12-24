@@ -16,6 +16,7 @@ import {
 } from './live-drawing.js'
 import type { InkOp } from './live-ink.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 /** The most drawings on screen at once. The oldest makes room for a new one. */
 const MAX_DRAWINGS = 64
@@ -272,8 +273,7 @@ const webPreferences = () => ({
 /** Above other apps, on every desktop, left out of pictures, and able to open nothing. */
 function overlay(window: BrowserWindow, level: number): void {
 	window.setAlwaysOnTop(true, 'screen-saver', level)
-	if (process.platform !== 'linux')
-		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	if (process.platform !== 'linux') showOnEveryDesktop(window)
 	window.setContentProtection(true)
 	markProtectedByDefault(window)
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -1303,6 +1303,7 @@ export class LiveBoard {
 				y,
 				width,
 				height,
+				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 				webPreferences: webPreferences(),
 			})
 		} catch {

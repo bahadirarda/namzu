@@ -36,7 +36,11 @@ import {
 	openMicrophoneNamed,
 } from './voice-capture.js'
 
-type PlanVoiceFailure = 'no-transcript' | 'microphone-muted' | 'microphone-lost'
+type PlanVoiceFailure =
+	| 'no-transcript'
+	| 'microphone-muted'
+	| 'microphone-lost'
+	| 'microphone-denied'
 type ScreenHealth =
 	| 'firstPicture'
 	| 'pictureFlow'
@@ -200,7 +204,7 @@ function noiseSuppressionStage(track: MediaStreamTrack): ScreenHealth {
 function microphoneError(error: unknown): Error {
 	const name = error instanceof Error ? error.name : ''
 	if (name === 'NotAllowedError' || name === 'SecurityError')
-		return new Error('Allow microphone access in your system settings, then try again.')
+		return new Error(BAR_VOICE_MESSAGES.microphone)
 	if (name === 'NotFoundError' || name === 'OverconstrainedError')
 		return new Error(captureMessage('missing'))
 	return new Error(captureMessage(name === 'NotReadableError' ? 'busy' : 'unavailable'))
@@ -522,6 +526,8 @@ export class PlanVoicePeer {
 		changed?: true
 		/** How often the chosen one opened and gave nothing. */
 		silent?: number
+		/** The system refused the microphone, which the next try does not change by itself. */
+		denied?: true
 		next?: ReturnType<typeof setTimeout>
 		deadline: ReturnType<typeof setTimeout>
 		/** Why it began: what voice says if no microphone can be used. */
@@ -684,6 +690,7 @@ export class PlanVoicePeer {
 			reason,
 			deadline: setTimeout(() => {
 				const track = this.capture?.getAudioTracks()[0]
+				const denied = this.replacement?.denied
 				const failed = this.replacement?.reason
 				const changed = this.endReplacement()
 				// The microphone in use still works: only following the new default failed. A default
@@ -696,7 +703,7 @@ export class PlanVoicePeer {
 				if (changed) return this.replaceMicrophone(withScreen, failed ?? reason)
 				this.stop(
 					new Error('The microphone could not be used.'),
-					track?.readyState === 'ended' ? 'microphone-lost' : failed,
+					denied ? 'microphone-denied' : track?.readyState === 'ended' ? 'microphone-lost' : failed,
 				)
 			}, MICROPHONE_REPLACE_MS),
 		}
@@ -740,13 +747,17 @@ export class PlanVoicePeer {
 		let fellBack = false
 		// While the old one still works, the new default is opened by its own name: asking for
 		// the default again could hand back the capture that is already open.
+		const refused = (error: unknown) => {
+			if (error instanceof Error && error.name === 'NotAllowedError') wait.denied = true
+			return undefined
+		}
 		let stream: MediaStream | undefined = await navigator.mediaDevices
 			.getUserMedia(
 				current?.deviceId && (current.chosen || !ended)
 					? deviceConstraints(CAPTURE_CONSTRAINTS, current.deviceId)
 					: CAPTURE_CONSTRAINTS,
 			)
-			.catch(() => undefined)
+			.catch(refused)
 		// A chosen one that opens and twice gives nothing counts as one that cannot be opened.
 		const opening = stream?.getAudioTracks()[0]
 		if (stream && current?.chosen && (opening?.readyState !== 'live' || opening.muted)) {
@@ -772,7 +783,7 @@ export class PlanVoicePeer {
 									? deviceConstraints(CAPTURE_CONSTRAINTS, system.deviceId)
 									: CAPTURE_CONSTRAINTS,
 							)
-							.catch(() => undefined)
+							.catch(refused)
 					: undefined
 			if (!fallback) return again(MICROPHONE_RETRY_MS)
 			stream = fallback

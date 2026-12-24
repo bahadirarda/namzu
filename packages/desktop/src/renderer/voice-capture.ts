@@ -40,7 +40,7 @@ export class CaptureError extends Error {
 export function captureMessage(kind: CaptureFailure): string {
 	switch (kind) {
 		case 'denied':
-			return 'Namzu can’t use the microphone. Allow microphone access in Windows settings, then try again.'
+			return 'Namzu can’t use the microphone. Allow microphone access in your system settings, then try again.'
 		case 'missing':
 			return 'No microphone was found. Connect one, then try again.'
 		case 'busy':
@@ -49,7 +49,7 @@ export function captureMessage(kind: CaptureFailure): string {
 			return 'The microphone couldn’t be started. Try again.'
 	}
 }
-function failureKind(error: unknown): CaptureFailure {
+export function failureKind(error: unknown): CaptureFailure {
 	const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : ''
 	if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied'
 	if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'missing'

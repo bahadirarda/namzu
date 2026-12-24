@@ -104,6 +104,8 @@ export interface ControlBarApi
 	settings(): void
 	/** Opens the window with what was asked, answered and done here. */
 	history?(): void
+	/** Opens the system's page where microphone access is given; absent where it has none. */
+	microphoneSettings?(): void
 	/** The `voiceAsked` request is being acted on. */
 	voiceAskTaken?(id: number): void
 	/** The person turned down the screen share voice offered: the next start does not share. */

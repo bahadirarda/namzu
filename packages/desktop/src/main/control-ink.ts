@@ -1,5 +1,6 @@
 import { BrowserWindow, type Display, screen } from 'electron'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 const MAX_MARKS = 24
 const LOAD_TIMEOUT_MS = 3000
@@ -205,6 +206,7 @@ export class ControlInk {
 		try {
 			const window = new BrowserWindow({
 				...display.bounds,
+				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 				show: false,
 				frame: false,
 				transparent: true,
@@ -238,8 +240,7 @@ export class ControlInk {
 				screen.on('display-metrics-changed', this.onDisplayChange)
 			}
 			window.setAlwaysOnTop(true, 'screen-saver')
-			if (process.platform !== 'linux')
-				window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+			if (process.platform !== 'linux') showOnEveryDesktop(window)
 			window.setIgnoreMouseEvents(true)
 			window.setContentProtection(true)
 			markProtectedByDefault(window)

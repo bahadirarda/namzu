@@ -10136,7 +10136,9 @@ export function App({
 				!dictationPressed(dictationChoice, event, macPlatform)
 			)
 				return
-			if (!(event.target instanceof Element) || !event.target.closest('.composer-input')) return
+			// Every pane of a split listens: only the one the keys were pressed in answers.
+			if (!(event.target instanceof Element) || !paneRoot.current?.contains(event.target)) return
+			if (!event.target.closest('.composer-input')) return
 			event.preventDefault()
 			const { voice: controls, listening: engine, hasConversation } = voiceRef.current
 			if (controls.phase !== 'off' || micAvailable({ voice: controls, engine, hasConversation }))

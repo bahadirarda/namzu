@@ -231,6 +231,28 @@ describe('narration', () => {
 		expect(t.notices.some((notice) => notice.type === 'narration')).toBe(false)
 	})
 
+	it('asks the window for its microphone again when narration is reconnected', async () => {
+		const t = rig({}, true)
+		t.setAnswer({ type: 'start', displayId: 'd1', voice: true, microphone: 'm1' })
+		await t.controller.begin({ provider: 'X' })
+		const asked = () => t.notices.filter((notice) => notice.type === 'narration').length
+		const before = asked()
+		t.controller.narrationLost()
+		await t.controller.act('reconnect')
+		expect(asked()).toBe(before + 1)
+		expect(t.notices.filter((notice) => notice.type === 'narration').at(-1)).toEqual({
+			type: 'narration',
+			on: true,
+			microphone: 'm1',
+		})
+		// A paused recording keeps the microphone closed until it goes on.
+		await t.controller.act('pause')
+		const paused = asked()
+		await t.controller.act('reconnect')
+		expect(asked()).toBe(paused)
+		await t.controller.act('done')
+	})
+
 	it('goes on without voice when the window loses the microphone', async () => {
 		const t = rig({}, true)
 		t.setAnswer({ type: 'start', displayId: 'd1', voice: true, microphone: '' })

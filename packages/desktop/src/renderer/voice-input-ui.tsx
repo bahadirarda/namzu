@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react'
 import { MicrophoneIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -90,8 +89,8 @@ export function VoiceMicButton({
 	onOpenSettings(): void
 }) {
 	if (!voice.supported || !engine.supported) return null
-	// Until voice input has been set up the composer has no microphone: Settings, under Speech, is
-	// where it is turned on, and the button appears once it is. A session already listening keeps it.
+	// Until voice input has been downloaded the composer has no microphone: Settings, under Voice, is
+	// where that is done, and the button appears once it is. A session already listening keeps it.
 	if (voice.phase === 'off' && engine.state?.installation !== 'ready') return null
 	const view = micPresentation({ voice, engine, hasConversation })
 	const unavailable = view.reason !== undefined
@@ -127,44 +126,13 @@ export function VoiceMicButton({
 	)
 }
 
-/** Consent, the always-visible listening line, and any plain message about what just happened. */
+/** The always-visible listening line, and any plain message about what just happened. */
 export function VoiceInputStatus({ voice }: { voice: VoiceInputControls }) {
-	const accept = useRef<HTMLButtonElement>(null)
-	useEffect(() => {
-		if (voice.consentOpen) accept.current?.focus()
-	}, [voice.consentOpen])
 	if (!voice.supported) return null
 	const listening = voice.phase !== 'off'
-	if (!voice.consentOpen && !listening && !voice.notice) return null
+	if (!listening && !voice.notice) return null
 	return (
 		<div className="voice-input-status">
-			{voice.consentOpen && (
-				<section
-					className="voice-consent"
-					aria-labelledby="voice-consent-title"
-					onKeyDown={(event) => {
-						if (event.key === 'Escape') voice.declineConsent()
-					}}
-				>
-					<h3 id="voice-consent-title">Turn on voice input?</h3>
-					<ul>
-						<li>Namzu listens only while the microphone is on.</li>
-						<li>Your audio stays on this computer.</li>
-						<li>What you say is sent as a message, the same as typing it.</li>
-						<li>
-							Voice can’t approve actions. Questions about permissions are answered on screen.
-						</li>
-					</ul>
-					<div className="voice-consent-actions">
-						<Button ref={accept} size="sm" onClick={() => void voice.acceptConsent()}>
-							Turn on voice input
-						</Button>
-						<Button size="sm" variant="ghost" onClick={voice.declineConsent}>
-							Not now
-						</Button>
-					</div>
-				</section>
-			)}
 			{listening && voice.phase !== 'off' && (
 				<output className="voice-listening">{PHASE_STATUS[voice.phase]}</output>
 			)}
@@ -174,6 +142,16 @@ export function VoiceInputStatus({ voice }: { voice: VoiceInputControls }) {
 						{voice.notice.text}
 						{voice.notice.heard && <q>{voice.notice.heard}</q>}
 					</span>
+					{voice.notice.settings && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							onClick={voice.openMicrophoneSettings}
+						>
+							Open Settings
+						</Button>
+					)}
 					<Button
 						type="button"
 						size="icon-xs"

@@ -140,17 +140,51 @@ describe('control bar microphone button', () => {
 		expect(api.voiceCancel).not.toHaveBeenCalled()
 	})
 
-	it.each([messages.consent, messages.setup])(
-		'offers setup without requesting a mic for %s',
-		async (message) => {
-			const { voice, environment, api, callbacks } = setup()
-			api.voiceStart.mockRejectedValueOnce(new Error(message))
-			await voice.toggle()
-			expect(callbacks.onError).toHaveBeenCalledWith(message, true)
-			expect(environment.getUserMedia).not.toHaveBeenCalled()
-			expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
-		},
-	)
+	it('offers setup without requesting a mic while the model is not downloaded', async () => {
+		const { voice, environment, api, callbacks } = setup()
+		api.voiceStart.mockRejectedValueOnce(new Error(messages.setup))
+		await voice.toggle()
+		expect(callbacks.onError).toHaveBeenCalledWith(messages.setup, true)
+		expect(environment.getUserMedia).not.toHaveBeenCalled()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+	})
+
+	it('tells the host that it listens once the microphone is open, and not when refused', async () => {
+		const { voice, environment, api } = setup()
+		const voiceListening = vi.fn()
+		Object.assign(api, { voiceListening })
+		environment.getUserMedia.mockRejectedValueOnce({ name: 'NotAllowedError' })
+		await voice.toggle()
+		expect(voiceListening).not.toHaveBeenCalled()
+		await voice.toggle()
+		expect(voiceListening).toHaveBeenCalledOnce()
+		voice.cancel()
+	})
+
+	it('does not try a lost session again once the system refuses the microphone', async () => {
+		vi.useFakeTimers()
+		const start = vi
+			.spyOn(PlanVoicePeer.prototype, 'start')
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValue(new Error(messages.microphone))
+		const { api, voice, callbacks } = setup(true)
+		await voice.toggle(true)
+		api.onScreenVoiceLost.mock.calls[0]?.[0]()
+		await vi.advanceTimersByTimeAsync(60_000)
+		expect(start).toHaveBeenCalledTimes(2)
+		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.microphone, false)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+	})
+
+	it('says that the system refused the microphone, and keeps a retry', async () => {
+		const { voice, environment, callbacks } = setup()
+		vi.mocked(environment.getUserMedia).mockRejectedValueOnce(
+			Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }),
+		)
+		await voice.toggle()
+		expect(callbacks.onError).toHaveBeenCalledWith(messages.microphone, false)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+	})
 
 	it('reads a known failure across the isolated preload bridge', async () => {
 		const { voice, api, callbacks } = setup()

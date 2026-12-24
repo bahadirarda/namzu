@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, screen } from 'electron'
 import { markProtectedByDefault } from './recording/protection.js'
+import { showOnEveryDesktop } from './window-on-every-desktop.js'
 
 // The outer element is the action's hotspot. Scale, tilt and edge flips
 // belong to the glyph so they cannot shift the click ring.
@@ -294,7 +295,7 @@ export class ControlPointer {
 			this.displayId = display.id
 			this.ready = false
 			window.setAlwaysOnTop(true, 'screen-saver')
-			window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+			showOnEveryDesktop(window)
 			window.setIgnoreMouseEvents(true)
 			window.setContentProtection(true)
 			markProtectedByDefault(window)

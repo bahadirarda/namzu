@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import { type ControlBarApi, type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import * as voice from './control-bar-voice.js'
 import { ControlBarView, watchControlBar } from './control-bar.js'
@@ -523,6 +524,29 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 	}
 })
 
+it('leads to the system’s page only where the system refused the microphone', () => {
+	const notice = (message: string, api: ControlBarApi) => {
+		vi.spyOn(voice, 'useControlBarVoice')
+			.mockReturnValue(voiceSession({ phase: 'off' as never }))
+			.mockImplementationOnce((_bridge, callbacks) => {
+				callbacks.onError(message, false)
+				return voiceSession({ phase: 'off' as never })
+			})
+		try {
+			return render({ running: false, continuous: true }, api)
+		} finally {
+			vi.restoreAllMocks()
+		}
+	}
+	const withPage = () => ({ ...bridge(), microphoneSettings: vi.fn() })
+	const refused = notice(BAR_VOICE_MESSAGES.microphone, withPage())
+	expect(refused).toContain(`role="alert">${BAR_VOICE_MESSAGES.microphone}`)
+	expect(refused).toContain('>Open Settings</button>')
+	expect(notice(BAR_VOICE_MESSAGES.offline, withPage())).not.toContain('Open Settings')
+	// Where the system has no such page there is no button for it.
+	expect(notice(BAR_VOICE_MESSAGES.microphone, bridge())).not.toContain('Open Settings')
+})
+
 it('shows measured audio on the one microphone, beside the camera too', () => {
 	let firstRender = true
 	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
@@ -702,6 +726,78 @@ it('speaks of a delayed screen only once the gap has lasted', async () => {
 		vi.restoreAllMocks()
 		vi.unstubAllGlobals()
 		vi.useRealTimers()
+	}
+})
+
+it('keeps to the microphone when the voice is chosen after the key that starts talking', async () => {
+	const document = {
+		nodeType: 9,
+		hidden: false,
+		activeElement: null,
+		defaultView: {
+			HTMLIFrameElement: class {},
+			addEventListener() {},
+			removeEventListener() {},
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		createElement: (tag: string): MemoryNode => new MemoryNode(tag, document),
+		createElementNS: (_namespace: string, tag: string) => new MemoryNode(tag, document),
+		createTextNode: (text: string) => {
+			const node = new MemoryNode('#text', document, 3)
+			node.nodeValue = text
+			return node
+		},
+	}
+	vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+	vi.stubGlobal('window', document.defaultView)
+	vi.stubGlobal('document', document)
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	)
+	const session = voiceSession({ phase: 'off' })
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue(session)
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	const container = document.createElement('div')
+	const root = createRoot(container as unknown as HTMLElement)
+	const press = (node: MemoryNode, label: string): boolean => {
+		if (node.textContent === label) {
+			const props = Object.entries(node).find(([key]) => key.startsWith('__reactProps'))
+			const click = (props?.[1] as { onClick?: () => void } | undefined)?.onClick
+			if (click) {
+				click()
+				return true
+			}
+		}
+		return node.childNodes.some((child) => press(child, label))
+	}
+	try {
+		const state = {
+			running: false,
+			continuous: true,
+			shareScreenAvailable: true,
+			voiceAsked: 1,
+		}
+		await act(() => flushSync(() => root.render(createElement(ControlBarView, { api, state }))))
+		expect(container.textContent).toContain('Subscription sends microphone audio to ChatGPT.')
+		await act(() => {
+			expect(press(container, 'Subscription')).toBe(true)
+		})
+		expect(session.toggle).toHaveBeenCalledExactlyOnceWith(true, 'auto', false, false)
+		await act(() => flushSync(() => root.unmount()))
+	} finally {
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
 	}
 })
 

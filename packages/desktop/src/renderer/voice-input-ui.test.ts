@@ -29,11 +29,8 @@ const engine = (
 const voice = (over: Partial<VoiceInputControls> = {}): VoiceInputControls => ({
 	supported: true,
 	phase: 'off',
-	consentOpen: false,
-	accepted: true,
 	toggle: vi.fn(),
-	acceptConsent: vi.fn(async () => undefined),
-	declineConsent: vi.fn(),
+	openMicrophoneSettings: vi.fn(),
 	dismissNotice: vi.fn(),
 	...over,
 })
@@ -159,19 +156,13 @@ describe('the status area', () => {
 		expect(markup).toContain(text.replace('“', '“'))
 	})
 
-	it('the first press shows the plain-words consent, with both choices', () => {
-		const markup = status(voice({ consentOpen: true, accepted: false }))
-		for (const text of [
-			'Turn on voice input?',
-			'Namzu listens only while the microphone is on.',
-			'Your audio stays on this computer.',
-			'What you say is sent as a message, the same as typing it.',
-			'Voice can’t approve actions. Questions about permissions are answered on screen.',
-			'Turn on voice input</button>',
-			'Not now</button>',
-		])
-			expect(markup).toContain(text)
-		expect(markup).not.toContain('voice-listening')
+	it('offers the system’s settings only where the system refused the microphone', () => {
+		const notice = { kind: 'error', text: 'Namzu can’t use the microphone.' } as const
+		expect(status(voice({ notice: { ...notice, settings: true } }))).toContain(
+			'Open Settings</button>',
+		)
+		expect(status(voice({ notice }))).not.toContain('Open Settings')
+		expect(status(voice())).toBe('')
 	})
 
 	it('shows a plain message with what was heard and a way to dismiss it', () => {
@@ -193,7 +184,7 @@ describe('the status area', () => {
 				phase: 'listening',
 				notice: {
 					kind: 'error',
-					text: 'Namzu can’t use the microphone. Allow microphone access in Windows settings, then try again.',
+					text: 'Namzu can’t use the microphone. Allow microphone access in your system settings, then try again.',
 				},
 			}),
 		)

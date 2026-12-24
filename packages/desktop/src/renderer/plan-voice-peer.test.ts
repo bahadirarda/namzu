@@ -2711,6 +2711,19 @@ describe('selected-screen sharing', () => {
 })
 
 describe('listening after a voice connection opens', () => {
+	it('says the system refused where the microphone in use ends and cannot be opened', async () => {
+		vi.useFakeTimers()
+		const { peer, track, mic, options } = setup()
+		await peer.start()
+		mic.mockRejectedValue(
+			Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }),
+		)
+		track.readyState = 'ended'
+		track.onended?.()
+		await vi.advanceTimersByTimeAsync(2_000)
+		expect(options.failed).toHaveBeenCalledExactlyOnceWith('microphone-denied')
+	})
+
 	it('stops if the microphone starts and remains muted without sharing a screen', async () => {
 		vi.useFakeTimers()
 		const { peer, track, channel, options } = setup()
