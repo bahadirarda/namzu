@@ -72,6 +72,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 })
 
 const { App } = await import('../App.js')
+const { APPROVAL_SETTLE_MS } = await import('../consent-timing.js')
 const ctx: TuiContext = { cwd: '/work', version: '0.0.0-test' }
 let mounted: Screen | null = null
 
@@ -205,7 +206,7 @@ it('G3 throws the queue away on Ctrl+C', async () => {
 	`)
 })
 
-it('G3 keeps the queue held after Esc with a draft in the box and runs the next message before it', async () => {
+it('G3 puts the waiting message back above a draft on Esc and sends nothing by itself', async () => {
 	const hold = deferred()
 	behaviour = async function* (index) {
 		if (index === 0) await hold.promise
@@ -215,12 +216,11 @@ it('G3 keeps the queue held after Esc with a draft in the box and runs the next 
 	await type(screen, 'one', '\r')
 	await waitUntil(screen, () => roundLog.entries.length === 1)
 	await type(screen, 'two', '\t')
-	// With the box empty, Esc takes the waiting messages back instead; a draft makes it stop the reply.
 	screen.press('draft')
 	await screen.waitForRender()
 	screen.press('\x1b')
 	// A lone Esc is told apart from a key sequence by the terminal layer; wait for its effect.
-	while (!screen.viewport().join('\n').includes('Held after you stopped the reply')) {
+	while (!screen.viewport().join('\n').includes('Interrupted')) {
 		await screen.waitForRender()
 		await new Promise<void>((resolve) => setImmediate(resolve))
 	}
@@ -233,16 +233,10 @@ it('G3 keeps the queue held after Esc with a draft in the box and runs the next 
 		  "#0 typed rows=1 "one"",
 		]
 	`)
-	screen.press('\x15')
-	await type(screen, 'next', '\r')
-	await waitUntil(screen, () => roundLog.entries.length === 3)
-	expect(roundLog.lines()).toMatchInlineSnapshot(`
-		[
-		  "#0 typed rows=1 "one"",
-		  "#1 typed rows=1 "next"",
-		  "#2 typed rows=1 "two"",
-		]
-	`)
+	screen.press('\r')
+	await waitUntil(screen, () => roundLog.entries.length === 2)
+	// One message of two lines: the waiting one, then the draft.
+	expect(roundLog.lines()[1]).toBe('#1 typed rows=2 "two"')
 })
 
 it('G5 holds queued messages while a call question is open and runs them after the answer', async () => {
@@ -280,9 +274,12 @@ it('G5 holds queued messages while a call question is open and runs them after t
 		  "#0 typed rows=1 "one"",
 		]
 	`)
-	// A question ignores keys for a short guard after it opens; offer the answer until it is taken.
+	// A question ignores approving keys for a moment after it opens, and a key pressed inside that
+	// moment starts it again: the clock is moved past it, then the answer is given once.
+	const later = Date.now() + APPROVAL_SETTLE_MS + 1
+	vi.spyOn(Date, 'now').mockReturnValue(later)
+	screen.press('y')
 	while (answered === undefined) {
-		screen.press('y')
 		await screen.waitForRender()
 		await new Promise<void>((resolve) => setImmediate(resolve))
 	}
