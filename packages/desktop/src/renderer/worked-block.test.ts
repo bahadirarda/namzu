@@ -158,7 +158,8 @@ describe('the work lines draw no clocks of their own', () => {
 			'data-message-id="n1"',
 			'aria-label="Ran 2 commands"',
 			'data-message-id="n2"',
-			'aria-label="Ran a command · 8s"',
+			// One command in a finished reply is its own line.
+			'data-tool-call-id="c"',
 			'data-message-id="answer"',
 		]
 		const positions = order.map((text) => html.indexOf(text))
@@ -205,7 +206,8 @@ describe('the work lines draw no clocks of their own', () => {
 	})
 	it('folds the block when the reply ends', () => {
 		const html = render(finish(answer(worked(), 'All done.', 8000)))
-		expect(html).toMatch(/aria-expanded="false"[^>]*aria-label="Ran a command · 8s"/)
+		expect(html).toMatch(/aria-expanded="false"[^>]*aria-label="Ran 2 commands"/)
+		expect(html).toMatch(/data-tool-call-id="c"[^>]*>(?:(?!<\/button>).)*aria-expanded="false"/)
 	})
 })
 

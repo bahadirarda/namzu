@@ -253,8 +253,20 @@
 .normal-transcript .activity-block .message .message-text {
 	color: var(--foreground);
 }
+/* A thought read back is secondary to the reply: muted, and a size down. */
 .normal-transcript .activity-block .reasoning {
-	color: var(--foreground);
+	color: var(--muted-foreground);
+}
+.normal-transcript .activity-block .reasoning .message-text {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+/* A thought alone in its fold sits straight under the line. */
+.normal-transcript .activity-entries[data-lone-thought] {
+	padding-top: 8px;
+}
+.normal-transcript .activity-entries[data-lone-thought] .activity-block > .reasoning {
+	padding-block: 0;
 }
 .normal-transcript .tool-list {
 	padding-bottom: 0;

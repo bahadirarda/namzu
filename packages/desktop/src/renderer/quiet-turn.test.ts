@@ -113,7 +113,9 @@ describe('the fold line of a finished turn', () => {
 		thread = finished(command(command(thread, 'b', 4000), 'c', 5000))
 		const html = render(thread)
 		expect(html.match(/data-activity-turn/g)).toHaveLength(2)
-		expect(html).toContain('class="transcript-phase-text">Ran a command<')
+		// The run of one command is its own line; the run of two keeps a sentence.
+		expect(html).toContain('turn-activity-lone')
+		expect(html).not.toContain('class="transcript-phase-text">Ran a command<')
 		expect(html).toContain('class="transcript-phase-text">Ran 2 commands<')
 		expect(html).not.toContain('tool-run-trigger')
 	})

@@ -120,3 +120,46 @@ describe('the closed lines of steps', () => {
 		expect(motion).toContain('.transcript-phase-label[data-cut]:dir(rtl)')
 	})
 })
+
+describe('one thing said once', () => {
+	const read: ToolCallView = { kind: 'generic', label: 'Read notes.txt' }
+	const lines = (html: string) => html.match(/class="activity-trigger"/g)?.length ?? 0
+
+	it("draws a finished reply's one action as the line itself", () => {
+		const thread = finished(act(begin(), 'a', 'bash', shell('ls')))
+		const html = page(thread)
+		expect(html).toContain('turn-activity-lone')
+		expect(lines(html)).toBe(0)
+		expect(html.match(/class="tool-trigger/g)).toHaveLength(1)
+		expect(html).toContain('Took 8s">')
+	})
+
+	it('keeps the line while the reply runs, for two actions, and for a reply that was stopped', () => {
+		const one = act(begin(), 'a', 'read', read)
+		expect(lines(page(one))).toBe(1)
+		expect(page(finished(act(one, 'b', 'bash', shell('ls'))))).not.toContain('turn-activity-lone')
+		const stopped = applyEvent(update(one, { kind: 'turn_ended', stopReason: 'cancelled' }, 9000), {
+			kind: 'state',
+			sessionId: 's',
+			running: false,
+			queued: [],
+		})
+		expect(page(stopped)).not.toContain('turn-activity-lone')
+		expect(lines(page(stopped))).toBe(1)
+	})
+
+	it('puts a lone thought straight under its line, with no second head', () => {
+		let thread = update(
+			begin(),
+			{ kind: 'agent_thought_chunk', text: 'Look first.', messageId: 'r' },
+			2000,
+		)
+		thread = finished(
+			update(thread, { kind: 'agent_thought', messageId: 'r', status: 'completed' }, 5000),
+		)
+		const html = page(thread)
+		expect(html).toContain('data-lone-thought="true"')
+		expect(html).toContain('Look first.')
+		expect(html).not.toContain('reasoning-head')
+	})
+})

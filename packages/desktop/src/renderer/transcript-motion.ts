@@ -557,6 +557,15 @@ export function runParts(
 	}
 }
 
+/** Whether a turn ended well: not stopped, not cut off, not failed. */
+export function turnCompleted(thread: ThreadState, turn: number): boolean {
+	const reason =
+		thread.turns[turn]?.reason ??
+		thread.turns[turn]?.stopReason ??
+		(turn === thread.turn ? (thread.reason ?? thread.stopReason) : undefined)
+	return !(turn === thread.turn && thread.error) && transcriptOutcome(reason) === 'completed'
+}
+
 /**
  * The fold's name for a finished turn. A turn that ended well and did something is named by what
  * the work was, in the words a group of steps uses ("Searched, read a file, and 2 more"), with the
@@ -576,13 +585,7 @@ export function foldParts(
 	removed?: number
 	sentence: boolean
 } {
-	const outcomeReason =
-		thread.turns[turn]?.reason ??
-		thread.turns[turn]?.stopReason ??
-		(turn === thread.turn ? (thread.reason ?? thread.stopReason) : undefined)
-	const completed =
-		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
-	if (completed) {
+	if (turnCompleted(thread, turn)) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
 		// A declined one did not happen either: the sentence says it was declined.
 		const text = sentenceOf(thread, entries)

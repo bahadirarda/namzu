@@ -165,10 +165,16 @@ export function ToolTranscriptRow({
 	id,
 	onOpenChange,
 	quiet = false,
+	open,
+	lineTitle,
 }: {
 	thread: ThreadState
 	id: string
 	onOpenChange?: (open: boolean) => void
+	/** Set when the row's open state is kept outside it. */
+	open?: boolean
+	/** The row stands as the line of its work: the tooltip that line would have had. */
+	lineTitle?: string
 	/** Inside a Worked block: no visible clock; the time stays in the row's tooltip. */
 	quiet?: boolean
 }) {
@@ -379,7 +385,7 @@ export function ToolTranscriptRow({
 		// A row with its own hover tooltip carries the time for screen readers only.
 		title:
 			!file && !presentation.tooltip
-				? [quietTime, took].filter(Boolean).join('. ') || undefined
+				? (lineTitle ?? ([quietTime, took].filter(Boolean).join('. ') || undefined))
 				: undefined,
 	}
 	const childStatus = tool.childStatus ?? delegate?.childStatus
@@ -495,7 +501,7 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}
@@ -504,7 +510,7 @@ export function ToolTranscriptRow({
 					{clock}
 				</CollapsibleTrigger>
 				{thumb}
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<ShellCell
 						structured
 						cell={{ ...shell, clipped: shell.clipped || clipped }}
@@ -568,7 +574,7 @@ export function ToolTranscriptRow({
 	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
 	if (blockedCommand)
 		return (
-			<Collapsible {...props} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<div className="tool-blocked-line">
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 						<Icon className="tool-icon" aria-hidden="true" />
@@ -579,7 +585,7 @@ export function ToolTranscriptRow({
 					</CollapsibleTrigger>
 					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
 				</div>
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<div className="command-input" data-command-input data-blocked-command>
 						<pre
 							className="command-input-text"
@@ -665,7 +671,7 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props} onOpenChange={onOpenChange}>
+		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 				<Icon className="tool-icon" aria-hidden="true" />
 				{text}
@@ -674,7 +680,7 @@ export function ToolTranscriptRow({
 				{clock}
 			</CollapsibleTrigger>
 			{thumb}
-			<CollapsiblePanel>
+			<CollapsiblePanel instant>
 				{callDetail && <ToolView view={callDetail} state={state} />}
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
