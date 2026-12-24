@@ -727,20 +727,29 @@ it('closes the tab a menu link opened once its file is saved', () => {
 	const pane = setup({}, undefined, undefined, { popupMenu, saving: fakeSaving() })
 	pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
 	pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
-	pageDoes(1, 'context-menu', {}, {
-		isEditable: false,
-		selectionText: '',
-		linkURL: 'http://localhost:1/file.zip',
-		srcURL: '',
-		mediaType: 'none',
-		editFlags: {},
-	})
+	pageDoes(
+		1,
+		'context-menu',
+		{},
+		{
+			isEditable: false,
+			selectionText: '',
+			linkURL: 'http://localhost:1/file.zip',
+			srcURL: '',
+			mediaType: 'none',
+			editFlags: {},
+		},
+	)
 	const items = popupMenu.mock.calls[0]?.[0] as { label?: string; click?: () => void }[]
 	items.find((item) => item.label === 'Open link in new tab')?.click?.()
 	expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(2)
 	const [partition = ''] = pane.partitions()
 	const file = fakeDownload('file.zip')
-	pane.downloads.get(partition)?.({ preventDefault: vi.fn() }, file.item, pane.views[1]?.webContents)
+	pane.downloads.get(partition)?.(
+		{ preventDefault: vi.fn() },
+		file.item,
+		pane.views[1]?.webContents,
+	)
 	file.says('done', 'completed')
 	expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
 })
