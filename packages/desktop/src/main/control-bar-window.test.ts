@@ -1790,12 +1790,12 @@ describe('screen and microphone on a private panel', () => {
 			if (!verified) {
 				// The peer learns that nothing was pressed, once, instead of guessing.
 				// Never told as done, and each command once: an approved step that is not confirmed is
-				// an interruption, which the peer does not send again unless asked.
+				// failed with what to look at, and is not said to be the person's doing.
 				expect(receipts().slice(1)).toHaveLength(2)
 				expect(receipts().slice(1)).toEqual(
 					expect.arrayContaining([
-						answered('press', 'interrupted', 'user_input'),
-						answered('name', 'interrupted', 'user_input'),
+						answered('press', 'failed', 'execution_failed'),
+						answered('name', 'failed', 'execution_failed'),
 					]),
 				)
 				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
@@ -2327,7 +2327,7 @@ describe('screen and microphone on a private panel', () => {
 		['the helper refused after the preview', 'focus_timeout'],
 		['the receipt changed after the preview', 'after_press'],
 	])(
-		'never clicks a draft point again once its press was shown, and answers it only as interrupted: %s',
+		'never clicks a draft point again once its press was shown, and answers it as one to look at: %s',
 		async (_, check) => {
 			const { start, wire, focus, computerLiveInput, screenIssue, event } = focusSetup()
 			focus.mockImplementationOnce(async ({ preview }) => {
@@ -2344,7 +2344,9 @@ describe('screen and microphone on a private panel', () => {
 			expect(screenIssue).toHaveBeenCalledWith(`voiceDraftCheck.${check}`)
 			expect(screenIssue).toHaveBeenCalledWith('voiceDraftPressUncertain')
 			expect(screenIssue).toHaveBeenCalledWith('voiceDraftUnanswered')
-			// Not done and not failed, either of which could be sent again: interrupted.
+			// The press may have gone out: the answer says to look before doing it again.
+			const unseen =
+				'It may or may not have happened: check the next picture before you do it again.'
 			expect(
 				event.sender.send.mock.calls.filter(
 					([channel]) => channel === 'control-bar:screen-click-result',
@@ -2352,7 +2354,14 @@ describe('screen and microphone on a private panel', () => {
 			).toEqual([
 				[
 					'control-bar:screen-click-result',
-					{ sessionId: 'private', commandId: 'c', status: 'interrupted', code: 'user_input' },
+					{
+						sessionId: 'private',
+						commandId: 'c',
+						status: 'failed',
+						code: 'execution_failed',
+						output: unseen,
+						reason: unseen,
+					},
 				],
 			])
 			expect(JSON.stringify(screenIssue.mock.calls)).not.toContain('private')

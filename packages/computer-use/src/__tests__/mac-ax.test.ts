@@ -1676,6 +1676,22 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(await computer.liveInput(text(), signal())).toEqual({ status: 'uncertain', typed: 3 })
 	})
 
+	it.each([
+		['visual_input', { cause: 'visual_input' }],
+		['visual_owner', { cause: 'visual_owner' }],
+		['Not a code', {}],
+		[7, {}],
+	])('names the check that stopped a text partway (%j)', async (stopped, named) => {
+		const { computer } = await prepare({
+			live_text: ({ hwnd }) => ({ done: false, typed: 3, stopped, hwnd }),
+		})
+		expect(await computer.liveInput(text(), signal())).toEqual({
+			status: 'uncertain',
+			typed: 3,
+			...named,
+		})
+	})
+
 	it('types text only into the window it names, while that window has the keyboard', async () => {
 		const window = { hwnd: 501, pid: 42, app: 'notes' }
 		const typed = await prepare({

@@ -1233,8 +1233,9 @@ export class MacA11yHost extends WindowsA11yHost {
 	 * Text for the window that has the keyboard, which must still be `windowId` of `pid` right before each
 	 * character. With `app`, that
 	 * window must also belong to the app of that name, or nothing is typed (`visual_owner`). Returns the
-	 * UTF-16 units that went out: fewer than the text means the helper stopped partway. `beforeSend` is
-	 * called right before the request is written; false keeps it from going out.
+	 * UTF-16 units that went out: fewer than the text means the helper stopped partway, and `stopped` is
+	 * the fixed code word of the check that made it, when the helper names one. `beforeSend` is called
+	 * right before the request is written; false keeps it from going out.
 	 */
 	async liveText(
 		request: {
@@ -1256,7 +1257,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
 		stop?: AbortSignal,
-	): Promise<number> {
+	): Promise<{ readonly typed: number; readonly stopped?: string }> {
 		const { windowId, app, ...rest } = request
 		const hwnd = cgWindowId(windowId)
 		if (app !== undefined && !validAppName(app))
@@ -1264,7 +1265,8 @@ export class MacA11yHost extends WindowsA11yHost {
 		const reply = await this.stoppableInput(
 			'live_text',
 			{ version: LIVE_KEYBOARD_VERSION, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
-			10_000,
+			// As long as the helper gives an input, so that it is the one to stop a text it cannot finish.
+			12_000,
 			signal,
 			beforeSend,
 			stop,
@@ -1278,7 +1280,10 @@ export class MacA11yHost extends WindowsA11yHost {
 			typed > request.text.length
 		)
 			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
-		return typed
+		const stopped = reply.stopped
+		return typeof stopped === 'string' && /^[a-z_]{1,32}$/.test(stopped)
+			? { typed, stopped }
+			: { typed }
 	}
 
 	/**

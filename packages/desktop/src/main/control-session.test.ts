@@ -931,7 +931,7 @@ describe('floating computer task', () => {
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
 		expect(task.answers.lookup('Show the last answer')).toBe('No previous answer found.')
 	})
-	it('keeps an empty live selection result visible, answers its press once as interrupted and goes no further', async () => {
+	it('keeps an empty live selection result visible, answers its press once as one to look at and goes no further', async () => {
 		const { task, host } = fixture()
 		const clickResult = vi.fn()
 		const live = new LiveScreenSession({
@@ -964,12 +964,16 @@ describe('floating computer task', () => {
 			error: 'I couldn’t verify the click. Check the control before trying again.',
 		})
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
-		// It may have gone out: an interrupted command is not sent again unasked.
+		// It may have gone out, and the person did not stop it: failed, with what to look at.
+		const told =
+			'The task did not finish. Some of it may have happened: check the next picture before you do it again.'
 		expect(clickResult).toHaveBeenCalledExactlyOnceWith({
 			sessionId: 's',
 			commandId: 'press',
-			status: 'interrupted',
-			code: 'user_input',
+			status: 'failed',
+			code: 'execution_failed',
+			output: told,
+			reason: told,
 		})
 		expect(host.send).toHaveBeenCalledOnce()
 		expect(live.working).toBe(false)

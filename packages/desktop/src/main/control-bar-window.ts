@@ -1529,6 +1529,7 @@ export class ControlBar {
 			},
 			clickResult,
 			effectObserved: () => shared.taskEffect(),
+			textOut: () => shared.textOut(),
 			missed: (askedAt) => shared.taskMissed(askedAt),
 			turn: () => shared.takenTurn,
 			begunAt: () => shared.begunAt,
@@ -2107,7 +2108,7 @@ export class ControlBar {
 				// successor is told that it was not finished.
 				if (byPerson) recap.stopped()
 				else recap.interrupted()
-				live.interrupt()
+				live.interrupt(false, byPerson === true)
 				// As the Stop button: also a task the bar runs that the live session did not start.
 				if (byPerson) taskSession.stop()
 				this.clearPresentation(p, this.heldPointer())
@@ -3167,7 +3168,7 @@ export class ControlBar {
 		if (this.board.drawn) p.shared?.drawingChanged({ kind: 'cleared' })
 		this.board.clear()
 		p.recap?.stopped()
-		p.live?.interrupt()
+		p.live?.interrupt(false, true)
 		p.shared?.stopPressed()
 		this.forgetWorkTitle(p)
 		if (p.plan?.replies.view?.running) {

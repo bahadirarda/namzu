@@ -537,4 +537,8 @@ it("keeps a live click's window and process from the engine's answer only when b
 		cause: 'drag_cut',
 	})
 	expect(readLiveInputReply(undefined, 'key')).toEqual({ status: 'uncertain' })
+	// A text that stopped partway says both how far it got and what stopped it.
+	const part = { status: 'uncertain', cause: 'visual_owner', typed: 3 }
+	expect(readLiveInputReply(part, 'text')).toEqual(part)
+	expect(readLiveInputReply(part, 'key')).toEqual({ status: 'uncertain', cause: 'visual_owner' })
 })

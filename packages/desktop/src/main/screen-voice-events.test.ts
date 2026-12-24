@@ -1401,6 +1401,27 @@ describe('recovering an interrupted live command', () => {
 	})
 	afterEach(() => vi.useRealTimers())
 
+	it.each([
+		['the service takes the reply back', 'stale_context'],
+		['the person stops it', 'user_input'],
+	])('answers a click that waits for its name when %s as %s', (why, answer) => {
+		const skipped = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result: vi.fn(),
+			failed: vi.fn(),
+			issue: vi.fn(),
+			interrupted: vi.fn(),
+			skipped,
+		})
+		events.receive(created)
+		events.receive(batch(1, move, click), picture)
+		if (why === 'the person stops it') events.interrupt(true)
+		else events.receive({ type: 'computer.input.nack' })
+		expect(skipped).toHaveBeenLastCalledWith(['click'], answer)
+		events.close()
+	})
+
 	const select = '{"kind":"select","text":"Save","at":"412,685"}'
 	it.each(['effect', 'nack', 'gap'])('requires a fresh picture to point after %s', (why) => {
 		const { events, result, unrecognized, failed } = fixture(vi.fn())
@@ -2257,6 +2278,50 @@ describe('native keyboard, wheel and timing commands', () => {
 		events.receive(created)
 		return { events, native, result, failed, issue, unrecognized }
 	}
+
+	it.each([
+		['words', 'hello there', { type: 'computer.type', text: 'hello there' }],
+		[
+			'a native command',
+			JSON.stringify({ type: 'computer.press', key: 't' }),
+			{ type: 'computer.press', key: 't' },
+		],
+	])('hands over a whole text command that holds %s as that command, once', (_, text, command) => {
+		const { events, native, result, issue, unrecognized } = nativeFixture(true, () => false, true)
+		const whole = nativeReady('whole', { type: 'computer.text', text })
+		events.receive(batch(1, whole))
+		expect(handed(native)).toEqual([[{ id: 'whole', command }]])
+		expect(issue).not.toHaveBeenCalledWith('screenDroppedReady')
+		expect(unrecognized).not.toHaveBeenCalled()
+		// The same command again is a replay: nothing is typed or pressed twice.
+		events.receive(batch(2, whole))
+		expect(native).toHaveBeenCalledOnce()
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(result).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		['a modifier beside its words', { text: '\n', modifiers: ['shift'] }],
+		['an app beside its words', { text: 'hello', app: 'Notes' }],
+		['more words than one command carries', { text: 'a'.repeat(8188) }],
+	])('types nothing of a whole text command with %s', (_, fields) => {
+		const { events, native } = nativeFixture(true, () => false, true)
+		events.receive(batch(1, nativeReady('whole', { type: 'computer.text', ...fields })))
+		// It takes its turn to fail, as one that cannot be read does after a begin.
+		expect(handed(native)).toEqual([[{ id: 'whole', command: { type: 'computer.text' } }]])
+	})
+
+	it('still needs a begin for a whole text command that asks for anything else', () => {
+		const { events, native, result, issue } = nativeFixture(true, () => false, true)
+		const text = JSON.stringify({ kind: 'task', task: 'Open TextEdit' })
+		events.receive(batch(1, nativeReady('whole', { type: 'computer.text', text })))
+		// It only holds its place in the order, as one that was refused.
+		expect(handed(native)).toEqual([
+			[{ id: 'whole', command: { type: 'computer.text' }, refused: 'execution_failed' }],
+		])
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
+	})
 
 	it('hands over each streamed or whole native command once, in order, without a protocol error', () => {
 		const { events, native, failed, issue, unrecognized } = nativeFixture()
