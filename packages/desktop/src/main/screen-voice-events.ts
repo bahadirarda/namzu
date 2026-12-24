@@ -1170,20 +1170,35 @@ export class ScreenVoiceEvents {
 			(active.text && active.text !== text)
 		)
 			return false
+		const body = this.wrapped(text)
+		if (!body || !this.runsNative(body.command.type)) return false
+		this.queueWrapped(active.id, body, batch, update)
+		return true
+	}
+
+	/** What the body of a text command says to do: with Full access a body that is no object is words to
+	 * type, and otherwise it can be a native command. */
+	private wrapped(text: unknown): { command: Record<string, unknown>; words: boolean } | undefined {
+		if (typeof text !== 'string') return
 		const words = this.options.clicks ? plainWords(text) : undefined
-		const command =
-			words === undefined ? nativeInText(text) : { type: 'computer.type', text: words }
-		if (!command) return false
-		const own = {
+		if (words !== undefined) return { command: { type: 'computer.type', text: words }, words: true }
+		const command = nativeInText(text)
+		return command ? { command, words: false } : undefined
+	}
+
+	private queueWrapped(
+		id: string,
+		{ command, words }: { command: Record<string, unknown>; words: boolean },
+		batch: CommandBatch,
+		update: Record<string, unknown>,
+	) {
+		this.queueNative(id, command, batch, {
 			op: 'ready',
-			command_id: active.id,
+			command_id: id,
 			input_video_capture_ntp_ms: update.input_video_capture_ntp_ms,
 			command,
-		}
-		if (!this.runsNative(command.type)) return false
-		this.queueNative(active.id, command, batch, own)
-		if (words === undefined) this.diagnose('screenNativeInText')
-		return true
+		})
+		if (!words) this.diagnose('screenNativeInText')
 	}
 
 	/** Whatever ends a recording drag here, other than a native command, ends it in the host after
@@ -2345,6 +2360,16 @@ export class ScreenVoiceEvents {
 					return 'screenEnvelope'
 				this.seen.set(id, 'reserved')
 				this.queueNative(id, command, batch, update)
+				return
+			}
+			// So can a text command whose body is itself something to do: words to type, or a native
+			// command. It runs as that command would have on its own. Any other body still needs a begin.
+			const body = command.type === COMMAND_TYPE ? this.wrapped(command.text) : undefined
+			if (body && this.runsNative(body.command.type)) {
+				if ('append' in update || 'field' in update || 'command_type' in update)
+					return 'screenEnvelope'
+				this.seen.set(id, 'reserved')
+				this.queueWrapped(id, body, batch, update)
 				return
 			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)

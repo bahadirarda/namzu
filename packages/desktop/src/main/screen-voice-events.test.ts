@@ -2258,6 +2258,39 @@ describe('native keyboard, wheel and timing commands', () => {
 		return { events, native, result, failed, issue, unrecognized }
 	}
 
+	it.each([
+		['words', 'hello there', { type: 'computer.type', text: 'hello there' }],
+		[
+			'a native command',
+			JSON.stringify({ type: 'computer.press', key: 't' }),
+			{ type: 'computer.press', key: 't' },
+		],
+	])('hands over a whole text command that holds %s as that command, once', (_, text, command) => {
+		const { events, native, result, issue, unrecognized } = nativeFixture(true, () => false, true)
+		const whole = nativeReady('whole', { type: 'computer.text', text })
+		events.receive(batch(1, whole))
+		expect(handed(native)).toEqual([[{ id: 'whole', command }]])
+		expect(issue).not.toHaveBeenCalledWith('screenDroppedReady')
+		expect(unrecognized).not.toHaveBeenCalled()
+		// The same command again is a replay: nothing is typed or pressed twice.
+		events.receive(batch(2, whole))
+		expect(native).toHaveBeenCalledOnce()
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(result).not.toHaveBeenCalled()
+	})
+
+	it('still needs a begin for a whole text command that asks for anything else', () => {
+		const { events, native, result, issue } = nativeFixture(true, () => false, true)
+		const text = JSON.stringify({ kind: 'task', task: 'Open TextEdit' })
+		events.receive(batch(1, nativeReady('whole', { type: 'computer.text', text })))
+		// It only holds its place in the order, as one that was refused.
+		expect(handed(native)).toEqual([
+			[{ id: 'whole', command: { type: 'computer.text' }, refused: 'execution_failed' }],
+		])
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
+	})
+
 	it('hands over each streamed or whole native command once, in order, without a protocol error', () => {
 		const { events, native, failed, issue, unrecognized } = nativeFixture()
 		const hold = { type: 'computer.hold', key: 'cmd' }
