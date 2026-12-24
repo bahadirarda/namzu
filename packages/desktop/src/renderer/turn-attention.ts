@@ -56,6 +56,8 @@ function actionKey(tool: Tool, presentation: ToolTranscriptPresentation): string
 	}
 	const target =
 		targetPath(tool, presentation) ??
+		// A connected server's tool is told by all it was asked, where that was sent.
+		(tool.input ? JSON.stringify(tool.input) : undefined) ??
 		(tool.callView?.kind === 'generic' ? tool.callView.label.trim() || undefined : undefined)
 	return target ? JSON.stringify([tool.title, target]) : undefined
 }

@@ -1568,6 +1568,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const prior = thread.tools[toolKey]
 		const callView =
 			prior?.callView ?? (!update.progress && update.status === 'pending' ? update.view : undefined)
+		// Sent with the first update only.
+		const input = prior?.input ?? update.input
 		const currentTool =
 			update.progress && prior
 				? { ...prior, ...update, status: prior.status, view: prior.view }
@@ -1592,6 +1594,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				? { childSessionId: prior.childSessionId }
 				: {}),
 			callView,
+			...(input ? { input } : {}),
 			...(startedTime ? { startedTime } : {}),
 			...(endedTime ? { endedTime } : {}),
 		}

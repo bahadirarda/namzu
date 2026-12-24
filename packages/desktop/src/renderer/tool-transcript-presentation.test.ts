@@ -705,7 +705,8 @@ describe('plain row titles', () => {
 			['stop_task', 'Stopped a background task'],
 			['present_file', 'Showed a file'],
 			['wait_for_job', 'Waited for a background task'],
-			['mcp__notes__add_row', 'Used a tool'],
+			['mcp__notes__add_row', 'Used notes: add row'],
+			['notes_add_row', 'Used a tool'],
 		] as const) {
 			const row = toolTranscriptPresentation(done(id), key)
 			expect(row?.label).toBe(shown)
@@ -729,12 +730,19 @@ describe('plain row titles', () => {
 		)
 		expect(toolTranscriptPresentation(screen, key)?.label).toBe('Declined using the screen')
 		const unknown = result(
+			start({ kind: 'generic', label: 'x' }, 'some_tool'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'some_tool',
+		)
+		expect(toolTranscriptPresentation(unknown, key)?.label).toBe('Declined that action')
+		const connected = result(
 			start({ kind: 'generic', label: 'x' }, 'mcp__a__b'),
 			{ kind: 'generic', label: 'x', declined: {} },
 			'failed',
 			'mcp__a__b',
 		)
-		expect(toolTranscriptPresentation(unknown, key)?.label).toBe('Declined that action')
+		expect(toolTranscriptPresentation(connected, key)?.label).toBe('Declined a: b')
 	})
 
 	it('titles a command the model did not describe with a plain verb and keeps the command for the opened step', () => {

@@ -34,6 +34,7 @@ import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ShellCell } from './shell-cell-view.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { SkillSavedCard } from './skill-saved-card.js'
+import { ConnectorStep } from './tool-input-view.js'
 import { ToolBodyView } from './tool-output-view.js'
 import { plainTerminalText } from './tool-output.js'
 import {
@@ -239,6 +240,7 @@ export function ToolTranscriptRow({
 		reason,
 		reasonDetail,
 		blockedCommand,
+		connector,
 	} = presentation
 	const Icon = actionIcon(kind)
 	const openMemory = useContext(OpenMemoryContext) ?? undefined
@@ -261,7 +263,7 @@ export function ToolTranscriptRow({
 		tool.progress?.message === 'Writing a reply' && tool.progress.fraction === undefined
 			? undefined
 			: tool.progress
-	const expandable = !shell && Boolean(callDetail || detailView || body || progress)
+	const expandable = !shell && Boolean(callDetail || detailView || body || progress || connector)
 	// A declined change never happened, so there is no file to open; its note is what the row opens to.
 	// A call that failed for want of the file has nothing to open.
 	const opens =
@@ -684,6 +686,7 @@ export function ToolTranscriptRow({
 				{callDetail && <ToolView view={callDetail} state={state} />}
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
+				{connector && <ConnectorStep detail={connector} state={state} />}
 				{failure && (
 					<CopyButton
 						className="tool-copy-action"

@@ -1,4 +1,5 @@
 import type { ToolCallView, ToolFacts, ToolFailureReason } from '@namzu/sdk'
+import { connectorCall, connectorInput } from '../shared/connector-call.js'
 import { withScratchLabel } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
@@ -111,6 +112,8 @@ export interface ToolTranscriptPresentation {
 	quietCompleted?: true
 	callDetail?: ToolCallView
 	detailView?: ToolCallView
+	/** A connected server's tool: what it was asked and what it answered, drawn as one card. */
+	connector?: ConnectorDetail
 	/** What the person typed when they declined and said what to do instead; the transcript shows it. */
 	note?: string
 	/** Why the engine would not run this action, in one line the kernel wrote; drawn under the row. */
@@ -119,6 +122,51 @@ export interface ToolTranscriptPresentation {
 	reasonDetail?: string
 	/** The whole command a refused row was about, drawn in an expandable block with a copy button, never as a tooltip. */
 	blockedCommand?: string
+}
+
+export interface ConnectorDetail {
+	input?: Readonly<Record<string, unknown>>
+	/** What it answered, or how it failed. */
+	output?: string
+	/** A saved call kept no answer: nothing is said about one. */
+	unsaved?: true
+}
+
+/** The words a connected server's answer came to, when the call ended with any. */
+function connectorAnswer(tool: ProjectedToolCall, state: ToolTranscriptState): string | undefined {
+	if (state !== 'completed' && state !== 'failed') return undefined
+	const view = tool.view
+	let text: string | undefined
+	if (view.kind === 'terminal') text = view.output
+	// A label that is not the call's own words is the tool's account of its result.
+	else if (
+		view.kind === 'generic' &&
+		tool.callView &&
+		view.presentation !== 'activity' &&
+		view.visibility !== 'hidden' &&
+		!(tool.callView.kind === 'generic' && tool.callView.label === view.label)
+	)
+		text = view.label
+	// A failed call's text arrives prefixed with the word the model is told.
+	if (state === 'failed') text = text?.replace(/^Error:\s*/, '')
+	return text?.trim() ? text : undefined
+}
+
+function connectorDetail(
+	tool: ProjectedToolCall,
+	state: ToolTranscriptState,
+): ConnectorDetail | undefined {
+	const input = connectorInput(tool.title, tool.input)
+	const output = connectorAnswer(tool, state)
+	if (!input && output === undefined) return undefined
+	return {
+		...(input ? { input } : {}),
+		...(output === undefined ? {} : { output }),
+		// A call read back has no record of how it was called, and often none of its answer.
+		...(output === undefined && !tool.callView && state !== 'running' && state !== 'waiting'
+			? { unsaved: true as const }
+			: {}),
+	}
 }
 
 const statusLabels: Record<ToolTranscriptState, string> = {
@@ -1092,9 +1140,13 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	const name = tool.title.toLowerCase()
 	const note = nonBlank(view.declined?.note)
 	const palName = palMessageName(tool)
-	let label = palName
-		? palMessageLabel(palName, 'declined')
-		: `Declined ${plainToolNoun(tool.title)}`
+	const server = connectorCall(tool.title)
+	const input = connectorInput(tool.title, tool.input)
+	let label = server
+		? `Declined ${server.server}: ${server.tool}`
+		: palName
+			? palMessageLabel(palName, 'declined')
+			: `Declined ${plainToolNoun(tool.title)}`
 	let kind: ActionKind = 'other'
 	let lead: string | undefined
 	let file: ActionFile | undefined
@@ -1123,6 +1175,7 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 		state: 'declined',
 		statusLabel: statusLabels.declined,
 		...(note ? { note } : {}),
+		...(input ? { connector: { input } } : {}),
 	}
 }
 
@@ -1224,6 +1277,8 @@ export function toolTranscriptPresentation(
 	let reason: string | undefined
 	let reasonDetail: string | undefined
 	let blockedCommand: string | undefined
+	let connector: ConnectorDetail | undefined
+	const server = connectorCall(tool.title)
 	let refused = false
 	const observed = observedActionLabel(tool, state)
 	const explored = exploration(tool)
@@ -1345,6 +1400,12 @@ export function toolTranscriptPresentation(
 		blockedCommand = typed.blockedCommand
 		refused = typed.refused === true
 		detailView = undefined
+	} else if (server) {
+		// A connected server's step is named for the server and the tool, not for its first argument.
+		const verbWord = state === 'running' || state === 'waiting' ? 'Using' : 'Used'
+		label = `${verbWord} ${server.server}: ${server.tool}`
+		detailView = undefined
+		connector = connectorDetail(tool, state)
 	} else if (WEB_TOOLS.has(tool.title)) {
 		const web = WEB_TOOLS.get(tool.title) ?? 'browser'
 		kind = web
@@ -1429,7 +1490,8 @@ export function toolTranscriptPresentation(
 	if (tool.detailUnavailable) {
 		detailView = undefined
 		body = undefined
-		tooltip = tooltip ?? 'Details were not saved'
+		// What it was asked may have been kept though its answer was not: then the row opens to that.
+		if (!connector) tooltip = tooltip ?? 'Details were not saved'
 	}
 	return {
 		label,
@@ -1463,5 +1525,6 @@ export function toolTranscriptPresentation(
 			? { callDetail: tool.callView }
 			: {}),
 		...(detailView ? { detailView } : {}),
+		...(connector ? { connector } : {}),
 	}
 }
