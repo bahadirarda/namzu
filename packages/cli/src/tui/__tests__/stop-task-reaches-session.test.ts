@@ -23,7 +23,9 @@ import { type AgentSessionOptions, type SendOptions, createAgentSession } from '
 
 interface Request {
 	readonly messages: readonly { readonly role: string; readonly content?: unknown }[]
-	readonly tools?: readonly { readonly function: { readonly name: string } }[]
+	readonly tools?: readonly {
+		readonly function: { readonly name: string; readonly description?: string }
+	}[]
 }
 
 const preferences: Preferences = {
