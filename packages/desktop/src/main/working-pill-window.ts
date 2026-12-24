@@ -55,7 +55,7 @@ export function createPillSurface(
 	notch: () => boolean = () => false,
 ): PillSurface {
 	const window = new BrowserWindow({
-		...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+		...(process.platform === 'darwin' ? { type: 'panel' as const, acceptFirstMouse: true } : {}),
 		show: false,
 		width: PILL_WIDTH,
 		height: PILL_COLLAPSED_HEIGHT,
