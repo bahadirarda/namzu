@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -437,10 +437,35 @@ describe('review: the child and the cache', () => {
 			copy(binding, `store/${name}/node_modules/${name}`)
 			link(`store/${name}/node_modules/${name}`, `store/parser/node_modules/${name}`)
 		}
-		const host = new ParserHost(tree.path('app/node_modules/script/dist/indexer-host.js'))
+		// Parsing alone would also pass with the model dropped, so the grants are read too.
+		const script = tree.path('app/node_modules/script/dist/indexer-host.js')
+		const { permissionArguments } = await import('../host.js')
+		const args = permissionArguments(script, undefined)
+		expect(args).toContain('--permission')
+		const granted = (path: string) => expect(args).toContain(`--allow-fs-read=${path}`)
+		granted(join(realpathSync(tree.path('app')), 'node_modules', 'oxc-parser'))
+		for (const name of Object.keys(optionalDependencies)) {
+			const copied = tree.path(`store/${name}/node_modules/${name}`)
+			if (existsSync(copied)) granted(realpathSync(copied))
+		}
+		const host = new ParserHost(script)
 		const out = await host.parse({ rel: 'a.js', abs: '/x/a.js', text: 'function a(){}' })
 		expect(out.kind).toBe('rows')
 		host.dispose()
+	})
+
+	it('keeps the permission model when the store lookup fails', async () => {
+		const { permissionArguments } = await import('../host.js')
+		// An `exports` map without `./package.json`: the parser's manifest cannot be required.
+		const tree = make({
+			'app/dist/indexer-host.js': '',
+			'app/node_modules/oxc-parser/package.json':
+				'{ "name": "oxc-parser", "exports": "./index.js" }',
+			'app/node_modules/oxc-parser/index.js': '',
+		})
+		expect(permissionArguments(tree.path('app/dist/indexer-host.js'), undefined)).toContain(
+			'--permission',
+		)
 	})
 
 	it.runIf(process.platform === 'linux')(

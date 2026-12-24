@@ -143,8 +143,19 @@ export function permissionArguments(script: string, parserModule: string | undef
  * pnpm's global virtual store gives each package its own directory: the link
  * the script finds the parser by can sit beside the script's package, and the
  * native binding the parser loads is in a directory of its own.
+ *
+ * Best effort: a parser whose manifest cannot be read adds nothing here, and
+ * the child keeps the permission model with the grants above.
  */
 function linkedDirectories(fromScript: NodeJS.Require, entry: string): string[] {
+	try {
+		return storeDirectories(fromScript, entry)
+	} catch {
+		return []
+	}
+}
+
+function storeDirectories(fromScript: NodeJS.Require, entry: string): string[] {
 	const link = fromScript.resolve
 		.paths('oxc-parser')
 		?.map((dir) => join(dir, 'oxc-parser'))
