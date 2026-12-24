@@ -1,4 +1,7 @@
 import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
@@ -54,6 +57,10 @@ function directory(): string {
 	const directory = mkdtempSync(join(tmpdir(), 'namzu-desktop-drafts-'))
 	directories.push(directory)
 	return directory
+}
+/** The originals the store kept beside what it replaced or could not read. */
+function asides(location: string): string[] {
+	return readdirSync(location).filter((name) => name.endsWith('.bad'))
 }
 function snapshot(): DesktopConversationSnapshot {
 	return {
@@ -389,14 +396,38 @@ describe('durable desktop conversation schema', () => {
 })
 
 describe('atomic private desktop persistence', () => {
-	it('returns undefined only for missing metadata and rejects invalid persisted data', () => {
+	it('moves a file of which nothing reads aside, whole, and says so instead of failing', () => {
 		const location = directory()
 		const store = new DesktopConversationStore(location)
 		expect(store.read()).toBeUndefined()
-		writeFileSync(join(location, 'desktop-conversations.json'), '{broken')
-		expect(() => store.read()).toThrow()
-		writeFileSync(join(location, 'desktop-conversations.json'), JSON.stringify({ version: 2 }))
-		expect(() => store.read()).toThrow()
+		expect(store.problem).toBeUndefined()
+		const file = join(location, 'desktop-conversations.json')
+		writeFileSync(file, '{broken')
+		expect(store.read()).toBeUndefined()
+		expect(store.problem?.kind).toBe('damaged')
+		expect(store.readOnly).toBe(false)
+		expect(existsSync(file)).toBe(false)
+		expect(asides(location).map((name) => readFileSync(join(location, name), 'utf8'))).toEqual([
+			'{broken',
+		])
+	})
+	it.each([
+		['a newer Namzu wrote', 'newer', JSON.stringify({ version: 4, shape: 'unknown' })],
+		['cannot be opened', 'unreadable', undefined],
+	])('leaves a file that %s as it is and writes nothing over it', (_case, kind, content) => {
+		const location = directory()
+		const file = join(location, 'desktop-conversations.json')
+		// A folder in the file's place is something there that will not open, on every system.
+		if (content === undefined) mkdirSync(file)
+		else writeFileSync(file, content)
+		const store = new DesktopConversationStore(location)
+		store.read()
+		expect(store.problem?.kind).toBe(kind)
+		expect(store.readOnly).toBe(true)
+		store.write(snapshot())
+		if (content === undefined) expect(statSync(file).isDirectory()).toBe(true)
+		else expect(readFileSync(file, 'utf8')).toBe(content)
+		expect(readdirSync(location)).toEqual(['desktop-conversations.json'])
 	})
 	it('round trips unprompted conversations and draft attachment bytes across store instances', () => {
 		const location = directory()
@@ -465,7 +496,8 @@ describe('atomic private desktop persistence', () => {
 				expect(store.read()).toBeUndefined()
 			} else {
 				writeFileSync(file, '{invalid metadata')
-				expect(() => store.read()).toThrow()
+				expect(store.read()).toBeUndefined()
+				expect(store.problem?.kind).toBe('damaged')
 			}
 			store.write(structuredClone(original))
 			expect(io.metadataRenameAttempts).toBe(2)
@@ -521,27 +553,55 @@ describe('atomic private desktop persistence', () => {
 		expect(io.metadataRenameAttempts).toBe(3)
 		expect(new DesktopConversationStore(location).read()).toEqual(later)
 	})
-	it('rejects a missing referenced attachment file and an escaping blob path', () => {
-		const location = directory()
-		const store = new DesktopConversationStore(location)
-		const original = snapshot()
-		original.attachments = [image()]
-		store.write(original)
-		const saved = metadata(location)
-		rmSync(join(location, saved.attachmentFile as string))
-		expect(() => store.read()).toThrow()
-		writeFileSync(
-			join(location, 'desktop-conversations.json'),
-			JSON.stringify({ ...saved, attachmentFile: '../foreign.json' }),
-		)
-		expect(() => store.read()).toThrow('Invalid saved attachment file')
-	})
-	it('bounds a persisted file before attempting to allocate or parse its contents', () => {
+	it.each(['missing', 'outside the folder'])(
+		'keeps the conversations when the attachment file they name is %s, and keeps the original',
+		(state) => {
+			const location = directory()
+			const original = snapshot()
+			original.attachments = [image()]
+			new DesktopConversationStore(location).write(original)
+			const saved = metadata(location)
+			const blob = join(location, saved.attachmentFile as string)
+			if (state === 'missing') rmSync(blob)
+			else {
+				// A file that really is there and really holds attachments is still not followed to.
+				const inner = join(location, 'inner')
+				mkdirSync(inner)
+				copyFileSync(blob, join(location, 'foreign.json'))
+				writeFileSync(
+					join(inner, 'desktop-conversations.json'),
+					JSON.stringify({ ...saved, attachmentFile: '../foreign.json' }),
+				)
+			}
+			const read = state === 'missing' ? location : join(location, 'inner')
+			const before = readFileSync(join(read, 'desktop-conversations.json'), 'utf8')
+			const store = new DesktopConversationStore(read)
+			const back = store.read()
+			expect(back?.conversations).toEqual(original.conversations)
+			expect(back?.attachments).toEqual([])
+			expect(store.problem).toMatchObject({ kind: 'partial', lost: { files: 'all' } })
+			expect(asides(read).map((name) => readFileSync(join(read, name), 'utf8'))).toContain(before)
+			// The whole file is written at once, so the next start says nothing again.
+			const again = new DesktopConversationStore(read)
+			again.read()
+			expect(again.problem).toBeUndefined()
+		},
+	)
+	it('does not parse a file over the size bound: it is moved aside as it is', () => {
 		const location = directory()
 		const path = join(location, 'desktop-conversations.json')
 		writeFileSync(path, '')
 		truncateSync(path, 48 * 1024 * 1024 + 1)
-		expect(() => new DesktopConversationStore(location).read()).toThrow('too large')
+		const parse = vi.spyOn(JSON, 'parse')
+		const store = new DesktopConversationStore(location)
+		expect(store.read()).toBeUndefined()
+		expect(parse).not.toHaveBeenCalled()
+		parse.mockRestore()
+		expect(store.problem?.kind).toBe('damaged')
+		expect(existsSync(path)).toBe(false)
+		expect(asides(location).map((name) => statSync(join(location, name)).size)).toEqual([
+			48 * 1024 * 1024 + 1,
+		])
 	})
 	it('isolates its validated cache from later mutation of an input or read result', () => {
 		const location = directory()
