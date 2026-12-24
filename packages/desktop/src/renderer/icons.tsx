@@ -67,6 +67,8 @@ import {
 	Undo2,
 	Upload,
 	UserRound,
+	Volume2,
+	VolumeX,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
 
@@ -181,6 +183,8 @@ export const BlocksIcon = createOutlineIcon(Blocks)
 export const MessagesSquareIcon = createOutlineIcon(MessagesSquare)
 export const SettingsIcon = createOutlineIcon(Settings)
 export const SwapIcon = createOutlineIcon(ArrowLeftRight)
+export const Volume2Icon = createOutlineIcon(Volume2)
+export const VolumeXIcon = createOutlineIcon(VolumeX)
 export const SignInIcon = createOutlineIcon(LogIn)
 export const PencilIcon = createOutlineIcon(Pencil)
 export const UploadIcon = createOutlineIcon(Upload)

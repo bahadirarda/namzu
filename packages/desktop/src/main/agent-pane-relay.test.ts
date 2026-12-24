@@ -130,6 +130,7 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 			const contents = {
 				id: page.id,
 				isDestroyed: () => false,
+				isAudioMuted: () => false,
 				debugger: page.dbg,
 				getURL: () => page.loaded.at(-1) ?? '',
 				on: () => undefined,

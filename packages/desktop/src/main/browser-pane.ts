@@ -20,6 +20,7 @@ import {
 	type BrowserPageError,
 	type BrowserPaneRequest,
 	type BrowserPaneState,
+	type BrowserRefusedMedia,
 	type BrowserTabControl,
 	type BrowserTabOwner,
 	type BrowserTabView,
@@ -122,6 +123,8 @@ interface Tab {
 	error?: BrowserPageError
 	/** The page's picture as a `data:` address, and the origin it was taken from. */
 	icon?: { data: string; origin: string }
+	audible?: boolean
+	refused?: BrowserRefusedMedia
 	/** Opened by a page for an address that has not shown a page yet, as a link to a file does. */
 	awaitsPage?: boolean
 }
@@ -536,7 +539,6 @@ export class BrowserPaneHost {
 		if (this.guarded.has(partition)) return partition
 		this.guarded.add(partition)
 		const ses = this.deps.sessionOf(partition)
-		ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
 		ses.setPermissionCheckHandler(() => false)
 		ses.setDevicePermissionHandler(() => false)
 		// One handler per session, however many windows share it: Electron keeps only the last handler
@@ -550,6 +552,13 @@ export class BrowserPaneHost {
 		hostsOfSession.set(ses, peers)
 		knownSessions.add(new WeakRef(ses))
 		const hosts = peers
+		// Nothing is ever granted. A camera or microphone asked for is noted, so the person is told.
+		ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+			callback(false)
+			if (permission !== 'media') return
+			const types = (details as { mediaTypes?: readonly string[] } | undefined)?.mediaTypes
+			for (const host of hosts) if (host.noteRefusedMedia(contents?.id, types)) break
+		})
 		ses.on('will-download', (event, item, contents) => {
 			for (const host of hosts) {
 				const allowed = host.judgeDownload(item, contents?.id)
@@ -568,6 +577,25 @@ export class BrowserPaneHost {
 			callback({ cancel: verdict ?? details.url.startsWith('file:') })
 		})
 		return partition
+	}
+
+	/** Whether one of this window's tabs asked for a camera or microphone; it is refused either way. */
+	noteRefusedMedia(webContentsId: number | undefined, types?: readonly string[]): boolean {
+		const asked = this.tabOfContents(webContentsId)
+		if (!asked) return false
+		const { tab } = asked
+		const camera = !types?.length || types.includes('video')
+		const microphone = !types?.length || types.includes('audio')
+		const before = tab.refused
+		tab.refused =
+			(camera && microphone) ||
+			(before !== undefined && before !== (camera ? 'camera' : 'microphone'))
+				? 'camera and microphone'
+				: camera
+					? 'camera'
+					: 'microphone'
+		if (tab.refused !== before) this.emit(asked.sessionId)
+		return true
 	}
 
 	/**
@@ -685,6 +713,9 @@ export class BrowserPaneHost {
 					...(tab.find ? { found: { ...tab.find } } : {}),
 					...(tab.error ? { error: { ...tab.error } } : {}),
 					...(tab.icon ? { favicon: tab.icon.data } : {}),
+					...(tab.audible ? { audible: true } : {}),
+					...(contents.isAudioMuted() ? { muted: true } : {}),
+					...(tab.refused ? { refused: tab.refused } : {}),
 					...(tab.owner === 'agent'
 						? { control: tab.control, ...(tab.working ? { working: true } : {}) }
 						: {}),
@@ -768,6 +799,10 @@ export class BrowserPaneHost {
 				changed()
 			})
 		})
+		contents.on('audio-state-changed', (event) => {
+			tab.audible = event.audible
+			changed()
+		})
 		const save = () => {
 			const browser = this.browsers.get(sessionId)
 			if (tab.owner === 'person' && browser?.tabs.includes(tab)) this.saveTabs(sessionId, browser)
@@ -804,6 +839,7 @@ export class BrowserPaneHost {
 			status = code
 			if (tab.restored?.url !== contents.getURL()) tab.title = ''
 			tab.restored = undefined
+			tab.refused = undefined
 			tab.awaitsPage = false
 			if (tab.icon && tab.icon.origin !== originOf(contents.getURL())) tab.icon = undefined
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
@@ -1757,6 +1793,12 @@ export class BrowserPaneHost {
 			case 'reopen':
 				this.reopen(sessionId)
 				break
+			case 'mute': {
+				const tab = browser.tabs.find((tab) => tab.id === request.tabId)
+				tab?.view.webContents.setAudioMuted(request.muted)
+				this.emit(sessionId)
+				break
+			}
 			case 'open-outside': {
 				const tab = browser.tabs.find((tab) => tab.id === request.tabId)
 				const url = tab ? tabUrl(tab) : ''

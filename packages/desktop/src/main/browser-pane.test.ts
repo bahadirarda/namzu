@@ -45,6 +45,8 @@ function fakeView(
 		session: { spellCheckerEnabled: true },
 		getURL: () => url,
 		getTitle: () => '',
+		isAudioMuted: () => false,
+		setAudioMuted: vi.fn(),
 		reload: vi.fn(),
 		reloadIgnoringCache: vi.fn(),
 		stop: vi.fn(),
@@ -86,6 +88,15 @@ function setup(
 	const requests = new Map<string, Before>()
 	const views: WebContentsView[] = []
 	const downloads = new Map<string, (event: unknown, item: unknown, contents: unknown) => void>()
+	const permissions = new Map<
+		string,
+		(
+			contents: unknown,
+			permission: string,
+			answer: (yes: boolean) => void,
+			details: unknown,
+		) => void
+	>()
 	const keyListeners: BeforeInput[] = []
 	const forward = vi.fn().mockResolvedValue(undefined)
 	const host = new BrowserPaneHost({
@@ -101,7 +112,7 @@ function setup(
 		},
 		sessionOf: (partition) =>
 			({
-				setPermissionRequestHandler: () => undefined,
+				setPermissionRequestHandler: (handler: never) => permissions.set(partition, handler),
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
 				on: (_event: string, handler: never) => downloads.set(partition, handler),
@@ -118,6 +129,7 @@ function setup(
 	return {
 		host,
 		downloads,
+		permissions,
 		keyListeners,
 		forward,
 		requests,
@@ -661,6 +673,36 @@ describe('a file a page offers', () => {
 		pane.downloads.get(partition)?.(event, fakeDownload('a.zip').item, undefined)
 		expect(event.preventDefault).toHaveBeenCalled()
 		expect(saving.ask).not.toHaveBeenCalled()
+	})
+})
+
+describe('a page that asks for the camera or microphone', () => {
+	it('is refused, and the tab says which it asked for until its next page', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const ask = (mediaTypes: string[]) => {
+			const answer = vi.fn()
+			pane.permissions.get(partition)?.(pane.views[0]?.webContents, 'media', answer, { mediaTypes })
+			expect(answer).toHaveBeenCalledWith(false)
+		}
+		const refused = () => pane.host.handle('a', { kind: 'state' }).tabs[0]?.refused
+		ask(['video'])
+		expect(refused()).toBe('camera')
+		ask(['audio'])
+		expect(refused()).toBe('camera and microphone')
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:3000/')
+		expect(refused()).toBeUndefined()
+	})
+
+	it('says nothing of any other permission, which is refused too', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const answer = vi.fn()
+		pane.permissions.get(partition)?.(pane.views[0]?.webContents, 'geolocation', answer, {})
+		expect(answer).toHaveBeenCalledWith(false)
+		expect(pane.host.handle('a', { kind: 'state' }).tabs[0]?.refused).toBeUndefined()
 	})
 })
 

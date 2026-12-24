@@ -50,6 +50,9 @@ export function tabTakesPageSize(tab: {
 	return tabTakesViewSize(tab) || tab.control === 'person'
 }
 
+/** What a page asked for and was refused. */
+export type BrowserRefusedMedia = 'camera' | 'microphone' | 'camera and microphone'
+
 /** A file the person is saving from one of their own tabs. */
 export interface BrowserDownload {
 	id: string
@@ -122,6 +125,11 @@ export interface BrowserTabView {
 	error?: BrowserPageError
 	/** The page's own picture, as a `data:` address. */
 	favicon?: string
+	/** The page is making sound, muted or not. */
+	audible?: boolean
+	muted?: boolean
+	/** The page asked for this and did not get it; gone with the next page. */
+	refused?: BrowserRefusedMedia
 }
 
 export interface BrowserPaneState {
@@ -175,6 +183,7 @@ export type BrowserPaneRequest =
 	/** Put a tab at another place in the strip. */
 	| { kind: 'move'; tabId: string; to: number }
 	| { kind: 'close-others'; tabId: string }
+	| { kind: 'mute'; tabId: string; muted: boolean }
 	/** Open a tab's web page in the computer's own browser. */
 	| { kind: 'open-outside'; tabId: string }
 	| { kind: 'copy-link' }
@@ -254,6 +263,8 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 			if (!Number.isInteger(request.to)) throw new Error('Invalid browser request.')
 			return { kind: 'move', tabId: text(request.tabId, 100), to: request.to as number }
 		}
+		case 'mute':
+			return { kind: 'mute', tabId: text(request.tabId, 100), muted: request.muted === true }
 		case 'download': {
 			const { action } = request
 			if (action !== 'stop' && action !== 'show' && action !== 'remove')

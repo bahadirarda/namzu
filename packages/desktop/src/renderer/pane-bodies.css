@@ -237,6 +237,15 @@
 	flex: none;
 	object-fit: contain;
 }
+.browser-sound {
+	display: inline-flex;
+	flex: none;
+	color: var(--muted-foreground);
+}
+.browser-sound svg {
+	width: 12px;
+	height: 12px;
+}
 .browser-downloads {
 	flex: none;
 	margin: 0;

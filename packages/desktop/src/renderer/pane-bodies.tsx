@@ -14,6 +14,7 @@ import type {
 	BrowserPageError,
 	BrowserPaneRequest,
 	BrowserPaneState,
+	BrowserRefusedMedia,
 	BrowserTabView,
 } from '../shared/browser-pane.js'
 import { formatSize } from '../shared/format-size.js'
@@ -21,7 +22,16 @@ import type { DesktopApi } from '../shared/protocol.js'
 import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
-import { ArrowLeftIcon, ArrowRightIcon, GlobeIcon, PlusIcon, RefreshIcon, XIcon } from './icons.js'
+import {
+	ArrowLeftIcon,
+	ArrowRightIcon,
+	GlobeIcon,
+	PlusIcon,
+	RefreshIcon,
+	Volume2Icon,
+	VolumeXIcon,
+	XIcon,
+} from './icons.js'
 import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 import './file-panel/file-panel.css'
@@ -36,6 +46,8 @@ export interface PaneTabItem {
 	title?: string
 	/** A tab that cannot be closed, such as the tree in the Files pane. */
 	fixed?: boolean
+	/** What is said after the name, such as that the tab makes sound. */
+	mark?: ReactNode
 }
 
 /** A tab of this strip being dragged to another place in it. */
@@ -149,6 +161,7 @@ export function PaneTabs({
 								>
 									{tab.icon}
 									<span>{tab.label}</span>
+									{tab.mark}
 								</button>
 								{onClose && !tab.fixed && (
 									<button
@@ -328,6 +341,16 @@ function SiteIcon({ favicon }: { favicon: string | undefined }) {
 	)
 }
 
+function SoundMark({ muted }: { muted: boolean }) {
+	const words = muted ? 'Muted' : 'Playing audio'
+	const Icon = muted ? VolumeXIcon : Volume2Icon
+	return (
+		<span className="browser-sound" role="img" aria-label={words} title={words}>
+			<Icon aria-hidden="true" />
+		</span>
+	)
+}
+
 /** The lines of a browser tab's menu. */
 function tabMenu(tabs: readonly BrowserTabView[], id: string, act: BrowserPane['act']) {
 	const tab = tabs.find((candidate) => candidate.id === id)
@@ -343,6 +366,11 @@ function tabMenu(tabs: readonly BrowserTabView[], id: string, act: BrowserPane['
 				'Open in default browser',
 				() => act({ kind: 'open-outside', tabId: id }),
 				!/^https?:/i.test(tab.address),
+			)}
+			{item(
+				tab.muted ? 'Unmute tab' : 'Mute tab',
+				() => act({ kind: 'mute', tabId: id, muted: !tab.muted }),
+				!tab.address,
 			)}
 			<Menu.Separator className="conversation-actions-separator" />
 			{item('Close tab', () => act({ kind: 'close', tabId: id }))}
@@ -372,6 +400,9 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 								) : (
 									<SiteIcon favicon={tab.favicon} />
 								),
+							...(tab.muted || tab.audible
+								? { mark: <SoundMark muted={tab.muted === true} /> }
+								: {}),
 						}))
 					: [{ id: 'blank', label: 'Browser', icon: <GlobeIcon aria-hidden="true" />, fixed: true }]
 			}
@@ -384,6 +415,11 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 			onMove={browser ? (id, to) => browser.act({ kind: 'move', tabId: id, to }) : undefined}
 		/>
 	)
+}
+
+/** What a page that was refused a camera or microphone is told apart by, in the pane. */
+export function refusedMediaWords(refused: BrowserRefusedMedia): string {
+	return `This page asked for ${refused} access, which is blocked in the Browser pane. Open the page in your default browser to use it.`
 }
 
 /** The line of a file being saved, or saved, from one of the person's tabs. */
@@ -655,6 +691,7 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				</div>
 			)}
 			{notice && <output className="browser-notice">{notice}</output>}
+			{tab?.refused && <output className="browser-notice">{refusedMediaWords(tab.refused)}</output>}
 			{state?.downloads && <Downloads downloads={state.downloads} act={act} />}
 			<div className="browser-page" data-loading={tab?.loading || undefined}>
 				<div

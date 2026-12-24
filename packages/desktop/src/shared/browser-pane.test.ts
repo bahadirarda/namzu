@@ -53,6 +53,7 @@ describe('the requests of the tab keys, the menus and the files', () => {
 			{ kind: 'key', chord: { do: 'select', number: 9 } },
 			{ kind: 'move', tabId: 't', to: 1 },
 			{ kind: 'close-others', tabId: 't' },
+			{ kind: 'mute', tabId: 't', muted: true },
 			{ kind: 'open-outside', tabId: 't' },
 			{ kind: 'copy-link' },
 			{ kind: 'screenshot' },
