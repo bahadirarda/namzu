@@ -384,7 +384,7 @@ describe('the working pill', () => {
 		'names the requested action and discloses screen sharing for %j',
 		(input, title, mayCaptureDisplay) => {
 			const calls = [
-				{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true },
+				{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true as const },
 			]
 			for (const sharesScreen of [false, true]) {
 				const { pill } = setup()

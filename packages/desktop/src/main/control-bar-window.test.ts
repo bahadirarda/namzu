@@ -1776,7 +1776,12 @@ describe('screen and microphone on a private panel', () => {
 				},
 			})
 			if (verified) expect(receipts()).toHaveLength(1)
-			const idle = { kind: 'state', sessionId: 'reserved', running: false, queued: [] } as const
+			const idle: Parameters<typeof session.observe>[0] = {
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			}
 			session.observe(idle)
 			session.observe(idle)
 			if (!verified) {
