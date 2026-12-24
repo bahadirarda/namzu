@@ -134,22 +134,21 @@ describe('ask_user_question for a host that draws it as a card (`questions`)', (
 		expect((await openSession(true)).toolNames()).toContain('narrate_work')
 	})
 
-	it('tells the model to ask with the tool, and never through the shell, only where it is mounted', async () => {
+	it('tells the model to ask with the tool, and never through the shell, on the tool itself', async () => {
 		const withTool = await openQuestionSession()
-		await sendOnce(withTool, async () => ({ kind: 'skip' }))
+		const tool = await sendOnce(withTool, async () => ({ kind: 'skip' }))
+		expect(tool?.description).toContain('`ask_user_question`')
+		expect(tool?.description).toContain('the shell has no keyboard')
+		expect(tool?.description).toContain('never ask for a password')
+		// Said once, by the tool: the system prompt does not repeat it.
 		const asking = String(queryCalls.at(-1)?.systemPrompt)
-		expect(asking).toContain('ask_user_question')
-		expect(asking).toContain('the shell has no keyboard')
+		expect(asking).not.toContain('the shell has no keyboard')
 		// The terminal's `!` line is not part of a card host's prompt.
 		expect(asking).not.toContain('typing `!` before it')
 
 		queryCalls.length = 0
-		await sendOnce(await openSession(false))
+		expect(await sendOnce(await openSession(false))).toBeUndefined()
 		expect(String(queryCalls.at(-1)?.systemPrompt)).not.toContain('ask_user_question')
-		queryCalls.length = 0
-		await sendOnce(await openSession(true))
-		// The terminal keeps the prompt it had: its tool is mounted, and the card rule is not added.
-		expect(String(queryCalls.at(-1)?.systemPrompt)).not.toContain('the shell has no keyboard')
 	})
 
 	it("returns the answer of the turn's answerer, own words included", async () => {

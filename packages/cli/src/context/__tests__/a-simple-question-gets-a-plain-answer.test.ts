@@ -10,7 +10,7 @@ import {
 import { composeIdentity } from '../identity.js'
 import { composeSessionSystemPrompt } from '../system-prompt.js'
 
-const HEADING = '## Talking to people'
+const HEADING = '## Writing to the person'
 const base = { delegationAvailable: true, toolsDeferred: false } as const
 
 const firstSentence = (identity: string): string => {
@@ -19,12 +19,17 @@ const firstSentence = (identity: string): string => {
 }
 
 describe('a simple question gets a plain answer', () => {
-	it('puts the talking block in once, before the working rules', () => {
+	it('puts the reply rules in once, after the identity and the working rules they narrow', () => {
 		for (const hostName of [undefined, 'Namzu Desktop', 'Some App']) {
 			const prompt = composeSessionSystemPrompt({ ...base, hostName }) ?? ''
 			expect(prompt.split(HEADING)).toHaveLength(2)
-			expect(prompt.indexOf(HEADING)).toBeLessThan(prompt.indexOf(NAMZU_WORKING_DOCTRINE))
 			expect(prompt.indexOf(HEADING)).toBeGreaterThan(prompt.indexOf('You are Namzu'))
+			// They say of themselves that they apply over the rules above.
+			expect(prompt.indexOf(HEADING)).toBeGreaterThan(prompt.indexOf(NAMZU_WORKING_DOCTRINE))
+			expect(prompt).toContain('one to three sentences')
+			expect(prompt).toContain('instruction files can change this tone')
+			// The kernel's own reply block is not said beside them.
+			expect(prompt).not.toContain(NAMZU_TALKING_DOCTRINE)
 		}
 	})
 
@@ -42,7 +47,7 @@ describe('a simple question gets a plain answer', () => {
 		expect(composeSessionSystemPrompt({ ...base, systemOverride: 'Mine.' })).not.toContain(HEADING)
 	})
 
-	it('states the block in about a hundred words and lets instruction files override it', () => {
+	it('keeps the kernel’s own block to about a hundred words, under instruction files', () => {
 		const words = NAMZU_TALKING_DOCTRINE.split(/\s+/).length
 		expect(words).toBeGreaterThanOrEqual(90)
 		expect(words).toBeLessThanOrEqual(125)

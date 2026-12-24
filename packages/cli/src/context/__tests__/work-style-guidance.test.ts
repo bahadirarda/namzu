@@ -1,36 +1,35 @@
+import { buildTodoWriteTool } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../../integrations/sessions/conversation-search.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
-import { NAMZU_DELEGATION_DOCTRINE, NAMZU_WORKING_DOCTRINE } from '../doctrine.js'
+import { NAMZU_WORKING_DOCTRINE } from '../doctrine.js'
+import { replyRules } from '../system-prompt.js'
 
 /**
  * How the model is told to work with the person: keep them informed through a
- * long turn, report what delegated agents found, look back before repeating an
+ * long turn, look back before repeating an
  * investigation, and read the recorded fields it is shown.
  */
 
 describe('keeping the person informed', () => {
-	it('asks for one line before the first call of long work and one when something is found', () => {
-		expect(NAMZU_WORKING_DOCTRINE).toContain(
-			'For work that takes several calls, say one short line before the first call',
+	it('asks for one line before the first call and another only when there is something to tell', () => {
+		const rules = replyRules()
+		expect(rules).toContain(
+			'Before your first tool call, say in one short sentence what you are about to do',
 		)
-		expect(NAMZU_WORKING_DOCTRINE).toContain(
-			'when you find something, change direction or hit a blocker',
+		expect(rules).toContain(
+			'put no text beside tool calls until you have a finding, a change of direction or a blocker',
 		)
-		expect(NAMZU_WORKING_DOCTRINE).toContain('none for a question that needs one look')
+		// Said in the reply rules alone, so the working rules do not say it a second time.
+		expect(NAMZU_WORKING_DOCTRINE).not.toContain('before the first call')
 	})
 
 	it('makes a task list optional, for work of three or more distinct steps', () => {
-		expect(NAMZU_DELEGATION_DOCTRINE).toContain('A task list is optional')
-		expect(NAMZU_DELEGATION_DOCTRINE).toContain('three or more distinct steps')
-		expect(NAMZU_DELEGATION_DOCTRINE).toContain('two-step job')
-	})
-})
-
-describe('reporting delegated work', () => {
-	it('tells the model to pass finished results on in its next message', () => {
-		expect(NAMZU_DELEGATION_DOCTRINE).toContain('tell the user what each delegated agent found')
+		// Said by the list's own tool, not by the system prompt.
+		const { description } = buildTodoWriteTool({} as never, {} as never)
+		expect(description).toContain('three or more distinct steps')
+		expect(description).toContain('done in two steps')
 	})
 })
 
