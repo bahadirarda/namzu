@@ -375,7 +375,7 @@ describe('the rows in Settings', () => {
 		expect(markup).toContain('Programs Namzu works with')
 		expect(markup).toContain('0.154.0 → 0.162.0')
 		expect(markup).toContain('aria-label="Update Codex CLI"')
-		expect(markup).toContain('The update runs in a terminal tab you can watch.')
+		expect(markup).toContain('The update runs in the background.')
 		expect(markup).not.toContain('npm install')
 		expect(markup).toContain('Up to date')
 		expect(markup).toContain('Bundled with Namzu Desktop')
@@ -423,12 +423,9 @@ describe('the rows in Settings', () => {
 	})
 })
 
-describe('the rail badge for programs that are behind', () => {
-	const rail = (
-		engines: EngineUpdatesControls | undefined,
-		update?: UpdateState,
-		withOpen = true,
-	) =>
+// .changeset/desktop-programs-are-not-updates.md: a newer version of a program is not announced.
+describe('the rail and a program that is behind', () => {
+	const rail = (engines: EngineUpdatesControls | undefined, update?: UpdateState) =>
 		renderToStaticMarkup(
 			provided(
 				engines,
@@ -436,30 +433,22 @@ describe('the rail badge for programs that are behind', () => {
 					section: 'home',
 					onHome: () => {},
 					onSettings: () => {},
-					...(withOpen ? { onOpenUpdates: () => {} } : {}),
 					update: update ? { state: update, onOpen: () => {}, onCheck: () => {} } : undefined,
 				}),
 			),
 		)
-	it('is a dot on the Settings gear, named in its label, when a program is behind', () => {
-		const markup = rail(controls(state(codex)), { status: 'idle' })
-		expect(markup).toContain(
-			'aria-label="Settings. Updates available for Codex CLI. Open Settings to update."',
-		)
-		expect(markup).toContain('data-update="true"')
+	it('marks nothing, with or without an app updater', () => {
+		for (const markup of [rail(controls(state(codex)), { status: 'idle' }), rail(controls(state(codex)))]) {
+			expect(markup).toContain('aria-label="Settings"')
+			expect(markup).not.toContain('data-update')
+			expect(markup).not.toContain('Codex CLI')
+		}
 	})
-	it('shows without an app updater at all', () => {
-		expect(rail(controls(state(codex)))).toContain('data-update')
-	})
-	it('lets the app’s own restart keep priority', () => {
+	it('leaves the app’s own restart as the one mark', () => {
 		const markup = rail(controls(state(codex)), { status: 'ready', version: '0.2.0' })
-		expect(markup).toContain('Update ready. Restart Namzu to install version 0.2.0')
-		expect(markup).not.toContain('Open Settings to update')
-	})
-	it('is absent when nothing is behind or there is nowhere to open', () => {
-		expect(rail(controls(state(second, namzu)), { status: 'idle' })).not.toContain('data-update')
-		expect(rail(controls(state(codex)), { status: 'idle' }, false)).not.toContain('data-update')
-		expect(rail(undefined, { status: 'idle' })).not.toContain('data-update')
+		expect(markup).toContain('aria-label="Restart to update. Namzu 0.2.0 is ready"')
+		expect(markup.match(/data-update="true"/g)).toHaveLength(1)
+		expect(markup).not.toContain('Codex CLI')
 	})
 })
 
@@ -491,7 +480,7 @@ describe('the engine view of the model popup', () => {
 		expect(markup.indexOf('Update available')).toBeGreaterThan(markup.indexOf('Codex CLI'))
 		expect(markup.indexOf('Update available')).toBeLessThan(markup.indexOf('Claude Code'))
 	})
-	it('marks the chip of an engine that is behind, for assistive technology too', () => {
+	it('leaves the closed chip of an engine that is behind unmarked', () => {
 		const chip = (engine: 'codex-cli' | 'claude-code') =>
 			renderToStaticMarkup(
 				provided(
@@ -504,11 +493,13 @@ describe('the engine view of the model popup', () => {
 					}),
 				),
 			)
-		expect(chip('codex-cli')).toContain(
-			'aria-label="Engine: Codex CLI. Update available (0.162.0)"',
-		)
-		expect(chip('codex-cli')).toContain('data-update="available"')
-		expect(chip('claude-code')).toContain('aria-label="Engine: Claude Code"')
-		expect(chip('claude-code')).not.toContain('data-update')
+		for (const [engine, label] of [
+			['codex-cli', 'Codex CLI'],
+			['claude-code', 'Claude Code'],
+		] as const) {
+			expect(chip(engine)).toContain(`aria-label="Engine: ${label}"`)
+			expect(chip(engine)).not.toContain('data-update')
+			expect(chip(engine)).not.toContain('Update available')
+		}
 	})
 })
