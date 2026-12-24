@@ -56,10 +56,10 @@ const releaseGuide = [
 	'',
 	'See [the checklist](https://example.com/releasing) before the first one.',
 	'',
-	...Array.from(
-		{ length: 18 },
-		(_, index) => `Note ${index + 1}: a release is not done until the registry says so.`,
-	),
+	...Array.from({ length: 12 }, (_, index) => [
+		`Note ${index + 1}: a release is not done until the registry says so.`,
+		'',
+	]).flat(),
 ].join('\n')
 const sampleTurns: SampleTurn[] = [
 	{
