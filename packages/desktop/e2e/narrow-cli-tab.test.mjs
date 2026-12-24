@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createWorld, dispose, enableTerminalDebug, expect, launch, openModelMore, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, enableTerminalDebug, expect, launch, openModelMore, openProjectHome, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/narrow-20261009");
@@ -106,7 +106,8 @@ test(
 		try {
 			await launch(world);
 			const w = world;
-			await openProject(w);
+			// The CLI send is for a conversation not yet started; a project's own conversation opens already started.
+			await openProjectHome(w);
 			await enableTerminalDebug(w);
 			await resize(w, 1400, 800);
 			await w.page.getByRole("button", { name: /gpt-e2e-1|gpt-e2e-0/ }).first().click();

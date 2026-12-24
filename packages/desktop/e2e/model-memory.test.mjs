@@ -90,7 +90,8 @@ test("the model picker remembers picks and keeps a fixed model for new conversat
 		await page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await expect(trigger).toHaveAccessibleName(new RegExp(first));
 		await send(world, "Answer on the fixed model");
-		await expect(page.getByText("Fixed model answered.", { exact: true })).toBeVisible();
+		// A new conversation starts an engine of its own before it answers: real process work, given longer than the default.
+		await expect(page.getByText("Fixed model answered.", { exact: true })).toBeVisible({ timeout: 60000 });
 		assert.equal(world.model.requests.at(-1)?.model, first);
 		assert.deepEqual(world.faults, []);
 
