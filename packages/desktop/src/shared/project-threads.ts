@@ -254,11 +254,6 @@ export function limitWords(row: ThreadRow, locale?: string): string {
 	return `Continues ${when}`
 }
 
-/** What the sidebar adds after the project's name while threads run. */
-export function runningLabel(count: number): string | undefined {
-	return count > 0 ? `${count} running` : undefined
-}
-
 /** What the tab says when nothing was started. */
 export const NO_THREADS_TEXT = 'No threads yet. Ask for some work and it will show up here.'
 
