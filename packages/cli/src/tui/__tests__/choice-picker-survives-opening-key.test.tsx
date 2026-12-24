@@ -161,10 +161,14 @@ vi.mock('../workspace-diff.js', async (importOriginal) => {
 	return {
 		...actual,
 		workspaceDiff: async () => ({
-			stat: ' src/review.ts | 2 +-',
-			patch: '',
-			truncated: false,
-			untracked: ['src/new-review.ts'],
+			kind: 'changes',
+			files: [
+				{ path: 'src/review.ts', added: 1, removed: 1, tags: [], hunks: [] },
+				{ path: 'src/new-review.ts', untracked: true, tags: ['new'], hunks: [] },
+			],
+			problems: [],
+			notes: [],
+			empty: '',
 		}),
 	}
 })
