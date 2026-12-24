@@ -339,8 +339,8 @@ describe('a draft while a permission prompt comes and goes', () => {
 		harness.stdin.write('\r')
 		// The turn is running and the composer is free again, read off the screen.
 		await frameShows(harness.lastFrame, /Working|Writing|Thinking/u, 'the turn never started')
-		// A newline in one keypress is held as a paste chip.
-		harness.stdin.write('first line\nsecond line\nthird\nfourth')
+		// More than ten lines arriving in one keypress are held as a paste chip.
+		harness.stdin.write(Array.from({ length: 12 }, (_, line) => `line ${line + 1}`).join('\n'))
 		// The chip appearing is an event — the keystrokes landed as a chip rather
 		// than being dropped by a composer that was not free.
 		await frameShows(() => said(harness), 'Pasted text', 'the paste chip never appeared')
