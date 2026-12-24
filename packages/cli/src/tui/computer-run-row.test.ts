@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { COMPUTER_RUN_LABEL, computerRunLabel, plainRunLines } from './computer-run-row.js'
 import { workingWord } from './working-line.js'
 
@@ -40,7 +40,20 @@ describe('the working row while the person holds the run', () => {
 })
 
 describe('the lines of a run with no screen of ours (exec, -p)', () => {
-	it('says the run once, the hold once per hold, and the resume', () => {
+	const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+	const onPlatform = (value: NodeJS.Platform) =>
+		Object.defineProperty(process, 'platform', { configurable: true, value })
+	afterEach(() => {
+		if (platform) Object.defineProperty(process, 'platform', platform)
+	})
+
+	// Only Windows watches the physical Escape key for a run with no screen of ours.
+	it.each([
+		['win32', COMPUTER_RUN_LABEL],
+		['darwin', 'Using your computer · Ctrl+C to stop'],
+		['linux', 'Using your computer · Ctrl+C to stop'],
+	] as const)('on %s says the run once, the hold once per hold, and the resume', (host, run) => {
+		onPlatform(host)
 		const said: string[] = []
 		const lines = plainRunLines(
 			(line) => said.push(line),
@@ -56,10 +69,10 @@ describe('the lines of a run with no screen of ours (exec, -p)', () => {
 		lines.onComputerRunState('s', 'idle')
 		lines.onComputerRunState('s', 'active')
 		expect(said).toEqual([
-			COMPUTER_RUN_LABEL,
+			run,
 			'Paused: you are using Notepad. Going on when you stop.',
 			'Going on.',
-			COMPUTER_RUN_LABEL,
+			run,
 		])
 	})
 

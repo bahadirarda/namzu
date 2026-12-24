@@ -188,7 +188,6 @@ describe('the command tool', () => {
 		for (const name of [
 			'setup',
 			'config',
-			'settings',
 			'peers',
 			'browser',
 			'feedback',
@@ -196,7 +195,8 @@ describe('the command tool', () => {
 			'unarchive',
 			'exit',
 			'add dir',
-			'plugins',
+			'plugin',
+			'usage',
 			'login',
 			'auth',
 			'logout',
@@ -204,6 +204,10 @@ describe('the command tool', () => {
 			'permissions',
 		]) {
 			expect(last).toContain(`/${name}`)
+		}
+		// An old spelling still works when typed, and is named by nobody.
+		for (const name of ['settings', 'plugins', 'quit']) {
+			expect(last.split(/[ .]/u)).not.toContain(`/${name}`)
 		}
 	})
 })

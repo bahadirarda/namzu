@@ -94,6 +94,7 @@ describe('what the model may do with each slash command', () => {
 				'permissions',
 				'plugin',
 				'plugins',
+				'quit',
 				'settings',
 				'setup',
 				'stop',
@@ -101,6 +102,7 @@ describe('what the model may do with each slash command', () => {
 				'tell',
 				'terminal setup',
 				'unarchive',
+				'usage',
 			].sort(),
 		)
 	})

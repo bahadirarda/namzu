@@ -39,9 +39,8 @@ describe('the word', () => {
 	})
 
 	it('names the phase where the kernel knows it', () => {
-		expect(workingWord({ ...base, thinking: true })).toBe('Thinking')
-		expect(workingWord({ ...base, tokens: true, sinceProgressMs: 400 })).toBe('Writing')
 		expect(workingWord({ ...base, retrying: true })).toBe('Retrying')
+		expect(workingWord({ ...base, offline: true })).toBe('Waiting for the network')
 		expect(workingWord({ ...base, waitingFor: 'approval' })).toBe('Waiting for your approval')
 		expect(workingWord({ ...base, activityLabel: 'Compacting conversation…' })).toBe(
 			'Compacting conversation…',
@@ -74,21 +73,12 @@ describe('the word', () => {
 		expect(word).not.toMatch(/[{}_]/u)
 	})
 
-	it('says it is waiting for the model once a few seconds pass with nothing, and not while a call runs or the model thinks', () => {
-		expect(workingWord({ ...base, sinceProgressMs: 4_000 })).toBe('Waiting for the model')
-		// A call ended a moment ago: no token has come since, so it is not `Writing`.
-		expect(
-			workingWord({
-				...base,
-				tokens: true,
-				sinceProgressMs: 500,
-				sinceTokenMs: Number.POSITIVE_INFINITY,
-			}),
-		).toBe('Working')
-		expect(workingWord({ ...base, sinceProgressMs: 40_000, thinking: true })).toBe('Thinking')
-		expect(workingWord({ ...base, sinceProgressMs: 40_000, running: 1 })).not.toContain(
-			'Waiting for the model',
-		)
+	it('stays Working however long the model is silent, and guesses nothing about it', () => {
+		for (const sinceProgressMs of [400, 4_000, 40_000]) {
+			for (const thinking of [false, true]) {
+				expect(workingWord({ ...base, sinceProgressMs, thinking, tokens: true })).toBe('Working')
+			}
+		}
 	})
 })
 
@@ -105,21 +95,11 @@ describe('the figures', () => {
 		)
 	})
 
-	it('says in words that nothing arrived and for how long, from ten seconds', () => {
-		expect(workingFigures({ elapsedMs: 30_000, agents: 0, quietMs: 9_000 })).toBe('(30s)')
-		expect(workingFigures({ elapsedMs: 30_000, agents: 0, quietMs: 24_000 })).toBe(
-			'(30s · no reply for 24s)',
-		)
-		// Nothing since the turn began: the clock beside it already says for how long.
-		expect(workingFigures({ elapsedMs: 30_000, agents: 0, quietMs: 30_000 })).toBe(
-			'(30s · no reply yet)',
-		)
-		// Colour never carries it alone: with no quiet figure there is nothing to colour.
-		expect(workingFigures({ elapsedMs: 30_000, agents: 0 })).not.toContain('no reply')
-		// Tokens did arrive in the first second, then silence: it is `for`, not `yet`.
+	it('says nothing about a quiet stretch: the clock already says how long it has been', () => {
+		expect(workingFigures({ elapsedMs: 30_000, agents: 0, quietMs: 24_000 })).toBe('(30s)')
 		expect(
 			workingFigures({ elapsedMs: 25_000, agents: 0, quietMs: 24_000, tokens: 11, replied: true }),
-		).toBe('(25s · no reply for 24s · ↓ 11 tokens)')
+		).toBe('(25s · ↓ 11 tokens)')
 	})
 })
 
