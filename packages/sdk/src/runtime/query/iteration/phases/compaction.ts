@@ -90,7 +90,8 @@ export function activeContextWindow(ctx: IterationContext) {
 /**
  * What the active model's own compaction limit holds the summary trigger to,
  * in tokens: the smaller of what its service stated and 90% of the window.
- * Undefined when the service stated none, or the host set the window itself.
+ * Undefined when the service stated none, or the host set the window itself
+ * and no auto-compact size.
  */
 export function activeProviderCompactTokens(
 	ctx: IterationContext,
@@ -99,7 +100,8 @@ export function activeProviderCompactTokens(
 		source: 'config' | 'provider' | 'model-table' | 'default'
 	},
 ): number | undefined {
-	if (window.source === 'config') return undefined
+	if (window.source === 'config' && ctx.compactionConfig?.autoCompactWindowTokens === undefined)
+		return undefined
 	const model = ctx.contextModel ?? ctx.turnConfig.model
 	const limit =
 		model === ctx.turnConfig.model

@@ -61,6 +61,7 @@ function context(
 	strategy: 'structured' | 'salience',
 	providerAutoCompactLimit?: number,
 	autoCompactWindowTokens?: number,
+	contextWindowTokens?: number,
 ) {
 	const config = CompactionConfigSchema.parse({
 		strategy,
@@ -72,6 +73,7 @@ function context(
 		softTargetHeadroom: 0.05,
 		llmVerification: false,
 		...(autoCompactWindowTokens !== undefined ? { autoCompactWindowTokens } : {}),
+		...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
 	})
 	const manager = new WorkingStateManager(config)
 	manager.setTask('keep going')
@@ -184,6 +186,23 @@ describe('an auto-compact size beside the limit the provider reports', () => {
 	it('starts at the size when that is the smaller', async () => {
 		expect(await at(66_900, 120_000)).toBe(false)
 		expect(await at(67_000, 120_000)).toBe(true)
+	})
+
+	it('caps the size when the host also set the window itself', async () => {
+		const configured = async (tokens: number) => {
+			const { ctx, events } = context(
+				quietHistory(),
+				tokens,
+				'structured',
+				60_000,
+				100_000,
+				WINDOW,
+			)
+			await runCompactionCheck(ctx)
+			return events.includes('pre_compact')
+		}
+		expect(await configured(59_900)).toBe(false)
+		expect(await configured(60_000)).toBe(true)
 	})
 
 	it('leaves a size alone when the provider reports no limit', async () => {

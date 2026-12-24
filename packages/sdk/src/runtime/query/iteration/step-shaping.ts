@@ -330,8 +330,12 @@ export async function selectContextModel(
 		model && model !== ctx.turnConfig.model && !ctx.compactionConfig?.contextWindowTokens
 			? await ctx.resolveModelContextWindow?.(model)
 			: undefined
+	// A window the host set drops the limit, except beside an auto-compact size it caps.
 	ctx.activeProviderAutoCompactLimit =
-		model && model !== ctx.turnConfig.model && !ctx.compactionConfig?.contextWindowTokens
+		model &&
+		model !== ctx.turnConfig.model &&
+		(!ctx.compactionConfig?.contextWindowTokens ||
+			ctx.compactionConfig.autoCompactWindowTokens !== undefined)
 			? await ctx.resolveModelAutoCompactLimit?.(model)
 			: undefined
 }
