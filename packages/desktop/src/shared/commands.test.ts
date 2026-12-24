@@ -68,6 +68,9 @@ describe('command shortcut registry', () => {
 			'terminal-right',
 			'open-settings',
 			'open-support-logs',
+			// Moving between conversations works with the terminal in front too (52a1c29b).
+			'next-conversation',
+			'previous-conversation',
 			'toggle-terminal',
 			'toggle-browser',
 			'toggle-files',
