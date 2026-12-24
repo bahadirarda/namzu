@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { openSessions } from '../../integrations/sessions/store.js'
@@ -68,7 +69,8 @@ async function answeredWith(outcome: { kind: 'approve' } | { kind: 'reject'; fee
 	const ask = vi.fn(async () => outcome)
 	try {
 		await runtime.gateway.prompt({
-			sessionId: 'session-1',
+			// A conversation id as the engine makes them: the reply looks in its folder.
+			sessionId: generateSessionId(),
 			cwd,
 			prompt: 'Look at the screen',
 			history: [],

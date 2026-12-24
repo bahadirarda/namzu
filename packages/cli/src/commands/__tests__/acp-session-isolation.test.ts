@@ -201,7 +201,12 @@ describe('the CLI ACP runtime', () => {
 				send: sendA,
 			})
 		}
-		expect(firstOutcome[0].result).toEqual({ stopReason: 'cancelled', reason: 'cancelled' })
+		// Stopped before any turn held the message, so the client is told to keep it.
+		expect(firstOutcome[0].result).toEqual({
+			stopReason: 'cancelled',
+			reason: 'cancelled',
+			notSent: true,
+		})
 		expect(firstOutcome[1].result).toEqual({ stopReason: 'end_turn', reason: 'end_turn' })
 		await settle()
 		expect(closeA).toHaveBeenCalledTimes(1)
@@ -510,7 +515,9 @@ describe('the CLI ACP runtime', () => {
 		controller.abort()
 		release.resolve()
 
-		expect(await prompt).toEqual({ stopReason: 'cancelled' })
+		// This reply ended before a turn began, so no conversation holds the message. What a turn
+		// that did begin answers is in `acp-unsent-prompt.test.ts`.
+		expect(await prompt).toEqual({ stopReason: 'cancelled', notSent: true })
 		await runtime.close()
 	})
 
