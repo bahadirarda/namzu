@@ -24,6 +24,8 @@ import {
 } from './fixtures.js'
 
 let sb: Sandbox
+/** The exit code of the run {@link optionsFor} last made. */
+let exitCode: number | undefined
 beforeEach(() => {
 	sb = sandbox()
 	vi.stubGlobal('fetch', answerModelsListing(vi.fn<typeof fetch>(async () => completion())))
@@ -50,7 +52,7 @@ async function optionsFor(
 		daemonEpoch: 'test',
 		at: new Date().toISOString(),
 	})
-	await runFire(
+	exitCode = await runFire(
 		recordingContext(config),
 		sb.paths,
 		{
@@ -109,8 +111,22 @@ describe('a scheduled run and the saved settings', () => {
 	it('holds the computer awake while it works, as the settings say, and lets go when it ends', async () => {
 		const release = vi.fn()
 		const awake = vi.fn((_choice: { enabled: boolean; onBattery: boolean }) => ({ release }))
+		/** How often the hold had been let go each time the run was working. */
+		const releasedWhileWorking: number[] = []
+		vi.stubGlobal(
+			'fetch',
+			answerModelsListing(
+				vi.fn<typeof fetch>(async () => {
+					releasedWhileWorking.push(release.mock.calls.length)
+					return completion()
+				}),
+			),
+		)
 		await optionsFor({ keepAwake: { onBattery: false } }, awake)
+		expect(exitCode).toBe(0)
 		expect(awake.mock.calls.map((call) => call[0])).toEqual([{ enabled: true, onBattery: false }])
+		expect(releasedWhileWorking.length).toBeGreaterThan(0)
+		expect(new Set(releasedWhileWorking)).toEqual(new Set([0]))
 		expect(release).toHaveBeenCalledTimes(1)
 	})
 
