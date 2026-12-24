@@ -25,17 +25,26 @@ const destroyedListeners = new Map<number, () => void>()
 
 type BeforeInput = (event: { preventDefault(): void }, input: Input) => void
 
+/** What each fake page listens for, by view id, so a test can say what the page did. */
+const pageListeners = new Map<number, Map<string, ((...args: never[]) => void)[]>>()
+function pageDoes(id: number, event: string, ...args: unknown[]): void {
+	for (const listener of pageListeners.get(id)?.get(event) ?? []) listener(...(args as never[]))
+}
+
 function fakeView(
 	id: number,
 	partition: string,
 	onInput?: (listener: BeforeInput) => void,
 ): WebContentsView {
+	const listeners = new Map<string, ((...args: never[]) => void)[]>()
+	pageListeners.set(id, listeners)
 	const contents = {
 		id,
 		partition,
 		getURL: () => '',
-		on: (event: string, listener: BeforeInput) => {
-			if (event === 'before-input-event') onInput?.(listener)
+		on: (event: string, listener: (...args: never[]) => void) => {
+			listeners.set(event, [...(listeners.get(event) ?? []), listener])
+			if (event === 'before-input-event') onInput?.(listener as unknown as BeforeInput)
 		},
 		setWindowOpenHandler: (handler: OpenHandler) => openHandlers.set(id, handler),
 		once: (event: string, listener: () => void) => {
@@ -54,7 +63,11 @@ function fakeView(
 	} as unknown as WebContentsView
 }
 
-function setup(workFolders: Record<string, string>, tabState?: BrowserPaneDeps['tabState']) {
+function setup(
+	workFolders: Record<string, string>,
+	tabState?: BrowserPaneDeps['tabState'],
+	askToLeave?: BrowserPaneDeps['askToLeave'],
+) {
 	let scope: BrowserCookieScope = 'quit'
 	let next = 1
 	const requests = new Map<string, Before>()
@@ -85,6 +98,7 @@ function setup(workFolders: Record<string, string>, tabState?: BrowserPaneDeps['
 		send: () => undefined,
 		cookieScope: () => scope,
 		tabState,
+		askToLeave,
 	})
 	return {
 		host,
@@ -410,5 +424,43 @@ it('gives every page the engine’s PDF viewer, with the page still shut away fr
 		sandbox: true,
 		contextIsolation: true,
 		nodeIntegration: false,
+	})
+})
+
+describe('a page with unsaved changes', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	/** Whether the page was let go, when it asked to stay. */
+	function leaving(id: number): boolean {
+		const event = { preventDefault: vi.fn() }
+		pageDoes(id, 'will-prevent-unload', event)
+		return event.preventDefault.mock.calls.length > 0
+	}
+
+	it('asks the person about the page in the pane, and keeps one nobody can see', () => {
+		let answer = false
+		const askToLeave = vi.fn(() => answer)
+		const pane = setup({}, undefined, askToLeave)
+		pane.host.handle('a', { kind: 'new' })
+		expect(leaving(1)).toBe(false)
+		expect(askToLeave).not.toHaveBeenCalled()
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(leaving(1)).toBe(false)
+		answer = true
+		expect(leaving(1)).toBe(true)
+		expect(askToLeave).toHaveBeenCalledTimes(2)
+	})
+
+	it('never asks about a tab Namzu drives, and asks once the person has taken it', () => {
+		const askToLeave = vi.fn(() => false)
+		const pane = setup({}, undefined, askToLeave)
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		expect(leaving(1)).toBe(true)
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(leaving(1)).toBe(true)
+		expect(askToLeave).not.toHaveBeenCalled()
+		pane.host.setControl('a', opened.tab.id, 'person')
+		expect(leaving(1)).toBe(false)
+		expect(askToLeave).toHaveBeenCalledOnce()
 	})
 })

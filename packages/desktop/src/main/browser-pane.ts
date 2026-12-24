@@ -235,6 +235,11 @@ export interface BrowserPaneDeps {
 	/** How long sign-ins last, read each time a tab is made so a change reaches new tabs. */
 	cookieScope: () => BrowserCookieScope
 	tabState?: Pick<StateStore, 'get' | 'set' | 'remove'>
+	/**
+	 * Asks the person whether to leave a page that says it has unsaved changes; true to leave. The
+	 * engine needs the answer before it goes on, so this one is not a promise.
+	 */
+	askToLeave?: () => boolean
 }
 
 /** The partition of the built-in browser's tabs: where its cookies and storage live. */
@@ -541,6 +546,10 @@ export class BrowserPaneHost {
 			save()
 		})
 		contents.on('did-navigate-in-page', save)
+		// preventDefault here means leave: the page's own wish to stay is set aside.
+		contents.on('will-prevent-unload', (event) => {
+			if (this.mayLeave(sessionId, tab)) event.preventDefault()
+		})
 		const guardNavigation = (event: { preventDefault: () => void }, url: string) => {
 			if (url === 'about:blank') return
 			const found = resolveAddress(url, this.rules(sessionId))
@@ -595,6 +604,20 @@ export class BrowserPaneHost {
 			tab.loading = false
 			changed()
 		})
+	}
+
+	/**
+	 * Whether a page that says it has unsaved changes is left. A tab Namzu drives leaves at once: a
+	 * question nobody is watching would hold the turn. A page in the pane asks the person. Any other
+	 * page stays, since there is nobody to ask about it.
+	 */
+	private mayLeave(sessionId: string, tab: Tab): boolean {
+		if (tab.owner === 'agent' && tab.control === 'agent') return true
+		// A menu over the pane takes the page off the screen; its picture stands in.
+		const covered =
+			this.browsers.get(sessionId)?.still !== undefined && this.activeTab(sessionId) === tab
+		if (this.attached?.tab !== tab && !covered) return false
+		return this.deps.askToLeave?.() ?? false
 	}
 
 	private create(sessionId: string, address?: string, agentSiteRules = false): Tab | undefined {

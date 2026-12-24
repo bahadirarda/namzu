@@ -5652,6 +5652,19 @@ async function createWindow(
 		window,
 		createView: (partition) =>
 			new WebContentsView({ webPreferences: pageViewPreferences(partition) }),
+		// The dialog is the engine's way to get an answer before the page is left or kept.
+		askToLeave: () =>
+			!window.isDestroyed() &&
+			window.isVisible() &&
+			dialog.showMessageBoxSync(window, {
+				type: 'question',
+				message: 'Leave site?',
+				detail: 'Changes you made may not be saved',
+				buttons: ['Stay', 'Leave'],
+				defaultId: 0,
+				cancelId: 0,
+				noLink: true,
+			}) === 1,
 		sessionOf: (partition) => session.fromPartition(partition),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',
