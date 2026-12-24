@@ -284,6 +284,13 @@
 .usage-bar:focus-within {
 	background: var(--focus-tint);
 }
+/* The tallest day can fill its slot, where the tint behind it does not show, and is dark already:
+   focus lightens its column. Forced colours mark the slot instead. */
+@media (forced-colors: none) {
+	.usage-bar[data-peak]:focus-within .usage-column {
+		background: color-mix(in srgb, var(--foreground) 65%, var(--background));
+	}
+}
 
 .usage-breakdown {
 	display: flex;
