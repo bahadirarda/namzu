@@ -30,10 +30,10 @@ import { afterEach, describe, expect, it } from 'vitest'
  * of the turn before would count the second and the fourth turn short here.
  *
  * A second test does the same through `namzu exec`, then `exec --continue` in a new process,
- * then `exec --continue --fork-session`. The model request the kernel makes at the start of a
- * turn that has history (it resolves what the person is referring to) is billed to that turn;
- * the service reports a distinct usage for it, so it cannot be mistaken for usage carried from
- * an earlier turn: no path carries any.
+ * then `exec --continue --fork-session`. The request that resolves what the person is referring to
+ * in earlier history is made only once something has left the context, so none of these short
+ * turns makes one; the service reports a distinct usage for it, and one made anyway would show in
+ * the sums.
  *
  * Nothing waits on a clock: the test awaits the frames the process writes, and the runner's
  * own timeout catches a real hang.
@@ -48,7 +48,7 @@ const USAGE: Record<string, readonly [number, number]> = {
 	T4: [600, 80],
 	T5: [5000, 600],
 }
-/** The history-resolving request every turn with history makes first. */
+/** The history-resolving request, made once something has left the context. */
 const RESOLVER: readonly [number, number] = [11, 2]
 /**
  * The conversation's title request. The host makes it beside the first turn, so it may settle
@@ -335,7 +335,8 @@ describe.skipIf(!existsSync(BIN) || process.platform === 'win32')(
 			// A continued turn that spent more than the whole turn before it, and a fork turn that
 			// spent more than the turn it was forked from, each in every count.
 			const totals = settled.map((u) => u.totalTokens).sort((a, b) => a - b)
-			expect(totals).toEqual([1200, 3513, 5613])
+			// Each turn's own request and nothing for searching history that is all still there.
+			expect(totals).toEqual([1200, 3500, 5600])
 
 			const providerTotal = service?.reported.reduce((n, r) => n + r.input + r.output, 0)
 			expect(settled.reduce((n, u) => n + u.totalTokens, 0)).toBe(providerTotal)
