@@ -887,6 +887,10 @@ pre {
 .composer-input {
 	display: block;
 }
+/* While a card is above the box the draft stops much sooner, so the card stays in the window. */
+[data-box-holds] {
+	--box-text-cap: calc(25vh - 4rem);
+}
 .composer-input textarea {
 	display: block;
 	field-sizing: content;
@@ -894,7 +898,11 @@ pre {
 	min-height: 40px;
 	/* A long draft grows to two fifths of the window, no further than 24rem, and ends on a whole
 	   line: the height counts lines and then adds the text's own inset. */
-	max-height: calc(round(down, min(24rem, 40vh), 1lh) + 2 * var(--box-text-inset, 4px));
+	max-height: calc(
+		round(down, max(1lh, min(24rem, var(--box-text-cap, 40vh))), 1lh) +
+		2 *
+		var(--box-text-inset, 4px)
+	);
 	margin: -4px;
 	padding: 4px;
 	resize: none;

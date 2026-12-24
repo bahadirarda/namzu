@@ -12,6 +12,7 @@ import {
 	useSyncExternalStore,
 } from 'react'
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { commandHint } from '../shared/commands.js'
 import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
@@ -1130,25 +1131,37 @@ export function Composer({
 			attachmentsStranded ||
 			!connected
 	// Send and Stop have one place at the end of the row. While a reply runs it is Stop's, until there
-	// is something that can be sent; Esc still stops then. A finger has no Esc, so it keeps both.
+	// is something that can be sent; Esc still stops then. Both are kept where Esc cannot do that: a
+	// finger has none, and while a card is above the box Esc answers the card.
 	const stopOffered = running || stoppable
 	const sendTakesPlace = hasContent && !sendDisabled
-	const stopShown = stopOffered && (touch || !sendTakesPlace)
-	const sendShown = !stopOffered || touch || sendTakesPlace
+	const bothKept = touch || permissions.length > 0
+	const stopShown = stopOffered && (bothKept || !sendTakesPlace)
+	const sendShown = !stopOffered || bothKept || sendTakesPlace
 	// A Stop that leaves takes its tooltip with it.
 	useEffect(() => {
 		if (!stopShown) setStopTipOpen(false)
 	}, [stopShown])
+	// The keys as the person has them, which the hints name.
+	const sendKey = commandHint('send-message', mac, commandShortcuts) ?? null
+	const sendHint = sendKey ? ` · ${sendKey}` : ''
+	const recallKey = commandHint('composer-older', mac, commandShortcuts) ?? null
 	const boxInput = {
 		cliMode,
 		editableQueued: editableRows.length > 0,
 		waitingOnPerson: waiting,
 		hasDraft,
 		running,
-		liveInputSupported,
+		// A draft with a file waits behind the reply, whatever the engine can take.
+		liveInputSupported: liveInputSupported && attachments.length === 0,
 		mac,
 	}
-	const boxDescription = composerBoxDescription(boxInput)
+	const boxDescription = composerBoxDescription({
+		...boxInput,
+		editableQueued: boxInput.editableQueued && !editingPending,
+		sendKey,
+		recallKey: recallKey === 'Up' ? '↑' : recallKey,
+	})
 	const popoverPlus = (
 		<Popover open={plusOpen} onOpenChange={setPlusOpen}>
 			<PopoverTrigger
@@ -1350,6 +1363,8 @@ export function Composer({
 				)}
 				<div
 					data-chat-composer-stack
+					// A card above the box leaves a long draft less room.
+					data-box-holds={permissions.length > 0 || undefined}
 					className="composer-column group/composer-stack pointer-events-auto relative z-10"
 				>
 					{speechStatus}
@@ -1643,8 +1658,13 @@ export function Composer({
 															...boxInput,
 															compact,
 															cliLabel,
-															planPending: waiting && Boolean(permissions[0]?.planApproval),
 															slashMenu: commandsEnabled && !centered,
+															...(commandShortcuts?.['queue-message'] === undefined
+																? {}
+																: {
+																		queueKey:
+																			commandHint('queue-message', mac, commandShortcuts) ?? null,
+																	}),
 														})
 											}
 											onChange={(event) => {
@@ -1996,7 +2016,7 @@ export function Composer({
 												</TooltipTrigger>
 												<TooltipPopup>
 													{terminalSend
-														? `Open ${cliLabel} in a terminal · Enter`
+														? `Open ${cliLabel} in a terminal${sendHint}`
 														: noProvider
 															? 'Connect a model to send'
 															: sending
@@ -2004,12 +2024,12 @@ export function Composer({
 																: running
 																	? liveInputSupported && attachments.length === 0
 																		? waiting
-																			? 'Send · Enter. A message here closes the request.'
-																			: 'Add this to the reply in progress · Enter. It keeps the current model and approvals.'
+																			? `Send${sendHint}. A message here closes the request.`
+																			: `Add this to the reply in progress${sendHint}. It keeps the current model and approvals.`
 																		: waiting
-																			? 'Queue for the next reply · Enter. The request stays open.'
-																			: 'Queue for the next reply · Enter'
-																	: 'Send message · Enter'}
+																			? `Queue for the next reply${sendHint}. The request stays open.`
+																			: `Queue for the next reply${sendHint}`
+																	: `Send message${sendHint}`}
 												</TooltipPopup>
 											</Tooltip>
 										)}

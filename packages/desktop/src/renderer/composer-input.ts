@@ -116,20 +116,22 @@ export function composerPlaceholder(input: {
 	hasDraft: boolean
 	/** A request waits for the person; its card is above the box. */
 	waitingOnPerson?: boolean
-	/** The request that waits is a plan. */
-	planPending?: boolean
 	running: boolean
 	/** Enter reaches the running reply instead of waiting behind it. */
 	liveInputSupported: boolean
 	mac: boolean
 	/** The "/" list is offered here, so the empty box says how to reach it. */
 	slashMenu?: boolean
+	/** The keys that hold a message for later, when the person changed them; `null` when none does. */
+	queueKey?: string | null
 }): string {
 	if (input.cliMode) return `Optional first message for ${input.cliLabel} in a terminal`
-	if (input.planPending && input.liveInputSupported) return 'Tell Namzu what to change'
 	// While a card waits, its keys are the card's, so the queue key is not offered.
-	if (input.running && input.liveInputSupported && !input.waitingOnPerson)
-		return `${queueModifierName(input.mac)}+Enter to queue`
+	if (input.running && input.liveInputSupported && !input.waitingOnPerson) {
+		const key =
+			input.queueKey === undefined ? `${queueModifierName(input.mac)}+Enter` : input.queueKey
+		if (key) return `${key} to queue`
+	}
 	if (input.slashMenu) return 'Type / for commands'
 	return input.compact ? 'Send a message' : 'Ask Namzu anything'
 }
@@ -145,8 +147,13 @@ export function composerBoxDescription(input: {
 	waitingOnPerson?: boolean
 	running: boolean
 	liveInputSupported: boolean
+	/** The key that sends and the one that takes a message back; `null` when the person unbound it. */
+	sendKey?: string | null
+	recallKey?: string | null
 }): string | undefined {
 	if (input.cliMode) return undefined
+	const sendKey = input.sendKey === undefined ? 'Enter' : input.sendKey
+	const recallKey = input.recallKey === undefined ? '↑' : input.recallKey
 	const lines: string[] = []
 	if (input.waitingOnPerson)
 		lines.push(
@@ -154,8 +161,10 @@ export function composerBoxDescription(input: {
 				? 'A message here closes the request.'
 				: 'A message here queues; the request stays open.',
 		)
-	else if (input.running && !input.liveInputSupported) lines.push('Enter sends after this reply.')
-	if (input.editableQueued && !input.hasDraft) lines.push('Press ↑ to edit queued messages.')
+	else if (input.running && !input.liveInputSupported && sendKey)
+		lines.push(`${sendKey} sends after this reply.`)
+	if (input.editableQueued && !input.hasDraft && recallKey)
+		lines.push(`Press ${recallKey} to edit queued messages.`)
 	return lines.join(' ') || undefined
 }
 
