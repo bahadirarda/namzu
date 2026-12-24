@@ -36,13 +36,17 @@ it.each([
 ])('shows the approval buttons and shortcuts on %s', (platform, shortcut) => {
 	vi.stubGlobal('navigator', { platform })
 	const html = draw(bash('ls'), '/work/site')
-	expect(html).toMatch(/data-tone="accept"[^>]*>Accept</)
-	expect(html).toMatch(/data-tone="reject"[^>]*>Reject</)
+	// Deny and Allow once (.changeset/desktop-box-and-cards.md).
+	expect(html).toMatch(/data-tone="accept"[^>]*>Allow once</)
+	expect(html).toMatch(/data-tone="reject"[^>]*>Deny</)
+	expect(html).not.toMatch(/>(Accept|Reject|Not now)</)
 	// The keys that are bound are drawn on the buttons, and hidden from the button's name.
 	expect(html).toMatch(
-		/data-tone="reject"[^>]*>Reject<span class="approval-key" aria-hidden="true">Esc</,
+		/data-tone="reject"[^>]*>Deny<span class="approval-key" aria-hidden="true">Esc</,
 	)
-	expect(html).toContain(`Accept<span class="approval-key" aria-hidden="true">${shortcut}</span>`)
+	expect(html).toContain(
+		`Allow once<span class="approval-key" aria-hidden="true">${shortcut}</span>`,
+	)
 	// The note field and the other choices are one click away, on the box's "..." menu.
 	expect(html).toContain('aria-label="More about this request"')
 	expect(html).not.toMatch(/>Edit</)
@@ -72,14 +76,14 @@ it('puts the kernel flag right after the question, with a warning mark', () => {
 	expect(draw(bash('ls'), '/work/site')).not.toContain('approval-flag')
 })
 
-it('never holds Accept for scrolling: a long command is four rows and a link that states the rest', () => {
+it('never holds the yes for scrolling: a long command is four rows and a link that states the rest', () => {
 	const long = Array.from({ length: 24 }, (_, i) => `# step ${i + 1}`).join('\n')
 	const html = draw(bash(`${long}\necho done`), '/work/site')
 	expect(html.match(/class="approval-row"/g)).toHaveLength(4)
 	expect(html).toContain('Show all 25 lines')
 	expect(html).not.toMatch(/Scroll (through|to)/)
 	// The only hold is the click guard, which every card starts under.
-	expect(html).toMatch(/data-held="true"[^>]*>Accept</)
+	expect(html).toMatch(/data-held="true"[^>]*>Allow once</)
 })
 
 it('draws the first rows of an edit from the change itself', () => {
@@ -115,8 +119,8 @@ it('draws the first rows of an edit from the change itself', () => {
 it('tells the person which keys answer the card from the buttons, not from a line of text', () => {
 	const html = draw(bash('ls'))
 	expect(html).not.toContain('Enter accepts. Esc rejects.')
-	expect(html).toMatch(/title="Accept · Enter"/)
-	expect(html).toMatch(/title="Reject · Esc"/)
+	expect(html).toMatch(/title="Allow once · Enter"/)
+	expect(html).toMatch(/title="Deny · Esc"/)
 	expect(html).not.toContain('stops this reply')
 })
 
@@ -128,9 +132,9 @@ it.each([
 	(platform, shortcut) => {
 		vi.stubGlobal('navigator', { platform })
 		const risky = draw(bash('rm -rf build'))
-		expect(risky).toMatch(/title="Reject · Enter or Esc"/)
+		expect(risky).toMatch(/title="Deny · Enter or Esc"/)
 		expect(risky).toContain(
-			`title="Accept · ${shortcut}. This one looks risky, so Enter rejects it."`,
+			`title="Allow once · ${shortcut}. This one looks risky, so Enter denies it."`,
 		)
 		const removal = draw({
 			id: 'r3',
@@ -138,56 +142,93 @@ it.each([
 			projectId: 'p',
 			calls: [{ id: 'c3', name: 'delete_file', input: { path: 'a.ts' }, isDestructive: true }],
 		})
-		expect(removal).toMatch(/title="Reject · Enter or Esc"/)
+		expect(removal).toMatch(/title="Deny · Enter or Esc"/)
 	},
 )
 
-it('offers the quiet conversation-wide yes only when the engine keeps it and the call is safe', () => {
-	expect(draw(bash('ls'), undefined, undefined, true)).toMatch(
-		/class="approval-split"[\s\S]*approval-split-label"[^>]*>Allow for this conversation<\/button><span class="approval-split-divider"[\s\S]*aria-label="More ways to allow"/,
-	)
-	// It is an outline beside Reject and Accept, never the filled one.
-	expect(draw(bash('ls'), undefined, undefined, true)).not.toMatch(
-		/data-tone="[a-z]*"[^>]*>Allow for this conversation</,
-	)
-	expect(draw(bash('ls'), undefined, undefined, false)).not.toContain('Allow for this conversation')
-	expect(draw(bash('ls'))).not.toContain('Allow for this conversation')
-	expect(draw(bash('rm -rf build'), undefined, undefined, true)).not.toContain(
-		'Allow for this conversation',
-	)
+const commits = { kind: 'prefix', tool: 'bash', prefix: 'git commit' } as const
+const covered = (
+	command: string,
+	extra: Partial<PermissionView['calls'][number]> = {},
+): PermissionView => ({
+	id: 'r4',
+	sessionId: 's',
+	projectId: 'p',
+	calls: [
+		{
+			id: 'c4',
+			name: 'bash',
+			input: { command },
+			isDestructive: false,
+			allows: [commits],
+			...extra,
+		},
+	],
 })
 
-it('says what the conversation-wide yes stops and what it keeps asking', () => {
-	// Ordinary asks stop, deletes and commands included; the few that always need a person still come back.
-	const html = draw(bash('ls'), undefined, undefined, true)
+it('offers a lasting yes only when the engine names what it covers and the call is safe', () => {
+	expect(draw(covered('git commit -m x'), undefined, undefined, true)).toMatch(
+		/class="approval-split"[\s\S]*approval-split-label"[^>]*>Allow commands starting with git commit<\/button><span class="approval-split-divider"[\s\S]*aria-label="More ways to allow"/,
+	)
+	// It is an outline beside Deny and Allow once, never the filled one.
+	expect(draw(covered('git commit -m x'), undefined, undefined, true)).not.toMatch(
+		/data-tone="[a-z]*"[^>]*>Allow commands/,
+	)
+	for (const html of [
+		// The host does not keep such answers.
+		draw(covered('git commit -m x'), undefined, undefined, false),
+		draw(covered('git commit -m x')),
+		// The engine names nothing: there is no blanket yes to offer instead.
+		draw(bash('ls'), undefined, undefined, true),
+		// A risky command, whatever the engine says it covers.
+		draw(covered('rm -rf build'), undefined, undefined, true),
+	]) {
+		expect(html).not.toContain('approval-split')
+		expect(html).not.toContain('Allow for this conversation')
+		expect(html).toMatch(/data-tone="accept"[^>]*>Allow once</)
+	}
+})
+
+it('says what the lasting yes covers, how long it lasts and where it is taken back', () => {
+	const html = draw(covered('git commit -m x'), undefined, undefined, true)
 	const said =
-		'Namzu stops asking about most actions in it, deletes and commands included, but still asks before the few things that always need you.'
-	expect(html).toContain(`title="Applies to this conversation only. ${said}"`)
-	expect(html).toMatch(new RegExp(`class="sr-only">Applies to this conversation only. ${said}<`))
+		'Namzu stops asking about commands starting with “git commit” in this conversation, until you close Namzu. You can take it back in the conversation details.'
+	expect(html).toContain(`title="${said}"`)
+	expect(html).toContain(`class="sr-only">${said}<`)
 	expect(html).not.toMatch(/will not ask again|for anything/)
 })
 
-it('does not offer the conversation-wide yes on a request holding a call the agent always asks about', () => {
-	const marked = draw(
-		{
-			id: 'r4',
-			sessionId: 's',
-			projectId: 'p',
-			calls: [
-				{ id: 'c4', name: 'bash', input: { command: 'ls' }, isDestructive: false, alwaysAsk: true },
-			],
-		},
+it('lists several things a lasting yes would cover, above the button that gives it', () => {
+	const html = draw(
+		covered('git commit -m x', {
+			allows: [commits, { kind: 'host', tool: 'fetch', host: 'example.com' }],
+		}),
 		undefined,
 		undefined,
 		true,
 	)
-	expect(marked).not.toContain('Allow for this conversation')
-	// The two ordinary answers are still there.
-	expect(marked).toMatch(/data-tone="accept"[^>]*>Accept</)
-	expect(marked).toMatch(/data-tone="reject"[^>]*>Reject</)
+	expect(html).toContain('>Allow these from now on</button>')
+	expect(html).toContain('<li>commands starting with “git commit”</li>')
+	expect(html).toContain('<li>web pages on example.com</li>')
 })
 
-it('starts with Accept announced as unavailable while the click guard runs', () => {
+it('offers no lasting yes on a request holding a call the agent always asks about', () => {
+	for (const extra of [{ alwaysAsk: true }, { personOnly: true }]) {
+		const marked = draw(covered('git commit -m x', extra), undefined, undefined, true)
+		expect(marked).not.toContain('approval-split')
+		// The two ordinary answers are still there.
+		expect(marked).toMatch(/data-tone="accept"[^>]*>Allow once</)
+		expect(marked).toMatch(/data-tone="reject"[^>]*>Deny</)
+	}
+})
+
+it('says Allow, not once, where the yes also lets the screen be looked at from then on', () => {
+	const html = draw({ ...bash('ls'), sharesScreen: true })
+	expect(html).toMatch(/data-tone="accept"[^>]*>Allow</)
+	expect(html).not.toContain('Allow once')
+})
+
+it('starts with the yes announced as unavailable while the click guard runs', () => {
 	expect(draw(bash('ls'))).toMatch(
 		/aria-disabled="true"[^>]*data-tone="accept"|data-tone="accept"[^>]*aria-disabled="true"/,
 	)
@@ -230,20 +271,20 @@ const screenMoment = (app = 'Editor'): PermissionView => ({
 	],
 })
 
-it('draws the screen question as a one-time choice between allow now and not now', () => {
+it('draws the screen question as a one-time choice between allow this app and deny', () => {
 	// A conversation that holds a standing yes still gets the question, and is not offered another one.
 	const html = draw(screenMoment(), '/work/site', 'Site', true)
 	expect(html).toContain('aria-label="A question about the screen"')
 	expect(html).toContain('Let Editor use your keyboard and mouse for a moment?')
 	expect(html).toContain('Namzu needs your keyboard and mouse for a moment to use Editor.')
 	expect(html).toMatch(/data-tone="accept"[^>]*>Allow this app</)
-	expect(html).toMatch(/data-tone="reject"[^>]*>Not now</)
+	expect(html).toMatch(/data-tone="reject"[^>]*>Deny</)
 	expect(html).not.toContain('Allow for this conversation')
 	expect(html).not.toContain('Tell Namzu what to do instead')
 	expect(html).not.toContain('Details')
 })
 
-it('draws the browser window question as allow for this conversation or not now', () => {
+it('draws the browser window question as allow for this conversation or deny', () => {
 	const html = draw(
 		{
 			id: 'r5',
@@ -267,11 +308,11 @@ it('draws the browser window question as allow for this conversation or not now'
 	expect(html).toContain('Let Namzu click and type in Brave in this conversation?')
 	expect(html).toContain('Namzu is told to ask before it sends, deletes, pays, accepts terms')
 	expect(html).toMatch(/data-tone="accept"[^>]*>Allow for this conversation</)
-	expect(html).toMatch(/data-tone="reject"[^>]*>Not now</)
+	expect(html).toMatch(/data-tone="reject"[^>]*>Deny</)
 	expect(html).not.toContain('Tell Namzu what to do instead')
 })
 
-it('draws a browser application request as one card: allow for this conversation or not now, no allow once', () => {
+it('draws a browser application request as one card: allow for this conversation or deny, no allow once', () => {
 	const html = draw(
 		{
 			id: 'r6',
@@ -295,7 +336,7 @@ it('draws a browser application request as one card: allow for this conversation
 	expect(html).toContain('aria-label="A question about a browser window"')
 	expect(html).toContain('Let Namzu click and type in Brave in this conversation?')
 	expect(html).toMatch(/data-tone="accept"[^>]*>Allow for this conversation</)
-	expect(html).toMatch(/data-tone="reject"[^>]*>Not now</)
+	expect(html).toMatch(/data-tone="reject"[^>]*>Deny</)
 	expect(html).not.toContain('Allow once')
 	expect(html).not.toContain('Use of an app')
 })
@@ -306,9 +347,9 @@ it.each([
 ])('keeps a stray Enter from allowing the keyboard to be taken on %s', (platform, shortcut) => {
 	vi.stubGlobal('navigator', { platform })
 	const html = draw(screenMoment())
-	expect(html).toMatch(/title="Not now · Enter or Esc"/)
-	expect(html).toContain(`title="Allow this app · ${shortcut}. Enter says not now."`)
-	expect(html).not.toContain('Enter accepts')
+	expect(html).toMatch(/title="Deny · Enter or Esc"/)
+	expect(html).toContain(`title="Allow this app · ${shortcut}. Enter denies."`)
+	expect(html).not.toContain('title="Allow this app · Enter"')
 })
 
 it('names an application nobody could name', () => {
