@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
@@ -203,6 +204,78 @@ it('does not reopen a conversation that had a reply and lost its journal as a fr
 	).rejects.toThrow('does not belong to this project')
 	const calls = await requests(log)
 	expect(calls.some((item) => item.method === 'session/new')).toBe(false)
+})
+
+it('waits out the read of a restored row before judging whether it may be removed', async () => {
+	// The engine finds no journal for the row.
+	vi.stubEnv('FIXTURE_ARCHIVE', 'missing')
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'reading-project'
+	const view = {
+		id: 'reading-ui-session',
+		projectId,
+		title: 'alpha chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'deleted-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	const session = (
+		owner as unknown as { conversations: Map<string, { reattaching?: Promise<void> }> }
+	).conversations.get(view.id)
+	if (!session) throw new Error('the saved row was not restored')
+	let fail: (error: Error) => void = () => {}
+	session.reattaching = new Promise<void>((_resolve, reject) => {
+		fail = reject
+	})
+	session.reattaching.catch(() => undefined)
+	let settled = false
+	const removal = owner.removeConversation(view.id).finally(() => {
+		settled = true
+	})
+	removal.catch(() => undefined)
+	await Promise.resolve()
+	expect(settled).toBe(false)
+	session.reattaching = undefined
+	fail(new Error('This conversation does not belong to this project.'))
+	await expect(removal).resolves.toMatchObject({ sessionId: view.id, removed: true })
+})
+
+it('answers the reads of a restored row whose journal is gone as expected, not as faults', async () => {
+	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
+	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'unread-project'
+	const view = {
+		id: 'unread-ui-session',
+		projectId,
+		title: 'alpha chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'deleted-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	await expect(owner.contextUsage(view.id)).rejects.toSatisfy(
+		(error: unknown) =>
+			error instanceof ExpectedHostAnswer &&
+			error.message.includes('does not belong to this project'),
+	)
 })
 
 it('restores two independent blank pane drafts and their attachment identities under the same stable project', async () => {

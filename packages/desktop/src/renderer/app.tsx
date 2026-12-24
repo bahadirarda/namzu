@@ -264,6 +264,7 @@ import {
 	withoutSavedClaim,
 } from './friendly-errors.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
+import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
 import { type HistoryPlace, historyPlace } from './history-place.js'
@@ -6213,16 +6214,18 @@ export function App({
 					activation.current = null
 					setError('')
 					setConversations((all) => all.filter((item) => item.id !== target))
-					void api.removeConversation?.(target).catch(() => undefined)
-					void onAction({ kind: 'close', groupId: context.current.group.id, tabId: target })
-						.catch((closeFailure) => showError(closeFailure, 'close the tab'))
-						.finally(() => {
-							setSessionId('')
-							takeHomePlace.current(view.projectId)
-							setConversationSelection(null)
-							setTabsRestored(true)
-							setRestoringTabs(false)
-						})
+					void closeGoneTab({
+						close: () =>
+							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
+						drop: () => api.removeConversation?.(target),
+						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
+					}).finally(() => {
+						setSessionId('')
+						takeHomePlace.current(view.projectId)
+						setConversationSelection(null)
+						setTabsRestored(true)
+						setRestoringTabs(false)
+					})
 					return
 				}
 				showError(failure, 'open the conversation')

@@ -1375,6 +1375,18 @@ const BACKGROUND_RUNS_FAILED =
 const unanswered = (error: unknown): boolean =>
 	error instanceof EngineSlowError || error instanceof EngineNotAnsweringError
 
+/**
+ * A read of a row from the last run whose journal is gone: its tab is about to close, so the refusal
+ * is an answer to give and not a fault to log.
+ */
+function goneRowRead(session: Conversation | undefined, error: unknown): unknown {
+	return session?.restorePending &&
+		error instanceof Error &&
+		error.message.includes('does not belong to this project')
+		? new ExpectedHostAnswer(error.message)
+		: error
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -6320,6 +6332,10 @@ export class Operator {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
 		if (options?.stop === true) await this.stopAndSettle(sessionId)
+		// A row still being read back from the last run has no work to stop: that read ends, well or
+		// not, and then the row is judged. One whose journal is gone would otherwise be kept.
+		const restoring = this.conversations.get(sessionId)
+		if (restoring?.restorePending) await restoring.reattaching?.catch(() => undefined)
 		if (this.archivingConversations.has(sessionId))
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 		if (this.removedConversations.has(sessionId))
@@ -13457,10 +13473,14 @@ export class Operator {
 			!client.supportsPromptCommands()
 		)
 			return { commands: [], compact: false }
-		const result = (await client.request('namzu/commands/list', {
-			// A conversation nothing was sent in yet is not saved: its folder says what it has.
-			...(session?.hasPrompted ? { sessionId: session.runtimeSessionId } : {}),
-		})) as { commands?: unknown }
+		const result = (await client
+			.request('namzu/commands/list', {
+				// A conversation nothing was sent in yet is not saved: its folder says what it has.
+				...(session?.hasPrompted ? { sessionId: session.runtimeSessionId } : {}),
+			})
+			.catch((error) => {
+				throw goneRowRead(session, error)
+			})) as { commands?: unknown }
 		return {
 			commands: readCommands(result?.commands),
 			compact: client.conversationCompaction,
@@ -16708,7 +16728,10 @@ export class Operator {
 			throw new Error('Invalid context request.')
 		// After a restart a conversation is shown before the engine holds it again; its old engine id is not
 		// known to this connection, so it is attached first, as every other read of a conversation does.
-		if (session.needsLoad) await this.reattach(session)
+		if (session.needsLoad)
+			await this.reattach(session).catch((error) => {
+				throw goneRowRead(session, error)
+			})
 		const client = session.client
 		const runtimeSessionId = session.runtimeSessionId
 		const result = await client.request(
