@@ -126,15 +126,20 @@ const OBJECT_MARK = /\{\s*"(?:kind|type)"\s*:/u
 /** The end of a body still being written that can yet become one of those marks. */
 const MARK_BEGINNING = /\{\s*(?:"(?:k(?:i(?:n(?:d)?)?)?|t(?:y(?:p(?:e)?)?)?)?(?:"\s*)?)?$/u
 
+/** Line breaks at the end of a body still being written. One typed is a press of Return, which can send
+ * what is there, and what follows can still show that the body is not the words. */
+const ENDING_BREAKS = /[\r\n]\s*$/u
+
 /**
  * The words of a text command whose body is the words themselves, exactly as they came, or undefined
  * when it is not one. Of a body that is still being written (`open`), an end that can still become an
- * object is left for later, and nothing is said while its beginning cannot be told.
+ * object is left for later, as are the line breaks before it, and nothing is said while its beginning
+ * cannot be told.
  */
 export function plainWords(body: string, open = false): string | undefined {
 	if (open && /^\s*(?:\[\s*|`{1,2})?$/u.test(body)) return
 	if (OPENS_AS_DATA.test(body) || OBJECT_MARK.test(body)) return
-	const words = open ? body.replace(MARK_BEGINNING, '') : body
+	const words = open ? body.replace(MARK_BEGINNING, '').replace(ENDING_BREAKS, '') : body
 	return words && typeable(words) ? words : undefined
 }
 

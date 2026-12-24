@@ -280,7 +280,7 @@ function checkExplanation(value: unknown): string | undefined {
 	return lines.length ? lines.join('\n') : undefined
 }
 
-/** What the model is told of a typing command that failed after its words began to go out. */
+/** What the model is told of a typing command that is not completed after its words began to go out. */
 const DAMAGED =
 	'To type, send only the words themselves as the text of computer.text, with nothing around them.'
 const TOO_LONG =
@@ -2384,7 +2384,9 @@ export class ScreenVoiceEvents {
 			// An empty piece adds nothing.
 			if (!update.append || active.oversized) return
 			const text = active.text + update.append
-			if (overLimit(text, !!this.options.clicks)) {
+			// A carriage return at the end is half of a line break, raw or as an object escapes it: the next
+			// piece says what it is.
+			if (overLimit(text.replace(/(?:\r|\\r)$/u, ''), !!this.options.clicks)) {
 				this.diagnose('screenTextTooLong')
 				active.oversized = true
 				active.text = ''
