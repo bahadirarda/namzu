@@ -76,10 +76,11 @@ const MAX_DRAFT_CHARACTERS = 1_000_000
 const PROMPT_SUGGESTION_MAX = 400
 const METADATA_FILE = 'desktop-conversations.json'
 /**
- * The projects the metadata file does not hold, with their chats. An older Namzu reads at most 256
- * projects and refuses the whole file beyond that, so a longer list is split: it sees the newest
- * ones, and leaves this file, which it does not know, as it is. Their attached files are split off
- * too, into a file this one names: an older Namzu refuses a file whose owner it was not given.
+ * What an older Namzu would refuse the whole metadata file over. It does not know this file and
+ * leaves it as it is. It reads at most 256 projects, so a longer list is split: it sees the newest
+ * ones, and the others are here with their chats. It knows no message box without a project, so that
+ * box's words are here. Their attached files are split off too, into a file this one names: an older
+ * Namzu refuses a file whose owner it was not given.
  */
 const MORE_FILE = 'desktop-conversations-more.json'
 /** 2 when it names attached files of its own: an earlier build then leaves it as it is, not reading them. */
@@ -1218,7 +1219,18 @@ export class DesktopConversationStore {
 		const attachments = sameAttachments(incoming, this.latestAttachments)
 			? cloneAttachments(this.latestAttachments)
 			: incoming.map(attachment)
-		const snapshot = { ...metadata(input), attachments }
+		const checked = metadata(input)
+		const snapshot = {
+			...checked,
+			// An empty box with no project holds nothing to save.
+			projectDrafts: checked.projectDrafts.filter(
+				(item) =>
+					item.draft ||
+					item.draftSettings ||
+					projectDraftOwner(item.ownerId)?.projectId !== NO_PROJECT_DRAFT,
+			),
+			attachments,
+		}
 		validateOwners(snapshot)
 		// Checked as any write is, so a caller learns of an invalid state either way.
 		if (this.frozen) return
@@ -1228,30 +1240,31 @@ export class DesktopConversationStore {
 	/** The changes that bring the disk to `snapshot`, from what it holds when its turn comes. */
 	private *commit(snapshot: DesktopConversationSnapshot): Generator<FileStep, void, void> {
 		const { attachments: _attachments, ...all } = snapshot
-		const main = new Set([
-			...(all.projects.length > MAIN_PROJECTS
+		const main =
+			all.projects.length > MAIN_PROJECTS
 				? mainProjects(snapshot)
-				: all.projects.map((item) => item.id)),
-			// The box with no project is kept in the first file.
+				: new Set(all.projects.map((item) => item.id))
+		// The box with no project is never the metadata file's: an older Namzu refuses it.
+		const rest = new Set([
 			NO_PROJECT_DRAFT,
+			...all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])),
 		])
-		const rest = new Set(all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])))
 		const previous = [this.cachedAttachmentFile, this.moreAttachmentFile]
 		// Each file names only the attached files of the projects it holds.
-		const files = rest.size ? attachmentsOf(snapshot, main) : snapshot.attachments
-		const attachmentFile = yield* this.blob(files)
+		const attachmentFile = yield* this.blob(attachmentsOf(snapshot, main))
 		// A project moving between the files is in both until the move is done, so a stop between two
-		// writes loses nothing: what both hold is read from the metadata file.
-		yield* this.writeMore(snapshot, new Set([...rest, ...this.moreProjects]))
+		// writes loses nothing: what both hold is read from the metadata file. The second file is not
+		// removed before that one is written: an emptied box may have given its words to it.
+		yield* this.writeMore(snapshot, new Set([...rest, ...this.moreProjects]), false)
 		previous.push(this.moreAttachmentFile)
-		const saved = rest.size ? part(all, main) : all
+		const saved = part(all, main)
 		const content = `${JSON.stringify({ ...saved, version: saved.conversationTitles ? 3 : saved.archivedDrafts ? 2 : 1, ...(attachmentFile ? { attachmentFile } : {}) })}\n`
 		if (content !== this.committedMetadata) {
 			yield { path: join(this.directory, METADATA_FILE), data: bounded(content) }
 			// Only a completed atomic commit can authorize skipping an identical write.
 			this.committedMetadata = content
 		}
-		yield* this.writeMore(snapshot, rest)
+		yield* this.writeMore(snapshot, rest, true)
 		this.cachedAttachmentFile = attachmentFile
 		const kept = [attachmentFile, this.moreAttachmentFile]
 		this.blobs = new Map([...this.blobs].filter(([, name]) => kept.includes(name)))
@@ -1283,11 +1296,15 @@ export class DesktopConversationStore {
 	private *writeMore(
 		snapshot: DesktopConversationSnapshot,
 		projects: ReadonlySet<string>,
+		mayRemove: boolean,
 	): Generator<FileStep, void, void> {
 		const { attachments: _attachments, ...all } = snapshot
 		const held = part(all, projects)
+		const files = attachmentsOf(snapshot, projects)
 		const path = join(this.directory, MORE_FILE)
-		if (!held.projects.length) {
+		// A box with no project is in no project's list, and may hold only files.
+		if (!held.projects.length && !held.projectDrafts.length && !files.length) {
+			if (!mayRemove) return
 			this.moreAttachmentFile = undefined
 			if (this.committedMore === undefined) return
 			yield { path, remove: true }
@@ -1295,7 +1312,7 @@ export class DesktopConversationStore {
 			this.moreProjects = new Set()
 			return
 		}
-		const attachmentFile = yield* this.blob(attachmentsOf(snapshot, projects))
+		const attachmentFile = yield* this.blob(files)
 		const content = `${JSON.stringify({
 			version: attachmentFile ? MORE_VERSION : 1,
 			projects: held.projects,
