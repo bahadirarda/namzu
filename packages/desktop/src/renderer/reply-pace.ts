@@ -333,7 +333,8 @@ export function tickPace(pace: Pace, now: number, unseen: boolean): { pace: Pace
 		elapsed,
 		interval: pace.interval,
 	})
-	if (elapsed < step.wait) return { pace, wait: step.wait - elapsed }
+	// Whole milliseconds: a timer set for a fraction of one would only find the step still not due.
+	if (elapsed < step.wait) return { pace, wait: Math.ceil(step.wait - elapsed) }
 	const next = advance(pace, stepEnd(pace.text, pace.cursor, pace.ceiling, step.length), now)
 	return { pace: next, ...(next.cursor < next.ceiling ? { wait: 25 } : {}) }
 }

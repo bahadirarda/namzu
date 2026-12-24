@@ -1001,7 +1001,8 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 							{ opacity: 1, transform: 'none' },
 						]
 					: [{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
-				motionOptions(node, 'phase'),
+				// A settled line's words only come back to full, as before.
+				motionOptions(node, live ? 'phase' : 'entry'),
 				'namzu-transcript-phase-in',
 			)
 			// The clock does not fade: it slides from where the old words had it.
