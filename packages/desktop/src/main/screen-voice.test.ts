@@ -3800,9 +3800,8 @@ describe('native keyboard, wheel and timing commands', () => {
 				}),
 			clickResult: (result: Record<string, unknown>) => {
 				const { timestamp, ...rest } = result
-				// Only a command that succeeded has a clock, and no answer has words.
+				// Only a command that succeeded has a clock.
 				expect(typeof timestamp).toBe(result.status === 'succeeded' ? 'number' : 'undefined')
-				expect(result).not.toHaveProperty('output')
 				results.push(rest)
 			},
 			liveInput,
@@ -3811,7 +3810,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		voice.attach(session)
 		voice.receive(created)
 		let seq = 0
-		const send = (...commands: object[]) =>
+		const packet = (dated: boolean, commands: object[]) =>
 			voice.receive({
 				type: 'computer.commands',
 				batch_seq: ++seq,
@@ -3819,9 +3818,28 @@ describe('native keyboard, wheel and timing commands', () => {
 					op: 'ready',
 					command_id: `c${seq}-${i}`,
 					command,
+					...(dated ? { input_video_capture_ntp_ms: Date.now() + 2_208_988_800_000 } : {}),
 				})),
 			})
-		return { voice, host, results, liveInput, send, idle: () => settle?.() }
+		const send = (...commands: object[]) => packet(false, commands)
+		/** Planned on a picture taken now, as the service dates what it sends. */
+		const sendDated = (...commands: object[]) => packet(true, commands)
+		const inputs = () =>
+			(liveInput.mock.calls as unknown as [{ kind: string; lease?: number }][]).map(
+				([input]) => input,
+			)
+		const kinds = () => inputs().map((input) => input.kind)
+		return {
+			voice,
+			host,
+			results,
+			liveInput,
+			send,
+			sendDated,
+			inputs,
+			kinds,
+			idle: () => settle?.(),
+		}
 	}
 	const ok = (commandId: string, held: string[] = []) => ({
 		sessionId: session,
@@ -3830,24 +3848,27 @@ describe('native keyboard, wheel and timing commands', () => {
 		held,
 	})
 
-	it('sends a shortcut as one key with its held modifiers, and answers every command', async () => {
-		const { results, liveInput, send } = native()
+	it('holds a modifier down, sends the key with it, lets go, and answers every command', async () => {
+		const { results, inputs, send } = native()
 		send(
 			{ type: 'computer.hold', key: 'cmd' },
 			{ type: 'computer.press', key: 't' },
 			{ type: 'computer.release' },
 		)
 		await vi.runAllTimersAsync()
-		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
-			{ kind: 'key', key: 't', modifiers: ['command'], expiresAt: expect.any(Number) },
-			expect.any(AbortSignal),
-		)
+		const lease = inputs()[0]?.lease
+		const at = { expiresAt: expect.any(Number) }
+		expect(inputs()).toEqual([
+			{ kind: 'hold', key: 'command', lease, opens: true, modifiers: [], ...at },
+			// The key names what is held, so that the helper refuses it once that was let go.
+			{ kind: 'key', key: 't', modifiers: ['command'], holding: lease, ...at },
+			{ kind: 'release', lease, modifiers: [], ...at },
+		])
 		expect(results).toEqual([ok('c1-0', ['cmd']), ok('c1-1', ['cmd']), ok('c1-2')])
 	})
 
 	it.each([
 		[{ type: 'computer.press', key: 'warp' }, 'invalid_command'],
-		[{ type: 'computer.hotkey', name: 'spotlight' }, 'execution_failed'],
 		[{ type: 'computer.scroll', dy: -120, dx: 0 }, 'execution_failed'],
 	])('answers %j as failed with its code and sends nothing', async (command, code) => {
 		const { results, liveInput, send } = native()
@@ -3863,6 +3884,18 @@ describe('native keyboard, wheel and timing commands', () => {
 				held: [],
 			},
 		])
+	})
+
+	it.each([
+		// An engine that only says it went out leaves unknown what it did: it is not sent again unasked.
+		['did not say that the search opened', { status: 'sent' }, 'interrupted'],
+		['says that the search opened', { status: 'sent', search: true }, 'succeeded'],
+	])('answers the search shortcut as the engine %s', async (_, reply, status) => {
+		const { results, liveInput, send } = native({ reply })
+		send({ type: 'computer.hotkey', name: 'spotlight' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledOnce()
+		expect(results).toEqual([expect.objectContaining({ commandId: 'c1-0', status })])
 	})
 
 	it('ends the session on hangup once the commands before it are answered', async () => {
@@ -3883,17 +3916,21 @@ describe('native keyboard, wheel and timing commands', () => {
 	})
 
 	it('lets go of held keys when the reply is interrupted, so the next key carries none', async () => {
-		const { voice, results, liveInput, send } = native()
+		const { voice, results, inputs, kinds, send, sendDated } = native()
 		send({ type: 'computer.hold', key: 'cmd' })
 		await vi.runAllTimersAsync()
 		expect(results).toEqual([ok('c1-0', ['cmd'])])
 		voice.receive({ type: 'computer.input.nack' })
-		send({ type: 'computer.press', key: 'return' })
+		await vi.advanceTimersByTimeAsync(10)
+		sendDated({ type: 'computer.press', key: 'return' })
 		await vi.runAllTimersAsync()
-		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
-			{ kind: 'key', key: 'return', modifiers: [], expiresAt: expect.any(Number) },
-			expect.any(AbortSignal),
-		)
+		expect(kinds()).toEqual(['hold', 'release', 'key'])
+		expect(inputs()[2]).toEqual({
+			kind: 'key',
+			key: 'return',
+			modifiers: [],
+			expiresAt: expect.any(Number),
+		})
 		expect(results[1]).toEqual(ok('c2-0'))
 	})
 
@@ -3915,14 +3952,14 @@ describe('native keyboard, wheel and timing commands', () => {
 	})
 
 	it('runs nothing more of a packet once one command fails, and lets go of its holds', async () => {
-		const { results, liveInput, send } = native()
+		const { results, inputs, kinds, send, sendDated } = native()
 		send(
 			{ type: 'computer.hold', key: 'cmd' },
 			{ type: 'computer.scroll', dy: -120, dx: 0 },
 			{ type: 'computer.press', key: 'w' },
 		)
 		await vi.runAllTimersAsync()
-		expect(liveInput).not.toHaveBeenCalled()
+		expect(kinds()).toEqual(['hold', 'release'])
 		expect(results).toEqual([
 			ok('c1-0', ['cmd']),
 			expect.objectContaining({ commandId: 'c1-1', status: 'failed', held: [] }),
@@ -3934,12 +3971,12 @@ describe('native keyboard, wheel and timing commands', () => {
 			}),
 		])
 		// The next packet starts afresh.
-		send({ type: 'computer.press', key: 'w' })
+		await vi.advanceTimersByTimeAsync(10)
+		sendDated({ type: 'computer.press', key: 'w' })
 		await vi.runAllTimersAsync()
-		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+		expect(inputs().slice(2)).toEqual([
 			{ kind: 'key', key: 'w', modifiers: [], expiresAt: expect.any(Number) },
-			expect.any(AbortSignal),
-		)
+		])
 	})
 
 	it.each([
@@ -3948,7 +3985,7 @@ describe('native keyboard, wheel and timing commands', () => {
 	])(
 		'ends %j when the reply is interrupted, so newer commands do not wait behind it',
 		async (command) => {
-			const { voice, results, liveInput, send } = native()
+			const { voice, results, liveInput, send, sendDated } = native()
 			const wait =
 				command.type === 'computer.wait'
 					? { ...command, timestamp: performance.now() / 1000 + 20 }
@@ -3956,7 +3993,8 @@ describe('native keyboard, wheel and timing commands', () => {
 			send(wait)
 			await vi.advanceTimersByTimeAsync(1000)
 			voice.receive({ type: 'computer.input.nack' })
-			send({ type: 'computer.press', key: 'a' })
+			await vi.advanceTimersByTimeAsync(10)
+			sendDated({ type: 'computer.press', key: 'a' })
 			await vi.advanceTimersByTimeAsync(100)
 			expect(results).toEqual([
 				expect.objectContaining({ commandId: 'c1-0', status: 'interrupted', code: 'user_input' }),
@@ -3967,7 +4005,7 @@ describe('native keyboard, wheel and timing commands', () => {
 	)
 
 	it('drops what a picture gap kept from running as skipped and lets go of the holds', async () => {
-		const { voice, results, liveInput, send } = native()
+		const { voice, results, kinds, send } = native()
 		send(
 			{ type: 'computer.hold', key: 'cmd' },
 			{ type: 'computer.sleep', ms: 20_000 },
@@ -3976,7 +4014,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		await vi.advanceTimersByTimeAsync(1000)
 		expect(voice.pictureGap(session)).toBe(true)
 		await vi.runAllTimersAsync()
-		expect(liveInput).not.toHaveBeenCalled()
+		expect(kinds()).toEqual(['hold', 'release'])
 		expect(results).toEqual([
 			ok('c1-0', ['cmd']),
 			expect.objectContaining({
@@ -3995,7 +4033,7 @@ describe('native keyboard, wheel and timing commands', () => {
 	})
 
 	it('interrupts what the reply was doing and lets go of its holds when the person presses Escape', async () => {
-		const { voice, host, results, liveInput, send } = native()
+		const { voice, host, results, kinds, send, sendDated } = native()
 		const turnIssue = vi.fn()
 		Object.assign(host, { turnIssue })
 		send(
@@ -4006,7 +4044,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		await vi.advanceTimersByTimeAsync(1000)
 		voice.escapePressed(false)
 		await vi.runAllTimersAsync()
-		expect(liveInput).not.toHaveBeenCalled()
+		expect(kinds()).toEqual(['hold', 'release'])
 		expect(results).toEqual([
 			ok('c1-0', ['shift']),
 			expect.objectContaining({ commandId: 'c1-1', status: 'interrupted', held: [] }),
@@ -4014,19 +4052,20 @@ describe('native keyboard, wheel and timing commands', () => {
 		])
 		expect(turnIssue).toHaveBeenCalledWith('voiceEscape')
 		// The next reply runs as usual.
-		send({ type: 'computer.press', key: 'tab' })
+		await vi.advanceTimersByTimeAsync(10)
+		sendDated({ type: 'computer.press', key: 'tab' })
 		await vi.runAllTimersAsync()
-		expect(liveInput).toHaveBeenCalledOnce()
+		expect(kinds()).toEqual(['hold', 'release', 'key'])
 	})
 
-	it('answers a pointer turn as not done and runs the commands after it', async () => {
-		const { results, liveInput, send } = native()
+	it('turns only the drawn pointer, with nothing sent for it, and runs the commands after it', async () => {
+		const { host, results, liveInput, send } = native()
+		const turnPointer = vi.fn()
+		Object.assign(host, { turnPointer })
 		send({ type: 'computer.angle', degrees: 30 }, { type: 'computer.press', key: 'tab' })
 		await vi.runAllTimersAsync()
-		expect(results).toEqual([
-			expect.objectContaining({ commandId: 'c1-0', status: 'failed', code: 'invalid_command' }),
-			ok('c1-1'),
-		])
+		expect(results).toEqual([ok('c1-0'), ok('c1-1')])
+		expect(turnPointer).toHaveBeenCalledExactlyOnceWith(30)
 		expect(liveInput).toHaveBeenCalledOnce()
 	})
 
@@ -4055,14 +4094,28 @@ describe('native keyboard, wheel and timing commands', () => {
 		const { results, send } = native({ reply })
 		send({ type: 'computer.press', key: 'enter' })
 		await vi.runAllTimersAsync()
-		expect(results).toEqual([{ sessionId: session, commandId: 'c1-0', held: [], ...expected }])
+		// Why, in fixed words, only where the command failed: the other codes say it themselves.
+		const why =
+			expected.status === 'failed' ? { output: expect.any(String), reason: expect.any(String) } : {}
+		expect(results).toEqual([
+			{ sessionId: session, commandId: 'c1-0', held: [], ...expected, ...why },
+		])
 	})
 
-	it('never answers a key that may have gone out, so nothing invites a repeat', async () => {
-		const { results, send } = native({ reply: { status: 'uncertain' } })
+	it('answers a key that may have gone out as interrupted, so nothing invites a repeat', async () => {
+		const { results, liveInput, send } = native({ reply: { status: 'uncertain' } })
 		send({ type: 'computer.press', key: 'enter' })
 		await vi.runAllTimersAsync()
-		expect(results).toEqual([])
+		expect(liveInput).toHaveBeenCalledOnce()
+		expect(results).toEqual([
+			{
+				sessionId: session,
+				commandId: 'c1-0',
+				status: 'interrupted',
+				code: 'user_input',
+				held: [],
+			},
+		])
 	})
 
 	it('waits for a running click before the key that follows it, and times a sleep', async () => {
@@ -4107,8 +4160,8 @@ describe('text commands that never ran', () => {
 			failed: vi.fn(),
 			completed: vi.fn(),
 			clickResult: (result: Record<string, unknown>) => {
-				// A command that did not run has no clock and no words.
-				expect(result).not.toHaveProperty('timestamp')
+				// Only a command that ran has a clock, and none of these has words for the model.
+				if (result.status !== 'succeeded') expect(result).not.toHaveProperty('timestamp')
 				expect(result).not.toHaveProperty('output')
 				results.push(result)
 			},
@@ -4144,6 +4197,12 @@ describe('text commands that never ran', () => {
 		status: 'skipped',
 		code: 'stale_context',
 	})
+	const ran = (commandId: string) => ({
+		sessionId: session,
+		commandId,
+		status: 'succeeded',
+		timestamp: expect.any(Number),
+	})
 	const task = { kind: 'task', text: 'Open Notes.' }
 
 	it('answers a task cut off by speech once the speaker stops, after a reply that does not replace it', () => {
@@ -4154,8 +4213,9 @@ describe('text commands that never ran', () => {
 		// Always recorded: the answer is held, then sent.
 		expect(host.issue).toHaveBeenCalledWith('skipHeld')
 		expect(host.issue).not.toHaveBeenCalledWith('skipFlushed')
-		push(1, { kind: 'reply', text: 'One moment.' })
-		expect(results).toEqual([skipped(first)])
+		const said = push(1, { kind: 'reply', text: 'One moment.' })
+		// The reply ran, so it is answered at once, ahead of what was held.
+		expect(results).toEqual([ran(said), skipped(first)])
 		expect(host.turnIssue).toHaveBeenCalledWith('voiceTextSkipped')
 		expect(host.issue).toHaveBeenCalledWith('skipFlushed')
 		expect(host.issue).not.toHaveBeenCalledWith('skipDropped')
@@ -4164,18 +4224,21 @@ describe('text commands that never ran', () => {
 		voice.close()
 	})
 
-	it('drops a held answer once the model has already sent the action again, so it runs once', () => {
+	it('answers a held command as interrupted once the model has sent the action again, so it runs once', () => {
 		const { voice, host, results, push } = skipping()
-		push({ speaking: 1 }, task)
+		const first = push({ speaking: 1 }, task)
 		push(1, task)
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
-		// Always recorded, so a log tells a dropped answer from one that was sent.
+		// Always recorded, so a log tells a withdrawn request from one that was sent.
 		expect(host.issue.mock.calls.flat().filter((word) => word.startsWith('skip'))).toEqual([
 			'skipHeld',
 			'skipDropped',
 		])
 		vi.advanceTimersByTime(5000)
-		expect(results).toEqual([])
+		// Interrupted, which is not asked for again: the newer one stands in its place.
+		expect(results).toEqual([
+			{ sessionId: session, commandId: first, status: 'interrupted', code: 'user_input' },
+		])
 		voice.close()
 	})
 
@@ -4199,12 +4262,14 @@ describe('text commands that never ran', () => {
 		talking.voice.close()
 	})
 
-	it('answers a command it could not read at once when nobody is speaking, as one to change', () => {
+	it('answers a command it could not read at once when nobody is speaking, as one to change', async () => {
 		const { voice, host, results, push } = skipping()
 		const id = push(1, { kind: 'unrecognized', text: 'private' })
+		// It takes its turn among the commands of the reply.
+		await vi.advanceTimersByTimeAsync(0)
 		// Nothing about the picture refused it: sent again from a new picture, it would be refused again.
 		expect(results).toEqual([
-			{ sessionId: session, commandId: id, status: 'failed', code: 'invalid_command' },
+			{ sessionId: session, commandId: id, status: 'failed', code: 'invalid_command', held: [] },
 		])
 		expect(host.turnIssue).toHaveBeenCalledWith('voiceTextInvalid')
 		expect(host.dispatch).not.toHaveBeenCalled()
@@ -4245,7 +4310,7 @@ describe('text commands that never ran', () => {
 			},
 			1,
 		)
-		expect(results).toEqual([skipped(first)])
+		expect(results).toEqual([ran('next'), skipped(first)])
 		voice.close()
 	})
 
