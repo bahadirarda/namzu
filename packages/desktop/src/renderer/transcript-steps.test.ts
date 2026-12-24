@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { AcpSessionUpdate, ToolCallView } from '@namzu/sdk'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
+import { ToolTranscriptRow } from './tool-transcript-row.js'
+import { foldParts } from './transcript-motion.js'
+import { Transcript } from './transcript.js'
 import { turnAttention } from './turn-attention.js'
 
 function begin(): ThreadState {
@@ -25,6 +32,21 @@ function act(
 	)
 }
 const shell = (command: string): ToolCallView => ({ kind: 'terminal', command, output: 'o' })
+function finished(thread: ThreadState): ThreadState {
+	const answered = update(
+		thread,
+		{ kind: 'agent_message_chunk', text: 'Done.', messageId: 'a' },
+		8000,
+	)
+	return applyEvent(update(answered, { kind: 'turn_ended', stopReason: 'end_turn' }, 9000), {
+		kind: 'state',
+		sessionId: 's',
+		running: false,
+		queued: [],
+	})
+}
+const page = (thread: ThreadState) => renderToStaticMarkup(createElement(Transcript, { thread }))
+const css = (name: string) => readFileSync(join(import.meta.dirname, name), 'utf8')
 
 describe('a failure that was later fixed', () => {
 	it('is not counted once the same command completes later in the turn', () => {
@@ -50,5 +72,51 @@ describe('a failure that was later fixed', () => {
 		expect(turnAttention(thread, thread.timeline).failedActions).toBe(1)
 		thread = act(thread, 'c', 'edit', edit('a.ts'))
 		expect(turnAttention(thread, thread.timeline).failedActions).toBe(0)
+	})
+})
+
+describe('the closed lines of steps', () => {
+	it('writes the removed lines beside the added ones and says both', () => {
+		const edit: ToolCallView = { kind: 'diff', path: 'a.ts', before: 'a\nb\n', after: 'c\n' }
+		const thread = finished(act(act(begin(), 'a', 'edit', edit), 'b', 'bash', shell('ls')))
+		expect(foldParts(thread, 1)).toMatchObject({ added: 1, removed: 2 })
+		const html = page(thread)
+		expect(html).toContain('data-tone="removed">−2<')
+		expect(html).toMatch(/aria-label="[^"]*1 line added\. 2 lines removed/)
+	})
+
+	it('leaves a zero side out', () => {
+		const made: ToolCallView = { kind: 'diff', path: 'a.ts', before: '', after: 'c\n' }
+		const thread = finished(act(act(begin(), 'a', 'write', made), 'b', 'bash', shell('ls')))
+		expect(page(thread)).not.toContain('data-tone="removed"')
+	})
+
+	it('puts how a step ended after its words and before the chevron', () => {
+		const view: ToolCallView = { kind: 'generic', label: 'Look it up' }
+		let thread = update(begin(), {
+			kind: 'tool_call',
+			toolCallId: 'a',
+			title: 'lookup',
+			status: 'pending',
+			view,
+		})
+		thread = update(thread, {
+			kind: 'tool_call',
+			toolCallId: 'a',
+			title: 'lookup',
+			status: 'failed',
+			view: { kind: 'generic', label: 'Nothing there' },
+		})
+		const html = renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: '1:a' }))
+		const status = html.indexOf('tool-status">Failed<')
+		expect(status).toBeGreaterThan(0)
+		expect(status).toBeLessThan(html.indexOf('disclosure-chevron'))
+	})
+
+	it('shows the chevron without a pointer and fades only words that are cut', () => {
+		const motion = css('transcript-motion.css')
+		expect(motion).not.toMatch(/\.disclosure-chevron \{[^}]*opacity: 0/)
+		expect(motion).not.toContain('.tool.failed .tool-label')
+		expect(motion).toContain('.transcript-phase-label[data-cut]:dir(rtl)')
 	})
 })

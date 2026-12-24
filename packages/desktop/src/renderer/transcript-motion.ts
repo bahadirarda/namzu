@@ -512,6 +512,17 @@ function sentenceOf(
 	return actions.length ? actionRunLabel(actions, false) : ''
 }
 
+/** The lines a piece of work added and removed, as its closed line writes them: a zero side is left out. */
+function lineCounts(changes: { added: number; removed: number } | undefined): {
+	added?: number
+	removed?: number
+} {
+	return {
+		...(changes?.added ? { added: changes.added } : {}),
+		...(changes?.removed ? { removed: changes.removed } : {}),
+	}
+}
+
 /**
  * The closed line of one run of steps among several: what that run did. The last run of a finished
  * turn also carries what the turn came to, when it did not simply end well (`outcome`), and how long
@@ -522,7 +533,7 @@ export function runParts(
 	turn: number,
 	entries: readonly TimelineEntry[],
 	last: boolean,
-): { text: string; added?: number; outcome?: string; took?: string } {
+): { text: string; added?: number; removed?: number; outcome?: string; took?: string } {
 	const thought = entries.find((entry) => entry.kind === 'reasoning')
 	const text =
 		sentenceOf(thread, entries) ||
@@ -530,8 +541,10 @@ export function runParts(
 		(thought?.kind === 'reasoning'
 			? ((thread.reasoning[thought.id] && thoughtLabel(thread.reasoning[thought.id])) ?? 'Thought')
 			: 'Worked')
-	const added = turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)?.added
-	const parts = { text, ...(added ? { added } : {}) }
+	const parts = {
+		text,
+		...lineCounts(turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)),
+	}
 	if (!last) return parts
 	const milliseconds = turnDurationMs(thread, turn)
 	const took =
@@ -555,7 +568,14 @@ export function foldParts(
 	turn: number,
 	/** The rows the fold holds; actions drawn apart, as cards, are not counted on its line. */
 	entries: readonly TimelineEntry[] = entriesOf(thread, turn),
-): { text: string; duration?: string; took?: string; added?: number; sentence: boolean } {
+): {
+	text: string
+	duration?: string
+	took?: string
+	added?: number
+	removed?: number
+	sentence: boolean
+} {
 	const outcomeReason =
 		thread.turns[turn]?.reason ??
 		thread.turns[turn]?.stopReason ??
@@ -570,7 +590,6 @@ export function foldParts(
 			const milliseconds = turnDurationMs(thread, turn)
 			const took =
 				milliseconds === undefined || milliseconds < 1000 ? undefined : elapsedLabel(milliseconds)
-			const added = turnChanges(thread).get(turn)?.added
 			return {
 				text,
 				// A short turn adds a digit to every line for nothing: its time rides the tooltip, and
@@ -579,8 +598,8 @@ export function foldParts(
 					? { duration: took }
 					: {}),
 				...(took ? { took } : {}),
-				// The lines the turn added, written at the end of the sentence.
-				...(added ? { added } : {}),
+				// The lines the turn added and removed, written at the end of the sentence.
+				...lineCounts(turnChanges(thread).get(turn)),
 				sentence: true,
 			}
 		}

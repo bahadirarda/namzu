@@ -36,6 +36,7 @@ import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
 import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
+import { watchCutLabel } from './label-cut.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
@@ -304,6 +305,7 @@ export { WorkMark }
 function PhaseLabel({ label, animate }: { label: string; animate: boolean }) {
 	const ref = useRef<HTMLSpanElement>(null)
 	useTranscriptPhaseMotion(ref, label, animate)
+	useEffect(() => (ref.current ? watchCutLabel(ref.current) : undefined), [])
 	return (
 		<span className="transcript-phase-label" ref={ref} aria-hidden="true">
 			<span className="transcript-phase-text">{label}</span>
@@ -579,6 +581,12 @@ function TurnActivity({
 		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live)
 	const took = fold?.took ?? run?.took
 	const added = fold?.added ?? run?.added
+	const removed = fold?.removed ?? run?.removed
+	// The counts in words, for the line's accessible name.
+	const counted = [
+		...(added ? [`${added} ${added === 1 ? 'line' : 'lines'} added`] : []),
+		...(removed ? [`${removed} ${removed === 1 ? 'line' : 'lines'} removed`] : []),
+	]
 	const sentence = fold ? fold.sentence : Boolean(run)
 	// Bad news is said on the line, while the work runs and after it, so it never looks fine while a
 	// command failed. It opens nothing by itself: a first red test run is part of the work.
@@ -672,6 +680,7 @@ function TurnActivity({
 					className="activity-trigger"
 					aria-label={[
 						elapsed ? `${label} for ${elapsed}` : took ? `${label} · ${took}` : label,
+						...counted,
 						...(run?.outcome ? [run.outcome] : []),
 						...flags.map((flag) => flag.text),
 					].join('. ')}
@@ -699,9 +708,18 @@ function TurnActivity({
 								· {fold.duration}
 							</span>
 						)}
-						{added ? (
-							<span className="turn-activity-added" data-tone="added">
-								+{added}
+						{added || removed ? (
+							<span className="turn-activity-counts">
+								{added ? (
+									<span className="turn-activity-added" data-tone="added">
+										+{added}
+									</span>
+								) : null}
+								{removed ? (
+									<span className="turn-activity-removed" data-tone="removed">
+										−{removed}
+									</span>
+								) : null}
 							</span>
 						) : null}
 						{run?.outcome && (

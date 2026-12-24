@@ -357,16 +357,19 @@ export function ToolTranscriptRow({
 		kind === 'delegate' &&
 		(liveAgent ? liveAgent.pausedCause !== undefined : delegate?.paused === true)
 	// A paused delegation is headlined so: the call's own "failed" would contradict it.
+	// How it ended follows the words; the clock stands at the far edge, past the chevron.
+	const status = (paused || statusLabel) && (
+		<span
+			className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+		>
+			{paused ? 'Paused' : statusLabel}
+		</span>
+	)
+	const clock = !quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />
 	const trailing = (
 		<>
-			{(paused || statusLabel) && (
-				<span
-					className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
-				>
-					{paused ? 'Paused' : statusLabel}
-				</span>
-			)}
-			{!quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />}
+			{status}
+			{clock}
 		</>
 	)
 	const props = {
@@ -496,8 +499,9 @@ export function ToolTranscriptRow({
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}
+					{status}
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-					{trailing}
+					{clock}
 				</CollapsibleTrigger>
 				{thumb}
 				<CollapsiblePanel>
@@ -569,8 +573,9 @@ export function ToolTranscriptRow({
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</CollapsibleTrigger>
 					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
 				</div>
@@ -613,8 +618,9 @@ export function ToolTranscriptRow({
 					>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</button>
 				) : (
 					<div
@@ -663,8 +669,9 @@ export function ToolTranscriptRow({
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 				<Icon className="tool-icon" aria-hidden="true" />
 				{text}
+				{status}
 				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-				{trailing}
+				{clock}
 			</CollapsibleTrigger>
 			{thumb}
 			<CollapsiblePanel>
