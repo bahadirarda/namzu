@@ -330,6 +330,12 @@ const named = (name) => ({
 
 const NAME = ".composer-wrap [data-composer-heading] .home-heading-name";
 
+/** The heading over a new conversation in the project; the project's own chat opens on its welcome instead. */
+async function openProjectHome(w) {
+	await openProject(w);
+	await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+}
+
 async function headingLayout(w) {
 	return w.page.evaluate(() => {
 		const heading = document.querySelector("[data-composer-heading]");
@@ -355,7 +361,7 @@ async function headingLayout(w) {
 }
 
 flow("the home heading is drawn in the serif face, the project's name too, and the setting turns it off", named("harbor-api"), async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
@@ -391,7 +397,7 @@ flow("the home heading is drawn in the serif face, the project's name too, and t
 });
 
 flow("a name the serif face cannot draw whole is set in the interface face", named("harbor-проект"), async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
@@ -405,7 +411,7 @@ flow("a name the serif face cannot draw whole is set in the interface face", nam
 });
 
 flow("a Turkish project name is drawn whole in the serif face", named("çağrı-işleme"), async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
