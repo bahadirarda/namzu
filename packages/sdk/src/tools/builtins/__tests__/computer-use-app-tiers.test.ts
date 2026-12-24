@@ -465,8 +465,8 @@ describe('what names the application that takes input', () => {
 		}
 		// Under Ask me the answer is about one window: with none of this browser's listed, nobody is asked.
 		const asked: string[] = []
-		const askBrowserWindow = async ({ windowId }: { windowId: string }) => {
-			asked.push(windowId)
+		const askBrowserWindow = async ({ windowId }: { windowId?: string }) => {
+			asked.push(String(windowId))
 			return 'deny' as const
 		}
 		const unlisted = await read({ browserWindows: 'ask', askBrowserWindow })
