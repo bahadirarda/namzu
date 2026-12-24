@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { detectDisplayServer } from '@namzu/computer-use'
 import { ToolManager, type Toolset } from '@namzu/sdk'
 
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
@@ -79,7 +80,30 @@ beforeEach(() => {
 afterEach(async () => {
 	for (const session of open.splice(0)) await session.close()
 	removeTempDir(workDir)
+	vi.unstubAllEnvs()
+	Object.defineProperty(process, 'platform', platform)
 })
+
+const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+
+/**
+ * The process stands as a Linux with no desktop, whatever computer runs the suite. The real host
+ * starts at the first action, and on a Mac that start builds and runs a helper program the launch
+ * guard does not know by name.
+ */
+function standAsALinuxWithoutADesktop(): void {
+	Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+	for (const name of [
+		'DISPLAY',
+		'WAYLAND_DISPLAY',
+		'XDG_SESSION_TYPE',
+		'WSL_DISTRO_NAME',
+		'WSL_INTEROP',
+	])
+		vi.stubEnv(name, '')
+	// Nothing below may run where this is not true.
+	expect(detectDisplayServer()).toBe('unknown')
+}
 
 const prefs = {
 	version: 3,
@@ -113,6 +137,7 @@ describe('the CLI suite never reaches the desktop', () => {
 	})
 
 	it('opens a session whose computer_use cannot click or type, with the real host', async () => {
+		standAsALinuxWithoutADesktop()
 		const before = refused().length
 		const { createAgentSession } = await import('../tui/agent.js')
 		const session = await createAgentSession(prefs, detected, {
@@ -120,16 +145,10 @@ describe('the CLI suite never reaches the desktop', () => {
 			enableComputerUse: true,
 		})
 		open.push(session)
-		// On WSL the host reached for PowerShell and was refused; elsewhere it
-		// found no desktop at all. Either way nothing was started, and the tool
-		// is mounted only to say so.
-		expect(
-			refused()
-				.slice(before)
-				.every((entry) => entry.program === 'powershell'),
-		).toBe(true)
+		// Opening the conversation starts nothing: the tool is described from what the computer is
+		// expected to have, and the first action finds out that there is no desktop here.
+		expect(refused().slice(before)).toEqual([])
 		expect(session.toolNames()).toContain('computer_use')
-		expect(session.configNotices.join('\n')).toMatch(/Computer use is unavailable on this device/)
 
 		for await (const _ of session.send([{ role: 'user', content: 'click' } as never])) {
 			// drain into the mocked kernel boundary, which keeps the registry
@@ -137,6 +156,7 @@ describe('the CLI suite never reaches the desktop', () => {
 		const tool = queryTools?.get('computer_use')
 		expect(tool).toBeDefined()
 		const attempts = refused().length
+		const answers: string[] = []
 		for (const input of [
 			{ type: 'screenshot' },
 			{ type: 'mouse_click', at: { x: 10, y: 10 }, button: 'left' },
@@ -152,7 +172,10 @@ describe('the CLI suite never reaches the desktop', () => {
 				log: () => {},
 			})
 			expect(result?.success, JSON.stringify(input)).toBe(false)
+			answers.push(String(result?.error))
 		}
+		// The first action is told why.
+		expect(answers[0]).toMatch(/display|desktop|unavailable/i)
 		// Refused by the tool itself: not even a guarded start was attempted.
 		expect(refused().length).toBe(attempts)
 	})
