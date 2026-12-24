@@ -10834,8 +10834,9 @@ export class Operator {
 					8_000,
 				)
 				if (!Array.isArray(jobs) || jobs.some((job) => job?.status === 'running')) return false
+				let reply: { runs?: unknown } | undefined
 				if (client.supportsWorkflows()) {
-					const reply = (await client.request(
+					reply = (await client.request(
 						'namzu/workflows/list',
 						{ sessionId: session.runtimeSessionId },
 						8_000,
@@ -10846,6 +10847,8 @@ export class Operator {
 					)
 						return false
 				}
+				// What the tasks list shows while the engine sleeps: nothing in it is still running.
+				this.jobReadings.set(session, [...jobRows(jobs), ...workflowJobRows(reply)])
 			} catch {
 				return false
 			}
@@ -16581,20 +16584,27 @@ export class Operator {
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId)) return
 		await this.readTasksSnapshot(session, true)
 	}
+	/** The background tasks of each conversation at its last read, for while its engine sleeps. */
+	private readonly jobReadings = new WeakMap<Conversation, unknown[]>()
 	async jobs(sessionId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (session.projection.messages.length === 0 && !session.running) return []
-		const rows = jobRows(
+		// Read every few seconds while the list is on screen: no reason to start a sleeping engine.
+		if (session.client.isSleeping?.()) return this.jobReadings.get(session) ?? []
+		let rows = jobRows(
 			await session.client.request('namzu/jobs/list', {
 				sessionId: session.runtimeSessionId,
 			}),
 		)
-		if (!session.client.supportsWorkflows()) return rows
-		// A workflow run is background work too: it is listed with the jobs and clears with them.
-		const runs = await session.client
-			.request('namzu/workflows/list', { sessionId: session.runtimeSessionId })
-			.catch(() => undefined)
-		return [...rows, ...workflowJobRows(runs)]
+		if (session.client.supportsWorkflows()) {
+			// A workflow run is background work too: it is listed with the jobs and clears with them.
+			const runs = await session.client
+				.request('namzu/workflows/list', { sessionId: session.runtimeSessionId })
+				.catch(() => undefined)
+			rows = [...rows, ...workflowJobRows(runs)]
+		}
+		this.jobReadings.set(session, rows)
+		return rows
 	}
 	/**
 	 * Where a conversation's window goes, from the engine that serves it. Null when the engine has
