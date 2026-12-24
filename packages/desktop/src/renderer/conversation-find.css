@@ -49,6 +49,11 @@
 	justify-content: center;
 	margin: 4px 0 12px;
 }
+/* The pages load on the way up: the button keeps its room and shows when the keyboard reaches it. */
+.earlier-messages[data-quiet]:not(:focus-within) {
+	opacity: 0;
+	pointer-events: none;
+}
 .whole-message {
 	display: flex;
 	flex-wrap: wrap;

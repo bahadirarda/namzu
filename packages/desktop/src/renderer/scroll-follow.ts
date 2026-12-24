@@ -131,6 +131,14 @@ export function followAfterDisclosure(
 	return wasFollowing && !moved && !panelPausesFollow(panelHeight, viewportHeight)
 }
 
+/**
+ * How near the top of what is loaded the reader comes before the page before it is read: two fifths
+ * of what can be scrolled, never less than 1200px nor more than 6000px.
+ */
+export function earlierThreshold(scrollHeight: number, clientHeight: number): number {
+	return Math.max(1200, Math.min(6000, (scrollHeight - clientHeight) * 0.4))
+}
+
 /** A row of the conversation: a message, a step, or anything else a turn draws. */
 export const transcriptRows =
 	'.message, .pal-chat-message, [data-transcript-entry-key], .transcript-turn'

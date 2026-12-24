@@ -4,6 +4,7 @@ import {
 	createContext,
 	useCallback,
 	useContext,
+	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -11,6 +12,7 @@ import {
 } from 'react'
 import { type ThreadState, withWholeText } from '../shared/projection.js'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
+import { createReaderInput, earlierThreshold } from './scroll-follow.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
 
@@ -177,8 +179,78 @@ function scrollerOf(node: HTMLElement): HTMLElement | null {
 	return null
 }
 
+const upKeys = ['ArrowUp', 'PageUp', 'Home']
+
 /**
- * The way to the earlier messages, and the ones loaded, above the conversation. What the person
+ * Reads the page before when the reader scrolls up near the top of what is loaded. Nothing is read
+ * for a scroll the code made, so opening a conversation reads nothing; after a failure it waits for
+ * the retry. `end` marks where the loaded pages meet the conversation, inside the scroller.
+ */
+function useLoadOnTheWayUp(end: { current: HTMLDivElement | null }, earlier: EarlierMessagesState) {
+	const latest = useRef(earlier)
+	latest.current = earlier
+	useEffect(() => {
+		const node = end.current
+		const scroller = node && scrollerOf(node)
+		if (!scroller) return
+		const reader = createReaderInput()
+		let lastTop = scroller.scrollTop
+		const near = () => {
+			const { remaining, loading, failed, load } = latest.current
+			if (remaining <= 0 || loading || failed) return
+			if (scroller.scrollTop < earlierThreshold(scroller.scrollHeight, scroller.clientHeight))
+				void load()
+		}
+		const onScroll = () => {
+			const top = scroller.scrollTop
+			const movedUp = top < lastTop
+			lastTop = top
+			if (movedUp && reader.recent()) near()
+		}
+		// At the very top, or in a view too short to scroll, only the gesture itself says "up".
+		const onWheel = (event: WheelEvent) => {
+			reader.touch()
+			if (event.deltaY < 0) near()
+		}
+		const onTouch = () => reader.touch(1_500)
+		const onKey = (event: KeyboardEvent) => {
+			reader.touch()
+			const target = event.target
+			if (
+				scroller.scrollTop <= 0 &&
+				upKeys.includes(event.key) &&
+				target instanceof Node &&
+				scroller.contains(target)
+			)
+				near()
+		}
+		const onPointerDown = (event: PointerEvent) => {
+			if (event.target === scroller) reader.hold()
+		}
+		const onPointerUp = () => reader.release()
+		scroller.addEventListener('scroll', onScroll, { passive: true })
+		scroller.addEventListener('wheel', onWheel, { passive: true })
+		scroller.addEventListener('touchmove', onTouch, { passive: true })
+		scroller.addEventListener('touchend', onTouch, { passive: true })
+		scroller.addEventListener('pointerdown', onPointerDown, { passive: true })
+		window.addEventListener('keydown', onKey, true)
+		window.addEventListener('pointerup', onPointerUp, true)
+		window.addEventListener('pointercancel', onPointerUp, true)
+		return () => {
+			scroller.removeEventListener('scroll', onScroll)
+			scroller.removeEventListener('wheel', onWheel)
+			scroller.removeEventListener('touchmove', onTouch)
+			scroller.removeEventListener('touchend', onTouch)
+			scroller.removeEventListener('pointerdown', onPointerDown)
+			window.removeEventListener('keydown', onKey, true)
+			window.removeEventListener('pointerup', onPointerUp, true)
+			window.removeEventListener('pointercancel', onPointerUp, true)
+		}
+	}, [end])
+}
+
+/**
+ * The earlier messages, loaded as the reader goes up, above the conversation. What the person
  * was looking at stays where it was when a page arrives above it.
  */
 export function EarlierMessages({
@@ -193,6 +265,7 @@ export function EarlierMessages({
 	onMove?: () => void
 }) {
 	const end = useRef<HTMLDivElement>(null)
+	useLoadOnTheWayUp(end, earlier)
 	const count = useRef(earlier.pages.length)
 	const before = useRef<number | undefined>(undefined)
 	// Read while the old pages are still the ones in the document.
@@ -214,7 +287,12 @@ export function EarlierMessages({
 	return (
 		<>
 			{earlier.remaining > 0 && (
-				<p className="earlier-messages">
+				// Drawn only while it reads and after a failure; otherwise it waits, unseen, for the
+				// keyboard and a screen reader, which may never scroll.
+				<p
+					className="earlier-messages"
+					data-quiet={earlier.loading || earlier.failed ? undefined : ''}
+				>
 					<Button
 						type="button"
 						variant="ghost-muted"
