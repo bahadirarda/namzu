@@ -1532,6 +1532,11 @@ export interface CliAcpRuntimeOptions {
 	 */
 	readonly observeEvent?: (sessionId: string, event: SessionEvent, logPath?: string) => void
 	/**
+	 * A conversation's window changed between events, because a summary size was picked. What an
+	 * observer still holds of the old one is out of date.
+	 */
+	readonly observeWindow?: (sessionId: string, contextWindowTokens: number) => void
+	/**
 	 * Sees what the model saw after a `computer_use` call, made small, with its wire
 	 * session id. The desktop host shows it beside the call. It must not throw or wait.
 	 */
@@ -3683,13 +3688,14 @@ export function createCliAcpRuntime(
 					figures = storedContext(saved.records, saved.messages)
 				}
 				if (!figures?.windowTokens) continue
-				const size = read({ modelKey: key }).sizeTokens
+				const window = limitedWindow(figures.windowTokens, read({ modelKey: key }).sizeTokens)
+				runtimeOptions.observeWindow?.(sessionId, window)
 				const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
 				const cost = log ? await readDesktopSavedCost(log).catch(() => undefined) : undefined
 				runtimeOptions.announce?.(USAGE_NOTIFICATION, {
 					sessionId,
 					...(figures.tokens !== undefined ? { contextTokens: figures.tokens } : {}),
-					contextWindowTokens: limitedWindow(figures.windowTokens, size),
+					contextWindowTokens: window,
 					...(figures.measuredBy ? { contextMeasuredBy: figures.measuredBy } : {}),
 					...cost,
 				})
@@ -6074,7 +6080,9 @@ export function createCliAcpRuntime(
 			)
 				throw new Error('This conversation no longer runs that model.')
 			setUserConfigValue([AUTO_COMPACT_BY_MODEL_KEY, key], value)
-			await announceWindows(key)
+			// The pick is kept. Redrawing the rings reads each conversation's saved cost, which the
+			// answer to the person does not wait for: a slow log would read as a failed save.
+			void announceWindows(key).catch(() => {})
 		},
 		savedThread: (sessionId, name) => {
 			const saved = savedThreadEntriesOf(sessionId)
@@ -6552,6 +6560,7 @@ export async function runAcpCommand(
 								void limitsFeed?.noteTurnEnd()
 							announceOutcome(id, event, announce)
 						},
+						observeWindow: (id, tokens) => usageFeed.window(id, tokens),
 					}
 				: {}),
 		}),

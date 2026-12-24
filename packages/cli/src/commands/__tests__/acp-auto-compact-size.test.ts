@@ -93,12 +93,23 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 	} as unknown as AcpRuntimeDependencies
 	const notices: Record<string, unknown>[] = []
 	const observed: SessionEvent[] = []
+	// The answer to a pick does not wait for the rings, so a test waits for the notice itself.
+	let tell: () => void = () => {}
+	const told = new Promise<void>((resolve) => {
+		tell = resolve
+	})
+	const windows: [string, number][] = []
 	const runtime = createCliAcpRuntime(
 		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
 		deps,
 		{
 			announce: (method, params) => {
-				if (method === 'namzu/session/usage') notices.push(params)
+				if (method !== 'namzu/session/usage') return
+				notices.push(params)
+				tell()
+			},
+			observeWindow: (sessionId, tokens) => {
+				windows.push([sessionId, tokens])
 			},
 			observeEvent: (_sessionId, event) => {
 				observed.push(event)
@@ -118,11 +129,11 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 	const report = () => runtime.contextUsage?.('session-size', 'summary')
 	const set = (model: string, value: 'auto' | number, provider = 'mock') =>
 		runtime.setAutoCompact?.('session-size', provider, model, value)
-	return { runtime, report, set, notices, observed }
+	return { runtime, report, set, notices, observed, told, windows }
 }
 
 it('offers the sizes and measures against the picked one from then on', async () => {
-	const { report, set, notices } = await open()
+	const { report, set, notices, told, windows } = await open()
 	expect(await report()).toMatchObject({
 		windowTokens: 1_000_000,
 		autoCompact: {
@@ -154,6 +165,8 @@ it('offers the sizes and measures against the picked one from then on', async ()
 		},
 	})
 	expect(picked?.categories.find((row) => row.id === 'free')?.tokens).toBe(266_000)
+	await told
+	expect(windows).toEqual([['session-size', 400_000]])
 	expect(notices).toEqual([
 		{
 			sessionId: 'session-size',
