@@ -220,6 +220,8 @@ export interface NativeReady {
 	readonly blind?: true
 	/** A text command refused at this place. It has its answer already; nothing planned after it runs. */
 	readonly refused?: TextSkip
+	/** It was cut off: what cut it has ended what was planned, so its turn ends nothing more. */
+	readonly covered?: true
 }
 
 /** What native commands that depend on one another share: once one of them did not run, what follows
@@ -390,7 +392,10 @@ interface ActiveCommand {
 	}
 	text: string
 	discard: boolean
+	/** It was cut off, so another command may begin before it ends. */
 	interrupted?: boolean
+	/** The person cut it off: it is answered as interrupted by them. Otherwise as stale. */
+	byPerson?: boolean
 	deadline?: number
 	timer?: ReturnType<typeof setTimeout>
 }
@@ -520,10 +525,17 @@ function refuseText(batch: CommandBatch, id: string, cause: ScreenIntentIssue) {
 	if (cause !== 'voiceIntentAnswer') holdBack(batch, id, textSkip(cause))
 }
 
+/** How a command is answered that was cut off before it ended, where it was. */
+function cutOff(command: { interrupted?: boolean; byPerson?: boolean }): TextSkip | undefined {
+	if (command.byPerson) return 'user_input'
+	return command.interrupted ? 'stale_context' : undefined
+}
+
 /** A refused text takes its place among the native commands, so that nothing planned after it runs. A
  * release still does. */
-function holdBack(batch: CommandBatch, id: string, answer: TextSkip) {
-	batch.natives.push({ id, command: { type: COMMAND_TYPE }, refused: answer })
+function holdBack(batch: CommandBatch, id: string, answer: TextSkip, covered = false) {
+	const command = { type: COMMAND_TYPE }
+	batch.natives.push({ id, command, refused: answer, ...(covered ? { covered: true } : {}) })
 }
 
 /** Whether a text command's body is surely an answer to the person, which no input depends on. */
@@ -569,8 +581,10 @@ interface ExpiredCommand {
 	length: number
 	/** Whoever answers it is not the parser: its typer. */
 	readonly answeredElsewhere?: boolean
-	/** The person or the service interrupted it: its late end is never answered as one to send again. */
+	/** It was cut off: its late end is answered as stale, not as one that only ran out of time. */
 	interrupted?: boolean
+	/** The person cut it off. */
+	byPerson?: boolean
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -970,21 +984,24 @@ export class ScreenVoiceEvents {
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
 
-	/** The service's work was interrupted: nothing planned on an earlier picture places a pointer, and
-	 * the command still arriving is dropped and answered as interrupted when it ends. */
-	interrupt(): void {
+	/** The work was interrupted: nothing planned on an earlier picture places a pointer, and the command
+	 * still arriving is dropped. When it ends it is answered as interrupted where the person did it
+	 * (`byPerson`), and as stale otherwise. */
+	interrupt(byPerson = false): void {
 		if (this.phase === 'closed') return
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
 		this.discardActive()
-		this.markInterrupted()
+		this.markInterrupted(byPerson)
 	}
 
 	/** The command still arriving, and those that ran out of time and may still end, were interrupted. */
-	private markInterrupted() {
-		if (this.active) this.active.interrupted = true
-		for (const state of this.seen.values()) {
-			if (typeof state === 'object') state.interrupted = true
+	private markInterrupted(byPerson = false) {
+		const commands = [this.active, ...this.seen.values()]
+		for (const command of commands) {
+			if (typeof command !== 'object') continue
+			command.interrupted = true
+			if (byPerson) command.byPerson = true
 		}
 	}
 
@@ -1378,7 +1395,7 @@ export class ScreenVoiceEvents {
 				!this.pendingPointerId(event.command_id) &&
 				(event.command_id === undefined || event.command_id === this.active?.id)
 			) {
-				this.dropPointer('user_input')
+				this.dropPointer('stale_context')
 				this.clearActive()
 			} else {
 				this.discardActive()
@@ -1508,7 +1525,7 @@ export class ScreenVoiceEvents {
 					...batch.natives.map(({ id }) => id),
 					...(batch.inspect ? [batch.inspect.id] : []),
 				],
-				'user_input',
+				'stale_context',
 			)
 			hearStops()
 			return
@@ -1887,6 +1904,7 @@ export class ScreenVoiceEvents {
 				!!active.typing,
 				active.interrupted === true,
 				active.oversized === true,
+				active.byPerson === true,
 			)
 		// A delayed click or name may not have an ID yet. Keep it attached to
 		// the expired picture instead of interpreting it as a new utterance.
@@ -1910,6 +1928,7 @@ export class ScreenVoiceEvents {
 		interrupted = false,
 		/** Its body had already grown past what this host takes, so none of it was kept. */
 		oversized = false,
+		byPerson = false,
 	) {
 		// Compare exactly the JS string's code units, even if a surrogate pair
 		// straddles a packet boundary. Do not keep the old draft in the ID map.
@@ -1926,6 +1945,7 @@ export class ScreenVoiceEvents {
 			fragments: createHash('sha256').update(text, 'utf16le'),
 			...(answeredElsewhere ? { answeredElsewhere: true } : {}),
 			...(interrupted ? { interrupted: true } : {}),
+			...(byPerson ? { byPerson: true } : {}),
 		})
 	}
 
@@ -2066,7 +2086,7 @@ export class ScreenVoiceEvents {
 		this.seen.set(id, 'reserved')
 		batch.completed++
 		if (!expired.answeredElsewhere)
-			this.skipTexts([id], expired.interrupted ? 'user_input' : 'stale_context')
+			this.skipTexts([id], expired.byPerson ? 'user_input' : 'stale_context')
 	}
 
 	private update(
@@ -2086,7 +2106,7 @@ export class ScreenVoiceEvents {
 		const id = update.command_id
 		if (update.op === 'cancelled' && this.pendingPointerId(id)) {
 			if (!this.options.interrupted) return 'interrupted'
-			this.dropPointer('user_input', id)
+			this.dropPointer('stale_context', id)
 			this.discardActive()
 			if (this.active) this.active.interrupted = true
 			batch.cancelled = true
@@ -2428,7 +2448,7 @@ export class ScreenVoiceEvents {
 			// whoever types them.
 			if (!active.typing) {
 				this.takeHint(id)
-				this.failText(id, !!active.interrupted, batch)
+				this.failText(id, cutOff(active), batch)
 			}
 			return
 		}
@@ -2473,11 +2493,8 @@ export class ScreenVoiceEvents {
 			if (!active.discard) batch.unrecognized ??= 'voiceIntentCommand'
 			this.skipTexts(
 				[id],
-				active.interrupted
-					? 'user_input'
-					: active.type === 'computer.task.activate'
-						? 'invalid_command'
-						: 'execution_failed',
+				cutOff(active) ??
+					(active.type === 'computer.task.activate' ? 'invalid_command' : 'execution_failed'),
 			)
 			return
 		}
@@ -2486,22 +2503,22 @@ export class ScreenVoiceEvents {
 		// keyboard are answered by whoever types them.
 		if (typeof update.command.text !== 'string' || !update.command.text) {
 			this.diagnose('screenTextForm.empty')
-			if (!active.typing) this.failText(id, !!active.interrupted, batch)
+			if (!active.typing) this.failText(id, cutOff(active), batch)
 			return
 		}
 		// The command ended with other words than it streamed: it fails, and the
 		// session goes on.
 		if (active.text && active.text !== update.command.text) {
 			this.diagnose('screenMismatch')
-			if (!active.typing) this.failText(id, !!active.interrupted, batch)
+			if (!active.typing) this.failText(id, cutOff(active), batch)
 			return
 		}
 		if (active.discard) {
 			// Words already on their way to the keyboard are answered by whoever types them.
 			if (!active.typing) {
-				const answer = active.interrupted ? 'user_input' : 'execution_failed'
+				const answer = cutOff(active) ?? 'execution_failed'
 				this.skipTexts([id], answer)
-				if (!isAnswer(update.command.text)) holdBack(batch, id, answer)
+				if (!isAnswer(update.command.text)) holdBack(batch, id, answer, !!cutOff(active))
 			}
 			return
 		}
@@ -2725,11 +2742,11 @@ export class ScreenVoiceEvents {
 	}
 
 	/** A text command that could not be run as sent. */
-	private failText(id: string, interrupted: boolean, batch: CommandBatch) {
-		if (!interrupted && this.failInPlace(id, batch)) return
-		const answer = interrupted ? 'user_input' : 'invalid_command'
+	private failText(id: string, cut: TextSkip | undefined, batch: CommandBatch) {
+		if (!cut && this.failInPlace(id, batch)) return
+		const answer = cut ?? 'invalid_command'
 		this.skipTexts([id], answer)
-		holdBack(batch, id, answer)
+		holdBack(batch, id, answer, !!cut)
 	}
 
 	/** Where native commands run, a text command that cannot be read takes its turn among them and

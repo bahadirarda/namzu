@@ -707,18 +707,21 @@ export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind'
 				typeof row.check === 'string' && /^[a-z_]{1,32}$/u.test(row.check) ? row.check : ''
 			return { status: 'refused', cause, ...(check ? { check } : {}) }
 		}
-		// What stopped a drag partway, a fixed code word, or nothing.
-		if (row.status === 'uncertain' && cause) return { status: 'uncertain', cause }
-		const typed = row.typed
-		if (
-			kind === 'text' &&
-			row.status === 'uncertain' &&
-			typeof typed === 'number' &&
-			Number.isSafeInteger(typed) &&
-			typed > 0 &&
-			typed <= 2000
-		)
-			return { status: 'uncertain', typed }
+		// What stopped a drag or a text partway, a fixed code word, and how much of a text went out.
+		if (row.status === 'uncertain') {
+			const typed = row.typed
+			const counted =
+				kind === 'text' &&
+				typeof typed === 'number' &&
+				Number.isSafeInteger(typed) &&
+				typed > 0 &&
+				typed <= 2000
+			return {
+				status: 'uncertain',
+				...(cause ? { cause } : {}),
+				...(counted ? { typed: typed as number } : {}),
+			}
+		}
 	}
 	return { status: 'uncertain' }
 }

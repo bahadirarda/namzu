@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LiveScreenSession } from './live-screen-session.js'
 
+/** How a command is answered that the person stopped, and one that did not finish for another reason. */
+const theirs = { status: 'interrupted', code: 'user_input' } as const
+const told =
+	'The task did not finish. Some of it may have happened: check the next picture before you do it again.'
+const unfinished = {
+	status: 'failed',
+	code: 'execution_failed',
+	output: told,
+	reason: told,
+} as const
+
 function fixture(navigation = false) {
 	let busy = false
 	const host = {
@@ -135,6 +146,7 @@ describe('live turn ownership', () => {
 		'changed',
 		'closed',
 		'interrupted',
+		'stopped',
 		'sequence',
 	] as const)('does not acknowledge a %s click as performed', async (reason) => {
 		const { live, host, finish } = fixture()
@@ -148,30 +160,27 @@ describe('live turn ownership', () => {
 		expect(await live.reviewed('Duplicate', point)).toBe(false)
 		if (reason === 'changed') host.sameTarget.mockReturnValue(false)
 		if (reason === 'interrupted') live.interrupt()
+		if (reason === 'stopped') live.interrupt(false, true)
 		if (reason === 'closed') live.close()
 		await finish(
 			reason === 'failed' || reason === 'unverified' || reason === 'cancelled'
 				? reason
 				: 'reported',
 		)
-		// Where the press may have gone out it is answered as interrupted, which is not sent again
-		// unasked. Another screen, a closed session and a sequence get no answer.
+		// Where the press may have gone out it is never said to be unrun. It is interrupted only where
+		// the person stopped it. Another screen, a closed session and a sequence get no answer.
+		const press = { sessionId: 'live', commandId: 'reviewed' }
 		expect(host.clickResult.mock.calls).toEqual(
 			reason === 'changed' || reason === 'closed' || reason === 'sequence'
 				? []
-				: [
-						[
-							{
-								sessionId: 'live',
-								commandId: 'reviewed',
-								status: 'interrupted',
-								code: 'user_input',
-							},
-						],
-					],
+				: reason === 'cancelled' || reason === 'stopped'
+					? [[{ ...press, ...theirs }]]
+					: [[{ ...press, ...unfinished }]],
 		)
 		expect(host.run).toHaveBeenCalledOnce()
-		expect(host.halt).toHaveBeenCalledTimes(reason === 'interrupted' || reason === 'closed' ? 1 : 0)
+		expect(host.halt).toHaveBeenCalledTimes(
+			reason === 'interrupted' || reason === 'stopped' || reason === 'closed' ? 1 : 0,
+		)
 		expect(live.working).toBe(false)
 	})
 	it('rejects invalid approvals and releases ownership on a dispatch error', async () => {
@@ -185,12 +194,11 @@ describe('live turn ownership', () => {
 		expect(live.working).toBe(false)
 		expect(await live.reviewed('Next')).toBe(true)
 		await finish('reported')
-		// The press that failed to dispatch is answered once, as interrupted.
+		// The press that failed to dispatch is answered once, and never as unrun.
 		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
 			sessionId: 'live',
 			commandId: 'gone',
-			status: 'interrupted',
-			code: 'user_input',
+			...unfinished,
 		})
 	})
 	it('keeps a queued location bound to its picture without extending its lifetime', async () => {
@@ -281,13 +289,19 @@ describe('live turn ownership', () => {
 					sessionId: 'live',
 					status: 'skipped',
 				})
-			} else if (mode === 'interrupted' || mode === 'cancelled') {
-				// What stopped the work asks for nothing again.
+			} else if (mode === 'interrupted') {
+				// It never ran, and the person did not stop it: it is stale.
 				expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
 					commandId: 'queued',
 					sessionId: 'live',
-					status: 'interrupted',
-					code: 'user_input',
+					status: 'skipped',
+					code: 'stale_context',
+				})
+			} else if (mode === 'cancelled') {
+				expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+					commandId: 'queued',
+					sessionId: 'live',
+					...theirs,
 				})
 			} else expect(host.clickResult).not.toHaveBeenCalled()
 			expect(host.run.mock.calls).toEqual(mode === 'replaced' ? [['First'], ['New']] : [['First']])
@@ -803,9 +817,9 @@ describe('live turn ownership', () => {
 
 		it.each([
 			['reported', 'succeeded'],
-			['refused', 'interrupted'],
+			['refused', 'failed'],
 		] as const)(
-			'never calls a task whose command already sent an input failed: %s',
+			'never says a task whose command already sent an input did not run: %s',
 			async (outcome, status) => {
 				const { live, host, finish } = fixture()
 				// A draft's press of its field went out before the task that types into it.
@@ -815,25 +829,24 @@ describe('live turn ownership', () => {
 				await finish(outcome)
 				// Failed would say nothing of the command ran, and nothing of the flag reaches the answer.
 				expect(answers(host)).toEqual([
-					{
-						...command,
-						status,
-						...(status === 'interrupted'
-							? { code: 'user_input' }
-							: { timestamp: expect.any(Number) }),
-					},
+					status === 'failed'
+						? { ...command, ...unfinished }
+						: { ...command, status, timestamp: expect.any(Number) },
 				])
 			},
 		)
 
 		it.each(['unverified', 'failed', 'cancelled'] as const)(
-			'answers a task whose effect is unknown as interrupted, never as run or unrun (%s)',
+			'answers a task whose effect is unknown as neither run nor unrun (%s)',
 			async (outcome) => {
 				const { live, host, finish } = fixture()
 				live.submit('Open Notes.', false, undefined, command)
 				await finish(outcome)
 				await finish(outcome)
-				expect(answers(host)).toEqual([{ ...command, status: 'interrupted', code: 'user_input' }])
+				// A cancelled task is one the person stopped.
+				expect(answers(host)).toEqual([
+					{ ...command, ...(outcome === 'cancelled' ? theirs : unfinished) },
+				])
 			},
 		)
 
@@ -924,14 +937,12 @@ describe('live turn ownership', () => {
 			first.live.submit(launchPath, false, undefined, command)
 			await first.finish('refused')
 			expect(answers(first.host)).toEqual([expect.objectContaining({ status: 'failed' })])
-			// After the app opened, a refused click leaves the route half done: interrupted.
+			// After the app opened, a refused click leaves the route half done: never said to be unrun.
 			const later = fixture(true)
 			later.live.submit(launchPath, false, undefined, command)
 			await later.finish('activated', 'Work Chat')
 			await later.finish('refused')
-			expect(answers(later.host)).toEqual([
-				{ ...command, status: 'interrupted', code: 'user_input' },
-			])
+			expect(answers(later.host)).toEqual([{ ...command, ...unfinished }])
 		})
 	})
 })
