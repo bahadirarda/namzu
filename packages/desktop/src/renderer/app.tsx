@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
+import { MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
@@ -302,6 +302,7 @@ import {
 	useReportInView,
 	useWindowCover,
 } from './in-view.js'
+import { JumpToLatest } from './jump-to-latest.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { useLineComments } from './line-comments.js'
 import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
@@ -508,6 +509,7 @@ import { resultRows } from './scheduled-results-model.js'
 import { useScheduledResults } from './scheduled-results.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
+import { readingEvent, readsHere } from './scroll-follow.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
@@ -2642,24 +2644,30 @@ export function App({
 				pendingPresentationScroll.current = null
 		}
 		const onKey = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
 			if (
-				!event.defaultPrevented &&
-				!event.altKey &&
-				!event.ctrlKey &&
-				!event.metaKey &&
-				['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)
+				['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) ||
+				(event.target instanceof Element && readsHere(event.target, event.key))
 			)
 				retire()
+		}
+		// A press on the words, or a move to another message, is the reader reading where they are.
+		const onPress = (event: PointerEvent) => {
+			if (event.button === 0 && event.target instanceof Element && readsHere(event.target)) retire()
 		}
 		// A reader action on visible retained history supersedes its old saved offset.
 		// Scroll events alone also come from layout and programmatic restoration.
 		node.addEventListener('wheel', retire, { passive: true })
 		node.addEventListener('touchmove', retire, { passive: true })
 		node.addEventListener('keydown', onKey)
+		node.addEventListener('pointerdown', onPress, { passive: true })
+		node.addEventListener(readingEvent, retire)
 		return () => {
 			node.removeEventListener('wheel', retire)
 			node.removeEventListener('touchmove', retire)
 			node.removeEventListener('keydown', onKey)
+			node.removeEventListener('pointerdown', onPress)
+			node.removeEventListener(readingEvent, retire)
 		}
 	}, [sessionId])
 	useEffect(() => {
@@ -14367,18 +14375,12 @@ export function App({
 									)}
 								</div>
 							</div>
-							{transcriptScroll.showLatest && !historyPending && (
-								<Button
-									className="transcript-latest"
-									variant="glass"
-									size="icon"
-									aria-label="Jump to latest messages"
-									title="Jump to latest messages"
-									onClick={transcriptScroll.jumpToLatest}
-								>
-									<ArrowDown aria-hidden="true" />
-								</Button>
-							)}
+							<JumpToLatest
+								key={`latest:${sessionId}`}
+								shown={transcriptScroll.showLatest && !historyPending}
+								working={thread.running && thread.stopReason === undefined}
+								onJump={transcriptScroll.jumpToLatest}
+							/>
 							{!emptyStage && offlineLine}
 							{sessionId &&
 								draftReadable &&

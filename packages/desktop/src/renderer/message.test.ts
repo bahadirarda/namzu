@@ -333,3 +333,15 @@ describe('settled Markdown reconciliation', () => {
 		}
 	})
 })
+
+it('gives a right-to-left paragraph or heading of a reply its own direction, and leaves others plain', () => {
+	const html = renderToStaticMarkup(
+		createElement(MessageContent, {
+			markdown: true,
+			text: '## \u05e9\u05dc\u05d5\u05dd\n\n\u0645\u0631\u062d\u0628\u0627\n\nHello',
+		}),
+	)
+	expect(html).toContain('<h2 dir="auto">')
+	expect(html).toContain('<p dir="auto">')
+	expect(html).toContain('<p>Hello</p>')
+})

@@ -34,6 +34,8 @@ function fixture() {
 		removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
 	}
 	let history = 'authoritative'
+	/** The action row of the last reply, once one is drawn. */
+	let footer: object | undefined
 	let paintedHeight: number | undefined
 	const style = (): Record<string, string | ((property: string) => void)> => {
 		const value: Record<string, string | ((property: string) => void)> = {}
@@ -71,13 +73,17 @@ function fixture() {
 			this.attributes[name] = value
 		}
 		closest() {
-			return { dataset: { historyState: history } }
+			return {
+				dataset: { historyState: history },
+				querySelectorAll: () => (footer ? [{ querySelectorAll: () => [footer] }] : []),
+			}
 		}
 		querySelector() {
 			return text
 		}
-		querySelectorAll() {
-			return this.children
+		querySelectorAll(selector: string) {
+			// Only rows are asked for as children; nothing here holds fading words or what follows them.
+			return selector.startsWith('[data-transcript-entry') ? this.children : []
 		}
 		getBoundingClientRect() {
 			return {
@@ -117,6 +123,9 @@ function fixture() {
 		},
 		history(value: string) {
 			history = value
+		},
+		footer() {
+			footer = {}
 		},
 		paint(height: number, opacity = '1') {
 			paintedHeight = height
@@ -229,6 +238,33 @@ describe('phase transition interruption', () => {
 		expect(f.effects).toHaveLength(count)
 		f.reduce()
 		expect((f.root as unknown as { children: unknown[] }).children).toHaveLength(1)
+	})
+
+	it('raises the new words of a live line from below', () => {
+		const f = fixture()
+		const controller = createTranscriptPhaseMotion(f.root)
+		f.text.textContent = 'Reading a file'
+		controller.update('Reading a file', true, true)
+		f.text.textContent = 'Running a command'
+		controller.update('Running a command', true, true)
+		expect(f.effects[0]?.effect.options.duration).toBe(150)
+		expect(f.effects[0]?.effect.frames[0]).toEqual({ opacity: 0, transform: 'translateY(3px)' })
+	})
+
+	it('leaves at once when the reply action row takes its place', () => {
+		for (const takesOver of [false, true]) {
+			const f = fixture()
+			const controller = createTranscriptPhaseMotion(f.root, true)
+			controller.update('Working')
+			f.text.textContent = 'Working'
+			controller.update('Working')
+			if (takesOver) f.footer()
+			f.text.textContent = ''
+			controller.update(undefined)
+			expect(f.effects.map(({ effect }) => effect.id)).toEqual(
+				takesOver ? [] : ['namzu-transcript-status-frame'],
+			)
+		}
 	})
 
 	// The working row appears at once and leaving closes only the room it took.

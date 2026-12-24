@@ -371,29 +371,24 @@ export function AttachmentList({
 				{viewer}
 			</>
 		)
-	// Thumbnails and chips sit on their own right-aligned rows, so a 200px image never strands a chip.
+	// Files and pictures of a sent message share one row at its end, files first, wrapping where it is full.
 	const isThumb = (attachment: AttachmentView) =>
 		attachment.kind === 'image' &&
 		(Boolean(attachment.preview) || Boolean(attachment.source) || delivering)
-	const groups = [attachments.filter((a) => !isThumb(a)), attachments.filter(isThumb)].filter(
-		(group) => group.length > 0,
-	)
+	const ordered = [...attachments.filter((a) => !isThumb(a)), ...attachments.filter(isThumb)]
 	return (
 		<div className="attachment-groups">
-			{groups.map((group, index) => (
-				<ul
-					key={group[0]?.id}
-					ref={index === 0 ? list : undefined}
-					className={
-						group.some(isThumb)
-							? 'attachment-list attachment-cards attachment-grid'
-							: 'attachment-list attachment-cards'
-					}
-					aria-label={label}
-				>
-					{group.map(renderItem)}
-				</ul>
-			))}
+			<ul
+				ref={list}
+				className={
+					attachments.some(isThumb)
+						? 'attachment-list attachment-cards attachment-grid'
+						: 'attachment-list attachment-cards'
+				}
+				aria-label={label}
+			>
+				{ordered.map(renderItem)}
+			</ul>
 			{viewer}
 		</div>
 	)

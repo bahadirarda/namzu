@@ -763,14 +763,16 @@ pre {
 	min-width: 0;
 	min-height: 0;
 }
-/* The transcript's text column keeps 58px on each side of a pane that is 600px wide or wider, 42px in a narrower one. */
+/* The transcript's text column keeps 42px on each side of a pane up to 600px, and the gutter grows from there to
+   58px at 640px, so a wider pane never gives a narrower column. */
 .transcript {
-	--turn-side: var(--turn-gutter);
-}
-@container conversation-lane (max-width: 599.98px) {
-	.transcript {
-		--turn-side: var(--turn-gutter-narrow);
-	}
+	--turn-side: clamp(
+		var(--turn-gutter-narrow),
+		var(--turn-gutter-narrow) +
+		(100cqw - 600px) *
+		0.4,
+		var(--turn-gutter)
+	);
 }
 .chat-stage[data-pal-context="true"] {
 	/* Keep the profile beside the conversation, including narrower desktop panes.
@@ -823,7 +825,26 @@ pre {
 	left: 50%;
 	z-index: 3;
 	translate: -50% 0;
-	animation: content-arrive var(--dur-quick) var(--ease-out);
+	/* It fades both ways (`FADE_MS`). */
+	transition: opacity 200ms var(--ease-out);
+}
+@starting-style {
+	.transcript-latest {
+		opacity: 0;
+	}
+}
+.transcript-latest[data-leaving],
+.transcript-latest[data-yields]:not(:hover) {
+	opacity: 0;
+}
+.transcript-latest[data-leaving] {
+	pointer-events: none;
+}
+/* While the reply is worked on the button holds the working mark; the arrow is back under the pointer
+   and the keyboard. */
+.transcript-latest[data-working]:not(:hover, :focus-visible) > svg,
+.transcript-latest:is(:hover, :focus-visible) > .working-mark {
+	display: none;
 }
 .transcript-latest {
 	/* Opaque enough that the line of text behind it does not read through the arrow. */
@@ -831,7 +852,7 @@ pre {
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .transcript-latest {
-		animation: none;
+		transition: none;
 	}
 }
 .message {
@@ -1489,6 +1510,11 @@ pre {
 	margin-bottom: 0;
 }
 
+/* A rule between parts is a divider like any other, not a line in the text's own colour. */
+.chat-markdown hr {
+	border-top-color: var(--border);
+}
+
 .chat-markdown p,
 .chat-markdown ul,
 .chat-markdown ol,
@@ -1687,17 +1713,18 @@ pre {
 	padding: 0;
 }
 
+/* The row that names a block's language: quiet, with no rule under it. */
 .chat-markdown .chat-markdown-codeblock-header {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	min-height: 36px;
-	padding: 4px 8px 4px 14px;
-	border-bottom: 1px solid var(--border);
-	color: color-mix(in srgb, var(--contrast-foreground) 72%, transparent);
+	min-height: 33px;
+	padding: 5px 8px 0 14px;
+	color: var(--muted-foreground);
 }
 .chat-markdown .chat-markdown-codeblock {
+	position: relative;
 	min-width: 0;
 	max-width: 100%;
 	margin: 0.65rem 0;
@@ -1709,14 +1736,18 @@ pre {
 /* Every block sits on the surface of diffs and file views, whose colours are chosen for it in either
    window mode. A block still plain (the open end of a streaming reply, an unknown language) uses the
    same surface, so nothing jumps when its colours arrive. */
+/* One line box for the block and the code in it, whatever size the text around them reads at. */
 .chat-markdown .chat-markdown-codeblock pre {
+	padding: 12px 14px;
 	color: var(--code-foreground);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
 }
 
 .chat-markdown .chat-markdown-codeblock-language {
 	min-width: 0;
 	overflow: hidden;
-	font-family: var(--font-mono);
+	font-family: var(--font-sans);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-overflow: ellipsis;
@@ -1739,29 +1770,26 @@ pre {
 	align-items: center;
 	gap: 2px;
 }
-.chat-markdown-codeblock-actions > [aria-pressed="true"] {
+/* With no name row the buttons stand over the top end of the code, and the code stops before them: the
+   block scrolls or wraps short of them, so they never lie on a letter. */
+.chat-markdown-codeblock > .chat-markdown-codeblock-actions {
+	position: absolute;
+	top: 7px;
+	inset-inline-end: 7px;
+}
+.chat-markdown .chat-markdown-codeblock:has(> .chat-markdown-codeblock-actions) pre {
+	margin-inline-end: 60px;
+	padding-inline-end: 0;
+}
+/* Wrapping is on unless turned off, so at rest the toggle is as quiet as Copy beside it; what it is
+   set to is filled in under the pointer or the keyboard. */
+.chat-markdown-codeblock-actions > [aria-pressed="true"]:is(:hover, :focus-visible) {
 	background: color-mix(in srgb, var(--foreground) 10%, transparent);
 	color: var(--foreground);
 }
 
 .chat-markdown .chat-markdown-shiki .shiki {
 	background: transparent !important;
-}
-
-/* Paragraphs and code blocks arrive in chunks while a response streams. Fade
-   each new block in so the chunk does not pop. @starting-style only applies
-   when an element is first inserted, and the rule is gated on data-streaming,
-   so opening a finished thread never replays the fade. Opacity only, one
-   shot, no layout change. */
-@media (prefers-reduced-motion: no-preference) {
-	.chat-markdown[data-streaming] > *,
-	.chat-markdown[data-streaming] .chat-markdown-shiki {
-		transition: opacity var(--dur-sheet) var(--ease-out);
-
-		@starting-style {
-			opacity: 0;
-		}
-	}
 }
 
 /* Keep wide tables inside their message and retain native horizontal reading.

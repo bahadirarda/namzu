@@ -35,8 +35,12 @@
 	overflow-wrap: anywhere;
 }
 
-/* The work group's header, after "Worked for 2s": what failed or was refused, without unfolding. */
+/* The work group's header, after "Worked for 2s": what failed or was refused, without unfolding.
+   In a narrow pane the sentence gives way first; flags that cannot stand side by side take a second
+   line, each with its words whole. */
 .activity-flags {
+	flex: 0 1 auto;
+	min-width: min-content;
 	display: inline-flex;
 	flex-wrap: wrap;
 	align-items: baseline;
@@ -46,11 +50,10 @@
 	line-height: var(--leading-caption);
 }
 .activity-flag {
+	flex: none;
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	min-width: 0;
-	overflow-wrap: anywhere;
 }
 .activity-flag[data-tone="error"] {
 	color: var(--error-foreground);

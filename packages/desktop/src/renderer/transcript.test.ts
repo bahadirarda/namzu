@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { writingMessage } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
 import { workDisclosureKey } from './workspace-presentation.js'
 
@@ -245,7 +246,8 @@ describe('single live transcript status', () => {
 		})
 		thread = update(thread, {
 			kind: 'agent_message_chunk',
-			text: 'Following answer',
+			// Ends its sentence: a word still arriving is not drawn yet.
+			text: 'Following answer.',
 			messageId: 'after',
 		})
 		thread = applyEvent(thread, {
@@ -309,7 +311,10 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(phaseLabels(render(thread))).toEqual(['Ran a command', 'Ran a command'])
+		// Each run is one command: its row is its line now that the reply has ended.
+		const ended = render(thread)
+		expect(phaseLabels(ended)).toEqual([])
+		expect(ended.match(/turn-activity-lone/g)).toHaveLength(2)
 	})
 	it('keeps one timed line with the step in the kernel\u2019s words while a tool runs', () => {
 		const thread = pendingCommand()
@@ -520,15 +525,14 @@ describe('single live transcript status', () => {
 			queued: [],
 		})
 		const html = seen(render(thread))
-		expect(phaseLabels(html)).toEqual(['Ran a command'])
-		expect(html).toContain('aria-label="Ran a command · 47s"')
-		expect(lineOpen(html)).toEqual(['false'])
-		// The note stays in view above the fold; only the steps are behind the line.
-		const fold = html.indexOf('data-slot="collapsible"')
+		// One step: its closed row is the line, and no other line stands over it.
+		expect(phaseLabels(html)).toEqual([])
+		expect(html).toContain('turn-activity-lone')
+		expect(html).toMatch(/data-tool-call-id="check"[^>]*>(?:(?!<\/button>).)*aria-expanded="false"/)
+		// The note stays in view above the step.
 		expect(html.split('Checking the evidence')).toHaveLength(2)
-		expect(html.indexOf('Checking the evidence')).toBeLessThan(fold)
-		expect(html.indexOf('data-tool-call-id="check"')).toBeGreaterThan(
-			html.indexOf('data-slot="collapsible-panel"'),
+		expect(html.indexOf('Checking the evidence')).toBeLessThan(
+			html.indexOf('data-tool-call-id="check"'),
 		)
 		expect(html.indexOf('Final answer is ready')).toBeGreaterThan(
 			html.indexOf('data-tool-call-id="check"'),
@@ -572,8 +576,20 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(draw(settled)).toEqual(['false'])
-		expect(draw(settled, true)).toEqual(['true'])
+		// Once it has ended the one step is its own line. Having opened the line says nothing about
+		// the step's output; what the person chose on the step itself is kept.
+		const stepKey = workDisclosureKey(1, 'step:tool-1:command')!
+		const row = (choices: Record<string, boolean> = {}) =>
+			renderToStaticMarkup(
+				createElement(Transcript, {
+					thread: settled,
+					workDisclosures: choices,
+					onWorkDisclosureChange: vi.fn(),
+				}),
+			).match(/data-tool-call-id="command"[^>]*>(?:(?!<\/button>).)*?aria-expanded="(\w+)"/)?.[1]
+		expect(row()).toBe('false')
+		expect(row({ [key!]: true })).toBe('false')
+		expect(row({ [stepKey]: true })).toBe('true')
 	})
 
 	it('does not create details from an empty commentary event', () => {
@@ -609,7 +625,7 @@ describe('single live transcript status', () => {
 	})
 
 	it.each([
-		['end_turn', undefined, 'Ran a command'],
+		['end_turn', undefined, undefined],
 		['cancelled', undefined, 'Stopped · 47s · 1 step'],
 		['cancelled', 'paused', 'Paused · 47s · 1 step'],
 		['cancelled', 'structured_output_failed', 'Work incomplete · 47s · 1 step'],
@@ -622,7 +638,9 @@ describe('single live transcript status', () => {
 			queued: [],
 		})
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual([label])
+		// A reply that ended well names its one step by the step's own row.
+		expect(phaseLabels(html)).toEqual(label ? [label] : [])
+		expect(html.includes('turn-activity-lone')).toBe(!label)
 		expect(html).not.toContain('Work details')
 		expect(announced(html)).toEqual([])
 	})
@@ -692,5 +710,50 @@ describe('sent attachments and date separators', () => {
 				}),
 			),
 		).not.toContain('transcript-date-separator')
+	})
+})
+
+describe('a reply while it is written', () => {
+	const writing = () =>
+		update(started(), { kind: 'agent_message_chunk', text: 'Writing now.', messageId: 'a' })
+
+	it('marks only its own turn busy', () => {
+		const html = render(writing())
+		expect(html.match(/aria-busy="true"/g)).toHaveLength(1)
+		expect(html).toMatch(/class="transcript-turn"[^>]*aria-busy="true"/)
+		const ended = applyEvent(writing(), {
+			kind: 'state',
+			sessionId: 'session',
+			running: false,
+			queued: [],
+		})
+		expect(render(ended)).not.toContain('aria-busy="true"')
+	})
+
+	it('is the message paced only while nothing follows its words', () => {
+		expect(writingMessage(writing())).toEqual({ index: 1, done: false })
+		expect(writingMessage(pendingCommand(writing()))).toBeUndefined()
+		expect(writingMessage(emptyThread())).toBeUndefined()
+	})
+
+	it('is no longer paced once the request is tried again or a correction is delivered', () => {
+		const retrying = update(
+			writing(),
+			{ kind: 'provider_retry', delayMs: 30_000, attempt: 1, maxRetries: 3 } as AcpSessionUpdate,
+			60_000,
+		)
+		expect(writingMessage(retrying)).toBeUndefined()
+		const said = (status: 'pending' | 'delivered') => (thread: ThreadState) =>
+			applyEvent(thread, {
+				kind: 'live-input',
+				sessionId: 'session',
+				inputId: 'i',
+				prompt: 'No, the other one',
+				status,
+			})
+		const waiting = said('pending')(writing())
+		// A message only waiting to be read holds nothing up.
+		expect(writingMessage(waiting)).toEqual({ index: 1, done: false })
+		expect(writingMessage(said('delivered')(waiting))).toBeUndefined()
 	})
 })

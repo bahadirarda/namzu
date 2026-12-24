@@ -27,6 +27,7 @@ import {
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
+	toolInputForDisplay,
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -620,6 +621,8 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
+	/** What a connected server's tool was asked, bounded and with secrets hidden. */
+	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
 	asked?: { question: string; header?: string }[]
 	attachments?: Extract<SessionRecord, { type: 'tool_completed' }>['attachments']
@@ -1237,6 +1240,8 @@ function historyWork(
 					record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
 			)
 	let presentationBytes = 0
+	// What a connected server's tools were asked, given room after every row has its own.
+	const inputs: { view: HistoryToolView; input: Readonly<Record<string, unknown>> }[] = []
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
 	const receipts: HistoryToolView[] = []
@@ -1318,11 +1323,12 @@ function historyWork(
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
+		const input = toolInputForDisplay(call.name, call.input)
 		const asked =
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
 				: undefined
-		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push({
+		const view: HistoryToolView = {
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -1344,7 +1350,16 @@ function historyWork(
 			...(latest.type !== 'tool_completed' || recordedAt(latest) === undefined
 				? {}
 				: { endedAt: recordedAt(latest) }),
-		})
+		}
+		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push(view)
+		if (input) inputs.push({ view, input })
+	}
+	// The same room as the presentations, so the arguments never cost a row its result.
+	for (const { view, input } of inputs) {
+		const size = Buffer.byteLength(JSON.stringify(input))
+		if (presentationBytes + size > 128 * 1024) continue
+		presentationBytes += size
+		view.input = input
 	}
 	const hostedCalls = new Map<
 		string,

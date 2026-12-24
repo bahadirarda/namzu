@@ -242,6 +242,8 @@ const PageTranscript = memo(function PageTranscript({
 			dateSeparators={false}
 			// The panel reads a saved page, not the agent's request: it cannot say a reply is slow.
 			requestObserved={false}
+			// The keyboard's way between messages is the conversation's own, not a side panel's.
+			messageNavigation={false}
 			{...(pending ? { pending, pendingActions: NOTHING_TO_PRESS } : {})}
 		/>
 	)

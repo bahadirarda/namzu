@@ -1,4 +1,5 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
+import { connectorInput } from './connector-call.js'
 import { QUESTION_TOOL } from './conversation-status.js'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
@@ -56,6 +57,8 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	/** What a connected server's tool was asked; an older engine sends none. */
+	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
 	asked?: AskedQuestion[]
 	attachments?: ProjectedToolCall['attachments']
@@ -403,6 +406,8 @@ export function restoreHistoryWork(
 	const orders = new Map<string, number>()
 	const tools: ThreadState['tools'] = {}
 	let viewBytes = 0
+	// Counted apart, so the arguments of a call never cost another row its result.
+	let inputBytes = 0
 	const asked: NonNullable<ThreadState['asked']> = {}
 	/** Whether a saved call has the shape of one. */
 	const readable = (tool: HistoryTool) =>
@@ -432,6 +437,12 @@ export function restoreHistoryWork(
 			else viewBytes += size
 		}
 		const unsaved = !view
+		let input = connectorInput(tool.name, tool.input)
+		if (input) {
+			const size = bytes(JSON.stringify(input))
+			if (size > 64 * 1024 || inputBytes + size > 128 * 1024) input = undefined
+			else inputBytes += size
+		}
 		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
 		if (!view)
 			view = {
@@ -461,6 +472,7 @@ export function restoreHistoryWork(
 						: 'completed',
 			view,
 			...(facts ? { facts } : {}),
+			...(input ? { input } : {}),
 			...(Array.isArray(tool.attachments) && tool.attachments.length
 				? { attachments: tool.attachments.slice(0, 4) }
 				: {}),

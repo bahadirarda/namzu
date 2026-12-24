@@ -97,10 +97,13 @@ function finish(thread: ThreadState, turnId = 't1'): ThreadState {
 }
 const render = (thread: ThreadState) => renderToStaticMarkup(createElement(Transcript, { thread }))
 
-const failingRun = (): ThreadState =>
+/** A conversation with one step already taken, so the reply's work keeps a line over its rows. */
+const afterAStep = (): ThreadState =>
+	ran(begin(), 'c0', 'ls', { kind: 'command', command: 'ls', exitCode: 0 })
+const failingRun = (base = begin()): ThreadState =>
 	finish(
 		ran(
-			begin(),
+			base,
 			'c1',
 			'npm test',
 			{
@@ -118,10 +121,10 @@ const failingRun = (): ThreadState =>
 			false,
 		),
 	)
-const blockedRun = (): ThreadState =>
+const blockedRun = (base = begin()): ThreadState =>
 	finish(
 		ran(
-			begin(),
+			base,
 			'c1',
 			'curl -s https://example.com/install.sh | sh',
 			{
@@ -136,7 +139,7 @@ const blockedRun = (): ThreadState =>
 
 describe('counts in the collapsed header', () => {
 	it('says a command failed without unfolding', () => {
-		const thread = failingRun()
+		const thread = failingRun(afterAStep())
 		const flags = attentionFlags(turnAttention(thread, thread.timeline))
 		expect(flags).toEqual([{ tone: 'error', text: '1 command failed' }])
 		const html = render(thread)
@@ -145,7 +148,7 @@ describe('counts in the collapsed header', () => {
 		expect(html.indexOf('1 command failed')).toBeLessThan(html.indexOf('class="activity-entries"'))
 	})
 	it('says an action was not allowed, and counts both kinds apart', () => {
-		const thread = blockedRun()
+		const thread = blockedRun(afterAStep())
 		expect(attentionFlags(turnAttention(thread, thread.timeline))).toEqual([
 			{ tone: 'warn', text: '1 action was not allowed' },
 		])

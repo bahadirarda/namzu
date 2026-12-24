@@ -181,10 +181,22 @@ describe('the live line', () => {
 	it('says Thinking only while a thought is open, never its headline', () => {
 		const thinking = think(live(), '**Checking the styles**')
 		expect(words(thinking)).toBe('Thinking')
-		expect(words(thinking, { stopping: true })).toBe('Working')
 		expect(
 			words(tool(thinking, 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' })),
 		).toBe('Working')
+	})
+
+	it('says Stopping from the press of Stop, over a thought and a named step', () => {
+		const thinking = think(live(), '**Planning**')
+		for (const input of [
+			{ stopping: true },
+			{ stopping: true, step: { label: 'Running command', state: 'running' as const } },
+		])
+			expect(liveIndicator(thinking, input)).toMatchObject({
+				present: true,
+				words: 'Stopping…',
+				clock: false,
+			})
 	})
 
 	it('says a named step over the thought, and holds still while the person is asked', () => {

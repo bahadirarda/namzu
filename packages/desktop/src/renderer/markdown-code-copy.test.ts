@@ -4,6 +4,7 @@ import Markdown from 'react-markdown'
 import { expect, it } from 'vitest'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
 import { MessageContent } from './message.js'
+import { viewState } from './view-state.js'
 
 function parsedCode(source: string) {
 	const blocks: { text: string; language: string }[] = []
@@ -43,6 +44,31 @@ it('uses established Markdown container semantics for quoted and indented code',
 	expect(parsedCode('> ```js\n>  hello\n> ```')).toEqual([{ language: 'js', text: ' hello' }])
 	expect(parsedCode('    alpha\n    beta\n')).toEqual([{ language: '', text: 'alpha\nbeta' }])
 	expect(parsedCode('`inline`')).toEqual([])
+})
+
+it('names a block only when its text does, and keeps the buttons on one that does not', () => {
+	const render = (text: string) =>
+		renderToStaticMarkup(createElement(MessageContent, { markdown: true, text }))
+	const named = render('```sh\nprintf hello\n```')
+	expect(named).toContain('<span class="chat-markdown-codeblock-language">sh</span>')
+	const bare = render('```\nprintf hello\n```')
+	expect(bare).not.toContain('chat-markdown-codeblock-header')
+	expect(bare).toContain('aria-label="Copy code"')
+	expect(bare).toContain('aria-label="Wrap long lines"')
+})
+
+it('wraps long lines unless the person turned that off', () => {
+	const render = () =>
+		renderToStaticMarkup(
+			createElement(MessageContent, { markdown: true, text: '```sh\nprintf hello\n```' }),
+		)
+	expect(render()).toContain('data-wrap="true"')
+	viewState.setItem('namzu.code-wrap', 'false')
+	try {
+		expect(render()).not.toContain('data-wrap')
+	} finally {
+		viewState.removeItem('namzu.code-wrap')
+	}
 })
 
 it('keeps internal copy payload out of DOM attributes and exposes keyboard table regions', () => {

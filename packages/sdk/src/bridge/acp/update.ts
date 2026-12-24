@@ -9,6 +9,7 @@ import type { ProviderErrorInfo, ProviderErrorKind } from '../../types/provider/
 import type { ProviderErrorCode } from '../../types/provider/errors.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
+import { isConnectorToolName, toolInputForDisplay, unframedResult } from './connector-call.js'
 
 // Leave room for the notification envelope and its session routing fields.
 const MAX_SEARCH_UPDATE_BYTES = 3800
@@ -163,14 +164,18 @@ export function toAcpSessionUpdate(
 			// Readable text arrived as deltas. Never copy signed or opaque replay material.
 			return { kind: 'agent_thought', status: 'completed', ...thoughtIdentity(event) }
 
-		case 'tool_executing':
+		case 'tool_executing': {
+			const input = toolInputForDisplay(event.toolName, event.input)
 			return {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
 				title: event.toolName,
 				status: 'pending',
-				view: presenter.presentCall(event.toolName, event.input),
+				// The label is made from the same copy, so what the arguments hide it does not show.
+				view: presenter.presentCall(event.toolName, input ?? event.input),
+				...(input ? { input } : {}),
 			}
+		}
 
 		case 'tool_progress':
 			return {
@@ -203,6 +208,10 @@ export function toAcpSessionUpdate(
 			const attachments = toolShowsImages(event.toolName)
 				? admitToolImageReferences(event.attachments)
 				: undefined
+			let output = typeof event.result === 'string' ? event.result : String(event.result ?? '')
+			// A connected server's answer is framed for the model; a person reads the answer.
+			if (isConnectorToolName(event.toolName))
+				output = unframedResult(output, event.isError === true)
 			const update = {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
@@ -222,7 +231,7 @@ export function toAcpSessionUpdate(
 					: (event.presentation ??
 						presenter.presentResult(event.toolName, undefined, {
 							success: event.isError !== true,
-							output: typeof event.result === 'string' ? event.result : String(event.result ?? ''),
+							output,
 						})),
 			} satisfies AcpSessionUpdate
 			if (

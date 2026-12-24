@@ -6,6 +6,7 @@ import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js
 import { reducedMotion } from './motion-setting.js'
 import { type SendRecord, sentMessages } from './outgoing-message.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
+import { runFadeMs } from './reply-pace.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
@@ -20,7 +21,10 @@ import { turnChanges } from './turn-changes.js'
 
 export const transcriptMotion = {
 	entry: { duration: 120, easing: 'ease-out' },
-	phase: { duration: 120, easing: 'ease-out' },
+	/** New words on a live line rise into place. */
+	phase: { duration: 150, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+	/** The clock beside them slides to its new place a little after. */
+	clock: { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
 	frame: { duration: 260, easing: 'cubic-bezier(0.42, 0, 0.58, 1)' },
 	/** A message the person has just sent settles in with a small overshoot; nothing else does. */
 	pop: { duration: 450, easing: 'cubic-bezier(0.34, 1.3, 0.64, 1)' },
@@ -41,6 +45,28 @@ const waitingMessageFrames: Keyframe[] = [
 	{ opacity: 1, transform: 'none' },
 ]
 const waitingMessageTiming = { duration: 200, easing: 'cubic-bezier(0.165, 0.84, 0.44, 1)' }
+
+/**
+ * What can follow a reply's words: a line of work, a reply's action row, cards. One that arrives
+ * while words above it are still fading waits for them, all but their last 100 ms.
+ */
+const FOLLOWERS =
+	'.turn-activity, .message.assistant > .message-footer, .output-files, .thread-cards, .thread-suggestions, .plan-box'
+const followTiming = { duration: 200, easing: 'ease-out', fill: 'backwards' } as const
+/** The one keyframe: each comes up to whatever opacity it rests at. */
+const followFrames: Keyframe[] = [{ opacity: 0, offset: 0 }]
+const FOLLOW_EARLY_MS = 100
+
+/** How long the words that stand above `element` still have to fade, in milliseconds. */
+function textStillFading(runs: readonly Element[], element: Element, now: number): number {
+	let left = 0
+	for (const run of runs) {
+		// Only words that are read before it: 4 is DOCUMENT_POSITION_FOLLOWING.
+		if (run.contains(element) || !(run.compareDocumentPosition(element) & 4)) continue
+		left = Math.max(left, Number(run.getAttribute('data-run-at')) + runFadeMs - now)
+	}
+	return left
+}
 
 /** A sent message not drawn within this long after Enter arrives without a movement. */
 const LATE_FOR_POP_MS = 2_000
@@ -107,6 +133,9 @@ export interface LiveIndicator {
 /** The word for an open thought, on the live line. */
 export const THINKING = 'Thinking'
 
+/** What the line says from the moment the person asks the reply to stop until it ends. */
+export const STOPPING = 'Stopping…'
+
 const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, spoken: '' }
 
 /**
@@ -120,7 +149,7 @@ export function liveIndicator(
 	input: {
 		/** The running step, where this line is the one that names it. */
 		step?: LiveStep
-		/** The person asked this reply to stop: no thought is said until it ends. */
+		/** The person asked this reply to stop: the line says so, without a clock, until it ends. */
 		stopping?: boolean
 		/** Nothing new for a long while (`useSlowReply`). */
 		slow?: boolean
@@ -147,6 +176,10 @@ export function liveIndicator(
 	const thinking = phase === 'thinking'
 	if (sending) return say(slow ? SLOW_REPLY : quiet)
 	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
+	// The press is answered at once, over the running step and every named wait. Stop also comes from
+	// "Send now" and the working pill, which the turn's ledger alone tells of.
+	if (input.stopping || thread.turnLedger?.phase === 'stopping')
+		return say(STOPPING, { clock: false })
 	if (thread.activity?.phase === 'computer-paused')
 		return say(engineActivityLabel(thread) ?? quiet, still)
 	if (thread.compaction) return say(compactionText(thread.compaction))
@@ -162,9 +195,7 @@ export function liveIndicator(
 	if (step && !step.detached)
 		return say(step.label, step.state === 'waiting' ? still : { step: true })
 	if (slow && phase === 'working') return say(SLOW_REPLY)
-	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
-	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
-	return say(thinking && !stopping ? THINKING : quiet)
+	return say(thinking ? THINKING : quiet)
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
@@ -362,6 +393,33 @@ export function narrationBeingWritten(thread: ThreadState): number | undefined {
 		: undefined
 }
 
+/** Whether a message of the person's stands after `entry`: the model took a correction in. */
+export function correctedAfter(thread: ThreadState, entry: TimelineEntry): boolean {
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const other = thread.timeline[at]
+		if (!other || other === entry) return false
+		if (other.kind === 'message' && thread.messages[other.index]?.role === 'user') return true
+	}
+	return false
+}
+
+/**
+ * The message a live turn is writing: the newest drawn thing, when that is the model's own words.
+ * Once a step, a thought or a delivered message follows it, its request has to be made again, or
+ * the turn ends, it is no longer being written.
+ */
+export function writingMessage(thread: ThreadState): { index: number; done: boolean } | undefined {
+	if (!thread.running || thread.stopReason !== undefined) return undefined
+	const newest = drawnEntries(thread).at(-1)
+	if (newest?.kind !== 'message') return undefined
+	// A call whose row is being prepared is already what comes next.
+	if (thread.timeline.at(-1)?.kind === 'tool') return undefined
+	// A wait for the provider holds nothing back: what arrived is read while it lasts.
+	if (thread.providerWait || thread.messages[newest.index]?.cutOff) return undefined
+	if (correctedAfter(thread, newest)) return undefined
+	return { index: newest.index, done: thread.messages[newest.index]?.status === 'completed' }
+}
+
 /** The action a live line names. */
 export interface LiveStep {
 	label: string
@@ -512,6 +570,17 @@ function sentenceOf(
 	return actions.length ? actionRunLabel(actions, false) : ''
 }
 
+/** The lines a piece of work added and removed, as its closed line writes them: a zero side is left out. */
+function lineCounts(changes: { added: number; removed: number } | undefined): {
+	added?: number
+	removed?: number
+} {
+	return {
+		...(changes?.added ? { added: changes.added } : {}),
+		...(changes?.removed ? { removed: changes.removed } : {}),
+	}
+}
+
 /**
  * The closed line of one run of steps among several: what that run did. The last run of a finished
  * turn also carries what the turn came to, when it did not simply end well (`outcome`), and how long
@@ -522,7 +591,7 @@ export function runParts(
 	turn: number,
 	entries: readonly TimelineEntry[],
 	last: boolean,
-): { text: string; added?: number; outcome?: string; took?: string } {
+): { text: string; added?: number; removed?: number; outcome?: string; took?: string } {
 	const thought = entries.find((entry) => entry.kind === 'reasoning')
 	const text =
 		sentenceOf(thread, entries) ||
@@ -530,8 +599,10 @@ export function runParts(
 		(thought?.kind === 'reasoning'
 			? ((thread.reasoning[thought.id] && thoughtLabel(thread.reasoning[thought.id])) ?? 'Thought')
 			: 'Worked')
-	const added = turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)?.added
-	const parts = { text, ...(added ? { added } : {}) }
+	const parts = {
+		text,
+		...lineCounts(turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)),
+	}
 	if (!last) return parts
 	const milliseconds = turnDurationMs(thread, turn)
 	const took =
@@ -542,6 +613,15 @@ export function runParts(
 		...(took ? { took } : {}),
 		...(/^(Worked|Work details)/.test(label) ? {} : { outcome: label }),
 	}
+}
+
+/** Whether a turn ended well: not stopped, not cut off, not failed. */
+export function turnCompleted(thread: ThreadState, turn: number): boolean {
+	const reason =
+		thread.turns[turn]?.reason ??
+		thread.turns[turn]?.stopReason ??
+		(turn === thread.turn ? (thread.reason ?? thread.stopReason) : undefined)
+	return !(turn === thread.turn && thread.error) && transcriptOutcome(reason) === 'completed'
 }
 
 /**
@@ -555,14 +635,15 @@ export function foldParts(
 	turn: number,
 	/** The rows the fold holds; actions drawn apart, as cards, are not counted on its line. */
 	entries: readonly TimelineEntry[] = entriesOf(thread, turn),
-): { text: string; duration?: string; took?: string; added?: number; sentence: boolean } {
-	const outcomeReason =
-		thread.turns[turn]?.reason ??
-		thread.turns[turn]?.stopReason ??
-		(turn === thread.turn ? (thread.reason ?? thread.stopReason) : undefined)
-	const completed =
-		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
-	if (completed) {
+): {
+	text: string
+	duration?: string
+	took?: string
+	added?: number
+	removed?: number
+	sentence: boolean
+} {
+	if (turnCompleted(thread, turn)) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
 		// A declined one did not happen either: the sentence says it was declined.
 		const text = sentenceOf(thread, entries)
@@ -570,7 +651,6 @@ export function foldParts(
 			const milliseconds = turnDurationMs(thread, turn)
 			const took =
 				milliseconds === undefined || milliseconds < 1000 ? undefined : elapsedLabel(milliseconds)
-			const added = turnChanges(thread).get(turn)?.added
 			return {
 				text,
 				// A short turn adds a digit to every line for nothing: its time rides the tooltip, and
@@ -579,8 +659,8 @@ export function foldParts(
 					? { duration: took }
 					: {}),
 				...(took ? { took } : {}),
-				// The lines the turn added, written at the end of the sentence.
-				...(added ? { added } : {}),
+				// The lines the turn added and removed, written at the end of the sentence.
+				...lineCounts(turnChanges(thread).get(turn)),
 				sentence: true,
 			}
 		}
@@ -648,6 +728,8 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 	/** Sent messages this transcript has moved, and waiting ones it has seen, by message id. */
 	const settled = new Set<string>()
 	const waited = new Set<string>()
+	/** What can follow a reply's words and has been drawn before. */
+	const followed = new WeakSet<Element>()
 	const effects = new Set<Animation>()
 	const cancel = () => {
 		for (const effect of effects) effect.cancel()
@@ -704,6 +786,12 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				waited.add(id)
 				if (mounted && !record.has(`live:${id}`)) arrived.push(row)
 			}
+			const followers: HTMLElement[] = []
+			for (const element of node.querySelectorAll<HTMLElement>(FOLLOWERS)) {
+				if (followed.has(element)) continue
+				followed.add(element)
+				if (eligible) followers.push(element)
+			}
 			previous = {
 				keys,
 				running: thread.running,
@@ -746,6 +834,22 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				else sent.push({ key, id })
 			}
 			for (const key of own) added.delete(key)
+			const fading =
+				added.size || followers.length ? [...node.querySelectorAll('[data-run-at]')] : []
+			/** Starts `element` after the words above it, when they are still on their way. */
+			const follow = (element: HTMLElement) => {
+				if (!fading.length || !element.animate) return false
+				const left = textStillFading(fading, element, now)
+				if (left <= 0) return false
+				run(
+					element,
+					followFrames,
+					{ ...followTiming, delay: Math.max(0, left - FOLLOW_EARLY_MS) },
+					'namzu-transcript-follow',
+				)
+				return true
+			}
+			for (const element of followers) follow(element)
 			if (!added.size && !sent.length) return
 			const rows = new Map<string, HTMLElement>()
 			for (const row of node.querySelectorAll<HTMLElement>('[data-transcript-entry-key]'))
@@ -764,6 +868,9 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 			for (const key of added) {
 				const row = rows.get(key)
 				if (!row?.animate) continue
+				// Words bring their own fade; anything else that follows words waits for them.
+				if (!row.classList?.contains('message') && !row.classList?.contains('message-part'))
+					if (follow(row)) continue
 				run(
 					row,
 					[{ opacity: 0.65 }, { opacity: 1 }],
@@ -779,10 +886,23 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 	}
 }
 
+/** The action row of the latest turn's reply, where one is drawn with a height of its own. */
+function replyFooterOf(node: HTMLElement): HTMLElement | undefined {
+	const turns = node.closest('.normal-transcript')?.querySelectorAll('.transcript-turn')
+	const turn = turns?.[turns.length - 1]
+	// The last one: a reply a correction parted keeps the rows of its earlier parts above it.
+	const footers = turn?.querySelectorAll<HTMLElement>(
+		'.message.assistant:not(.turn-clock) > .message-footer, .message.assistant.reply-footer-below > .message-footer',
+	)
+	return footers?.[footers.length - 1]
+}
+
 /**
  * A single readable label brightens gently; phase changes never overlap old text. With `presence`
  * the node is a row of its own: it is there while the label is defined (an empty one is a row
- * without words), it appears at once, and leaving closes only the room it took.
+ * without words), it appears at once, and leaving closes only the room it took. Where the reply's
+ * action row appears as the row leaves, it takes that room in the same frame and nothing closes:
+ * a row closing under a row already mounted moves the reply's last words down and up again.
  */
 export function createTranscriptPhaseMotion(node: HTMLElement, presence = false) {
 	const view = node.ownerDocument.defaultView
@@ -793,6 +913,15 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 	let previousEnabled = false
 	let generation = 0
 	const effects = new Set<Animation>()
+	/** The reply's action row that was already there while the row last had words. */
+	let footerBefore: HTMLElement | undefined
+	/** Where the line's clock stood at the last drawing, from the left of the line. */
+	let clockLeft: number | undefined
+	/** The clock beside the words: in the row itself, or beside the label of a work line. */
+	const clockOf = () =>
+		(presence ? node : node.parentElement)?.querySelector<HTMLElement>(
+			'.working-elapsed, .turn-activity-elapsed',
+		) ?? undefined
 	const opacity = (target: HTMLElement) => {
 		const value = Number.parseFloat(view?.getComputedStyle(target).opacity ?? '1')
 		return Number.isFinite(value) ? value : 1
@@ -844,7 +973,11 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 		return effect
 	}
 	return {
-		update(label: string | undefined, enabled = true) {
+		/** `live`: these are the words of work going on, which rise into place when they change. */
+		update(label: string | undefined, enabled = true, live = presence) {
+			const clock = live ? clockOf() : undefined
+			const clockBefore = clockLeft
+			clockLeft = clock?.offsetLeft
 			const history = historyState(node)
 			const eligible =
 				initialized &&
@@ -854,6 +987,9 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 				!pendingHistory(previousHistory)
 			previousEnabled = enabled
 			previousHistory = history
+			const footer = presence ? replyFooterOf(node) : undefined
+			const takenOver = label === undefined && footer !== undefined && footer !== footerBefore
+			if (label !== undefined) footerBefore = footer
 			if (initialized && label === previous) {
 				if (!enabled || pendingHistory(history)) settle()
 				return
@@ -864,7 +1000,8 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 			const fromOpacity = text && effects.size > 0 ? opacity(text) : 0.65
 			previous = label
 			if (presence && label === undefined) {
-				const height = eligible && !media?.matches ? node.getBoundingClientRect().height : 0
+				const height =
+					eligible && !media?.matches && !takenOver ? node.getBoundingClientRect().height : 0
 				const style = height > 0 ? view?.getComputedStyle(node) : undefined
 				const from = {
 					height: `${height}px`,
@@ -894,10 +1031,26 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 			if (!eligible || media?.matches || !label || !old || !text?.animate) return
 			animate(
 				text,
-				[{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
-				motionOptions(node, 'phase'),
+				live
+					? [
+							{ opacity: 0, transform: 'translateY(3px)' },
+							{ opacity: 1, transform: 'none' },
+						]
+					: [{ opacity: Math.max(0.65, fromOpacity) }, { opacity: 1 }],
+				// A settled line's words only come back to full, as before.
+				motionOptions(node, live ? 'phase' : 'entry'),
 				'namzu-transcript-phase-in',
 			)
+			// The clock does not fade: it slides from where the old words had it.
+			const moved =
+				clockBefore === undefined || clockLeft === undefined ? 0 : clockBefore - clockLeft
+			if (clock?.animate && moved)
+				animate(
+					clock,
+					[{ transform: `translateX(${moved}px)` }, { transform: 'none' }],
+					motionOptions(node, 'clock'),
+					'namzu-transcript-clock-slide',
+				)
 		},
 		dispose() {
 			settle()
@@ -931,12 +1084,13 @@ export function useTranscriptPhaseMotion(
 	label: string | undefined,
 	enabled: boolean,
 	presence = false,
+	live = presence,
 ) {
 	const motion = useRef<ReturnType<typeof createTranscriptPhaseMotion> | null>(null)
 	useLayoutEffect(() => {
 		if (!ref.current) return
 		motion.current ??= createTranscriptPhaseMotion(ref.current, presence)
-		motion.current.update(label, enabled)
+		motion.current.update(label, enabled, live)
 	})
 	useLayoutEffect(
 		() => () => {

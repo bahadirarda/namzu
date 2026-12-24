@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { markdownBlockSources, splitMarkdownBlocks } from './markdown-blocks.js'
+import { markdownBlockSources, markdownBlocks, splitMarkdownBlocks } from './markdown-blocks.js'
 import { MarkdownBody } from './message.js'
 
 const blocksOf = (text: string) => splitMarkdownBlocks(text)
@@ -142,6 +142,16 @@ describe('markdownBlockSources', () => {
 	it('leaves a text that was not split exactly as it came', () => {
 		const text = 'see [a][1]\n\n[1]: https://example.test\n\n'
 		expect(markdownBlockSources(text)).toEqual([text])
+	})
+})
+
+describe('markdownBlocks', () => {
+	it('says where each block starts in the text', () => {
+		const text = 'one\n\ntwo\n\nthree'
+		const blocks = markdownBlocks(text)
+		expect(blocks.map((block) => block.start)).toEqual([0, 5, 10])
+		for (const block of blocks)
+			expect(text.slice(block.start, block.start + block.source.length)).toBe(block.source)
 	})
 })
 

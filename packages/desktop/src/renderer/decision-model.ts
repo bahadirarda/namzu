@@ -29,7 +29,13 @@ export interface DecisionQuestion {
 }
 
 export type Decision =
-	| { kind: 'questions'; items: DecisionQuestion[]; missing?: string }
+	| {
+			kind: 'questions'
+			items: DecisionQuestion[]
+			/** At least one was answered: the record is the questions with what was chosen. */
+			answered?: true
+			missing?: string
+	  }
 	| {
 			kind: 'plan'
 			plan?: string
@@ -84,6 +90,7 @@ function questionReading(
 				state: 'completed',
 				decision: {
 					kind: 'questions',
+					answered: true,
 					items: facts.questions.map((item) => {
 						const picked = item.answered ? item.picked?.join(', ') : undefined
 						return {

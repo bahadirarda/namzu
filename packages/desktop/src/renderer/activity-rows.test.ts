@@ -395,7 +395,9 @@ describe('rendered activity', () => {
 		const lines = [...html.matchAll(/class="transcript-phase-text">([^<]*)</g)].map(
 			([, words]) => words,
 		)
-		expect(lines.filter(Boolean)).toEqual(['Ran 2 commands, created a file', 'Edited a file'])
+		// The last run is one edit in a finished reply: its row is its line.
+		expect(lines.filter(Boolean)).toEqual(['Ran 2 commands, created a file'])
+		expect(html).toContain('turn-activity-lone')
 		expect(html).not.toContain('tool-run-trigger')
 		expect(html.match(/data-tool-call-id=/g)).toHaveLength(4)
 		expect(html).toContain('Edited')
