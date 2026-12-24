@@ -22,6 +22,38 @@
 	top: calc(100% - var(--turn-message-gap) + 4px);
 }
 
+/* A reply's action row is as high as the working row it takes over from when the turn ends, so the reply's
+   last words do not move. Its buttons and clock are centred in it. */
+.normal-transcript .message.assistant > .message-footer {
+	min-height: var(--turn-row-height);
+}
+/* A reply that made files has its action row under the cards. In the last turn that row ends the
+   conversation, exactly where the working row stood; the gap under it returns when a turn follows. */
+.normal-transcript .transcript-turn:not(:has(~ .transcript-turn)) > .message.assistant.reply-footer-below {
+	padding-bottom: 0;
+}
+/* A turn that ended without words has only the time of it, drawn inside the gap before the next message as the
+   person's own row is: the holder adds no row of its own, and from the last thing the turn showed to the next
+   message is --turn-end-gap. */
+.normal-transcript .message.assistant.turn-clock:not(.reply-footer-below) {
+	position: relative;
+	padding-bottom: var(--turn-end-gap);
+}
+.normal-transcript .message.assistant.turn-clock:not(.reply-footer-below) > .message-footer {
+	position: absolute;
+	left: 0;
+	top: 4px;
+	min-height: var(--message-footer-row);
+}
+.normal-transcript .message.assistant.reply-column:has(+ .turn-clock:not(.reply-footer-below)) {
+	padding-bottom: 0;
+}
+.normal-transcript
+	.message.assistant.reply-column:has(+ .turn-clock:not(.reply-footer-below))
+	> .turn-activity:last-child {
+	margin-bottom: 0;
+}
+
 /* The reply's text starts on the column's edge. The row reserved under it (and its 2px above that) is unchanged. */
 .normal-transcript .message.assistant > .message-body {
 	padding: 0 0 2px;

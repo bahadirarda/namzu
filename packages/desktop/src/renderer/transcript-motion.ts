@@ -784,10 +784,23 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 	}
 }
 
+/** The action row of the latest turn's reply, where one is drawn with a height of its own. */
+function replyFooterOf(node: HTMLElement): HTMLElement | undefined {
+	const turns = node.closest('.normal-transcript')?.querySelectorAll('.transcript-turn')
+	const turn = turns?.[turns.length - 1]
+	return (
+		turn?.querySelector<HTMLElement>(
+			'.message.assistant:not(.turn-clock) > .message-footer, .message.assistant.reply-footer-below > .message-footer',
+		) ?? undefined
+	)
+}
+
 /**
  * A single readable label brightens gently; phase changes never overlap old text. With `presence`
  * the node is a row of its own: it is there while the label is defined (an empty one is a row
- * without words), it appears at once, and leaving closes only the room it took.
+ * without words), it appears at once, and leaving closes only the room it took. Where the reply's
+ * action row appears as the row leaves, it takes that room in the same frame and nothing closes:
+ * a row closing under a row already mounted moves the reply's last words down and up again.
  */
 export function createTranscriptPhaseMotion(node: HTMLElement, presence = false) {
 	const view = node.ownerDocument.defaultView
@@ -798,6 +811,8 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 	let previousEnabled = false
 	let generation = 0
 	const effects = new Set<Animation>()
+	/** The reply's action row that was already there while the row last had words. */
+	let footerBefore: HTMLElement | undefined
 	const opacity = (target: HTMLElement) => {
 		const value = Number.parseFloat(view?.getComputedStyle(target).opacity ?? '1')
 		return Number.isFinite(value) ? value : 1
@@ -859,6 +874,9 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 				!pendingHistory(previousHistory)
 			previousEnabled = enabled
 			previousHistory = history
+			const footer = presence ? replyFooterOf(node) : undefined
+			const takenOver = label === undefined && footer !== undefined && footer !== footerBefore
+			if (label !== undefined) footerBefore = footer
 			if (initialized && label === previous) {
 				if (!enabled || pendingHistory(history)) settle()
 				return
@@ -869,7 +887,8 @@ export function createTranscriptPhaseMotion(node: HTMLElement, presence = false)
 			const fromOpacity = text && effects.size > 0 ? opacity(text) : 0.65
 			previous = label
 			if (presence && label === undefined) {
-				const height = eligible && !media?.matches ? node.getBoundingClientRect().height : 0
+				const height =
+					eligible && !media?.matches && !takenOver ? node.getBoundingClientRect().height : 0
 				const style = height > 0 ? view?.getComputedStyle(node) : undefined
 				const from = {
 					height: `${height}px`,
