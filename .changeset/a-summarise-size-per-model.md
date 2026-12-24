@@ -9,3 +9,6 @@ model only, not for delegated agents, and yields to `NAMZU_AUTO_COMPACT_WINDOW`,
 nothing is shortened before it. `/context`, the footer and `/autocompact` report the size in force,
 and `/autocompact` now leaves a size the environment or a managed file fixes as it is. With nothing
 picked, everything behaves as before.
+
+An older release run with `--strict-config` refuses a config that holds this key, as it does any
+setting it does not know. Upgrade such a run before a size is picked.
