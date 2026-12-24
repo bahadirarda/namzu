@@ -256,9 +256,21 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 		const options = await starts[0]!.promise
 		const status = await owner.runtime.liveInputStatus?.(id)
 		if (!status?.scopeId) throw new Error('No active scope')
-		const input = { scopeId: status.scopeId, inputId: 'first', prompt: 'Delivered text' }
+		const input = {
+			scopeId: status.scopeId,
+			inputId: 'first',
+			prompt: 'Delivered text',
+			pasted: [{ start: 10, end: 14 }],
+		}
 		await owner.runtime.liveInput?.(id, input)
-		expect(options.inboundMessages?.()).toMatchObject([{ role: 'user', content: 'Delivered text' }])
+		// What was pasted is still marked as pasted in a message added to a running reply.
+		expect(options.inboundMessages?.()).toMatchObject([
+			{
+				role: 'user',
+				content: 'Delivered text',
+				pasted: [{ start: 10, end: 14, nonce: expect.any(String) }],
+			},
+		])
 		expect(options.inboundMessages?.()).toEqual([])
 		await owner.runtime.liveInput?.(id, {
 			...input,
