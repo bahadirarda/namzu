@@ -9,3 +9,4 @@ export type {
 	AcpPermissionRequest,
 } from './permission.js'
 export { toAcpSessionUpdate, toAcpStopReason, toAcpTurnFailure } from './update.js'
+export { toolInputForDisplay } from './connector-call.js'
