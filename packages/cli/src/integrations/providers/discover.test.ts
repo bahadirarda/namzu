@@ -333,6 +333,31 @@ describe('discoverProviders — installed harness sessions', () => {
 		})
 	})
 
+	it('keeps a refused sign-in ahead for as long as its access token lasts', async () => {
+		const home = tmpHome()
+		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
+		writeFileSync(
+			claudeCredentialsPath(home, {}),
+			JSON.stringify({ claudeAiOauth: { accessToken: 'device-claude' } }),
+		)
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			writeStoredSubscriptionCredential(
+				{ accessToken: 'still-good', refreshToken: 'its-grant', expiresAt: Date.now() + 3_600_000 },
+				home,
+			)
+			noteDeadGrant('claude', 'its-grant', home)
+			const chosen = async () =>
+				findDetected(await discoverProviders({ ...HERMETIC, env: {}, home }), 'anthropic')
+
+			expect(await chosen()).toMatchObject({ apiKey: 'still-good', source: { kind: 'stored' } })
+			vi.setSystemTime(Date.now() + 3_600_000)
+			expect(await chosen()).toMatchObject({ apiKey: 'device-claude' })
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	it('admits an expired Claude file only when its rotating grant can refresh it', async () => {
 		const home = tmpHome()
 		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
