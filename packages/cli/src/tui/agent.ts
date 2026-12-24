@@ -2133,7 +2133,12 @@ export interface AgentSession {
 	readonly autoCompactReading?: (at?: {
 		readonly modelWindow?: number
 		readonly modelKey?: string
-	}) => AutoCompactReading & { readonly modelKey?: string; readonly percent?: number }
+	}) => AutoCompactReading & {
+		readonly modelKey?: string
+		readonly percent?: number
+		/** What the model may write in one reply, where its driver says. */
+		readonly maxOutputTokens?: number
+	}
 	/** `structured` when a pick for the model changes the strategy; undefined otherwise. */
 	readonly pickedStrategy?: () => 'structured' | undefined
 	/**
@@ -4501,6 +4506,8 @@ export async function createAgentSession(
 	) => {
 		const modelKey = at.modelKey ?? compactModelKey()
 		const percent = options.compaction?.autoCompactPercent
+		// The engine's trigger keeps this much room for the reply, so a meter has to as well.
+		const maxOutputTokens = providerForSession(scope.sessionId).capabilities?.maxOutputTokens
 		return {
 			...autoCompactChoice({
 				saved: options.compaction,
@@ -4512,6 +4519,7 @@ export async function createAgentSession(
 			}),
 			...(modelKey !== undefined ? { modelKey } : {}),
 			...(percent !== undefined ? { percent } : {}),
+			...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 		}
 	}
 	// One line naming the head and how many declared fallbacks are usable —

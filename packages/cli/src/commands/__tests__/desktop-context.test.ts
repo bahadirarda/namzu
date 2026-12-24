@@ -4,9 +4,14 @@ import { join } from 'node:path'
 import type { SessionEvent } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { gatherContext } from '../../integrations/sessions/context-gather.js'
 import { decideHeadlessTrust } from '../../permissions/headless-trust.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
-import { createContextTracker, readContextRequest } from '../desktop-context.js'
+import {
+	buildContextReport,
+	createContextTracker,
+	readContextRequest,
+} from '../desktop-context.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
 
 describe('the context request', () => {
@@ -22,6 +27,42 @@ describe('the context request', () => {
 			{ sessionId: 's', path: '/etc' },
 		])
 			expect(() => readContextRequest(bad)).toThrow('Invalid context request.')
+	})
+})
+
+describe('where summarising starts', () => {
+	const report = async (
+		used: number,
+		limits: Parameters<typeof buildContextReport>[0]['limits'],
+	) =>
+		buildContextReport({
+			sessionId: 's',
+			detail: 'summary',
+			figures: { tokens: used, windowTokens: 400_000, measuredBy: 'provider', version: 0 },
+			limits,
+			gathering: await gatherContext({
+				context: { tokens: used, windowTokens: 400_000, measured: true },
+				autoCompact: true,
+				tools: [],
+				messages: [],
+				instructionFiles: [],
+				mcpInstructions: [],
+				skills: [],
+				agents: [],
+				displayPath: (path) => path,
+				readText: async () => '',
+			}),
+		})
+
+	it('keeps only the room a model with a small reply limit needs', async () => {
+		const got = await report(100_000, { enabled: true, maxOutputTokens: 3_000 })
+		expect(got.autoCompact).toMatchObject({ bufferTokens: 16_000, thresholdTokens: 384_000 })
+	})
+
+	it('counts what is free from the whole conversation when the reserve is smaller', async () => {
+		const got = await report(390_000, { enabled: true, percent: 100 })
+		expect(got.categories.find((row) => row.id === 'messages')?.tokens).toBe(390_000)
+		expect(got.categories.find((row) => row.id === 'free')?.tokens).toBe(10_000)
 	})
 })
 

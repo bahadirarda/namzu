@@ -3638,6 +3638,9 @@ export function createCliAcpRuntime(
 			enabled: reading.enabled,
 			...(reading.percent !== undefined ? { percent: reading.percent } : {}),
 			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+			...(reading.maxOutputTokens !== undefined
+				? { maxOutputTokens: reading.maxOutputTokens }
+				: {}),
 		}
 		const offered =
 			reading.offered &&

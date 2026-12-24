@@ -59,6 +59,8 @@ export interface ContextLimits {
 	readonly percent?: number
 	/** The size in force; absent for the model's own window. */
 	readonly sizeTokens?: number
+	/** What the model may write in one reply, where an engine knows it. */
+	readonly maxOutputTokens?: number
 }
 
 /** The pick the panel offers for the conversation's model. */
@@ -87,7 +89,7 @@ function summaryThreshold(
 		resolveTriggerThreshold(
 			limits.percent === undefined ? undefined : limits.percent / 100,
 			modelWindow,
-			undefined,
+			limits.maxOutputTokens,
 			limits.sizeTokens,
 		) * modelWindow,
 	)
@@ -284,11 +286,21 @@ export function buildContextReport(input: {
 	// Off, the breakdown keeps its small reserve for a summary asked for by hand.
 	const bufferTokens =
 		threshold === undefined ? breakdown.bufferTokens : Math.max(0, windowTokens - threshold)
-	const used = breakdown.categories.reduce(
-		(sum, row) => sum + (row.kind === 'used' ? row.tokens : 0),
+	const others = breakdown.categories.reduce(
+		(sum, row) => sum + (row.kind === 'used' && row.id !== 'messages' ? row.tokens : 0),
 		0,
 	)
-	const free = Math.max(0, windowTokens - used - bufferTokens)
+	// The breakdown held the messages under its own reserve. Where less is in force, they get that
+	// room back, or what is left would read as free while it is full.
+	const clipped = breakdown.categories.find((row) => row.id === 'messages')?.tokens ?? 0
+	const messages = Math.max(
+		clipped,
+		Math.min(
+			breakdown.totalTokens - others,
+			modelWindow - others - Math.min(bufferTokens, breakdown.bufferTokens),
+		),
+	)
+	const free = Math.max(0, windowTokens - others - messages - bufferTokens)
 	const windowSource = windowTokens < modelWindow ? 'config' : figures.windowSource
 	const lists: ContextReportList | undefined =
 		input.detail === 'full'
@@ -347,7 +359,15 @@ export function buildContextReport(input: {
 			.map(({ id, name, tokens, kind }) => ({
 				id,
 				name,
-				tokens: Math.round(kind === 'buffer' ? bufferTokens : kind === 'free' ? free : tokens),
+				tokens: Math.round(
+					kind === 'buffer'
+						? bufferTokens
+						: kind === 'free'
+							? free
+							: id === 'messages'
+								? messages
+								: tokens,
+				),
 				kind,
 			})),
 		...(lists ? { lists } : {}),
