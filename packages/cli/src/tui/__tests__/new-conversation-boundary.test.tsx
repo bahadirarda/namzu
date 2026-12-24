@@ -381,6 +381,16 @@ it('does not admit an old turn to session.send after an interrupt and /clear cro
 		() => harness.frames.join('\n').includes('Interrupted'),
 		'the interrupt did not free the held turn',
 	)
+	// Nothing of it was sent, so the stopped message is back in the box.
+	await until(
+		() => (harness.lastFrame() ?? '').includes('❯ HELD_BEFORE_PROVIDER'),
+		'the stopped message did not come back to the box',
+	)
+	harness.stdin.write('\u0015')
+	await until(
+		() => (harness.lastFrame() ?? '').includes('Type a message'),
+		'the box was not emptied',
+	)
 	await submit(harness, '/clear')
 	await until(
 		() =>
