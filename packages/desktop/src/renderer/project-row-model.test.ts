@@ -147,23 +147,21 @@ describe('what a project says about its conversations', () => {
 			{ a: running, b: waiting() },
 			new Set(['c']),
 		)
-		expect(result).toMatchObject({ kind: 'waiting', count: 1, text: 'Waiting' })
+		expect(result).toMatchObject({ kind: 'waiting', count: 1 })
 		expect(result?.label).toBe('A conversation is waiting for you')
 	})
-	it('counts approvals and questions together and puts the count on the badge', () => {
+	it('counts approvals and questions together and says the count in the label', () => {
 		const result = projectAttention(
 			[view('a'), view('b')],
 			{ a: waiting(), b: waiting('ask_user_question') },
 			undefined,
 		)
-		expect(result).toMatchObject({ kind: 'waiting', count: 2, text: '2 waiting' })
+		expect(result).toMatchObject({ kind: 'waiting', count: 2 })
 		expect(result?.label).toBe('2 conversations are waiting for you')
 	})
 	it('falls back to running, then a new reply', () => {
-		expect(projectAttention([view('a')], { a: running }, undefined)?.text).toBe('Running')
-		expect(projectAttention([view('a'), view('b')], {}, new Set(['a', 'b']))?.text).toBe(
-			'2 new replies',
-		)
+		expect(projectAttention([view('a')], { a: running }, undefined)?.kind).toBe('running')
+		expect(projectAttention([view('a'), view('b')], {}, new Set(['a', 'b']))?.count).toBe(2)
 	})
 	it('shows nothing once the marks are turned off, like the rows', () => {
 		expect(projectAttention([view('a')], { a: waiting() }, undefined, false)).toBeUndefined()
