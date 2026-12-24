@@ -160,3 +160,22 @@ describe('the context reader', () => {
 		expect(reads.at(-1)).toEqual({ loading: false, report: report({ totalTokens: 200 }) })
 	})
 })
+
+it('keeps the lists of a full answer that a quicker short one passed', async () => {
+	const lists = { mcpTools: [], deferredTools: [], skills: [], agents: [], memoryFiles: [] }
+	for (const fullFirst of [true, false]) {
+		const { reader, answers, reads, timers } = setup()
+		reader.open()
+		reader.usageChanged()
+		timers[0]?.run()
+		const full = () => answers[0]?.(report({ detail: 'full', totalTokens: 1, lists }))
+		const short = () => answers[1]?.(report({ totalTokens: 2 }))
+		if (fullFirst) full()
+		else short()
+		await flush()
+		if (fullFirst) short()
+		else full()
+		await flush()
+		expect(reads.at(-1)?.report).toMatchObject({ totalTokens: 2, lists })
+	}
+})

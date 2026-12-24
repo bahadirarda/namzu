@@ -53,6 +53,16 @@ export class ContextReader {
 		this.latest++
 		this.set({ loading: false, report: this.withLists(report) })
 	}
+	/**
+	 * An answer a newer request has passed: its figures are old, and its lists are still the only
+	 * ones asked for.
+	 */
+	private listsOf(late: ContextReport): void {
+		if (!late.lists || this.lists) return
+		this.lists = late.lists
+		const { report } = this.current
+		if (report) this.set({ ...this.current, report: this.withLists(report) })
+	}
 	/** A short answer keeps the lists of the last full one. */
 	private withLists(report: ContextReport): ContextReport {
 		if (report.lists) this.lists = report.lists
@@ -63,7 +73,11 @@ export class ContextReader {
 		this.set({ ...this.current, loading: true })
 		this.options.ask(detail).then(
 			(report) => {
-				if (this.latest !== mine || !this.isOpen) return
+				if (!this.isOpen) return
+				if (this.latest !== mine) {
+					if (report) this.listsOf(report)
+					return
+				}
 				if (!report) {
 					this.set({ loading: false, empty: true })
 					return
