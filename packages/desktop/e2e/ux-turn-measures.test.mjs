@@ -386,7 +386,10 @@ flow(
 		await newConversation(w);
 		await send(w, "withplan please");
 		await expect(w.page.locator(".plan-box")).toBeVisible({ timeout: T });
-		await expect(w.page.locator(".live-mark")).toBeVisible({ timeout: T });
+		// A turn whose only steps are the plan has no line of its own to fold: the one status row stands under the box.
+		await expect(w.page.locator(".working:not(.transcript-status-only)")).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".live-mark")).toHaveCount(0);
+		await expect(w.page.locator(".activity-trigger")).toHaveCount(0);
 		await settled(w);
 		m = await measure(w);
 		assert.equal(m.planStyle.insideFold, false, "the box is not inside the fold");
@@ -395,7 +398,8 @@ flow(
 		near(m.planBox.w, m.column.w, "as wide as the column");
 		assert.deepEqual([m.planStyle.pad, m.planStyle.padx, m.planStyle.radius, m.planStyle.border], ["16px", "16px", "12px", "1px"]);
 		assert.equal(m.planStyle.bg, m.planStyle.page, "the page's own fill");
-		near(m.trigger.y - m.planBox.bottom, 20, "the working row is 20 under the box");
+		near(m.working.h, 28, "the working row is 28 high");
+		near(m.working.y - m.planBox.bottom, 20, "the working row is 20 under the box");
 		assert.equal(m.planRows.length, 2);
 		near(m.planRows[1].y - m.planRows[0].y, 28, "rows are on a 28 pitch");
 		for (const row of m.planRows) {
