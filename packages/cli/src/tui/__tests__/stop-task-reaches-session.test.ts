@@ -18,6 +18,7 @@ import {
 	PROVIDER_REGISTRY,
 	type Preferences,
 } from '../../integrations/providers/index.js'
+import { STOP_WORK_GUIDANCE } from '../../integrations/subagents/stop-guidance.js'
 import { type AgentSessionOptions, type SendOptions, createAgentSession } from '../agent.js'
 
 interface Request {
@@ -134,7 +135,7 @@ afterEach(() => {
 })
 
 describe('stop_task in the request the model gets', () => {
-	it('is loaded on a default turn, cancel_agent is gone, and the system prompt carries the guidance', async () => {
+	it('is loaded on a default turn, cancel_agent is gone, and it carries the guidance itself', async () => {
 		provider(async () => chunkResponse('Done.'))
 		const session = await open()
 		try {
@@ -150,9 +151,12 @@ describe('stop_task in the request the model gets', () => {
 		const system = JSON.stringify(
 			(requests[0] as Request).messages.filter((m) => m.role === 'system'),
 		)
-		expect(system).toContain(
-			'Background work you started is yours to end: stop it (with `stop_task`, where offered) when the person changed course, a result in hand already answers the question, or an earlier stage failed; never because it is only slow. Say in one sentence what you stopped and why.',
+		// The guidance arrives with the tool it is about, and the system prompt does not say it again.
+		const stopTask = (requests[0] as Request).tools?.find(
+			(tool) => tool.function.name === 'stop_task',
 		)
+		expect(stopTask?.function.description).toContain(STOP_WORK_GUIDANCE)
+		expect(system).not.toContain('Background work you started')
 	})
 
 	it('is loaded on a hypermode turn beside workflow, with the reminder that more agents are not a goal', async () => {

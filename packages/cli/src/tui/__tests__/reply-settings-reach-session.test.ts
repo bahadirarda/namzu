@@ -147,7 +147,7 @@ describe('workflow.enabled', () => {
 
 describe('closingSummary', () => {
 	const RULE =
-		'- When you changed something, close with what changed, what was verified and what is left. For a question the reply is the answer.'
+		'- Close finished work in one or two sentences: what changed, what you could not check and what comes next.'
 
 	it("keeps today's prompt whole when absent and when true", async () => {
 		const absent = await sendWith('go')
@@ -162,19 +162,22 @@ describe('closingSummary', () => {
 		const on = await sendWith('go')
 		queryCalls.length = 0
 		const off = await sendWith('go', {}, { closingSummary: false })
-		expect(off.systemPrompt).not.toContain('close with what changed')
+		expect(off.systemPrompt).not.toContain('Close finished work')
 		expect(off.systemPrompt).toBe((on.systemPrompt as string).replace(`\n${RULE}`, ''))
 	})
 })
 
 describe('a plain question', () => {
-	it('reaches the model with the talking block once, ahead of the working rules', async () => {
+	it('reaches the model with one set of reply rules, right after the working rules', async () => {
 		const asked = await sendWith('What can you do?')
 		const prompt = asked.systemPrompt as string
-		expect(prompt.split(NAMZU_TALKING_DOCTRINE)).toHaveLength(2)
-		expect(prompt.indexOf(NAMZU_TALKING_DOCTRINE)).toBeLessThan(
-			prompt.indexOf(NAMZU_WORKING_DOCTRINE),
+		expect(prompt.split(PLAIN_REPLY_GUIDANCE)).toHaveLength(2)
+		expect(prompt.indexOf(NAMZU_WORKING_DOCTRINE)).toBeGreaterThanOrEqual(0)
+		expect(prompt.indexOf(NAMZU_WORKING_DOCTRINE)).toBeLessThan(
+			prompt.indexOf(PLAIN_REPLY_GUIDANCE),
 		)
+		// The kernel's own talking block is not said a second time beside them.
+		expect(prompt).not.toContain(NAMZU_TALKING_DOCTRINE)
 	})
 })
 
@@ -186,18 +189,14 @@ describe('outputStyle and attribution', () => {
 		expect(empty.systemPrompt).toBe(absent.systemPrompt)
 	})
 
-	it('add one note each, right under the working rules and the plain-reply paragraph, and nothing else changes', async () => {
+	it('say the reply style in a note and the attribution in the prompt, and change nothing else', async () => {
 		const absent = await sendWith('go')
 		queryCalls.length = 0
 		const style = await sendWith('go', {}, { outputStyle: 'short, plain sentences' })
-		const note =
-			'### Reply style\nThe person asked for replies to read this way: short, plain sentences\nFollow it for wording and layout. It never overrides the working rules above or what the person asks for in a message.'
-		expect(style.systemPrompt).toBe(
-			(absent.systemPrompt as string).replace(
-				`${NAMZU_WORKING_DOCTRINE}\n\n${PLAIN_REPLY_GUIDANCE}`,
-				`${NAMZU_WORKING_DOCTRINE}\n\n${PLAIN_REPLY_GUIDANCE}\n\n${note}`,
-			),
-		)
+		// A note in the conversation, so that changing the style leaves the system prompt alone.
+		expect(style.systemPrompt).toBe(absent.systemPrompt)
+		const notes = await style.reminders?.({ messages: [createUserMessage('go')] } as never)
+		expect(notes?.join('\n')).toContain('short, plain sentences')
 		queryCalls.length = 0
 		const attributed = await sendWith('go', {}, { attribution: 'Signed-off-by: A Person' })
 		expect(attributed.systemPrompt).toContain(

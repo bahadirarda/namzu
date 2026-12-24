@@ -45,12 +45,13 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			resumeCalls.push(params)
 			await duringResume?.(params)
 			const listener = params.listener as ((event: SessionEvent) => void) | undefined
-			listener?.({
+			// The kernel waits for its listener between two events, so the stand-in does too.
+			await listener?.({
 				type: 'text_delta',
 				turnId: '3b0329bb-f60a-48dc-9552-1b386c52cfe8',
 				text: 'picked up ',
 			} as unknown as SessionEvent)
-			listener?.({
+			await listener?.({
 				type: 'text_delta',
 				turnId: '3b0329bb-f60a-48dc-9552-1b386c52cfe8',
 				text: 'where it left off',
@@ -187,12 +188,14 @@ describe('resuming this session’s own paused turn', () => {
 				messages,
 			})) ?? []
 
-		// The first resume of a conversation that was never told: one strict notice.
+		// The first resume of a conversation that was never told: one strict notice, beside what
+		// every new reply is told.
 		const history: Message[] = [createUserMessage('go')]
 		const first = await ask(resumeCalls[0] as Record<string, unknown>, history)
-		expect(first).toHaveLength(1)
-		expect(first[0]).toContain('The strict permission mode is on.')
-		expect(first[0]).toContain('refused without asking anyone')
+		const notices = first.filter((text) => text.includes('permission mode is on'))
+		expect(notices).toHaveLength(1)
+		expect(notices[0]).toContain('The strict permission mode is on.')
+		expect(notices[0]).toContain('refused without asking anyone')
 		for (const text of first) history.push(createRuntimeContextMessage(text, 'reminder'))
 
 		// The kernel keeps what it was told in the history, so the next resume reads it.
@@ -257,12 +260,26 @@ describe('resuming this session’s own paused turn', () => {
 		expect(call.checkpointStore.constructor.name).toBe('DiskSessionCheckpointStore')
 	})
 
-	describe('the system prompt the resumed turn is given', () => {
+	describe('what the resumed turn is told', () => {
+		const PLAN = 'Read and search, and change nothing'
+
 		const resumeAndRead = async (
 			open: Parameters<typeof openSession>[0],
 			params: Record<string, unknown> = {},
 		) => {
-			const { session } = await openSession(open)
+			const { session, scope } = await openSession(open)
+			let notes = ''
+			// Inside the resume, while the turn it builds is still open.
+			duringResume = async (call) => {
+				const source = call.reminders as (c: unknown) => Promise<readonly string[] | undefined>
+				const said = await source({
+					sessionId: scope.sessionId,
+					turnId: '3b0329bb-f60a-48dc-9552-1b386c52cfe8',
+					iteration: 1,
+					messages: [createUserMessage('go')],
+				})
+				notes = (said ?? []).join('\n')
+			}
 			try {
 				for await (const event of session.resumePaused({
 					turnId: '3b0329bb-f60a-48dc-9552-1b386c52cfe8',
@@ -274,32 +291,37 @@ describe('resuming this session’s own paused turn', () => {
 			} finally {
 				await session.close()
 			}
-			return String((resumeCalls[0] as { systemPrompt?: string }).systemPrompt ?? '')
+			const prompt = String((resumeCalls[0] as { systemPrompt?: string }).systemPrompt ?? '')
+			return { prompt, notes }
 		}
 
-		it('carries the plan-mode instructions when the session starts in plan mode', async () => {
-			const text = await resumeAndRead({ permissionMode: 'plan' })
-			expect(text).toContain(NAMZU_PLAN_MODE_DOCTRINE)
+		// A note in the conversation says it, so a resume starts from the same system prompt.
+		it('says plan mode in a note when the session starts in plan mode', async () => {
+			const { prompt, notes } = await resumeAndRead({ permissionMode: 'plan' })
+			expect(notes).toContain(PLAN)
+			expect(prompt).not.toContain(NAMZU_PLAN_MODE_DOCTRINE)
 		})
 
-		it('carries them when the caller hands the resume plan mode', async () => {
-			const text = await resumeAndRead({}, { permissionMode: 'plan' })
-			expect(text).toContain(NAMZU_PLAN_MODE_DOCTRINE)
+		it('says it when the caller hands the resume plan mode', async () => {
+			const { prompt, notes } = await resumeAndRead({}, { permissionMode: 'plan' })
+			expect(notes).toContain(PLAN)
+			expect(prompt).not.toContain(NAMZU_PLAN_MODE_DOCTRINE)
 		})
 
-		it('has none outside plan mode', async () => {
-			const text = await resumeAndRead({ permissionMode: 'auto' })
-			expect(text).not.toContain(NAMZU_PLAN_MODE_DOCTRINE)
+		it('says nothing of it outside plan mode', async () => {
+			const { prompt, notes } = await resumeAndRead({ permissionMode: 'auto' })
+			expect(notes).not.toContain(PLAN)
+			expect(prompt).not.toContain(NAMZU_PLAN_MODE_DOCTRINE)
 		})
 
 		it('keeps the skills and the note the caller hands it', async () => {
-			const text = await resumeAndRead(
+			const { prompt } = await resumeAndRead(
 				{},
 				{ extraSystem: 'ACTIVE SKILL TEXT', systemNote: 'WHY NOW' },
 			)
-			expect(text).toContain('ACTIVE SKILL TEXT')
-			expect(text).toContain('WHY NOW')
-			expect(text.indexOf('ACTIVE SKILL TEXT')).toBeLessThan(text.indexOf('WHY NOW'))
+			expect(prompt).toContain('ACTIVE SKILL TEXT')
+			expect(prompt).toContain('WHY NOW')
+			expect(prompt.indexOf('ACTIVE SKILL TEXT')).toBeLessThan(prompt.indexOf('WHY NOW'))
 		})
 	})
 
