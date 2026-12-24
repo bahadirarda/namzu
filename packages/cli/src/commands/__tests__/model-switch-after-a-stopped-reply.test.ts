@@ -97,6 +97,8 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true })
 })
 
+let relaunch: () => Promise<Wire>
+
 async function start() {
 	dir = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-model-switch-')))
 	const home = join(dir, 'home')
@@ -121,24 +123,28 @@ async function start() {
 	for (const [key, value] of Object.entries(process.env))
 		if (value !== undefined && !/^(WSL_|ANTHROPIC_|OPENAI_|OPENCODE_|NAMZU_)/.test(key))
 			env[key] = value
-	const child = spawn(process.execPath, [BIN, 'acp', '--desktop'], {
-		cwd: project,
-		stdio: ['pipe', 'pipe', 'pipe'],
-		env: {
-			...env,
-			HOME: join(dir, 'os-home'),
-			USERPROFILE: join(dir, 'os-home'),
-			NAMZU_HOME: home,
-			NAMZU_MODEL_CATALOGUE_REFRESH: '0',
-			ANTHROPIC_API_KEY: 'not-a-secret-anthropic',
-			ANTHROPIC_BASE_URL: messagesWire.url,
-			OPENAI_API_KEY: 'not-a-secret-openai',
-			OPENAI_BASE_URL: `${chatWire.url}/v1`,
-		},
-	})
-	wire = new Wire(child)
-	await wire.request('initialize', { protocolVersion: 1, capabilities: ['permission'] })
-	return { wire, project }
+	const childEnv = {
+		...env,
+		HOME: join(dir, 'os-home'),
+		USERPROFILE: join(dir, 'os-home'),
+		NAMZU_HOME: home,
+		NAMZU_MODEL_CATALOGUE_REFRESH: '0',
+		ANTHROPIC_API_KEY: 'not-a-secret-anthropic',
+		ANTHROPIC_BASE_URL: messagesWire.url,
+		OPENAI_API_KEY: 'not-a-secret-openai',
+		OPENAI_BASE_URL: `${chatWire.url}/v1`,
+	}
+	relaunch = async () => {
+		const child = spawn(process.execPath, [BIN, 'acp', '--desktop'], {
+			cwd: project,
+			stdio: ['pipe', 'pipe', 'pipe'],
+			env: childEnv,
+		})
+		wire = new Wire(child)
+		await wire.request('initialize', { protocolVersion: 1, capabilities: ['permission'] })
+		return wire
+	}
+	return { wire: await relaunch(), project }
 }
 
 const lastText = (request: Record<string, any>): string => {
@@ -232,6 +238,36 @@ describe.skipIf(!existsSync(BIN) || process.platform === 'win32')(
 			expect(sent.model).toBe('gpt-6-luna')
 			// The person's first message carries the line saying when it was sent.
 			expect(lastText(sent)).toMatch(/^\[Sent at \d\d:\d\d, UTC[+-]\d\d:\d\d[^\]]*\]\nhello there$/)
+		}, 60_000)
+
+		it('tries a reply again as it was sent after the engine restarted while it was stopped', async () => {
+			const { wire: first, project } = await start()
+			const { sessionId } = await first.request('session/new', { cwd: project })
+			await first.request('session/prompt', {
+				sessionId,
+				prompt: 'hello there',
+				options: { permissionMode: 'prompt' },
+			})
+			const { retry } = await first.request('namzu/sessions/retry-status', { sessionId })
+			expect(retry).toMatchObject({ original: { provider: 'anthropic' } })
+			const exited = new Promise((resolve) => first.child.once('exit', resolve))
+			first.child.stdin.end()
+			await exited
+
+			const second = await relaunch()
+			await second.request('session/load', { sessionId, cwd: project })
+			// Without what the reply was sent with, the person would be asked for the settings again.
+			expect(await second.request('namzu/sessions/retry-status', { sessionId })).toMatchObject({
+				retry: { turnId: retry?.turnId, checkpointId: retry?.checkpointId },
+			})
+			// The service answers again.
+			if (messagesWire) messagesWire.script = [{ text: 'Back again.' }]
+			const repeated = await second.request('namzu/sessions/retry', {
+				sessionId,
+				turnId: retry?.turnId,
+				checkpointId: retry?.checkpointId,
+			})
+			expect(repeated.stopReason).toBe('end_turn')
 		}, 60_000)
 	},
 )
