@@ -678,6 +678,31 @@ describe('the tabs of the pane, as the person works them', () => {
 		return pane
 	}
 
+	it('steps, chooses, moves, closes the others and opens a closed one again', () => {
+		const pane = three()
+		const key = (chord: Parameters<typeof pane.host.handle>[1] & { kind: 'key' }) =>
+			pane.host.handle('a', chord)
+		key({ kind: 'key', chord: { do: 'next' } })
+		expect(active(pane)).toBe(0)
+		key({ kind: 'key', chord: { do: 'previous' } })
+		expect(active(pane)).toBe(2)
+		key({ kind: 'key', chord: { do: 'select', number: 2 } })
+		expect(active(pane)).toBe(1)
+		key({ kind: 'key', chord: { do: 'move-left' } })
+		expect(active(pane)).toBe(0)
+		expect(addresses(pane)[0]).toContain('localhost:2')
+		const first = pane.host.handle('a', { kind: 'state' }).tabs[0]?.id ?? ''
+		pane.host.handle('a', { kind: 'move', tabId: first, to: 2 })
+		expect(addresses(pane)[2]).toContain('localhost:2')
+		pane.host.handle('a', { kind: 'close-others', tabId: first })
+		expect(addresses(pane)).toHaveLength(1)
+		key({ kind: 'key', chord: { do: 'reopen' } })
+		key({ kind: 'key', chord: { do: 'reopen' } })
+		expect(addresses(pane)).toHaveLength(3)
+		key({ kind: 'key', chord: { do: 'close' } })
+		expect(addresses(pane)).toHaveLength(2)
+	})
+
 	it('takes the browser keys from the person’s page and leaves every key to a tab Namzu holds', () => {
 		const pane = three()
 		pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })

@@ -84,6 +84,8 @@ const MAX_TABS = MAX_BROWSER_TABS
 const MAX_CLOSED_TABS = 10
 /** How many files' lines the pane keeps; the oldest finished one goes first. */
 const MAX_DOWNLOADS = 5
+/** The largest page picture that is kept, in bytes. */
+const MAX_ICON_BYTES = 128 * 1024
 const CANNOT_SAVE_PICTURE = 'Couldn’t save the screenshot. Try again.'
 /** How long an agent's tab still reads as working after its last call, so a run of calls shows as one. */
 export const WORKING_LINGER_MS = 600
@@ -118,6 +120,8 @@ interface Tab {
 	find?: { text: string; count: number; at: number }
 	/** Why there is no page: the pane draws this and keeps the view off the screen. */
 	error?: BrowserPageError
+	/** The page's picture as a `data:` address, and the origin it was taken from. */
+	icon?: { data: string; origin: string }
 	/** Opened by a page for an address that has not shown a page yet, as a link to a file does. */
 	awaitsPage?: boolean
 }
@@ -176,6 +180,35 @@ function agentHolds(tab: Tab): boolean {
 
 function isWeb(url: string): boolean {
 	return url.startsWith('http://') || url.startsWith('https://')
+}
+
+function originOf(url: string): string {
+	try {
+		return new URL(url).origin
+	} catch {
+		return ''
+	}
+}
+
+/** The picture of a page from the addresses it offers, read with no cookie of the tab's. */
+async function pageIcon(
+	contents: WebContents,
+	urls: readonly string[],
+): Promise<string | undefined> {
+	const url = urls.find((candidate) => isWeb(candidate) || candidate.startsWith('data:image/'))
+	if (!url) return undefined
+	if (url.startsWith('data:')) return url.length <= MAX_ICON_BYTES ? url : undefined
+	try {
+		const answer = await contents.session.fetch(url, { credentials: 'omit' })
+		const type = answer.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
+		if (!answer.ok || !type.startsWith('image/')) return undefined
+		if (Number(answer.headers.get('content-length') ?? 0) > MAX_ICON_BYTES) return undefined
+		const bytes = Buffer.from(await answer.arrayBuffer())
+		if (!bytes.length || bytes.length > MAX_ICON_BYTES) return undefined
+		return `data:${type};base64,${bytes.toString('base64')}`
+	} catch {
+		return undefined
+	}
 }
 
 /** A page's zoom in percent, when it is not the usual one. The engine keeps it over a reload. */
@@ -651,6 +684,7 @@ export class BrowserPaneHost {
 					...(tab.device ? { device: tab.device } : {}),
 					...(tab.find ? { found: { ...tab.find } } : {}),
 					...(tab.error ? { error: { ...tab.error } } : {}),
+					...(tab.icon ? { favicon: tab.icon.data } : {}),
 					...(tab.owner === 'agent'
 						? { control: tab.control, ...(tab.working ? { working: true } : {}) }
 						: {}),
@@ -724,6 +758,16 @@ export class BrowserPaneHost {
 			if (agentHolds(tab) || this.attached?.tab !== tab) return
 			this.pageMenu(sessionId, tab, params)
 		})
+		let icons = 0
+		contents.on('page-favicon-updated', (_event, urls) => {
+			const asked = ++icons
+			const origin = originOf(contents.getURL())
+			void pageIcon(contents, urls).then((data) => {
+				if (asked !== icons || !data || contents.isDestroyed()) return
+				tab.icon = { data, origin }
+				changed()
+			})
+		})
 		const save = () => {
 			const browser = this.browsers.get(sessionId)
 			if (tab.owner === 'person' && browser?.tabs.includes(tab)) this.saveTabs(sessionId, browser)
@@ -761,6 +805,7 @@ export class BrowserPaneHost {
 			if (tab.restored?.url !== contents.getURL()) tab.title = ''
 			tab.restored = undefined
 			tab.awaitsPage = false
+			if (tab.icon && tab.icon.origin !== originOf(contents.getURL())) tab.icon = undefined
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
 			this.emulate(tab)
 			if (tab.error) {
@@ -1695,6 +1740,16 @@ export class BrowserPaneHost {
 			}
 			case 'close':
 				this.closeByPerson(sessionId, request.tabId)
+				break
+			case 'close-others': {
+				const kept = browser.tabs.find((tab) => tab.id === request.tabId)
+				if (!kept) break
+				this.choose(sessionId, kept)
+				for (const tab of [...browser.tabs]) if (tab !== kept) this.closeByPerson(sessionId, tab.id)
+				break
+			}
+			case 'move':
+				this.move(sessionId, request.tabId, request.to)
 				break
 			case 'key':
 				this.runChord(sessionId, request.chord)

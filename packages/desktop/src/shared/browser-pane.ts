@@ -120,6 +120,8 @@ export interface BrowserTabView {
 	found?: { text: string; count: number; at: number }
 	/** Set while the tab has no page to show; gone as soon as one loads. */
 	error?: BrowserPageError
+	/** The page's own picture, as a `data:` address. */
+	favicon?: string
 }
 
 export interface BrowserPaneState {
@@ -170,6 +172,9 @@ export type BrowserPaneRequest =
 	| { kind: 'key'; chord: BrowserChord }
 	/** Open the tab the person closed last again. */
 	| { kind: 'reopen' }
+	/** Put a tab at another place in the strip. */
+	| { kind: 'move'; tabId: string; to: number }
+	| { kind: 'close-others'; tabId: string }
 	/** Open a tab's web page in the computer's own browser. */
 	| { kind: 'open-outside'; tabId: string }
 	| { kind: 'copy-link' }
@@ -238,12 +243,17 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'takeover':
 		case 'handback':
 		case 'close':
+		case 'close-others':
 		case 'open-outside':
 			return { kind: request.kind, tabId: text(request.tabId, 100) }
 		case 'reload':
 			return request.hard === true ? { kind: 'reload', hard: true } : { kind: 'reload' }
 		case 'key':
 			return { kind: 'key', chord: readChord(request.chord) }
+		case 'move': {
+			if (!Number.isInteger(request.to)) throw new Error('Invalid browser request.')
+			return { kind: 'move', tabId: text(request.tabId, 100), to: request.to as number }
+		}
 		case 'download': {
 			const { action } = request
 			if (action !== 'stop' && action !== 'show' && action !== 'remove')

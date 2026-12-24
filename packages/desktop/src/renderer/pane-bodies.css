@@ -231,6 +231,12 @@
 	background: var(--muted-foreground);
 }
 
+.browser-favicon {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	object-fit: contain;
+}
 .browser-downloads {
 	flex: none;
 	margin: 0;

@@ -1,9 +1,20 @@
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { ContextMenu } from '@base-ui/react/context-menu'
+import { Menu } from '@base-ui/react/menu'
+import {
+	type CSSProperties,
+	type DragEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
 import type {
 	BrowserDownload,
 	BrowserPageError,
 	BrowserPaneRequest,
 	BrowserPaneState,
+	BrowserTabView,
 } from '../shared/browser-pane.js'
 import { formatSize } from '../shared/format-size.js'
 import type { DesktopApi } from '../shared/protocol.js'
@@ -12,7 +23,9 @@ import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
 import { ArrowLeftIcon, ArrowRightIcon, GlobeIcon, PlusIcon, RefreshIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 import './file-panel/file-panel.css'
+import './conversation-actions-menu.css'
 import './pane-bodies.css'
 
 export interface PaneTabItem {
@@ -25,6 +38,9 @@ export interface PaneTabItem {
 	fixed?: boolean
 }
 
+/** A tab of this strip being dragged to another place in it. */
+const PANE_TAB_DRAG = 'application/x-namzu-pane-tab'
+
 /** The tabs in a pane's header: a name button and a close button beside it, never inside it. */
 export function PaneTabs({
 	label,
@@ -34,6 +50,8 @@ export function PaneTabs({
 	onClose,
 	onNew,
 	newLabel,
+	menu,
+	onMove,
 }: {
 	label: string
 	tabs: readonly PaneTabItem[]
@@ -42,6 +60,10 @@ export function PaneTabs({
 	onClose?: (id: string) => void
 	onNew?: () => void
 	newLabel?: string
+	/** The entries of a tab's menu on right click. */
+	menu?: (id: string) => ReactNode
+	/** A tab was dragged onto another: put it at that place. */
+	onMove?: (id: string, to: number) => void
 }) {
 	const scroller = useRef<HTMLDivElement>(null)
 	const shown = useRef(active)
@@ -81,9 +103,31 @@ export function PaneTabs({
 			{/* biome-ignore lint/a11y/useSemanticElements: a tab list has no native element. */}
 			<div className="panel-tab-list" role="tablist" aria-label={label}>
 				<div ref={scroller} className="panel-tab-scroll">
-					{tabs.map((tab) => {
+					{tabs.map((tab, index) => {
 						const selected = tab.id === active
-						return (
+						const movable = onMove && !tab.fixed
+						const drag = movable
+							? {
+									draggable: true,
+									onDragStart: (event: DragEvent) => {
+										event.dataTransfer.setData(PANE_TAB_DRAG, tab.id)
+										event.dataTransfer.effectAllowed = 'move'
+									},
+									onDragOver: (event: DragEvent) => {
+										if (!event.dataTransfer.types.includes(PANE_TAB_DRAG)) return
+										event.preventDefault()
+										event.dataTransfer.dropEffect = 'move'
+									},
+									onDrop: (event: DragEvent) => {
+										const id = event.dataTransfer.getData(PANE_TAB_DRAG)
+										if (!id) return
+										event.preventDefault()
+										event.stopPropagation()
+										if (id !== tab.id) onMove(id, index)
+									},
+								}
+							: {}
+						const shell = (
 							<div
 								key={tab.id}
 								className="panel-tab"
@@ -91,6 +135,7 @@ export function PaneTabs({
 								data-kind="file"
 								data-active={selected || undefined}
 								title={tab.title}
+								{...drag}
 							>
 								<button
 									type="button"
@@ -117,6 +162,27 @@ export function PaneTabs({
 									</button>
 								)}
 							</div>
+						)
+						if (!menu || tab.fixed) return shell
+						return (
+							<ContextMenu.Root key={tab.id}>
+								<ContextMenu.Trigger render={shell} />
+								<ContextMenu.Portal>
+									<ContextMenu.Positioner
+										collisionPadding={FLOATING_PADDING}
+										className="conversation-actions-positioner"
+										sideOffset={2}
+									>
+										<ContextMenu.Popup
+											className="conversation-actions-popup"
+											aria-label={tab.label}
+											data-browser-keys
+										>
+											{menu(tab.id)}
+										</ContextMenu.Popup>
+									</ContextMenu.Positioner>
+								</ContextMenu.Portal>
+							</ContextMenu.Root>
 						)
 					})}
 				</div>
@@ -253,6 +319,38 @@ function PageError({
 	)
 }
 
+/** The picture of a page in its tab: the page's own, or the globe while it has none. */
+function SiteIcon({ favicon }: { favicon: string | undefined }) {
+	return favicon ? (
+		<img className="browser-favicon" src={favicon} alt="" draggable={false} />
+	) : (
+		<GlobeIcon aria-hidden="true" />
+	)
+}
+
+/** The lines of a browser tab's menu. */
+function tabMenu(tabs: readonly BrowserTabView[], id: string, act: BrowserPane['act']) {
+	const tab = tabs.find((candidate) => candidate.id === id)
+	if (!tab) return null
+	const item = (label: string, onClick: () => void, disabled = false) => (
+		<Menu.Item className="conversation-actions-item" disabled={disabled} onClick={onClick}>
+			<span className="conversation-actions-label">{label}</span>
+		</Menu.Item>
+	)
+	return (
+		<>
+			{item(
+				'Open in default browser',
+				() => act({ kind: 'open-outside', tabId: id }),
+				!/^https?:/i.test(tab.address),
+			)}
+			<Menu.Separator className="conversation-actions-separator" />
+			{item('Close tab', () => act({ kind: 'close', tabId: id }))}
+			{item('Close other tabs', () => act({ kind: 'close-others', tabId: id }), tabs.length < 2)}
+		</>
+	)
+}
+
 /** The tabs in the Browser pane's header: the page titles and a plus. */
 export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 	const tabs = browser?.state?.tabs ?? []
@@ -272,7 +370,7 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 								tab.owner === 'agent' ? (
 									<AgentMark working={tab.working} />
 								) : (
-									<GlobeIcon aria-hidden="true" />
+									<SiteIcon favicon={tab.favicon} />
 								),
 						}))
 					: [{ id: 'blank', label: 'Browser', icon: <GlobeIcon aria-hidden="true" />, fixed: true }]
@@ -282,6 +380,8 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 			onClose={(id) => browser?.act({ kind: 'close', tabId: id })}
 			onNew={browser ? () => browser.act({ kind: 'new' }) : undefined}
 			newLabel="New tab"
+			menu={browser ? (id) => tabMenu(tabs, id, browser.act) : undefined}
+			onMove={browser ? (id, to) => browser.act({ kind: 'move', tabId: id, to }) : undefined}
 		/>
 	)
 }
