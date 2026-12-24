@@ -1133,7 +1133,8 @@ export class BrowserPaneHost {
 				this.create(sessionId, request.address)
 				break
 			case 'go': {
-				const found = resolveAddress(request.address, this.rules(sessionId))
+				// Only what is typed into the bar is ever searched for.
+				const found = resolveAddress(request.address, this.rules(sessionId), { search: true })
 				if (!found.ok) {
 					this.refuse(sessionId, found.reason)
 					break
