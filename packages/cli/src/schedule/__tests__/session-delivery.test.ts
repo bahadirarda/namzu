@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { NOOP_LOGGER, generateScheduleRunId } from '@namzu/sdk'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type LivePeers, openLivePeers } from '../../integrations/peers/runtime.js'
 import { sendToTerminal } from '../../integrations/peers/send-once.js'
 import { JobRequestError, buildJob } from '../build.js'
@@ -122,14 +122,17 @@ describe('delivery to a chosen session', () => {
 	it('finishes an attempt that died after its send, and the same terminal takes the result once', async () => {
 		const { peers, job } = await bound()
 		const result = resultFor(job.id)
+		let receipt: Awaited<ReturnType<typeof sendToTerminal>> | undefined
 		const dying = {
 			send: async (args: Parameters<typeof sendToTerminal>[0]) => {
-				await sendToTerminal(args)
+				receipt = await sendToTerminal(args)
 				throw new Error('process died')
 			},
 		}
 		const first = await deliverRunToSession(sb.paths, job, result, options(), dying)
 		expect(first.kind).toBe('rejected')
+		// The message was in the terminal's inbox before the attempt died.
+		expect(receipt?.status).toBe('queued')
 		expect(await deliverRunToSession(sb.paths, job, result, options())).toEqual({
 			kind: 'delivered',
 		})
@@ -137,7 +140,7 @@ describe('delivery to a chosen session', () => {
 	})
 
 	it('does not resend to another terminal what an unfinished attempt claimed, and says so', async () => {
-		const { peers, job } = await bound()
+		const { peers, binding, job } = await bound()
 		const result = resultFor(job.id)
 		let sends = 0
 		const dying = {
@@ -147,9 +150,23 @@ describe('delivery to a chosen session', () => {
 			},
 		}
 		await deliverRunToSession(sb.paths, job, result, options(), dying)
-		const again = await deliverRunToSession(sb.paths, job, result, options(), another)
+		// The other terminal would take the message: it is the claim that keeps it from being sent.
+		const send = vi.fn(async () => ({ status: 'queued' as const, reason: '' }))
+		const again = await deliverRunToSession(sb.paths, job, result, options(), {
+			find: async () =>
+				({
+					ref: binding.ref,
+					title: binding.title,
+					cwd: sb.project,
+					mode: 'auto',
+					acceptsMessages: true,
+					instance: 'another-process',
+				}) as never,
+			send,
+		})
 		expect(again).toMatchObject({ kind: 'rejected', reason: expect.stringContaining('unknown') })
 		expect(sends).toBe(1)
+		expect(send).not.toHaveBeenCalled()
 		expect(peers.take(0)).toHaveLength(0)
 	})
 
