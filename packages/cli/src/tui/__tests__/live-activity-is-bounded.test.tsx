@@ -36,8 +36,9 @@ describe('the redrawable Working region', () => {
 		}
 		expect(frame({})).not.toContain('(')
 		expect(frame({ tokens: 0 })).not.toContain('(')
-		expect(frame({ tokens: 1_100 })).toMatch(/Writing \(↓ 1\.1k tokens\)/u)
-		expect(frame({ thinking: '' })).toContain('Thinking')
+		expect(frame({ tokens: 1_100 })).toMatch(/Working \(↓ 1\.1k tokens\)/u)
+		expect(frame({ thinking: '' })).toContain('Working')
+		expect(frame({ thinking: '' })).toContain('└ thinking…')
 		expect(frame({ thinking: '' })).not.toContain('(')
 		expect(frame({ agentCount: 2 })).toContain('(2 agents · ↓ to view)')
 	})
@@ -53,10 +54,10 @@ describe('the redrawable Working region', () => {
 				expect(harness.lastFrame()).toContain('(1s)')
 				vi.setSystemTime(Date.now() + 16_000)
 				harness.rerender(<LiveActivity activeTools={[]} working animate={false} />)
-				expect(harness.lastFrame()).toContain('(17s · no reply yet)')
+				expect(harness.lastFrame()).toContain('Working (17s)')
 				vi.setSystemTime(Date.now() + 66_000)
 				harness.rerender(<LiveActivity activeTools={[]} working animate={false} />)
-				expect(harness.lastFrame()).toContain('(1m 23s · no reply yet)')
+				expect(harness.lastFrame()).toContain('Working (1m 23s)')
 			} finally {
 				harness.unmount()
 			}
@@ -79,7 +80,7 @@ describe('the redrawable Working region', () => {
 	it('counts the turn’s output tokens beside its time', () => {
 		const harness = render(<LiveActivity activeTools={[]} working animate={false} tokens={1_100} />)
 		try {
-			expect(harness.lastFrame()).toMatch(/Writing \(↓ 1\.1k tokens\)/u)
+			expect(harness.lastFrame()).toMatch(/Working \(↓ 1\.1k tokens\)/u)
 		} finally {
 			harness.unmount()
 		}

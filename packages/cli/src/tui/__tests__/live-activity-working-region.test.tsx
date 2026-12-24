@@ -149,7 +149,7 @@ it('says a planning call in plain words, never as the call', () => {
 	}
 })
 
-it('does not blame the model while a call runs, and says it waits for it when it is quiet', () => {
+it('says Working, and nothing about silence, while a call runs or the model is quiet', () => {
 	vi.useFakeTimers({ toFake: ['Date'] })
 	vi.setSystemTime(new Date('2026-11-12T10:00:00Z'))
 	const view = render(<LiveActivity activeTools={[shell()]} working animate={false} />)
@@ -165,7 +165,9 @@ it('does not blame the model while a call runs, and says it waits for it when it
 	try {
 		vi.setSystemTime(Date.now() + 25_000)
 		quiet.rerender(<LiveActivity activeTools={[]} working animate={false} />)
-		expect(quiet.lastFrame()).toContain('Waiting for the model (25s · no reply yet)')
+		expect(quiet.lastFrame()).toContain('Working (25s)')
+		expect(quiet.lastFrame()).not.toContain('no reply')
+		expect(quiet.lastFrame()).not.toContain('Waiting for the model')
 	} finally {
 		quiet.unmount()
 	}
