@@ -117,7 +117,7 @@ flow(
 		await expect(w.page.getByText("This sends a new message. The stopped reply cannot be resumed.")).toBeVisible();
 		await shot(w, "stopped-with-continue");
 		await carryOn.click();
-		await expect(w.page.getByText("Carrying on from the stop.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on from the stop.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText("Stopped because Namzu was closed.").count(), 0, "the old stop is settled");
 		assert.equal(await carryOn.count(), 0, "nothing left to press");
 		await shot(w, "continued");
@@ -151,7 +151,7 @@ flow(
 		const carryOn = w.page.getByRole("button", { name: "Ask Namzu to continue" });
 		await expect(carryOn).toBeVisible();
 		await carryOn.click();
-		await expect(w.page.getByText("Carrying on from the stop.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on from the stop.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal to carry on");
 		assert.equal(await w.page.getByText("Stopped because Namzu was closed.").count(), 0, "the old stop is settled");
 	},
