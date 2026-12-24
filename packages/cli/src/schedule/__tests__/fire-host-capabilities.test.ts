@@ -5,6 +5,8 @@
  * budget.
  */
 
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerModelsListing } from '../../__fixtures__/models-endpoint.js'
 import { SCHEDULED_EXCLUSIONS, oneTurnSessionOptions } from '../../config/session-options.js'
@@ -78,6 +80,10 @@ async function optionsFor(config: object): Promise<Record<string, unknown>> {
 
 describe('a scheduled run and the saved settings', () => {
 	it('runs the saved hooks and mounts computer use when the person turned it on', async () => {
+		// The switch is also read from the person's file (JSON is YAML) while the run goes on.
+		const saved = (computerUse: object) =>
+			writeFileSync(join(sb.home, 'config.yaml'), JSON.stringify({ computerUse }))
+		saved({ enabled: true })
 		const seen = await optionsFor({
 			hooks: { turn_end: [] },
 			outputStyle: 'plain sentences',
@@ -89,7 +95,11 @@ describe('a scheduled run and the saved settings', () => {
 			enableComputerUse: true,
 			computerUseUnattended: true,
 		})
-		expect((seen.computerUseSwitch as () => boolean)()).toBe(true)
+		const on = seen.computerUseSwitch as () => boolean
+		expect(on()).toBe(true)
+		// Turned off while the run goes: what it was launched with no longer holds.
+		saved({ enabled: false })
+		expect(on()).toBe(false)
 	})
 
 	it("hands the session every resolver key it does not exclude with a reason, with the resolver's own value", async () => {
