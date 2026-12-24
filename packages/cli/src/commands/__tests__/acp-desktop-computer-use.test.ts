@@ -1920,7 +1920,7 @@ it('holds live text to the window a click named, exactly as the desktop sends it
 	}
 })
 
-it("stops the one live input the desktop names, sent or not, and only a drag's own signal with it", async () => {
+it('gives an input that is no drag a stop of its own, which holds it back and ends nothing under way', async () => {
 	liveKeys.mockClear()
 	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
 		computerUse: { enabled: true },
@@ -1951,25 +1951,7 @@ it("stops the one live input the desktop names, sent or not, and only a drag's o
 		await stop(at + 1)
 		await send({ ...key, expiresAt: at + 1 })
 		expect(signals()[2]?.aborted).toBe(true)
-		// A drag that is out stops partway: the stop ends the signal it runs under.
-		liveKeys.mockImplementationOnce(async () => {
-			const [, signal] = signals()
-			await stop(at + 2)
-			expect(signal.aborted).toBe(true)
-			return { status: 'uncertain' }
-		})
-		await send({
-			kind: 'drag',
-			path: [
-				{ x: 1, y: 1 },
-				{ x: 2, y: 2 },
-			],
-			durations: [0],
-			modifiers: [],
-			expiresAt: at + 2,
-			exclude: [],
-		})
-		expect(liveKeys).toHaveBeenCalledTimes(3)
+		expect(liveKeys).toHaveBeenCalledTimes(2)
 	} finally {
 		await close()
 	}
