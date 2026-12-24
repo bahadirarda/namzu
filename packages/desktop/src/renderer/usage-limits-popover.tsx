@@ -410,12 +410,7 @@ export function UsageIndicator({
 					context={state.context}
 					breakdown={
 						panel && read.report ? (
-							<ContextInline
-								read={read}
-								usage={usage}
-								compacting={panel.compacting ?? false}
-								foldable={false}
-							/>
+							<ContextInline read={read} usage={usage} source={panel} foldable={false} />
 						) : undefined
 					}
 					control={{

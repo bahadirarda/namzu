@@ -1,4 +1,9 @@
-import type { ContextCategory, ContextLists, ContextReport } from '../shared/context-protocol.js'
+import type {
+	AutoCompactChoice,
+	ContextCategory,
+	ContextLists,
+	ContextReport,
+} from '../shared/context-protocol.js'
 
 /**
  * What the context panel shows, worked out from the engine's answer. Pure: the panel only draws it.
@@ -106,6 +111,23 @@ export interface PanelServer {
 	tools: PanelItem[]
 }
 
+export interface PanelChoice {
+	value: AutoCompactChoice
+	label: string
+	recommended?: true
+	/** What is used has reached it, so it cannot be picked. */
+	passed?: true
+}
+
+/** The "Summarise at" row. */
+export interface PanelSetting {
+	/** Sent back with a pick. */
+	model: string
+	selected: AutoCompactChoice
+	label: string
+	choices: PanelChoice[]
+}
+
 export interface PanelModel {
 	/** "8% used" or "about 8% used". */
 	headline: string
@@ -119,6 +141,8 @@ export interface PanelModel {
 	showSentence: boolean
 	/** A summary is running now. */
 	compacting: boolean
+	/** Absent where no size may be picked, and while a summary runs. */
+	setting?: PanelSetting
 	/** What the deferred and reserve groups are, for hover text on their first row. */
 	groupHints: { deferred: string; reserve: string }
 	/** The small tag: the AI service counted it, or Namzu did. Absent when the engine did not say. */
@@ -189,6 +213,39 @@ function toServers(lists: ContextLists | undefined): PanelModel['servers'] {
 		}))
 	const count = list.reduce((n, server) => n + server.count, 0)
 	return { total: `${count} ${count === 1 ? 'tool' : 'tools'}`, list }
+}
+
+/** A size this close above what is used counts as passed. */
+const PASSED_MARGIN = 50_000
+/** `Auto` is marked as recommended on a window above this. */
+const RECOMMENDED_ABOVE = 200_000
+
+function toSetting(report: ContextReport): PanelSetting | undefined {
+	const setting = report.autoCompact.setting
+	if (!setting) return undefined
+	const { choice, autoTokens, sizes, model } = setting
+	const reached = (size: number) => size - PASSED_MARGIN <= report.totalTokens
+	const auto = `Auto (${formatSize(autoTokens)})`
+	// The size in force is listed even when the engine's list does not have it.
+	const fixed = [...new Set(choice === 'auto' ? sizes : [...sizes, choice])].sort((a, b) => b - a)
+	return {
+		model,
+		selected: choice,
+		label: choice === 'auto' ? auto : formatSize(choice),
+		choices: [
+			{
+				value: 'auto',
+				label: auto,
+				...(report.windowTokens > RECOMMENDED_ABOVE ? { recommended: true as const } : {}),
+				...(choice !== 'auto' && reached(autoTokens) ? { passed: true as const } : {}),
+			},
+			...fixed.map((size) => ({
+				value: size,
+				label: formatSize(size),
+				...(size !== choice && reached(size) ? { passed: true as const } : {}),
+			})),
+		],
+	}
 }
 
 export interface PanelInput {
@@ -348,6 +405,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 					: undefined
 
 	const servers = toServers(lists)
+	const setting = input.compacting ? undefined : toSetting(report)
 	return {
 		headline: `${about}${percent}% used`,
 		share: { about: about !== '', percent: `${percent}%` },
@@ -355,6 +413,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 		estimated: about !== '',
 		showSentence: pastWindow || Boolean(input.compacting),
 		compacting: Boolean(input.compacting),
+		...(setting ? { setting } : {}),
 		groupHints: {
 			deferred: 'Not in the conversation yet. Namzu loads them when it needs them.',
 			reserve: 'Room Namzu keeps free so it can answer and shorten the conversation.',

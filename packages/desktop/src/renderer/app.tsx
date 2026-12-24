@@ -70,6 +70,7 @@ import {
 	type ThreadState,
 	applyEvent,
 	emptyThread,
+	outlivesTurn,
 	restoreMessages,
 	withWholeText,
 } from '../shared/projection.js'
@@ -2792,13 +2793,29 @@ export function App({
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
+	// The conversations a summary was asked for by hand, until it has been answered.
+	const [summarisingByHand, setSummarisingByHand] = useState<readonly string[]>([])
 	const contextPanelSource: ContextPanelSource | undefined =
 		// Another engine does not report what its conversations hold, so it has no breakdown to open.
 		palConversation || externalHarness || !sessionId || !api.contextUsage
 			? undefined
 			: {
 					ask: (detail) => api.contextUsage?.(sessionId, detail) ?? Promise.resolve(null),
-					compacting: thread.compaction?.state === 'running',
+					compacting:
+						thread.compaction?.state === 'running' || summarisingByHand.includes(sessionId),
+					replying: thread.running || thread.permissions.some((request) => !outlivesTurn(request)),
+					...(api.setAutoCompact
+						? {
+								setAutoCompact: async (model, value) => {
+									try {
+										return (await api.setAutoCompact?.(sessionId, model, value)) ?? null
+									} catch (failure) {
+										notify(plainErrorText(failure, 'change the summary size'), { tone: 'warning' })
+										return null
+									}
+								},
+							}
+						: {}),
 				}
 	const detailsWork: SessionWork = externalHarness
 		? { state: 'unavailable' }
@@ -9111,6 +9128,7 @@ export function App({
 	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
 	const summarise = async (target: string, keep: string) => {
 		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		setSummarisingByHand((all) => [...all, target])
 		try {
 			const result = await api.compactConversation?.(target, keep || undefined)
 			if (result?.outcome === 'nothing') announce('There is nothing to summarise yet.')
@@ -9124,6 +9142,7 @@ export function App({
 				announce('Conversation summarised. Your next message goes on from the summary.')
 		} finally {
 			dismissNotice(working)
+			setSummarisingByHand((all) => all.filter((id) => id !== target))
 		}
 	}
 	const online = useOnline()

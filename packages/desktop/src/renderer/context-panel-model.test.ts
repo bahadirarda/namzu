@@ -297,3 +297,82 @@ describe('a window with no reserve and an overflowing conversation', () => {
 		expect(model.sentence).toBe('This conversation is past what Namzu can read at once.')
 	})
 })
+
+describe('the "Summarise at" row', () => {
+	const setting = (
+		choice: 'auto' | number,
+		over: Partial<ContextReport> = {},
+		sizes = [1_000_000, 500_000, 400_000, 300_000],
+	) =>
+		contextPanelModel({
+			report: report({
+				autoCompact: {
+					enabled: true,
+					bufferTokens: 33_000,
+					thresholdTokens: 967_000,
+					setting: { choice, autoTokens: 1_000_000, sizes, model: 'm' },
+				},
+				...over,
+			}),
+		}).setting
+	const passed = (value: ReturnType<typeof setting>) =>
+		value?.choices.filter((choice) => choice.passed).map((choice) => choice.label)
+
+	it('offers Auto first with the sizes under it, largest first', () => {
+		const row = setting('auto')
+		expect(row?.label).toBe('Auto (1M)')
+		expect(row?.choices.map((choice) => choice.label)).toEqual([
+			'Auto (1M)',
+			'1M',
+			'500k',
+			'400k',
+			'300k',
+		])
+		expect(row?.selected).toBe('auto')
+		expect(row?.model).toBe('m')
+	})
+
+	it('recommends Auto only on a window above 200k', () => {
+		expect(setting('auto')?.choices[0]?.recommended).toBe(true)
+		expect(setting(150_000, { windowTokens: 200_000 })?.choices[0]?.recommended).toBeUndefined()
+	})
+
+	it('lists a saved size that is none of the fixed ones, once', () => {
+		const row = setting(350_000)
+		expect(row?.label).toBe('350k')
+		expect(row?.choices.map((choice) => choice.value)).toEqual([
+			'auto',
+			1_000_000,
+			500_000,
+			400_000,
+			350_000,
+			300_000,
+		])
+	})
+
+	it('greys a size once what is used is within 50,000 of it, never the current one', () => {
+		expect(passed(setting('auto', { totalTokens: 249_999 }))).toEqual([])
+		expect(passed(setting('auto', { totalTokens: 250_000 }))).toEqual(['300k'])
+		expect(passed(setting(400_000, { totalTokens: 368_000 }))).toEqual(['300k'])
+		// With a size saved, Auto is judged by the same test on its own size.
+		expect(passed(setting(1_000_000, { totalTokens: 960_000 }))).toEqual([
+			'Auto (1M)',
+			'500k',
+			'400k',
+			'300k',
+		])
+		expect(passed(setting('auto', { totalTokens: 960_000 }))).not.toContain('Auto (1M)')
+	})
+
+	it('is absent without a setting and while a summary runs', () => {
+		expect(contextPanelModel({ report: report() }).setting).toBeUndefined()
+		const source = report({
+			autoCompact: {
+				enabled: true,
+				bufferTokens: 33_000,
+				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], model: 'm' },
+			},
+		})
+		expect(contextPanelModel({ report: source, compacting: true }).setting).toBeUndefined()
+	})
+})

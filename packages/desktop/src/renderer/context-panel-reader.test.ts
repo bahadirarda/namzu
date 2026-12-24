@@ -150,4 +150,13 @@ describe('the context reader', () => {
 		await flush()
 		expect(reads).toHaveLength(before)
 	})
+
+	it('takes the answer to a change as the newest, over a slower read', async () => {
+		const { reader, answers, reads } = setup()
+		reader.open()
+		reader.take(report({ totalTokens: 200 }))
+		answers[0]?.(report({ totalTokens: 100 }))
+		await flush()
+		expect(reads.at(-1)).toEqual({ loading: false, report: report({ totalTokens: 200 }) })
+	})
 })

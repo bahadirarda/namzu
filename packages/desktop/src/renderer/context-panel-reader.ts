@@ -47,6 +47,17 @@ export class ContextReader {
 		this.cancel?.()
 		this.cancel = undefined
 	}
+	/** The answer to a change: newer than anything asked for before it, so nothing older replaces it. */
+	take(report: ContextReport): void {
+		if (!this.isOpen) return
+		this.latest++
+		this.set({ loading: false, report: this.withLists(report) })
+	}
+	/** A short answer keeps the lists of the last full one. */
+	private withLists(report: ContextReport): ContextReport {
+		if (report.lists) this.lists = report.lists
+		return report.lists || !this.lists ? report : { ...report, lists: this.lists }
+	}
 	private request(detail: ContextDetail): void {
 		const mine = ++this.latest
 		this.set({ ...this.current, loading: true })
@@ -57,9 +68,7 @@ export class ContextReader {
 					this.set({ loading: false, empty: true })
 					return
 				}
-				if (report.lists) this.lists = report.lists
-				const merged = report.lists || !this.lists ? report : { ...report, lists: this.lists }
-				this.set({ loading: false, report: merged })
+				this.set({ loading: false, report: this.withLists(report) })
 			},
 			() => {
 				if (this.latest !== mine || !this.isOpen) return

@@ -194,7 +194,7 @@ function ContextBreakdown({
 	const read = useContextPanel(source, usage, true)
 	return (
 		<section className="session-section session-context-section" aria-label="Context">
-			<ContextInline read={read} usage={usage} compacting={source.compacting} />
+			<ContextInline read={read} usage={usage} source={source} />
 		</section>
 	)
 }

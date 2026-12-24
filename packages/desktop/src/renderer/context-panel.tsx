@@ -1,17 +1,28 @@
-import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import {
+	type ReactElement,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 
-import type { ContextDetail, ContextReport } from '../shared/context-protocol.js'
+import type { AutoCompactChoice, ContextDetail, ContextReport } from '../shared/context-protocol.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import {
 	type PanelItem,
 	type PanelModel,
 	type PanelRow,
+	type PanelSetting,
 	contextPanelModel,
 } from './context-panel-model.js'
 import { type ContextRead, ContextReader } from './context-panel-reader.js'
 import { contextRingModel } from './context-ring.js'
 import { ChevronDownIcon, ChevronRightIcon } from './icons.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
+import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
 import './context-panel.css'
 
 /** What a conversation hands the ring so it can open the panel. */
@@ -19,6 +30,13 @@ export interface ContextPanelSource {
 	ask: (detail: ContextDetail) => Promise<ContextReport | null>
 	/** A shortening is running now. */
 	compacting?: boolean
+	/** A reply is running or waits for the person, so a pick holds from the reply after it. */
+	replying?: boolean
+	/**
+	 * Keeps the size `model` is summarised at; answers with a new report, or null when nothing was
+	 * changed (the caller says why). Absent where the app cannot ask for it.
+	 */
+	setAutoCompact?: (model: string, value: AutoCompactChoice) => Promise<ContextReport | null>
 }
 
 const ITEMS_SHOWN = 8
@@ -133,6 +151,78 @@ function Servers({ servers }: { servers: NonNullable<PanelModel['servers']> }) {
 }
 
 /**
+ * "Summarise at", its picker and the line under them. A pick is sent at once; the row shows the old
+ * value until the engine answers with the new one.
+ */
+function SummariseAt({
+	setting,
+	replying,
+	onPick,
+}: {
+	setting: PanelSetting
+	replying: boolean
+	onPick: (model: string, value: AutoCompactChoice) => void
+}) {
+	const labelId = useId()
+	const valueId = useId()
+	const helpId = useId()
+	const selected = String(setting.selected)
+	return (
+		<>
+			<div className="context-panel-setting">
+				<span id={labelId}>Summarise at</span>
+				<Select
+					value={selected}
+					onValueChange={(next) => {
+						const choice = setting.choices.find((item) => String(item.value) === next)
+						if (choice && next !== selected) onPick(setting.model, choice.value)
+					}}
+				>
+					<SelectTrigger
+						variant="ghost"
+						size="xs"
+						className="context-panel-setting-trigger"
+						aria-labelledby={`${labelId} ${valueId}`}
+						aria-describedby={helpId}
+					>
+						<span id={valueId}>{setting.label}</span>
+					</SelectTrigger>
+					<SelectPopup
+						align="end"
+						alignItemWithTrigger={false}
+						matchTriggerWidth={false}
+						className="context-panel-choices"
+					>
+						{setting.choices.map((choice) => (
+							<SelectItem
+								key={choice.value}
+								value={String(choice.value)}
+								disabled={choice.passed === true}
+							>
+								<span className="context-panel-choice">
+									<span>{choice.label}</span>{' '}
+									{choice.recommended ? (
+										<span className="context-panel-tag">Recommended</span>
+									) : null}{' '}
+									{choice.passed ? (
+										<span className="context-panel-passed">already past</span>
+									) : null}
+								</span>
+							</SelectItem>
+						))}
+					</SelectPopup>
+				</Select>
+			</div>
+			<p className="context-panel-help" id={helpId}>
+				{replying
+					? 'Applies from the next reply.'
+					: 'A lower size uses less of your limit. Namzu summarises older messages sooner.'}
+			</p>
+		</>
+	)
+}
+
+/**
  * The panel's content: the head line, the bar and the rows. It has no frame of its own and fills the
  * width it is given, so the popover and the details column hold the same body. What the old notes
  * said is hover text now. Only the column can fold it; in the popover the heading is plain text.
@@ -140,7 +230,15 @@ function Servers({ servers }: { servers: NonNullable<PanelModel['servers']> }) {
 export function ContextPanelView({
 	model,
 	foldable = true,
-}: { model: PanelModel; foldable?: boolean }) {
+	replying = false,
+	onPick,
+}: {
+	model: PanelModel
+	foldable?: boolean
+	replying?: boolean
+	/** Absent where a size cannot be picked. */
+	onPick?: ((model: string, value: AutoCompactChoice) => void) | undefined
+}) {
 	const [details, setDetails] = useState(true)
 	return (
 		<div className="context-panel" data-tone={model.tone}>
@@ -206,6 +304,9 @@ export function ContextPanelView({
 			) : null}
 			{details ? (
 				<>
+					{model.setting && onPick ? (
+						<SummariseAt setting={model.setting} replying={replying} onPick={onPick} />
+					) : null}
 					{model.used.map((row) => (
 						<Row key={row.id} row={row} />
 					))}
@@ -244,6 +345,9 @@ export function ContextPanelView({
 	)
 }
 
+/** What has been read, and the way to hand the reader the answer to a change. */
+export type ContextPanelRead = ContextRead & { take: (report: ContextReport) => void }
+
 /**
  * Reads the answer while `open`, and again after each usage notice. The reader is rebuilt only when
  * the conversation changes; the latest `ask` is always the one it calls.
@@ -252,7 +356,7 @@ export function useContextPanel(
 	source: ContextPanelSource | undefined,
 	usage: ThreadUsage | undefined,
 	open: boolean,
-): ContextRead {
+): ContextPanelRead {
 	const [read, setRead] = useState<ContextRead>({ loading: false })
 	const ask = useRef(source?.ask)
 	ask.current = source?.ask
@@ -278,27 +382,46 @@ export function useContextPanel(
 	useEffect(() => {
 		if (reading) reader.usageChanged()
 	}, [usage, reading, reader])
-	return read
+	const take = useCallback((report: ContextReport) => reader.take(report), [reader])
+	return { ...read, take }
 }
 
 /** The panel read for one conversation, with no frame: the details column and the popover draw it. */
 export function ContextInline({
 	read,
 	usage,
-	compacting,
+	source,
 	foldable = true,
 }: {
-	read: ContextRead
+	read: ContextRead & { take?: (report: ContextReport) => void }
 	usage: ThreadUsage | undefined
-	compacting?: boolean
+	/** What the panel can do for this conversation; without it the panel only reads. */
+	source?: ContextPanelSource
 	/** The column folds the panel at its heading; the popover does not. */
 	foldable?: boolean
 }) {
+	const compacting = source?.compacting
+	const setAutoCompact = source?.setAutoCompact
 	const model = useMemo(
 		() => (read.report ? contextPanelModel({ report: read.report, compacting }) : undefined),
 		[read.report, compacting],
 	)
-	if (model) return <ContextPanelView model={model} foldable={foldable} />
+	if (model)
+		return (
+			<ContextPanelView
+				model={model}
+				foldable={foldable}
+				replying={source?.replying ?? false}
+				onPick={
+					setAutoCompact
+						? (name, value) =>
+								void setAutoCompact(name, value).then((report) => {
+									if (report) read.take?.(report)
+								})
+						: undefined
+				}
+			/>
+		)
 	// Nothing counted yet: say what the ring knows, plainly.
 	const ring = contextRingModel(usage)
 	return (
@@ -341,7 +464,7 @@ export function ContextPanelTrigger({
 			<PopoverTrigger render={render}>{children}</PopoverTrigger>
 			<PopoverPopup side="top" align={align} padding="none" className="context-panel-popup">
 				<div className="context-panel-frame">
-					<ContextInline read={read} usage={usage} compacting={source.compacting} />
+					<ContextInline read={read} usage={usage} source={source} />
 				</div>
 			</PopoverPopup>
 		</Popover>

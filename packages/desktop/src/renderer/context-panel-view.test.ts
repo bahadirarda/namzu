@@ -1,0 +1,65 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+
+import type { ContextReport } from '../shared/context-protocol.js'
+import { contextPanelModel } from './context-panel-model.js'
+import { ContextPanelView } from './context-panel.js'
+
+const report: ContextReport = {
+	detail: 'full',
+	measuredBy: 'provider',
+	windowTokens: 400_000,
+	totalTokens: 101_000,
+	percentage: 25,
+	autoCompact: {
+		enabled: true,
+		bufferTokens: 33_000,
+		thresholdTokens: 367_000,
+		setting: { choice: 'auto', autoTokens: 400_000, sizes: [400_000, 300_000], model: 'm' },
+	},
+	categories: [{ id: 'messages', name: 'Messages', tokens: 101_000, kind: 'used' }],
+	approximate: false,
+}
+
+const html = (
+	over: Partial<Parameters<typeof ContextPanelView>[0]> = {},
+	input: { compacting?: boolean } = {},
+) =>
+	renderToStaticMarkup(
+		createElement(ContextPanelView, {
+			model: contextPanelModel({ report, ...input }),
+			onPick: () => {},
+			...over,
+		}),
+	)
+
+describe('the context panel', () => {
+	it('draws the picker and its help line under the bar', () => {
+		const out = html()
+		expect(out).toContain('Summarise at')
+		expect(out).toContain('Auto (400k)')
+		expect(out).toContain(
+			'A lower size uses less of your limit. Namzu summarises older messages sooner.',
+		)
+		expect(out.indexOf('context-panel-bar')).toBeLessThan(out.indexOf('Summarise at'))
+		expect(out.indexOf('Summarise at')).toBeLessThan(out.indexOf('>Messages<'))
+	})
+
+	it('says a pick made during a reply holds from the next one', () => {
+		expect(html({ replying: true })).toContain('Applies from the next reply.')
+	})
+
+	it('draws no row where a size cannot be picked or while a summary runs', () => {
+		expect(html({ onPick: undefined })).not.toContain('Summarise at')
+		const running = html({}, { compacting: true })
+		expect(running).not.toContain('Summarise at')
+		expect(running).toContain('Namzu is shortening this conversation…')
+	})
+
+	it('keeps the heading plain where the panel does not fold', () => {
+		expect(html({ foldable: false })).toContain('<h2 class="context-panel-title"')
+		expect(html({ foldable: false })).not.toContain('class="context-panel-header"')
+		expect(html()).toContain('class="context-panel-header"')
+	})
+})

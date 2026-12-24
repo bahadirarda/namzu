@@ -156,6 +156,54 @@
 .context-panel-bar i.context-panel-reserve {
 	background: color-mix(in srgb, var(--muted-foreground) 40%, transparent);
 }
+/* "Summarise at" and its picker, on one row; the picker's words end on the panel's right edge. */
+.context-panel-setting {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	height: 24px;
+}
+.context-panel-setting-trigger {
+	flex: none;
+	margin-inline-end: -5px;
+	font-variant-numeric: tabular-nums;
+}
+.context-panel-help {
+	margin: 2px 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	text-wrap: balance;
+}
+/* As wide as its longest row: the "Recommended" tag never runs under the check. */
+.context-panel-choices {
+	width: max-content;
+	min-width: 208px;
+	font-variant-numeric: tabular-nums;
+}
+/* Room for the check, which sits over the row's right end. */
+.context-panel-choices .menu-item {
+	padding-inline-end: var(--menu-check-reserve);
+}
+.context-panel-choice {
+	display: flex;
+	align-items: center;
+	gap: var(--menu-icon-gap);
+	white-space: nowrap;
+}
+.context-panel-tag,
+.context-panel-passed {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-caption);
+}
+.context-panel-tag {
+	padding: 0 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+}
 .context-panel-row {
 	display: grid;
 	grid-template-columns: 10px minmax(0, 1fr) auto 40px;
