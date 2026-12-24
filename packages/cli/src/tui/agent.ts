@@ -8666,7 +8666,9 @@ export async function createAgentSession(
 					),
 					...(subagentRuntime
 						? {
-								taskScheduler: await subagentRuntime.gatewayForTurn(entry.turnId),
+								taskScheduler: await subagentRuntime.gatewayForTurn(entry.turnId, {
+									resumed: true,
+								}),
 							}
 						: {}),
 					authorizationGate: gateFor(rules ?? sessionRules),
