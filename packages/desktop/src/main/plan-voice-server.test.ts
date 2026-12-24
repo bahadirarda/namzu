@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
+import { setBrandForTest } from './brand.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 
 const mocked = vi.hoisted(() => ({ spawn: vi.fn(), findProgram: vi.fn() }))
@@ -311,6 +312,25 @@ describe('PlanVoiceServer', () => {
 		await refused
 		expect(child.messages.some((entry) => entry.method === 'thread/start')).toBe(false)
 		expect(JSON.stringify(child.messages)).not.toContain('said before')
+	})
+
+	it('gives the replying voice the one name the brand sets for the agent', async () => {
+		setBrandForTest({ productName: 'Acme Desk', agentName: 'Ada' } as never)
+		try {
+			const { child, server } = fixture({ reply: true })
+			void server.start(offer, 'tr').catch(() => {})
+			await checkAccount(child, { type: 'chatgpt', planType: 'plus' })
+			child.respond('thread/start', { thread: { id: 'own-thread' } })
+			await Promise.resolve()
+			const start = child.messages.find((entry) => entry.method === 'thread/realtime/start')
+			const { prompt } = start?.params as { prompt: string }
+			expect(prompt).toMatch(/^You are Ada\./)
+			expect(prompt).toContain('say that Ada cannot send keyboard input there')
+			expect(prompt).not.toMatch(/Namzu|Acme Desk/)
+			server.close()
+		} finally {
+			setBrandForTest(null)
+		}
 	})
 
 	it('replies only to a same-thread final assistant transcript when enabled', async () => {

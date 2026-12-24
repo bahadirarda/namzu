@@ -1,4 +1,10 @@
-import { type ResolvedBrand, brandText, brandName as nameOf, resolveBrand } from '@namzu/sdk/brand'
+import {
+	type ResolvedBrand,
+	brandAgentName,
+	brandText,
+	brandName as nameOf,
+	resolveBrand,
+} from '@namzu/sdk/brand'
 
 /**
  * The brand in force for this app, read once at start. A pack added or removed takes effect at the next
@@ -33,9 +39,12 @@ export const brandProblems = (): readonly string[] => problems
 /** The product name: the brand's, or Namzu. */
 export const brandName = (): string => nameOf(current)
 
+/** The name the agent uses for itself, which a brand can set apart from the product's. */
+export const agentName = (): string => brandAgentName(current)
+
 /** The head of a voice that answers: who the agent is when somebody asks. The engine puts the same
- * words at the head of a live screen session. */
-export function liveIdentity(name = brandName()): string {
+ * words at the head of a live screen session, under the same name. */
+export function liveIdentity(name = agentName()): string {
 	return `You are ${name}. When asked who or what you are, say you are ${name} and do not claim to be any other product. If asked which model works underneath, say truthfully which one if you know it, and say that you do not know if you do not.`
 }
 
