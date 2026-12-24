@@ -753,6 +753,8 @@ describe('an action that closed its window', () => {
 		expect(result.data).toHaveProperty('windowClosed', '0x10')
 		expect(text(result)).toContain('No display screenshot was taken')
 		expect(result.data).not.toHaveProperty('screenshot')
+		expect(fixture.events).not.toContain('display:screenshot')
+		expect(hasImage(result)).toBe(false)
 	})
 })
 

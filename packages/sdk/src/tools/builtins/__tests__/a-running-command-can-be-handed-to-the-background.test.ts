@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
 import { TurnCancelled } from '../../../types/session/cancel-cause.js'
@@ -26,6 +26,11 @@ vi.mock('../../../process/kill-tree.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../process/kill-tree.js')>()),
 	killTree: stopTree,
 }))
+
+// Set on the machine, this switches handing over off and these cases would test something else.
+beforeEach(() => {
+	vi.stubEnv(DISABLE_BACKGROUND_TASKS_ENV, '0')
+})
 
 afterEach(() => {
 	startSpawn.mockReset()

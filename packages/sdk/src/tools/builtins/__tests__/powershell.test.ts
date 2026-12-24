@@ -16,6 +16,7 @@ import {
 	setHostPowerShellsForTesting,
 } from '../../powershell-shell.js'
 import { forgetCarriedDirectories } from '../bash-cwd.js'
+import { DISABLE_BACKGROUND_TASKS_ENV } from '../bash.js'
 import {
 	POWERSHELL_JOBS_UNSUPPORTED,
 	POWERSHELL_NOT_IN_SANDBOX,
@@ -60,6 +61,8 @@ let sandboxless: string
 beforeEach(() => {
 	sandboxless = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-ps-')))
 	setHostPowerShellsForTesting([pwsh7], true)
+	// Set on the machine, this switches background jobs off and the cases about them test something else.
+	vi.stubEnv(DISABLE_BACKGROUND_TASKS_ENV, '0')
 })
 
 afterEach(() => {

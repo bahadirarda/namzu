@@ -8,6 +8,7 @@ import { type Message, createUserMessage } from '../../../types/message/index.js
 import { checkpointLogView } from '../session-storage.js'
 import {
 	type Extra,
+	type Script,
 	type Step,
 	call,
 	conversation,
@@ -53,6 +54,15 @@ const nudges = (messages: readonly Message[] | undefined) =>
 			m.source.kind === 'progress-nudge',
 	)
 
+/** Resumes, and gives back the one request the resumed turn made. */
+async function resumedRequest(chat: ReturnType<typeof conversation>, provider: Script) {
+	const before = provider.requests.length
+	const turn = await chat.resume()
+	expect(turn.status).toBe('completed')
+	expect(provider.requests).toHaveLength(before + 1)
+	return provider.requests[before]
+}
+
 describe('a resume after a failed request', () => {
 	it('holds the answer and the host’s check before the end', async () => {
 		const provider = script([say('FIRST ANSWER'), limit, say('CHECKED')])
@@ -60,12 +70,12 @@ describe('a resume after a failed request', () => {
 		await chat.send('go')
 		const interrupted = said(provider.requests.at(-1))
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
 		expect(interrupted).toContain('assistant: FIRST ANSWER')
 		expect(interrupted.join('\n')).toContain('RUN-THE-CHECK')
 		// The request that failed is the request that is made again.
-		expect(said(provider.requests.at(-1))).toEqual(interrupted)
+		expect(said(again)).toEqual(interrupted)
 	})
 
 	it('holds a stall nudge when the call before it was off the checkpoint cadence', async () => {
@@ -79,10 +89,10 @@ describe('a resume after a failed request', () => {
 		await chat.send('go')
 		const interrupted = nudges(provider.requests.at(-1)).map((m) => m.content)
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
 		expect(interrupted).toHaveLength(1)
-		expect(nudges(provider.requests.at(-1)).map((m) => m.content)).toEqual(interrupted)
+		expect(nudges(again).map((m) => m.content)).toEqual(interrupted)
 	})
 
 	it.each([
@@ -119,9 +129,9 @@ describe('a resume after a failed request', () => {
 		const chat = conversation(provider, { completionInbox: inbox })
 		await chat.send('go')
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
-		expect(said(provider.requests.at(-1)).join('\n')).toContain('THE-WORKERS-RESULT')
+		expect(said(again).join('\n')).toContain('THE-WORKERS-RESULT')
 		inbox.close()
 	})
 
@@ -133,9 +143,9 @@ describe('a resume after a failed request', () => {
 		})
 		await chat.send('go')
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
-		expect(said(provider.requests.at(-1))).toContain('user: FROM OUTSIDE')
+		expect(said(again)).toContain('user: FROM OUTSIDE')
 		expect(waiting).toEqual([])
 	})
 
@@ -152,10 +162,10 @@ describe('a resume after a failed request', () => {
 		await chat.send('go')
 		const interrupted = said(provider.requests.at(-1))
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
 		expect(interrupted).toContain('user: REMEMBER-THIS')
-		expect(said(provider.requests.at(-1))).toEqual(interrupted)
+		expect(said(again)).toEqual(interrupted)
 		expect((await chat.records()).map((r) => r.type)).not.toContain('compaction')
 	})
 
@@ -171,10 +181,10 @@ describe('a resume after a failed request', () => {
 		await chat.send('go')
 		const interrupted = said(provider.requests.at(-1))
 
-		await chat.resume()
+		const again = await resumedRequest(chat, provider)
 
 		expect(interrupted.join('\n')).toContain('ONE-FILE-SEEN')
-		expect(said(provider.requests.at(-1))).toEqual(interrupted)
+		expect(said(again)).toEqual(interrupted)
 		expect((await chat.records()).map((r) => r.type)).not.toContain('compaction')
 	})
 })
@@ -185,7 +195,8 @@ const checkpointsWritten = async (chat: ReturnType<typeof conversation>) =>
 describe('a reply that does not pause', () => {
 	it('keeps what was asked of it in memory: no checkpoint beyond the ordinary ones', async () => {
 		const answers = [call, say('FIRST ANSWER'), say('CHECKED')]
-		const plain = conversation(script(answers), watched)
+		// Neither the watch nor the check: what the turn writes of its own accord.
+		const plain = conversation(script(answers))
 		await plain.send('go')
 		const provider = script(answers)
 		const checked = conversation(provider, {

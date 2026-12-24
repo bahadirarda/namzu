@@ -128,12 +128,14 @@ describe('computer_use text marks', () => {
 		await run(tool, { type: 'screenshot', window_id: '0x1', marks: true })
 		await run(tool, { type: 'screenshot', window_id: '0x1' })
 		expect(asked).toEqual([{ marks: true }, { marks: true }])
-		const plain = makeHost({ ocrMarks: true, marks: MARKS })
-		await run(createComputerUseTool(plain.host, { settleMs: 0 }), {
-			type: 'screenshot',
-			window_id: '0x1',
-		})
-		expect(plain.asked).toEqual([{}])
+		// The same tool, another window: nothing was asked about that one.
+		const other = { ...WINDOW, id: '0x2', focused: false }
+		host.listWindows = async () => [WINDOW, other]
+		const capture = host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>
+		host.captureWindow = async (...args) => ({ ...(await capture(...args)), window: other })
+		const second = await run(tool, { type: 'screenshot', window_id: '0x2' })
+		expect(second.success).toBe(true)
+		expect(asked[2]).toEqual({})
 	})
 
 	it('claims nothing about text when the host gave no marks', async () => {

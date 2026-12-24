@@ -93,11 +93,13 @@ describe('a new turn that only carries the runtime’s reminder', () => {
 	it('goes on with what the hooks of a delegated reply added, asking none again', async () => {
 		const plugin = hooks(annotate)
 		const provider = script([limit, say('END')])
-		const chat = conversation(provider, { pluginManager: plugin.manager })
-		await chat.send('the question', {
+		// Named for both turns: the one that goes on is delegated too.
+		const chat = conversation(provider, {
+			pluginManager: plugin.manager,
 			parentSessionId: '0b0b7a4e-3f0f-4a43-9d0a-4a2b7b9a6c11',
 			parentTurnId: generateTurnId(),
 		} as object)
+		await chat.send('the question')
 		const before = plugin.asked.length
 
 		await chat.goOn()

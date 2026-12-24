@@ -1268,8 +1268,10 @@ describe("a page's console and requests", () => {
 		const enumOf = (host: FakeHost) =>
 			(tools(host).browser.modelInputSchema as { properties: { action: { enum: string[] } } })
 				.properties.action.enum
-		expect(enumOf(fakeHost())).not.toContain('read_console')
-		expect(enumOf(fakeHost({ pageLog: true }))).toContain('read_network')
+		for (const action of ['read_console', 'read_network']) {
+			expect(enumOf(fakeHost())).not.toContain(action)
+			expect(enumOf(fakeHost({ pageLog: true }))).toContain(action)
+		}
 	})
 
 	it('are read with the values of addresses and headers blanked', async () => {
