@@ -37,11 +37,15 @@ vi.mock('../../user-commands/store.js', async (importOriginal) => ({
 	discoverUserCommands: () => [],
 }))
 vi.mock('../../integrations/sessions/store.js', () => ({
+	// Nothing was said to the paused reply after its saved step, so it goes on from there.
+	readConversationRecords: async () => null,
 	activeConversationTurn: async () => (facts.paused ? { turnId: PARKED, paused: true } : undefined),
 	unansweredReviewPark: async () => undefined,
 	closableProviderPause: async () => undefined,
 	openSessions: async () => ({
 		tenantId: 'tenant',
+		// A home with no scheduled jobs: no run of one owns this conversation.
+		root: '/namzu-test-no-such-home',
 		projectId: '08c9b09c-4412-478c-878b-dc94927c760f',
 		topicId: '4bd72c65-bcc9-475c-8d7c-27d622df04e8',
 	}),

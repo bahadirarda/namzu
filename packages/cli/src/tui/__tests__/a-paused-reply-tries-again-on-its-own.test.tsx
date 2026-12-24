@@ -47,11 +47,13 @@ vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, tru
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
 vi.mock('../../user-commands/store.js', () => ({ discoverUserCommands: () => [] }))
 vi.mock('../../integrations/sessions/store.js', () => ({
+	// Nothing was said to the paused reply after its saved step, so it goes on from there.
+	readConversationRecords: async () => null,
 	activeConversationTurn: async () => {
 		facts.lookups += 1
-		return facts.active ? { turnId: TURN, paused: false } : undefined
+		return facts.active ? { turnId: TURN, paused: true } : undefined
 	},
-	openSessions: async () => ({ tenantId: 't', root: '/tmp/.namzu' }),
+	openSessions: async () => ({ tenantId: 't', root: '/namzu-test-no-such-home' }),
 	startConversation: async () => 'conv',
 	requireWritableConversation: async () => {},
 	appendMessages: async () => {},
