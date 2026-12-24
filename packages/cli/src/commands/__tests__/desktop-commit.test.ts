@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -50,6 +50,10 @@ const git = (dir: string, ...args: string[]) =>
 
 const trusted = () => true
 
+/** What the window sends back with a commit: each listed file as it was shown. */
+const fingerprintsOf = (files: readonly CommitFile[]) =>
+	Object.fromEntries(files.map((file) => [file.path, file.fingerprint]))
+
 describe('which paths the window may name', () => {
 	const cwd = '/work/demo'
 	it('keeps paths inside the folder, as project-relative POSIX paths, once each', () => {
@@ -78,14 +82,14 @@ describe('which paths the window may name', () => {
 })
 
 describe('reading git’s status', () => {
-	it('reads each change and skips the old name of a rename', () => {
+	it('reads each change, and keeps the old name of a rename with the new one', () => {
 		const out = ' M a.txt\0A  new.txt\0?? loose.txt\0 D gone.txt\0R  to.txt\0from.txt\0'
 		expect(parseStatus(out)).toEqual([
 			{ path: 'a.txt', state: 'modified', untracked: false },
 			{ path: 'new.txt', state: 'added', untracked: false },
 			{ path: 'loose.txt', state: 'added', untracked: true },
 			{ path: 'gone.txt', state: 'deleted', untracked: false },
-			{ path: 'to.txt', state: 'renamed', untracked: false },
+			{ path: 'to.txt', state: 'renamed', untracked: false, oldPath: 'from.txt' },
 		])
 	})
 })
@@ -147,8 +151,17 @@ describe('the preview', () => {
 		const preview = await commit.preview(dir, ['a.txt', '.env', 'server.pem'], 's1')
 		expect(preview.files.map((f) => f.path)).toEqual(['a.txt'])
 		expect(preview.skippedSecrets).toBe(2)
-		expect(preview.suggestedMessage).toBe('Add two lines')
-		expect(preview.messageSource).toBe('model')
+		// The preview asks no model: a blank message is written by the commit.
+		expect(suggest).not.toHaveBeenCalled()
+		expect(preview.suggestedMessage).toBe('Update a.txt')
+		expect(preview.messageSource).toBe('plain')
+		const result = await commit.commit(dir, {
+			paths: ['a.txt'],
+			message: '  ',
+			fingerprints: fingerprintsOf(preview.files),
+			sessionId: 's1',
+		})
+		expect(result.subject).toBe('Add two lines')
 		const sent = JSON.stringify(suggest.mock.calls[0]?.[0])
 		expect(sent).toContain('a.txt')
 		expect(sent).not.toContain('hunter2')
@@ -173,7 +186,6 @@ describe('the preview', () => {
 		expect(preview.files.map((f) => f.path)).toEqual(['a.txt'])
 		expect(preview.skippedLocalSettings).toBe(2)
 		expect(preview.skippedSecrets).toBe(0)
-		expect(JSON.stringify(suggest.mock.calls[0]?.[0])).not.toContain('permissions')
 		await expect(
 			commit.commit(dir, {
 				paths: ['a.txt', '.namzu/settings.local.json'],
@@ -181,6 +193,15 @@ describe('the preview', () => {
 				fingerprints: {},
 			}),
 		).rejects.toThrow(/never committed from here/)
+		expect(suggest).not.toHaveBeenCalled()
+		await commit.commit(dir, {
+			paths: ['a.txt'],
+			message: '',
+			fingerprints: fingerprintsOf(preview.files),
+		})
+		expect(suggest).toHaveBeenCalledOnce()
+		expect(JSON.stringify(suggest.mock.calls[0]?.[0])).not.toContain('permissions')
+		expect(git(dir, 'show', '--name-only', '--format=', 'HEAD').trim()).toBe('a.txt')
 		expect(isLocalSettingsPath('sub/.namzu/settings.local.json.lock')).toBe(true)
 		expect(isLocalSettingsPath('namzu.config.local.json.1234.tmp')).toBe(true)
 		expect(isLocalSettingsPath('.namzu/settings.json')).toBe(false)
@@ -191,7 +212,13 @@ describe('the preview', () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'a.txt'), `${'line\n'.repeat(5000)}`)
 		const suggest = vi.fn(async (_request: { diff: string }) => 'Grow a')
-		await createProjectCommit({ isTrusted: trusted, suggest }).preview(dir, ['a.txt'])
+		const commit = createProjectCommit({ isTrusted: trusted, suggest })
+		const preview = await commit.preview(dir, ['a.txt'])
+		await commit.commit(dir, {
+			paths: ['a.txt'],
+			message: '',
+			fingerprints: fingerprintsOf(preview.files),
+		})
 		expect(suggest.mock.calls[0]?.[0].diff.length).toBeLessThanOrEqual(COMMIT_DIFF_CAP)
 	})
 
@@ -205,21 +232,28 @@ describe('the preview', () => {
 			async () => undefined,
 			async () => '   ',
 		]) {
-			const preview = await createProjectCommit({ isTrusted: trusted, suggest }).preview(dir, [
-				'a.txt',
-			])
-			expect(preview).toMatchObject({ suggestedMessage: 'Update a.txt', messageSource: 'plain' })
+			writeFileSync(join(dir, 'a.txt'), `${readFileSync(join(dir, 'a.txt'), 'utf8')}more\n`)
+			const commit = createProjectCommit({ isTrusted: trusted, suggest })
+			const preview = await commit.preview(dir, ['a.txt'])
+			const result = await commit.commit(dir, {
+				paths: ['a.txt'],
+				message: '',
+				fingerprints: fingerprintsOf(preview.files),
+			})
+			expect(result.subject).toBe('Update a.txt')
 		}
 	})
 
 	it('asks the model only when there is something to commit', async () => {
 		const dir = repo()
 		const suggest = vi.fn(async () => 'x')
-		const preview = await createProjectCommit({ isTrusted: trusted, suggest }).preview(dir, [
-			'a.txt',
-		])
-		expect(suggest).not.toHaveBeenCalled()
+		const commit = createProjectCommit({ isTrusted: trusted, suggest })
+		const preview = await commit.preview(dir, ['a.txt'])
 		expect(preview.blocker).toBe('Nothing to commit from this conversation.')
+		await expect(
+			commit.commit(dir, { paths: ['a.txt'], message: '', fingerprints: {} }),
+		).rejects.toThrow(/no longer has changes/)
+		expect(suggest).not.toHaveBeenCalled()
 	})
 
 	it('refuses an untrusted folder without running git, and says a folder that is no repository is none', async () => {
@@ -293,6 +327,26 @@ describe('the commit', () => {
 		expect(git(dir, 'log', '--format=%s').trim()).toBe('Start')
 	})
 
+	it('takes nothing out of a folder that now stands where a committed file was removed', async () => {
+		const dir = repo()
+		writeFileSync(join(dir, '.gitignore'), '*.log\n')
+		git(dir, 'add', '.gitignore')
+		git(dir, 'commit', '-q', '-m', 'Ignore logs')
+		// A rename of only the case goes through an index of its own, which adds ignored names too.
+		git(dir, 'mv', 'a.txt', 'A.txt')
+		unlinkSync(join(dir, 'b.txt'))
+		mkdirSync(join(dir, 'b.txt'))
+		writeFileSync(join(dir, 'b.txt', 'run.log'), 'private\n')
+		const commit = createProjectCommit({ isTrusted: trusted })
+		const preview = await commit.preview(dir, ['A.txt', 'b.txt'])
+		await commit.commit(dir, {
+			paths: ['A.txt', 'b.txt'],
+			message: 'Rename one, remove one',
+			fingerprints: fingerprintsOf(preview.files),
+		})
+		expect(git(dir, 'ls-files').split('\n').filter(Boolean).sort()).toEqual(['.gitignore', 'A.txt'])
+	})
+
 	it('refuses a file that changed after the preview, and one with no changes left', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
@@ -313,9 +367,10 @@ describe('the commit', () => {
 		const dir = repo()
 		writeFileSync(join(dir, '.env'), 'T=1\n')
 		const commit = createProjectCommit({ isTrusted: trusted })
+		// A blank message is written for the person; something that is no text is refused.
 		await expect(
-			commit.commit(dir, { paths: ['a.txt'], message: '  ', fingerprints: {} }),
-		).rejects.toThrow(/message/)
+			commit.commit(dir, { paths: ['a.txt'], message: undefined, fingerprints: {} }),
+		).rejects.toThrow(/Write a commit message/)
 		await expect(commit.commit(dir, { paths: [], message: 'x', fingerprints: {} })).rejects.toThrow(
 			/at least one file/,
 		)
@@ -383,10 +438,16 @@ describe('the commit', () => {
 			/--no-verify/,
 			/'push'/,
 			/'--amend'/,
-			/'reset'/,
 			/'checkout'/,
 			/user\.(name|email)/,
 		])
 			expect(source).not.toMatch(forbidden)
+		// Each reset names its paths and only touches their index entries: after a commit of a rename
+		// that changed nothing but the case of a name, and to take new files out of the index again
+		// when the commit is refused. No branch and no file is moved by either.
+		expect(source.match(/'reset'[^\]]*/g)).toEqual([
+			"'reset', '-q', '--', ...all.map(literal)",
+			"'reset', '-q', '--', ...fresh",
+		])
 	})
 })

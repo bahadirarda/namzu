@@ -806,11 +806,16 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 		const index = join(dir, `namzu-commit-index-${randomUUID()}`)
 		const env = { GIT_INDEX_FILE: index }
 		const paths = new Set(chosen.map((entry) => entry.path))
-		const gone = chosen.flatMap(({ oldPath }) => (oldPath && !paths.has(oldPath) ? [oldPath] : []))
+		const gone = chosen.flatMap(({ path, state, oldPath }) => [
+			// Never added by name: a folder may stand there now, and `-f` would take what it holds.
+			...(state === 'deleted' ? [path] : []),
+			...(oldPath && !paths.has(oldPath) ? [oldPath] : []),
+		])
+		const present = chosen.flatMap(({ path, state }) => (state === 'deleted' ? [] : [path]))
 		try {
 			await git(['read-tree', 'HEAD'], cwd, env)
 			if (gone.length > 0) await git(['update-index', '--force-remove', '--', ...gone], cwd, env)
-			await git(['add', '-A', '-f', '--', ...[...paths].map(literal)], cwd, env)
+			await git(['add', '-f', '--', ...present.map(literal)], cwd, env)
 			await git(['commit', '-m', message], cwd, env)
 		} finally {
 			await rm(index, { force: true })
