@@ -427,6 +427,96 @@ describe('what names the application that takes input', () => {
 		expect(touched).toEqual([])
 	})
 
+	/** A snapshot that names its application and no window, holding one named field. */
+	const windowless = (app: string, ref: string, name: string, region = false) => ({
+		app,
+		...(region ? { region: true } : {}),
+		root: {
+			ref: '',
+			role: 'Window',
+			name: app,
+			children: [{ ref, role: 'Edit', name, actions: ['set_value' as const] }],
+		},
+	})
+	const write = { action: 'set_value', value: 'x' }
+
+	it('keeps a browser control that names no window to the browser setting, whatever is in front', async () => {
+		const { host, touched } = makeHost('notepad')
+		host.uiSnapshot = async () => windowless('firefox', 'h:0', 'Search')
+		const advisor = { acts: true, pick: async () => undefined }
+		const read = async (options: Parameters<typeof createComputerUseTool>[1]) => {
+			const tool = createComputerUseTool(host, {
+				settleMs: 0,
+				screenshotAfterActions: false,
+				advisor,
+				...options,
+			})
+			await run(tool, { type: 'ui_snapshot' })
+			return tool
+		}
+
+		const look = await read({})
+		for (const input of [
+			{ type: 'ui_act', ref: 'e1', ...write },
+			{ type: 'ui_do', target: 'Search', ...write },
+		]) {
+			const refused = await run(look, input)
+			expect(refused.error).toContain('only observes Firefox windows')
+		}
+		// Under Ask me the answer is about one window: with none of this browser's listed, nobody is asked.
+		const asked: string[] = []
+		const askBrowserWindow = async ({ windowId }: { windowId: string }) => {
+			asked.push(windowId)
+			return 'deny' as const
+		}
+		const unlisted = await read({ browserWindows: 'ask', askBrowserWindow })
+		const nowhere = await run(unlisted, { type: 'ui_act', ref: 'e1', ...write })
+		expect(nowhere.error).toContain('cannot tell which window that control is in')
+		expect(asked).toEqual([])
+		expect(touched).toEqual([])
+
+		host.listWindows = async () => [
+			windowOf('notepad'),
+			{ ...windowOf('firefox'), id: '0x2', focused: false },
+		]
+		const listed = await read({ browserWindows: 'ask', askBrowserWindow })
+		await run(listed, { type: 'ui_act', ref: 'e1', ...write })
+		expect(asked).toEqual(['0x2'])
+		expect(touched).toEqual([])
+
+		const act = await read({ browserWindows: 'act' })
+		expect((await run(act, { type: 'ui_act', ref: 'e1', ...write })).success).toBe(true)
+		expect(touched).toEqual(['uiAct'])
+	})
+
+	it('judges the control ui_do chose by its own snapshot, not by the latest one', async () => {
+		const { host, touched } = makeHost('notepad')
+		const reads = [
+			windowless('Code', 'h:editor', 'Source'),
+			windowless('notepad', 'h:note', 'Body'),
+			windowless('Code', 'h:editor', 'Source', true),
+			windowless('notepad', 'h:note', 'Body', true),
+		]
+		host.uiSnapshot = async () => reads.shift() as never
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			screenshotAfterActions: false,
+			advisor: { acts: true, pick: async () => undefined },
+		})
+		await run(tool, { type: 'ui_snapshot' })
+		await run(tool, { type: 'ui_snapshot' })
+		// Reading a region again keeps the other application's field among the choices.
+		await run(tool, { type: 'ui_snapshot', root: 'e1' })
+		const note = await run(tool, { type: 'ui_do', target: 'Body', ...write })
+		expect(note.error).toBeUndefined()
+		expect(touched).toEqual(['uiAct'])
+
+		await run(tool, { type: 'ui_snapshot', root: 'e2' })
+		const source = await run(tool, { type: 'ui_do', target: 'Source', ...write })
+		expect(source.error).toContain('clicks in Code but does not type')
+		expect(touched).toEqual(['uiAct'])
+	})
+
 	it('reads the window in front before typing where the backend says it must', async () => {
 		const sent: string[] = []
 		let front = windowOf('WindowsTerminal')

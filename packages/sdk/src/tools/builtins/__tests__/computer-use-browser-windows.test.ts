@@ -227,6 +227,16 @@ describe('the browser grant', () => {
 		expect(ask).toHaveBeenCalledTimes(2)
 	})
 
+	it('is not asked for a ref no snapshot showed, which the step itself refuses', async () => {
+		const ask = vi.fn(async () => 'deny' as const)
+		const { tool, touched } = build('chrome', { browserWindows: 'ask', askBrowserWindow: ask })
+		await run(tool, { type: 'screenshot', window_id: '0x1' })
+		const result = await run(tool, { type: 'ui_act', ref: 'e9', action: 'invoke' })
+		expect(result.error).toContain('e9 is not a ref any ui_snapshot showed')
+		expect(ask).not.toHaveBeenCalled()
+		expect(touched).toEqual([])
+	})
+
 	it('does not act when asking throws', async () => {
 		const thrown = build('brave-browser', {
 			browserWindows: 'ask',
