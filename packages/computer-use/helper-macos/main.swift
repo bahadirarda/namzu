@@ -2199,10 +2199,13 @@ private func pointModeFlag(_ raw: Any?) -> Bool? {
     return flag.boolValue
 }
 
-/// Web content can live in another process or report no window, and an app can draw it in a hidden
-/// window of its own, whose ID the control then reports. The top-level element is the window a person
-/// sees. For a sheet's controls that is the sheet, although they also name the window it is attached to.
+/// An element drawn in the pressed window is that window's, whatever contains it: a popover has a window of its
+/// own and names the one that opened it as its top-level element. Otherwise: web content can live in another
+/// process or report no window, and an app can draw it in a hidden window of its own, whose ID the control then
+/// reports. The top-level element is the window a person sees. For a sheet's controls that is the sheet, although
+/// they also name the window it is attached to.
 private func ownsPoint(direct: Int?, top: Int?, window: Int?, expected: Int, samePid: Bool) -> Bool {
+    if direct == expected { return true }
     guard let id = top ?? direct ?? window else { return samePid }
     return id == expected
 }
@@ -2356,11 +2359,12 @@ private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) throws
     if let origin = axPoint(v[10]), let size = axSize(v[11]) { bounds = CGRect(origin: origin, size: size) }
     var pid: pid_t = 0
     let read = AXUIElementGetPid(element, &pid) == .success
+    let direct = nativeWindowId(element), top = nativeWindowId(v[14]), window = nativeWindowId(v[12])
     let owned = read &&
-        ownsPoint(direct: nativeWindowId(element), top: nativeWindowId(v[14]), window: nativeWindowId(v[12]),
-                  expected: entry.id, samePid: pid == entry.pid)
+        ownsPoint(direct: direct, top: top, window: window, expected: entry.id, samePid: pid == entry.pid)
+    // "Other window" is another window of the same program, or no window at all.
     let foreign = owned ? nil : !read ? "element_unreadable"
-        : pid != entry.pid ? "element_other_process" : "element_other_window"
+        : pid != entry.pid && (direct ?? top ?? window) != nil ? "element_other_process" : "element_other_window"
     let node = PointNode(
         role: role, subrole: cfString(v[1]) ?? "",
         // Read a value only from static text, never from an editable field.
@@ -2403,22 +2407,11 @@ private func isDefaultButton(_ element: AXUIElement) -> Bool {
     return CFEqual(button, element)
 }
 
-/// Whether the element or one of its first parents is a popover. Only asked of an element that was already refused,
-/// for the word that says so.
-private func inPopover(_ element: AXUIElement, deadline: TimeInterval) -> Bool {
-    var element = element
-    for _ in 0..<16 {
-        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
-        if cfString(attr(element, "AXRole")) == "AXPopover" { return true }
-        guard let parent = attr(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
-        element = parent as! AXUIElement
-    }
-    return false
-}
-
-/// Ask the app itself, so that an overlay above its window is not the answer. Where the app answers a spoken click
-/// with an element that is not the window's own, the system is asked once more, and its answer counts only if all of
-/// it is the window's own.
+/// Ask the app itself, so that an overlay above its window is not the answer. `spoken` is a press of a live voice
+/// session, for the window that the window server named. Where the app answers it with an element that is not the
+/// window's own, the system is asked once more, and its answer counts only if all of it is the window's own. An
+/// answer about another window of the program, or about none, is then no reason to refuse: nothing is described
+/// there, except that a password field stays one.
 private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
                          deadline: TimeInterval, spoken: Bool = false) throws -> PointTarget {
     // Set on the system-wide element, the limit covers every element that this process reads.
@@ -2442,14 +2435,16 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         if strict { throw visualFailure("visual_label") }
         return PointTarget(element: nil, node: nil, control: false)
     }
-    /// The element and its parents, up to its window or the first one that is not the window's own.
+    /// The element and its parents, up to its window or popover, or the first one that is not the window's own.
     func walk(from start: AXUIElement) throws -> [(element: AXUIElement, node: PointNode)] {
         var element = start, chain: [(element: AXUIElement, node: PointNode)] = []
         for _ in 0..<128 {
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
             let (node, parent) = try readPointNode(element, in: entry)
             chain.append((element, node))
-            guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
+            // A popover is a window of its own, and its parent is in the window that opened it.
+            guard node.owned, !node.isTop, node.role != "AXPopover", let parent, !CFEqual(parent, element)
+            else { break }
             element = parent
         }
         return chain
@@ -2467,12 +2462,13 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
     }
     var chain = try walk(from: element)
     if spoken, !chain.allSatisfy({ $0.node.owned }), let owned = ownedBySystemTest() { chain = owned }
+    // The walk ends at the first element that is not the window's own, so what is left is the window's. A password
+    // field is never taken for nothing.
+    if spoken, let last = chain.last?.node, last.foreign == "element_other_window", last.protected != true,
+       ![last.role, last.subrole].contains("AXSecureTextField") { chain.removeLast() }
+    guard !chain.isEmpty else { return PointTarget(element: nil, node: nil, control: false) }
     if let index = chain.firstIndex(where: { $0.node.isControl }) {
         chain[index].node.isDefault = isDefaultButton(chain[index].element)
-    }
-    // The walk ends at the first element that is not the window's own.
-    if let last = chain.last, last.node.foreign == "element_other_window", inPopover(last.element, deadline: deadline) {
-        chain[chain.count - 1].node.foreign = "element_popover"
     }
     let index = try choosePointTarget(chain.map { $0.node }, name: name, strict: strict)
     let chosen = chain[index ?? 0]
@@ -2492,9 +2488,8 @@ private func patchHasDetail(_ rgba: Data) -> Bool {
     zip(rgba, rgba.dropFirst(4)).contains { $0 != $1 }
 }
 
-/// An app spends the first click on a window that is not its focused one on focusing it, so the control
-/// never gets it. Make the window its app's main one first. The app itself is not brought to the front.
-/// A window that cannot be focused this way is pressed as it is.
+/// Makes the window its app's main one and waits until the app calls it focused. A window that cannot be focused
+/// this way is pressed as it is.
 func focusWindowForPress(_ id: Int, focused: () -> Int?, makeMain: () -> Bool, limit: TimeInterval = 0.15,
                          now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                          pause: () -> Void = { usleep(3_000) }) {
@@ -2503,9 +2498,17 @@ func focusWindowForPress(_ id: Int, focused: () -> Int?, makeMain: () -> Bool, l
     while focused() != id, now() < until { pause() }
 }
 
-/// What a press in `entry` needs first: Chromium's tree built, and the window its app's focused one.
+/// What a press in `entry` needs before its control is read: Chromium's tree built. No window is touched.
 private func prepareWindowForPress(_ entry: WindowEntry) {
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+}
+
+/// A view that does not take the first click gets it only in the focused window of the app in front, so there the
+/// window is made that one first. It is done right before the button goes down, after every check: a refused press
+/// changes nothing. In any other app no window has the focus, and making one main only moves it behind the windows
+/// of the app in front.
+private func focusFrontWindowForPress(_ entry: WindowEntry) {
+    guard frontmostPid() == entry.pid else { return }
     focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
         guard let window = axWindowElement(entry) else { return false }
         var id: CGWindowID = 0
@@ -2526,8 +2529,6 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
     guard !protectedPointOwners.contains(owner ?? "") else {
         throw visualFailure("visual_surface").because("app_protected")
     }
-    // A window that already has its app's focus is pressed at once, without a wait, so a second click
-    // of a double-click lands while the first still counts.
     prepareWindowForPress(entry)
     func read() throws -> PointTarget {
         try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline, spoken: spoken)
@@ -2551,6 +2552,9 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         let latest = try read()
         try check()
         guard latest.matches(target, spoken: spoken) else { target = latest; continue }
+        // A window that already has its app's focus is pressed at once, without a wait, so a second click of a
+        // double-click lands while the first still counts.
+        focusFrontWindowForPress(entry)
         snapshots.invalidate(entry.id)
         guard inputOwner.down(events[0], release: events[1], to: entry.pid) else { throw visualFailure("visual_event") }
         usleep(28_000)
@@ -3985,7 +3989,7 @@ private func liveClickReply(_ req: Json) throws -> Json {
                 let up = entry.layer == 0
                     ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale,
                                           deadline: deadline, button: request.button, flags: flags, clickCount: count,
-                                          needsDetail: false, spoken: request.owner != nil, check: check)
+                                          needsDetail: false, spoken: true, check: check)
                     : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline,
                                             button: request.button, flags: flags, clickCount: count,
                                             excluded: request.exclude, check: check)
@@ -4124,12 +4128,12 @@ private func liveDragReply(_ req: Json) throws -> Json {
         passing.insert(window.id)
     }
     prepareWindowForPress(entry)
-    // Where the button goes down, a live click's rules hold: never a protected field or a control of another window,
-    // and in a dialog a control needs its name, which a drag does not carry. Unlike a click, a plain surface needs
-    // nothing drawn under the point: a drag can start on an empty canvas. AX can expose a control late, so it is
-    // read until two readings agree. Nothing was sent yet, so reading again is safe.
+    // Where the button goes down, a live click's rules hold: never a protected field, and in a dialog a control
+    // needs its name, which a drag does not carry. Unlike a click, a plain surface needs nothing drawn under the
+    // point: a drag can start on an empty canvas. AX can expose a control late, so it is read until two readings
+    // agree. Nothing was sent yet, so reading again is safe.
     func read() throws -> PointTarget {
-        try pointTarget(at: first, in: entry, name: "", strict: false, deadline: deadline)
+        try pointTarget(at: first, in: entry, name: "", strict: false, deadline: deadline, spoken: true)
     }
     var target = try read(), settled = false
     for _ in 0..<3 {
@@ -4147,6 +4151,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
     let moves = livePhysicalRevision(), escapes = escapeWatcher.count, pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
+    focusFrontWindowForPress(entry)
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: first, up: lift, startUp: lift,
                                           pasteboard: pasteboard,
@@ -4315,7 +4320,7 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     if coveredByAnotherApp(point, entry) { throw visualFailure("visual_path") }
     prepareWindowForPress(entry)
     func read() throws -> PointTarget {
-        try pointTarget(at: point, in: entry, name: "", strict: false, deadline: deadline)
+        try pointTarget(at: point, in: entry, name: "", strict: false, deadline: deadline, spoken: true)
     }
     var target = try read(), settled = false
     for _ in 0..<3 {
@@ -4334,6 +4339,7 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     let pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
+    focusFrontWindowForPress(entry)
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: point, up: up, startUp: up,
                                           pasteboard: pasteboard,

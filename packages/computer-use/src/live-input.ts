@@ -292,7 +292,7 @@ export type LiveInputOutcome =
 			readonly status: 'refused'
 			readonly cause: string
 			/** A fixed code word for the check that refused, where one of a click's checks names itself,
-			 * such as `window_moved` or `element_popover`. Never text, a name or a value from a window. */
+			 * such as `window_moved` or `element_protected`. Never text, a name or a value from a window. */
 			readonly check?: string
 	  }
 	| {
