@@ -69,14 +69,25 @@ test("a stuck project is restarted by itself after the wait, and reads its earli
 		await send(world, RETRY);
 		await hung;
 		watcher.close();
+		await world.page.evaluate(() => {
+			window.restartTestSlow = new Promise((resolve) => {
+				const unsubscribe = window.namzu.onEvent((event) => {
+					if (event.kind !== "project-request-timeout" || event.state !== "slow") return;
+					unsubscribe();
+					resolve();
+				});
+			});
+		});
 		await world.app.evaluate(() => {
 			globalThis.expireRestartTestSlow();
 			delete globalThis.expireRestartTestSlow;
 		});
+		await world.page.evaluate(() => window.restartTestSlow);
 
-		// Slow is a quiet notice: nothing failed, and the engine is not restarted yet.
-		const slowNotice = world.page.locator(".toast-title", { hasText: /Still working on it/i });
-		await expect(slowNotice).toBeVisible({ timeout: T });
+		// Slow is quiet: nothing failed and the engine is not restarted yet. The message on its way says in
+		// its own line that it waits, so no notice says it a second time.
+		await expect(world.page.locator("output.working")).toContainText(/Sending|Still waiting for a reply/);
+		await expect(world.page.locator(".toast-title")).toHaveCount(0);
 		await world.page.evaluate(() => {
 			window.restartTestReady = new Promise((resolve) => {
 				const unsubscribe = window.namzu.onEvent((event) => {
