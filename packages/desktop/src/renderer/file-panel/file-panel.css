@@ -643,6 +643,9 @@
 	margin-right: 4px;
 	vertical-align: -0.1em;
 }
+.message-file-link-head {
+	white-space: nowrap;
+}
 .message-file-link:hover span {
 	text-decoration: underline;
 	text-underline-offset: 3px;
