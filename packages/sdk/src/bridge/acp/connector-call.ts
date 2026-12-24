@@ -106,8 +106,7 @@ function copyObject(value: object, depth: number, budget: Budget): Record<string
 		const name = clipped(hidden(key.slice(0, MAX_KEY_CHARS * 4)), MAX_KEY_CHARS)
 		budget.chars -= name.length
 		let copy: unknown
-		const carries =
-			item !== null && item !== undefined && item !== '' && typeof item !== 'boolean'
+		const carries = item !== null && item !== undefined && item !== '' && typeof item !== 'boolean'
 		if (carries && namesSecret(key)) {
 			copy = '[REDACTED:json-secret-field]'
 		} else copy = copyValue(item, depth + 1, budget)

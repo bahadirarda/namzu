@@ -79,8 +79,7 @@ const turnWork = new WeakMap<ThreadState, Map<number, TurnWork>>()
 
 /** A command handed to the background has only started: how it ends is not known here. */
 function launched(tool: Tool): boolean {
-	const facts =
-		tool.facts ?? (tool.callView?.kind === 'generic' ? tool.callView.facts : undefined)
+	const facts = tool.facts ?? (tool.callView?.kind === 'generic' ? tool.callView.facts : undefined)
 	return facts?.kind === 'command' && facts.background === true
 }
 
