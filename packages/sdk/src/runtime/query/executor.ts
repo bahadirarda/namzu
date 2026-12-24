@@ -5,6 +5,7 @@ import type { AuthorizationGate } from '../../authorization/gate.js'
 import { unknownProgramInLine } from '../../authorization/program.js'
 import { withShellSession } from '../../authorization/shell-session-state.js'
 import { type SkillGrantSet, compileSkillGrant } from '../../authorization/skill-grant.js'
+import { toolInputForDisplay } from '../../bridge/acp/connector-call.js'
 import { extractFromToolCall, extractFromToolResult } from '../../compaction/extractor.js'
 import type { WorkingStateManager } from '../../compaction/manager.js'
 import { recordRestorable } from '../../compaction/restore.js'
@@ -3517,9 +3518,10 @@ export class ToolExecutor {
 							outcome: 'cancelled',
 						} as const,
 					}
+				const shown = toolInputForDisplay(name, input) ?? input
 				const saved = savedPresentation(
-					input,
-					this.config.tools.get(name)?.presentCall?.(input),
+					shown,
+					this.config.tools.get(name)?.presentCall?.(shown),
 					undefined,
 				)
 				return saved ? { savedPresentation: saved } : {}
@@ -3530,7 +3532,9 @@ export class ToolExecutor {
 			if (savedOnly || !liveView) {
 				// Journal-only: the live event keeps drawing the real result.
 				const tool = this.config.tools.get(name)
-				const saved = savedPresentation(input, tool?.presentCall?.(input), view)
+				// A connected server's saved label is made from its hidden copy, never the raw call.
+				const shown = toolInputForDisplay(name, input) ?? input
+				const saved = savedPresentation(shown, tool?.presentCall?.(shown), view)
 				return saved ? { savedPresentation: saved } : {}
 			}
 			const serialized = JSON.stringify(view)

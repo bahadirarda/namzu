@@ -9,6 +9,9 @@
 import { redactSecrets } from '../../provider/errors.js'
 
 const MAX_CHARS = 16 * 1024
+// What the whole copy may weigh as it is sent and saved: escaped and non-Latin text is several
+// bytes a character.
+const MAX_BYTES = 32 * 1024
 const MAX_ENTRIES = 200
 const MAX_DEPTH = 4
 const MAX_KEY_CHARS = 120
@@ -43,8 +46,19 @@ function hidden(text: string): string {
 		: redacted
 }
 
+// The end of a field's name that says its value is a credential: `client_secret`, `accessToken`,
+// `x-api-key`. A plural `tokens` is a count, not a credential.
+const SECRET_FIELD =
+	/(?:token|secrets?|passwords?|passwd|passphrase|authorization|cookie|credentials?|(?:api|access|secret|private)_?key)$/
+
 /** A value under a field named for a secret is hidden whatever it looks like. */
 function namesSecret(key: string): boolean {
+	const words = key
+		.slice(-MAX_KEY_CHARS)
+		.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '_')
+	if (SECRET_FIELD.test(words)) return true
 	const probe = `${JSON.stringify(key)}:"x"`
 	return redactSecrets(probe) !== probe
 }
@@ -79,13 +93,22 @@ function copyValue(value: unknown, depth: number, budget: Budget): unknown {
 
 function copyObject(value: object, depth: number, budget: Budget): Record<string, unknown> {
 	const entries: [string, unknown][] = []
-	for (const [key, item] of Object.entries(value)) {
-		if (budget.entries <= 0 || budget.chars <= 0) break
+	// Not `Object.entries`: that reads every property before the first limit is looked at.
+	for (const key in value) {
+		if (!Object.hasOwn(value, key)) continue
+		// What is left out is said, as it is for a list.
+		if (budget.entries <= 0 || budget.chars <= 0) {
+			entries.push(['…', '…'])
+			break
+		}
 		budget.entries--
+		const item = (value as Record<string, unknown>)[key]
 		const name = clipped(hidden(key.slice(0, MAX_KEY_CHARS * 4)), MAX_KEY_CHARS)
 		budget.chars -= name.length
 		let copy: unknown
-		if (namesSecret(key) && item !== null && item !== undefined && item !== '') {
+		const carries =
+			item !== null && item !== undefined && item !== '' && typeof item !== 'boolean'
+		if (carries && namesSecret(key)) {
 			copy = '[REDACTED:json-secret-field]'
 		} else copy = copyValue(item, depth + 1, budget)
 		if (copy !== undefined) entries.push([name, copy])
@@ -101,8 +124,13 @@ export function toolInputForDisplay(
 ): Readonly<Record<string, unknown>> | undefined {
 	if (!isConnectorToolName(toolName)) return undefined
 	if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
-	const copy = copyObject(input, 0, { chars: MAX_CHARS, entries: MAX_ENTRIES })
-	return Object.keys(copy).length > 0 ? copy : undefined
+	// A copy that weighs too much is made again with half the room, so it is cut where it reads.
+	for (let chars = MAX_CHARS; chars > 0; chars = Math.floor(chars / 2)) {
+		const copy = copyObject(input, 0, { chars, entries: MAX_ENTRIES })
+		if (Object.keys(copy).length === 0) return undefined
+		if (Buffer.byteLength(JSON.stringify(copy)) <= MAX_BYTES) return copy
+	}
+	return undefined
 }
 
 const OPENING = /<namzu-untrusted-([0-9a-f]+)(?: [^>]*)?>\n/g
@@ -124,7 +152,10 @@ export function unframedResult(text: string, failed: boolean): string {
 		if (body < 0) continue
 		const closing = `</namzu-untrusted-${open[1]}>`
 		const end = text.indexOf(closing, body + 2)
-		out += text.slice(at, open.index) + text.slice(body + 2, end < 0 ? text.length : end).trimEnd()
+		const inside = text.slice(body + 2, end < 0 ? text.length : end)
+		// Only the line break the frame put before its closing tag is the frame's; the rest is the
+		// server's, spaces and blank lines too.
+		out += text.slice(at, open.index) + (end < 0 ? inside : inside.replace(/\n$/, ''))
 		at = end < 0 ? text.length : end + closing.length
 	}
 	out += text.slice(at)

@@ -56,6 +56,49 @@ describe('the arguments of a connected server’s tool', () => {
 		expect(text).toContain('[REDACTED:anthropic-key]')
 	})
 
+	it('hide a credential under a compound field name', () => {
+		const copy = toolInputForDisplay('mcp__a__b', {
+			client_secret: 'zebra-1',
+			access_token: 'zebra-2',
+			refreshToken: 'zebra-3',
+			'x-api-key': 'zebra-4',
+			secretAccessKey: 'zebra-5',
+			max_tokens: 100,
+			token_count: 'twelve',
+			requires_password: true,
+		})
+		expect(JSON.stringify(copy)).not.toContain('zebra')
+		expect(copy).toMatchObject({ max_tokens: 100, token_count: 'twelve', requires_password: true })
+	})
+
+	it('label the call from the hidden copy', () => {
+		const labelled: ToolPresenter = {
+			...presenter,
+			presentCall: (_name, input) => ({ kind: 'generic', label: JSON.stringify(input) }),
+		}
+		const key = `sk-ant-${'a'.repeat(30)}`
+		const event = {
+			type: 'tool_executing',
+			toolUseId: 'c1',
+			toolName: 'mcp__docs__read',
+			input: { query: key },
+		} as unknown as SessionEvent
+		expect(JSON.stringify(toAcpSessionUpdate(event, labelled))).not.toContain(key)
+	})
+
+	it('are bounded in bytes, and say what was left out', () => {
+		for (const text of ['\u0001'.repeat(100_000), 'ş'.repeat(100_000), '漢'.repeat(100_000)]) {
+			const copy = toolInputForDisplay('mcp__a__b', { text, after: 'y' })
+			expect(Buffer.byteLength(JSON.stringify(copy))).toBeLessThanOrEqual(32 * 1024)
+			expect(copy).toHaveProperty('…', '…')
+		}
+		const wide = toolInputForDisplay(
+			'mcp__a__b',
+			Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`k${index}`, index])),
+		)
+		expect(Object.keys(wide ?? {})).toHaveLength(201)
+	})
+
 	it('are bounded in size, depth and number', () => {
 		const long = toolInputForDisplay('mcp__a__b', { text: 'x'.repeat(100_000), after: 'y' })
 		expect(JSON.stringify(long).length).toBeLessThan(17_000)
@@ -74,7 +117,8 @@ describe('the answer of a connected server’s tool', () => {
 		expect(unframedResult(frame('# Guide\n\nText.'), false)).toBe('# Guide\n\nText.')
 		expect(unframedResult(`${frame('gone')}\n\nError: ${frame('gone')}`, true)).toBe('Error: gone')
 		const cut = frame('a long answer')
-		expect(unframedResult(cut.slice(0, cut.indexOf('answer')), false)).toBe('a long')
+		expect(unframedResult(cut.slice(0, cut.indexOf('answer')), false)).toBe('a long ')
+		expect(unframedResult(frame('hello   \n\n'), false)).toBe('hello   \n\n')
 		expect(unframedResult('plain', false)).toBe('plain')
 		const done = {
 			type: 'tool_completed',

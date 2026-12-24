@@ -171,7 +171,8 @@ export function toAcpSessionUpdate(
 				toolCallId: event.toolUseId,
 				title: event.toolName,
 				status: 'pending',
-				view: presenter.presentCall(event.toolName, event.input),
+				// The label is made from the same copy, so what the arguments hide it does not show.
+				view: presenter.presentCall(event.toolName, input ?? event.input),
 				...(input ? { input } : {}),
 			}
 		}
