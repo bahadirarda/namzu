@@ -39,32 +39,35 @@ const markup = (projects: ProjectView[], extra: Record<string, unknown> = {}) =>
 const section = (html: string, label: string) =>
 	html.split('<section aria-label="').find((part) => part.startsWith(`${label}"`)) ?? ''
 
-it('lists a project made in the app under Projects and a plain folder under Folders', () => {
+// .changeset/desktop-one-project-list.md: one list; the separate Folders section is gone.
+it('lists a project made in the app and a plain folder together under Projects', () => {
 	const html = markup([
 		view('a', 'Trip', 'project'),
 		view('b', 'Ledger'),
 		view('c', 'Site', 'folder'),
 	])
 	const projects = section(html, 'Projects')
-	const folders = section(html, 'Folders')
-	expect(projects).toContain('data-project-group="a"')
-	expect(projects).not.toContain('data-project-group="b"')
-	expect(folders).toContain('data-project-group="b"')
-	expect(folders).toContain('data-project-group="c"')
-	expect(folders).not.toContain('data-project-group="a"')
-	// Only the Projects heading creates a project; only Folders picks an existing folder.
+	for (const id of ['a', 'b', 'c']) expect(projects).toContain(`data-project-group="${id}"`)
+	expect(section(html, 'Folders')).toBe('')
+	// One button makes a project; there is no second one that only picks a folder.
 	expect(projects).toContain('sidebar-add-project')
-	expect(projects).not.toContain('sidebar-open-project')
-	expect(folders).toContain('sidebar-open-project')
+	expect(html).not.toContain('sidebar-open-project')
 })
 
 it('draws the project icon on a tile, and a folder with the folder glyph', () => {
-	const html = markup([view('a', 'Trip', 'project'), view('b', 'Ledger')], {
-		projectIcons: new Map([['a', { name: 'bolt', color: 'orange' }]]),
+	const only = (project: ProjectView, extra: Record<string, unknown> = {}) =>
+		section(markup([project], extra), 'Projects')
+	const made = only(view('a', 'Trip', 'project'))
+	expect(made).toContain('data-sidebar-project-tile')
+	expect(made).not.toContain('sidebar-project-folder')
+	const folder = only(view('b', 'Ledger'))
+	expect(folder).toContain('sidebar-project-folder')
+	expect(folder).not.toContain('data-sidebar-project-tile')
+	// A folder someone gave an icon is drawn with it.
+	const iconed = only(view('b', 'Ledger'), {
+		projectIcons: new Map([['b', { name: 'bolt', color: 'orange' }]]),
 	})
-	expect(section(html, 'Projects')).toContain('data-sidebar-project-tile')
-	expect(section(html, 'Folders')).not.toContain('data-sidebar-project-tile')
-	expect(section(html, 'Folders')).toContain('sidebar-project-folder')
+	expect(iconed).toContain('data-sidebar-project-tile')
 })
 
 it('keeps a project row from carrying the conversation row marker', () => {
@@ -72,9 +75,12 @@ it('keeps a project row from carrying the conversation row marker', () => {
 	expect(html).not.toContain('data-thread-item')
 })
 
-it('says so when there is no project yet', () => {
-	const html = markup([view('b', 'Ledger')])
-	expect(section(html, 'Projects')).toContain('data-sidebar-projects-empty')
+it('says so when there is no project yet, and not once there is a folder', () => {
+	const empty = section(markup([], { projectsLoaded: true }), 'Projects')
+	expect(empty).toContain('data-sidebar-projects-empty')
+	expect(section(markup([view('b', 'Ledger')]), 'Projects')).not.toContain(
+		'data-sidebar-projects-empty',
+	)
 })
 
 it('keeps the chat of a project in its list while the Overview is off, so it stays reachable', () => {

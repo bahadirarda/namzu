@@ -34,6 +34,13 @@ function render(thread: ThreadState, intro?: { id: string; text: string }): stri
 	return renderToStaticMarkup(createElement(PalChatTranscript, { thread, name: 'Kiro', intro }))
 }
 
+/**
+ * What is drawn to be read with the eyes: without the headings only a screen reader meets, one per
+ * message, that say who wrote it and how it begins (.changeset/screen-reader-follows-conversation.md).
+ */
+const seen = (html: string): string =>
+	html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+
 function freeze<T>(value: T): T {
 	if (value && typeof value === 'object') {
 		for (const child of Object.values(value)) freeze(child)
@@ -112,7 +119,7 @@ describe('delivered Pal chat rows', () => {
 			'Hello',
 			'Same final text',
 		])
-		expect(render(settled).match(/Same final text/g)).toHaveLength(1)
+		expect(seen(render(settled)).match(/Same final text/g)).toHaveLength(1)
 	})
 
 	it('delivers only explicitly final parts from a settled mixed-part message and retains its untouched draft', () => {
@@ -143,7 +150,7 @@ describe('delivered Pal chat rows', () => {
 				'Selected final answer',
 			])
 			expect(render(thread)).not.toContain('Earlier unphased draft')
-			expect(render(thread).match(/Selected final answer/g)).toHaveLength(1)
+			expect(seen(render(thread)).match(/Selected final answer/g)).toHaveLength(1)
 		}
 		expect(completed).toEqual(original)
 		expect(completed.messages.some((message) => message.text === 'Earlier unphased draft')).toBe(
@@ -497,7 +504,13 @@ describe('host-authored Pal introduction', () => {
 		freeze(thread)
 		const html = render(thread, intro)
 		expect(html.match(/data-pal-chat-intro="intro"/g)).toHaveLength(1)
-		expect(html.match(/Hi, I am Kiro\./g)).toHaveLength(1)
+		expect(seen(html).match(/Hi, I am Kiro\./g)).toHaveLength(1)
+		// Every message is headed once, the introduction included.
+		expect(html.match(/<h2 [^>]*data-turn-heading[^>]*>[^<]*<\/h2>/g)).toEqual([
+			expect.stringContaining('>Kiro said: Hi, I am Kiro.<'),
+			expect.stringContaining('>You said: First real prompt<'),
+			expect.stringContaining('>Kiro replied: Actual delivered reply<'),
+		])
 		expect(html.indexOf('Hi, I am Kiro.')).toBeLessThan(html.indexOf('First real prompt'))
 		expect(html.indexOf('First real prompt')).toBeLessThan(html.indexOf('Actual delivered reply'))
 		expect(thread).toEqual(original)
@@ -507,7 +520,7 @@ describe('host-authored Pal introduction', () => {
 			sessionId: 'session',
 			prompt: 'Second real prompt',
 		})
-		expect(render(thread, intro).match(/Hi, I am Kiro\./g)).toHaveLength(1)
+		expect(seen(render(thread, intro)).match(/Hi, I am Kiro\./g)).toHaveLength(1)
 	})
 
 	it('does not invent an introduction when the owning host did not supply one', () => {

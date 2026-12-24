@@ -61,8 +61,10 @@ describe('the words of the dialog', () => {
 	it('says what the file holds and what it never does, in plain words', () => {
 		const text = JSON.stringify(EXPORT_COPY)
 		expect(text).toContain('sign-ins')
-		expect(text).toContain('tool server variables')
-		expect(text).toContain('everything in your chats')
+		// Connectors and conversations, one word for each (.changeset/connectors-one-place-desktop.md,
+		// .changeset/one-word-conversation-desktop.md).
+		expect(text).toContain('connector variables')
+		expect(text).toContain('everything in your conversations')
 		expect(text).not.toMatch(/namzu [a-z]+ --|\$ /)
 	})
 })

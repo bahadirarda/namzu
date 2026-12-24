@@ -3,7 +3,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
-import { UpdateBanner } from './update-banner.js'
 import { UpdateDialogContent } from './update-dialog.js'
 import {
 	readUiBusy,
@@ -14,177 +13,229 @@ import {
 	updateBannerModel,
 	updateDialogModel,
 } from './update-model.js'
+import { UpdateAnnouncer, UpdateNotice } from './update-notice.js'
+
+// The app's update is told in one place (.changeset/desktop-one-update-notice.md), and a restart under
+// way is the one window (.changeset/desktop-restart-says-so.md).
 
 const leftOldFiles =
 	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again.'
 const ready: UpdateState = { status: 'ready', version: '0.2.0' }
-
-describe('badge', () => {
-	it('shows only for an installable update, with the badge label', () => {
-		for (const status of ['disabled', 'idle', 'checking', 'error'] as const)
-			expect(updateBadge(status === 'error' ? { status, message: 'x' } : { status })).toEqual({
-				visible: false,
-			})
-		expect(updateBadge({ status: 'downloading', percent: 40, bytesPerSecond: 1 })).toEqual({
-			visible: false,
-		})
-		expect(updateBadge(ready)).toEqual({
-			visible: true,
-			label: 'Update ready. Restart Namzu to install version 0.2.0',
-			tooltip: 'Update ready — restart to install',
-		})
-	})
-
-	it('announces once on the first transition to ready and never while downloading', () => {
-		const downloading: UpdateState = { status: 'downloading', percent: 10, bytesPerSecond: 5 }
-		expect(updateAnnouncement({ status: 'idle' }, downloading)).toBe('')
-		expect(updateAnnouncement(downloading, downloading)).toBe('')
-		expect(updateAnnouncement(downloading, ready)).toBe(
-			'Update downloaded. Restart Namzu to install version 0.2.0.',
-		)
-		expect(updateAnnouncement(ready, { ...ready, waiting: ['turn-running'] })).toBe('')
-	})
+const downloading = (percent: number, asked?: boolean): UpdateState => ({
+	status: 'downloading',
+	percent,
+	bytesPerSecond: 9,
+	...(asked ? { asked } : {}),
 })
 
-describe('dialog model', () => {
-	it('has no dialog when there is nothing to install', () => {
+describe('badge', () => {
+	it('shows nothing for a check or a download the person did not ask for, or their failure', () => {
 		for (const state of [
 			{ status: 'disabled' },
 			{ status: 'idle' },
 			{ status: 'checking' },
 			{ status: 'error', message: 'x' },
-		] as UpdateState[])
-			expect(updateDialogModel(state)).toBeUndefined()
+			{ status: 'error', message: 'x', step: 'check', asked: true },
+			{ status: 'error', message: 'x', step: 'download' },
+			{ status: 'installing', version: '0.2.0', phase: 'preparing' },
+			downloading(40),
+		] as UpdateState[]) {
+			expect(updateBadge(state), state.status).toEqual({ visible: false })
+			expect(updateBannerModel(state), state.status).toBeUndefined()
+		}
 	})
 
-	it('does not open a dialog for a ready update: that is the banner', () => {
-		expect(updateDialogModel(ready)).toBeUndefined()
-		expect(updateDialogModel({ ...ready, waiting: ['turn-running'] })).toBeUndefined()
-		expect(updateDialogModel({ ...ready, error: 'It stopped.' })).toBeUndefined()
-	})
-
-	it('offers Restart now and Later in the banner when idle', () => {
-		expect(updateBannerModel(ready)).toEqual({
-			text: 'Namzu 0.2.0 is ready. Restart to update.',
-			actions: ['restart', 'later'],
+	it('names what a press does and which version', () => {
+		expect(updateBadge(ready)).toEqual({
+			visible: true,
+			label: 'Restart to update. Namzu 0.2.0 is ready',
+			tooltip: 'Restart to update. Namzu 0.2.0 is ready',
 		})
+		expect(updateBadge({ status: 'ready', version: '0.2.0', error: leftOldFiles })).toEqual({
+			visible: true,
+			label: `Update didn’t finish. ${leftOldFiles}`,
+			tooltip: 'Update didn’t finish',
+		})
+	})
+
+	it('announces once when ready and never while downloading', () => {
+		expect(updateAnnouncement({ status: 'idle' }, downloading(10, true))).toBe('')
+		expect(updateAnnouncement(downloading(10, true), downloading(20, true))).toBe('')
+		expect(updateAnnouncement(downloading(10), ready)).toBe(
+			'Namzu 0.2.0 is ready. Restart to update.',
+		)
+		expect(updateAnnouncement(ready, ready)).toBe('')
+		const waiting: UpdateState = { ...ready, status: 'ready', waiting: ['turn-running'] }
+		expect(updateAnnouncement(ready, waiting)).toBe(
+			'Update waiting. Restarts when the reply finishes',
+		)
+		// A restart taken back returns to what was said already.
+		expect(updateAnnouncement(waiting, ready)).toBe('')
+	})
+})
+
+describe('dialog model', () => {
+	it('opens a window only for a restart under way', () => {
+		for (const state of [
+			{ status: 'disabled' },
+			{ status: 'idle' },
+			{ status: 'checking' },
+			{ status: 'error', message: 'x' },
+			{ status: 'available', version: '0.3.0' },
+			downloading(37, true),
+			ready,
+			{ ...ready, waiting: ['turn-running'] },
+			{ ...ready, error: 'It stopped.' },
+		] as UpdateState[])
+			expect(updateDialogModel(state), state.status).toBeUndefined()
+	})
+
+	it('says the same on every kind of installation, with no made-up percentage and nothing to press', () => {
+		for (const phase of ['preparing', 'installing', 'restarting'] as const)
+			expect(updateDialogModel({ status: 'installing', version: '0.2.0', phase })).toEqual({
+				title: 'Restarting to update',
+				body: 'Namzu closes and opens again when this is done.',
+				progress: { value: null, text: 'Restarting…' },
+			})
+	})
+})
+
+describe('the notice', () => {
+	it('restarts in one press when nothing is in the way, staged or not', () => {
+		for (const state of [ready, { ...ready, staged: true } as UpdateState])
+			expect(updateBannerModel(state)).toEqual({
+				kind: 'ready',
+				text: 'Restart to update',
+				hover: 'Namzu 0.2.0 is ready',
+				actions: ['restart'],
+			})
 		expect(updateBannerModel({ status: 'idle' })).toBeUndefined()
 	})
 
 	it('offers to close the other copy only when the update says it may', () => {
 		const text = 'Another copy of Namzu is open.'
-		expect(updateBannerModel({ ...ready, error: text, closable: true })?.actions).toEqual([
-			'close-copies',
-			'retry',
-			'later',
-		])
-		expect(updateBannerModel({ ...ready, error: text })?.actions).toEqual(['retry', 'later'])
-	})
-
-	it('shows the real download percentage while downloading', () => {
-		expect(
-			updateDialogModel({ status: 'downloading', percent: 37, bytesPerSecond: 9 })?.progress,
-		).toEqual({ value: 37, text: '37%' })
-	})
-
-	it('waits for the current reply and says so in the banner, when busy', () => {
-		const model = updateBannerModel({
-			status: 'ready',
-			version: '0.2.0',
-			waiting: ['turn-running', 'typing-unsaved'],
+		expect(updateBannerModel({ ...ready, error: text, closable: true } as UpdateState)).toEqual({
+			kind: 'failed',
+			text: 'Update didn’t finish',
+			detail: text,
+			actions: ['close-copies', 'retry'],
 		})
-		expect(model?.text).toBe(
-			'Waiting for the reply to finish. Namzu restarts by itself after that.',
-		)
-		expect(model?.actions).toEqual(['later'])
+		expect(updateBannerModel({ ...ready, error: text } as UpdateState)?.actions).toEqual(['retry'])
 	})
 
-	it('names the actual blocker instead of always blaming the reply', () => {
-		const text = (waiting: UpdateBlocker[]) =>
-			updateBannerModel({ status: 'ready', version: '0.2.0', waiting })?.text
-		expect(text(['typing-unsaved'])).toMatch(/^Waiting for you to finish typing\./)
-		expect(text(['dialog-open'])).toMatch(/^Waiting for you to close the open dialog\./)
-		expect(text(['computer-session', 'typing-unsaved'])).toMatch(/finish typing/)
-	})
-
-	it('is indeterminate and not dismissible while installing, never a made-up percentage', () => {
-		const preparing = updateDialogModel({
-			status: 'installing',
-			version: '0.2.0',
-			phase: 'preparing',
-		})
-		expect(preparing).toMatchObject({
-			title: 'Installing update',
-			body: 'Namzu closes while the update installs. Namzu will restart when installation finishes.',
-			progress: { value: null, text: 'Preparing…' },
+	it('shows a download the person asked for, with its real percentage', () => {
+		expect(updateBannerModel(downloading(37, true))).toEqual({
+			kind: 'downloading',
+			text: 'Downloading update…',
+			hover: '37% downloaded',
 			actions: [],
-			dismissible: false,
 		})
-		expect(
-			updateDialogModel({ status: 'installing', version: '0.2.0', phase: 'installing' })?.progress,
-		).toEqual({ value: null, text: 'Installing…' })
+		expect(updateBannerModel(downloading(100, true))?.text).toBe('Preparing update…')
+	})
+
+	it('waits for the work in the way, names it and can be taken back', () => {
+		const model = (waiting: UpdateBlocker[], inSettings = false) =>
+			updateBannerModel({ status: 'ready', version: '0.2.0', waiting }, { inSettings })
+		expect(model(['typing-unsaved', 'turn-running'])).toEqual({
+			kind: 'waiting',
+			text: 'Update waiting',
+			detail: 'Restarts when the reply finishes',
+			actions: ['cancel'],
+		})
+		expect(model(['typing-unsaved'])?.detail).toBe('Restarts when you stop typing')
+		expect(model(['dialog-open'])?.detail).toBe('Restarts when you close the open dialog')
+		expect(model(['dialog-open'], true)?.detail).toBe('Restarts when you close Settings')
+		expect(model(['computer-session', 'typing-unsaved'])?.detail).toMatch(/stop typing/)
 	})
 
 	it('says plainly that nothing changed after a failed install, with a way to try again', () => {
 		const model = updateBannerModel({ status: 'ready', version: '0.2.0', error: leftOldFiles })
-		expect(model?.text).toBe(leftOldFiles)
-		expect(model?.text).toContain('nothing was changed')
-		expect(model?.actions).toEqual(['retry', 'later'])
-		expect(updateBadge({ status: 'ready', version: '0.2.0', error: leftOldFiles })).toMatchObject({
-			visible: true,
+		expect(model?.detail).toBe(leftOldFiles)
+		expect(model?.actions).toEqual(['retry'])
+	})
+
+	it('says a download that did not happen, and a version that did not start', () => {
+		expect(
+			updateBannerModel({ status: 'error', message: 'No room.', step: 'download', asked: true }),
+		).toEqual({
+			kind: 'download-failed',
+			text: 'Update didn’t download',
+			detail: 'No room.',
+			actions: ['check'],
 		})
+		const rolledBack = {
+			kind: 'rolled-back',
+			text: 'Update didn’t start',
+			detail: 'Namzu 0.3.0 didn’t start, so you still have this version.',
+			actions: ['dismiss'],
+		}
+		expect(updateBannerModel({ status: 'idle', rolledBack: '0.3.0' })).toEqual(rolledBack)
+		// A check that fails on its own does not take the unread line away.
+		expect(
+			updateBannerModel({ status: 'error', message: 'x', step: 'check', rolledBack: '0.3.0' }),
+		).toEqual(rolledBack)
 	})
 })
 
 describe('rendered dialog', () => {
-	const html = (state: UpdateState) => {
-		const model = updateDialogModel(state)
+	it('renders a labelled, announced, indeterminate bar and no button', () => {
+		const model = updateDialogModel({ status: 'installing', version: '0.2.0', phase: 'preparing' })
 		if (!model) throw new Error('no dialog')
-		return renderToStaticMarkup(
-			createElement(
-				Dialog.Root,
-				{ open: true },
-				createElement(UpdateDialogContent, { model, onAction: () => {} }),
-			),
+		const markup = renderToStaticMarkup(
+			createElement(Dialog.Root, { open: true }, createElement(UpdateDialogContent, { model })),
 		)
-	}
-
-	it('renders a labelled, announced progress bar and the installing copy while installing', () => {
-		const markup = html({ status: 'installing', version: '0.2.0', phase: 'preparing' })
-		expect(markup).toContain('Installing update')
-		expect(markup).toContain('Namzu closes while the update installs.')
-		expect(markup).toContain('Namzu will restart when installation finishes.')
+		expect(markup).toContain('Restarting to update')
+		expect(markup).toContain('Namzu closes and opens again when this is done.')
 		expect(markup).toContain('<progress')
 		expect(markup).toContain('aria-label="Update progress"')
+		expect(markup).toContain('aria-valuetext="Restarting…"')
 		expect(markup).not.toContain('value=')
-		expect(markup).toContain('aria-live="polite"')
-		expect(markup).toContain('Preparing…')
 		expect(markup).not.toContain('<button')
-	})
-
-	it('renders a determinate bar with the download percentage', () => {
-		const markup = html({ status: 'downloading', percent: 64, bytesPerSecond: 1 })
-		expect(markup).toContain('value="64"')
 	})
 })
 
-describe('rendered banner', () => {
-	it('renders one line with Restart now first and Later second, and is not a dialog', () => {
-		const markup = renderToStaticMarkup(
-			createElement(UpdateBanner, { state: ready, onAction: () => {} }),
+describe('rendered notice', () => {
+	const html = (state: UpdateState) =>
+		renderToStaticMarkup(
+			createElement(UpdateNotice, {
+				controls: { state, onOpen: () => {}, onCheck: () => {} },
+			}),
 		)
-		expect(markup).toContain('Namzu 0.2.0 is ready. Restart to update.')
-		expect(markup.indexOf('Restart now')).toBeGreaterThan(-1)
-		expect(markup.indexOf('Restart now')).toBeLessThan(markup.indexOf('Later'))
+	const buttons = (markup: string) =>
+		[...markup.matchAll(/<button\b[^>]*>(.*?)<\/button>/g)].map((m) =>
+			(m[1] ?? '').replace(/<[^>]*>/g, ''),
+		)
+
+	it('is one row that is itself the button, with no Later and no window', () => {
+		const markup = html(ready)
+		expect(buttons(markup)).toEqual(['Restart to update'])
+		expect(markup).toContain('aria-label="Restart to update. Namzu 0.2.0 is ready"')
+		expect(markup).not.toContain('Later')
 		expect(markup).not.toContain('role="dialog"')
+		expect(html(downloading(5, true))).toContain('aria-disabled="true"')
 	})
 
-	it('renders nothing unless an update is ready', () => {
+	it('offers Don’t restart while it waits', () => {
+		const markup = html({ status: 'ready', version: '0.2.0', waiting: ['turn-running'] })
+		expect(markup).toContain('Restarts when the reply finishes')
+		expect(buttons(markup)).toEqual(['Don’t restart'])
+	})
+
+	it('says what closing the other copy costs, beside the button that does it', () => {
+		const markup = html({ status: 'ready', version: '0.2.0', error: 'Open.', closable: true })
+		expect(buttons(markup)).toEqual(['Close the other copy and update', 'Try again and restart'])
+		expect(markup).toContain('Closing it stops what it is doing.')
+	})
+
+	it('draws nothing while there is nothing to say', () => {
+		expect(html({ status: 'idle' })).toBe('')
+		expect(html(downloading(40))).toBe('')
+	})
+
+	it('has one polite place for the announcement, apart from the row', () => {
 		expect(
-			renderToStaticMarkup(
-				createElement(UpdateBanner, { state: { status: 'idle' }, onAction: () => {} }),
-			),
-		).toBe('')
+			renderToStaticMarkup(createElement(UpdateAnnouncer, { state: { status: 'idle' } })),
+		).toBe('<output class="sr-only" aria-live="polite"></output>')
 	})
 })
 
@@ -214,42 +265,26 @@ describe('window facts', () => {
 describe('an offered update (automatic download off)', () => {
 	const available: UpdateState = { status: 'available', version: '0.3.0' }
 
-	it('shows the badge and announces it once, offering Download rather than Restart', () => {
-		expect(updateBadge(available)).toEqual({
-			visible: true,
-			label: 'Update available. Download version 0.3.0',
-			tooltip: 'Update available — download',
+	it('offers Download rather than Restart, and announces it once', () => {
+		expect(updateBannerModel(available)).toEqual({
+			kind: 'available',
+			text: 'Download update',
+			hover: 'Version 0.3.0',
+			actions: ['download'],
 		})
 		expect(updateAnnouncement({ status: 'checking' }, available)).toBe(
-			'Update available. Download version 0.3.0.',
+			'Update available. Version 0.3.0',
 		)
 		expect(updateAnnouncement(available, available)).toBe('')
-		expect(updateDialogModel(available)).toMatchObject({
-			title: 'Update available',
-			actions: ['download', 'later'],
-			dismissible: true,
-		})
+		expect(updateDialogModel(available)).toBeUndefined()
 	})
-})
 
-describe('restarting to update (versioned layout)', () => {
-	const restarting: UpdateState = { status: 'installing', version: '0.2.0', phase: 'restarting' }
-
-	it('is one small line with no window and no buttons', () => {
-		expect(updateDialogModel(restarting)).toBeUndefined()
-		expect(updateBannerModel(restarting)).toEqual({ text: 'Restarting to update…', actions: [] })
-		const markup = renderToStaticMarkup(
-			createElement(UpdateBanner, { state: restarting, onAction: () => {} }),
+	it('says why the download was not started by itself', () => {
+		expect(updateBannerModel({ ...available, held: 'metered' } as UpdateState)?.hover).toBe(
+			'Version 0.3.0. Downloads are paused on a metered connection',
 		)
-		expect(markup).toContain('Restarting to update…')
-		expect(markup).not.toContain('Installing update')
-		expect(markup).not.toContain('closes while the update installs')
-	})
-
-	it('keeps the ready line quiet with a Restart button', () => {
-		expect(updateBannerModel({ status: 'ready', version: '0.2.0', staged: true })).toEqual({
-			text: 'Namzu 0.2.0 is ready. Restart to update.',
-			actions: ['restart', 'later'],
-		})
+		expect(updateBannerModel({ ...available, held: 'off' } as UpdateState)?.hover).toBe(
+			'Version 0.3.0. Automatic download is off',
+		)
 	})
 })

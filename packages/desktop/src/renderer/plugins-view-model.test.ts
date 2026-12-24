@@ -81,9 +81,13 @@ describe('toRows', () => {
 		])
 	})
 
-	it('reads off from the live status in a conversation and from the saved yes outside one', () => {
+	// .changeset/one-saved-plugin-switch.md: the switch is the saved value wherever it is shown.
+	it('reads off from the saved value, and from the live status only where none is reported', () => {
 		const off = plugin({ status: 'disabled', startupEnabled: true })
-		expect(toRows({ plugins: [off], live: true })[0]?.enabled).toBe(false)
+		expect(toRows({ plugins: [off], live: true })[0]?.enabled).toBe(true)
+		const older = plugin({ status: 'disabled', startupEnabled: undefined })
+		expect(toRows({ plugins: [older], live: true })[0]?.enabled).toBe(false)
+		expect(toRows({ plugins: [older], live: false })[0]?.enabled).toBe(true)
 		expect(toRows({ plugins: [off], live: false })[0]?.enabled).toBe(true)
 		expect(toRows({ plugins: [plugin({ startupEnabled: false })], live: false })[0]?.enabled).toBe(
 			false,

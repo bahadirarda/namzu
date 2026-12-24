@@ -1,8 +1,30 @@
-import { createElement } from 'react'
+import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { applyEvent, emptyThread } from '../shared/projection.js'
 import { ToolTranscriptRow } from './tool-transcript-row.js'
+
+/** Set to draw what a closed row holds, as a click on it would. */
+const folds = vi.hoisted(() => ({ opened: false }))
+vi.mock('./ui/collapsible.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./ui/collapsible.js')>()
+	return {
+		...actual,
+		CollapsiblePanel: (props: ComponentProps<typeof actual.CollapsiblePanel>) =>
+			folds.opened
+				? createElement('div', {}, props.children)
+				: createElement(actual.CollapsiblePanel, props),
+	}
+})
+
+function opened(draw: () => string): string {
+	folds.opened = true
+	try {
+		return draw()
+	} finally {
+		folds.opened = false
+	}
+}
 
 function row(durationMs: number | undefined, detailUnavailable = false): string {
 	let thread = applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'Go' })
@@ -93,15 +115,24 @@ function commandRun(
 	return renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: '1:c' }))
 }
 
-it('opens a failed command as the command, its exit code in red, then its output', () => {
-	const html = commandRun(
-		'failed',
-		{
-			exitCode: 1,
-			stderr: { head: 'Traceback\nUnicodeEncodeError', totalLines: 2, totalBytes: 30 },
-		},
-		'Create text and Word files',
-	)
+// .changeset/a-reply-line-says-what-it-does.md: a failed command stays closed until it is opened.
+it('keeps a failed command closed; opened, it is the command, its exit code, then its output', () => {
+	const run = () =>
+		commandRun(
+			'failed',
+			{
+				exitCode: 1,
+				stderr: { head: 'Traceback\nUnicodeEncodeError', totalLines: 2, totalBytes: 30 },
+			},
+			'Create text and Word files',
+		)
+	const closed = run()
+	expect(closed).toContain('aria-expanded="false"')
+	expect(closed).toMatch(/class="tool-status">Failed</)
+	expect(closed).not.toContain('data-command-input')
+	expect(closed).not.toContain('UnicodeEncodeError')
+
+	const html = opened(run)
 	expect(html.replace(/<[^>]+>/g, '')).toContain('Create text and Word files')
 	expect(html).toContain('data-command-input')
 	expect(html).toContain('data-exit-code="1"')

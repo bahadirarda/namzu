@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { DesktopEvent } from '../shared/protocol.js'
-import { clipStage, liveStatus, narrationBeingWritten, statedStage } from './transcript-motion.js'
+import {
+	SLOW_REPLY,
+	clipStage,
+	liveIndicator,
+	liveStatus,
+	narrationBeingWritten,
+	statedStage,
+} from './transcript-motion.js'
 
 const send = (thread: ThreadState, event: unknown) => applyEvent(thread, event as DesktopEvent)
 const update = (thread: ThreadState, value: unknown) =>
@@ -69,9 +76,10 @@ const planTool = (thread: ThreadState, id: string) =>
 	tool(thread, id, 'task_create', { kind: 'generic', label: 'Add task' }, 'completed')
 
 describe('liveStatus', () => {
-	it('is nothing when idle, and Thinking before anything has arrived', () => {
+	// No thought is guessed: a gap states nothing here, and the live line says "Working" (below).
+	it('is nothing when idle, and nothing before anything has arrived', () => {
 		expect(liveStatus(emptyThread())).toEqual({})
-		expect(liveStatus(live())).toEqual({ stage: { text: 'Thinking', source: 'gap' } })
+		expect(liveStatus(live())).toEqual({})
 	})
 
 	it('waits for a decision above everything, with no reasoning hidden', () => {
@@ -119,38 +127,20 @@ describe('liveStatus', () => {
 		expect(liveStatus(thread).hiddenReasoningId).toBe('1:b2')
 	})
 
-	it('has no line while an action runs, and Thinking once it has finished and nothing followed', () => {
+	it('states nothing while an action runs, nor once it has finished and nothing followed', () => {
 		let thread = tool(live(), 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' })
 		expect(liveStatus(thread)).toEqual({})
 		thread = done(thread, 'c')
-		expect(liveStatus(thread)).toEqual({ stage: { text: 'Thinking', source: 'gap' } })
+		expect(liveStatus(thread)).toEqual({})
 	})
 
-	it('has no line while narration is written, and Thinking once it is complete and nothing followed', () => {
+	it('states nothing while narration is written, nor once it is complete and nothing followed', () => {
 		let thread = say(live(), 'I will read the notes, then update the styles.')
 		expect(liveStatus(thread)).toEqual({})
 		expect(narrationBeingWritten(thread)).toBeDefined()
 		thread = sayDone(thread, 'I will read the notes, then update the styles.')
-		expect(liveStatus(thread)).toEqual({ stage: { text: 'Thinking', source: 'gap' } })
-		expect(narrationBeingWritten(thread)).toBeUndefined()
-	})
-
-	it('has no line while a plan step is in progress', () => {
-		let thread = planTool(done(live(), 'c'), 't')
-		thread = task(thread, 'pending')
-		expect(liveStatus(thread).stage?.text).toBe('Thinking')
-		thread = task(planTool(thread, 't2'), 'in_progress')
 		expect(liveStatus(thread)).toEqual({})
-		// The step shimmers in its row even when an action finished after it.
-		expect(liveStatus(done(thread, 'e'))).toEqual({})
-		expect(liveStatus(task(thread, 'completed')).stage?.text).toBe('Thinking')
-	})
-
-	it('ignores a task left in progress by an earlier turn', () => {
-		let thread = task(planTool(live(), 't'), 'in_progress')
-		thread = send(thread, { kind: 'prompt', sessionId: 's', prompt: 'next' })
-		thread = send(thread, { kind: 'state', sessionId: 's', running: true, queued: [] })
-		expect(liveStatus(thread).stage?.text).toBe('Thinking')
+		expect(narrationBeingWritten(thread)).toBeUndefined()
 	})
 
 	it('has no line once the answer is the newest entry', () => {
@@ -161,5 +151,64 @@ describe('liveStatus', () => {
 	it('does not decide anything from elapsed time', () => {
 		const thread = think(live(), '**Planning**')
 		expect(liveStatus(thread)).toEqual(liveStatus(thread))
+	})
+})
+
+describe('the live line', () => {
+	const words = (thread: ThreadState, input?: Parameters<typeof liveIndicator>[1]) =>
+		liveIndicator(thread, input).words
+
+	it('is absent when nothing is under way', () => {
+		expect(liveIndicator(emptyThread())).toMatchObject({ present: false, spoken: '' })
+	})
+
+	it('says Working where nothing is named: at the start, after an action and after narration', () => {
+		let thread = live()
+		expect(liveIndicator(thread)).toMatchObject({
+			present: true,
+			words: 'Working',
+			clock: true,
+			mark: 'running',
+		})
+		thread = done(tool(thread, 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' }), 'c')
+		expect(words(thread)).toBe('Working')
+		thread = sayDone(say(thread, 'Read it.'), 'Read it.')
+		expect(words(thread)).toBe('Working')
+		// A plan step left in progress is shown by its own row, not by this line.
+		expect(words(task(planTool(thread, 't'), 'in_progress'))).toBe('Working')
+	})
+
+	it('says Thinking only while a thought is open, never its headline', () => {
+		const thinking = think(live(), '**Checking the styles**')
+		expect(words(thinking)).toBe('Thinking')
+		expect(words(thinking, { stopping: true })).toBe('Working')
+		expect(
+			words(tool(thinking, 'c', 'bash', { kind: 'terminal', command: 'ls', output: '' })),
+		).toBe('Working')
+	})
+
+	it('says a named step over the thought, and holds still while the person is asked', () => {
+		const thinking = think(live(), '**Planning**')
+		expect(
+			liveIndicator(thinking, { step: { label: 'Running command', state: 'running' } }),
+		).toMatchObject({ words: 'Running command', step: true, clock: true })
+		// An agent that works on beside the reply is named by its own row, not by this line.
+		expect(words(thinking, { step: { label: 'Agent', state: 'running', detached: true } })).toBe(
+			'Thinking',
+		)
+		const asked = send(thinking, {
+			kind: 'permission',
+			request: { id: 'p', sessionId: 's', projectId: 'x', calls: [] },
+		})
+		expect(liveIndicator(asked)).toMatchObject({
+			words: 'Waiting for you',
+			mark: 'waiting',
+			clock: false,
+		})
+	})
+
+	it('says the reply is still awaited after a long quiet, but not of a thought it was told of', () => {
+		expect(words(live(), { slow: true })).toBe(SLOW_REPLY)
+		expect(words(think(live(), 'Weighing it'), { slow: true })).toBe('Thinking')
 	})
 })

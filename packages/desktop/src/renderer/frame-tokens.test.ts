@@ -230,12 +230,6 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 		'border-radius',
 		'--frame-row-radius',
 	],
-	[
-		'sidebar-navigation.css',
-		'.sidebar-navigation .sidebar-add-project-row, .sidebar-project-navigation .sidebar-add-project-row',
-		'height',
-		'--frame-row-height',
-	],
 	// The space between rows: every list of rows is a column with the frame's row space.
 	['sidebar-navigation.css', '.sidebar-project-navigation', 'gap', '--frame-row-space'],
 	[
@@ -373,10 +367,13 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 		'height',
 		'--frame-below-height',
 	],
-	['composer.css', '.composer-home', 'padding-inline', '--frame-column-side'],
-	['composer.css', '.composer-home', '--home-growth', '--frame-dock-rest'],
-	['composer.css', '.composer-home', 'margin-bottom', '--home-growth'],
-	['composer.css', '.composer-home-block', 'top', '--home-growth'],
+	// The new conversation screen: the words above the box, and how they give way as it grows.
+	['home-screen.css', '.home-above', 'padding', '--frame-column-side'],
+	['home-screen.css', '.home-above', '--home-growth', '--frame-dock-rest'],
+	['home-screen.css', '.home-above', '--home-room', '--frame-dock-rest'],
+	['home-screen.css', '.home-above', '--home-lift', '--home-growth'],
+	['home-screen.css', '.home-above', 'flex', '--home-lift'],
+	['home-screen.css', '.home-heading', 'width', '--frame-column-width'],
 ]
 
 describe('the rules that place the frame', () => {

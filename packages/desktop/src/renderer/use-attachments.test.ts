@@ -84,6 +84,8 @@ function deferred<T>() {
 	})
 	return { promise, resolve, reject }
 }
+/** Lets every answer already given run to its end; no time is waited. */
+const flushed = () => new Promise((done) => setImmediate(done))
 function file(id: string): AttachmentView {
 	return { id, name: `${id}.txt`, kind: 'text', size: 5, mediaType: 'text/plain' }
 }
@@ -202,21 +204,21 @@ it('keeps a reload started while readiness is paused when that same owner become
 	leaveOwner?.()
 })
 
-it('refuses a committed retired bridge snapshot without reporting its refusal in the new pane', async () => {
+// .changeset/overtaken-reads-are-silent.md: a read nobody wants ends quietly, an overtaken one follows.
+it('ends a retired bridge read without a word and never shows its files', async () => {
 	const { attachments, report, render, startEffect } = fixture()
 	const previous = deferred<AttachmentView[]>()
 	const current = deferred<AttachmentView[]>()
 	attachments.mockReturnValue(previous.promise)
 	const opening = render()
 	const reload = opening.reload('session')
-	const refused = expect(reload).rejects.toThrow('attachments changed while loading')
 	const cleanup = startEffect()
 	const nextAttachments = vi.fn<DesktopApi['attachments']>().mockReturnValue(current.promise)
 	const nextBridge = { attachments: nextAttachments } as unknown as DesktopApi
 	// Layout commits retire the bridge before the old passive observer cleans up.
 	render('session', true, nextBridge)
 	previous.resolve([file('retired')])
-	await refused
+	await expect(reload).resolves.toBeUndefined()
 	expect(render('session', true, nextBridge).files).toEqual([])
 	const returning = render('session', true, nextBridge)
 	const reloading = returning.reload('session')
@@ -278,26 +280,26 @@ it('refreshes authoritative files on later explicit reloads while an admitted ow
 	expect(render().files).toEqual([file('after')])
 })
 
-it('rejects a read superseded by an admitted chooser result without replacing its files', async () => {
+it('lets a read overtaken by an admitted chooser result follow it, without replacing its files', async () => {
 	const { attachments, pickAttachments, render, startEffect, report } = fixture()
 	const read = deferred<AttachmentView[]>()
 	const picked = deferred<AttachmentInput[]>()
-	attachments.mockReturnValue(read.promise)
+	attachments.mockReturnValueOnce(read.promise).mockResolvedValue([file('authored')])
 	pickAttachments.mockReturnValue(picked.promise)
 	const opening = render()
 	const picking = opening.pick()
 	const reloading = opening.reload('session')
-	const refused = expect(reloading).rejects.toThrow('attachments changed while loading')
 	startEffect()
 	picked.resolve([{ name: 'authored', bytes: new Uint8Array([65]) }])
 	await picking
 	read.resolve([file('old')])
-	await refused
+	await reloading
+	expect(attachments).toHaveBeenCalledTimes(2)
 	expect(render().files).toEqual([file('authored')])
 	expect(report).not.toHaveBeenCalled()
 })
 
-it('starts a fresh read after a mutation begins and rejects the earlier snapshot', async () => {
+it('starts a fresh read after a mutation begins, and the earlier one follows it', async () => {
 	const { attachments, pickAttachments, render } = fixture()
 	const before = deferred<AttachmentView[]>()
 	const after = deferred<AttachmentView[]>()
@@ -306,13 +308,14 @@ it('starts a fresh read after a mutation begins and rejects the earlier snapshot
 	pickAttachments.mockReturnValue(picked.promise)
 	const opening = render()
 	const previous = opening.reload('session')
-	const refused = expect(previous).rejects.toThrow('attachments changed while loading')
 	const picking = opening.pick()
 	const current = opening.reload('session')
 	before.resolve([file('old')])
-	await refused
+	await flushed()
+	// The earlier answer is never shown.
+	expect(render().files).toEqual([])
 	after.resolve([file('during')])
-	await current
+	await Promise.all([previous, current])
 	expect(attachments).toHaveBeenCalledTimes(2)
 	expect(render().files).toEqual([file('during')])
 	picked.resolve([{ name: 'authored', bytes: new Uint8Array([65]) }])
@@ -320,24 +323,23 @@ it('starts a fresh read after a mutation begins and rejects the earlier snapshot
 	expect(render().files).toEqual([file('authored')])
 })
 
-it('retires a pending owner read on cleanup and requires a fresh read when that owner returns', async () => {
+it('requires a fresh read when a cleaned-up owner returns, and the old one follows it', async () => {
 	const { attachments, report, render, startEffect } = fixture()
 	const previous = deferred<AttachmentView[]>()
 	const current = deferred<AttachmentView[]>()
 	attachments.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
 	const opening = render()
 	const older = opening.reload('session')
-	const refused = expect(older).rejects.toThrow('attachments changed while loading')
 	const cleanup = startEffect()
 	cleanup?.()
 	const returning = render()
 	const reloading = returning.reload('session')
 	startEffect()
 	previous.resolve([file('old')])
-	await refused
+	await flushed()
 	expect(returning.get('session')).toEqual([])
 	current.resolve([file('current')])
-	await reloading
+	await Promise.all([older, reloading])
 	expect(attachments).toHaveBeenCalledTimes(2)
 	expect(render().files).toEqual([file('current')])
 	expect(report).not.toHaveBeenCalled()
@@ -369,18 +371,17 @@ it('fences a departed read when the same owner returns before old observer clean
 	const opening = f.render()
 	f.startEligibilityEffect()
 	const older = opening.reload('session')
-	const refused = expect(older).rejects.toThrow('attachments changed while loading')
 	await Promise.resolve()
 	f.render('another-owner', false)
 	const returning = f.render()
 	f.startEligibilityEffect()
 	const newer = returning.reload('session')
 	previous.resolve([file('retired')])
-	await refused
+	await flushed()
 	expect(f.render().files).toEqual([])
 	expect(f.report).not.toHaveBeenCalled()
 	current.resolve([file('current')])
-	await newer
+	await Promise.all([older, newer])
 	expect(f.render().files).toEqual([file('current')])
 	expect(f.attachments).toHaveBeenCalledTimes(2)
 })
@@ -441,6 +442,17 @@ it('keeps an admitted chooser on its captured bridge without publishing into its
 	expect(current.loaded).toBe(false)
 	expect(current.busy).toBe(false)
 	expect(f.report).not.toHaveBeenCalled()
+})
+
+it('keeps a list not yet read unread when a send takes files from it', async () => {
+	const f = fixture()
+	f.attachments.mockResolvedValue([file('held')])
+	const draft = f.render('session', false)
+	draft.consume('session', ['sent'])
+	// An empty list here would hide the files main still holds.
+	expect(f.render('session', false).loaded).toBe(false)
+	await draft.reload('session')
+	expect(f.render('session', false).files).toEqual([file('held')])
 })
 
 it('keeps a next-owner explicit reload through the previous owner layout cleanup', async () => {

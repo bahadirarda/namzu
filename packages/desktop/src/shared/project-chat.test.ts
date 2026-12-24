@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { projectChatNeedsName, projectChatTitle } from './project-chat.js'
 
 describe('projectChatTitle', () => {
-	it('is the project name for a project and Overview for a folder', () => {
+	// A folder added by the person is a project like any other: .changeset/desktop-one-project-list.md.
+	it('is the name of the project, a folder included', () => {
 		expect(projectChatTitle({ kind: 'project', name: 'Garden' })).toBe('Garden')
-		expect(projectChatTitle({ kind: 'folder', name: 'site' })).toBe('Overview')
-		expect(projectChatTitle({ name: 'site' })).toBe('Overview')
+		expect(projectChatTitle({ kind: 'folder', name: 'site' })).toBe('site')
+		expect(projectChatTitle({ name: 'site' })).toBe('site')
 	})
 })
 
@@ -16,11 +17,12 @@ describe('projectChatNeedsName', () => {
 		expect(projectChatNeedsName(project, { title: 'Weeding plan', overview: true })).toBe(false)
 		expect(projectChatNeedsName(project, { title: 'Garden', overview: true })).toBe(false)
 	})
-	it('leaves a folder and an ordinary conversation alone', () => {
-		expect(
-			projectChatNeedsName({ kind: 'folder', name: 'site' }, { title: 'Overview', overview: true }),
-		).toBe(false)
+	it('renames the chat of a folder too, and leaves an ordinary conversation alone', () => {
+		const folder = { kind: 'folder' as const, name: 'site' }
+		expect(projectChatNeedsName(folder, { title: 'Overview', overview: true })).toBe(true)
+		expect(projectChatNeedsName(folder, { title: 'Release notes', overview: true })).toBe(false)
 		expect(projectChatNeedsName(project, { title: 'Overview' })).toBe(false)
+		expect(projectChatNeedsName(folder, { title: 'Overview' })).toBe(false)
 	})
 	it('does not rename to the same word', () => {
 		expect(

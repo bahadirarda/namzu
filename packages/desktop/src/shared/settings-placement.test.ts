@@ -7,6 +7,7 @@ import {
 	PLACED_IDS,
 	PLACED_PATHS,
 	SETTINGS_PAGES,
+	actsOnlyInTerminal,
 	pageHeadings,
 	placementOfId,
 	placementOfPath,
@@ -43,8 +44,13 @@ describe('where every engine row lives', () => {
 				SETTING_DESCRIPTORS: readonly { path: string; section: string }[]
 			}
 			expect(SETTING_DESCRIPTORS.length).toBeGreaterThan(150)
-			const missing = SETTING_DESCRIPTORS.filter((d) => !placementOfPath(d.path)).map((d) => d.path)
+			// What changes only the terminal app or the command line has no row here
+			// (.changeset/desktop-settings-show-what-acts.md). It is one or the other, never both.
+			const missing = SETTING_DESCRIPTORS.filter(
+				(d) => !placementOfPath(d.path) && !actsOnlyInTerminal(d.path),
+			).map((d) => d.path)
 			expect(missing).toEqual([])
+			for (const path of PLACED_PATHS) expect(actsOnlyInTerminal(path), path).toBe(false)
 			// Every engine section has a successor page, so a row from a newer engine is never unreachable.
 			for (const d of SETTING_DESCRIPTORS)
 				expect(ENGINE_SECTION_SUCCESSOR[d.section], d.path).toBeDefined()
@@ -116,8 +122,15 @@ describe('the pages', () => {
 			section: 'capabilities',
 			heading: 'Your Namzu network',
 		})
-		expect(at('tui.notifications')).toMatchObject({ section: 'notifications' })
-		expect(at('updates.auto')).toMatchObject({ section: 'desktop', heading: 'Updates' })
+		// The terminal app's notification and command line update rows are not drawn here
+		// (.changeset/desktop-settings-show-what-acts.md).
+		for (const path of ['tui.notifications', 'updates.auto', 'fast', 'permissions.defaultMode']) {
+			expect(at(path), path).toBeUndefined()
+			expect(actsOnlyInTerminal(path), path).toBe(true)
+		}
+		// A name that only starts like a hidden one is not hidden with it.
+		for (const path of ['fastModel', 'workflow.enabled', 'permissions.outsideRoot'])
+			expect(actsOnlyInTerminal(path), path).toBe(false)
 		expect(placementOfId('keep-awake-working')).toMatchObject({
 			section: 'desktop',
 			heading: 'Keep awake',

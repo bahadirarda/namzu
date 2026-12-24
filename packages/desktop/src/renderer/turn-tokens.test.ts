@@ -88,7 +88,6 @@ const EXPECTED: Record<string, string> = {
 	'--turn-chevron-width': '6px',
 	'--turn-chevron-height': '8px',
 	'--turn-block-gap': '8px',
-	'--turn-block-radius': '8px',
 	'--turn-block-row': '36px',
 	'--turn-block-inset': '12px',
 	'--turn-block-after': '20px',
@@ -122,6 +121,16 @@ describe('the turn tokens', () => {
 		expect(tokenValue('--turn-edge')).toBe('color-mix(in srgb, var(--foreground) 6%, transparent)')
 		const defined = rootTokens.map((d) => d.prop).filter((n) => n.startsWith('--turn-'))
 		expect(defined.sort()).toEqual([...Object.keys(EXPECTED), ...DERIVED].sort())
+	})
+
+	// Opened steps are indented lines, not a bordered table (.changeset/one-object-one-surface.md).
+	it('draws no box around the open steps', () => {
+		const boxed = all.filter(
+			(d) =>
+				d.selector === '.normal-transcript .activity-block' &&
+				/^(background|border|box-shadow|outline)/.test(d.prop),
+		)
+		expect(boxed.map((d) => `${d.file} ${d.prop}: ${d.value}`)).toEqual([])
 	})
 
 	it('reads every token somewhere other than where it is defined', () => {
@@ -214,7 +223,7 @@ const READS: [string, string, string, string][] = [
 	[
 		'transcript-rhythm.css',
 		'.normal-transcript .chat-markdown :is(ul, ol)',
-		'padding-left',
+		'padding-inline-start',
 		'--turn-list-text-inset',
 	],
 	[
@@ -232,7 +241,7 @@ const READS: [string, string, string, string][] = [
 	[
 		'transcript-rhythm.css',
 		'.normal-transcript .chat-markdown ul > li:not(.task-list-item)::before',
-		'left',
+		'inset-inline-start',
 		'--turn-list-marker-inset',
 	],
 	[
@@ -244,7 +253,7 @@ const READS: [string, string, string, string][] = [
 	[
 		'transcript-rhythm.css',
 		'.normal-transcript .chat-markdown ol > li::before',
-		'left',
+		'inset-inline-start',
 		'--turn-list-marker-inset',
 	],
 	[
@@ -289,12 +298,6 @@ const READS: [string, string, string, string][] = [
 	['transcript-rhythm.css', '.normal-transcript .working-mark', 'height', '--turn-mark-size'],
 	['transcript-rhythm.css', '.normal-transcript .working-mark > i', 'width', '--turn-mark-dot'],
 	['transcript-motion.css', '.normal-transcript .activity-entries', 'padding', '--turn-block-gap'],
-	[
-		'transcript-motion.css',
-		'.normal-transcript .activity-block',
-		'border-radius',
-		'--turn-block-radius',
-	],
 	[
 		'transcript-motion.css',
 		'.normal-transcript .activity-block .tool-trigger',

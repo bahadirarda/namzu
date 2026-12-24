@@ -63,6 +63,10 @@ function render(thread: ThreadState, over: { editing?: string | null } = {}): st
 	)
 }
 
+/** What is drawn for the eye: without the headings a screen reader meets at each message. */
+const seen = (html: string): string =>
+	html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+
 const at = (html: string, needle: string) => html.indexOf(needle)
 
 describe('waiting messages in the conversation', () => {
@@ -139,7 +143,8 @@ describe('waiting messages in the conversation', () => {
 		const html = render(thread)
 		expect(html).not.toContain('data-pending-tail')
 		expect(thread.messages.map((message) => message.text)).toEqual(['First message', 'Next up'])
-		expect(html.match(/Next up/g)).toHaveLength(1)
+		// Once to the eye; the heading a screen reader jumps to says it too.
+		expect(seen(html).match(/Next up/g)).toHaveLength(1)
 	})
 
 	it('shows the waiting message again after a restart that left it in the queue, with the hold line', () => {
@@ -156,13 +161,13 @@ describe('waiting messages in the conversation', () => {
 				sessionId: 's',
 				running: false,
 				queued: ['Kept'],
-				queuedItems: [{ id: 'q', prompt: 'Kept' }],
+				queuedItems: [{ id: 'q', prompt: 'Kept', paused: true }],
 			},
 		)
 		const html = render({ ...restored, stopReason: 'cancelled' })
 		expect(html).toContain('Kept')
-		expect(html).toMatch(/class="pending-note">Waiting</)
-		expect(html).toContain('Paused after the stopped reply')
+		expect(html).toMatch(/class="pending-note">Paused</)
+		expect(html).toContain('Paused because the reply was stopped')
 	})
 
 	it('opens the editor for the message being edited, in place', () => {

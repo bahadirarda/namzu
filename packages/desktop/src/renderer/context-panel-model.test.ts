@@ -68,7 +68,8 @@ describe('the panel for a measured conversation', () => {
 		expect(model.used.map((row) => row.name)).toEqual([
 			'Built-in tools',
 			'Messages',
-			'Tool server tools',
+			// One name for them (.changeset/connectors-one-place-desktop.md).
+			'Connector tools',
 			'Namzu’s instructions',
 			'Skills',
 		])
@@ -77,7 +78,7 @@ describe('the panel for a measured conversation', () => {
 
 	it('shows the tools that load only when needed with a dash, not a share', () => {
 		expect(model.deferred.map((row) => [row.name, row.size, row.share])).toEqual([
-			['More tool server tools', '61.5k', '-'],
+			['More connector tools', '61.5k', '-'],
 			['More built-in tools', '25.3k', '-'],
 		])
 		expect(model.deferredNote).toContain('Namzu loads them if it needs them')

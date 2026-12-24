@@ -79,7 +79,9 @@ it('keeps the draft and Send in the composer while Computer Use lives in navigat
 	expect(initial).toContain(draft)
 	expect(initial).not.toContain('aria-label="Computer Use"')
 	expect(button(initial, 'Send message')).not.toMatch(/\bdisabled=/)
-	expect(render({ connected: true, draft: '' })).not.toContain('aria-label="Send message"')
+	// The send button stays at the end of the box, quiet until there is something to send
+	// (.changeset/desktop-box-and-cards.md).
+	expect(button(render({ connected: true, draft: '' }), 'Send message')).toMatch(/\bdisabled=/)
 })
 
 it('allows Pal model browsing before computer admission while Send remains disabled', () => {
@@ -213,7 +215,7 @@ it('keeps approval details readable but disables action decisions when guest aut
 	expect(
 		unavailable.match(/<fieldset\b[^>]*aria-label="Action approval controls"[^>]*>/)?.[0],
 	).toMatch(/\bdisabled=/)
-	for (const detail of ['Run', 'pwd', 'Accept', 'Reject', 'More about this request'])
+	for (const detail of ['Run', 'pwd', 'Allow once', 'Deny', 'More about this request'])
 		expect(unavailable).toContain(detail)
 	expect(button(unavailable, 'Send message')).not.toMatch(/\bdisabled=/)
 	for (const guard of [
@@ -268,7 +270,7 @@ it('retains Pal attachments, queue editing and complete approval while composing
 	expect(button(html, 'Remove notes.txt')).not.toMatch(/\bdisabled=/)
 	expect(html).toContain('aria-label="Permission to act"')
 	expect(html).toContain('pwd')
-	expect(html).toContain('Accept')
+	expect(html).toContain('Allow once')
 	expect(button(html, 'Stop reply')).not.toMatch(/\bdisabled=/)
 	expect(button(html, 'Queue message')).not.toMatch(/\bdisabled=/)
 })
@@ -284,11 +286,47 @@ it('keeps restored work readable without admitting queue or turn mutations durin
 			{ id: 'file', name: 'notes.txt', kind: 'text' as const, size: 20, mediaType: 'text/plain' },
 		],
 	}
-	const pending = render({ ...work, draftDisabled: true })
-	for (const label of ['Stop reply', 'Remove notes.txt']) {
-		expect(button(pending, label)).toMatch(/\bdisabled=/)
-		expect(button(render(work), label)).not.toMatch(/\bdisabled=/)
+	// Files can be sent, so they hold Send's place; Stop stands where nothing can be sent.
+	for (const [shown, label] of [
+		[work, 'Remove notes.txt'],
+		[{ ...work, attachments: [] as typeof work.attachments }, 'Stop reply'],
+	] as const) {
+		expect(button(render({ ...shown, draftDisabled: true }), label)).toMatch(/\bdisabled=/)
+		expect(button(render(shown), label)).not.toMatch(/\bdisabled=/)
 	}
+})
+
+it('gives Stop and Send one place, and keeps both where Esc answers a card', () => {
+	const stop = 'aria-label="Stop reply"'
+	const send = 'aria-label="Send message"'
+	const idle = render({ connected: true, draft: '' })
+	expect(idle).toContain(send)
+	expect(idle).not.toContain(stop)
+	const empty = render({ connected: true, running: true, draft: '' })
+	expect(empty).toContain(stop)
+	expect(empty).not.toContain('class="composer-send"')
+	const typed = render({ connected: true, running: true, draft: 'and then' })
+	expect(typed).not.toContain(stop)
+	expect(typed).toContain('class="composer-send"')
+	const card = render({
+		connected: true,
+		running: true,
+		draft: '',
+		permissions: [
+			{
+				id: 'approval',
+				sessionId: 'conversation',
+				projectId: 'p',
+				calls: [{ id: 'call', name: 'bash', input: { command: 'pwd' }, isDestructive: false }],
+			},
+		],
+	})
+	expect(card).toContain(stop)
+	expect(card).toContain('class="composer-send"')
+	// Before a reply has started there is still something to call back.
+	const sending = render({ connected: true, stoppable: true, sending: true, draft: '' })
+	expect(sending).toContain('aria-label="Stop sending"')
+	expect(sending).not.toContain(stop)
 })
 
 it('holds only the text, Plus and Send in the box, and the settings in one row under it', () => {
@@ -319,12 +357,12 @@ it('holds only the text, Plus and Send in the box, and the settings in one row u
 	expect(row).toBeLessThan(project)
 	expect(project).toBeLessThan(permission)
 	expect(permission).toBeLessThan(model)
-	expect(html.slice(row)).toContain('Choose project folder')
+	expect(html.slice(row)).toContain('aria-label="Choose project"')
 	// Nothing of the settings is left inside the box.
 	const box = html.slice(html.indexOf('data-chat-composer-main-surface'), row)
 	expect(box).not.toContain('Permissions: ')
 	expect(box).not.toContain('aria-label="Model: ')
-	expect(box).not.toContain('Choose project folder')
+	expect(box).not.toContain('Choose project')
 	expect(html.match(/aria-label="Permissions: /g)).toHaveLength(1)
 	expect(html.match(/aria-label="Model: /g)).toHaveLength(1)
 	expect(html.match(/<textarea\b/g)).toHaveLength(1)
@@ -341,7 +379,7 @@ it('keeps the project line out of the row once the conversation has begun, and t
 	const html = render({ connected: true, empty: false, projectName: 'namzu', usage })
 	const row = html.indexOf('data-composer-row')
 	expect(row).toBeGreaterThan(0)
-	expect(html).not.toContain('Choose project folder')
+	expect(html).not.toContain('Choose project')
 	const permission = html.indexOf('aria-label="Permissions: ', row)
 	const model = html.indexOf('aria-label="Model: ', row)
 	const context = html.indexOf('data-context-ring=', row)
@@ -432,7 +470,7 @@ it('retains functional normal attachment, plugin, effort, queue and approval con
 	expect(html).toContain('composer-waiting')
 	expect(button(html, 'Remove notes.txt')).not.toMatch(/\bdisabled=/)
 	expect(html).toContain('aria-label="Permission to act"')
-	expect(html).toContain('Accept')
+	expect(html).toContain('Allow once')
 	// Saved as the old Full access id (`auto`), shown as Full access (`bypass`).
 	expect(html).toContain('data-composer-permission="bypass"')
 	expect(button(html, 'Stop reply')).not.toMatch(/\bdisabled=/)
@@ -533,7 +571,7 @@ it('retains the folder handler without a supplied project navigation contract', 
 	}
 	for (const override of [{}, { projects: [project] }, { onSelectProject: () => {} }]) {
 		const html = render({ ...override, empty: true })
-		expect(html).toContain('aria-label="Choose project folder"')
+		expect(html).toContain('aria-label="Choose project"')
 		expect(html).not.toContain('aria-label="Project chooser"')
 	}
 })
@@ -694,8 +732,10 @@ it('teaches the send and hold keys in the empty box while a reply runs', () => {
 	expect(live).toMatch(
 		/title="Enter sends now · (?:Ctrl|Cmd)\+Enter or Tab sends after this reply"/,
 	)
+	// The box keeps one short invitation; what a message does is read out with it.
 	const plain = render({ running: true, draft: '' })
-	expect(plain).toContain('placeholder="Enter sends after this reply"')
+	expect(plain).toContain('placeholder="Type / for commands"')
+	expect(plain).toContain('Enter sends after this reply.')
 })
 
 it('turns Stop into a "Stopping" state until the reply ends', () => {

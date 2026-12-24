@@ -911,9 +911,6 @@
 	border-color: var(--ink-3);
 	box-shadow: none;
 }
-.composer-wrap[data-home] [data-slot="composer-host"]:focus-within::after {
-	border-color: var(--ink-4);
-}
 /* Above the text, files can use the space over the plus button as well. */
 .composer-wrap[data-home]
 	[data-chat-composer-body]

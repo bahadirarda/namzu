@@ -83,9 +83,28 @@ describe('the sidebar mark', () => {
 		expect(needsAttention(job({ state: 'held' }))).toBe(true)
 		expect(needsAttention(job({ state: 'paused', pausedBy: 'auto-failure-streak' }))).toBe(true)
 		expect(needsAttention(job({ state: 'paused', pausedBy: 'operator' }))).toBe(false)
+		// A rerun of a finished task that waits still asks (.changeset/leftovers-waiting-work.md).
 		expect(
 			needsAttention(job({ state: 'completed', activeRun: { status: 'awaiting-approval' } })),
-		).toBe(false)
+		).toBe(true)
+		expect(needsAttention(job({ state: 'completed' }))).toBe(false)
+	})
+
+	// .changeset/leftovers-waiting-work.md
+	it('stops asking once the run was answered, and says it carries on', () => {
+		const answered = job({ activeRun: { status: 'awaiting-approval', answered: true } })
+		expect(needsAttention(answered)).toBe(false)
+		expect(metaLines(answered, NOW).map((line) => line.text)).toContain(
+			'Answered. The run carries on once its folder is free.',
+		)
+	})
+
+	// .changeset/desktop-scheduled-says-what-is-true.md
+	it('shows for a failed last run until another is going', () => {
+		const lastRun = { runId: 'r', status: 'failed', endedAt: NOW.toISOString() }
+		expect(needsAttention(job({ lastRun }))).toBe(true)
+		expect(needsAttention(job({ lastRun, activeRun: { status: 'running' } }))).toBe(false)
+		expect(needsAttention(job({ lastRun: { ...lastRun, status: 'completed' } }))).toBe(false)
 	})
 
 	it('is off without a list', () => {
@@ -157,7 +176,8 @@ describe('lines', () => {
 		expect(metaLines(job({ state: 'held' }), NOW)).toEqual([
 			{
 				icon: 'alert',
-				text: 'A file that runs code changed. Confirm it again.',
+				// .changeset/desktop-scheduled-says-what-is-true.md
+				text: 'Changed outside Namzu. Confirm it again.',
 				tone: 'bad',
 			},
 		])
@@ -435,7 +455,7 @@ describe('the detail', () => {
 		expect(
 			historyRow({ kind: 'job', at: NOW.toISOString(), action: 'delivery-waived', by: 'cli' }, NOW)
 				.text,
-		).toBe('delivery waived by cli')
+		).toBe('Delivery waived by you in the terminal')
 	})
 })
 

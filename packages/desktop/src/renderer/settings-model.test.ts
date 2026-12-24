@@ -280,7 +280,7 @@ describe('updates', () => {
 	it('offers one button per state and a check only when one is useful', () => {
 		expect(updateStatusView({ status: 'disabled' })).toMatchObject({
 			canCheck: false,
-			text: 'This copy can’t update itself. Install the latest version once to turn updates on.',
+			text: 'This copy doesn’t update itself.',
 		})
 		expect(updateStatusView({ status: 'idle' })).toMatchObject({ action: 'check', canCheck: true })
 		expect(updateStatusView({ status: 'checking' })).toMatchObject({ canCheck: false })
@@ -298,7 +298,8 @@ describe('updates', () => {
 		expect(updateStatusView({ status: 'error', message: 'x' })).toMatchObject({
 			action: 'check',
 			canCheck: true,
-			text: 'Couldn’t reach the update feed.',
+			// .changeset/desktop-check-for-updates-by-hand.md: what could not be checked is said as it was.
+			text: 'x',
 		})
 	})
 

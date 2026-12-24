@@ -96,11 +96,13 @@ describe('settings and search overlay tokens', () => {
 		expect(settings).toMatch(/\.settings-switch:checked \{\s*background: var\(--foreground\)/)
 	})
 
-	it('shows the hints of the highlighted row only', () => {
-		expect(palette).toMatch(
-			/\.command-palette-meta,\s*\.command-palette-shortcut \{\s*display: none/,
-		)
-		expect(palette).toContain('.command-palette-item[data-highlighted] .command-palette-shortcut')
+	// Every row keeps its project and keys in sight (.changeset/search-rows-readable.md).
+	it('shows the hints of every row, not only the highlighted one', () => {
+		expect(palette).not.toMatch(/\.command-palette-(meta|shortcut)\b[^{}]*\{[^}]*display: none/)
+		expect(palette).not.toContain('[data-highlighted] .command-palette-shortcut')
+		// A long project name gives way before the date does.
+		const day = /\.command-palette-meta \{[^}]*grid-template-columns: ([^;]+);/.exec(palette)
+		expect(day?.[1]).toBe('minmax(0, max-content) max-content')
 	})
 
 	it('keeps the control on the first line of a row that has content under it', () => {
