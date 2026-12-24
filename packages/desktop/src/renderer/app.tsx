@@ -274,6 +274,7 @@ import {
 	ArrowUpIcon,
 	ChevronDownIcon,
 	FolderIcon,
+	LoaderCircleIcon,
 	PanelLeftIcon,
 	PlusIcon,
 	RefreshIcon,
@@ -319,15 +320,16 @@ import {
 	modelCatalogueDisplayCacheForApi,
 } from './model-catalogue-display-cache.js'
 import {
+	MODEL_UNAVAILABLE_REFUSAL,
+	ModelUnavailableRefusal,
 	choiceGone,
 	effortToSend,
 	followsPalModel,
-	goneServiceName,
 	isUnchosen,
-	modelUnavailableText,
 	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
+	runUnavailableNotice,
 	staleEffort,
 } from './model-choice.js'
 import {
@@ -1279,18 +1281,6 @@ export function App({
 	})
 	const [providerOwner, setProviderOwner] = useState('')
 	const [homeRead, setHomeRead] = useState<ProviderView>()
-	// A provider the engine's live answer no longer has: named, so it does not just vanish from the list.
-	const providerDropNotice = providers.dropped?.length
-		? providers.dropped
-				.map((row) =>
-					row.freeRemoved
-						? 'The free models were removed. Connect a model to continue.'
-						: row.reason
-							? `${row.reason}. ${row.label} is not available until you sign in again.`
-							: `${row.label} is not available on this computer right now.`,
-				)
-				.join(' ')
-		: undefined
 	const providerKey = JSON.stringify([projectId, sessionId])
 	const providerReadOwner = useRef(providerKey)
 	providerReadOwner.current = providerKey
@@ -1594,6 +1584,11 @@ export function App({
 	// What detection of a signed-out engine reads: the cleaned original, since its sentence is the clue.
 	const rawError = errorDetails && errorDetails.text === error ? errorDetails.details : error
 	const showError = useCallback((failure: unknown, context?: string) => {
+		// The line above the box already says why: no error card over the conversation for it.
+		if (failure instanceof ModelUnavailableRefusal) {
+			notify(failure.message, { tone: 'warning' })
+			return
+		}
 		const plain = plainError(failure, context)
 		setError(plain.text)
 		setErrorDetails(plain.details ? { text: plain.text, details: plain.details } : undefined)
@@ -3238,6 +3233,7 @@ export function App({
 					// Auto picks for itself: a saved model it does not use stops nothing.
 					savedSettings.value.autoRouting === true ? undefined : savedSettings.value.choice,
 					choice,
+					thread.messages.length > 0 || thread.running,
 				)
 			: undefined
 	const replacedShown = Boolean(
@@ -3293,9 +3289,7 @@ export function App({
 		// The saved model's service is not on this computer's list: say so instead of asking the
 		// engine for it, and never put another in its place.
 		if (!pal && !externalHarness && choiceGone(activeProviders, route))
-			return Promise.reject(
-				new Error(`${modelUnavailableText(goneServiceName(route.provider))} Your message is kept.`),
-			)
+			return Promise.reject(new ModelUnavailableRefusal())
 		return api.selectProvider(target, route.provider, route.model)
 	}
 	const choiceUnchosen =
@@ -9110,7 +9104,12 @@ export function App({
 								? 'Files are still being added. Press Enter again in a moment.'
 								: !choice.provider
 									? 'Choose a model first. Your message is kept.'
-									: undefined
+									: !pal &&
+											!externalHarness &&
+											!autoRouting.active &&
+											choiceGone(activeProviders, choice)
+										? MODEL_UNAVAILABLE_REFUSAL
+										: undefined
 		if (refusal && !loading && !restoringTabs) {
 			notify(refusal, { tone: 'warning' })
 			return
@@ -11726,6 +11725,50 @@ export function App({
 		setConnectorFocus(name)
 		openCustomize('connectors')
 	}
+	const runNotice =
+		!pal && permissionEngine === 'namzu' && !replacedNotice?.own
+			? runUnavailableNotice(activeProviders)
+			: undefined
+	const boxNotice = runNotice ?? (replacedNotice && replacedShown ? replacedNotice : undefined)
+	const anotherModel = usableProviders(activeProviders).length > 0
+	/** Above the box, where the model is chosen; the error card's own sign-in speaks first. */
+	const modelNotice = boxNotice && !accountCard && (
+		<ModelReplacedNotice
+			text={boxNotice.text}
+			onSignIn={boxNotice.signIn ? () => openSettings('models', 'models') : undefined}
+			onSwitch={anotherModel ? () => setModelMenuRequest((count) => count + 1) : undefined}
+			onDismiss={
+				runNotice || !replacedNotice || replacedNotice.own
+					? undefined
+					: () => {
+							const next = [...replacedDismissed, replacedNotice.key]
+							setReplacedDismissed(next)
+							writeDismissed(viewState, next)
+						}
+			}
+		/>
+	)
+	const toolServersNotice = serversMissingShown &&
+		stillMissing &&
+		stillMissing.length > 0 &&
+		!pal && (
+			<ToolServersNotice
+				// What Retry found holds until the next message, which reports the servers again.
+				key={`${missingKey}\n${thread.turn}`}
+				missing={stillMissing}
+				view={missingRead.view}
+				signIn={missingRead.rowActions}
+				{...(missingRead.rowActions
+					? {
+							onTest: (name: string) =>
+								missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+							onRetried: () => missingRead.reload?.(),
+						}
+					: {})}
+				onManage={openConnectors}
+				onDismiss={() => setDismissedServers(missingKey)}
+			/>
+		)
 	const plusServers: AddMenuToolServers | undefined =
 		!connectorProjectId || externalHarness || !api.mcpServers
 			? undefined
@@ -13504,47 +13547,6 @@ export function App({
 					/>
 				)}
 
-				{!error && !pal && permissionEngine === 'namzu' && activeProviders.runSignedOut && (
-					<ModelReplacedNotice
-						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => setModelMenuRequest((count) => count + 1)}
-					/>
-				)}
-				{serversMissingShown && stillMissing && stillMissing.length > 0 && !pal && (
-					<ToolServersNotice
-						// What Retry found holds until the next message, which reports the servers again.
-						key={`${missingKey}\n${thread.turn}`}
-						missing={stillMissing}
-						view={missingRead.view}
-						signIn={missingRead.rowActions}
-						{...(missingRead.rowActions
-							? {
-									onTest: (name: string) =>
-										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
-									onRetried: () => missingRead.reload?.(),
-								}
-							: {})}
-						onManage={openConnectors}
-						onDismiss={() => setDismissedServers(missingKey)}
-					/>
-				)}
-				{replacedNotice && !error && replacedShown && (
-					<ModelReplacedNotice
-						text={replacedNotice.text}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => setModelMenuRequest((count) => count + 1)}
-						onDismiss={
-							replacedNotice.own
-								? undefined
-								: () => {
-										const next = [...replacedDismissed, replacedNotice.key]
-										setReplacedDismissed(next)
-										writeDismissed(viewState, next)
-									}
-						}
-					/>
-				)}
 				{focused && (
 					<QuickEntryUnsent
 						entries={unsentQuickEntries}
@@ -13815,22 +13817,20 @@ export function App({
 							</header>
 						)}
 						<div className="conversation-lane">
-							{historyPending && (
-								<output className="notice conversation-refresh" aria-live="polite">
-									{historyDisplay?.refreshing
-										? 'Opening conversation…'
-										: 'Conversation could not be loaded.'}
-								</output>
-							)}
+							{historyPending &&
+								(historyDisplay?.refreshing ? (
+									<output className="conversation-loading" aria-live="polite">
+										<LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+										<span className="sr-only">Opening conversation…</span>
+									</output>
+								) : (
+									<output className="notice conversation-failed">
+										Conversation could not be loaded.
+									</output>
+								))}
 							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
-								<output className="notice conversation-refresh">
+								<output className="sr-only">
 									{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
-								</output>
-							)}
-							{providerDropNotice && (
-								<output className="notice" data-provider-dropped="true">
-									{providerDropNotice} Choose another model, or sign in again in Settings, under
-									Models.
 								</output>
 							)}
 							{find && find.sessionId === sessionId && (
@@ -14447,6 +14447,8 @@ export function App({
 										: undefined
 								}
 								topSlot={
+									modelNotice ||
+									toolServersNotice ||
 									homeNotice ||
 									(emptyStage && offlineLine) ||
 									subagentChip ||
@@ -14455,6 +14457,8 @@ export function App({
 									scheduledDock ||
 									editBar ? (
 										<>
+											{toolServersNotice}
+											{modelNotice}
 											{homeNotice}
 											{emptyStage && offlineLine}
 											{editBar}

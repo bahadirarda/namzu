@@ -5,6 +5,7 @@ import type {
 	PalView,
 	ProviderView,
 } from '../shared/protocol.js'
+import { usableProviders } from '../shared/provider-connections.js'
 
 export interface ModelChoice {
 	provider: string
@@ -58,54 +59,134 @@ export function choiceGone(providers: ProviderView, choice: ModelChoice | undefi
 	return Boolean(
 		choice &&
 			providers.available.length > 0 &&
-			!['codex-cli', 'claude-code'].includes(choice.provider) &&
+			!OUTSIDE_ENGINES.includes(choice.provider) &&
 			!providers.available.some((item) => item.id === choice.provider),
 	)
 }
 
-/** What a person reads when the model saved for a conversation cannot be reached from here. */
-export function modelUnavailableText(service: string): string {
-	return `${service} isn’t available, so this conversation can’t send. Start it or sign in again, or choose another model.`
+const OUTSIDE_ENGINES = ['codex-cli', 'claude-code']
+/** Model programs that run on this computer: nothing to sign in to, they are running or not. */
+const LOCAL_PROGRAMS = ['ollama', 'lmstudio']
+/** Services reached by an account that is signed in to. */
+const ACCOUNT_SERVICES = ['anthropic', 'codex']
+
+const SERVICE_NAMES: Record<string, string> = {
+	anthropic: 'Claude',
+	codex: 'ChatGPT',
+	openai: 'OpenAI',
+	openrouter: 'OpenRouter',
+	deepseek: 'DeepSeek',
+	google: 'Gemini',
+	zen: 'Zen',
+	'zen-go': 'Zen Go',
+	ollama: 'Ollama',
+	lmstudio: 'LM Studio',
+	m365copilot: 'Microsoft 365 Copilot',
+	bedrock: 'AWS Bedrock',
+	http: 'Your custom endpoint',
 }
 
 /** The name of a service that is not on the list, by the id it was saved under. */
 export function goneServiceName(id: string): string {
-	return id === 'anthropic'
-		? 'Claude'
-		: id === 'codex'
-			? 'ChatGPT'
-			: id.charAt(0).toUpperCase() + id.slice(1)
+	return SERVICE_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1)
+}
+
+/** Why a service that is not on the list cannot answer, and what there is to do about the service. */
+function whyGone(
+	providers: ProviderView,
+	id: string,
+): { cause: string; fix?: 'start' | 'sign-in' } {
+	const row = providers.dropped?.find((item) => item.id === id)
+	const name = goneServiceName(id)
+	if (row?.freeRemoved) return { cause: 'The free models were removed' }
+	if (LOCAL_PROGRAMS.includes(id)) return { cause: `${name} isn’t running`, fix: 'start' }
+	if (row?.reason) return { cause: row.reason, fix: 'sign-in' }
+	if (ACCOUNT_SERVICES.includes(id) && row?.via !== 'key')
+		return { cause: `${name} needs signing in again`, fix: 'sign-in' }
+	return { cause: `${name} isn’t connected` }
+}
+
+/** What a person reads when the model of this conversation cannot be reached from here. */
+export function modelUnavailableText(providers: ProviderView, id: string): string {
+	const { cause, fix } = whyGone(providers, id)
+	const others = usableProviders(providers).length > 0
+	const other = others ? 'choose another model' : 'connect another model'
+	const next =
+		fix === 'start'
+			? `Start it, or ${other}.`
+			: fix === 'sign-in'
+				? `Sign in again, or ${other}.`
+				: others
+					? 'Choose another model.'
+					: 'Connect a model to continue.'
+	return `${cause}, so this conversation can’t send. ${next}`
+}
+
+/** What a send or a retry answers while the line above the box says why. */
+export const MODEL_UNAVAILABLE_REFUSAL =
+	'Choose another model, then try again. Your message is kept.'
+
+/** A send or retry refused because the conversation's model cannot be reached: a toast, not an error. */
+export class ModelUnavailableRefusal extends Error {
+	constructor() {
+		super(MODEL_UNAVAILABLE_REFUSAL)
+	}
+}
+
+/** A scheduled run's conversation whose model cannot be reached: it goes on only when that changes. */
+export function runUnavailableNotice(
+	providers: ProviderView,
+): { text: string; signIn: boolean } | undefined {
+	const ran = providers.runSignedOut
+	if (!ran) return undefined
+	const { fix } = whyGone(providers, ran.id)
+	const name = goneServiceName(ran.id)
+	const text =
+		fix === 'start'
+			? `This task ran on ${name}, which isn’t running. Start it, or choose another model, to continue it.`
+			: fix === 'sign-in'
+				? `This task ran on ${name}, which needs signing in. Sign in again, or choose another model, to continue it.`
+				: `This task ran on ${name}, which isn’t connected. Choose another model to continue it.`
+	return { text, signIn: fix === 'sign-in' }
 }
 
 /**
- * The one quiet sentence for a service that is gone from the list: either the conversation's own,
- * which it keeps, or the saved default another one stands in for. Absent when nothing is missing.
+ * The one quiet line above the box when a model this conversation uses cannot be reached: its own,
+ * which it keeps, or the saved default another one stands in for. A service the conversation does
+ * not use is never spoken of.
  */
 export function replacedModelNotice(
 	providers: ProviderView,
 	draftChoice: ModelChoice | undefined,
 	shown: ModelChoice,
+	/** It has messages, or a reply running. */
+	started = false,
 ): { text: string; signIn: boolean; key: string; own: boolean } | undefined {
-	// The conversation itself is on the missing service: it stays there and says so.
-	const own = choiceGone(providers, draftChoice) && draftChoice?.provider === shown.provider
+	// The conversation itself is on the missing service: it stays there and says so. An empty
+	// list proves nothing by itself; the service has to have been seen to go.
+	const own =
+		Boolean(shown.provider) &&
+		(choiceGone(providers, shown) ||
+			(providers.available.length === 0 &&
+				Boolean(providers.dropped?.some((row) => row.id === shown.provider))))
+	// The saved default speaks only for a conversation that goes by it.
+	const followsDefault = !draftChoice || (draftChoice.auto === true && !started)
 	const goneId = own
-		? draftChoice?.provider
-		: (providers.selected?.replaced?.id ??
-			(choiceGone(providers, draftChoice) ? draftChoice?.provider : undefined))
+		? shown.provider
+		: followsDefault
+			? providers.selected?.replaced?.id
+			: undefined
 	if (!goneId) return undefined
-	const name =
-		providers.selected?.replaced?.id === goneId
-			? providers.selected.replaced.label
-			: goneServiceName(goneId)
+	const { cause, fix } = whyGone(providers, goneId)
 	const now = shown.label || shown.model
 	return {
 		text: own
-			? modelUnavailableText(name)
-			: now && !draftChoice
-				? `Switched to ${now}. ${name} needs signing in again.`
-				: `${name} needs signing in again.`,
-		signIn: true,
-		// What a dismissal is remembered under: the replaced service and why (its sign-in).
+			? modelUnavailableText(providers, goneId)
+			: now
+				? `Switched to ${now}. ${cause}.`
+				: `${cause}.`,
+		signIn: fix === 'sign-in',
+		// What a dismissal is remembered under: the replaced service.
 		key: `${goneId}|sign-in`,
 		own,
 	}

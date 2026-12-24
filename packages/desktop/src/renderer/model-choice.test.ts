@@ -16,6 +16,7 @@ import {
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	resolveEffort,
+	runUnavailableNotice,
 	settleKey,
 	splitModels,
 	staleEffort,
@@ -626,7 +627,7 @@ describe('a saved model whose service is gone', () => {
 		const shown = { provider: 'codex', model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }
 		// The conversation's own model is the missing one: it stays there and cannot send.
 		expect(replacedModelNotice(live, saved, saved)).toEqual({
-			text: 'Claude isn’t available, so this conversation can’t send. Start it or sign in again, or choose another model.',
+			text: 'Claude needs signing in again, so this conversation can’t send. Sign in again, or choose another model.',
 			signIn: true,
 			key: 'anthropic|sign-in',
 			own: true,
@@ -645,5 +646,119 @@ describe('a saved model whose service is gone', () => {
 				shown,
 			),
 		).toBeUndefined()
+	})
+
+	it('says nothing about a source the conversation does not use', () => {
+		const mine = { provider: 'codex', model: 'gpt-6.1-terra' }
+		// The saved default is gone, but this conversation has its own model.
+		expect(replacedModelNotice(live, mine, mine)).toBeUndefined()
+		// A source merely seen to go, used by nothing here.
+		const dropped: ProviderView = {
+			available: live.available,
+			selected: { id: 'codex' },
+			dropped: [{ id: 'ollama', label: 'Ollama (local)' }],
+		}
+		expect(replacedModelNotice(dropped, undefined, mine)).toBeUndefined()
+		expect(replacedModelNotice(dropped, mine, mine)).toBeUndefined()
+	})
+
+	it('follows the default with a model nobody chose only while nothing was said', () => {
+		const settled = { provider: 'codex', model: 'gpt-6.1-terra', auto: true as const }
+		expect(replacedModelNotice(live, settled, settled)?.text).toBe(
+			'Switched to gpt-6.1-terra. Claude needs signing in again.',
+		)
+		expect(replacedModelNotice(live, settled, settled, true)).toBeUndefined()
+	})
+})
+
+describe('why this conversation’s model cannot answer', () => {
+	const other = { id: 'codex', label: 'ChatGPT', defaultModel: 'gpt-6.1-terra' }
+	const without = (dropped?: ProviderView['dropped']): ProviderView => ({
+		available: [other],
+		selected: { id: 'codex' },
+		...(dropped ? { dropped } : {}),
+	})
+	const on = (provider: string) => ({ provider, model: 'm' })
+	const notice = (providers: ProviderView, provider: string) =>
+		replacedModelNotice(providers, on(provider), on(provider))
+
+	it('says a local program is not running, and offers no sign-in', () => {
+		expect(notice(without(), 'ollama')).toMatchObject({
+			text: 'Ollama isn’t running, so this conversation can’t send. Start it, or choose another model.',
+			signIn: false,
+		})
+		expect(notice(without(), 'lmstudio')?.text).toContain('LM Studio isn’t running')
+	})
+
+	it('says what the engine found wrong with a sign-in', () => {
+		const reason = 'The Claude sign-in on this computer has expired'
+		expect(
+			notice(without([{ id: 'anthropic', label: 'Claude', reason }]), 'anthropic'),
+		).toMatchObject({
+			text: `${reason}, so this conversation can’t send. Sign in again, or choose another model.`,
+			signIn: true,
+		})
+	})
+
+	it('does not ask a key to sign in', () => {
+		expect(notice(without(), 'openrouter')).toMatchObject({
+			text: 'OpenRouter isn’t connected, so this conversation can’t send. Choose another model.',
+			signIn: false,
+		})
+		expect(
+			notice(without([{ id: 'anthropic', label: 'Claude', via: 'key' }]), 'anthropic'),
+		).toMatchObject({
+			text: 'Claude isn’t connected, so this conversation can’t send. Choose another model.',
+			signIn: false,
+		})
+	})
+
+	it('says the free models were removed', () => {
+		expect(notice(without([{ id: 'zen', label: 'Zen', freeRemoved: true }]), 'zen')?.text).toBe(
+			'The free models were removed, so this conversation can’t send. Choose another model.',
+		)
+	})
+
+	it('speaks when it was the only source, and not for an empty read alone', () => {
+		const none: ProviderView = { available: [], selected: { id: 'ollama' } }
+		expect(replacedModelNotice(none, undefined, on('ollama'))).toBeUndefined()
+		expect(
+			replacedModelNotice(
+				{ ...none, dropped: [{ id: 'ollama', label: 'Ollama (local)' }] },
+				undefined,
+				on('ollama'),
+			),
+		).toMatchObject({
+			text: 'Ollama isn’t running, so this conversation can’t send. Start it, or connect another model.',
+			own: true,
+		})
+	})
+
+	it('names a local program in the switched line without asking to sign in', () => {
+		const providers: ProviderView = {
+			available: [other],
+			selected: { id: 'codex', replaced: { id: 'ollama', label: 'ollama' } },
+		}
+		expect(replacedModelNotice(providers, undefined, on('codex'))).toMatchObject({
+			text: 'Switched to m. Ollama isn’t running.',
+			signIn: false,
+			own: false,
+		})
+	})
+
+	it('words a scheduled run by the same cases', () => {
+		const ran = (id: string): ProviderView => ({
+			...without(),
+			runSignedOut: { id, label: id },
+		})
+		expect(runUnavailableNotice(without())).toBeUndefined()
+		expect(runUnavailableNotice(ran('anthropic'))).toEqual({
+			text: 'This task ran on Claude, which needs signing in. Sign in again, or choose another model, to continue it.',
+			signIn: true,
+		})
+		expect(runUnavailableNotice(ran('ollama'))).toEqual({
+			text: 'This task ran on Ollama, which isn’t running. Start it, or choose another model, to continue it.',
+			signIn: false,
+		})
 	})
 })

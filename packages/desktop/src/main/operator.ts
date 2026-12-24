@@ -11359,10 +11359,12 @@ export class Operator {
 		this.pruneModelLists(project, session, result)
 		return result
 	}
+	/** Services seen to go since the app started, until a live answer has them again. */
+	private readonly providersGone = new Map<string, NonNullable<ProviderView['dropped']>[number]>()
 	/**
 	 * Compares the engine's live answer with the list kept from the last run, keeps the live one for
-	 * the next run, and names each provider the live answer no longer has (with the engine's own reason
-	 * when it gives one, such as an expired sign-in) instead of letting it vanish without a word.
+	 * the next run, and names each provider that is no longer there (with the engine's own reason
+	 * when it gives one, such as an expired sign-in), so that a conversation on one can say why.
 	 */
 	private async noteProviderDrops(
 		project: Project,
@@ -11370,9 +11372,14 @@ export class Operator {
 	): Promise<NonNullable<ProviderView['dropped']>> {
 		const observer = this.providerObserver
 		if (!observer || project.view.palId || !Array.isArray(live?.available)) return []
+		// An outside engine's conversation lists that engine alone: it says nothing about this list.
+		if (live.available.some((row) => row.id === 'codex-cli' || row.id === 'claude-code')) return []
 		const kept = observer.last()
 		const present = new Set(live.available.map((row) => row.id))
-		const gone = (kept?.available ?? []).filter((row) => !present.has(row.id))
+		for (const id of present) this.providersGone.delete(id)
+		const gone = (kept?.available ?? []).filter(
+			(row) => !present.has(row.id) && !this.providersGone.has(row.id),
+		)
 		// A live answer with nothing in it is a failed read as often as a real one: never overwrite
 		// what was kept with it.
 		if (live.available.length > 0) {
@@ -11380,25 +11387,28 @@ export class Operator {
 			observer.remember(plain)
 		}
 		// Side by side: this runs before the list is handed to a send, so it waits one read, not three.
-		return Promise.all(
-			gone.slice(0, 3).map(async (row) => {
-				// The keyless free models of an older engine were removed: said once, because the
-				// list kept from this run no longer carries the row.
-				if (row.anonymous === true)
-					return { id: row.id, label: row.label, freeRemoved: true as const }
+		const found = await Promise.all(
+			gone.map(async (row, index) => {
+				const named = { id: row.id, label: row.label, ...(row.via ? { via: row.via } : {}) }
+				// The keyless free models of an older engine were removed.
+				if (row.anonymous === true) return { ...named, freeRemoved: true as const }
 				let reason: string | undefined
 				try {
-					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
+					if (index < 3)
+						await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
 				} catch (error) {
 					const text = error instanceof Error ? error.message : String(error)
 					const account = signInFailure(text)?.account
 					if (account)
 						reason = `The ${account.label} sign-in on this computer ${/has expired/i.test(text) ? 'has expired' : 'no longer works'}`
-					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
+					else if (/sign-in could not be read/i.test(text))
+						reason = `The ${row.id === 'anthropic' ? 'Claude' : 'ChatGPT'} sign-in could not be read`
 				}
-				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }
+				return { ...named, ...(reason ? { reason } : {}) }
 			}),
 		)
+		for (const row of found) this.providersGone.set(row.id, row)
+		return [...this.providersGone.values()]
 	}
 	/** Engines whose first empty provider list was already followed by a look-again request. */
 	private readonly emptyProviderListSeen = new WeakSet<RuntimeClient>()
