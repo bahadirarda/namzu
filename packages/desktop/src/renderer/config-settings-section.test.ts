@@ -1,5 +1,7 @@
 import { fileURLToPath } from 'node:url'
-import { createElement } from 'react'
+import { act, createElement, useEffect } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
@@ -1415,5 +1417,121 @@ describe('the machine name row', () => {
 		})
 		expect(markup).toContain('value="studio"')
 		expect(markup).not.toContain('value="quiet-harbor"')
+	})
+})
+
+// Only React's DOM mutations are needed to see whether a block is kept or started over.
+class MemoryNode {
+	namespaceURI = 'http://www.w3.org/1999/xhtml'
+	parentNode: MemoryNode | null = null
+	childNodes: MemoryNode[] = []
+	style = {}
+	nodeValue = ''
+	nodeName: string
+	tagName: string
+	constructor(
+		readonly tag: string,
+		readonly ownerDocument: unknown,
+		readonly nodeType = 1,
+	) {
+		this.tagName = this.nodeName = tag.toUpperCase()
+	}
+	get firstChild() {
+		return this.childNodes[0] ?? null
+	}
+	get textContent(): string {
+		return this.childNodes.length
+			? this.childNodes.map((child) => child.textContent).join('')
+			: this.nodeValue
+	}
+	set textContent(value: string) {
+		this.childNodes = []
+		this.nodeValue = value
+	}
+	appendChild(child: MemoryNode) {
+		child.parentNode?.removeChild(child)
+		this.childNodes.push(child)
+		child.parentNode = this
+		return child
+	}
+	insertBefore(child: MemoryNode, before: MemoryNode) {
+		child.parentNode?.removeChild(child)
+		this.childNodes.splice(this.childNodes.indexOf(before), 0, child)
+		child.parentNode = this
+		return child
+	}
+	removeChild(child: MemoryNode) {
+		this.childNodes.splice(this.childNodes.indexOf(child), 1)
+		child.parentNode = null
+		return child
+	}
+	setAttribute() {}
+	removeAttribute() {}
+	addEventListener() {}
+	removeEventListener() {}
+}
+
+describe('a page’s own blocks while the engine’s settings are read', () => {
+	it('are not started over when the settings arrive or cannot be read', () => {
+		const document = {
+			nodeType: 9,
+			activeElement: null,
+			defaultView: { HTMLIFrameElement: class {} },
+			addEventListener() {},
+			createElement: (tag: string): MemoryNode => new MemoryNode(tag, document),
+			createTextNode: (text: string) => {
+				const node = new MemoryNode('#text', document, 3)
+				node.nodeValue = text
+				return node
+			},
+		}
+		vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+		vi.stubGlobal('window', document.defaultView)
+		vi.stubGlobal('document', document)
+		const container = document.createElement('div')
+		const root = createRoot(container as unknown as HTMLElement)
+		const started = vi.fn()
+		const ended = vi.fn()
+		function Block() {
+			useEffect(() => {
+				started()
+				return ended
+			}, [])
+			return createElement('p', null, 'own block')
+		}
+		const draw = (state: Partial<ConfigSettingsControls>) =>
+			act(() =>
+				flushSync(() =>
+					root.render(
+						createElement(ConfigSettingsGroup, {
+							section: 'models',
+							config: {
+								view: undefined,
+								loading: false,
+								loadError: '',
+								reload: () => {},
+								...state,
+							} as ConfigSettingsControls,
+							blocks: [{ heading: 'Your models', card: false, before: createElement(Block) }],
+						}),
+					),
+				),
+			)
+		const empty: ConfigSettingsView = { ...view, descriptors: [] }
+		try {
+			draw({ loading: true })
+			expect(container.textContent).toContain('Reading your settings')
+			draw({ view: empty })
+			expect(container.textContent).not.toContain('Reading your settings')
+			draw({ view: empty, loadError: 'Not read.' })
+			expect(container.textContent).toContain('Not read.')
+			draw({ view: empty })
+			expect(container.textContent).toContain('own block')
+			expect(started).toHaveBeenCalledTimes(1)
+			expect(ended).not.toHaveBeenCalled()
+		} finally {
+			act(() => flushSync(() => root.unmount()))
+			vi.unstubAllGlobals()
+		}
 	})
 })

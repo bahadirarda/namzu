@@ -136,36 +136,21 @@ export function ConfigSettingsGroup({
 		)
 	}
 	const visible = headings.filter((heading) => hasEngine(heading) || hasBlock(heading))
-	// Every page with engine rows says when the list could not be read or is still being read.
-	if (config.loadError)
-		return (
-			<div className="settings-config-state">
-				{visible.filter(hasBlock).map(drawn)}
-				<p role="alert" className="settings-error">
-					{config.loadError}
-				</p>
-				<Button variant="outline" size="sm" onClick={config.reload}>
-					Try again
-				</Button>
-			</div>
-		)
-	if (config.loading)
-		return (
-			<>
-				{visible.filter(hasBlock).map(drawn)}
-				<p className="settings-note">Reading your settings…</p>
-			</>
-		)
+	// Every page with engine rows says when the list could not be read or is still being read. The
+	// page's own blocks keep their place in the tree through that: a block that moved would start
+	// over, dropping a dialog that is open in it and what it has just said.
+	const ready = !config.loadError && !config.loading
+	const shown = ready ? visible : visible.filter(hasBlock)
 	return (
 		<>
-			{config.confirmation && (
+			{ready && config.confirmation && (
 				<SettingsConfirmDialog
 					onConfirm={config.confirm}
 					onCancel={config.dismiss}
 					copy={confirmationCopy(config.confirmation.message)}
 				/>
 			)}
-			{unheaded && (
+			{ready && unheaded && (
 				<SettingsCard>
 					{unheaded.rows.map((descriptor) => (
 						<ConfigRow
@@ -177,7 +162,19 @@ export function ConfigSettingsGroup({
 					))}
 				</SettingsCard>
 			)}
-			{visible.map(drawn)}
+			{shown.map(drawn)}
+			{config.loadError ? (
+				<div className="settings-config-state">
+					<p role="alert" className="settings-error">
+						{config.loadError}
+					</p>
+					<Button variant="outline" size="sm" onClick={config.reload}>
+						Try again
+					</Button>
+				</div>
+			) : (
+				config.loading && <p className="settings-note">Reading your settings…</p>
+			)}
 		</>
 	)
 }
