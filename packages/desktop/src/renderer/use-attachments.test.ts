@@ -86,6 +86,12 @@ function deferred<T>() {
 }
 /** Lets every answer already given run to its end; no time is waited. */
 const flushed = () => new Promise((done) => setImmediate(done))
+/** Told as soon as `promise` ends, either way. */
+function settledSpy(promise: Promise<unknown>) {
+	const ended = vi.fn()
+	void promise.then(ended, ended)
+	return ended
+}
 function file(id: string): AttachmentView {
 	return { id, name: `${id}.txt`, kind: 'text', size: 5, mediaType: 'text/plain' }
 }
@@ -308,12 +314,14 @@ it('starts a fresh read after a mutation begins, and the earlier one follows it'
 	pickAttachments.mockReturnValue(picked.promise)
 	const opening = render()
 	const previous = opening.reload('session')
+	const ended = settledSpy(previous)
 	const picking = opening.pick()
 	const current = opening.reload('session')
 	before.resolve([file('old')])
 	await flushed()
-	// The earlier answer is never shown.
+	// The earlier answer is never shown, and its caller waits for the newer one.
 	expect(render().files).toEqual([])
+	expect(ended).not.toHaveBeenCalled()
 	after.resolve([file('during')])
 	await Promise.all([previous, current])
 	expect(attachments).toHaveBeenCalledTimes(2)
@@ -323,6 +331,22 @@ it('starts a fresh read after a mutation begins, and the earlier one follows it'
 	expect(render().files).toEqual([file('authored')])
 })
 
+it('tells the caller of an overtaken read when the newer one fails', async () => {
+	const { attachments, pickAttachments, render } = fixture()
+	const before = deferred<AttachmentView[]>()
+	const after = deferred<AttachmentView[]>()
+	attachments.mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise)
+	pickAttachments.mockReturnValue(new Promise(() => {}))
+	const opening = render()
+	const previous = expect(opening.reload('session')).rejects.toThrow('Newer read failed')
+	void opening.pick()
+	const current = expect(opening.reload('session')).rejects.toThrow('Newer read failed')
+	before.resolve([file('old')])
+	await flushed()
+	after.reject(new Error('Newer read failed'))
+	await Promise.all([previous, current])
+})
+
 it('requires a fresh read when a cleaned-up owner returns, and the old one follows it', async () => {
 	const { attachments, report, render, startEffect } = fixture()
 	const previous = deferred<AttachmentView[]>()
@@ -330,6 +354,7 @@ it('requires a fresh read when a cleaned-up owner returns, and the old one follo
 	attachments.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
 	const opening = render()
 	const older = opening.reload('session')
+	const ended = settledSpy(older)
 	const cleanup = startEffect()
 	cleanup?.()
 	const returning = render()
@@ -338,6 +363,7 @@ it('requires a fresh read when a cleaned-up owner returns, and the old one follo
 	previous.resolve([file('old')])
 	await flushed()
 	expect(returning.get('session')).toEqual([])
+	expect(ended).not.toHaveBeenCalled()
 	current.resolve([file('current')])
 	await Promise.all([older, reloading])
 	expect(attachments).toHaveBeenCalledTimes(2)
@@ -371,6 +397,7 @@ it('fences a departed read when the same owner returns before old observer clean
 	const opening = f.render()
 	f.startEligibilityEffect()
 	const older = opening.reload('session')
+	const ended = settledSpy(older)
 	await Promise.resolve()
 	f.render('another-owner', false)
 	const returning = f.render()
@@ -379,6 +406,7 @@ it('fences a departed read when the same owner returns before old observer clean
 	previous.resolve([file('retired')])
 	await flushed()
 	expect(f.render().files).toEqual([])
+	expect(ended).not.toHaveBeenCalled()
 	expect(f.report).not.toHaveBeenCalled()
 	current.resolve([file('current')])
 	await Promise.all([older, newer])

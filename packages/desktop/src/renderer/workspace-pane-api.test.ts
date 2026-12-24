@@ -97,11 +97,27 @@ describe('pane write admission', () => {
 			removed: true,
 			archived: false,
 		})
+		// Without a yes to stopping a reply, none reaches the host.
+		expect(removeConversation).toHaveBeenLastCalledWith('inactive', undefined)
 		expect(original.deletePal).toBe(deletePal)
 		expect(controller.api.deletePal).not.toBe(deletePal)
 		controller.invalidate()
 		await expect(controller.api.removeConversation?.('inactive')).rejects.toThrow('closed')
 		expect(removeConversation).toHaveBeenCalledTimes(1)
+	})
+
+	it('hands Delete the yes to stopping a reply only where the person gave it', async () => {
+		const deleteConversation = vi.fn(async (_id: string, _options?: { stop?: boolean }) => {})
+		const controller = createWorkspacePaneApi(bridge({ deleteConversation }), {
+			owns: () => true,
+			blocked: () => false,
+		})
+		await controller.api.deleteConversation?.('idle')
+		await controller.api.deleteConversation?.('running', { stop: true })
+		expect(deleteConversation.mock.calls).toEqual([
+			['idle', undefined],
+			['running', { stop: true }],
+		])
 	})
 
 	it('guards rename, pin, fork, export and git like removal, and refuses them from a retired pane', async () => {

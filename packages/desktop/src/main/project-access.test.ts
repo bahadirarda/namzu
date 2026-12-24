@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { LegacyAccessMirror, ProjectAccess } from './project-access.js'
 import { type ProjectRecord, ProjectRecords } from './project-records.js'
+import { tmpRoot } from './test-temp-root.js'
 
 /** A records file with one folder project (`own`) and one project with no folder (`files`). */
 function setup() {
-	const root = mkdtempSync(join(tmpdir(), 'namzu-project-access-'))
+	const root = tmpRoot('namzu-project-access-')
 	const folder = (name: string) => {
 		const path = join(root, name)
 		mkdirSync(path, { recursive: true })

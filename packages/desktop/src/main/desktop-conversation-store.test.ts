@@ -625,6 +625,8 @@ describe('atomic private desktop persistence', () => {
 			}
 			const read = state === 'missing' ? location : join(location, 'inner')
 			const before = readFileSync(join(read, 'desktop-conversations.json'), 'utf8')
+			const foreign = join(location, 'foreign.json')
+			const theirs = state === 'missing' ? undefined : readFileSync(foreign)
 			const store = new DesktopConversationStore(read)
 			const back = store.read()
 			expect(back?.conversations).toEqual(original.conversations)
@@ -633,8 +635,9 @@ describe('atomic private desktop persistence', () => {
 			expect(asides(read).map((name) => readFileSync(join(read, name), 'utf8'))).toContain(before)
 			// The whole file is written at once, so the next start says nothing again.
 			const again = new DesktopConversationStore(read)
-			again.read()
+			expect(again.read()).toEqual(back)
 			expect(again.problem).toBeUndefined()
+			if (theirs) expect(readFileSync(foreign).equals(theirs)).toBe(true)
 		},
 	)
 	it('does not parse a file over the size bound: it is moved aside as it is', () => {

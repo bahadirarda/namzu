@@ -26,7 +26,8 @@ const STATE = /:focus|data-selected|aria-selected|data-highlighted|data-focus|:c
 function withoutSystemFocus(text: string): string {
 	return text.replace(
 		/@media \(forced-colors: active\) \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g,
-		(block) => block.replace(/(?:outline|border-color):[^;{}]*\bHighlight;/g, ''),
+		// An edge takes it only as its whole value: beside another colour, that colour is the app's own.
+		(block) => block.replace(/outline:[^;{}]*\bHighlight;|border-color:\s*Highlight;/g, ''),
 	)
 }
 
@@ -64,6 +65,8 @@ describe('no coloured border for focus or selection', () => {
 		expect(withoutSystemFocus(forced('outline: 2px solid Highlight;'))).not.toContain('outline')
 		expect(withoutSystemFocus(forced('outline: 2px solid var(--primary);'))).toContain('outline')
 		expect(withoutSystemFocus('a:focus {\n\toutline: 2px solid Highlight;\n}')).toContain('outline')
+		expect(withoutSystemFocus(forced('border-color: Highlight;'))).not.toContain('border-color')
+		expect(withoutSystemFocus(forced('border-color: red Highlight;'))).toContain('border-color')
 	})
 
 	it('no stylesheet uses a ring token', () => {

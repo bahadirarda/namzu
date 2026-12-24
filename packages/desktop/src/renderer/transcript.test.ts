@@ -298,6 +298,8 @@ describe('single live transcript status', () => {
 		expect(phaseLabels(live)).toEqual(['Ran a command', 'Running a command', 'Running a command'])
 		expect(live.match(/class="turn-activity-elapsed"/g)).toHaveLength(1)
 		expect(live).toContain('aria-label="Running a command for 47s"')
+		for (const note of ['First check', 'Check again', 'Second check'])
+			expect(live.split(note), note).toHaveLength(2)
 		expect(live.indexOf('First check')).toBeLessThan(live.indexOf('Check again'))
 		expect(live.indexOf('Check again')).toBeLessThan(live.indexOf('Second check'))
 		thread = update(thread, { kind: 'turn_ended', stopReason: 'end_turn' }, 100000)
@@ -363,6 +365,7 @@ describe('single live transcript status', () => {
 		expect(lineOpen(html)).toEqual(['false'])
 		// What the model wrote is in view; the thought keeps its own row, inside the fold.
 		const panel = html.indexOf('data-slot="collapsible-panel"')
+		expect(html.split('Inspecting the workspace')).toHaveLength(2)
 		expect(html.indexOf('Inspecting the workspace')).toBeLessThan(panel)
 		expect(html.indexOf('Comparing the public results')).toBeGreaterThan(panel)
 		expect(html.match(/Comparing the public results/g)).toHaveLength(1)
@@ -522,6 +525,7 @@ describe('single live transcript status', () => {
 		expect(lineOpen(html)).toEqual(['false'])
 		// The note stays in view above the fold; only the steps are behind the line.
 		const fold = html.indexOf('data-slot="collapsible"')
+		expect(html.split('Checking the evidence')).toHaveLength(2)
 		expect(html.indexOf('Checking the evidence')).toBeLessThan(fold)
 		expect(html.indexOf('data-tool-call-id="check"')).toBeGreaterThan(
 			html.indexOf('data-slot="collapsible-panel"'),

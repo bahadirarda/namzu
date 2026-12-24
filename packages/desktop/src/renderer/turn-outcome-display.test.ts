@@ -211,8 +211,15 @@ describe('a failed command', () => {
 		expect(closed).toMatch(/class="tool-status">Failed</)
 		expect(closed).not.toContain('shell-cell')
 		expect(closed).not.toContain('# fail 1')
+		// The row has a button of its own that opens it: there, enabled and not yet pressed.
+		const row = closed.slice(closed.indexOf('data-tool-call-id="c1" data-tool-state="failed"'))
+		expect(row).toMatch(
+			/^[^<]*<button [^>]*aria-disabled="false" aria-expanded="false" data-slot="collapsible-trigger"/,
+		)
 
 		const html = opened(() => render(failingRun()))
+		// Under that row, not elsewhere in the turn.
+		expect(html.indexOf('shell-cell')).toBeGreaterThan(html.indexOf('data-tool-call-id="c1"'))
 		expect(html).toContain('shell-cell')
 		expect(html).toContain('# fail 1')
 		expect(html).toContain('not ok 7 - slugify')

@@ -139,6 +139,8 @@ describe('saved draft settings admission', () => {
 			() => {},
 		)
 		const older = store.reload('session')
+		const olderEnded = vi.fn()
+		void older.then(olderEnded, olderEnded)
 		await oldStarted.promise
 		const first = store.save('session', choice)
 		await writeStarted.promise
@@ -151,6 +153,9 @@ describe('saved draft settings admission', () => {
 		firstWrite.resolve()
 		await Promise.all([first, second])
 		await newStarted.promise
+		await new Promise((done) => setImmediate(done))
+		// The overtaken caller waits for the read that took over.
+		expect(olderEnded).not.toHaveBeenCalled()
 		current.resolve(otherChoice)
 		await Promise.all([older, reloading])
 		expect(write.mock.calls.map(([, value]) => value)).toEqual([choice, otherChoice])

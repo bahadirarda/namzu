@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyThread } from '../shared/projection.js'
 import { type SendRecord, recordSent } from './outgoing-message.js'
 import {
@@ -338,6 +338,8 @@ it('does not claim a duration for work that took under a second', () => {
 })
 
 describe('a sent message', () => {
+	// A message settles in only within two seconds of its send, so the clock stands still.
+	beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
 	afterEach(() => vi.useRealTimers())
 
 	/** What Enter leaves behind, and the message the transcript then draws for it. */

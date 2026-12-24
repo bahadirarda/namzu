@@ -425,7 +425,11 @@ describe('the rows in Settings', () => {
 
 // .changeset/desktop-programs-are-not-updates.md: a newer version of a program is not announced.
 describe('the rail and a program that is behind', () => {
-	const rail = (engines: EngineUpdatesControls | undefined, update?: UpdateState) =>
+	const rail = (
+		engines: EngineUpdatesControls | undefined,
+		update?: UpdateState,
+		onOpenUpdates?: () => void,
+	) =>
 		renderToStaticMarkup(
 			provided(
 				engines,
@@ -433,6 +437,7 @@ describe('the rail and a program that is behind', () => {
 					section: 'home',
 					onHome: () => {},
 					onSettings: () => {},
+					...(onOpenUpdates ? { onOpenUpdates } : {}),
 					update: update ? { state: update, onOpen: () => {}, onCheck: () => {} } : undefined,
 				}),
 			),
@@ -441,6 +446,8 @@ describe('the rail and a program that is behind', () => {
 		for (const markup of [
 			rail(controls(state(codex)), { status: 'idle' }),
 			rail(controls(state(codex))),
+			// Also where the window still hands in a way to open the updates.
+			rail(controls(state(codex)), undefined, () => {}),
 		]) {
 			expect(markup).toContain('aria-label="Settings"')
 			expect(markup).not.toContain('data-update')

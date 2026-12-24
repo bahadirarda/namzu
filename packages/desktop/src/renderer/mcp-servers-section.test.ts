@@ -236,10 +236,13 @@ describe('adding, changing and removing the servers in your own settings', () =>
 			[page({}, {}), 'Update Namzu to see whether the one above is this one.'],
 		] as const) {
 			expect(html).toContain(words)
-			expect(html.split('aria-label="Remove notes"')).toHaveLength(2)
-			expect(html.indexOf('aria-label="Remove notes"')).toBeGreaterThan(
-				html.indexOf('aria-label="Your own notes"'),
-			)
+			const mine = html.indexOf('aria-label="Your own notes"')
+			expect(mine).toBeGreaterThan(-1)
+			for (const action of ['aria-label="Edit notes"', 'aria-label="Remove notes"']) {
+				// Once, on your own entry, and never on the other definition of the name.
+				expect(html.slice(0, mine)).not.toContain(action)
+				expect(html.slice(mine).split(action)).toHaveLength(2)
+			}
 		}
 	})
 
