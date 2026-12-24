@@ -480,6 +480,8 @@ describe('states', () => {
 		['ENOSPC', 'download', 'There isn’t enough free disk space for the update.'],
 		['ERR_UPDATER_NETWORK', 'check', 'Couldn’t reach the update server.'],
 		['ERR_UPDATER_HASH_MISMATCH', 'download', 'The download was damaged.'],
+		// What the download library throws after a whole download that does not match its hash.
+		['ERR_CHECKSUM_MISMATCH', 'download', 'The download was damaged.'],
 		['EODD', 'download', 'Couldn’t download the update.'],
 	] as const)('says what stopped it for %s at the %s step', (code, step, line) => {
 		const error = Object.assign(new Error('/private/detail'), { code })
@@ -792,15 +794,29 @@ describe('the hand-over to the installer', () => {
 	})
 
 	it('takes a withdrawn version out of the launcher’s reach before saying it is gone', async () => {
-		const revoke = vi.fn(async (_version: string) => undefined)
+		let revoked: () => void = () => undefined
+		const revoke = vi.fn(
+			(_version: string) =>
+				new Promise<undefined>((done) => {
+					revoked = () => done(undefined)
+				}),
+		)
 		const { updater, controller, log } = build({ failedAttempt: { to: '2.0.0' }, revoke })
 		updater.checkResult = async () => {
 			updater.emit('update-not-available')
 			return undefined
 		}
 		controller.start()
-		expect(await controller.install()).toEqual({ ok: false, error: updateWithdrawn })
+		const answered = vi.fn()
+		const install = controller.install()
+		void install.then(answered)
+		await vi.advanceTimersByTimeAsync(0)
 		expect(revoke).toHaveBeenCalledWith('2.0.0')
+		// While the launcher could still start it, it is neither announced as gone nor answered.
+		expect(controller.state).not.toEqual({ status: 'idle' })
+		expect(answered).not.toHaveBeenCalled()
+		revoked()
+		expect(await install).toEqual({ ok: false, error: updateWithdrawn })
 		expect(controller.state).toEqual({ status: 'idle' })
 		expect(updater.downloads).toBe(0)
 		expect(log).toEqual([])
@@ -1342,15 +1358,16 @@ describe('the versioned layout', () => {
 	})
 
 	it('offers to close another copy, and a press of that button asks the step to close it', async () => {
-		const asked: boolean[] = []
+		const asked: unknown[] = []
+		const copy = { pid: 35008, role: 'copy' as const, started: 1_800_000_000_000, image: 'a' }
 		let left = true
 		const { controller, states } = await ready({
 			swap: async (): Promise<HandoverResult> => 'started',
 			quit: () => undefined,
-			quiesce: async ({ closeCopies }) => {
-				asked.push(closeCopies)
-				if (closeCopies) left = false
-				return { holders: left ? [{ pid: 35008, role: 'copy' }] : [] }
+			quiesce: async (request) => {
+				asked.push(request)
+				if (request.closeCopies) left = false
+				return { holders: left ? [copy] : [] }
 			},
 		})
 		const first = await controller.install()
@@ -1359,7 +1376,8 @@ describe('the versioned layout', () => {
 		expect(last.error).toContain('Another copy of Namzu is open (process number 35008)')
 		expect(last.closable).toBe(true)
 		await expect(controller.install({ closeCopies: true })).resolves.toEqual({ ok: true })
-		expect(asked).toEqual([false, true])
+		// The press is about the copies the person was shown, with what tells each from a later one.
+		expect(asked).toEqual([{ closeCopies: false }, { closeCopies: true, covered: [copy] }])
 	})
 
 	it('does not offer the button for a copy it was refused', async () => {
@@ -1527,6 +1545,7 @@ describe('the class of an update failure', () => {
 		[coded('ERR_UPDATER_HTTP', { statusCode: 503 }), 'http', 503],
 		[coded('ERR_UPDATER_FEED'), 'parse', undefined],
 		[coded('ERR_UPDATER_HASH_MISMATCH'), 'verify', undefined],
+		[coded('ERR_CHECKSUM_MISMATCH'), 'verify', undefined],
 		[coded('ERR_UPDATER_SIZE_MISMATCH'), 'verify', undefined],
 		[coded('ERR_UPDATER_NO_FEED'), 'no-feed', undefined],
 		[coded('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', { statusCode: 404 }), 'no-feed', 404],

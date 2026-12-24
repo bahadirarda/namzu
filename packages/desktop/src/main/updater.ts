@@ -110,7 +110,9 @@ export function updateFailureClass(error: unknown): { kind: UpdateFailureClass; 
 	if (text === 'ERR_UPDATER_NO_FEED' || text === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND')
 		return { kind: 'no-feed', ...(status === undefined ? {} : { status }) }
 	if (text === 'ERR_UPDATER_FEED' || error instanceof SyntaxError) return { kind: 'parse' }
-	if (/^ERR_UPDATER_(HASH_MISMATCH|SIZE_MISMATCH)$/.test(text)) return { kind: 'verify' }
+	// The last is the download library's own, after a whole download that does not match its hash.
+	if (/^(ERR_UPDATER_HASH_MISMATCH|ERR_UPDATER_SIZE_MISMATCH|ERR_CHECKSUM_MISMATCH)$/.test(text))
+		return { kind: 'verify' }
 	if (text === 'ERR_UPDATER_HTTP' || status !== undefined)
 		return { kind: 'http', ...(status === undefined ? {} : { status }) }
 	const message = error instanceof Error ? error.message : ''
