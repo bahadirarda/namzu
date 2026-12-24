@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import type {
 	BrowserWindow,
+	ContextMenuParams,
 	DownloadItem,
 	Rectangle,
 	Session,
@@ -47,6 +48,7 @@ import {
 	restorableAddress,
 	siteAllowed,
 } from './browser-address.js'
+import { type PageMenuItem, buildPageMenu } from './context-menu.js'
 import type { StateStore } from './state-store/store.js'
 
 /**
@@ -72,7 +74,8 @@ import type { StateStore } from './state-store/store.js'
  * they are never removed from the window or moved off it while the agent drives them (a page that is
  * not in the window cannot be captured), only hidden; and background throttling is off for them so a
  * page the person is not looking at still runs. The agent reaches them only through
- * `agent-pane-relay.ts`, which is the one place a debugger is attached.
+ * `agent-pane-relay.ts`, which is the one place a debugger is attached. While the agent holds a tab,
+ * nothing its page does works the pane: no pane key, no menu on right click, no download.
  */
 
 const MAX_TABS = MAX_BROWSER_TABS
@@ -308,6 +311,12 @@ export interface BrowserPaneDeps {
 	askToLeave?: () => boolean
 	/** The keys the person chose, read at each press. */
 	shortcuts?: () => CommandShortcuts
+	/** Shows a native menu over the window, at the pointer. */
+	popupMenu?: (items: PageMenuItem[]) => void
+	/** The person's clipboard. Only their own choice from a menu writes to it. */
+	copyText?: (text: string) => void
+	/** Opens a web address in the computer's own browser. */
+	openOutside?: (url: string) => void
 	/** How a file from the person's tabs is saved. Without it no file is saved. */
 	saving?: {
 		/** The downloads folder, where the save dialog starts. */
@@ -700,6 +709,11 @@ export class BrowserPaneHost {
 				.catch(() => undefined)
 		})
 		const changed = () => this.emit(sessionId)
+		contents.on('context-menu', (_event, params) => {
+			// A click Namzu makes opens no menu in front of the person.
+			if (agentHolds(tab) || this.attached?.tab !== tab) return
+			this.pageMenu(sessionId, tab, params)
+		})
 		const save = () => {
 			const browser = this.browsers.get(sessionId)
 			if (tab.owner === 'person' && browser?.tabs.includes(tab)) this.saveTabs(sessionId, browser)
@@ -967,6 +981,34 @@ export class BrowserPaneHost {
 		if (this.activateRestored(sessionId, tab)) return
 		if (hard) tab.view.webContents.reloadIgnoringCache()
 		else tab.view.webContents.reload()
+	}
+
+	/** The menu of a right click in a page. Every line is the person's own act on their own page. */
+	private pageMenu(sessionId: string, tab: Tab, params: ContextMenuParams): void {
+		const contents = tab.view.webContents
+		const items = buildPageMenu(params, {
+			mac: process.platform === 'darwin',
+			spellcheck: contents.session.spellCheckerEnabled,
+			saves: personsSpace(tab) && this.deps.saving !== undefined,
+			openInTab: (url) => {
+				const space = tab.owner === 'agent' || tab.agentSiteRules === true
+				const found = resolveAddress(url, this.rules(sessionId))
+				if (space && found.ok && !siteAllowed(found.url, this.browser(sessionId).agentSites)) {
+					this.refuse(sessionId, 'This site is not open to Namzu here.')
+					return
+				}
+				const front = this.browser(sessionId).active
+				const opened = this.create(sessionId, url, space)
+				if (!opened) return
+				// Behind the page being read, as a browser opens a link from its menu.
+				this.browser(sessionId).active = front
+				this.emit(sessionId)
+			},
+			...(this.deps.openOutside ? { openOutside: this.deps.openOutside } : {}),
+			...(this.deps.copyText ? { copyText: this.deps.copyText } : {}),
+			contents,
+		})
+		if (items.length) this.deps.popupMenu?.(items)
 	}
 
 	private fail(sessionId: string, tab: Tab, error: BrowserPageError): void {

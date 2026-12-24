@@ -42,12 +42,14 @@ function fakeView(
 	const contents = {
 		id,
 		partition,
+		session: { spellCheckerEnabled: true },
 		getURL: () => url,
 		getTitle: () => '',
 		reload: vi.fn(),
 		reloadIgnoringCache: vi.fn(),
 		stop: vi.fn(),
 		focus: vi.fn(),
+		downloadURL: vi.fn(),
 		on: (event: string, listener: (...args: never[]) => void) => {
 			listeners.set(event, [...(listeners.get(event) ?? []), listener])
 			if (event === 'before-input-event') onInput?.(listener as unknown as BeforeInput)
@@ -714,5 +716,41 @@ describe('the tabs of the pane, as the person works them', () => {
 		} as Input)
 		expect(event.preventDefault).not.toHaveBeenCalled()
 		expect(addresses(agent)).toHaveLength(1)
+	})
+
+	it('shows the page menu on the person’s page and never for a click of Namzu’s', () => {
+		const popupMenu = vi.fn()
+		const params = {
+			isEditable: false,
+			selectionText: '',
+			linkURL: '',
+			srcURL: '',
+			mediaType: 'none',
+			x: 0,
+			y: 0,
+			misspelledWord: '',
+			dictionarySuggestions: [],
+			editFlags: {
+				canUndo: false,
+				canRedo: false,
+				canCut: false,
+				canCopy: false,
+				canPaste: false,
+				canSelectAll: true,
+			},
+		}
+		const bounds = { x: 0, y: 0, width: 400, height: 300 }
+		const person = setup({}, undefined, undefined, { popupMenu })
+		person.host.handle('a', { kind: 'new' })
+		person.host.handle('a', { kind: 'place', bounds })
+		pageDoes(1, 'context-menu', {}, params)
+		expect(popupMenu).toHaveBeenCalledTimes(1)
+
+		popupMenu.mockClear()
+		const agent = setup({}, undefined, undefined, { popupMenu })
+		if (!agent.host.openAgentTab('a').ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds })
+		pageDoes(1, 'context-menu', {}, params)
+		expect(popupMenu).not.toHaveBeenCalled()
 	})
 })

@@ -5668,6 +5668,17 @@ async function createWindow(
 				noLink: true,
 			}) === 1,
 		shortcuts: () => settingsStore.get().commandShortcuts,
+		popupMenu: (items) => {
+			if (!window.isDestroyed()) Menu.buildFromTemplate(items).popup({ window })
+		},
+		copyText: (text) => clipboard.writeText(text),
+		openOutside: (url) => {
+			try {
+				void shell.openExternal(externalSourceUrl(url))
+			} catch {
+				// Only web links open; anything else stays unopened.
+			}
+		},
 		saving: {
 			folder: () => app.getPath('downloads'),
 			ask: (item, suggested) => item.setSaveDialogOptions({ defaultPath: suggested }),

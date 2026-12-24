@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { type ContextMenuParams, buildContextMenuTemplate } from './context-menu.js'
+import { describe, expect, it, vi } from 'vitest'
+import {
+	type ContextMenuParams,
+	type PageMenuContents,
+	type PageMenuItem,
+	type PageMenuParams,
+	buildContextMenuTemplate,
+	buildPageMenu,
+} from './context-menu.js'
 
 const flags = {
 	canUndo: false,
@@ -102,5 +109,116 @@ describe('buildContextMenuTemplate', () => {
 	it('offers Copy image for an image', () => {
 		const t = buildContextMenuTemplate({ ...base, mediaType: 'image', hasImageContents: true }, on)
 		expect(t).toEqual([{ action: 'copy-image', label: 'Copy image', x: 4, y: 5, enabled: true }])
+	})
+})
+
+describe('buildPageMenu', () => {
+	const page: PageMenuParams = { ...base, srcURL: '' }
+	const contents = (): PageMenuContents => ({
+		replaceMisspelling: vi.fn(),
+		session: { addWordToSpellCheckerDictionary: vi.fn() },
+		showDefinitionForSelection: vi.fn(),
+		copyImageAt: vi.fn(),
+		downloadURL: vi.fn(),
+		undo: vi.fn(),
+		redo: vi.fn(),
+		cut: vi.fn(),
+		copy: vi.fn(),
+		paste: vi.fn(),
+		selectAll: vi.fn(),
+	})
+	const options = (saves = true) => ({
+		contents: contents(),
+		spellcheck: true,
+		mac: true,
+		saves,
+		openInTab: vi.fn(),
+		openOutside: vi.fn(),
+		copyText: vi.fn(),
+	})
+	const labels = (items: PageMenuItem[]) =>
+		items.map((entry) => ('label' in entry ? entry.label : '-'))
+	const press = (items: PageMenuItem[], label: string) => {
+		for (const entry of items) if ('label' in entry && entry.label === label) entry.click()
+	}
+
+	it('offers copy and select all on plain page', () => {
+		expect(labels(buildPageMenu(page, options()))).toEqual(['Copy', '-', 'Select all'])
+	})
+
+	it('offers a link and a picture what can be done with them', () => {
+		const chosen = options()
+		const items = buildPageMenu(
+			{
+				...page,
+				linkURL: 'http://localhost:3000/next',
+				srcURL: 'http://localhost:3000/a.png',
+				mediaType: 'image',
+				hasImageContents: true,
+			},
+			chosen,
+		)
+		expect(labels(items)).toEqual([
+			'Open link in new tab',
+			'Open link in default browser',
+			'Copy link address',
+			'-',
+			'Save image as…',
+			'Copy image',
+			'Copy image address',
+			'-',
+			'Copy',
+			'-',
+			'Select all',
+		])
+		press(items, 'Save image as…')
+		expect(chosen.contents.downloadURL).toHaveBeenCalledWith('http://localhost:3000/a.png')
+		press(items, 'Copy link address')
+		expect(chosen.copyText).toHaveBeenCalledWith('http://localhost:3000/next')
+		press(items, 'Open link in new tab')
+		expect(chosen.openInTab).toHaveBeenCalledWith('http://localhost:3000/next')
+	})
+
+	it('saves nothing from a tab that saves no files, and hands no other program an odd address', () => {
+		const items = buildPageMenu(
+			{
+				...page,
+				linkURL: 'file:///tmp/a.html',
+				srcURL: 'http://localhost:3000/a.png',
+				mediaType: 'image',
+			},
+			options(false),
+		)
+		expect(labels(items)).not.toContain('Save image as…')
+		expect(labels(items)).not.toContain('Open link in default browser')
+	})
+
+	it('has the edit lines and the spelling of a field', () => {
+		const chosen = options()
+		const items = buildPageMenu(
+			{
+				...page,
+				isEditable: true,
+				misspelledWord: 'helo',
+				dictionarySuggestions: ['hello'],
+				selectionText: 'helo',
+				editFlags: { ...flags, canCopy: true, canCut: true },
+			},
+			chosen,
+		)
+		expect(labels(items)).toEqual([
+			'hello',
+			'Add to dictionary',
+			'-',
+			'Look up',
+			'-',
+			'Cut',
+			'Copy',
+			'Paste',
+			'-',
+			'Select all',
+		])
+		press(items, 'hello')
+		expect(chosen.contents.replaceMisspelling).toHaveBeenCalledWith('hello')
 	})
 })

@@ -103,3 +103,126 @@ export function buildContextMenuTemplate(
 	}
 	return out
 }
+
+/** The part of Electron's params the menu of a page in the Browser pane reads besides the above. */
+export interface PageMenuParams extends ContextMenuParams {
+	/** The address of the picture, video or sound under the pointer. */
+	srcURL: string
+}
+
+export type PageMenuItem =
+	| { type: 'separator' }
+	| { label: string; enabled: boolean; click: () => void }
+
+/** What a page's menu does to the page itself. */
+export interface PageMenuContents {
+	replaceMisspelling(word: string): void
+	session: { addWordToSpellCheckerDictionary(word: string): unknown }
+	showDefinitionForSelection(): void
+	copyImageAt(x: number, y: number): void
+	downloadURL(url: string): void
+	undo(): void
+	redo(): void
+	cut(): void
+	copy(): void
+	paste(): void
+	selectAll(): void
+}
+
+export interface PageMenuOptions {
+	contents: PageMenuContents
+	spellcheck: boolean
+	/** Looking a word up is something a Mac does. */
+	mac: boolean
+	/** Whether this tab saves files: a tab of the person's own. */
+	saves: boolean
+	openInTab: (url: string) => void
+	openOutside?: (url: string) => void
+	copyText?: (text: string) => void
+}
+
+const SAVED_MEDIA: Readonly<Record<string, string>> = {
+	image: 'Save image as…',
+	video: 'Save video as…',
+	audio: 'Save audio as…',
+}
+
+/** A web address with no name or password in it, the only kind handed to another program. */
+function plainWebAddress(url: string): boolean {
+	try {
+		const parsed = new URL(url)
+		return (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			!parsed.username &&
+			!parsed.password
+		)
+	} catch {
+		return false
+	}
+}
+
+/** Pure function of a right click in a page of the Browser pane. */
+export function buildPageMenu(params: PageMenuParams, options: PageMenuOptions): PageMenuItem[] {
+	const { contents, copyText, openOutside } = options
+	const flags = params.editFlags
+	const out: PageMenuItem[] = []
+	const item = (label: string, click: () => void, enabled = true): PageMenuItem => ({
+		label,
+		enabled,
+		click,
+	})
+	const group = (entries: PageMenuItem[]) => {
+		if (entries.length === 0) return
+		if (out.length > 0) out.push({ type: 'separator' })
+		out.push(...entries)
+	}
+
+	if (params.isEditable && options.spellcheck && params.misspelledWord)
+		group([
+			...params.dictionarySuggestions
+				.slice(0, 5)
+				.map((word) => item(word, () => contents.replaceMisspelling(word))),
+			item('Add to dictionary', () => {
+				contents.session.addWordToSpellCheckerDictionary(params.misspelledWord)
+			}),
+		])
+	if (options.mac && params.selectionText.trim())
+		group([item('Look up', () => contents.showDefinitionForSelection())])
+
+	const link = params.linkURL
+	if (link) {
+		const entries = [item('Open link in new tab', () => options.openInTab(link))]
+		if (openOutside && plainWebAddress(link))
+			entries.push(item('Open link in default browser', () => openOutside(link)))
+		if (copyText) entries.push(item('Copy link address', () => copyText(link)))
+		group(entries)
+	}
+
+	const media: PageMenuItem[] = []
+	const source = params.srcURL
+	const save = SAVED_MEDIA[params.mediaType]
+	if (options.saves && save && source) media.push(item(save, () => contents.downloadURL(source)))
+	if (params.mediaType === 'image' && params.hasImageContents !== false) {
+		media.push(item('Copy image', () => contents.copyImageAt(params.x, params.y)))
+		if (copyText && source && /^(https?|file):/.test(source))
+			media.push(item('Copy image address', () => copyText(source)))
+	}
+	group(media)
+
+	const edit: PageMenuItem[] = []
+	if (params.isEditable) {
+		if (flags.canUndo || flags.canRedo)
+			edit.push(
+				item('Undo', () => contents.undo(), flags.canUndo),
+				item('Redo', () => contents.redo(), flags.canRedo),
+			)
+		edit.push(
+			item('Cut', () => contents.cut(), flags.canCut),
+			item('Copy', () => contents.copy(), flags.canCopy),
+			item('Paste', () => contents.paste(), flags.canPaste),
+		)
+	} else edit.push(item('Copy', () => contents.copy(), flags.canCopy))
+	group(edit)
+	if (flags.canSelectAll) group([item('Select all', () => contents.selectAll())])
+	return out
+}
