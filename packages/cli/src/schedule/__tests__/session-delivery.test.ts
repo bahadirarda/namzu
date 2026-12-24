@@ -9,9 +9,15 @@ import { join } from 'node:path'
 import { NOOP_LOGGER, generateScheduleRunId } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type LivePeers, openLivePeers } from '../../integrations/peers/runtime.js'
+import { sendToTerminal } from '../../integrations/peers/send-once.js'
 import { JobRequestError, buildJob } from '../build.js'
 import { ScheduleDaemon } from '../daemon/daemon.js'
-import { deliverRunToSession, resolveSessionTarget, sessionDeliveryDir } from '../session-target.js'
+import {
+	type SessionTargetDeps,
+	deliverRunToSession,
+	resolveSessionTarget,
+	sessionDeliveryDir,
+} from '../session-target.js'
 import { readHistory } from '../store/history.js'
 import { deleteJob, jobSecurityDigest } from '../store/jobs.js'
 import { readScriptState } from '../store/script-state.js'
@@ -71,6 +77,11 @@ async function bound() {
 	return { peers, binding, job }
 }
 
+/** The named session is now held by another terminal process than the one a claim was made for. */
+const another: SessionTargetDeps = {
+	find: async () => ({ instance: 'another-process' }) as never,
+}
+
 describe('delivery to a chosen session', () => {
 	it('queues the result as quoted output in the session inbox, from a command-line sender', async () => {
 		const { peers, job } = await bound()
@@ -108,7 +119,24 @@ describe('delivery to a chosen session', () => {
 		expect(peers.take(0)).toHaveLength(1)
 	})
 
-	it('does not resend when an earlier attempt died after claiming the run, and says so', async () => {
+	it('finishes an attempt that died after its send, and the same terminal takes the result once', async () => {
+		const { peers, job } = await bound()
+		const result = resultFor(job.id)
+		const dying = {
+			send: async (args: Parameters<typeof sendToTerminal>[0]) => {
+				await sendToTerminal(args)
+				throw new Error('process died')
+			},
+		}
+		const first = await deliverRunToSession(sb.paths, job, result, options(), dying)
+		expect(first.kind).toBe('rejected')
+		expect(await deliverRunToSession(sb.paths, job, result, options())).toEqual({
+			kind: 'delivered',
+		})
+		expect(peers.take(0)).toHaveLength(1)
+	})
+
+	it('does not resend to another terminal what an unfinished attempt claimed, and says so', async () => {
 		const { peers, job } = await bound()
 		const result = resultFor(job.id)
 		let sends = 0
@@ -118,9 +146,8 @@ describe('delivery to a chosen session', () => {
 				throw new Error('process died')
 			},
 		}
-		const first = await deliverRunToSession(sb.paths, job, result, options(), dying)
-		expect(first.kind).toBe('rejected')
-		const again = await deliverRunToSession(sb.paths, job, result, options())
+		await deliverRunToSession(sb.paths, job, result, options(), dying)
+		const again = await deliverRunToSession(sb.paths, job, result, options(), another)
 		expect(again).toMatchObject({ kind: 'rejected', reason: expect.stringContaining('unknown') })
 		expect(sends).toBe(1)
 		expect(peers.take(0)).toHaveLength(0)
@@ -148,7 +175,7 @@ describe('delivery to a chosen session', () => {
 			send: async () => ({ status: 'unreachable' as const, reason: 'no receipt', id: 'm1' }),
 		}
 		await deliverRunToSession(sb.paths, job, result, options(), silent)
-		expect(await deliverRunToSession(sb.paths, job, result, options())).toMatchObject({
+		expect(await deliverRunToSession(sb.paths, job, result, options(), another)).toMatchObject({
 			kind: 'rejected',
 			reason: expect.stringContaining('unknown'),
 		})
