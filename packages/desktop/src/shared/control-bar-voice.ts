@@ -486,8 +486,8 @@ export const BAR_VOICE_MESSAGES = {
 	reconnect: 'Couldn’t reconnect voice. Start voice input again.',
 	planHandoff:
 		'The voice service started a separate task. Listening stopped to avoid running it twice.',
-	consent: 'Set up voice input and allow microphone access in Settings → Desktop.',
-	setup: 'Download voice input in Settings → Desktop to use the microphone.',
+	microphone: 'Allow microphone access in your system settings, then try again.',
+	setup: 'Download voice input in Settings → Desktop app to use the microphone.',
 	deniedChanged: 'Your Denied apps list changed. Ask again.',
 	focus: 'Focus the control bar before speaking.',
 	busy: 'A voice request is already in progress.',

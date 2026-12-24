@@ -1842,8 +1842,8 @@ export interface DesktopApi {
 	readonly viewState?: ViewStateBridge
 	/** Open a user-selected HTTP(S) source in the system browser. */
 	openExternal?(url: string): Promise<void>
-	/** Lets this window open a microphone to learn the devices' names, without accepting voice input. */
-	setMicrophoneNaming?(on: boolean): Promise<void>
+	/** Opens the system's page where microphone access is given; absent where it has none. */
+	openMicrophoneSettings?(): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
 	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */

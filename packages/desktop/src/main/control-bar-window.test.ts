@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
 import type { ControlBarApi } from '../shared/control-bar.js'
 import { LiveInputNotSent } from '../shared/expected-host-answer.js'
+import { ControlBarVoice } from './control-bar-voice.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
@@ -156,6 +157,76 @@ it('accepts one allowlisted voice health stage only from a visible authorized sh
 	panel.shared.signaled = false
 	report(event, 'input')
 	expect(voiceHealth).toHaveBeenCalledTimes(2)
+})
+
+/** The bar with its real dictation over a stand-in for the downloaded model, and no voice yet. */
+function localVoiceBar(installation: 'ready' | 'missing') {
+	const rememberVoiceSource = vi.fn()
+	const openMicrophoneSettings = vi.fn()
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		continuous: () => true,
+		rememberVoiceSource,
+		openMicrophoneSettings,
+	} as unknown as ConstructorParameters<typeof ControlBar>[0])
+	const senderFrame = { url: 'file:///app/control-bar.html' }
+	const sender = { mainFrame: senderFrame }
+	const stream = {
+		feed: async () => ({ detected: false, segments: [] }),
+		flush: async () => ({ detected: false, segments: [] }),
+		close: () => {},
+	}
+	const voice = new ControlBarVoice({
+		service: {
+			state: async () => ({ installation }),
+			openVad: async () => stream,
+			transcribe: async () => '',
+		},
+		failed: vi.fn(),
+		transcript: vi.fn(),
+	})
+	Object.assign(bar, {
+		panel: {
+			window: {
+				isDestroyed: () => false,
+				isVisible: () => true,
+				isFocused: () => true,
+				webContents: sender,
+			},
+			session: { state: { running: false }, prepare: vi.fn() },
+			dictation: new DictationGate(),
+			visible: true,
+			voice,
+		},
+	})
+	const event = { sender, senderFrame }
+	return {
+		voice,
+		rememberVoiceSource,
+		openMicrophoneSettings,
+		start: () => handlers.get('control-bar:voice-start')!(event, true),
+		settings: () => listeners.get('control-bar:microphone-settings')!(event),
+	}
+}
+
+it('keeps "on this device" as the choice only once it has started', async () => {
+	const missing = localVoiceBar('missing')
+	await expect(missing.start()).resolves.toEqual({
+		problem: 'Download voice input in Settings → Desktop app to use the microphone.',
+	})
+	expect(missing.rememberVoiceSource).not.toHaveBeenCalled()
+
+	const ready = localVoiceBar('ready')
+	await expect(ready.start()).resolves.toEqual({ value: undefined })
+	expect(ready.rememberVoiceSource).toHaveBeenCalledExactlyOnceWith('local')
+	ready.voice.cancel()
+})
+
+it('opens the system’s microphone page only when the bar asks for it', () => {
+	const bar = localVoiceBar('ready')
+	expect(bar.openMicrophoneSettings).not.toHaveBeenCalled()
+	bar.settings()
+	expect(bar.openMicrophoneSettings).toHaveBeenCalledOnce()
 })
 
 function planVoiceBar() {

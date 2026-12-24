@@ -244,7 +244,6 @@ const RECONNECT_STEADY_MS = 30_000
 const FINAL_REFUSALS: readonly string[] = [
 	messages.planAccount,
 	messages.planSwitched,
-	messages.consent,
 	messages.setup,
 	messages.screenAccess,
 	messages.planCodex,
@@ -260,9 +259,7 @@ function sourceLost(run: CaptureRun): string | undefined {
 
 export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
-		return error.kind === 'denied'
-			? 'Allow microphone access in your system settings, then try again.'
-			: error.message
+		return error.kind === 'denied' ? messages.microphone : error.message
 	}
 	// A rejected preload promise can cross isolated worlds without its Error prototype.
 	const detail =
@@ -578,7 +575,7 @@ export class ControlBarVoiceController {
 		const { muted } = run
 		const words = run.peer?.unconfirmed?.()
 		this.end(stage)
-		const needsSetup = message === messages.consent || message === messages.setup
+		const needsSetup = message === messages.setup
 		this.callbacks.onError(message, needsSetup, ...(muted ? [true] : []))
 		if (words) this.callbacks.onUnconfirmed?.(words)
 	}

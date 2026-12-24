@@ -9,6 +9,7 @@ import { Button } from './ui/button.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useDesktopSettings } from './use-desktop-settings.js'
 import { useOsState } from './use-os-state.js'
+import { failureKind } from './voice-capture.js'
 import './first-run.css'
 
 type Api = Pick<
@@ -20,7 +21,7 @@ type Api = Pick<
 	| 'setConfigSetting'
 	| 'macHelperPermissions'
 	| 'macHelperAction'
-	| 'setMicrophoneNaming'
+	| 'openMicrophoneSettings'
 	| 'openChat'
 	| 'openControlBar'
 	| 'osState'
@@ -64,7 +65,7 @@ function ComputerUseSteps({
 	/** No app window is there to take the Computer Use shortcut: these steps do. */
 	takesShortcut?: boolean
 }) {
-	const [microphone, setMicrophone] = useState<'asking' | 'allowed' | 'refused'>()
+	const [microphone, setMicrophone] = useState<'asking' | 'allowed' | 'refused' | 'unopened'>()
 	const [problem, setProblem] = useState<string>()
 	const [opened, setOpened] = useState(false)
 	const os = useOsState(api)
@@ -79,16 +80,15 @@ function ComputerUseSteps({
 	const allow = async () => {
 		setMicrophone('asking')
 		try {
-			await api.setMicrophoneNaming?.(true)
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
 			for (const track of stream.getTracks()) track.stop()
 			setMicrophone('allowed')
-		} catch {
-			setMicrophone('refused')
-		} finally {
-			await api.setMicrophoneNaming?.(false)
+		} catch (error) {
+			setMicrophone(failureKind(error) === 'denied' ? 'refused' : 'unopened')
 		}
 	}
+	const failed = microphone === 'refused' || microphone === 'unopened'
+	const openSettings = microphone === 'refused' ? api.openMicrophoneSettings : undefined
 	// A conversation without a project is enough for the bar, so this works on a new computer.
 	const open = async () => {
 		setProblem(undefined)
@@ -119,27 +119,33 @@ function ComputerUseSteps({
 	}, [api, takesShortcut])
 	return (
 		<>
-			{api.setMicrophoneNaming && (
+			{api.openControlBar && (
 				<div className="first-run-row">
 					<span className="first-run-copy">
 						<span className="first-run-name">Microphone</span>
 						<span className="first-run-detail" aria-live="polite">
 							{microphone === 'allowed'
 								? 'The microphone can be used.'
-								: microphone === 'refused'
+								: failed
 									? 'No microphone could be opened. Check microphone access in your system settings, or go on without voice and type.'
 									: 'For talking to the bar. Without it you type instead.'}
 						</span>
 					</span>
-					{microphone !== 'allowed' && (
-						<Button
-							size="xs"
-							variant="outline"
-							disabled={microphone === 'asking'}
-							onClick={() => void allow()}
-						>
-							{microphone === 'refused' ? 'Try again' : 'Allow microphone'}
+					{openSettings ? (
+						<Button size="xs" variant="outline" onClick={() => void openSettings()}>
+							Open Settings
 						</Button>
+					) : (
+						microphone !== 'allowed' && (
+							<Button
+								size="xs"
+								variant="outline"
+								disabled={microphone === 'asking'}
+								onClick={() => void allow()}
+							>
+								{failed ? 'Try again' : 'Allow microphone'}
+							</Button>
+						)
 					)}
 				</div>
 			)}

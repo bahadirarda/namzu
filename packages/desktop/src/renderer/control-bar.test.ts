@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import { type ControlBarApi, type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import * as voice from './control-bar-voice.js'
 import { ControlBarView, watchControlBar } from './control-bar.js'
@@ -521,6 +522,29 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 	} finally {
 		vi.restoreAllMocks()
 	}
+})
+
+it('leads to the system’s page only where the system refused the microphone', () => {
+	const notice = (message: string, api: ControlBarApi) => {
+		vi.spyOn(voice, 'useControlBarVoice')
+			.mockReturnValue(voiceSession({ phase: 'off' as never }))
+			.mockImplementationOnce((_bridge, callbacks) => {
+				callbacks.onError(message, false)
+				return voiceSession({ phase: 'off' as never })
+			})
+		try {
+			return render({ running: false, continuous: true }, api)
+		} finally {
+			vi.restoreAllMocks()
+		}
+	}
+	const withPage = () => ({ ...bridge(), microphoneSettings: vi.fn() })
+	const refused = notice(BAR_VOICE_MESSAGES.microphone, withPage())
+	expect(refused).toContain(`role="alert">${BAR_VOICE_MESSAGES.microphone}`)
+	expect(refused).toContain('>Open Settings</button>')
+	expect(notice(BAR_VOICE_MESSAGES.offline, withPage())).not.toContain('Open Settings')
+	// Where the system has no such page there is no button for it.
+	expect(notice(BAR_VOICE_MESSAGES.microphone, bridge())).not.toContain('Open Settings')
 })
 
 it('shows measured audio on the one microphone, beside the camera too', () => {

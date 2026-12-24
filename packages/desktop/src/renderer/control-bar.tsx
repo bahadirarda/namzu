@@ -1301,7 +1301,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<p role="alert">{transientIssue.message}</p>
 							{transientIssue.setup && (
 								<button type="button" className="control-link" onClick={() => api.settings()}>
-									Open Speech settings
+									Open Voice settings
 								</button>
 							)}
 							<div className="control-choices">
@@ -1311,6 +1311,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 											type="button"
 											onClick={() => void api.macHelperAction?.('accessibility').catch(() => {})}
 										>
+											Open Settings
+										</button>
+									)}
+								{transientIssue.message === BAR_VOICE_MESSAGES.microphone &&
+									api.microphoneSettings && (
+										<button type="button" onClick={() => api.microphoneSettings?.()}>
 											Open Settings
 										</button>
 									)}

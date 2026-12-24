@@ -29,14 +29,9 @@ export function listeningDownloadStatus(state: LocalListeningState): string {
 
 export function LocalListeningSettingsContent({
 	listening,
-	accepted,
-	onAcceptedChange,
 	embedded = false,
 }: {
 	listening: LocalListeningControls
-	/** Whether Namzu may use the microphone; absent hides the switch. */
-	accepted?: boolean
-	onAcceptedChange?(value: boolean): void
 	embedded?: boolean
 }) {
 	const [confirmingRemoval, setConfirmingRemoval] = useState(false)
@@ -86,32 +81,10 @@ export function LocalListeningSettingsContent({
 				</section>
 			)}
 			{installed && (
-				<>
-					<p className="local-speech-help local-speech-location">
-						Downloaded and ready. {languageLabel(state.language ?? 'tr')} · Stored on this device
-						{state.diskBytes ? `, ${formatSize(state.diskBytes)}` : ''}.
-					</p>
-					{onAcceptedChange && (
-						<label className="local-speech-toggle">
-							<span>
-								Microphone access
-								<small>
-									Namzu’s own windows may open the microphone. Turn off to be asked again the next
-									time you press it.
-								</small>
-							</span>
-							<input
-								type="checkbox"
-								role="switch"
-								className="settings-switch"
-								aria-checked={accepted === true}
-								checked={accepted === true}
-								disabled={accepted === undefined}
-								onChange={(event) => onAcceptedChange(event.target.checked)}
-							/>
-						</label>
-					)}
-				</>
+				<p className="local-speech-help local-speech-location">
+					Downloaded and ready. {languageLabel(state.language ?? 'tr')} · Stored on this device
+					{state.diskBytes ? `, ${formatSize(state.diskBytes)}` : ''}.
+				</p>
 			)}
 			{error && (
 				<p className="local-speech-notice local-speech-error" role="alert">

@@ -48,8 +48,6 @@ export interface DesktopSettings {
 	terminalShell: ShellChoice
 	/** Restore terminal tabs after a restart, as ended terminals showing their last screen. */
 	restoreTerminals: boolean
-	/** The person agreed to voice input once: the microphone may be opened by Namzu's own windows. */
-	voiceInputAccepted: boolean
 	/**
 	 * Scheduled tasks run in the background, even when Namzu is closed. On by default: the first task
 	 * created turns it on by itself. Turning it off on the Schedule page keeps it off.

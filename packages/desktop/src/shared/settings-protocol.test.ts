@@ -23,7 +23,6 @@ it('accepts only known keys with valid values in a change', () => {
 		{ keepEngineUpToDate: 'yes' },
 		{ terminalShell: 'zsh' },
 		{ restoreTerminals: 'yes' },
-		{ voiceInputAccepted: 'yes' },
 		{ screenTaskContinuousVoice: 'false' },
 		{ screenTaskNotch: 1 },
 		{ unknown: 1 },
@@ -53,7 +52,6 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -143,7 +141,6 @@ it('documents the defaults the spec names', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -220,17 +217,22 @@ it('knows the sections, the Desktop app one among them', () => {
 	expect(isSettingsSection(undefined)).toBe(false)
 })
 
-it('voice input is not agreed to until the person says so, and only a boolean says it', () => {
-	expect(DEFAULT_DESKTOP_SETTINGS.voiceInputAccepted).toBe(false)
+it('reads past the voice agreement an older build saved, and refuses to write it', () => {
 	// Full access is on until the person turns it off, and turning it off is kept.
 	expect(DEFAULT_DESKTOP_SETTINGS.screenTaskFullAccess).toBe(true)
 	expect(storedDesktopSettings({ screenTaskFullAccess: false }).screenTaskFullAccess).toBe(false)
 	expect(storedDesktopSettings({ screenTaskFullAccess: 'false' }).screenTaskFullAccess).toBe(true)
-	expect(desktopSettingsPatch({ voiceInputAccepted: true })).toEqual({
-		voiceInputAccepted: true,
+	const old = storedDesktopSettings({
+		voiceInputAccepted: false,
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
 	})
-	expect(storedDesktopSettings({ voiceInputAccepted: true }).voiceInputAccepted).toBe(true)
-	expect(storedDesktopSettings({ voiceInputAccepted: 'true' }).voiceInputAccepted).toBe(false)
+	expect(old).toEqual({
+		...DEFAULT_DESKTOP_SETTINGS,
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
+	})
+	expect(() => desktopSettingsPatch({ voiceInputAccepted: true })).toThrow('Unknown setting.')
 })
 
 it('turns the attention signals on by default and round trips the choice', () => {
@@ -414,14 +416,4 @@ it('keeps the built-in browser rows: files that open by themselves, how long sig
 
 it("keeps each conversation's sign-ins apart until the person picks another scope", () => {
 	expect(DEFAULT_DESKTOP_SETTINGS.browserCookies).toBe('conversation')
-})
-
-it('keeps microphone consent independent of Computer Use placement and listening mode', () => {
-	const patch = desktopSettingsPatch({ screenTaskNotch: true, screenTaskContinuousVoice: false })
-	expect(storedDesktopSettings(patch)).toMatchObject({
-		screenTaskNotch: true,
-		screenTaskContinuousVoice: false,
-		voiceInputAccepted: false,
-	})
-	expect(storedDesktopSettings({ screenTaskContinuousVoice: true }).voiceInputAccepted).toBe(false)
 })

@@ -57,7 +57,7 @@ import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
-import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
+import { answerMediaRequest, decideMediaCheck } from './media-permissions.js'
 import type { Operator } from './operator.js'
 import {
 	type KeySent,
@@ -219,12 +219,15 @@ interface ControlOptions {
 	pill: WorkingPill
 	helper?: MacHelperSetup
 	listening: LocalListeningService
-	accepted(): boolean
+	/** What the system says of the app and the microphone, asking the person where it has not. */
+	askMicrophone?(): boolean | Promise<boolean>
+	/** Opens the system's page where microphone access is given. */
+	openMicrophoneSettings?(): void
 	computerAllowed(projectId: string): boolean
 	continuous(): boolean
 	/** Whether the bar makes a sound when it starts and stops listening. On when absent. */
 	voiceSounds?(): boolean
-	/** The voice source the person started last, and where a start keeps it. */
+	/** The voice source that last started, and where a start keeps it. */
 	voiceSource?(): 'plan' | 'local' | undefined
 	/** The name of the microphone the person chose; undefined is the system default. */
 	microphone?(): string | undefined
@@ -689,9 +692,11 @@ export class ControlBar {
 		on('screen-viewed', (p, request, shown) => {
 			if (p.view && p.view.request === request) p.view.done(shown === true)
 		})
-		call('screen-voice-start', (p, sdp) => {
+		// A source is kept once it has started: one that could not is not what the next press starts.
+		call('screen-voice-start', async (p, sdp) => {
+			const answer = await this.connectScreen(p, sdp)
 			options.rememberVoiceSource?.('plan')
-			return this.connectScreen(p, sdp)
+			return answer
 		})
 		call('screen-voice-ready', async (p) => {
 			const shared = p.shared
@@ -852,9 +857,8 @@ export class ControlBar {
 				// A diagnostic cannot change what was sent.
 			}
 		})
-		call('plan-voice-start', (p, sdp, confirmed, language) => {
-			options.rememberVoiceSource?.('plan')
-			return this.connectPlan(
+		call('plan-voice-start', async (p, sdp, confirmed, language) => {
+			const answer = await this.connectPlan(
 				p,
 				sdp,
 				confirmed,
@@ -862,6 +866,8 @@ export class ControlBar {
 					? preferredLanguage(app.getPreferredSystemLanguages(), app.getLocaleCountryCode())
 					: planLanguage(language),
 			)
+			options.rememberVoiceSource?.('plan')
+			return answer
 		})
 		call('voice-start', (p, continuous) => {
 			if (p.plan || p.shared || p.reconnect || p.question)
@@ -874,12 +880,12 @@ export class ControlBar {
 				throw new ExpectedHostAnswer('Focus the control bar before speaking.')
 			if (continuous === true && !options.continuous())
 				throw new ExpectedHostAnswer('Voice input stopped.')
-			// Only where the person had the two to pick from.
-			if (continuous === true) options.rememberVoiceSource?.('local')
 			p.dictation.clear()
 			if (continuous === true) options.history?.voice('local')
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
 			return p.voice.start(continuous === true).then(() => {
+				// Only where the person had the two to pick from.
+				if (continuous === true) options.rememberVoiceSource?.('local')
 				if (p.voice.active && this.panel === p && p.visible) p.session.prepare()
 			})
 		})
@@ -944,6 +950,7 @@ export class ControlBar {
 			if (typeof height === 'number' && Number.isFinite(height)) p.position.place(height)
 		})
 		on('history', () => this.options.openHistory?.())
+		on('microphone-settings', () => this.options.openMicrophoneSettings?.())
 		on('settings', (p) => {
 			// A bar reopened from the Dock after its app window was closed has none to go back to.
 			const owner = p.owner && !p.owner.isDestroyed() ? p.owner : options.mainWindow?.()
@@ -2947,7 +2954,7 @@ export class ControlBar {
 				sandbox: true,
 			},
 		})
-		const { operator, pill, accepted, listening } = this.options
+		const { operator, pill, listening } = this.options
 		const task = new ControlSession({
 			create: () => operator.newComputerSession(projectId, source),
 			send: (id, text, point) =>
@@ -2990,7 +2997,6 @@ export class ControlBar {
 		})
 		const voice = new ControlBarVoice({
 			service: listening,
-			accepted,
 			transcript: (text, review) => this.transcript(panel, text, review),
 			stopTask: () => this.spokenStop(panel),
 			failed: (message) => {
@@ -3020,11 +3026,12 @@ export class ControlBar {
 		const media = {
 			page: () => this.url,
 			isOwnWindow: (contents: unknown) => !win.isDestroyed() && contents === win.webContents,
-			accepted: () =>
+			system: () => this.options.askMicrophone?.() ?? true,
+			listening: () =>
 				this.panel === panel &&
 				panel.visible &&
 				win.isVisible() &&
-				((voice.active && accepted()) ||
+				(voice.active ||
 					((!!panel.plan?.connected || !!panel.reconnect?.plan) && this.options.continuous()) ||
 					((!!panel.shared?.signaled || !!panel.reconnect) && this.canShare(panel))),
 		}
@@ -3063,13 +3070,11 @@ export class ControlBar {
 			panel.display?.canRequest() === true &&
 			details.isMainFrame === true &&
 			details.requestingUrl === this.url
-		partition.setPermissionRequestHandler((wc, permission, reply, details) =>
-			reply(
-				isDisplayRequest(permission, details)
-					? allowDisplay(wc, details)
-					: permission === 'media' && decideMediaRequest(media, wc, permission, details),
-			),
-		)
+		partition.setPermissionRequestHandler((wc, permission, reply, details) => {
+			if (isDisplayRequest(permission, details)) return reply(allowDisplay(wc, details))
+			if (permission !== 'media') return reply(false)
+			answerMediaRequest(media, wc, permission, details, reply)
+		})
 		partition.setPermissionCheckHandler((wc, permission, _origin, details) =>
 			permission === 'display-capture'
 				? allowDisplay(wc, details)

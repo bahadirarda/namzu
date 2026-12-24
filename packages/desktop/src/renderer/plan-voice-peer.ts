@@ -200,7 +200,7 @@ function noiseSuppressionStage(track: MediaStreamTrack): ScreenHealth {
 function microphoneError(error: unknown): Error {
 	const name = error instanceof Error ? error.name : ''
 	if (name === 'NotAllowedError' || name === 'SecurityError')
-		return new Error('Allow microphone access in your system settings, then try again.')
+		return new Error(BAR_VOICE_MESSAGES.microphone)
 	if (name === 'NotFoundError' || name === 'OverconstrainedError')
 		return new Error(captureMessage('missing'))
 	return new Error(captureMessage(name === 'NotReadableError' ? 'busy' : 'unavailable'))

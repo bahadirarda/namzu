@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
 import type { LocalListeningState } from '../shared/local-listening-protocol.js'
-import { ControlBarVoice } from './control-bar-voice.js'
+import { ControlBarVoice, voiceSourceToStart } from './control-bar-voice.js'
 import type { ListeningVadStream } from './local-listening-engine.js'
 import { MAX_SPOKEN_MESSAGE_CHARS } from './voice-endpointing.js'
 
@@ -9,7 +9,6 @@ const audio = () => new Float32Array(1_600)
 
 function setup() {
 	const transcript = vi.fn()
-	const accepted = vi.fn(() => true)
 	const failed = vi.fn()
 	const closed = vi.fn()
 	const service = {
@@ -40,18 +39,15 @@ function setup() {
 		transcribe: vi.fn(async (_samples: Float32Array, _signal: AbortSignal) => 'pencereyi aç'),
 	}
 	const stopTask = vi.fn()
-	const voice = new ControlBarVoice({ service, accepted, failed, transcript, stopTask })
-	return { voice, accepted, failed, closed, service, transcript, stopTask }
+	const voice = new ControlBarVoice({ service, failed, transcript, stopTask })
+	return { voice, failed, closed, service, transcript, stopTask }
 }
 
 describe('control bar dictation', () => {
 	afterEach(() => vi.useRealTimers())
-	it('stays idle until requested and requires consent and installed models', async () => {
-		const { voice, service, accepted } = setup()
+	it('stays idle until requested and requires installed models, with no agreement of its own', async () => {
+		const { voice, service } = setup()
 		expect(voice.active).toBe(false)
-		expect(service.state).not.toHaveBeenCalled()
-		accepted.mockReturnValueOnce(false)
-		await expect(voice.start()).rejects.toThrow(messages.consent)
 		expect(service.state).not.toHaveBeenCalled()
 		service.state.mockResolvedValueOnce({ installation: 'missing' })
 		await expect(voice.start()).rejects.toThrow(messages.setup)
@@ -101,16 +97,6 @@ describe('control bar dictation', () => {
 		await expect(transcript).resolves.toBe('lütfen pencereyi aç')
 		await expect(voice.stop()).rejects.toThrow(messages.ended)
 		expect(closed).toHaveBeenCalledOnce()
-	})
-
-	it('drops audio when consent is revoked', async () => {
-		const { voice, accepted, service } = setup()
-		await voice.start()
-		voice.push(audio())
-		accepted.mockReturnValue(false)
-		expect(voice.active).toBe(false)
-		await expect(voice.stop()).rejects.toThrow(messages.consent)
-		expect(service.transcribe).not.toHaveBeenCalled()
 	})
 
 	it('aborts a local decode in progress and discards late output', async () => {
@@ -315,18 +301,34 @@ describe('continuous listening in the bar', () => {
 		voice.cancel()
 	})
 
-	it('does not emit hallucinated text or a pending utterance after permission is revoked', async () => {
-		const { voice, service, accepted, transcript, failed } = await continuous()
+	it('does not emit hallucinated text or an utterance that was cancelled before it ended', async () => {
+		const { voice, service, transcript, failed } = await continuous()
 		service.transcribe.mockResolvedValueOnce('İzlediğiniz için teşekkürler')
 		voice.push(audio())
 		await vi.advanceTimersByTimeAsync(2000)
 		expect(transcript).not.toHaveBeenCalled()
 		voice.push(audio())
 		await vi.advanceTimersByTimeAsync(200)
-		accepted.mockReturnValue(false)
+		voice.cancel()
 		await vi.advanceTimersByTimeAsync(2000)
 		expect(transcript).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledWith(messages.consent)
+		expect(failed).not.toHaveBeenCalled()
 		expect(voice.active).toBe(false)
+	})
+})
+
+describe('the voice the next press starts', () => {
+	it('is the one that last started', () => {
+		expect(voiceSourceToStart('plan', 'missing')).toBe('plan')
+		expect(voiceSourceToStart('local', 'ready')).toBe('local')
+		expect(voiceSourceToStart('ask', 'ready')).toBeUndefined()
+		expect(voiceSourceToStart(undefined, 'ready')).toBeUndefined()
+	})
+
+	it('is not "on this device" while its model is not there, as a start that failed saved it', () => {
+		for (const installation of ['missing', 'installing', 'failed'] as const)
+			expect(voiceSourceToStart('local', installation)).toBeUndefined()
+		// Not heard yet: the choice stands as saved.
+		expect(voiceSourceToStart('local', undefined)).toBe('local')
 	})
 })

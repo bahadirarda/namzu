@@ -24,7 +24,7 @@ function deferred<T>() {
 	return { promise, resolve }
 }
 
-function setup(options: { accepted?: boolean; microphone?: 'ok' | 'denied' } = {}) {
+function setup(options: { microphone?: 'ok' | 'denied' } = {}) {
 	const listeners = new Set<(event: VoiceInputEvent) => void>()
 	const settingsListeners = new Set<(event: never) => void>()
 	const track: CaptureTrack = { stop: vi.fn(), onended: null }
@@ -65,13 +65,8 @@ function setup(options: { accepted?: boolean; microphone?: 'ok' | 'denied' } = {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
 		}),
-		settings: vi.fn(async () => ({
-			...DEFAULT_DESKTOP_SETTINGS,
-			voiceInputAccepted: options.accepted ?? true,
-		})),
-		setSettings: vi.fn(async (patch: object) => ({
-			settings: { ...DEFAULT_DESKTOP_SETTINGS, ...patch },
-		})),
+		settings: vi.fn(async () => DEFAULT_DESKTOP_SETTINGS),
+		openMicrophoneSettings: vi.fn(async () => undefined),
 		onEvent: vi.fn((listener: (event: never) => void) => {
 			settingsListeners.add(listener)
 			return () => settingsListeners.delete(listener)
@@ -116,47 +111,19 @@ describe('pressing the microphone', () => {
 		expect(api.voiceInputStart).not.toHaveBeenCalled()
 	})
 
-	it('asks first, once: nothing is opened before the person agrees', async () => {
-		const { controller, api, settle, environment } = setup({ accepted: false })
+	it('listens at the first press, asking nothing of its own', async () => {
+		const { controller, api, settle, environment } = setup()
 		controller.setOwner('s1')
 		await settle()
 		controller.toggle()
-		expect(controller.getSnapshot()).toMatchObject({
-			consentOpen: true,
-			phase: 'off',
-			accepted: false,
-		})
-		expect(api.voiceInputStart).not.toHaveBeenCalled()
-		expect(environment.getUserMedia).not.toHaveBeenCalled()
-		controller.declineConsent()
-		expect(controller.getSnapshot().consentOpen).toBe(false)
-		expect(api.setSettings).not.toHaveBeenCalled()
-	})
-
-	it('saves the agreement, then starts listening', async () => {
-		const { controller, api, settle, environment } = setup({ accepted: false })
-		controller.setOwner('s1')
 		await settle()
-		controller.toggle()
-		await controller.acceptConsent()
-		expect(api.setSettings).toHaveBeenCalledWith({ voiceInputAccepted: true })
+		expect(controller.getSnapshot().phase).toBe('listening')
 		expect(api.voiceInputStart).toHaveBeenCalledWith('s1')
 		expect(environment.getUserMedia).toHaveBeenCalledOnce()
-		expect(controller.getSnapshot()).toMatchObject({ phase: 'listening', accepted: true })
 		// Main's side is opened before the microphone, so the first words are never lost.
 		expect(api.voiceInputStart.mock.invocationCallOrder[0]).toBeLessThan(
 			vi.mocked(environment.getUserMedia).mock.invocationCallOrder[0] as number,
 		)
-	})
-
-	it('does not ask again once agreed', async () => {
-		const { controller, api, settle } = setup({ accepted: true })
-		controller.setOwner('s1')
-		await settle()
-		controller.toggle()
-		await settle()
-		expect(controller.getSnapshot()).toMatchObject({ consentOpen: false, phase: 'listening' })
-		expect(api.voiceInputStart).toHaveBeenCalledWith('s1')
 	})
 
 	it('sends each 100 ms chunk to main for this conversation', async () => {
@@ -328,9 +295,14 @@ describe('stopping', () => {
 		expect(snapshot.phase).toBe('off')
 		expect(snapshot.notice?.kind).toBe('error')
 		expect(snapshot.notice?.text).toBe(
-			'Namzu can’t use the microphone. Allow microphone access in Windows settings, then try again.',
+			'Namzu can’t use the microphone. Allow microphone access in your system settings, then try again.',
 		)
 		expect(snapshot.notice?.text).not.toMatch(/NotAllowed|Permission denied|Error/)
+		// The system refused: the notice leads to the page where access is given.
+		expect(snapshot.notice?.settings).toBe(true)
+		expect(api.openMicrophoneSettings).not.toHaveBeenCalled()
+		controller.openMicrophoneSettings()
+		expect(api.openMicrophoneSettings).toHaveBeenCalledOnce()
 		expect(api.voiceInputStop).toHaveBeenCalled()
 		expect(track.stop).not.toHaveBeenCalled()
 	})
@@ -343,20 +315,6 @@ describe('stopping', () => {
 		await settle()
 		controller.dismissNotice()
 		expect(controller.getSnapshot().notice).toBeUndefined()
-	})
-})
-
-describe('settings events', () => {
-	it('learns that the agreement was withdrawn elsewhere', async () => {
-		const { controller, settle, api } = setup({ accepted: true })
-		await settle()
-		expect(controller.getSnapshot().accepted).toBe(true)
-		const listener = api.onEvent.mock.calls[0]?.[0] as (event: unknown) => void
-		listener({
-			kind: 'settings',
-			settings: { ...DEFAULT_DESKTOP_SETTINGS, voiceInputAccepted: false },
-		})
-		expect(controller.getSnapshot().accepted).toBe(false)
 	})
 })
 

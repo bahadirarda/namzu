@@ -109,7 +109,11 @@ const api: DesktopApi = {
 		},
 	},
 	openExternal: (url) => invoke('openExternal', url),
-	setMicrophoneNaming: (on) => invoke('setMicrophoneNaming', on),
+	// The two systems with a page for it.
+	...(typeof process !== 'undefined' &&
+	(process.platform === 'darwin' || process.platform === 'win32')
+		? { openMicrophoneSettings: () => invoke('openMicrophoneSettings') }
+		: {}),
 	copyText: (text) => invoke('copyText', text),
 	copyRich: (payload) => invoke('copyRich', payload),
 	pasteTerminal: () => invoke('pasteTerminal'),

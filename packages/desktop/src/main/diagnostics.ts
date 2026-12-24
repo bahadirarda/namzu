@@ -451,6 +451,7 @@ const OPERATIONS = new Set([
 	'folder.locate.row',
 	'eventLoop',
 	'openExternal',
+	'openMicrophoneSettings',
 	'copyText',
 	'copyRich',
 	'pasteTerminal',

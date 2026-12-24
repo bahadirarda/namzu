@@ -732,21 +732,6 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'now',
 		keywords: ['computer use', 'allowed apps', 'always allow', 'permissions', 'take back'],
 	},
-	{
-		id: 'voice-consent',
-		key: 'voiceInputAccepted',
-		owner: 'desktop',
-		label: 'Microphone access',
-		description: "You agreed once that Namzu's own windows may open the microphone.",
-		control: toggle,
-		default: false,
-		appliesWhen: 'now',
-		hidden: true,
-		keywords: [
-			'Voice input permission',
-			'You agreed once that Namzu’s own windows may open the microphone.',
-		],
-	},
 
 	{
 		id: 'schedule-background',

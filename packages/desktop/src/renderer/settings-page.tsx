@@ -157,7 +157,7 @@ import { useSavedMemories, useStandingInstructions } from './use-memory-controls
 import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
-import { listMicrophoneNames } from './voice-capture.js'
+import { failureKind, listMicrophoneNames } from './voice-capture.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -2559,38 +2559,34 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	)
 }
 
-/** Which microphone live voice and voice input listen with. The system says the devices' names only
- * once Namzu may open a microphone, which the button here allows. */
+/** Which microphone live voice and voice input listen with. Where the devices' names are not given
+ * yet, the button here opens one, which has the system ask. */
 function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 	const saved = settings.settings
 	const chosen = saved?.microphone ?? ''
-	const allowed = saved?.voiceInputAccepted
 	const [found, setFound] = useState<{ names: string[]; unnamed: boolean }>()
-	const [refused, setRefused] = useState(false)
+	/** Why the last try to open one failed: the system refused it, or it could not be opened. */
+	const [failed, setFailed] = useState<'refused' | 'unopened'>()
 	// Names read once stay, where the system stops saying them again.
 	const keep = useCallback(
 		(value: { names: string[]; unnamed: boolean }) =>
 			setFound((before) => (value.unnamed && before?.names.length ? before : value)),
 		[],
 	)
-	/** Opens a microphone only to learn the names: nothing is listened to, and no voice is accepted. */
+	/** Opens a microphone only to learn the names: nothing is listened to. */
 	const nameThem = async () => {
-		setRefused(false)
+		setFailed(undefined)
 		try {
-			await window.namzu?.setMicrophoneNaming?.(true)
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
 			try {
 				keep(await listMicrophoneNames())
 			} finally {
 				for (const track of stream.getTracks()) track.stop()
 			}
-		} catch {
-			setRefused(true)
-		} finally {
-			await window.namzu?.setMicrophoneNaming?.(false)
+		} catch (error) {
+			setFailed(failureKind(error) === 'denied' ? 'refused' : 'unopened')
 		}
 	}
-	// biome-ignore lint/correctness/useExhaustiveDependencies: names appear once access is allowed.
 	useEffect(() => {
 		let live = true
 		const read = () => void listMicrophoneNames().then((value) => live && keep(value))
@@ -2600,20 +2596,31 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 			live = false
 			globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', read)
 		}
-	}, [allowed])
+	}, [keep])
 	const names = found?.names ?? []
 	return (
 		<CatalogueRow
 			id="microphone"
 			below={
-				found?.unnamed && saved && !allowed ? (
+				found?.unnamed && saved ? (
 					<RowLine>
-						{refused
+						{failed
 							? 'No microphone could be opened. Check microphone access in your system settings.'
 							: 'Allow microphone access to choose one by name.'}{' '}
-						<Button type="button" variant="outline" size="sm" onClick={() => void nameThem()}>
-							Allow microphone access
-						</Button>
+						{failed === 'refused' && window.namzu?.openMicrophoneSettings ? (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => void window.namzu?.openMicrophoneSettings?.()}
+							>
+								Open Settings
+							</Button>
+						) : (
+							<Button type="button" variant="outline" size="sm" onClick={() => void nameThem()}>
+								Allow microphone access
+							</Button>
+						)}
 					</RowLine>
 				) : undefined
 			}
@@ -2668,12 +2675,7 @@ function SpeechSection({ speech, listening, settings, onSection }: SettingsPageP
 				<div id="setting-voice">
 					<LocalSpeechSettingsContent speech={speech} embedded />
 				</div>
-				<LocalListeningSettingsContent
-					listening={listening}
-					accepted={settings.settings?.voiceInputAccepted}
-					onAcceptedChange={(value) => void settings.change({ voiceInputAccepted: value })}
-					embedded
-				/>
+				<LocalListeningSettingsContent listening={listening} embedded />
 			</div>
 		</>
 	)
