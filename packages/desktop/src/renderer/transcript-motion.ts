@@ -9,6 +9,7 @@ import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
+	declinedPhrase,
 	elapsedLabel,
 	runActionOf,
 	thoughtLabel,
@@ -456,7 +457,7 @@ export function turnActivityLabel(thread: ThreadState, turn: number): string {
 const entriesOf = (thread: ThreadState, turn: number): TimelineEntry[] =>
 	thread.timeline.filter((entry) => entry.turn === turn)
 
-/** How many actions a turn took: its tool calls, not the plan's own bookkeeping. */
+/** How many actions a turn took: its tool calls, not the plan's own bookkeeping or the declined ones. */
 export function turnStepCount(
 	thread: ThreadState,
 	turn: number,
@@ -468,10 +469,18 @@ export function turnStepCount(
 			entry.kind === 'tool' &&
 			!isTaskEntry(thread, entry) &&
 			!isToolLoadEntry(thread, entry) &&
-			!isDecisionEntry(thread, entry)
+			!isDecisionEntry(thread, entry) &&
+			!isDeclinedByPerson(thread, entry)
 		)
 			steps++
 	return steps
+}
+
+/** Whether the person said No to this call. A refusal by a rule carries its reason and is not one. */
+function isDeclinedByPerson(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind !== 'tool') return false
+	const presentation = toolTranscriptPresentation(thread, entry.id)
+	return presentation?.state === 'declined' && presentation.reason === undefined
 }
 
 function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
@@ -480,11 +489,14 @@ function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
 	return Boolean(tool && isDecisionTool(tool))
 }
 
-/** The actions among `entries` in the words of a group of steps; a refused one only when asked for. */
+/**
+ * The actions among `entries` in the words of a group of steps. A declined one is named as declined;
+ * one a rule refused is left to the line's "not allowed" flag, unless `refused` asks for it too.
+ */
 function sentenceOf(
 	thread: ThreadState,
 	entries: readonly TimelineEntry[],
-	declined = false,
+	refused = false,
 ): string {
 	const actions = entries.flatMap((entry) => {
 		if (entry.kind !== 'tool' || isTaskEntry(thread, entry) || isToolLoadEntry(thread, entry))
@@ -492,7 +504,9 @@ function sentenceOf(
 		// A question or a plan has its own row outside the work; the sentence does not count it.
 		if (isDecisionEntry(thread, entry)) return []
 		const presentation = toolTranscriptPresentation(thread, entry.id)
-		if (!presentation || (!declined && presentation.state === 'declined')) return []
+		if (!presentation) return []
+		if (!refused && presentation.state === 'declined' && presentation.reason !== undefined)
+			return []
 		return [runActionOf(presentation)]
 	})
 	return actions.length ? actionRunLabel(actions, false) : ''
@@ -550,6 +564,7 @@ export function foldParts(
 		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
 	if (completed) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
+		// A declined one did not happen either: the sentence says it was declined.
 		const text = sentenceOf(thread, entries)
 		if (text) {
 			const milliseconds = turnDurationMs(thread, turn)
@@ -572,10 +587,15 @@ export function foldParts(
 	}
 	const label = turnActivityLabel(thread, turn)
 	const steps = turnStepCount(thread, turn, entries)
-	if (steps === 0) return { text: label, sentence: false }
-	const count = `${steps} ${steps === 1 ? 'step' : 'steps'}`
+	const declined = entries.filter((entry) => isDeclinedByPerson(thread, entry)).length
+	const count = steps ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : ''
+	const counted = !count
+		? label
+		: label.startsWith('Worked for ')
+			? `${label}, ${count}`
+			: `${label} · ${count}`
 	return {
-		text: label.startsWith('Worked for ') ? `${label}, ${count}` : `${label} · ${count}`,
+		text: declined ? `${counted}, ${declinedPhrase(declined)}` : counted,
 		sentence: false,
 	}
 }

@@ -344,15 +344,15 @@ function ToolRun({
 	disclosureKey,
 	workDisclosures,
 	onWorkDisclosureChange,
-	soleOf,
+	sole,
 }: {
 	entries: TimelineEntry[]
 	thread: ThreadState
 	/** Nothing but this run follows it in the work, so more actions may still join it. */
 	last: boolean
 	turnLive: boolean
-	/** The sentence on the fold line, when this run is all the fold holds: a label that says the same is not drawn twice. */
-	soleOf?: string
+	/** This run is the only group the fold holds, so the fold's line is its header. */
+	sole?: boolean
 	disclosureKey?: string
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
@@ -389,14 +389,12 @@ function ToolRun({
 	const defaultOpen = watched.current || runDefaultOpen(live, entries.length, badNews)
 	const controlled = !!disclosureKey && !!onWorkDisclosureChange
 	const saved = disclosureKey ? workDisclosures?.[disclosureKey] : undefined
-	// The fold line carries the failure flag itself, so a group that only adds "1 failed" says the same.
-	const sameSentence = lookups ? label : actionRunLabel(actions, live, false, 0)
 	// Subagents and background commands are rows of the group they sit in: one more summary row
 	// above them would say the same thing the header does.
 	const groupRows =
 		presentations.length > 0 &&
 		presentations.every((item) => item.kind === 'delegate' || item.shell?.background === true)
-	if (groupRows || (soleOf !== undefined && !live && sameSentence === soleOf))
+	if (groupRows || (sole && !live))
 		return (
 			<div className="tool-group-entries" data-sole>
 				{entries.map((entry) => (
@@ -432,32 +430,40 @@ function ToolRun({
 }
 
 function ActivityEntries({
+/** The entries a fold draws: not the plan's own bookkeeping, not a tool being loaded. */
+function rowEntries(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry[] {
+	return entries.filter(
+		(entry) =>
+			entry.kind !== 'tool' ||
+			(Boolean(thread.tools[entry.id]) &&
+				!isTaskEntry(thread, entry) &&
+				!isToolLoadEntry(thread, entry)),
+	)
+}
+
+/** Whether all a fold's actions stand together, so a header over them would repeat the fold's line. */
+function hasOneGroup(thread: ThreadState, entries: TimelineEntry[]): boolean {
+	return splitActivity(rowEntries(thread, entries)).filter((part) => 'run' in part).length === 1
+}
+
 	entries,
 	thread,
 	turn,
 	turnLive,
 	workDisclosures,
 	onWorkDisclosureChange,
-	foldSentence,
+	sole,
 }: {
 	entries: TimelineEntry[]
 	thread: ThreadState
 	turn: number
 	turnLive: boolean
-	/** What the fold line says when it is a sentence about the work. */
-	foldSentence?: string
+	/** The fold holds one group of actions (`hasOneGroup`). */
+	sole: boolean
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 }) {
-	const parts = splitActivity(
-		entries.filter(
-			(entry) =>
-				entry.kind !== 'tool' ||
-				(Boolean(thread.tools[entry.id]) &&
-					!isTaskEntry(thread, entry) &&
-					!isToolLoadEntry(thread, entry)),
-		),
-	)
+	const parts = splitActivity(rowEntries(thread, entries))
 	return parts.map((part, index) => {
 		if ('entry' in part)
 			return <Entry key={entryKey(part.entry)} entry={part.entry} thread={thread} quiet />
@@ -473,7 +479,7 @@ function ActivityEntries({
 				thread={thread}
 				last={index === parts.length - 1}
 				turnLive={turnLive}
-				soleOf={parts.length === 1 ? foldSentence : undefined}
+				sole={sole}
 				disclosureKey={workDisclosureKey(turn, `run:${entryKey(first)}`)}
 				workDisclosures={workDisclosures}
 				onWorkDisclosureChange={onWorkDisclosureChange}
@@ -641,6 +647,7 @@ function TurnActivity({
 		workDisclosures,
 		onWorkDisclosureChange,
 	}
+		sole: hasOneGroup(thread, entries),
 	const plan =
 		planTurn === turn ? (
 			<PlanRow
@@ -729,11 +736,7 @@ function TurnActivity({
 					<div className="activity-entries">
 						<div className="activity-block">
 							{planAt < 0 || planOutside ? (
-								<ActivityEntries
-									{...rows}
-									entries={entries}
-									foldSentence={fold?.sentence ? fold.text : run?.text}
-								/>
+								<ActivityEntries {...rows} entries={entries} />
 							) : (
 								<>
 									<ActivityEntries {...rows} entries={entries.slice(0, planAt)} />
