@@ -5650,8 +5650,10 @@ async function createWindow(
 	applyWindowMode(window, readWindowMode(viewState, windowId))
 	const paneHost = new BrowserPaneHost({
 		window,
-		createView: (partition) =>
-			new WebContentsView({ webPreferences: pageViewPreferences(partition) }),
+		createView: (partition, popup) =>
+			new WebContentsView(
+				popup ? { webContents: popup } : { webPreferences: pageViewPreferences(partition) },
+			),
 		// The dialog is the engine's way to get an answer before the page is left or kept.
 		askToLeave: () =>
 			!window.isDestroyed() &&

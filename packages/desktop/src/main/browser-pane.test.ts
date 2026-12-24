@@ -18,7 +18,7 @@ type Before = (
 /** A page whose only job is to be a view with an id and a partition. */
 type OpenHandler = (details: { url: string }) => {
 	action: string
-	createWindow?: () => unknown
+	createWindow?: (options: object) => unknown
 }
 const openHandlers = new Map<number, OpenHandler>()
 const destroyedListeners = new Map<number, () => void>()
@@ -67,6 +67,7 @@ function setup(
 	workFolders: Record<string, string>,
 	tabState?: BrowserPaneDeps['tabState'],
 	askToLeave?: BrowserPaneDeps['askToLeave'],
+	deps?: Partial<BrowserPaneDeps>,
 ) {
 	let scope: BrowserCookieScope = 'quit'
 	let next = 1
@@ -99,6 +100,7 @@ function setup(
 		cookieScope: () => scope,
 		tabState,
 		askToLeave,
+		...deps,
 	})
 	return {
 		host,
@@ -333,7 +335,7 @@ describe('a page that opens a window', () => {
 		for (const url of ['', 'about:blank', 'https://accounts.example.com/signin']) {
 			const answer = opener({ url })
 			expect(answer.action).toBe('allow')
-			expect(answer.createWindow?.()).toBe(pane.views[pane.views.length - 1]?.webContents)
+			expect(answer.createWindow?.({})).toBe(pane.views[pane.views.length - 1]?.webContents)
 		}
 		expect(pane.views).toHaveLength(4)
 	})
@@ -345,9 +347,26 @@ describe('a page that opens a window', () => {
 		expect(pane.views).toHaveLength(1)
 	})
 
+	it('puts the page Electron made for the popup in the tab’s view', () => {
+		const given: unknown[] = []
+		const views: WebContentsView[] = []
+		const pane = setup({}, undefined, undefined, {
+			createView: (partition, popup) => {
+				given.push(popup)
+				const view = fakeView(views.length + 1, partition)
+				views.push(view)
+				return view
+			},
+		})
+		pane.host.handle('a', { kind: 'new' })
+		const made = {}
+		openHandlers.get(1)?.({ url: 'http://localhost:3000/' }).createWindow?.({ webContents: made })
+		expect(given).toEqual([undefined, made])
+	})
+
 	it('takes its tab away when the page closes its own window', () => {
 		const { pane, opener } = opened()
-		opener({ url: '' })
+		opener({ url: '' }).createWindow?.({})
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(2)
 		destroyedListeners.get(2)?.()
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)

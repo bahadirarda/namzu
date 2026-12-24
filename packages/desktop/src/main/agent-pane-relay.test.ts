@@ -967,9 +967,12 @@ describe('the relay', () => {
 		const { tabId } = await pane.relay.open({ conversationId: 'a' })
 		pane.relay.takeOver('a', tabId)
 		const opener = pane.pages[0] as FakePage
-		expect(opener.openHandler?.({ url: 'http://127.0.0.1:9/popup' })).toMatchObject({
-			action: 'allow',
-		})
+		const answer = opener.openHandler?.({ url: 'http://127.0.0.1:9/popup' }) as {
+			action: string
+			createWindow: (options: object) => unknown
+		}
+		expect(answer.action).toBe('allow')
+		answer.createWindow({})
 		expect(pane.host.handle('a', { kind: 'state' }).tabs.map((tab) => tab.owner)).toEqual([
 			'agent',
 			'person',

@@ -253,7 +253,8 @@ export type AgentTabRefusal = 'tab-cap' | 'address'
 export interface BrowserPaneDeps {
 	window: BrowserWindow
 	/** Builds a view from web preferences; Electron's `WebContentsView`. */
-	createView: (partition: string) => View
+	/** `popup` is the page Electron already made for a window a page opened; the view takes it. */
+	createView: (partition: string, popup?: WebContents) => View
 	sessionOf: (partition: string) => Session
 	/** The conversation's work folder, from the host's own record; undefined when it has none. */
 	workFolder: (sessionId: string) => string | undefined
@@ -656,13 +657,27 @@ export class BrowserPaneHost {
 					return { action: 'deny' }
 				}
 			}
-			const popup = this.create(sessionId, undefined, tab.owner === 'agent' || tab.agentSiteRules)
-			if (!popup) return { action: 'deny' }
-			// A page that closes its own window takes its tab with it.
-			popup.view.webContents.once('destroyed', () => {
-				if (this.browsers.get(sessionId)?.tabs.includes(popup)) this.closeTab(sessionId, popup.id)
-			})
-			return { action: 'allow', createWindow: () => popup.view.webContents }
+			const own = this.browser(sessionId).tabs.filter((other) => other.owner === 'person')
+			if (own.length >= MAX_TABS) {
+				this.refuse(sessionId, 'Close a tab before opening another.')
+				return { action: 'deny' }
+			}
+			const space = tab.owner === 'agent' || tab.agentSiteRules === true
+			return {
+				action: 'allow',
+				// Electron has made the popup's page by now and takes no other in its place.
+				createWindow: (options) => {
+					const made = (options as { webContents?: WebContents }).webContents
+					const popup = this.create(sessionId, undefined, space, made) as Tab
+					const shown = popup.view.webContents
+					// A page that closes its own window takes its tab with it.
+					shown.once('destroyed', () => {
+						if (this.browsers.get(sessionId)?.tabs.includes(popup))
+							this.closeTab(sessionId, popup.id)
+					})
+					return shown
+				},
+			}
 		})
 		contents.on('render-process-gone', (_event, details) => {
 			tab.loading = false
@@ -694,7 +709,12 @@ export class BrowserPaneHost {
 		return this.deps.askToLeave?.() ?? false
 	}
 
-	private create(sessionId: string, address?: string, agentSiteRules = false): Tab | undefined {
+	private create(
+		sessionId: string,
+		address?: string,
+		agentSiteRules = false,
+		popup?: WebContents,
+	): Tab | undefined {
 		const browser = this.browser(sessionId)
 		const found = address ? resolveAddress(address, this.rules(sessionId)) : undefined
 		if (found && !found.ok) {
@@ -705,7 +725,7 @@ export class BrowserPaneHost {
 			this.refuse(sessionId, 'Close a tab before opening another.')
 			return undefined
 		}
-		const tab = this.personTab(sessionId, agentSiteRules)
+		const tab = this.personTab(sessionId, agentSiteRules, popup)
 		browser.tabs.push(tab)
 		browser.active = tab.id
 		browser.notice = undefined
@@ -715,10 +735,10 @@ export class BrowserPaneHost {
 		return tab
 	}
 
-	private personTab(sessionId: string, agentSiteRules = false): Tab {
+	private personTab(sessionId: string, agentSiteRules = false, popup?: WebContents): Tab {
 		const tab: Tab = {
 			id: randomUUID(),
-			view: this.deps.createView(this.guard(sessionId, agentSiteRules ? 'agent' : 'person')),
+			view: this.deps.createView(this.guard(sessionId, agentSiteRules ? 'agent' : 'person'), popup),
 			title: '',
 			loading: false,
 			owner: 'person',
@@ -1024,7 +1044,8 @@ export class BrowserPaneHost {
 			if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(tab.view)
 			void this.tell({ kind: 'closed', sessionId, tabId })
 		}
-		if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
+		// A page that closed its own window has no contents left here.
+		if (tab.view.webContents?.isDestroyed() === false) tab.view.webContents.close()
 		if (tab.owner === 'person') this.saveTabs(sessionId, browser)
 		this.emit(sessionId)
 	}
