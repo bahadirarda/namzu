@@ -151,7 +151,7 @@ import './composer.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
-import { UsageIndicator, type UsageLimitsControl, indicatorState } from './usage-limits-popover.js'
+import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
 
 /**
  * The picker's modes are the ones this window offers. The kernel's old `auto`,
@@ -603,10 +603,9 @@ export function Composer({
 	const hypermodeOffered =
 		!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 	// `/context` opens the popover of the mark beside the model, where there is a breakdown to ask for.
+	// With nothing counted yet there is no mark until it asks, so it is never sent as a message.
 	const [contextRequest, setContextRequest] = useState(0)
-	const contextOffered = Boolean(
-		!compact && contextPanel && limits && indicatorState(usage, limits),
-	)
+	const contextOffered = Boolean(!compact && contextPanel && limits)
 	// The commands this box can run: the window's own (from the caller) and the ones it owns itself.
 	const handlers = useMemo<SlashHandlers>(() => {
 		if (!commandsEnabled) return {}

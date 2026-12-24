@@ -305,16 +305,17 @@ export function UsageIndicator({
 		onOpen.current()
 	}, [openRequest])
 	const state = indicatorState(usage, control)
-	if (!state) return null
+	// Nothing to mark: it is drawn only while `/context` holds the panel open, to say so.
+	if (!state && !(open && panel)) return null
 	const model = usageLimitsModel({
 		view: control.view,
 		currentProvider: control.currentProvider,
 		now: control.now(),
 		budgets: control.budgets,
 	})
-	const fraction = Math.max(state.context?.fraction ?? 0, model.worst ?? 0)
+	const fraction = Math.max(state?.context?.fraction ?? 0, model.worst ?? 0)
 	const label = [
-		state.context?.label,
+		state?.context?.label,
 		model.worst !== undefined
 			? `Usage limits: the most used is ${Math.round(model.worst * 100)}%.`
 			: undefined,
@@ -329,16 +330,18 @@ export function UsageIndicator({
 	const used = usage?.contextTokens
 	const window = usage?.contextWindowTokens
 	const tip = [
-		state.context && used !== undefined && window !== undefined
+		state?.context && used !== undefined && window !== undefined
 			? `Context ${formatSize(used)} / ${formatSize(window)} (${state.context.percent}%)`
 			: undefined,
 		note,
 	].filter((line): line is string => line !== undefined)
 	// The share beside the pie is the one the pie draws: the account's when it is the fuller.
 	const text =
-		model.worst !== undefined && model.worst > (state.context?.fraction ?? 0)
+		model.worst !== undefined && model.worst > (state?.context?.fraction ?? 0)
 			? `${Math.round(model.worst * 100)}%`
-			: (state.context?.readout ?? '')
+			: (state?.context?.readout ?? '')
+	// The panel stands for itself with a breakdown, and where there is no other figure to show.
+	const breakdown = panel && (read.report || !state) ? panel : undefined
 	return (
 		<Popover
 			open={open}
@@ -355,7 +358,7 @@ export function UsageIndicator({
 								<button
 									type="button"
 									className={variant === 'ring' ? 'context-ring' : 'context-readout'}
-									data-context-ring={state.tone}
+									data-context-ring={state?.tone ?? 'normal'}
 									data-usage-indicator=""
 									aria-label={`${label}${note ? ` ${note}.` : ''} Usage limits`}
 								/>
@@ -397,7 +400,7 @@ export function UsageIndicator({
 				</TooltipPopup>
 			</Tooltip>
 			<PopoverPopup
-				aria-label={panel && read.report ? 'Context' : 'Your usage limits'}
+				aria-label={breakdown ? 'Context' : 'Your usage limits'}
 				align="end"
 				side="top"
 				padding="none"
@@ -407,10 +410,10 @@ export function UsageIndicator({
 			>
 				<UsageLimitsPanel
 					model={model}
-					context={state.context}
+					context={state?.context}
 					breakdown={
-						panel && read.report ? (
-							<ContextInline read={read} usage={usage} source={panel} foldable={false} />
+						breakdown ? (
+							<ContextInline read={read} usage={usage} source={breakdown} foldable={false} />
 						) : undefined
 					}
 					control={{
