@@ -508,7 +508,7 @@ describe('host-authored Pal introduction', () => {
 		expect(html.match(/<h2 [^>]*data-turn-heading[^>]*>[^<]*<\/h2>/g)).toEqual([
 			expect.stringContaining('>Kiro said: Hi, I am Kiro.<'),
 			expect.stringContaining('>You said: First real prompt<'),
-			expect.stringContaining('>Kiro said: Actual delivered reply<'),
+			expect.stringContaining('>Kiro replied: Actual delivered reply<'),
 		])
 		expect(html.indexOf('Hi, I am Kiro.')).toBeLessThan(html.indexOf('First real prompt'))
 		expect(html.indexOf('First real prompt')).toBeLessThan(html.indexOf('Actual delivered reply'))
