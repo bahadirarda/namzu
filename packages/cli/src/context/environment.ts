@@ -512,7 +512,7 @@ export const DOCUMENT_RUNTIME_FACT =
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =
-	'Desktop shows the .html page you write in its Browser pane, and the .md and image files you write in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
+	'When your reply ends, Desktop opens an .html page or picture you wrote in its Browser pane, and a PDF in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
 
 /** Said once, the same every turn, to a chat that works in the temporary folder the desktop application made for it. */
 export const TEMPORARY_FOLDER_FACT =

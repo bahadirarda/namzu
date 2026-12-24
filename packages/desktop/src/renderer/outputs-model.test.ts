@@ -10,6 +10,7 @@ import {
 	outputOpensInBrowser,
 	outputToOpen,
 	previewKind,
+	watchOutputs,
 } from './outputs-model.js'
 
 function turn(thread: ThreadState, prompt: string): ThreadState {
@@ -100,50 +101,63 @@ describe('what a conversation wrote', () => {
 })
 
 describe('what opens by itself', () => {
-	const file = (path: string, version: number, kind: 'html' | 'markdown' | 'code') => ({
+	const file = (path: string, extra: { version?: number; made?: true; shared?: true } = {}) => ({
 		path,
 		name: path,
 		folder: '',
-		kind,
+		kind: previewKind(path),
 		turn: 1,
-		version,
+		version: extra.version ?? 1,
 		created: true,
 		cardKind: outputCardKind(path),
+		...(extra.made ? { made: true as const } : {}),
+		...(extra.shared ? { shared: true as const } : {}),
 	})
-	it('picks a page or document written or changed since it was last seen, not code', () => {
-		const outputs = [
-			file('a.ts', 3, 'code'),
-			file('b.html', 2, 'html'),
-			file('c.md', 1, 'markdown'),
-		]
-		expect(outputToOpen(outputs, new Map())?.path).toBe('b.html')
-		expect(outputToOpen(outputs, new Map([['b.html', 2]]))?.path).toBe('c.md')
-		expect(
-			outputToOpen(
-				outputs,
-				new Map([
-					['b.html', 2],
-					['c.md', 1],
-				]),
-			),
-		).toBeUndefined()
-		expect(outputToOpen(outputs, new Map([['b.html', 1]]))?.path).toBe('b.html')
-	})
-})
+	/** A turn that starts with `before` on hand and ends with `after`. */
+	const turn = (before: ReturnType<typeof file>[], after: ReturnType<typeof file>[]) => {
+		const started = outputToOpen(watchOutputs(before), before, true)
+		const during = outputToOpen(started.watch, after, true)
+		return { during, ended: outputToOpen(during.watch, after, false) }
+	}
 
-describe('what opens by itself', () => {
-	it('includes a picture, and sends a page and a picture to the Browser pane but a document elsewhere', () => {
-		const file = (path: string, kind: 'html' | 'markdown' | 'image' | 'code') => ({
-			path,
-			name: path,
-			folder: '',
-			kind,
-			cardKind: outputCardKind(path),
-			turn: 1,
-			version: 1,
-			created: true,
-		})
-		expect(outputToOpen([file('a.png', 'image')], new Map())?.path).toBe('a.png')
+	it('waits for the reply to end for a page, picture or PDF the turn wrote', () => {
+		for (const path of ['a.html', 'a.png', 'a.svg', 'a.pdf']) {
+			const { during, ended } = turn([], [file(path)])
+			expect(during.open).toBeUndefined()
+			expect(ended.open?.path).toBe(path)
+		}
+	})
+
+	it('never opens notes, code or a document only written', () => {
+		for (const path of ['notes.md', 'a.ts', 'report.docx', 'table.csv'])
+			expect(turn([], [file(path)]).ended.open).toBeUndefined()
+	})
+
+	it('leaves a file only a command made to be pressed', () => {
+		expect(turn([], [file('a.pdf', { made: true })]).ended.open).toBeUndefined()
+	})
+
+	it('opens a file handed over as it arrives, whatever its kind, before what was written', () => {
+		const { during, ended } = turn([], [file('page.html'), file('report.docx', { shared: true })])
+		expect(during.open?.path).toBe('report.docx')
+		expect(ended.open?.path).toBe('page.html')
+	})
+
+	it('opens a file once, and not again when it is written or handed over again', () => {
+		const first = turn([], [file('a.html')])
+		const again = outputToOpen(first.ended.watch, [file('a.html', { version: 2 })], true)
+		expect(outputToOpen(again.watch, [file('a.html', { version: 2 })], false).open).toBeUndefined()
+	})
+
+	it('does not open what a conversation already held, or what arrives with no turn running', () => {
+		const held = watchOutputs([file('old.html')])
+		expect(outputToOpen(held, [file('old.html')], false).open).toBeUndefined()
+		const later = outputToOpen(held, [file('old.html'), file('found.pdf', { made: true })], false)
+		expect(later.open).toBeUndefined()
+		expect(turn([file('old.html')], [file('old.html')]).ended.open).toBeUndefined()
+	})
+
+	it('sends a page and a picture to the Browser pane but a document elsewhere', () => {
 		expect(opensInBrowser('html')).toBe(true)
 		expect(opensInBrowser('image')).toBe(true)
 		expect(opensInBrowser('markdown')).toBe(false)

@@ -26,6 +26,7 @@ import {
 	resetSide,
 	setMaximised,
 	setSessionWanted,
+	showPane,
 	splitHeights,
 	togglePane,
 	toggleSessionWide,
@@ -108,6 +109,20 @@ describe('placing panes', () => {
 			['terminal'],
 			['changes', 'files'],
 		])
+	})
+})
+
+describe('a pane opened for one thing', () => {
+	it('joins the panes that are showing', () => {
+		const layout = open(['browser'])
+		expect(openKinds(showPane(layout, 'files', H, true))).toEqual(['browser', 'files'])
+	})
+
+	it('shows alone where none is showing, and keeps the widths the person set', () => {
+		const layout = { ...open(['browser', 'terminal']), sessionWanted: true, oneWidth: 420 }
+		const next = showPane(layout, 'files', H, false)
+		expect(openKinds(next)).toEqual(['files'])
+		expect(next).toMatchObject({ sessionWanted: true, oneWidth: 420 })
 	})
 })
 

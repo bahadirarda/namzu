@@ -232,6 +232,7 @@ import {
 	activeFilePath,
 	closePanelTab,
 	emptyPanelTabs,
+	fileDraftKey,
 	filePaths,
 	fileTab,
 	openFileTab,
@@ -376,11 +377,12 @@ import {
 import { OutputCardsContext, type OutputCardsContextValue } from './output-card.js'
 import {
 	type MadeOutput,
+	type OpenWatch,
 	type OutputFile,
-	opensInBrowser,
 	outputFiles,
 	outputOpensInBrowser,
 	outputToOpen,
+	watchOutputs,
 } from './outputs-model.js'
 import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
@@ -432,6 +434,7 @@ import {
 	placePane,
 	setMaximised,
 	setSessionWanted,
+	showPane,
 	toggleSessionWide,
 } from './pane-grid.js'
 import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-ranges.js'
@@ -1445,6 +1448,8 @@ export function App({
 	// The panes beside the conversation are showing. What they hold is the layout below; this flag is
 	// what a conversation switch or a new conversation clears, so a pane is never carried across.
 	const [jobsOpen, setJobsOpen] = useState(false)
+	const jobsOpenRef = useRef(jobsOpen)
+	jobsOpenRef.current = jobsOpen
 	// Which panes are open, where, and how big, remembered per conversation group.
 	const [paneLayout, setPaneLayout] = useState<PaneLayout>(() =>
 		readLayout(viewState, group.id, readSessionPanelOpen(viewState)),
@@ -2254,35 +2259,56 @@ export function App({
 				: undefined,
 		[outputsEnabled, api, sessionId, project?.path, madeOutputs, openOutputBeside, announce],
 	)
-	// The versions of each output already known, so only a write made after this is news.
-	const outputsSeen = useRef(new Map<string, Map<string, number>>())
-	// Opens a pane for the kind of file a turn wrote: a page in the Browser, a document in Files.
+	// What the conversation on screen has had a chance to open; another conversation starts over.
+	const openWatch = useRef<{ sessionId: string; watch: OpenWatch }>(undefined)
+	// A pane the person closed during a turn is not answered with another opening.
+	const closedPaneInTurn = useRef(false)
 	const openPaneRef = useRef<(kind: GridKind) => void>(() => undefined)
-	// A document a turn wrote opens as a tab of the Files pane (the ref was declared but never pointed at it).
-	const openChangedFileRef = useRef<(path: string) => void>(() => undefined)
-	openChangedFileRef.current = openOutputBeside
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only a change to the outputs or a turn starting or ending decides.
+	const openUnaskedRef = useRef<(file: OutputFile) => void>(() => undefined)
 	useEffect(() => {
 		if (!sessionId || historyPending) return
-		const seen = outputsSeen.current.get(sessionId) ?? new Map<string, number>()
-		outputsSeen.current.set(sessionId, seen)
-		const news = thread.running && autoOpenRef.current ? outputToOpen(outputs, seen) : undefined
-		for (const file of outputs) seen.set(file.path, file.version)
-		if (!news) return
-		if (opensInBrowser(news.kind)) {
-			openFileInBrowser(news.path)
-		} else openChangedFileRef.current(news.path)
-	}, [sessionId, outputs, thread.running, historyPending, openFileInBrowser])
+		const held =
+			openWatch.current?.sessionId === sessionId ? openWatch.current.watch : watchOutputs(outputs)
+		if (thread.running && !held.running) closedPaneInTurn.current = false
+		const next = outputToOpen(held, outputs, thread.running)
+		openWatch.current = { sessionId, watch: next.watch }
+		if (next.open && autoOpenRef.current) openUnaskedRef.current(next.open)
+	}, [sessionId, outputs, thread.running, historyPending])
 	/** Opens a pane (the panes are showing from here on) where the layout puts it. */
 	const openPane = useCallback(
-		(kind: GridKind) => {
+		(kind: GridKind, restore = false) => {
+			const showing = restore || jobsOpenRef.current
+			jobsOpenRef.current = true
 			setJobsOpen(true)
 			const height = paneRoot.current?.clientHeight ?? window.innerHeight
-			updatePaneLayout((value) => placePane(value, kind, height))
+			updatePaneLayout((value) => showPane(value, kind, height, showing))
 		},
 		[updatePaneLayout],
 	)
 	openPaneRef.current = openPane
+	// A file opens by itself only beside the conversation, and never over what the person is doing.
+	openUnaskedRef.current = (file) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? window.innerWidth
+		if (columnCapacity(room) === 0 || closedPaneInTurn.current) return
+		const kind = outputOpensInBrowser(file) && browserActRef.current ? 'browser' : 'files'
+		const next = showPane(
+			paneLayout,
+			kind,
+			host?.clientHeight ?? window.innerHeight,
+			jobsOpenRef.current,
+		)
+		if (cursorHeldInPane(document.activeElement, false, openKinds(next))) return
+		// Opening another file over an unsaved one would ask the person what to do with it.
+		if (
+			kind === 'files' &&
+			projectIdForEdits &&
+			activePath &&
+			fileEdits.drafts.has(fileDraftKey(projectIdForEdits, activePath))
+		)
+			return
+		openOutput(file)
+	}
 	// A tab the agent asks the person to see is put in front, beside the conversation or, in a window
 	// too narrow for that, over it. A closed pane opens again. Nothing takes the keyboard.
 	showTabRef.current = (tabId) => {
@@ -2290,7 +2316,7 @@ export function App({
 		const room = host?.clientWidth ?? window.innerWidth
 		const overlaid = host?.dataset.paneMode === 'overlay' || columnCapacity(room) === 0
 		const height = host?.clientHeight ?? window.innerHeight
-		const next = placePane(paneLayout, 'browser', height)
+		const next = showPane(paneLayout, 'browser', height, jobsOpenRef.current)
 		if (cursorHeldInPane(document.activeElement, overlaid, openKinds(next))) return
 		browserActRef.current?.({ kind: 'present', tabId })
 		openPane('browser')
@@ -3511,6 +3537,7 @@ export function App({
 		}
 		if (detailsOpen && hasPane(paneLayout, kind)) {
 			const close = () => {
+				closedPaneInTurn.current = true
 				updatePaneLayout((value) => closePane(value, kind))
 				focusPaneButton(kind)
 			}
@@ -3519,7 +3546,8 @@ export function App({
 			return
 		}
 		onShow?.()
-		openPane(kind)
+		// The header's own button brings the panes back as they were left.
+		openPane(kind, true)
 		// A pane the person asks for is shown: where the Session pane leaves it no room, that pane closes.
 		if (
 			room > 0 &&
