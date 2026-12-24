@@ -24,7 +24,8 @@ export const SET_AUTO_COMPACT_REQUEST = 'namzu/session/set-auto-compact'
 
 export interface SetAutoCompactRequest {
 	readonly sessionId: string
-	/** The model the pick is for, as the report's `autoCompact.setting.model` named it. */
+	/** The provider and model the pick is for, as the report's `autoCompact.setting` named them. */
+	readonly provider: string
 	readonly model: string
 	/** Tokens, from 100,000 to 1,000,000, or `auto` for the model's own window. */
 	readonly value: AutoCompactChoice
@@ -34,10 +35,12 @@ export function readSetAutoCompactRequest(params: unknown): SetAutoCompactReques
 	const wrong = 'Invalid summary size request.'
 	if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error(wrong)
 	const row = params as Record<string, unknown>
-	if (Object.keys(row).some((key) => !['sessionId', 'model', 'value'].includes(key)))
+	if (Object.keys(row).some((key) => !['sessionId', 'provider', 'model', 'value'].includes(key)))
 		throw new Error(wrong)
-	const { sessionId, model, value } = row
+	const { sessionId, provider, model, value } = row
 	if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error(wrong)
+	if (typeof provider !== 'string' || provider.length === 0 || provider.length > 512)
+		throw new Error(wrong)
 	if (typeof model !== 'string' || model.length === 0 || model.length > 512) throw new Error(wrong)
 	const size =
 		typeof value === 'number' &&
@@ -45,7 +48,7 @@ export function readSetAutoCompactRequest(params: unknown): SetAutoCompactReques
 		value >= AUTO_COMPACT_WINDOW_MIN_TOKENS &&
 		value <= AUTO_COMPACT_WINDOW_MAX_TOKENS
 	if (value !== 'auto' && !size) throw new Error(wrong)
-	return { sessionId, model, value: value as AutoCompactChoice }
+	return { sessionId, provider, model, value: value as AutoCompactChoice }
 }
 
 /** What decides where a conversation is summarised, beside the model's window. */
@@ -65,6 +68,7 @@ export interface ContextAutoCompactSetting {
 	readonly autoTokens: number
 	/** The sizes beside `auto`, largest first. */
 	readonly sizes: readonly number[]
+	readonly provider: string
 	readonly model: string
 }
 

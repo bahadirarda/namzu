@@ -16718,6 +16718,7 @@ export class Operator {
 	 */
 	async setAutoCompact(
 		sessionId: string,
+		provider: unknown,
 		model: unknown,
 		value: unknown,
 	): Promise<ContextReport | null> {
@@ -16729,6 +16730,8 @@ export class Operator {
 		)
 			throw new Error('This conversation has no summary size to pick.')
 		if (
+			typeof provider !== 'string' ||
+			provider.length === 0 ||
 			typeof model !== 'string' ||
 			model.length === 0 ||
 			(value !== 'auto' && !(typeof value === 'number' && Number.isSafeInteger(value)))
@@ -16739,7 +16742,7 @@ export class Operator {
 		const runtimeSessionId = session.runtimeSessionId
 		const result = await client.request(
 			SET_AUTO_COMPACT_REQUEST,
-			{ sessionId: runtimeSessionId, model, value },
+			{ sessionId: runtimeSessionId, provider, model, value },
 			8_000,
 		)
 		if (this.session(sessionId) !== session || session.runtimeSessionId !== runtimeSessionId)

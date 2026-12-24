@@ -131,6 +131,7 @@ export interface PanelChoice {
 /** The "Summarise at" row. */
 export interface PanelSetting {
 	/** Sent back with a pick. */
+	provider: string
 	model: string
 	selected: AutoCompactChoice
 	label: string
@@ -263,12 +264,13 @@ const RECOMMENDED_ABOVE = 200_000
 function toSetting(report: ContextReport): PanelSetting | undefined {
 	const setting = report.autoCompact.setting
 	if (!setting) return undefined
-	const { choice, autoTokens, sizes, model } = setting
+	const { choice, autoTokens, sizes, provider, model } = setting
 	const reached = (size: number) => size - PASSED_MARGIN <= report.totalTokens
 	const auto = `Auto (${formatSize(autoTokens)})`
 	// The size in force is listed even when the engine's list does not have it.
 	const fixed = [...new Set(choice === 'auto' ? sizes : [...sizes, choice])].sort((a, b) => b - a)
 	return {
+		provider,
 		model,
 		selected: choice,
 		label: choice === 'auto' ? auto : formatSize(choice),

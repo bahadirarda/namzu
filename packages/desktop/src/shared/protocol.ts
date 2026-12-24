@@ -2844,12 +2844,13 @@ export interface DesktopApi {
 	 */
 	contextUsage?(sessionId: string, detail?: 'summary' | 'full'): Promise<ContextReport | null>
 	/**
-	 * Keeps the size `model` is summarised at (tokens, or `auto`) and returns the new report; null
-	 * when the conversation changed meanwhile. Rejects when the pick could not be kept. Absent in an
-	 * older shell.
+	 * Keeps the size `model` of `provider` is summarised at (tokens, or `auto`) and returns the new
+	 * report; null when the conversation changed meanwhile. Rejects when the pick could not be kept.
+	 * Absent in an older shell.
 	 */
 	setAutoCompact?(
 		sessionId: string,
+		provider: string,
 		model: string,
 		value: 'auto' | number,
 	): Promise<ContextReport | null>

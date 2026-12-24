@@ -353,7 +353,7 @@ describe('the "Summarise at" row', () => {
 					enabled: true,
 					bufferTokens: 33_000,
 					thresholdTokens: 967_000,
-					setting: { choice, autoTokens: 1_000_000, sizes, model: 'm' },
+					setting: { choice, autoTokens: 1_000_000, sizes, provider: 'p', model: 'm' },
 				},
 				...over,
 			}),
@@ -413,7 +413,7 @@ describe('the "Summarise at" row', () => {
 			autoCompact: {
 				enabled: true,
 				bufferTokens: 33_000,
-				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], model: 'm' },
+				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], provider: 'p', model: 'm' },
 			},
 		})
 		expect(contextPanelModel({ report: source, compacting: true }).setting).toBeUndefined()

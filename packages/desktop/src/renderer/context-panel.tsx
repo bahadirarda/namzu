@@ -38,10 +38,14 @@ export interface ContextPanelSource {
 	/** A reply is running or waits for the person, so a pick holds from the reply after it. */
 	replying?: boolean
 	/**
-	 * Keeps the size `model` is summarised at; answers with a new report, or null when nothing was
-	 * changed (the caller says why). Absent where the app cannot ask for it.
+	 * Keeps the size `model` of `provider` is summarised at; answers with a new report, or null when
+	 * nothing was changed (the caller says why). Absent where the app cannot ask for it.
 	 */
-	setAutoCompact?: (model: string, value: AutoCompactChoice) => Promise<ContextReport | null>
+	setAutoCompact?: (
+		provider: string,
+		model: string,
+		value: AutoCompactChoice,
+	) => Promise<ContextReport | null>
 	/** Runs what `/compact` runs; absent where the conversation cannot be summarised by hand. */
 	summarise?: () => void
 }
@@ -222,7 +226,7 @@ function SummariseAt({
 }: {
 	setting: PanelSetting
 	replying: boolean
-	onPick: (model: string, value: AutoCompactChoice) => void
+	onPick: (provider: string, model: string, value: AutoCompactChoice) => void
 }) {
 	const labelId = useId()
 	const valueId = useId()
@@ -236,7 +240,8 @@ function SummariseAt({
 					value={selected}
 					onValueChange={(next) => {
 						const choice = setting.choices.find((item) => String(item.value) === next)
-						if (choice && next !== selected) onPick(setting.model, choice.value)
+						if (choice && next !== selected)
+							onPick(setting.provider, setting.model, choice.value)
 					}}
 				>
 					<SelectTrigger
@@ -351,7 +356,7 @@ export function ContextPanelView({
 	foldable?: boolean
 	replying?: boolean
 	/** Absent where a size cannot be picked. */
-	onPick?: ((model: string, value: AutoCompactChoice) => void) | undefined
+	onPick?: ((provider: string, model: string, value: AutoCompactChoice) => void) | undefined
 	/** Absent where the conversation cannot be summarised by hand. */
 	onSummarise?: (() => void) | undefined
 }) {
@@ -551,8 +556,8 @@ export function ContextInline({
 				onSummarise={source?.summarise}
 				onPick={
 					setAutoCompact
-						? (name, value) =>
-								void setAutoCompact(name, value).then((report) => {
+						? (provider, name, value) =>
+								void setAutoCompact(provider, name, value).then((report) => {
 									if (report) read.take?.(report)
 								})
 						: undefined

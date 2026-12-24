@@ -17,7 +17,8 @@ export interface ContextAutoCompactSetting {
 	autoTokens: number
 	/** The sizes beside `auto`, largest first. */
 	sizes: number[]
-	/** The model the pick is for; sent back with it. */
+	/** The provider and model the pick is for; sent back with it. */
+	provider: string
 	model: string
 }
 
@@ -101,11 +102,12 @@ function readSetting(value: unknown): ContextAutoCompactSetting | undefined {
 	if (!raw) return undefined
 	const choice = raw.choice === 'auto' ? raw.choice : count(raw.choice)
 	const autoTokens = count(raw.autoTokens)
+	const provider = text(raw.provider)
 	const model = text(raw.model)
-	if (!choice || !autoTokens || !model || !Array.isArray(raw.sizes)) return undefined
+	if (!choice || !autoTokens || !provider || !model || !Array.isArray(raw.sizes)) return undefined
 	const sizes = raw.sizes.slice(0, MAX_ROWS).map(count)
 	if (!sizes.every((size): size is number => size !== undefined && size > 0)) return undefined
-	return { choice, autoTokens, sizes, model }
+	return { choice, autoTokens, sizes, provider, model }
 }
 
 /** Admit only the known fields; a row that does not read is left out. Null when there is no window. */

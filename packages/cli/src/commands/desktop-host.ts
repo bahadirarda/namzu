@@ -4147,7 +4147,7 @@ export function createDesktopHostExtensions(
 						const request = readSetAutoCompactRequest(params)
 						if (pal()) throw new Error('This conversation has no summary size to pick.')
 						const id = await ownedSession({ sessionId: request.sessionId })
-						await runtime.setAutoCompact?.(id, request.model, request.value)
+						await runtime.setAutoCompact?.(id, request.provider, request.model, request.value)
 						return contextReport(id, 'full')
 					},
 				}

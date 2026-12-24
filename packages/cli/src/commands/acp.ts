@@ -1207,9 +1207,14 @@ export interface CliAcpRuntime {
 	/**
 	 * Keeps the summary size for the model this conversation runs, and tells the app the new
 	 * window of every open conversation of that model. Throws, and writes nothing, when the
-	 * conversation no longer runs `model`.
+	 * conversation no longer runs `model` of `provider`.
 	 */
-	setAutoCompact?(sessionId: string, model: string, value: AutoCompactChoice): Promise<void>
+	setAutoCompact?(
+		sessionId: string,
+		provider: string,
+		model: string,
+		value: AutoCompactChoice,
+	): Promise<void>
 	/**
 	 * Changes the mode of the conversation's running turn now, so the next call it makes is decided
 	 * under `mode`. Refuses a mode the settings close, in plain words. With no turn running it only
@@ -3642,6 +3647,7 @@ export function createCliAcpRuntime(
 							choice: reading.choice,
 							autoTokens: modelWindow,
 							sizes: reading.sizes,
+							provider: record.provider,
 							model: record.model,
 						},
 					}
@@ -6053,14 +6059,19 @@ export function createCliAcpRuntime(
 			})
 		},
 		autoCompactOf,
-		setAutoCompact: async (sessionId, model, value) => {
+		setAutoCompact: async (sessionId, provider, model, value) => {
 			const record = records.get(sessionId)
 			if (!record?.session.autoCompactReading)
 				throw new Error('This conversation is not open. Send it a message first.')
 			if (record.ownedPal || autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal))
 				throw new Error('This conversation has no summary size to pick.')
 			const key = autoCompactModelKey(record.provider, record.model)
-			if (!key || stripModelWindowSuffix(model) !== stripModelWindowSuffix(record.model))
+			// Two providers can carry a model of one name; the offer named both.
+			if (
+				!key ||
+				provider !== record.provider ||
+				stripModelWindowSuffix(model) !== stripModelWindowSuffix(record.model)
+			)
 				throw new Error('This conversation no longer runs that model.')
 			setUserConfigValue([AUTO_COMPACT_BY_MODEL_KEY, key], value)
 			await announceWindows(key)

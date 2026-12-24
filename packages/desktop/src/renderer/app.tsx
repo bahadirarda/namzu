@@ -2809,9 +2809,11 @@ export function App({
 						: {}),
 					...(api.setAutoCompact
 						? {
-								setAutoCompact: async (model, value) => {
+								setAutoCompact: async (provider, model, value) => {
 									try {
-										return (await api.setAutoCompact?.(sessionId, model, value)) ?? null
+										return (
+											(await api.setAutoCompact?.(sessionId, provider, model, value)) ?? null
+										)
 									} catch (failure) {
 										notify(plainErrorText(failure, 'change the summary size'), { tone: 'warning' })
 										return null

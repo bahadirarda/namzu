@@ -75,6 +75,7 @@ describe('readContextReport', () => {
 		choice: 400_000,
 		autoTokens: 1_000_000,
 		sizes: [1_000_000, 500_000, 400_000, 300_000],
+		provider: 'a-provider',
 		model: 'a-model',
 	}
 	const withSetting = (value: unknown) =>
@@ -95,6 +96,7 @@ describe('readContextReport', () => {
 			{ ...setting, sizes: 'x' },
 			{ ...setting, sizes: [400_000, -1] },
 			{ ...setting, model: '' },
+			{ ...setting, provider: undefined },
 		]) {
 			expect(withSetting(broken)).not.toHaveProperty('setting')
 		}

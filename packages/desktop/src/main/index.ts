@@ -5582,8 +5582,10 @@ function register(): void {
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),
 	)
-	handle('setAutoCompact', (id: string, model: string, value: 'auto' | number) =>
-		operator.setAutoCompact(id, model, value),
+	handle(
+		'setAutoCompact',
+		(id: string, provider: string, model: string, value: 'auto' | number) =>
+			operator.setAutoCompact(id, provider, model, value),
 	)
 	handle('stopJob', (id: string, job: string) => operator.stopJob(id, job))
 	handle('skipWorkflowAgent', (id: string, runId: string, index: number) =>

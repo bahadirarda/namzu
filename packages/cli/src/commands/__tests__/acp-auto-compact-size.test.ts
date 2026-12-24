@@ -116,8 +116,8 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 		filesystem: undefined,
 	})
 	const report = () => runtime.contextUsage?.('session-size', 'summary')
-	const set = (model: string, value: 'auto' | number) =>
-		runtime.setAutoCompact?.('session-size', model, value)
+	const set = (model: string, value: 'auto' | number, provider = 'mock') =>
+		runtime.setAutoCompact?.('session-size', provider, model, value)
 	return { runtime, report, set, notices, observed }
 }
 
@@ -133,6 +133,7 @@ it('offers the sizes and measures against the picked one from then on', async ()
 				choice: 'auto',
 				autoTokens: 1_000_000,
 				sizes: [1_000_000, 500_000, 400_000, 300_000],
+				provider: 'mock',
 				model: 'a-model',
 			},
 		},
@@ -172,6 +173,8 @@ it('tells the usage feed the picked window', async () => {
 it('writes nothing for a model the conversation no longer runs', async () => {
 	const { set } = await open()
 	await expect(set('another-model', 400_000)).rejects.toThrow('no longer runs that model')
+	// The same name under another provider is another model.
+	await expect(set('a-model', 400_000, 'other')).rejects.toThrow('no longer runs that model')
 	expect(existsSync(config())).toBe(false)
 })
 
