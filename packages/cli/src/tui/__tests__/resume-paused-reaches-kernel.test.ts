@@ -15,6 +15,8 @@ import { join } from 'node:path'
 import {
 	type Message,
 	type SessionEvent,
+	ToolManager,
+	type Toolset,
 	asTurnId,
 	createRuntimeContextMessage,
 	createUserMessage,
@@ -36,11 +38,19 @@ const resumeCalls: Record<string, unknown>[] = []
 let resumeOutcome: unknown = { resumed: true, turn: {}, state: {} }
 /** Runs inside the mocked resume, as the resumed turn's tool calls would. */
 let duringResume: ((params: Record<string, unknown>) => Promise<void>) | undefined
+const newReplies: Record<string, unknown>[] = []
 
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
 		...actual,
+		query: (params: Record<string, unknown>) => {
+			newReplies.push(params)
+			return (async function* () {
+				yield* []
+				return { messages: [] }
+			})()
+		},
 		resumeSession: async (params: Record<string, unknown>) => {
 			resumeCalls.push(params)
 			await duringResume?.(params)
@@ -86,6 +96,7 @@ const roots: string[] = []
 
 afterEach(() => {
 	resumeCalls.length = 0
+	newReplies.length = 0
 	resumeOutcome = { resumed: true, turn: {}, state: {} }
 	duringResume = undefined
 	for (const root of roots.splice(0)) removeTempDir(root)
@@ -202,6 +213,96 @@ describe('resuming this session’s own paused turn', () => {
 		expect(await ask(resumeCalls[1] as Record<string, unknown>, history)).toEqual([])
 		// The kernel's own change notice is off: the mode notice is the one voice.
 		expect(resumeCalls[0]?.announceApprovalPolicyChange).toBe(false)
+	})
+
+	describe('a continued reply has what a new one has', () => {
+		const TURN = {
+			turnId: '3b0329bb-f60a-48dc-9552-1b386c52cfe8',
+			checkpointId: 'f0d1dd26-fd58-4593-b904-7817c789af26',
+		}
+		const toolNames = (call: Record<string, unknown> | undefined) =>
+			new ToolManager({ toolsets: call?.toolsets as readonly Toolset[], messages: () => [] })
+				.listNames()
+				.sort()
+
+		it('asks before a change when someone can be asked, as a new reply does', async () => {
+			const { session, scope } = await openSession()
+			const onPermission = vi.fn(async () => ({ kind: 'reject' as const }))
+			let decision: unknown
+			duringResume = async (call) => {
+				const handler = call.resumeHandler as (request: unknown) => Promise<unknown>
+				decision = await handler({
+					type: 'tool_review',
+					sessionId: scope.sessionId,
+					turnId: TURN.turnId,
+					checkpointId: TURN.checkpointId,
+					toolCalls: [
+						{
+							id: 'b1',
+							name: 'bash',
+							input: { command: 'touch written' },
+							isDestructive: false,
+							authorization: { decision: 'review' },
+						},
+					],
+				})
+			}
+			try {
+				// No mode is named: the continued reply must not fall back to running unattended.
+				for await (const _event of session.resumePaused({ ...TURN, onPermission })) {
+					// drain
+				}
+			} finally {
+				await session.close()
+			}
+			expect(onPermission).toHaveBeenCalledTimes(1)
+			expect(decision).toMatchObject({ action: 'reject_tools' })
+		})
+
+		it('is offered the tools of a new reply, background work included', async () => {
+			const { session } = await openSession()
+			try {
+				for await (const _event of session.send([createUserMessage('go')])) {
+					// drain
+				}
+				for await (const _event of session.resumePaused(TURN)) {
+					// drain
+				}
+			} finally {
+				await session.close()
+			}
+			expect(toolNames(newReplies[0])).toContain('monitor')
+			expect(toolNames(resumeCalls[0])).toEqual(toolNames(newReplies[0]))
+		})
+
+		it('runs at the effort, speed and hypermode chosen now', async () => {
+			const { session, scope } = await openSession()
+			let notes = ''
+			duringResume = async (call) => {
+				const source = call.reminders as (c: unknown) => Promise<readonly string[] | undefined>
+				const said = await source({
+					sessionId: scope.sessionId,
+					turnId: TURN.turnId,
+					iteration: 1,
+					messages: [createUserMessage('go')],
+				})
+				notes = (said ?? []).join('\n')
+			}
+			try {
+				for await (const _event of session.resumePaused({
+					...TURN,
+					effort: 'low',
+					speed: 'fast',
+					hypermode: true,
+				})) {
+					// drain
+				}
+			} finally {
+				await session.close()
+			}
+			expect(resumeCalls[0]?.turnConfig).toMatchObject({ effort: 'low', speed: 'fast' })
+			expect(notes).toContain('<system-reminder kind="hypermode-on"')
+		})
 	})
 
 	it('refuses a turn whose recorded limits are incomplete instead of running it unlimited', async () => {
