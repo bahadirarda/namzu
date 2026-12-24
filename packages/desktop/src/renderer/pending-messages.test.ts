@@ -51,20 +51,26 @@ it('drops a delivered message, says an unconfirmed one is unconfirmed, and shows
 	expect(pendingMessages(thread({ running: false, liveInputs: [live('a')] })).rows).toEqual([])
 })
 
-it('says why waiting messages are held after a stopped or failed reply, and not after a finished one', () => {
-	const queuedItems = [item('q')]
-	expect(
-		pendingMessages(thread({ running: false, stopReason: 'cancelled', queuedItems })),
-	).toMatchObject({
-		hold: 'Paused after the stopped reply · send a message to run them',
-		rows: [{ note: 'Waiting' }],
+// A parked message runs only when the person runs it (0581a548): the engine marks it `paused`.
+it('says why parked messages are held, and offers to resume them', () => {
+	const queuedItems = [{ ...item('q'), paused: true as const }]
+	const held = (running: boolean, stopReason?: 'cancelled' | 'error' | 'end_turn') =>
+		pendingMessages(thread({ running, stopReason, queuedItems }))
+	expect(held(false, 'cancelled')).toMatchObject({
+		hold: 'Paused because the reply was stopped',
+		resumable: true,
+		rows: [{ note: 'Paused', paused: true, editable: true }],
 	})
-	expect(pendingMessages(thread({ running: false, stopReason: 'error', queuedItems })).hold).toBe(
-		'Paused after the failed reply · send a message to run them',
+	expect(held(false, 'error').hold).toBe('Paused after the failed reply')
+	expect(held(false, 'end_turn').hold).toBe('Paused. Nothing is sent until you resume')
+	expect(held(true).hold).toBe('Paused messages run only when you resume them')
+	// One that is not parked waits for its turn, however the last reply ended.
+	const waiting = pendingMessages(
+		thread({ running: false, stopReason: 'cancelled', queuedItems: [item('q')] }),
 	)
-	expect(
-		pendingMessages(thread({ running: false, stopReason: 'end_turn', queuedItems })).hold,
-	).toBeUndefined()
+	expect(waiting.hold).toBeUndefined()
+	expect(waiting.resumable).toBeUndefined()
+	expect(waiting.rows).toMatchObject([{ note: 'After this reply' }])
 })
 
 function render(
@@ -111,7 +117,11 @@ it('keeps the note readable to a screen reader, and visible only when delivery i
 	const parked = renderToStaticMarkup(
 		createElement(PendingTail, {
 			pending: pendingMessages(
-				thread({ running: false, stopReason: 'cancelled', queuedItems: [item('q')] }),
+				thread({
+					running: false,
+					stopReason: 'cancelled',
+					queuedItems: [{ ...item('q'), paused: true }],
+				}),
 			),
 			actions: {
 				onSendNow: vi.fn(),
@@ -123,8 +133,8 @@ it('keeps the note readable to a screen reader, and visible only when delivery i
 			onEditingChange: vi.fn(),
 		}),
 	)
-	expect(parked).toMatch(/class="pending-note">Waiting</)
-	expect(parked).toContain('Paused after the stopped reply')
+	expect(parked).toMatch(/class="pending-note">Paused</)
+	expect(parked).toContain('Paused because the reply was stopped')
 })
 
 it('draws nothing when no message is waiting', () => {

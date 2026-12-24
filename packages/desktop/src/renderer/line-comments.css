@@ -6,7 +6,7 @@
 	margin: 6px 12px;
 	padding: 8px 10px;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: var(--radius-control);
 	background: var(--card);
 	color: var(--foreground);
 	font-family: var(--font-sans);
@@ -34,7 +34,7 @@
 	resize: vertical;
 	padding: 6px 8px;
 	border: 1px solid var(--input);
-	border-radius: 6px;
+	border-radius: var(--radius-chip);
 	background: var(--background);
 	color: inherit;
 	font: inherit;

@@ -181,7 +181,6 @@ describe('one named control from a live pointer stream', () => {
 			[click],
 			[move],
 			[click, move],
-			[move, click, click],
 			[{ ...move, command: { ...move.command, extra: 1 } }, click],
 			[move, { ...click, command: { ...click.command, count: 2 } }],
 			[move, { ...click, command_id: move.command_id }],
@@ -192,6 +191,15 @@ describe('one named control from a live pointer stream', () => {
 			expect(result).not.toHaveBeenCalled()
 			events.close()
 		}
+	})
+
+	it('ignores a click that is sent twice, and publishes the named target once', () => {
+		const { events, result, failed, send } = fixture()
+		send([move, click, click], picture)
+		send([begin, delta, ready], picture)
+		expect(result).toHaveBeenCalledExactlyOnceWith(expected, 'c2')
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
 	})
 
 	it('rejects additional fields on the named target command itself', () => {
@@ -281,7 +289,8 @@ describe('one named control from a live pointer stream', () => {
 				{ ...picture, turn: 2 },
 			)
 			expect(result).toHaveBeenCalledExactlyOnceWith(expected, 'c2')
-			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			// The repeated id is left out: nothing runs twice, and the session goes on.
+			expect(failed).not.toHaveBeenCalled()
 			events.close()
 		}
 	})

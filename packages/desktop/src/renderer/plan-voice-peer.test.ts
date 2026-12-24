@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SCREEN_ASK_MARK } from '../shared/control-bar-voice.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import { CAPTURE_CONSTRAINTS } from './voice-capture.js'
 
@@ -113,6 +114,23 @@ function setup(screen?: MediaStream, screenOnly = false) {
 	const peer = new PlanVoicePeer(options)
 	return { peer, pc, channel, stream, track, mic, sender, video, created, options, remote }
 }
+
+type Sent = Record<string, unknown> & {
+	type: string
+	event_id: string
+	results: { command_id: string; status: string; code?: string; timestamp?: number }[]
+}
+
+/** What the peer sent on its channel, of one type, in order. */
+function sentOf(channel: ReturnType<typeof setup>['channel'], type: string): Sent[] {
+	return channel.send.mock.calls
+		.map(([sent]) => JSON.parse(sent as string) as Sent)
+		.filter((message) => message.type === type)
+}
+const results = (channel: ReturnType<typeof setup>['channel']) =>
+	sentOf(channel, 'computer.command.results')
+const errors = (channel: ReturnType<typeof setup>['channel']) => sentOf(channel, 'client.error')
+const UNCONFIRMED = 'The command could not be confirmed. Check the next picture.'
 
 afterEach(() => {
 	vi.unstubAllGlobals()
@@ -237,12 +255,14 @@ describe('plan voice WebRTC', () => {
 			request.resolve()
 			return allowed.promise
 		})
+		const released = deferred<void>()
+		track.stop.mockImplementationOnce(() => released.resolve())
 		const start = peer.start()
 		await request.promise
 		peer.close()
 		await expect(start).rejects.toMatchObject({ name: 'AbortError' })
 		allowed.resolve(stream)
-		await allowed.promise
+		await released.promise
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(sender.replaceTrack).not.toHaveBeenCalled()
 	})
@@ -298,13 +318,12 @@ describe('plan voice WebRTC', () => {
 		expect(failed.channel.close).toHaveBeenCalledOnce()
 	})
 
-	it.each(['ended', 'closed', 'disconnected', 'invalid', 'oversized', 'binary'])(
+	it.each(['closed', 'disconnected', 'invalid', 'oversized', 'binary'])(
 		'ends the stream once on %s',
 		async (reason) => {
 			const { peer, pc, track, channel, options } = setup()
 			await peer.start()
 			const lost = channel.onerror
-			if (reason === 'ended') track.onended?.()
 			if (reason === 'closed') channel.onclose?.()
 			if (reason === 'disconnected') {
 				pc.connectionState = 'disconnected'
@@ -416,7 +435,7 @@ describe('negotiated screen detail', () => {
 					event_id: 'input',
 					submission_id: 'input',
 					source: 'typed',
-					text: request.text,
+					text: `${SCREEN_ASK_MARK}${request.text}`,
 				})
 			selected.muted = true
 			expect(peer.ask(request)).toBe(false)
@@ -503,7 +522,13 @@ describe('negotiated screen detail', () => {
 			expect(mic).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
 			expect(track.stop).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
 			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
-			expect(channel.send).toHaveBeenCalledTimes(2)
+			// The one that was waiting when the person used the computer is answered too.
+			expect(results(channel).map((sent) => sent.results)).toEqual([
+				[{ command_id: 'first', status: 'skipped', code: 'no_more_detail' }],
+				[{ command_id: 'overlap', status: 'skipped', code: 'inspection_pending' }],
+				[{ command_id: 'new', status: 'skipped', code: 'stale_context' }],
+			])
+			expect(channel.send).toHaveBeenCalledTimes(3)
 			expect(options.failed).not.toHaveBeenCalled()
 		},
 	)
@@ -552,24 +577,33 @@ describe('live click results', () => {
 			)
 			// Where native commands run, the move is answered on its own, with a code of the service's set.
 			peer.clickResult({ ...host, commandId: 'move' })
-			expect(channel.send).toHaveBeenCalledOnce()
-			expect(JSON.parse(channel.send.mock.calls[0][0]).results[0]).toMatchObject({
-				command_id: 'move',
-				status,
-			})
-			expect(channel.send.mock.calls[0][0]).not.toContain('untrusted')
+			expect(results(channel)).toHaveLength(1)
+			expect(results(channel)[0].results[0]).toMatchObject({ command_id: 'move', status })
 			peer.clickResult({ ...host, sessionId: 'other' })
-			expect(channel.send).toHaveBeenCalledOnce()
+			expect(results(channel)).toHaveLength(1)
 			peer.clickResult(host)
 			peer.clickResult(host)
 			commands(click())
 			peer.clickResult(host)
-			expect(channel.send).toHaveBeenCalledTimes(2)
-			expect(JSON.parse(channel.send.mock.calls[1][0])).toEqual({
+			expect(results(channel)).toHaveLength(2)
+			expect(results(channel)[1]).toEqual({
 				type: 'computer.command.results',
 				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 				results: [{ command_id: result.commandId, status, ...expectedFields }],
 			})
+			// Why a command failed goes in an error of its own, in this app's words for a click.
+			expect(errors(channel).map((sent) => [sent.command_id, sent.message])).toEqual(
+				status === 'failed'
+					? [
+							['move', UNCONFIRMED],
+							[result.commandId, UNCONFIRMED],
+						]
+					: [],
+			)
+			expect(channel.send).toHaveBeenCalledTimes(status === 'failed' ? 4 : 2)
+			const wire = JSON.stringify(channel.send.mock.calls)
+			expect(wire).not.toContain('untrusted')
+			expect(wire).not.toContain('private')
 			peer.close()
 		},
 	)
@@ -584,27 +618,32 @@ describe('live click results', () => {
 			ready('press', { type: 'computer.press', key: 'return' }),
 			// A drag runs here, recorded until its release, so it is never refused as unsupported.
 			ready('drag', { type: 'computer.drag', button: 'left' }),
-			ready('stop', { type: 'computer.session.stop' }),
+			ready('stop', { type: 'computer.hangup' }),
 			{ op: 'begin', command_id: 'later', command_type: 'computer.draw' },
 		)
 		commands(ready('key', { type: 'computer.draw' }), click())
-		expect(channel.send).toHaveBeenCalledOnce()
-		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
-			type: 'computer.command.results',
-			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
-			results: [{ command_id: 'key', status: 'failed', code: 'invalid_command' }],
-		})
+		expect(results(channel)).toEqual([
+			{
+				type: 'computer.command.results',
+				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+				results: [{ command_id: 'key', status: 'failed', code: 'invalid_command' }],
+			},
+		])
 		commands(ready('later', { type: 'computer.draw' }))
-		expect(channel.send).toHaveBeenCalledTimes(2)
-		expect(JSON.parse(channel.send.mock.calls[1][0]).results).toEqual([
+		expect(results(channel)).toHaveLength(2)
+		expect(results(channel)[1].results).toEqual([
 			{ command_id: 'later', status: 'failed', code: 'invalid_command' },
+		])
+		expect(errors(channel).map((sent) => [sent.command_id, sent.message])).toEqual([
+			['key', 'Namzu does not run this command.'],
+			['later', 'Namzu does not run this command.'],
 		])
 		peer.close()
 		commands(ready('after', { type: 'computer.draw' }))
-		expect(channel.send).toHaveBeenCalledTimes(2)
+		expect(channel.send).toHaveBeenCalledTimes(4)
 	})
 
-	it("sends a native command's result in the service's shape, once, with its code and held keys and no words", async () => {
+	it("sends a native command's result in the service's shape, once, with its code and held keys, and why it failed on its own", async () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
@@ -626,16 +665,29 @@ describe('live click results', () => {
 			held: ['cmd'],
 			// Only a command that succeeded has a clock.
 			timestamp: 12.75,
+			reason: 'There is no key of that name.',
+			output: 'kept in the app',
 		})
 		peer.clickResult({ sessionId: 'peer', commandId: 'key', status: 'succeeded' })
-		expect(channel.send).toHaveBeenCalledTimes(2)
-		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+		expect(results(channel)).toHaveLength(2)
+		expect(errors(channel)).toEqual([
+			{
+				type: 'client.error',
+				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+				observed_at_ntp_ms: expect.any(Number),
+				code: 'command_failed',
+				command_id: 'key',
+				message: 'There is no key of that name.',
+			},
+		])
+		expect(JSON.stringify(channel.send.mock.calls)).not.toContain('kept in the app')
+		expect(results(channel)[0]).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 			results: [{ command_id: 'hold', status: 'succeeded', timestamp: 12.5 }],
 			held_modifiers: ['cmd'],
 		})
-		expect(JSON.parse(channel.send.mock.calls[1][0])).toEqual({
+		expect(results(channel)[1]).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 			results: [
@@ -659,7 +711,7 @@ describe('live click results', () => {
 			code: 'invalid_command',
 			held: [],
 		})
-		expect(JSON.parse(channel.send.mock.calls[0][0])).toMatchObject({
+		expect(results(channel)[0]).toMatchObject({
 			results: [{ command_id: result.commandId, status: 'failed', code: 'invalid_command' }],
 			held_modifiers: [],
 		})
@@ -724,17 +776,20 @@ describe('live click results', () => {
 			timestamp: 8,
 		})
 		peer.clickResult({ sessionId: 'peer', commandId: 'unknown', status: 'succeeded', timestamp: 9 })
-		expect(channel.send.mock.calls.map(([sent]) => JSON.parse(sent).results)).toEqual([
+		expect(results(channel).map((sent) => sent.results)).toEqual([
 			[{ command_id: 'ran', status: 'succeeded', timestamp: 3 }],
 			// Skipped is always stale_context, and only what succeeded has a clock.
 			[{ command_id: 'dropped', status: 'skipped', code: 'stale_context' }],
 			[{ command_id: 'refused', status: 'failed', code: 'execution_failed' }],
 		])
-		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+		expect(results(channel)[0]).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 			results: [{ command_id: 'ran', status: 'succeeded', timestamp: 3 }],
 		})
+		expect(errors(channel).map((sent) => [sent.command_id, sent.message])).toEqual([
+			['refused', UNCONFIRMED],
+		])
 		peer.close()
 	})
 
@@ -748,110 +803,94 @@ describe('live click results', () => {
 		expect(channel.send).not.toHaveBeenCalled()
 	})
 
-	it.each(['late', 'host refused', 'nack', 'replay', 'closed', 'new peer', 'other click'])(
-		'preserves only a verified unrelated click across an old cancellation (%s)',
-		async (mode) => {
+	const reply = (command_id: string) => [
+		{ op: 'begin', command_id, command_type: 'computer.text' },
+		{
+			op: 'ready',
+			command_id,
+			command: { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' },
+		},
+	]
+
+	it.each(['late', 'not late', 'undecided'])(
+		'drops only the command a cancellation names, without waiting for the host (%s)',
+		async (decision) => {
 			const { peer, receive, commands, channel, options } = await connected()
-			commands(
-				{ op: 'begin', command_id: 'answer', command_type: 'computer.text' },
-				{
-					op: 'ready',
-					command_id: 'answer',
-					command: { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' },
-				},
-			)
-			commands(click())
+			commands(...reply('answer'), click('named'), click())
+			// A sharper inspect picture ends only where the host does not call the cancellation late.
+			const interrupt = vi.spyOn(peer['detail'] as { interrupt(): void }, 'interrupt')
 			const verified = deferred<boolean>()
-			options.event.mockReturnValueOnce(verified.promise)
+			options.event.mockReturnValueOnce(verified.promise).mockReturnValueOnce(verified.promise)
 			receive({ type: 'computer.command.cancelled', command_id: 'answer' })
+			receive({ type: 'computer.command.cancelled', command_id: 'named' })
+			if (decision !== 'undecided') verified.resolve(decision === 'late')
+			// The click already ran: its result goes at once, so the model never asks for it again.
 			peer.clickResult(result)
-			expect(channel.send).not.toHaveBeenCalled()
-			if (mode === 'nack') receive({ type: 'computer.input.nack' })
-			if (mode === 'replay') commands(click())
-			if (mode === 'closed') peer.close()
-			if (mode === 'new peer') receive({ type: 'session.created', session: { id: 'another' } })
-			if (mode === 'other click') {
-				commands(click('new'))
-				peer.clickResult({ ...result, commandId: 'new' })
-				expect(channel.send).toHaveBeenCalledOnce()
-			}
-			verified.resolve(mode !== 'host refused')
-			await verified.promise
-			await Promise.resolve()
 			peer.clickResult(result)
-			expect(
-				channel.send.mock.calls.map(([payload]) => JSON.parse(payload).results[0].command_id),
-			).toEqual(
-				mode === 'late'
-					? [result.commandId]
-					: mode === 'other click'
-						? ['new', result.commandId]
-						: [],
-			)
+			peer.clickResult({ ...result, commandId: 'named' })
+			peer.clickResult({ ...result, commandId: 'answer', status: 'failed' })
+			expect(results(channel).map((sent) => sent.results[0].command_id)).toEqual([result.commandId])
+			expect(errors(channel)).toEqual([])
+			if (decision !== 'undecided') await verified.promise
+			expect(interrupt).toHaveBeenCalledTimes(decision === 'not late' ? 2 : 0)
+			// What the host decides adds no answer.
+			expect(results(channel)).toHaveLength(1)
 			peer.close()
 		},
 	)
 
-	it.each([true, false])(
-		'waits for all concurrent cancellation decisions before reporting a click (%s)',
-		async (keep) => {
-			vi.useFakeTimers()
-			const { peer, receive, commands, channel, options } = await connected()
-			for (const command_id of ['a', 'b'])
-				commands(
-					{ op: 'begin', command_id, command_type: 'computer.text' },
-					{
-						op: 'ready',
-						command_id,
-						command: { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' },
-					},
-				)
-			commands(click())
-			const a = deferred<boolean>()
-			const b = deferred<boolean>()
-			options.event.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
-			receive({ type: 'computer.command.cancelled', command_id: 'a' })
-			peer.clickResult(result)
-			receive({ type: 'computer.command.cancelled', command_id: 'b' })
-			b.resolve(true)
-			await b.promise
-			expect(channel.send).not.toHaveBeenCalled()
-			a.resolve(keep)
-			await vi.advanceTimersByTimeAsync(0)
-			expect(channel.send).toHaveBeenCalledTimes(keep ? 1 : 0)
-			peer.close()
-		},
-	)
+	it('ends the session where the host cannot decide on a cancellation', async () => {
+		const { receive, commands, options } = await connected()
+		commands(...reply('answer'))
+		options.event.mockReturnValueOnce(Promise.reject(new Error('host gone')))
+		const ended = deferred<void>()
+		options.failed.mockImplementationOnce(() => ended.resolve())
+		receive({ type: 'computer.command.cancelled', command_id: 'answer' })
+		await ended.promise
+	})
 
-	it('rejects malformed ID, non-left, partial, duplicate and invalid-status results', async () => {
+	it.each([
+		['replay', 1],
+		['closed', 0],
+		['new session', 0],
+	] as const)('answers a click at most once, on its own session (%s)', async (mode, sent) => {
+		const { peer, receive, commands, channel } = await connected()
+		commands(click())
+		if (mode === 'replay') commands(click())
+		if (mode === 'closed') peer.close()
+		if (mode === 'new session') receive({ type: 'session.created', session: { id: 'another' } })
+		peer.clickResult(result)
+		peer.clickResult(result)
+		expect(results(channel)).toHaveLength(sent)
+		peer.close()
+	})
+
+	it('rejects a malformed ID, a partial command and an invalid status', async () => {
 		const { peer, commands, channel } = await connected()
 		const bad = ['', '-id', 'with space', 'a'.repeat(129)]
-		commands(
-			...bad.map(click),
-			{ ...click('partial'), op: 'begin' },
-			{ ...click('unnamed'), command: { type: 'computer.click' } },
-			click('reused'),
-			click('reused'),
-			click(),
-		)
-		for (const commandId of [...bad, 'partial', 'unnamed', 'reused'])
-			peer.clickResult({ ...result, commandId })
+		commands(...bad.map(click), { ...click('partial'), op: 'begin' }, click())
+		for (const commandId of [...bad, 'partial']) peer.clickResult({ ...result, commandId })
 		peer.clickResult({ ...result, status: 'raw' as 'failed' })
 		expect(channel.send).not.toHaveBeenCalled()
 		peer.close()
 	})
 
-	it('answers a click with another button or more fields, so the model hears why it did not run', async () => {
+	it('answers a click with no button, another button or more fields, so the model hears why it did not run', async () => {
 		const { peer, commands, channel } = await connected()
 		commands(
+			{ ...click('unnamed'), command: { type: 'computer.click' } },
 			{ ...click('right'), command: { type: 'computer.click', button: 'right' } },
 			{ ...click('extra'), command: { ...click().command, count: 2 } },
+			// Named twice, answered once.
+			click('reused'),
+			click('reused'),
 		)
-		for (const commandId of ['right', 'extra'])
+		const ids = ['unnamed', 'right', 'extra', 'reused']
+		for (const commandId of [...ids, ...ids])
 			peer.clickResult({ ...result, commandId, status: 'failed' })
-		expect(channel.send).toHaveBeenCalledTimes(2)
-		for (const [sent] of channel.send.mock.calls)
-			expect(JSON.parse(sent as string).results[0]).toMatchObject({ status: 'failed' })
+		expect(results(channel).map((sent) => sent.results)).toEqual(
+			ids.map((command_id) => [{ command_id, status: 'failed', code: 'execution_failed' }]),
+		)
 		peer.close()
 	})
 
@@ -866,28 +905,15 @@ describe('live click results', () => {
 		},
 	)
 
-	it.each([
-		'computer.command.cancelled',
-		'computer.input.nack',
-		'computer.safety.started',
-		'session.closed',
-		'muted mic',
-		'ended screen',
-		'cancelled update',
-		'session replay',
-		'disconnect',
-		'closed channel',
-		'closed peer',
-	])('permanently drops the pending receipt on %s', async (reason) => {
-		const { peer, receive, commands, channel, pc, selected, track } = await connected()
+	const lose = async (reason: string) => {
+		const f = await connected()
+		const { peer, receive, commands, channel, pc, selected, track } = f
 		commands(click())
 		if (reason === 'cancelled update') commands({ op: 'cancelled', command_id: result.commandId })
 		else if (reason === 'session replay')
 			receive({ type: 'session.created', session: { id: 'peer' } })
 		else if (reason === 'disconnect') {
 			pc.iceConnectionState = 'disconnected'
-			pc.oniceconnectionstatechange?.()
-			pc.iceConnectionState = 'completed'
 			pc.oniceconnectionstatechange?.()
 		} else if (reason === 'closed channel') {
 			channel.readyState = 'closed'
@@ -902,9 +928,33 @@ describe('live click results', () => {
 		selected.readyState = 'live'
 		commands(click())
 		peer.clickResult(result)
+		return f
+	}
+
+	it.each([
+		'computer.command.cancelled',
+		'session.closed',
+		'ended screen',
+		'cancelled update',
+		'session replay',
+		'closed channel',
+		'closed peer',
+	])('permanently drops the pending receipt on %s', async (reason) => {
+		const { peer, channel } = await lose(reason)
 		expect(channel.send).not.toHaveBeenCalled()
 		peer.close()
 	})
+
+	it.each(['computer.input.nack', 'computer.safety.started', 'muted mic', 'disconnect'])(
+		'still tells once of a click that ran, around %s',
+		async (reason) => {
+			const { peer, channel } = await lose(reason)
+			expect(results(channel).map((sent) => sent.results[0])).toEqual([
+				{ command_id: result.commandId, status: 'succeeded' },
+			])
+			peer.close()
+		},
+	)
 
 	it.each([
 		'error',
@@ -930,9 +980,8 @@ describe('live click results', () => {
 		commands(click(), click('ran'))
 		peer.clickResult({ ...result, status: 'failed' })
 		peer.clickResult({ ...result, commandId: 'ran' })
-		const sent = (index: number) => JSON.parse(channel.send.mock.calls[index][0]).event_id as string
-		const failed = sent(0)
-		const ran = sent(1)
+		const [failed, ran] = results(channel).map((sent) => sent.event_id)
+		const why = errors(channel)[0].event_id
 		expect(peer.ask({ sessionId: 'peer', eventId: 'typed', text: 'What is this?' })).toBe(true)
 		const error = (client_event_id?: string, extra: object = {}) => ({
 			type: 'error',
@@ -958,6 +1007,8 @@ describe('live click results', () => {
 		receive(error('typed'))
 		receive(error('unknown'))
 		receive(error())
+		// The error that says why is not waited for: one that names it is read as naming nothing.
+		receive(error(why))
 		const forwarded = options.event.mock.calls
 			.map(([event]) => event)
 			.filter((event) => event.type === 'error')
@@ -979,11 +1030,12 @@ describe('live click results', () => {
 			{ kind: 'typedAsk', pending: false, age: 'ge1s' },
 			{ kind: 'none', pending: false },
 			undefined,
+			{ kind: 'none', pending: false },
 		])
 		// An error ends nothing here, and clears no receipt: the host decides.
 		commands(click('later'))
 		peer.clickResult({ ...result, commandId: 'later' })
-		expect(channel.send).toHaveBeenCalledTimes(4)
+		expect(results(channel)).toHaveLength(3)
 		expect(options.failed).not.toHaveBeenCalled()
 		peer.close()
 	})
@@ -994,8 +1046,7 @@ describe('live click results', () => {
 		commands(...ids.slice(0, 32).map((id) => click(id)))
 		commands(...ids.slice(32).map((id) => click(id)))
 		for (const id of ids) peer.clickResult({ ...result, commandId: id, status: 'failed' })
-		const first = JSON.parse(channel.send.mock.calls[0][0]).event_id
-		const second = JSON.parse(channel.send.mock.calls[1][0]).event_id
+		const [first, second] = results(channel).map((sent) => sent.event_id)
 		options.event.mockClear()
 		receive({ type: 'error', error: { code: 'x', message: 'y', client_event_id: first } })
 		receive({ type: 'error', error: { code: 'x', message: 'y', client_event_id: second } })
@@ -1006,7 +1057,7 @@ describe('live click results', () => {
 		peer.close()
 	})
 
-	it('never evicts a retired ID to make room for a replay', async () => {
+	it('answers each command once, however many came before it', async () => {
 		const { peer, commands, channel } = await connected()
 		for (let batch = 0; batch < 16; batch++)
 			commands(...Array.from({ length: 64 }, (_, i) => click(`c${batch * 64 + i}`)))
@@ -1014,7 +1065,10 @@ describe('live click results', () => {
 		commands(click(), click('c0'))
 		peer.clickResult({ ...result, commandId: 'c0' })
 		peer.clickResult(result)
-		expect(channel.send).toHaveBeenCalledOnce()
+		expect(results(channel).map((sent) => sent.results[0].command_id)).toEqual([
+			'c0',
+			result.commandId,
+		])
 		peer.close()
 	})
 
@@ -1323,25 +1377,40 @@ describe('local picture dimensions for live pointer commands', () => {
 		},
 	)
 
+	// 1632 by 458 sent with a long edge of 1024.
+	const liveEncoding = {
+		active: true,
+		scaleResolutionDownBy: 1.59375,
+		maxFramerate: 60,
+		maxBitrate: 1_177_078,
+	}
+
 	it.each([
-		[undefined, 5],
-		[30, 5],
-		[2, 2],
+		['no limit', {}, {}],
+		['higher limits', { maxFramerate: 120, maxBitrate: 9_000_000 }, {}],
+		[
+			'lower limits',
+			{ maxFramerate: 2, maxBitrate: 600_000 },
+			{ maxFramerate: 2, maxBitrate: 600_000 },
+		],
 	])(
-		'caps the live display encoder with existing limit %s without scaling',
-		async (limit, expected) => {
-			const { peer, connect, options, sender, settings, encodings } = display()
+		'sends the live display near 1024 up to 60 a second, never loosening %s',
+		async (_name, negotiated, kept) => {
+			const { peer, connect, options, sender, encodings } = display()
 			Object.assign(options, { screenFlow: vi.fn() })
-			sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
-			if (limit !== undefined) Object.assign(encodings[0], { maxFramerate: limit })
+			sender.getStats.mockResolvedValue(
+				picture({ framesSent: 2, frameWidth: 1024, frameHeight: 287 }),
+			)
+			Object.assign(encodings[0], negotiated)
 			await peer.start()
 			connect()
 			expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith({
 				transactionId: 'local',
 				degradationPreference: 'maintain-resolution',
-				encodings: [{ active: true, scaleResolutionDownBy: 1, maxFramerate: expected }],
+				encodings: [{ ...liveEncoding, ...kept }],
 			})
-			expect(peer.pictureSize()).toEqual(settings)
+			// The host measures on the size that is sent.
+			expect(peer.pictureSize()).toEqual({ width: 1024, height: 287 })
 			peer.close()
 		},
 	)
@@ -1390,10 +1459,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		expect(sender.setParameters).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(1)
 		expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith(
-			{
-				transactionId: 'local',
-				encodings: [{ active: true, scaleResolutionDownBy: 1, maxFramerate: 5 }],
-			},
+			{ transactionId: 'local', encodings: [liveEncoding] },
 			{ encodingOptions: [{ keyFrame: true }] },
 		)
 		counts.sent++
@@ -1679,9 +1745,12 @@ describe('local picture dimensions for live pointer commands', () => {
 			expect(peer.pictureSize(before)).toBeUndefined()
 			expect(peer.pictureSize(baseline)).toBeUndefined()
 			expect(peer.pictureSize(packet(Date.now() + 1))).toBeUndefined()
-			expect(
-				peer.pictureSize({ type: 'computer.commands', updates: [{ op: 'ready' }] }),
-			).toBeUndefined()
+			// One that names no picture is left to the host, which is told since when the picture
+			// counts again.
+			expect(peer.pictureSize({ type: 'computer.commands', updates: [{ op: 'ready' }] })).toEqual(
+				settings,
+			)
+			expect(peer.pictureSince).toBeGreaterThan(Date.parse('2000-01-01'))
 			expect(
 				peer.pictureSize({
 					type: 'computer.commands',
@@ -1695,9 +1764,12 @@ describe('local picture dimensions for live pointer commands', () => {
 					updates: [{ op: 'delta', field: 'text', append: 'a' }],
 				}),
 			).toEqual(settings)
+			// A command keeps its picture however long it takes, and one from before the gap never
+			// gets one back.
 			const recovered = packet()
 			await vi.advanceTimersByTimeAsync(5000)
-			expect(peer.pictureSize(recovered)).toBeUndefined()
+			expect(peer.pictureSize(recovered)).toEqual(settings)
+			expect(peer.pictureSize(before)).toBeUndefined()
 			expect(peer.pictureSize(packet())).toEqual(settings)
 			expect(mic).toHaveBeenCalledOnce()
 			expect(sender.replaceTrack).toHaveBeenCalledOnce()
@@ -1904,38 +1976,54 @@ describe('local picture dimensions for live pointer commands', () => {
 		peer.close()
 	})
 
-	it.each([
-		'missing',
-		'inactive',
-		'downscaled',
-		'source changed',
-		'counter reset',
-		'rescaled',
-		'stalled',
-	])('retires coordinates on a %s sender report, leaving speech alone', async (reason) => {
-		const { peer, connect, sender, settings, options } = display()
-		await peer.start()
-		connect()
-		expect(peer.pictureSize()).toEqual(settings)
-		if (reason === 'missing') sender.getStats.mockResolvedValueOnce(new Map())
-		if (reason === 'inactive') sender.getStats.mockResolvedValueOnce(picture({ active: false }))
-		if (reason === 'downscaled')
-			sender.getStats.mockResolvedValueOnce(picture({ frameWidth: 1280 }))
-		if (reason === 'source changed')
-			sender.getStats.mockResolvedValueOnce(picture({ mediaSourceId: 'new' }))
-		if (reason === 'counter reset')
-			sender.getStats.mockResolvedValueOnce(picture({ framesSent: 0 }))
-		if (reason === 'rescaled')
-			sender.getStats.mockResolvedValueOnce(picture({ qualityLimitationResolutionChanges: 1 }))
-		if (reason === 'stalled')
-			sender.getStats.mockReturnValueOnce(deferred<ReturnType<typeof picture>>().promise)
-		await vi.advanceTimersByTimeAsync(750)
-		expect(peer.pictureSize()).toBeUndefined()
-		expect(sender.getStats).toHaveBeenCalledTimes(2)
-		expect(options.failed).not.toHaveBeenCalled()
-		expect(vi.getTimerCount()).toBe(0)
-		peer.close()
-	})
+	it.each(['missing', 'inactive', 'counter reset'])(
+		'holds coordinates back on a %s sender report until a later frame shows the picture again',
+		async (reason) => {
+			const { peer, connect, sender, settings, options } = display()
+			await peer.start()
+			connect()
+			sender.getStats.mockResolvedValueOnce(
+				reason === 'missing'
+					? new Map()
+					: picture(reason === 'inactive' ? { active: false } : { framesSent: 0 }),
+			)
+			await vi.advanceTimersByTimeAsync(250)
+			expect(peer.pictureSize()).toBeUndefined()
+			expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+			await vi.advanceTimersByTimeAsync(1000)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+			await vi.advanceTimersByTimeAsync(250)
+			expect(peer.pictureSize(packet())).toEqual(settings)
+			expect(options.failed).not.toHaveBeenCalled()
+			peer.close()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['downscaled', 'source changed', 'rescaled', 'stalled'])(
+		'retires coordinates on a %s sender report, leaving speech alone',
+		async (reason) => {
+			const { peer, connect, sender, settings, options } = display()
+			await peer.start()
+			connect()
+			expect(peer.pictureSize()).toEqual(settings)
+			if (reason === 'downscaled')
+				sender.getStats.mockResolvedValueOnce(picture({ frameWidth: 1280 }))
+			if (reason === 'source changed')
+				sender.getStats.mockResolvedValueOnce(picture({ mediaSourceId: 'new' }))
+			if (reason === 'rescaled')
+				sender.getStats.mockResolvedValueOnce(picture({ qualityLimitationResolutionChanges: 1 }))
+			if (reason === 'stalled')
+				sender.getStats.mockReturnValueOnce(deferred<ReturnType<typeof picture>>().promise)
+			await vi.advanceTimersByTimeAsync(750)
+			expect(peer.pictureSize()).toBeUndefined()
+			expect(sender.getStats).toHaveBeenCalledTimes(2)
+			expect(options.failed).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+			peer.close()
+		},
+	)
 })
 
 describe('microphone readiness on a shared display', () => {
@@ -1971,7 +2059,7 @@ describe('microphone readiness on a shared display', () => {
 		peer.close()
 	})
 
-	it.each(['cancel', 'mic ended', 'display ended', 'channel closed'])(
+	it.each(['cancel', 'display ended', 'channel closed'])(
 		'does not report a stale microphone mute after %s',
 		async (reason) => {
 			vi.useFakeTimers()
@@ -1983,7 +2071,6 @@ describe('microphone readiness on a shared display', () => {
 			mute?.()
 			expect(vi.getTimerCount()).toBe(1)
 			if (reason === 'cancel') peer.close()
-			if (reason === 'mic ended') track.onended?.()
 			if (reason === 'display ended') selected.onended?.()
 			if (reason === 'channel closed') channel.onclose?.()
 			mute?.()
@@ -2272,9 +2359,10 @@ describe('selected-screen sharing', () => {
 		expect(f.options.microphone).toHaveBeenCalledExactlyOnceWith(f.track)
 		f.peer.close()
 
+		// Voice without a screen reports its microphone too, for the level on the button.
 		const audio = setup()
 		await audio.peer.start()
-		expect(audio.options.microphone).not.toHaveBeenCalled()
+		expect(audio.options.microphone).toHaveBeenCalledExactlyOnceWith(audio.track)
 		audio.peer.close()
 	})
 
@@ -2584,12 +2672,14 @@ describe('selected-screen sharing', () => {
 			pending.resolve()
 			return allowed.promise
 		})
+		const released = deferred<void>()
+		track.stop.mockImplementationOnce(() => released.resolve())
 		const start = peer.start()
 		await pending.promise
 		selected.onended?.()
 		await expect(start).rejects.toThrow('Screen sharing ended')
 		allowed.resolve(stream)
-		await allowed.promise
+		await released.promise
 		expect(selected.stop).toHaveBeenCalledOnce()
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(sender.replaceTrack).not.toHaveBeenCalled()
@@ -2774,5 +2864,171 @@ describe('listening after a voice connection opens', () => {
 		pc.addTransceiver.mockReturnValue({ sender, currentDirection: 'recvonly' })
 		await expect(peer.start()).rejects.toThrow(/audio input/)
 		expect(mic).not.toHaveBeenCalled()
+	})
+})
+
+describe('a microphone that goes away', () => {
+	const replacementTrack = (f: ReturnType<typeof setup>) => {
+		const track = { ...f.track, muted: false, readyState: 'live', stop: vi.fn() }
+		return { track, stream: { getAudioTracks: () => [track], getTracks: () => [track] } }
+	}
+
+	it('is opened again on the same sender, and voice goes on', async () => {
+		vi.useFakeTimers()
+		const f = setup()
+		const microphoneAway = vi.fn()
+		Object.assign(f.options, { microphoneAway })
+		await f.peer.start()
+		const next = replacementTrack(f)
+		f.mic.mockResolvedValueOnce(next.stream)
+		f.track.readyState = 'ended'
+		f.track.onended?.()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(f.sender.replaceTrack).toHaveBeenLastCalledWith(next.track)
+		expect(f.track.stop).toHaveBeenCalledOnce()
+		expect(f.options.microphone).toHaveBeenLastCalledWith(next.track)
+		expect(microphoneAway.mock.calls).toEqual([[true], [false]])
+		expect(f.pc.close).not.toHaveBeenCalled()
+		expect(f.options.failed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		f.peer.close()
+		expect(next.track.stop).toHaveBeenCalledOnce()
+	})
+
+	it('ends voice after two seconds where none can be opened, also from a mute', async () => {
+		vi.useFakeTimers()
+		const f = setup(screenWith(screenTrack()))
+		await f.peer.start()
+		f.mic.mockRejectedValue(new Error('gone'))
+		f.track.muted = true
+		f.track.onmute?.()
+		f.track.readyState = 'ended'
+		f.track.onended?.()
+		await vi.advanceTimersByTimeAsync(1999)
+		expect(f.options.failed).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(f.options.failed).toHaveBeenCalledExactlyOnceWith('microphone-lost')
+		expect(f.pc.close).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+})
+
+describe('a live screen session', () => {
+	async function live() {
+		const f = setup(screenWith(screenTrack()))
+		Object.assign(f.pc, { connectionState: 'connected', signalingState: 'stable' })
+		await f.peer.start()
+		const receive = (event: unknown) => f.channel.onmessage?.({ data: JSON.stringify(event) })
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		return { ...f, receive }
+	}
+
+	it('sends nothing of a held microphone, then drops what the service has not used', async () => {
+		const f = await live()
+		const detached = deferred<void>()
+		f.sender.replaceTrack.mockReturnValueOnce(detached.promise)
+		const cleared = deferred<void>()
+		f.channel.send.mockImplementationOnce(() => cleared.resolve())
+		f.peer.hold(true, true)
+		expect(f.sender.replaceTrack).toHaveBeenLastCalledWith(null)
+		// Silent from now, before the sender has let go of it.
+		expect(f.track.enabled).toBe(false)
+		expect(f.channel.send).not.toHaveBeenCalled()
+		detached.resolve()
+		await cleared.promise
+		expect(f.track.enabled).toBe(true)
+		expect(sentOf(f.channel, 'audio_clear')).toHaveLength(1)
+		f.peer.hold(false)
+		expect(f.sender.replaceTrack).toHaveBeenLastCalledWith(f.track)
+		expect(f.options.failed).not.toHaveBeenCalled()
+		f.peer.close()
+	})
+
+	it('sends typed words as they are, and hands back only those the service never took', async () => {
+		const f = await live()
+		f.receive({ type: 'computer.commands', updates: [{ op: 'begin', command_id: 'under-way' }] })
+		const words = (eventId: string, text: string) => ({ sessionId: 'peer', eventId, text })
+		expect(f.peer.type({ ...words('old', 'x'), sessionId: 'previous' })).toBe(false)
+		expect(f.peer.type(words('a', 'open notes'))).toBe(true)
+		expect(f.peer.type(words('b', 'then the calendar'))).toBe(true)
+		expect(sentOf(f.channel, 'input.text.append')[0]).toEqual({
+			type: 'input.text.append',
+			event_id: 'a',
+			source: 'typed',
+			text: 'open notes',
+		})
+		f.receive({ type: 'input.accepted', client_event_id: 'a' })
+		expect(f.peer.unconfirmed()).toBe('then the calendar')
+		expect(f.peer.unconfirmed()).toBe('')
+		f.peer.close()
+	})
+
+	it('answers a tool call of the service as not run', async () => {
+		const f = await live()
+		f.options.event.mockClear()
+		f.receive({ type: 'tool.call', call_id: 'call_1' })
+		expect(sentOf(f.channel, 'tool.result.submit')).toEqual([
+			expect.objectContaining({ call_id: 'call_1', status: 'failed' }),
+		])
+		expect(f.options.event).not.toHaveBeenCalled()
+		f.peer.close()
+	})
+
+	it('says a closer look succeeded only once the service has the sharper picture', async () => {
+		vi.useFakeTimers()
+		const selected = Object.assign(screenTrack(), {
+			getSettings: () => ({ width: 2720, height: 766 }),
+		})
+		const f = setup(screenWith(selected))
+		Object.assign(f.video.sender, { track: selected })
+		let scale = 2
+		f.video.sender.getParameters.mockImplementation(() => ({
+			transactionId: 'detail',
+			encodings: [{ scaleResolutionDownBy: scale }],
+		}))
+		f.video.sender.setParameters.mockImplementation(async (parameters) => {
+			scale = (parameters as RTCRtpSendParameters).encodings[0].scaleResolutionDownBy ?? 1
+		})
+		f.video.sender.getStats.mockResolvedValue(picture({ frameWidth: 2720, frameHeight: 766 }))
+		await f.peer.start()
+		const receive = (event: unknown) => f.channel.onmessage?.({ data: JSON.stringify(event) })
+		const ntp = () => Date.now() + 2_208_988_800_000
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		f.peer.inspect({ sessionId: 'peer', commandId: 'look', captureNtp: ntp() })
+		await vi.advanceTimersByTimeAsync(100)
+		expect(scale).toBe(1)
+		expect(f.channel.send).not.toHaveBeenCalled()
+		receive({ type: 'telemetry.frame', input_video_capture_ntp_ms: ntp() })
+		expect(results(f.channel).map((sent) => sent.results)).toEqual([
+			[{ command_id: 'look', status: 'succeeded' }],
+		])
+		f.peer.close()
+	})
+
+	it.each([
+		['the channel closing', undefined, true],
+		['a session that expired', 'expired', true],
+		['a session the service closed for its own reason', 'policy', false],
+	] as const)('tells whether a new session may follow %s', async (_name, reason, recoverable) => {
+		const f = await live()
+		if (reason) f.receive({ type: 'session.closed', reason })
+		f.channel.onclose?.()
+		expect(f.options.failed).toHaveBeenCalledOnce()
+		expect(f.peer.recoverable).toBe(recoverable)
+	})
+})
+
+describe('a refusal of subscription voice without a screen', () => {
+	it.each([
+		['forbidden', false],
+		['rate_limit_exceeded', true],
+	] as const)('is no lost connection: %s', async (code, allowance) => {
+		const f = setup()
+		await f.peer.start()
+		f.channel.onmessage?.({ data: JSON.stringify({ type: 'error', error: { code } }) })
+		expect(f.options.failed).toHaveBeenCalledOnce()
+		expect(f.peer.recoverable).toBe(false)
+		expect(f.peer.allowance !== undefined).toBe(allowance)
+		expect(f.pc.close).toHaveBeenCalledOnce()
 	})
 })

@@ -6,7 +6,11 @@ import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 
 const mocked = vi.hoisted(() => ({ spawn: vi.fn(), findProgram: vi.fn() }))
-vi.mock('node:child_process', () => ({ spawn: mocked.spawn }))
+// The engine package reads other exports of the module when it loads; only spawn is stood in for.
+vi.mock('node:child_process', async (importOriginal) => ({
+	...(await importOriginal<typeof import('node:child_process')>()),
+	spawn: mocked.spawn,
+}))
 vi.mock('./terminal-env.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('./terminal-env.js')>()),
 	findProgram: mocked.findProgram,
@@ -224,9 +228,48 @@ describe('PlanVoiceServer', () => {
 		})
 		await expect(started).resolves.toBe(answer)
 		child.receive(event)
-		expect(host.failed).toHaveBeenCalledExactlyOnceWith(message)
+		// The service ended it: no successor takes over.
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith(message, false)
 		expect(host.event).not.toHaveBeenCalled()
 		expect(existsSync(child.cwd)).toBe(false)
+	})
+
+	it('reports a connection whose process went as lost, so that a successor may take over', async () => {
+		const { child, host, server } = fixture()
+		const started = server.start(offer)
+		await checkAccount(child, { type: 'chatgpt', planType: 'plus' })
+		child.respond('thread/start', { thread: { id: 'own-thread' } })
+		await Promise.resolve()
+		child.respond('thread/realtime/start', {})
+		child.receive({
+			method: 'thread/realtime/sdp',
+			params: { threadId: 'own-thread', sdp: answer },
+		})
+		await started
+		child.emit('close')
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith(messages.planTransport, true)
+	})
+
+	it.each([
+		['another sign-in', { email: 'b@example.invalid' }, messages.planSwitched],
+		['a sign-in that cannot be told', {}, messages.planUnidentified],
+	])('hands nothing said before to %s', async (_, identity, message) => {
+		const first = fixture()
+		const opened = first.server.start(offer)
+		const account = { type: 'chatgpt', planType: 'plus', email: 'a@example.invalid' }
+		await checkAccount(first.child, account)
+		const from = first.server.identity
+		expect(from).toEqual(expect.any(String))
+		first.server.close()
+		await expect(opened).rejects.toThrow()
+
+		const { child, server } = fixture()
+		const started = server.start(offer, undefined, ['said before'], from)
+		const refused = expect(started).rejects.toThrow(message)
+		await checkAccount(child, { type: 'chatgpt', planType: 'plus', ...identity })
+		await refused
+		expect(child.messages.some((entry) => entry.method === 'thread/start')).toBe(false)
+		expect(JSON.stringify(child.messages)).not.toContain('said before')
 	})
 
 	it('replies only to a same-thread final assistant transcript when enabled', async () => {
@@ -305,7 +348,7 @@ describe('PlanVoiceServer', () => {
 			method: 'thread/realtime/transcript/done',
 			params: { threadId: 'own-thread', role: 'assistant', text: 'x'.repeat(4001) },
 		})
-		expect(host.failed).toHaveBeenCalledExactlyOnceWith(messages.limit)
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith(messages.limit, false)
 		expect(host.reply).not.toHaveBeenCalled()
 		expect(existsSync(child.cwd)).toBe(false)
 	})
@@ -361,7 +404,7 @@ it.each(['interrupted', 'completed', 'timeout'])(
 			})
 			expect(child.kill).not.toHaveBeenCalled()
 		} else {
-			expect(host.failed).toHaveBeenCalledWith(messages.planHandoff)
+			expect(host.failed).toHaveBeenCalledWith(messages.planHandoff, false)
 			expect(host.event).not.toHaveBeenCalled()
 		}
 		server.close()

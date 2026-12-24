@@ -2054,6 +2054,7 @@ export class ControlBar {
 			hover: (at) => {
 				if (!direct || !visible() || p.shared !== shared || this.options.fullAccess?.() !== true)
 					return
+				if (!p.sharedTaskTarget?.current()) return
 				const control = display.controlPoint(at)
 				const shown = control && display.pointerPoint(control)
 				if (!shown) return

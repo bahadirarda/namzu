@@ -197,12 +197,26 @@ describe('the startup choice before the settings are known', () => {
 describe('a search landing', () => {
 	it('skips the optional help button when locating the control', () => {
 		const querySelector = vi.fn()
-		vi.stubGlobal('document', { getElementById: () => ({ querySelector }) })
+		vi.stubGlobal('document', { getElementById: () => ({ querySelector, closest: () => null }) })
 		try {
 			domLanding().rowFor('theme')?.firstControl()
 			expect(querySelector).toHaveBeenCalledWith(
 				expect.stringContaining('button:not(:disabled, .settings-row-help)'),
 			)
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
+	// .changeset/desktop-settings-show-what-acts.md: search still opens a row folded under Advanced.
+	it('opens the Advanced fold a row is under before landing on it', () => {
+		const fold = { open: false }
+		const closest = vi.fn(() => fold)
+		vi.stubGlobal('document', { getElementById: () => ({ closest, querySelector: vi.fn() }) })
+		try {
+			domLanding().rowFor('cfg-compaction-strategy')
+			expect(closest).toHaveBeenCalledWith('details.settings-advanced')
+			expect(fold.open).toBe(true)
 		} finally {
 			vi.unstubAllGlobals()
 		}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { readPermissionCalls } from '../shared/permission-protocol.js'
 import type { PermissionView } from '../shared/protocol.js'
 import { ComputerGrants } from './computer-grants.js'
 
@@ -76,6 +77,28 @@ describe('computer grants', () => {
 		expect(held.decide([batch])).toEqual({ kind: 'ask-app', apps: ['Edge'] })
 		held.grant(['Edge'])
 		expect(held.decide([batch])).toEqual({ kind: 'allow' })
+	})
+
+	it.each([
+		['a name that cannot be read', ['Notepad', 'Edge', 7]],
+		['more names than one yes covers', Array.from({ length: 9 }, (_, index) => `App ${index}`)],
+	])('asks about a list that is not all of it, though each name is allowed: %s', (_, apps) => {
+		const names = apps.filter((app) => typeof app === 'string')
+		const listed = (list: readonly unknown[]) =>
+			readPermissionCalls([
+				{
+					id: 'c1',
+					name: 'computer_use',
+					input: { type: 'mouse_click', at: { x: 1, y: 1 } },
+					isDestructive: true,
+					computer: { app: names[0], apps: list },
+				},
+			])
+		const held = grants()
+		held.grant(names)
+		expect(held.decide(listed(apps))).toEqual({ kind: 'ask' })
+		// The same applications, all of them read, are covered.
+		expect(held.decide(listed(names.slice(0, 2)))).toEqual({ kind: 'allow' })
 	})
 
 	it('keeps the ordinary card for what the agent asks about every time', () => {

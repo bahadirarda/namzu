@@ -13,8 +13,14 @@ describe('offline hold', () => {
 	})
 	it('releases the held message when the network is back and its draft is open', () => {
 		expect(releaseHeld({ online: true, held: 'a', draftOwner: 'a' })).toBe('send')
-		expect(releaseHeld({ online: true, held: 'a', draftOwner: 'b' })).toBe('wait')
+		// Another conversation in front: the hold is dropped, nothing goes out later or elsewhere.
+		expect(releaseHeld({ online: true, held: 'a', draftOwner: 'b' })).toBe('drop')
+		expect(releaseHeld({ online: false, held: 'a', draftOwner: 'b' })).toBe('drop')
 		expect(releaseHeld({ online: false, held: 'a', draftOwner: 'a' })).toBe('wait')
 		expect(releaseHeld({ online: true, held: undefined, draftOwner: 'a' })).toBe('none')
+	})
+	it('sends nothing once what the message would take with it has changed', () => {
+		for (const online of [true, false])
+			expect(releaseHeld({ online, held: 'a', draftOwner: 'a', changed: true })).toBe('drop')
 	})
 })

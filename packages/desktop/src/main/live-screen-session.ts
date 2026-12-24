@@ -193,7 +193,7 @@ export class LiveScreenSession {
 	private cancelled = false
 	private idleWaiters: (() => void)[] = []
 	/** The commands of the last task that ended with no result, for an Escape read a moment later. */
-	private ended?: { readonly at: number; readonly commandIds: ReadonlySet<string> }
+	private ended?: { readonly at: number; readonly commandIds: Set<string> }
 	private sessionId = ''
 
 	constructor(private readonly host: LiveHost) {}
@@ -395,12 +395,12 @@ export class LiveScreenSession {
 				: outcome === 'refused'
 					? 'failed'
 					: undefined
-		if (click && status && this.host.sameTarget()) this.host.clickResult?.({ ...click, status })
+		if (click && status && this.host.sameTarget()) this.tell({ ...click, status })
 		// Held back for the person's own input: nothing went out, and the picture it was aimed on is old.
 		const outdated = outcome === 'outdated'
 		if (outdated) {
 			if (click && this.host.sameTarget())
-				this.host.clickResult?.({ ...click, status: 'skipped', code: 'stale_context' })
+				this.tell({ ...click, status: 'skipped', code: 'stale_context' })
 			if (command) this.never(command)
 			if (path?.command) {
 				this.never(path.command)
@@ -415,7 +415,7 @@ export class LiveScreenSession {
 		// What may have run only in part is an interruption, which is not sent again unasked.
 		if (click && !status && !outdated) {
 			if (outcome !== 'activated') this.cut(click)
-			else if (this.host.sameTarget()) this.host.clickResult?.({ ...click, status: 'succeeded' })
+			else if (this.host.sameTarget()) this.tell({ ...click, status: 'succeeded' })
 		}
 		if (path?.first && outcome === 'refused' && path.command) {
 			this.answer(path.command, 'failed')
@@ -478,9 +478,10 @@ export class LiveScreenSession {
 					((outcome === 'refused' && next.asked.turn !== asked.turn) ||
 						(outcome === 'outdated' && next.asked.begunAt > (this.host.personAt?.() ?? 0)) ||
 						(outcome === 'activated' && !path && !located)))
-			// It never ran: what was planned on it having run, as words for a field it was to click, is
-			// not sent.
+			// It never ran: each of its commands is answered so, and what was planned on it having run,
+			// as words for a field it was to click, is not sent.
 			const abandon = () => {
+				this.withdraw(next)
 				this.host.missed?.(next.asked.at)
 				this.host.dropped?.(next.task)
 				this.host.expired()
@@ -493,26 +494,17 @@ export class LiveScreenSession {
 				if (next.command) this.cut(next.command)
 				return this.host.expired()
 			}
-			// The queued press depended on one that did not happen. It was never sent.
-			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
 			// It was asked for on its own: where it cannot go on, the person is told, not only the model.
-			if (next.replace ? outcome !== 'cancelled' : !goesOn) {
-				if (next.command) this.never(next.command)
-				return abandon()
-			}
+			if (next.replace ? outcome !== 'cancelled' : !goesOn) return abandon()
 			// Only what points at the screen grows old while the task before it runs. A request that points
 			// at nothing keeps its place however long that takes; its deadline only lets a newer one in.
-			if (next.point && (performance.now() >= next.deadline || !selectionCurrent(next.point))) {
-				this.withdraw(next)
+			if (next.point && (performance.now() >= next.deadline || !selectionCurrent(next.point)))
 				return abandon()
-			}
 			if (
 				(next.named && !this.host.navigation) ||
 				!this.submit(next.task, false, next.point, next.command, next.asked)
-			) {
-				if (next.command) this.never(next.command)
+			)
 				abandon()
-			}
 		})
 	}
 
@@ -545,14 +537,20 @@ export class LiveScreenSession {
 		if (command.inputSent) return this.cut(command)
 		if (this.closed || !this.host.sameTarget()) return
 		const { sessionId, commandId } = command
-		this.host.clickResult?.({ sessionId, commandId, status: 'skipped', code: 'stale_context' })
+		this.tell({ sessionId, commandId, status: 'skipped', code: 'stale_context' })
 	}
 
 	/** Stopped, or ended with no result: it may have run in part, so it is answered as interrupted,
 	 * which the model does not send again unless asked. */
 	private cut({ sessionId, commandId }: TextCommand) {
 		if (this.closed || !this.host.sameTarget()) return
-		this.host.clickResult?.({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
+		this.tell({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
+	}
+
+	/** A command answered here is not answered again by an Escape read a moment later. */
+	private tell(result: ScreenClickResult) {
+		this.ended?.commandIds.delete(result.commandId)
+		this.host.clickResult?.(result)
 	}
 
 	/** One result for the text command, only while the same screen is shared. A refused step is
@@ -562,7 +560,7 @@ export class LiveScreenSession {
 	private answer(command: TextCommand, status: 'succeeded' | 'failed') {
 		if (this.closed || !this.host.sameTarget()) return
 		if (status === 'failed' && command.inputSent) return this.cut(command)
-		this.host.clickResult?.({
+		this.tell({
 			sessionId: command.sessionId,
 			commandId: command.commandId,
 			status,
@@ -583,7 +581,7 @@ export class LiveScreenSession {
 			this.host.reviewing()
 		)
 			return
-		this.host.clickResult?.({
+		this.tell({
 			sessionId: point.screenId,
 			commandId: point.clickId,
 			status: 'skipped',

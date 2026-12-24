@@ -54,6 +54,41 @@ function pendingCommand(thread = started()): ThreadState {
 	})
 }
 
+/** What a screen reader is told: the words of every polite live region that has any. */
+const announced = (html: string) =>
+	[...html.matchAll(/<output\b[^>]*aria-live="polite"[^>]*>([\s\S]*?)<\/output>/g)]
+		.map(
+			([, body = '']) =>
+				/class="transcript-visually-hidden">([^<]*)</.exec(body)?.[1] ?? plain(body),
+		)
+		.filter(Boolean)
+
+/** Without the heading a screen reader meets at each message, which repeats its first words. */
+const seen = (html: string) => html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+
+/** Whether each work line is open. An action's own row has a disclosure of its own. */
+const lineOpen = (html: string) =>
+	[...html.matchAll(/<button\b[^>]*class="activity-trigger"[^>]*>/g)].map(
+		([button]) => /aria-expanded="(\w+)"/.exec(button)?.[1],
+	)
+
+function ranCommand(thread: ThreadState, id: string): ThreadState {
+	const pending = update(thread, {
+		kind: 'tool_call',
+		toolCallId: id,
+		title: 'bash',
+		status: 'pending',
+		view: { kind: 'terminal', command: 'ls', output: '' },
+	})
+	return update(pending, {
+		kind: 'tool_call',
+		toolCallId: id,
+		title: 'bash',
+		status: 'completed',
+		view: { kind: 'terminal', command: 'ls', output: 'a' },
+	})
+}
+
 beforeEach(() => {
 	vi.spyOn(Date, 'now').mockReturnValue(100000)
 })
@@ -220,7 +255,7 @@ describe('single live transcript status', () => {
 			prompt: 'Steer now',
 			status: 'delivered',
 		})
-		const html = render(thread)
+		const html = seen(render(thread))
 		const prior = html.indexOf('Prior commentary')
 		const action = html.indexOf('data-tool-call-id="check"')
 		const steering = html.indexOf('Steer now')
@@ -233,36 +268,38 @@ describe('single live transcript status', () => {
 		expect(html.match(/data-transcript-turn="1"/g)).toHaveLength(1)
 	})
 	it('assigns one timed header to the latest work segment after live steering', () => {
-		let thread = update(started(), {
-			kind: 'agent_message_chunk',
-			text: 'First check',
-			phase: 'commentary',
-			messageId: 'first',
-		})
-		thread = applyEvent(thread, {
-			kind: 'live-input',
-			sessionId: 'session',
-			inputId: 'steer',
-			prompt: 'Check again',
-			status: 'unknown',
-		})
-		thread = applyEvent(thread, {
-			kind: 'live-input',
-			sessionId: 'session',
-			inputId: 'steer',
-			prompt: 'Check again',
-			status: 'delivered',
-		})
-		thread = update(thread, {
-			kind: 'agent_message_chunk',
-			text: 'Second check',
-			phase: 'commentary',
-			messageId: 'second',
-		})
-		const live = render(thread)
-		expect(phaseLabels(live)).toEqual(['Earlier work', 'Working', 'Working'])
+		let thread = ranCommand(
+			update(started(), {
+				kind: 'agent_message_chunk',
+				text: 'First check',
+				phase: 'commentary',
+				messageId: 'first',
+			}),
+			'one',
+		)
+		for (const status of ['unknown', 'delivered'] as const)
+			thread = applyEvent(thread, {
+				kind: 'live-input',
+				sessionId: 'session',
+				inputId: 'steer',
+				prompt: 'Check again',
+				status,
+			})
+		thread = pendingCommand(
+			update(thread, {
+				kind: 'agent_message_chunk',
+				text: 'Second check',
+				phase: 'commentary',
+				messageId: 'second',
+			}),
+		)
+		const live = seen(render(thread))
+		// The earlier run says what it did; only the newest carries the step and the clock.
+		expect(phaseLabels(live)).toEqual(['Ran a command', 'Running a command', 'Running a command'])
 		expect(live.match(/class="turn-activity-elapsed"/g)).toHaveLength(1)
-		expect(live).toContain('aria-label="Working for 47s"')
+		expect(live).toContain('aria-label="Running a command for 47s"')
+		for (const note of ['First check', 'Check again', 'Second check'])
+			expect(live.split(note), note).toHaveLength(2)
 		expect(live.indexOf('First check')).toBeLessThan(live.indexOf('Check again'))
 		expect(live.indexOf('Check again')).toBeLessThan(live.indexOf('Second check'))
 		thread = update(thread, { kind: 'turn_ended', stopReason: 'end_turn' }, 100000)
@@ -272,15 +309,15 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(phaseLabels(render(thread))).toEqual(['Earlier work', 'Worked for 47s'])
+		expect(phaseLabels(render(thread))).toEqual(['Ran a command', 'Ran a command'])
 	})
 	it('keeps one timed line with the step in the kernel\u2019s words while a tool runs', () => {
 		const thread = pendingCommand()
 		const before = structuredClone(thread)
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Running a command', 'Working'])
-		// The running row is the live element, so nothing is announced.
-		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
+		// The line's words are hidden from a screen reader, so the row under it says them, out of sight.
+		expect(phaseLabels(html)).toEqual(['Running a command', 'Running a command'])
+		expect(announced(html)).toEqual(['Running a command'])
 		expect(html).toContain('aria-label="Running a command for 47s"')
 		// The work is behind the line, not open under it.
 		expect(html).toContain('aria-expanded="false"')
@@ -292,7 +329,7 @@ describe('single live transcript status', () => {
 		expect(thread).toEqual(before)
 	})
 
-	it('keeps a failed action in view while the line is running, and nothing else open', () => {
+	it('says a failed action on the closed line, opens nothing for it, and announces it', () => {
 		const failed = update(pendingCommand(), {
 			kind: 'tool_call',
 			toolCallId: 'command',
@@ -300,12 +337,16 @@ describe('single live transcript status', () => {
 			status: 'failed',
 			view: { kind: 'terminal', command: 'pwd', output: 'no such directory' },
 		})
-		expect(render(failed)).toContain('aria-expanded="true"')
-		// While it runs and nothing has gone wrong, the work stays behind the line.
-		expect(render(pendingCommand())).toContain('aria-expanded="false"')
+		const html = render(failed)
+		expect(lineOpen(html)).toEqual(['false'])
+		expect(html).not.toContain('aria-expanded="true"')
+		expect(html).toContain('aria-label="Working for 47s. 1 command failed"')
+		expect(announced(html)).toEqual(['Working', '1 command failed'])
+		// Nothing has gone wrong yet: nothing says so.
+		expect(render(pendingCommand())).not.toContain('command failed')
 	})
 
-	it('puts the stage in the one line and keeps the narration behind it', () => {
+	it('says Thinking on the line, never the headline, and keeps the thought behind it', () => {
 		let thread = update(started(), {
 			kind: 'agent_message_chunk',
 			text: 'Inspecting the workspace',
@@ -317,18 +358,21 @@ describe('single live transcript status', () => {
 			text: '**Comparing the public results**\n\nThe rows differ.',
 			blockId: 'thought',
 		})
-		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Comparing the public results', 'Thinking'])
-		// The headline is the line's own words; its row stands down and there is no second line.
-		expect(html.match(/Comparing the public results/g)).toHaveLength(2) // aria-label + visible text
-		expect(html).not.toContain('stage-line')
-		expect(html).not.toContain('data-reasoning-id')
-		expect(html).not.toContain('The rows differ.')
-		expect(html).toContain('aria-label="Comparing the public results for 47s"')
+		const html = seen(render(thread))
+		expect(phaseLabels(html)).toEqual(['Thinking', 'Thinking'])
+		expect(announced(html)).toEqual(['Thinking'])
+		expect(html).toContain('aria-label="Thinking for 47s"')
+		expect(lineOpen(html)).toEqual(['false'])
+		// What the model wrote is in view; the thought keeps its own row, inside the fold.
+		const panel = html.indexOf('data-slot="collapsible-panel"')
+		expect(html.split('Inspecting the workspace')).toHaveLength(2)
+		expect(html.indexOf('Inspecting the workspace')).toBeLessThan(panel)
+		expect(html.indexOf('Comparing the public results')).toBeGreaterThan(panel)
+		expect(html.match(/Comparing the public results/g)).toHaveLength(1)
+		expect(html.indexOf('The rows differ.')).toBeGreaterThan(panel)
 		expect(html).toContain('data-transcript-phase="thinking"')
-		expect(html).toContain('working  transcript-status-only')
+		expect(html).toContain('working transcript-status-only')
 		expect(html).not.toContain('class="working-elapsed"')
-		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
 	})
 
 	it('draws the reasoning row in place once something newer arrives, with no status line', () => {
@@ -345,20 +389,20 @@ describe('single live transcript status', () => {
 		expect(html.match(/Planning the change/g)).toHaveLength(1)
 	})
 
-	it('shows the narration being written once, shimmering, and no status line beside it', () => {
+	it('shows the narration being written once, marked as streaming, and no status line beside it', () => {
 		const thread = update(started(), {
 			kind: 'agent_message_chunk',
 			text: 'I will read the notes, then update the styles.',
 			phase: 'commentary',
 			messageId: 'commentary',
 		})
-		const html = render(thread)
+		const html = seen(render(thread))
 		expect(html.match(/I will read the notes, then update the styles\./g)).toHaveLength(1)
 		expect(html).toContain('data-streaming=""')
 		expect(html).not.toContain('stage-line')
 	})
 
-	it('says Thinking in a gap after an action finished, announced once', () => {
+	it('says Working in a gap after an action finished, announced once', () => {
 		const thread = update(pendingCommand(), {
 			kind: 'tool_call',
 			toolCallId: 'command',
@@ -367,22 +411,29 @@ describe('single live transcript status', () => {
 			view: { kind: 'terminal', command: 'pwd', output: '/work' },
 		})
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Thinking', 'Working'])
+		expect(phaseLabels(html)).toEqual(['Working', 'Working'])
 		expect(html).not.toContain('stage-line')
-		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
+		expect(announced(html)).toEqual(['Working'])
 		expect(html).not.toContain('data-streaming')
 	})
 
-	it('keeps motion off for reduced-motion readers', () => {
+	it('keeps motion off for reduced-motion readers, and never shimmers text being written', () => {
 		const css = readFileSync(new URL('./transcript-motion.css', import.meta.url), 'utf8')
-		// The formatter may break a long selector over lines, so find the rule by its words.
-		const start = css.search(
-			/@media \(prefers-reduced-motion: reduce\) \{\n\t:root:not\(\[data-motion="full"\]\)\s+\.normal-transcript\s+\.message\.commentary/,
-		)
-		expect(start).toBeGreaterThanOrEqual(0)
-		const reduced = css.slice(start)
-		expect(reduced.replace(/\s+/g, ' ')).toContain('[data-streaming] .message-text > :last-child')
-		expect(reduced.slice(0, reduced.indexOf('\n}\n') + 3)).toContain('animation: none')
+		expect(css).not.toContain('[data-streaming]')
+		const reduced = [
+			...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{\n[\s\S]*?\n\}\n/g),
+		]
+			.map(([rule]) => rule.replace(/\s+/g, ' '))
+			.join(' ')
+		const stopped = (selector: string, declaration: string) =>
+			expect(reduced).toMatch(
+				new RegExp(
+					`:root:not\\(\\[data-motion="full"\\]\\) \\.normal-transcript ${selector}[^{}]*\\{ ${declaration}`,
+				),
+			)
+		// Folds open at once and a message on its way stops breathing.
+		stopped('\\[data-slot="collapsible-panel"\\]', 'transition: none')
+		stopped('\\.message\\.user\\.sending > \\.message-bubble', 'animation: none')
 		// The working mark's dots stop too: they hold still.
 		const rhythm = readFileSync(new URL('./transcript-rhythm.css', import.meta.url), 'utf8')
 		const mark = rhythm.slice(
@@ -419,12 +470,12 @@ describe('single live transcript status', () => {
 		const html = render(thread)
 		// One amber line names what is waited on; the live region keeps the words for assistive technology.
 		expect(phaseLabels(html)).toEqual(['Waiting for you', 'Waiting for you'])
+		expect(announced(html)).toEqual(['Waiting for you'])
 		expect(html).toContain('class="working-mark live-mark" data-state="waiting"')
 		expect(html).toContain('data-transcript-phase="waiting"')
 		expect(html).not.toContain('stage-line')
 		expect(html).not.toContain('class="working-elapsed"')
 		expect(plain(html)).toContain('Running a command')
-		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
 	})
 
 	it('retains actual Thinking without an empty disclosure or invented public body for private reasoning', () => {
@@ -445,12 +496,15 @@ describe('single live transcript status', () => {
 	})
 
 	it('keeps the settled work disclosure collapsed before its final answer', () => {
-		let thread = update(started(), {
-			kind: 'agent_message_chunk',
-			text: 'Checking the evidence',
-			phase: 'commentary',
-			messageId: 'update',
-		})
+		let thread = ranCommand(
+			update(started(), {
+				kind: 'agent_message_chunk',
+				text: 'Checking the evidence',
+				phase: 'commentary',
+				messageId: 'update',
+			}),
+			'check',
+		)
 		thread = update(thread, {
 			kind: 'agent_message',
 			status: 'completed',
@@ -465,36 +519,52 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Worked for 47s'])
-		expect(html).toContain('aria-expanded="false"')
-		expect(html.indexOf('Checking the evidence')).toBeGreaterThan(
+		const html = seen(render(thread))
+		expect(phaseLabels(html)).toEqual(['Ran a command'])
+		expect(html).toContain('aria-label="Ran a command · 47s"')
+		expect(lineOpen(html)).toEqual(['false'])
+		// The note stays in view above the fold; only the steps are behind the line.
+		const fold = html.indexOf('data-slot="collapsible"')
+		expect(html.split('Checking the evidence')).toHaveLength(2)
+		expect(html.indexOf('Checking the evidence')).toBeLessThan(fold)
+		expect(html.indexOf('data-tool-call-id="check"')).toBeGreaterThan(
 			html.indexOf('data-slot="collapsible-panel"'),
 		)
 		expect(html.indexOf('Final answer is ready')).toBeGreaterThan(
-			html.indexOf('Checking the evidence'),
+			html.indexOf('data-tool-call-id="check"'),
 		)
 	})
-	it('restores only an explicit disclosure choice and preserves the live/settled defaults', () => {
-		const live = update(started(), {
+
+	it('draws no work line for a settled turn that took no step, only notes', () => {
+		let thread = update(started(), {
 			kind: 'agent_message_chunk',
-			text: 'Checking now',
+			text: 'Checking the evidence',
 			phase: 'commentary',
-			messageId: 'commentary',
+			messageId: 'update',
 		})
-		const key = workDisclosureKey(1, 'message-1')
+		thread = update(thread, { kind: 'turn_ended', stopReason: 'end_turn' }, 100000)
+		const html = seen(render(thread))
+		expect(html).toContain('Checking the evidence')
+		expect(html).not.toContain('turn-activity')
+	})
+
+	it('restores only an explicit disclosure choice and preserves the live/settled defaults', () => {
+		const live = pendingCommand()
+		const key = workDisclosureKey(1, 'tool-1:command')
 		expect(key).toBeDefined()
 		const draw = (thread: ThreadState, choice?: boolean) =>
-			renderToStaticMarkup(
-				createElement(Transcript, {
-					thread,
-					workDisclosures: choice === undefined ? {} : { [key!]: choice },
-					onWorkDisclosureChange: vi.fn(),
-				}),
+			lineOpen(
+				renderToStaticMarkup(
+					createElement(Transcript, {
+						thread,
+						workDisclosures: choice === undefined ? {} : { [key!]: choice },
+						onWorkDisclosureChange: vi.fn(),
+					}),
+				),
 			)
 		// The work waits behind the line while it runs; a choice the person made wins either way.
-		expect(draw(live)).toContain('aria-expanded="false"')
-		expect(draw(live, true)).toContain('aria-expanded="true"')
+		expect(draw(live)).toEqual(['false'])
+		expect(draw(live, true)).toEqual(['true'])
 		let settled = update(live, { kind: 'turn_ended', stopReason: 'end_turn' }, 100000)
 		settled = applyEvent(settled, {
 			kind: 'state',
@@ -502,8 +572,8 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		expect(draw(settled)).toContain('aria-expanded="false"')
-		expect(draw(settled, true)).toContain('aria-expanded="true"')
+		expect(draw(settled)).toEqual(['false'])
+		expect(draw(settled, true)).toEqual(['true'])
 	})
 
 	it('does not create details from an empty commentary event', () => {
@@ -532,10 +602,10 @@ describe('single live transcript status', () => {
 		})
 		thread = pendingCommand(thread)
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running a command', 'Working'])
+		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running a command', 'Running a command'])
 		expect(html).toContain('data-activity-turn="1"')
 		expect(html).toContain('data-activity-turn="2"')
-		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
+		expect(announced(html)).toEqual(['Running a command'])
 	})
 
 	it.each([
@@ -554,7 +624,7 @@ describe('single live transcript status', () => {
 		const html = render(thread)
 		expect(phaseLabels(html)).toEqual([label])
 		expect(html).not.toContain('Work details')
-		expect(html).not.toContain('aria-live="polite"')
+		expect(announced(html)).toEqual([])
 	})
 })
 

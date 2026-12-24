@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { applyEvent, emptyThread } from '../shared/projection.js'
 import { CONTINUE_STOPPED_PROMPT, stoppedWorkSummary, turnNotice } from './transcript-layout.js'
-import { livePhaseLabel } from './transcript-motion.js'
+import { liveIndicator, livePhaseLabel } from './transcript-motion.js'
 import { Transcript, redirectNotes } from './transcript.js'
 
 const started = () => {
@@ -126,17 +126,19 @@ describe('what a person said when they declined and asked for something else', (
 })
 
 describe('the live line before the first action', () => {
-	it('says Namzu is reading the message, then names the work once there is some', () => {
+	// One mark, a word and the time (.changeset entry "show one status"): a phrase only for a cause.
+	it('says Working and guesses no phase of its own, before the first action and after', () => {
 		const sent = applyEvent(
 			applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'Make a page' }),
 			{ kind: 'state', sessionId: 's', running: true, queued: [] },
 		)
-		expect(livePhaseLabel(sent)).toBe('Reading your message')
-		expect(
-			livePhaseLabel(
-				applyEvent(started(), { kind: 'state', sessionId: 's', running: true, queued: [] }),
-			),
-		).toBe('Working')
+		for (const thread of [
+			sent,
+			applyEvent(started(), { kind: 'state', sessionId: 's', running: true, queued: [] }),
+		]) {
+			expect(livePhaseLabel(thread)).toBeUndefined()
+			expect(liveIndicator(thread)).toMatchObject({ words: 'Working', clock: true })
+		}
 	})
 })
 

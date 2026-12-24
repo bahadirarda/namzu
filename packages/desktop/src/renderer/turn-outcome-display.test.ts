@@ -1,5 +1,5 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
-import { createElement } from 'react'
+import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreHistoryWork } from '../shared/history-work.js'
@@ -11,6 +11,28 @@ import { actionRunLabel } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { outcomeSpeaks, outcomeTone, visibleOutcome } from './turn-outcome-line.js'
+
+/** Set to draw what a closed row holds, as a click on it would. */
+const folds = vi.hoisted(() => ({ opened: false }))
+vi.mock('./ui/collapsible.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./ui/collapsible.js')>()
+	return {
+		...actual,
+		CollapsiblePanel: (props: ComponentProps<typeof actual.CollapsiblePanel>) =>
+			folds.opened
+				? createElement('div', {}, props.children)
+				: createElement(actual.CollapsiblePanel, props),
+	}
+})
+
+function opened(draw: () => string): string {
+	folds.opened = true
+	try {
+		return draw()
+	} finally {
+		folds.opened = false
+	}
+}
 
 /** What a finished turn says about itself: counts in the header, output and reasons on rows, one line under it. */
 
@@ -184,8 +206,20 @@ describe('one count of failures', () => {
 })
 
 describe('a failed command', () => {
-	it('shows the end of what it printed under its row, in the open group, with no click', () => {
-		const html = render(failingRun())
+	it('stays closed, and one click shows the end of what it printed under its row', () => {
+		const closed = render(failingRun())
+		expect(closed).toMatch(/class="tool-status">Failed</)
+		expect(closed).not.toContain('shell-cell')
+		expect(closed).not.toContain('# fail 1')
+		// The row has a button of its own that opens it: there, enabled and not yet pressed.
+		const row = closed.slice(closed.indexOf('data-tool-call-id="c1" data-tool-state="failed"'))
+		expect(row).toMatch(
+			/^[^<]*<button [^>]*aria-disabled="false" aria-expanded="false" data-slot="collapsible-trigger"/,
+		)
+
+		const html = opened(() => render(failingRun()))
+		// Under that row, not elsewhere in the turn.
+		expect(html.indexOf('shell-cell')).toBeGreaterThan(html.indexOf('data-tool-call-id="c1"'))
 		expect(html).toContain('shell-cell')
 		expect(html).toContain('# fail 1')
 		expect(html).toContain('not ok 7 - slugify')

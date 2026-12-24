@@ -61,6 +61,15 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		screenTaskNotch: false,
 		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceScreens: 'ask',
+		voiceHistoryRecall: false,
+		microphone: '',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -100,6 +109,30 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 	})
 })
 
+it('keeps what was remembered about live voice, and drops a value it cannot read', () => {
+	const kept = {
+		microphone: 'Desk microphone',
+		screenTaskVoiceSource: 'plan',
+		screenTaskVoiceShares: true,
+		screenTaskVoiceScreens: 'one',
+		screenTaskVoiceSounds: false,
+		voiceHistoryRecall: true,
+	} as const
+	expect(storedDesktopSettings(kept)).toMatchObject(kept)
+	expect(desktopSettingsPatch(kept)).toEqual(kept)
+	for (const bad of [
+		{ microphone: 3 },
+		{ screenTaskVoiceSource: 'cloud' },
+		{ screenTaskVoiceShares: 'yes' },
+		{ screenTaskVoiceScreens: 'two' },
+		{ voiceHistoryRecall: 1 },
+		{ controlStopShortcut: true },
+	]) {
+		expect(() => desktopSettingsPatch(bad), JSON.stringify(bad)).toThrow()
+		expect(storedDesktopSettings(bad), JSON.stringify(bad)).toEqual(DEFAULT_DESKTOP_SETTINGS)
+	}
+})
+
 it('documents the defaults the spec names', () => {
 	expect(DEFAULT_DESKTOP_SETTINGS).toEqual({
 		newConversationModel: null,
@@ -118,6 +151,15 @@ it('documents the defaults the spec names', () => {
 		screenTaskNotch: false,
 		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceScreens: 'ask',
+		voiceHistoryRecall: false,
+		microphone: '',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',

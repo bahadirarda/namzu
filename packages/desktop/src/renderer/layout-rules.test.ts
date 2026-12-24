@@ -105,7 +105,8 @@ describe('the composer menus', () => {
 		const copy = [...source.matchAll(/description: '([^']+)'/g)].map((m) => m[1] as string)
 		const short = [
 			'Asks before edits and commands.',
-			'Edits files; asks for commands.',
+			// Editing on its own deletes too, and says so (desktop-consent-search-and-changes.md).
+			'Edits and deletes files unasked.',
 			'Checks each step; asks if risky.',
 		]
 		for (const line of short) {

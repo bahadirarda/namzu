@@ -40,7 +40,6 @@ describe('reading a drawing command', () => {
 		{ type: 'computer.label', at: { x: 1, y: 2 }, text: 'A' },
 		{ type: 'computer.label', at: [1, 2], text: '  ' },
 		{ type: 'computer.label', at: [1, 2], text: 'x'.repeat(501) },
-		{ type: 'computer.label', at: [1, 2], text: 'A', onclick: 'x' },
 		{ type: 'computer.label', at: [1, 2], text: 'A', style: { color: 'url(#a)' } },
 		{ type: 'computer.label', at: [1, 2], text: 'A', style: { text_style: 'constructor' } },
 		{ type: 'computer.label', at: [1, 2], text: 'A', drawing_id: '"><script>' },
@@ -53,6 +52,13 @@ describe('reading a drawing command', () => {
 		{ type: 'computer.polyline', points: [[1, 2], [3]] },
 	])('refuses a drawing it cannot place or read (%#)', (command) => {
 		expect(parseNativeCommand(command)).toHaveProperty('invalid')
+	})
+
+	it('ignores a field it does not know, and never writes it', () => {
+		const out = svg({ type: 'computer.label', at: [1, 2], text: 'A', onclick: 'alert(1)' })
+		expect(out).toContain('A')
+		expect(out).not.toContain('onclick')
+		expect(out).not.toContain('alert')
 	})
 
 	it('leaves every other command alone and clears only on a plain clear', () => {
@@ -104,15 +110,16 @@ describe('placing a drawing', () => {
 		expect(out).not.toContain('\u0007')
 	})
 
-	it('wraps a long label and keeps all of it on the display', () => {
-		const out =
-			svg({ type: 'computer.label', at: [1590, 890], text: 'word '.repeat(60).trim() }) ?? ''
-		const rows = [...out.matchAll(/<tspan x="([\d.]+)" y="([\d.]+)">/gu)]
-		expect(rows.length).toBeGreaterThan(1)
-		for (const [, x, y] of rows) {
-			expect(Number(x)).toBeLessThan(display.width - 200)
-			expect(Number(y)).toBeLessThan(display.height)
-		}
+	it('never wraps or moves a long label, so nothing jumps while its words arrive', () => {
+		const rows = (text: string) => [
+			...(svg({ type: 'computer.label', at: [1590, 890], text }) ?? '').matchAll(
+				/<tspan x="([\d.]+)" y="([\d.]+)">/gu,
+			),
+		]
+		const short = rows('word')
+		const long = rows('word '.repeat(60).trim())
+		expect(long).toHaveLength(1)
+		expect(long[0]?.slice(1)).toEqual(short[0]?.slice(1))
 	})
 
 	it('keeps the lines of a label and its text style', () => {
@@ -123,7 +130,8 @@ describe('placing a drawing', () => {
 			style: { text_style: 'large_title', color: 'red' },
 		})
 		expect(out).toContain('font-size="26"')
-		expect(out).toContain('fill="#ff6a76"')
+		// A named colour follows the person's light or dark appearance.
+		expect(out).toContain('fill:light-dark(#ff3b30,#ff453a)')
 		expect(out?.match(/<tspan/gu)).toHaveLength(2)
 	})
 })

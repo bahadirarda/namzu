@@ -197,8 +197,17 @@ it('bounds live previews across owners and strips every copy of a retried image 
 	expect(draftRequest.calls[0]?.input).toMatchObject({
 		attachments: [{ type: 'image', mediaType: 'image/png', data: queuedBytes.toString('base64') }],
 	})
-	const queuedDelivery = permission()
+	const draftEnded = wait(
+		(event) => event.kind === 'state' && event.sessionId === first.id && !event.running,
+	)
 	owner.respondPermission(first.id, draftRequest.id, { outcome: 'approve' })
+	await draftEnded
+	// The stop held the queued message back: it goes only when the person runs it, files and all.
+	expect(
+		(await owner.openConversation(project.id, first.id)).thread?.queuedItems.map((row) => row.id),
+	).toEqual([queuedItem.id])
+	const queuedDelivery = permission()
+	await owner.resumeQueued(first.id)
 	const queuedRequest = await queuedDelivery
 	expect(queuedRequest.calls[0]?.input).toMatchObject({
 		attachments: [{ type: 'image', mediaType: 'image/png', data: queuedBytes.toString('base64') }],

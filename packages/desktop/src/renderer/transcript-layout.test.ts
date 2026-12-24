@@ -133,7 +133,9 @@ it('keeps a same-turn live input after prior work and before its following answe
 			),
 		})),
 	).toEqual([
-		{ user: ['Original request'], activity: ['Prior commentary', 'tool'], answer: [] },
+		// The note stays on screen as it was written; the action after it starts the next run.
+		{ user: ['Original request'], activity: [], answer: ['Prior commentary'] },
+		{ user: [], activity: ['tool'], answer: [] },
 		{ user: ['Steer now'], activity: [], answer: ['Following answer'] },
 	])
 	expect(thread.turn).toBe(1)

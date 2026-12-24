@@ -8,7 +8,7 @@
 	box-sizing: border-box;
 	width: 100%;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: var(--radius-control);
 	background: var(--sidebar);
 	color: var(--foreground);
 	font-size: var(--text-interface);

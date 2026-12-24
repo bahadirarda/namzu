@@ -24,7 +24,7 @@ async function projectWith(pr?: unknown) {
 it('hands on the pull request the host found, and nothing it cannot vouch for', async () => {
 	const good = { number: 607, url: 'https://github.com/o/r/pull/607', review: 'changes' }
 	const { owner, project } = await projectWith({ pr: good })
-	expect(await owner.projectPr(project.id)).toEqual(good)
+	expect(await owner.projectPr(project.id)).toEqual({ pr: good })
 	for (const bad of [
 		{ pr: null },
 		{ pr: { ...good, url: 'javascript:alert(1)' } },

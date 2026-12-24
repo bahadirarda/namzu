@@ -253,6 +253,10 @@ describe('connectors', () => {
 		expect(connectorRows(undefined, [{ name: 'x', kind: 'address' }])).toMatchObject([
 			{ name: 'x', type: 'Remote', source: 'Your own settings' },
 		])
-		expect(connectorRows({ servers: [] }, [{ name: 'x', kind: 'command' }])).toEqual([])
+		// A list that leaves one of yours out still shows it, as not used, so it can be changed
+		// or removed (.changeset/connectors-one-place-desktop.md).
+		expect(connectorRows({ servers: [] }, [{ name: 'x', kind: 'command' }])).toMatchObject([
+			{ name: 'x', status: { kind: 'unused' } },
+		])
 	})
 })

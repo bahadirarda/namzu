@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { LegacyAccessMirror, ProjectAccess } from './project-access.js'
 import { type ProjectRecord, ProjectRecords } from './project-records.js'
+import { tmpRoot } from './test-temp-root.js'
 
 /** A records file with one folder project (`own`) and one project with no folder (`files`). */
 function setup() {
-	const root = mkdtempSync(join(tmpdir(), 'namzu-project-access-'))
+	const root = tmpRoot('namzu-project-access-')
 	const folder = (name: string) => {
 		const path = join(root, name)
 		mkdirSync(path, { recursive: true })
@@ -173,7 +174,7 @@ describe('what a project may use without asking', () => {
 })
 
 describe('the folder new conversations start in', () => {
-	it('is the project’s own folder until the person asks every time', () => {
+	it('is the project’s own folder until another is marked Default', () => {
 		const { access, folder, own } = setup()
 		const a = folder('a')
 		access.add('p', a)
@@ -181,8 +182,10 @@ describe('the folder new conversations start in', () => {
 		expect(access.setStart('p', a).start).toEqual({ kind: 'folder', path: a })
 		expect(access.view('p').folders.find((item) => item.path === a)?.default).toBe(true)
 		expect(access.view('p').folders.find((item) => item.path === own)?.default).toBeUndefined()
-		expect(access.setStart('p', 'ask').start).toEqual({ kind: 'ask' })
 		expect(access.setStart('p', 'natural').start).toEqual({ kind: 'folder', path: own })
+		// What an earlier version wrote when it asked for each conversation picks no folder.
+		access.setStart('p', a)
+		expect(access.setStart('p', 'ask').start).toEqual({ kind: 'folder', path: own })
 	})
 	it('refuses a default that is not on the list or is switched off', () => {
 		const { access, folder } = setup()
@@ -211,7 +214,7 @@ describe('a project with no folder of its own', () => {
 		expect(view.start).toEqual({ kind: 'files' })
 		expect(loose.filesFolder).toBeTruthy()
 	})
-	it('makes the first folder it is given the one new conversations start in, and asks once there are two and the default is cleared', () => {
+	it('makes the first folder it is given the one new conversations start in, and picks no other for the person', () => {
 		const { access, folder } = setup()
 		const a = folder('a')
 		const b = folder('b')
@@ -220,10 +223,12 @@ describe('a project with no folder of its own', () => {
 		expect(one.start).toEqual({ kind: 'folder', path: a })
 		access.add('f', b)
 		expect(access.view('f').start).toEqual({ kind: 'folder', path: a })
-		expect(access.setStart('f', 'ask').start).toEqual({ kind: 'ask' })
-		// Removing the default leaves the project with folders and no default: Namzu asks.
+		expect(access.setStart('f', 'ask').start).toEqual({ kind: 'files' })
+		// Removing the Default leaves a folder nobody marked: work goes to the project's files.
 		access.setStart('f', a)
-		expect(access.remove('f', a).start).toEqual({ kind: 'ask' })
+		const left = access.remove('f', a)
+		expect(left.start).toEqual({ kind: 'files' })
+		expect(left.folders.map((item) => [item.path, item.default])).toEqual([[b, undefined]])
 	})
 	it('goes back to its files when its only folder is taken away or revoked', () => {
 		const { access, folder } = setup()

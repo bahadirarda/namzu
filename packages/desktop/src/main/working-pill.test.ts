@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { WHOLE_SCREEN } from '../shared/computer-protocol.js'
+import { SCREEN_CONSENT_NOTE, WHOLE_SCREEN } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import {
 	type PillAction,
@@ -149,7 +149,7 @@ describe('the working pill', () => {
 		pill.observe(trail())
 		expect(shown.at(-1)).toMatchObject({ step: 'Typing', app: 'Notepad' })
 		pill.observe(task('pending', 'Writing a reply'))
-		expect(shown.at(-1)).toMatchObject({ step: 'Writing a reply' })
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
 		press({ type: 'stop', sessionId: 's1' })
 		expect(stopped).toEqual(['s1'])
 		pill.observe(task(status))
@@ -383,18 +383,22 @@ describe('the working pill', () => {
 	])(
 		'names the requested action and discloses screen sharing for %j',
 		(input, title, mayCaptureDisplay) => {
-			const { pill } = setup()
-			pill.observe(
-				ask('first', {
-					calls: [{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true }],
-				}),
-			)
-			const approval = pill.approvalFor('s1')
-			expect(approval?.title).toBe(title)
-			expect(approval?.detail).toContain(
-				'share screen contents with the model for this conversation',
-			)
-			expect(approval?.detail?.includes('can include the whole screen')).toBe(mayCaptureDisplay)
+			const calls = [
+				{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true as const },
+			]
+			for (const sharesScreen of [false, true]) {
+				const { pill } = setup()
+				pill.observe(ask('first', { calls, ...(sharesScreen ? { sharesScreen } : {}) }))
+				const approval = pill.approvalFor('s1')
+				expect(approval?.title).toBe(title)
+				const detail = approval?.detail ?? ''
+				// Said where this yes is what shares the screen with the model, and only there.
+				expect(detail.includes(SCREEN_CONSENT_NOTE)).toBe(sharesScreen)
+				// In its own words, so that the note itself cannot lose what it has to say.
+				expect(detail.includes('sent to your model provider')).toBe(sharesScreen)
+				expect(detail.includes('for the rest of this conversation')).toBe(sharesScreen)
+				expect(detail.includes('can include the whole screen')).toBe(mayCaptureDisplay)
+			}
 		},
 	)
 
@@ -430,11 +434,23 @@ describe('the working pill', () => {
 						alwaysAsk: true,
 					},
 				],
+				sharesScreen: true,
 			}),
 		)
 		const approval = pill.approvalFor('s1')
 		expect(approval?.title).toBe('Allow Namzu to bring "Draft" in TextEdit to the front?')
-		expect(approval?.detail).toContain('share screen contents')
+		expect(approval?.detail).toBe(SCREEN_CONSENT_NOTE)
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.detail).toContain('for the rest of this conversation')
+	})
+
+	it('says where what it sees goes on the card that lets it look', () => {
+		const { pill } = setup()
+		pill.observe(ask('look', { appRequest: { apps: ['TextEdit'], look: true } }))
+		const approval = pill.approvalFor('s1')
+		expect(approval?.title).toBe('Allow Namzu to see and use TextEdit in this conversation?')
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.choices).not.toContain('once')
 	})
 
 	it('names a whole-screen grant and its conversation scope', () => {

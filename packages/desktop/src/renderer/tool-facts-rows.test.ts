@@ -1,7 +1,7 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
-import { createElement } from 'react'
+import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import { ActivityActionsContext } from './activity-actions.js'
 import { ToolBodyView } from './tool-output-view.js'
@@ -9,6 +9,28 @@ import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow } from './tool-transcript-row.js'
 import { actionRunLabel } from './transcript-layout.js'
 import { turnChanges } from './turn-changes.js'
+
+/** Set to draw what a closed row holds, as a click on it would. */
+const folds = vi.hoisted(() => ({ opened: false }))
+vi.mock('./ui/collapsible.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./ui/collapsible.js')>()
+	return {
+		...actual,
+		CollapsiblePanel: (props: ComponentProps<typeof actual.CollapsiblePanel>) =>
+			folds.opened
+				? createElement('div', {}, props.children)
+				: createElement(actual.CollapsiblePanel, props),
+	}
+})
+
+function opened(draw: () => string): string {
+	folds.opened = true
+	try {
+		return draw()
+	} finally {
+		folds.opened = false
+	}
+}
 
 /** The words a person reads: a row's verb sits in its own element, so tags are not part of a phrase. */
 const plain = (html: string) => html.replace(/<[^>]+>/g, '')
@@ -721,7 +743,12 @@ describe('the rendered row', () => {
 			},
 			'failed',
 		)
-		const html = renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
+		const draw = () => renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
+		// Closed until it is opened; the row itself says that it failed.
+		expect(draw()).toContain('aria-expanded="false"')
+		expect(draw()).toMatch(/class="tool-status">Failed</)
+		expect(draw()).not.toContain('data-command-input')
+		const html = opened(draw)
 		expect(plain(html)).toContain('Ran a command')
 		// The step opens as input and output: the command box, the code once, then the output.
 		expect(html.match(/Exit code 3/g)).toHaveLength(1)

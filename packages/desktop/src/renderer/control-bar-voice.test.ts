@@ -66,6 +66,9 @@ function setup(continuous = false) {
 		screenPictureGap: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onScreenClickResult: vi.fn((_listener: (result: ScreenClickResult) => void) => vi.fn()),
+		onScreenVoiceLost: vi.fn((_listener: () => void) => vi.fn()),
+		screenVoiceLost: vi.fn(async () => true),
+		voiceAtRest: vi.fn(async () => true),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
@@ -82,13 +85,16 @@ function setup(continuous = false) {
 		screenShareAvailable: true,
 		onTranscript: vi.fn(),
 		onRepeat: vi.fn(),
+		onMuted: vi.fn(),
+		onReconnect: vi.fn(),
 		onScreenShare: vi.fn(),
 		onError: vi.fn(),
 		onPhase: vi.fn(),
 	}
 	const voice = new ControlBarVoiceController(api, callbacks, () => environment)
 	const disconnect = voice.connect()
-	const chunk = () => worklet.port.onmessage?.({ data: new Float32Array(2_000) })
+	const chunk = (level = 0) =>
+		worklet.port.onmessage?.({ data: new Float32Array(2_000).fill(level) })
 	return {
 		voice,
 		disconnect,
@@ -224,7 +230,7 @@ describe('control bar microphone button', () => {
 })
 
 describe('optional hands-free mode', () => {
-	it('starts on click and delivers finalized speech only while actively listening', async () => {
+	it('mutes on a second click and still delivers what was said before it, until it ends', async () => {
 		const { api, voice, track, callbacks, environment } = setup(true)
 		const receive = api.onVoiceTranscript.mock.calls[0]?.[0]
 		receive?.('ignored')
@@ -235,11 +241,96 @@ describe('optional hands-free mode', () => {
 		receive?.(' pencereyi aç ', 41)
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		await voice.toggle()
-		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(callbacks.onMuted).toHaveBeenLastCalledWith(true)
+		// The sentence said just before the press can be written down after it.
+		receive?.('sonra kapat', 42)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
 		expect(api.voiceStop).not.toHaveBeenCalled()
+		expect(track.stop).not.toHaveBeenCalled()
+		voice.cancel()
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
 		expect(track.stop).toHaveBeenCalledOnce()
 		receive?.('ignored')
-		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('pencereyi aç', 41)
+		expect(callbacks.onTranscript.mock.calls).toEqual([
+			['pencereyi aç', 41],
+			['sonra kapat', 42],
+		])
+	})
+
+	it.each(['muted', 'typing'])('sends only silence of the microphone while %s', async (why) => {
+		const { api, voice, chunk } = setup(true)
+		await voice.toggle()
+		const sent = () => api.voiceAudio.mock.calls.splice(0).flatMap(([samples]) => [...samples])
+		const hold = async (held: boolean) => {
+			if (why === 'muted') await voice.toggle()
+			else voice.hold(held)
+		}
+		await hold(true)
+		chunk(0.5)
+		const silent = sent()
+		expect(silent).not.toHaveLength(0)
+		expect(silent.every((sample) => sample === 0)).toBe(true)
+		await hold(false)
+		chunk(0.5)
+		chunk(0.5)
+		expect(sent().some((sample) => sample !== 0)).toBe(true)
+		voice.cancel()
+	})
+
+	it('ends a muted voice by itself once nothing is under way', async () => {
+		vi.useFakeTimers()
+		const { api, voice, track, callbacks } = setup(true)
+		await voice.toggle()
+		// A task runs: muting leaves the voice where it is, however long it takes.
+		await voice.toggle()
+		await vi.advanceTimersByTimeAsync(60_000)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		// The bar has nothing left, but the host still has input going out once.
+		api.voiceAtRest.mockResolvedValueOnce(false)
+		voice.atRest(true)
+		await vi.advanceTimersByTimeAsync(1_500)
+		expect(api.voiceAtRest).toHaveBeenCalledOnce()
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1_499)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(api.voiceCancel).toHaveBeenCalledExactlyOnceWith(true)
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(callbacks.onError).not.toHaveBeenCalled()
+	})
+
+	it('keeps a voice that was unmuted before it could end', async () => {
+		vi.useFakeTimers()
+		const { api, voice } = setup(true)
+		await voice.toggle()
+		voice.atRest(true)
+		await voice.toggle()
+		await vi.advanceTimersByTimeAsync(1_000)
+		await voice.toggle()
+		await vi.advanceTimersByTimeAsync(60_000)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		voice.cancel()
+	})
+
+	it('opens a lost subscription voice again after a wait, without the host ending it', async () => {
+		vi.useFakeTimers()
+		const start = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
+		const { api, voice, callbacks } = setup(true)
+		await voice.toggle(true)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		api.onScreenVoiceLost.mock.calls[0]?.[0]()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('starting')
+		await vi.advanceTimersByTimeAsync(999)
+		expect(start).toHaveBeenCalledOnce()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(start).toHaveBeenCalledTimes(2)
+		expect(api.screenVoiceLost).toHaveBeenCalledOnce()
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		expect(callbacks.onReconnect).toHaveBeenLastCalledWith(undefined)
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		voice.cancel()
 	})
 
 	it('immediately releases tracks on host mute and never auto-restarts', async () => {
@@ -388,7 +479,7 @@ describe('typed questions in a live share', () => {
 		voice.cancel()
 	})
 
-	it('does not pass a click result into a typed question', async () => {
+	it('gives a click outcome to the session while a typed question waits, without answering it', async () => {
 		const { voice, api, sent } = session()
 		const result = vi.spyOn(PlanVoicePeer.prototype, 'clickResult')
 		await voice.toggle(true, 'auto', true)
@@ -400,7 +491,8 @@ describe('typed questions in a live share', () => {
 			commandId: 'click',
 			status: 'succeeded',
 		})
-		expect(result).not.toHaveBeenCalled()
+		// The peer takes it only for a command it was asked to run.
+		expect(result).toHaveBeenCalledOnce()
 		voice.cancel()
 		expect(await pending).toBe(false)
 	})
@@ -535,7 +627,7 @@ describe('typed questions in a live share', () => {
 })
 
 describe('automatic display sharing', () => {
-	it('routes click outcomes only to the same live, visible and authorized sharing peer', async () => {
+	it('routes click outcomes only to the sharing peer that asked, whatever is on hold', async () => {
 		const page = { hidden: false }
 		vi.stubGlobal('document', page)
 		const { track, getDisplayMedia } = displayCapture()
@@ -575,9 +667,12 @@ describe('automatic display sharing', () => {
 		track.enabled = false
 		notify(result)
 		track.enabled = true
-		expect(deliver).not.toHaveBeenCalled()
+		await voice.toggle()
 		notify(result)
-		expect(deliver.mock.contexts[0]).toBe(start.mock.contexts[1])
+		// It tells of something that already happened: nothing of the page holds it back.
+		expect(deliver).toHaveBeenCalledTimes(6)
+		expect(new Set(deliver.mock.contexts)).toEqual(new Set([start.mock.contexts[1]]))
+		deliver.mockClear()
 		expect(getDisplayMedia).toHaveBeenCalledOnce()
 		voice.cancel()
 		expect(api.onScreenClickResult.mock.results[0]?.value).toHaveBeenCalledOnce()
@@ -585,7 +680,10 @@ describe('automatic display sharing', () => {
 		await voice.toggle(true, 'auto', true)
 		buffer()
 		notify(result)
+		expect(deliver).not.toHaveBeenCalled()
+		api.onScreenClickResult.mock.calls[1]?.[0](result)
 		expect(deliver).toHaveBeenCalledExactlyOnceWith(result)
+		expect(deliver.mock.contexts[0]).toBe(start.mock.contexts[2])
 		voice.cancel()
 		expect(api.onScreenClickResult.mock.results[1]?.value).toHaveBeenCalledOnce()
 	})
@@ -608,7 +706,7 @@ describe('automatic display sharing', () => {
 		expect(inspect.mock.calls).toEqual([[request]])
 		expect(api.onScreenInspect.mock.results[0]?.value).toHaveBeenCalledOnce()
 	})
-	it('requests a low-rate, audio-free display after arming access and waits before starting voice', async () => {
+	it('requests an audio-free display at the live rate after arming access, before voice starts', async () => {
 		const { track, stream, getDisplayMedia } = displayCapture()
 		const selected = deferred<MediaStream>()
 		getDisplayMedia.mockReturnValueOnce(selected.promise)
@@ -624,7 +722,7 @@ describe('automatic display sharing', () => {
 			video: {
 				width: { ideal: 2720 },
 				height: { ideal: 2720 },
-				frameRate: { ideal: 3, max: 5 },
+				frameRate: { ideal: 60, max: 60 },
 			},
 		})
 		expect(peer).not.toHaveBeenCalled()
@@ -713,7 +811,7 @@ describe('automatic display sharing', () => {
 	}
 
 	it.each([
-		['mute', 'endMicToggle'],
+		['muted and done', 'endDone'],
 		['cancel', 'endCancel'],
 		['track', 'endFailure'],
 		['host stop', 'endHostStop'],
@@ -729,8 +827,13 @@ describe('automatic display sharing', () => {
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		expect(api.screenVoiceHealth.mock.calls.flat().some((v) => v.startsWith('end'))).toBe(false)
 		api.screenVoiceHealth.mockClear()
-		if (cause === 'mute') await voice.toggle()
-		else if (cause === 'cancel') voice.cancel()
+		if (cause === 'muted and done') {
+			await voice.toggle()
+			expect(microphone.stop).not.toHaveBeenCalled()
+			expect(api.voiceCancel).not.toHaveBeenCalled()
+			voice.atRest(true)
+			await vi.advanceTimersByTimeAsync(1_500)
+		} else if (cause === 'cancel') voice.cancel()
 		else if (cause === 'track') track.dispatchEvent(new Event('ended'))
 		else
 			api.onVoiceFailed.mock.calls[0][0](cause === 'host stop' ? 'Voice input stopped.' : 'private')
@@ -756,7 +859,7 @@ describe('automatic display sharing', () => {
 		api.screenVoiceHealth.mockImplementationOnce(() => {
 			throw new Error('diagnostics unavailable')
 		})
-		await voice.toggle()
+		voice.cancel()
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(microphone.stop).toHaveBeenCalledOnce()
 		expect(api.voiceCancel).toHaveBeenCalledOnce()
@@ -1340,19 +1443,31 @@ describe('automatic display sharing', () => {
 		},
 	)
 
-	it('strips the live hint after an unanswered request without dropping review mode', async () => {
+	it('tells the host of a request that got no reply and of the next one being spoken', async () => {
 		const { api, voice, receive, speak, readTurn } = await withFeedback(true)
 		speak()
 		await vi.advanceTimersByTimeAsync(6500)
+		expect(api.screenVoiceHealth).toHaveBeenCalledWith('unanswered')
+		api.screenVoiceHealth.mockClear()
+		// The meter counted a new turn.
+		vi.mocked(turns.prepareMicrophoneObserver).mock.calls[0]?.[5]?.('turnBegan')
+		expect(api.screenVoiceHealth).toHaveBeenCalledExactlyOnceWith('turnBegan')
 		readTurn.mockReturnValue({ speaking: 8, live: true })
 		receive(draftPackets[0])
-		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(
-			draftPackets[0],
-			{ speaking: 8 },
-			undefined,
-			true,
-		)
+		// The host retires what was planned before; the command goes to it as any other.
+		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(draftPackets[0], 8)
 		voice.cancel()
+	})
+
+	it('waits for the answer to what was said just before a mute before it ends', async () => {
+		const { api, voice, speak } = await withFeedback()
+		speak()
+		await voice.toggle()
+		voice.atRest(true)
+		await vi.advanceTimersByTimeAsync(5_999)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(api.voiceCancel).toHaveBeenCalledExactlyOnceWith(true)
 	})
 
 	it('retires the live serial across a picture gap until fresh speech arrives', async () => {
@@ -1548,7 +1663,7 @@ describe('automatic display sharing', () => {
 			},
 		],
 	}
-	it('keeps a late command on review even when the next utterance is settled', async () => {
+	it('leaves a late command to the host even when the next utterance is settled', async () => {
 		const { api, voice, receive, speak, readTurn } = await withFeedback(true)
 		speak()
 		await vi.advanceTimersByTimeAsync(6500)
@@ -1558,8 +1673,9 @@ describe('automatic display sharing', () => {
 		for (const packet of draftPackets) receive(packet)
 		voice.resetFeedback()
 		receive(textReply)
+		expect(api.screenVoiceHealth).toHaveBeenCalledWith('unanswered')
 		expect(api.screenVoiceEvent.mock.calls).toEqual(
-			[...draftPackets, textReply].map((packet) => [packet, 8, undefined, true]),
+			[...draftPackets, textReply].map((packet) => [packet, 8]),
 		)
 		expect(api.voiceCancel).not.toHaveBeenCalled()
 		voice.cancel()
@@ -1847,13 +1963,13 @@ describe('automatic display sharing', () => {
 			}
 			expect(applyConstraints).toHaveBeenNthCalledWith(1, {
 				...bounds,
-				frameRate: { min: 2, ideal: 3, max: 5 },
+				frameRate: { min: 2, ideal: 60, max: 60 },
 			})
 			expect(applyConstraints).toHaveBeenCalledTimes(fallback === 'ended' ? 1 : 2)
 			if (fallback !== 'ended')
 				expect(applyConstraints).toHaveBeenNthCalledWith(2, {
 					...bounds,
-					frameRate: { ideal: 3, max: 5 },
+					frameRate: { ideal: 60, max: 60 },
 				})
 			expect(getDisplayMedia).not.toHaveBeenCalled()
 		},
@@ -1875,7 +1991,7 @@ describe('automatic display sharing', () => {
 		expect(applyConstraints).toHaveBeenCalledExactlyOnceWith({
 			width: { ideal: 2720, max: 2720 },
 			height: { ideal: 766, max: 766 },
-			frameRate: { min: 2, ideal: 3, max: 5 },
+			frameRate: { min: 2, ideal: 60, max: 60 },
 		})
 		disconnect()
 		expect(track.stop).toHaveBeenCalledOnce()

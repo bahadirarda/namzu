@@ -34,7 +34,8 @@ it('reads the environment, context, tool servers, changes and background work fr
 	expect(summary.environment.folder).toEqual({ name: 'demo', path: '/work/demo' })
 	expect(summary.environment.branch?.text).toBe('main')
 	expect(summary.context).toMatchObject({ measured: true, text: '7%', tone: 'normal' })
-	expect(summary.toolServers?.label).toBe('Tool servers')
+	// One name for them (.changeset/connectors-one-place-desktop.md).
+	expect(summary.toolServers?.label).toBe('Connectors')
 	expect(summary.toolServers?.count).toBe('1 connected')
 	expect(summary.toolServers?.attention).toBe('1 needs approval · 1 failed')
 	expect(summary.changes).toMatchObject({ hasChanges: true, added: '312', removed: '0' })
@@ -114,7 +115,7 @@ it('draws the model rows in the panel', () => {
 	}
 	expect(panel).toContain('1m 5s')
 	expect(panel).toContain('1 finished')
-	expect(panel).toContain('Tool servers')
+	expect(panel).toContain('Connectors')
 	expect(panel).toContain('1 connected')
 	expect(panel).toContain('7%')
 })
@@ -179,7 +180,7 @@ it('draws a chat with no project: This computer first, then Context and Backgrou
 	expect(html).not.toContain('Remote')
 })
 
-it('names a chat’s own folder in plain words, with a shortened path and no branch', () => {
+it('names a conversation’s own folder in plain words, with a shortened path and no branch', () => {
 	const path = '/home/someone/.namzu/chats/a-very-long-folder-name-that-goes-on-and-on-and-on'
 	const summary = sessionSummary({
 		...base,
@@ -187,7 +188,8 @@ it('names a chat’s own folder in plain words, with a shortened path and no bra
 		git: { projectId: 'p', branch: 'main', subject: 'x' } as never,
 		servers: { state: 'hidden' },
 	})
-	expect(summary.environment.folder).toEqual({ name: 'Chat folder', path })
+	// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+	expect(summary.environment.folder).toEqual({ name: 'Conversation folder', path })
 	expect(summary.environment.branch).toBeUndefined()
 	expect(summary.environment.branchNote).toBeUndefined()
 	const html = renderToStaticMarkup(
@@ -204,7 +206,7 @@ it('names a chat’s own folder in plain words, with a shortened path and no bra
 			onOpenFinishedTasks: () => {},
 		}),
 	)
-	expect(html).toContain('Chat folder')
+	expect(html).toContain('Conversation folder')
 	expect(html).toContain('~/.namzu/chats/')
 	expect(html).toContain('…')
 	expect(html).toContain(path)

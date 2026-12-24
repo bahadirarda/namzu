@@ -88,10 +88,11 @@ describe('a skill’s detail', () => {
 				...extra,
 			}),
 		)
-	it('has the back link, Try in chat, the switch, the tabs and the numbers', () => {
+	it('has the back link, Try in a conversation, the switch, the tabs and the numbers', () => {
 		const markup = detail(row({ uses7d: 4, lastUsedAt: day(2) }))
 		expect(markup).toContain('Plugins')
-		expect(markup).toContain('Try in chat')
+		// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+		expect(markup).toContain('Try in a conversation')
 		expect(markup).toContain('role="switch"')
 		expect(markup).toContain('checked=""')
 		expect(markup).toContain('Overview')
@@ -212,7 +213,10 @@ describe('the Plugins tab', () => {
 	it('lists Installed with a count, a version chip, Off, and the place', () => {
 		const markup = html(
 			createElement(PluginsList, {
-				plugins: [plugin(), plugin({ name: 'cold', status: 'disabled', scope: 'project' })],
+				plugins: [
+					plugin(),
+					plugin({ name: 'cold', status: 'disabled', scope: 'project', startupEnabled: false }),
+				],
 				view: live,
 				inventory: inventory(),
 				now: NOW,
@@ -221,7 +225,18 @@ describe('the Plugins tab', () => {
 		)
 		expect(markup).toContain('Installed')
 		expect(markup).toContain('customize-chip">1.2.0<')
-		expect(markup).toContain('customize-chip">Off<')
+		// The chip reads the saved switch (.changeset/one-saved-plugin-switch.md), once, for "cold".
+		expect(markup.split('customize-chip">Off<')).toHaveLength(2)
+		const loadedOff = html(
+			createElement(PluginsList, {
+				plugins: [plugin({ status: 'disabled' })],
+				view: live,
+				inventory: inventory(),
+				now: NOW,
+				onOpen: none,
+			}),
+		)
+		expect(loadedOff).not.toContain('customize-chip">Off<')
 		expect(markup).toContain('Yours · Acme tools.')
 		expect(markup).toContain('This project · Acme tools.')
 		expect(markup).toContain('Nov 17')
@@ -268,7 +283,7 @@ describe('a plugin’s detail', () => {
 	})
 	it('lists the skills as /name with the line about using them', () => {
 		const markup = detail('skills')
-		expect(markup).toContain('Use them by typing / in chat')
+		expect(markup).toContain('Use them by typing / in a conversation')
 		expect(markup).toContain('/deploy')
 		expect(markup).toContain('Ship it.')
 	})

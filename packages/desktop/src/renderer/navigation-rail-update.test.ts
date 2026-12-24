@@ -25,20 +25,22 @@ const railWith = (state?: UpdateState) =>
 			section: 'home',
 			onHome: () => {},
 			onSettings: () => {},
-			onOpenUpdates: () => {},
 			update: state ? { state, onOpen: () => {}, onCheck: () => {} } : undefined,
 		}),
 	)
 
-describe('the update dot on the Settings gear', () => {
-	it('is a dot on the gear, not a button of its own, only when an update is ready', () => {
+// The app's update has one place (.changeset/desktop-one-update-notice.md): a row at the foot of the
+// sidebar, or one button on the rail while the sidebar is away. The gear carries nothing of it.
+describe('the update button on the rail', () => {
+	it('is one button of its own, above the Settings gear, when an update is ready', () => {
 		const markup = railWith(ready)
 		expect(labels(markup)).toEqual([
 			'New conversation',
-			'Settings. Update ready. Restart Namzu to install version 0.2.0',
+			'Restart to update. Namzu 0.2.0 is ready',
+			'Settings',
 		])
-		expect(markup).toContain('data-update="true"')
-		expect(markup).not.toContain('rail-update-button')
+		expect(markup).toContain('data-frame-control="update"')
+		expect(markup.match(/data-update="true"/g)).toHaveLength(1)
 	})
 
 	it('is absent otherwise, and absent without an updater', () => {
@@ -49,35 +51,31 @@ describe('the update dot on the Settings gear', () => {
 			{ status: 'downloading', percent: 5, bytesPerSecond: 1 },
 			{ status: 'installing', version: '0.2.0', phase: 'preparing' },
 		] as UpdateState[])
-			expect(railWith(state)).not.toContain('data-update')
+			expect(railWith(state), state.status).not.toContain('data-update')
 		expect(rail()).not.toContain('data-update')
 	})
 
 	it('has no profile control, and Settings is last with or without an update', () => {
 		for (const markup of [rail(), railWith(ready)]) {
 			expect(markup).not.toContain('Profile')
-			expect(labels(markup).at(-1)).toMatch(/^Settings/)
+			expect(labels(markup).at(-1)).toBe('Settings')
 		}
 		expect(labels(rail())).toEqual(['New conversation', 'Settings'])
-	})
-
-	it('keeps a polite live region for the one announcement', () => {
-		expect(rail({ status: 'idle' })).toContain('<output class="sr-only" aria-live="polite">')
 	})
 })
 
 describe('the collapsed rail', () => {
-	it('keeps only the Settings gear in the foot, with the update as a dot on it', () => {
+	it('keeps only the Settings gear in the foot, with nothing of the update on it', () => {
 		const markup = railWith(ready)
 		const foot = markup.slice(markup.indexOf('class="rail-foot"'))
 		expect(foot.match(/<button\b/g)?.length).toBe(1)
-		expect(foot).toContain('aria-label="Settings. Update ready.')
-		expect(foot).toContain('data-update')
+		expect(foot).toContain('aria-label="Settings"')
+		expect(foot).not.toContain('data-update')
 		const stack = markup.slice(
 			markup.indexOf('class="rail-stack"'),
 			markup.indexOf('class="rail-foot"'),
 		)
-		expect(stack).not.toContain('Update')
+		expect(stack).toContain('Restart to update')
 	})
 
 	it('lays the stack out as a column of foot-sized buttons', async () => {

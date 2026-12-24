@@ -636,6 +636,7 @@ export class ScreenVoice {
 		return (
 			(!!this.events && !this.events.idle) ||
 			this.queuedNative.size > 0 ||
+			this.nativeRunning > 0 ||
 			!!this.button ||
 			!!this.pendingBoundary ||
 			!!this.question ||
@@ -714,11 +715,14 @@ export class ScreenVoice {
 						paired: (commandId, clickId) => this.unrunClicks.set(commandId, clickId),
 						preview: (id, label) => this.showPreview(id, label),
 						inkPreview: (id, ink) => this.showInk(id, ink),
-						// After the native commands before it, as the session sent them.
-						dragEnded: (drag) => {
+						// In its place among the native commands, as the session sent them.
+						dragEnded: (drag, run) => {
 							this.nativeChain = this.nativeChain
 								.then(async () => {
-									if (this.button?.drag === drag) await this.letGo()
+									if (this.button?.drag !== drag) return
+									// Nothing is dropped: what comes after it was planned on the drop.
+									if (run) run.broken = true
+									await this.letGo()
 								})
 								.catch(() => {})
 						},
@@ -3475,6 +3479,11 @@ export class ScreenVoice {
 				// app under it is told of it so that it can show what it shows on hover.
 				if (this.button) break
 				if (this.host.direct) {
+					// The picture it was placed on is of a display that is no longer the shared one.
+					if (this.host.targetIssue?.()) {
+						packet.run.outdated = true
+						return answer('skipped', 'stale_context')
+					}
 					this.host.hover?.(pointer)
 					if (!passing) await this.hoverAt(pointer, stop, signal, packet.scene)
 				}
@@ -3551,8 +3560,9 @@ export class ScreenVoice {
 			return answer(reply.status, reply.code, reply.output)
 		}
 		if (parsed.type === 'hold' || parsed.type === 'drag') {
-			// Let go of while it was on its way down.
-			if (epoch !== this.nativeEpoch || stop.aborted) return stopped()
+			// Let go of while it was on its way down. It went out, so it is not said to be unrun: a button
+			// that came up where it went down was a click, which is not made again unasked.
+			if (epoch !== this.nativeEpoch || stop.aborted) return answer('interrupted', 'user_input')
 			if (parsed.type === 'drag') this.button = { drag: during ?? 0 }
 			else if ('key' in parsed) this.keyboard.hold(parsed.label, undefined, parsed.key)
 			else {

@@ -884,15 +884,18 @@ it('records a stalled main process, whichever way it stalled', async () => {
 	let clock = 0
 	const record = vi.fn()
 	vi.useFakeTimers()
-	const stop = watchEventLoop({ record }, { intervalMs: 100, now: () => clock })
+	let spent = 0
+	const stop = watchEventLoop({ record }, { intervalMs: 100, now: () => clock, cpu: () => spent })
 	clock = 100
 	vi.advanceTimersByTime(100)
 	expect(record).not.toHaveBeenCalled()
 	clock = 1_300
+	spent = 700
 	vi.advanceTimersByTime(100)
 	expect(record).toHaveBeenCalledWith('ui_stalled', {
 		operation: 'eventLoop',
 		durationMs: 1_100,
+		cpuMs: 700,
 		severity: 'warn',
 	})
 	stop()
@@ -912,6 +915,29 @@ it('records a stalled main process, whichever way it stalled', async () => {
 		'ui_stalled',
 		expect.objectContaining({ operation: 'addAttachments', request: 7 }),
 	)
+})
+
+it('says a computer that slept was asleep, and does not warn about it', () => {
+	let clock = 0
+	let awake = 0
+	const record = vi.fn()
+	vi.useFakeTimers()
+	const stop = watchEventLoop(
+		{ record },
+		{ intervalMs: 100, now: () => clock, awake: () => awake, cpu: () => 0 },
+	)
+	clock = 60_100
+	awake = 100
+	vi.advanceTimersByTime(100)
+	stop()
+	vi.useRealTimers()
+	expect(record).toHaveBeenCalledWith('ui_stalled', {
+		operation: 'eventLoop',
+		durationMs: 60_000,
+		cpuMs: 0,
+		asleepMs: 60_000,
+		severity: 'info',
+	})
 })
 
 it('errorWhere names frames by function and file line, never by folder or message', () => {

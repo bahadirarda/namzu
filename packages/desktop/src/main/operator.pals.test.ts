@@ -1780,9 +1780,15 @@ it.each(['running', 'review', 'queued'])(
 		await expect(owner.rebootPalComputer(pal.id, '1')).rejects.toThrow('active work')
 		promptDone.resolve()
 		await completed.promise
-		if (work === 'queued')
-			await expect(owner.rebootPalComputer(pal.id, '1')).rejects.toThrow('active work')
 		expect(transport.calls.some((call) => call.method === 'namzu/pals/computer/stop')).toBe(false)
+		if (work === 'queued') {
+			// The stopped reply held the message back: it runs only when the person runs it, so it is
+			// not work in the way of a restart. The restart goes on to the computer and sends nothing.
+			await expect(owner.rebootPalComputer(pal.id, '1')).rejects.toThrow('confirm its stop')
+			expect(transport.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1)
+			const { thread } = await owner.openConversation(opened.project.id, conversation.id)
+			expect(thread?.queuedItems.map((row) => row.prompt)).toContain('Queued foreground')
+		}
 	},
 )
 

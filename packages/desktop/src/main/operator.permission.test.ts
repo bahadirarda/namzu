@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { allowKey } from '../shared/conversation-allows.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
 import { liveSelectionFeedback } from './control-session.js'
 import { Operator } from './operator.js'
@@ -123,7 +124,7 @@ it('drops a malformed preview instead of showing it, and refuses an over-long or
 	owner.respondPermission(session.id, review.id, { outcome: 'approve' })
 })
 
-it('forwards allow for this conversation to the agent as its own outcome', async () => {
+it('never tells the agent to allow everything: an old blanket yes is one plain yes', async () => {
 	const { owner, permission, wait } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -135,15 +136,93 @@ it('forwards allow for this conversation to the agent as its own outcome', async
 	)
 	owner.respondPermission(session.id, review.id, { outcome: 'approve_all' })
 	await ended
-	// The fixture echoes the outcome it received, so a collapse into a plain approve would read differently.
+	// The fixture echoes the outcome it received, so a blanket yes would read differently.
 	expect(
 		(await owner.openConversation(project.id, session.id)).thread?.messages.at(-1),
-	).toMatchObject({ role: 'assistant', text: 'Approved for the conversation' })
+	).toMatchObject({ role: 'assistant', text: 'Approved answer' })
 	// The request is answered once: a second answer finds nothing pending.
 	expect(() => owner.respondPermission(session.id, review.id, { outcome: 'approve' })).toThrow(
 		'no longer pending',
 	)
 })
+
+const prefix = { kind: 'prefix', tool: 'bash', prefix: 'git status' } as const
+
+it.each(['takes', 'refuses'])(
+	'hands a kept allowance to an engine that %s it before the call is answered, and can take it back',
+	async (engine) => {
+		const { owner, permission, wait } = harness({
+			FIXTURE_COMPUTER_CALLS: JSON.stringify([
+				{ name: 'bash', input: { command: 'git status' }, isDestructive: false, allows: [prefix] },
+			]),
+		})
+		vi.spyOn(RuntimeClient.prototype, 'supportsConversationAllows').mockReturnValue(true)
+		const told: unknown[] = []
+		const order: string[] = []
+		const outcomes: unknown[] = []
+		// The engine's reply to the allowance waits until the case has looked.
+		let reply: () => void = () => undefined
+		const held = new Promise<void>((done) => {
+			reply = done
+		})
+		let reached: () => void = () => undefined
+		const sent = new Promise<void>((done) => {
+			reached = done
+		})
+		const request = RuntimeClient.prototype.request
+		vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+			this: RuntimeClient,
+			method,
+			params,
+			timeout,
+		) {
+			if (method !== 'namzu/session/conversation-allows')
+				return await request.call(this, method, params, timeout)
+			told.push((params as { allows: unknown }).allows)
+			order.push('allows')
+			reached()
+			await held
+			if (engine === 'refuses') throw new Error('Not kept.')
+			return {}
+		})
+		const answer = RuntimeClient.prototype.answer
+		vi.spyOn(RuntimeClient.prototype, 'answer').mockImplementation(function (
+			this: RuntimeClient,
+			...args
+		) {
+			order.push('answer')
+			outcomes.push((args[1] as { outcome: string }).outcome)
+			return answer.apply(this, args)
+		})
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const asked = permission()
+		owner.send(session.id, 'Look at the tree')
+		const review = await asked
+		const ended = wait(
+			(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+		)
+		owner.respondPermission(session.id, review.id, { outcome: 'approve', remember: true })
+		await sent
+		await new Promise((done) => setImmediate(done))
+		// Nothing is answered while the engine has neither taken nor refused the allowance.
+		expect(order).toEqual(['allows'])
+		reply()
+		await ended
+		expect(order).toEqual(['allows', 'answer'])
+		// One plain yes either way, never the engine's blanket one.
+		expect(outcomes).toEqual(['approve'])
+		expect(told).toEqual([[prefix]])
+		const listed = async () =>
+			(await owner.openConversation(project.id, session.id)).thread?.conversationAllows ?? []
+		// One the engine refused is not listed as in force: the next such call asks.
+		expect(await listed()).toEqual(engine === 'takes' ? [prefix] : [])
+		if (engine === 'refuses') return
+		await owner.removeConversationAllow(session.id, allowKey(prefix))
+		expect(told).toEqual([[prefix], []])
+		expect(await listed()).toEqual([])
+	},
+)
 
 it('refuses a note on allow for this conversation without consuming the request', async () => {
 	const { owner, permission } = harness()

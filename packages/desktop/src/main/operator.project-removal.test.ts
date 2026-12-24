@@ -113,6 +113,8 @@ it('removes the project everywhere, untrusts only its folder, and keeps files an
 	expect(
 		events.some((event) => event.kind === 'connection' && event.project.status === 'error'),
 	).toBe(false)
+	// The file is written off the main thread: what was queued is on disk before it is read.
+	owner.flushDrafts()
 	const saved = new DesktopConversationStore(root).read()
 	expect(saved?.projects).toEqual([])
 	expect(saved?.conversations).toEqual([])
@@ -183,7 +185,7 @@ it('refuses the chat workspace and invalid ids', async () => {
 	)
 	owners.push(owner)
 	const chat = await owner.openChat()
-	await expect(owner.removeProject(chat.id)).rejects.toThrow('chat workspace')
+	await expect(owner.removeProject(chat.id)).rejects.toThrow('cannot be removed')
 	await expect(owner.removeProject(42)).rejects.toThrow('Invalid project')
 	await expect(owner.removeProject('')).rejects.toThrow('Invalid project')
 	expect(owner.listProjects()).toHaveLength(1)
@@ -218,6 +220,7 @@ it('keeps the other projects intact', async () => {
 	await owner.removeProject(project.id)
 	expect(owner.listProjects().map((item) => item.id)).toEqual([other.id])
 	expect((await owner.newConversation(other.id)).projectId).toBe(other.id)
+	owner.flushDrafts()
 	expect(
 		new DesktopConversationStore(root).read()?.conversations.map((item) => item.view.id),
 	).toContain(kept.id)

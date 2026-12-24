@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-	DEFAULT_HOME_HEADING,
+	homeGreeting,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
@@ -9,14 +9,29 @@ import {
 
 describe('projectHomeHeading', () => {
 	it('names the project on its home', () => {
-		expect(projectHomeHeading({ name: 'New project' })).toBe(
-			'What should we work on in New project?',
-		)
+		expect(projectHomeHeading({ name: 'New project' })).toBe('What’s next in New project?')
 	})
-	it('keeps the general heading for chats, Pal workspaces and no project', () => {
-		expect(projectHomeHeading({ name: 'x', isChat: true })).toBe(DEFAULT_HOME_HEADING)
-		expect(projectHomeHeading({ name: 'x', palId: 'p' })).toBe(DEFAULT_HOME_HEADING)
-		expect(projectHomeHeading(undefined)).toBe(DEFAULT_HOME_HEADING)
+	// Commit 01c7bce0: with no project to name, a new conversation greets by the local clock.
+	it('greets for chats, Pal workspaces and no project', () => {
+		const morning = new Date(2026, 0, 15, 9)
+		for (const project of [{ name: 'x', isChat: true }, { name: 'x', palId: 'p' }, undefined])
+			expect(projectHomeHeading(project, morning)).toBe('Good morning')
+	})
+	it('greets by the hour, each part of the day from its first minute', () => {
+		const at = (hour: number, minute = 0) => homeGreeting(new Date(2026, 0, 15, hour, minute))
+		expect([at(4, 59), at(5), at(11, 59), at(12), at(17, 59)]).toEqual([
+			'Working late?',
+			'Good morning',
+			'Good morning',
+			'Good afternoon',
+			'Good afternoon',
+		])
+		expect([at(18), at(22, 59), at(23), at(0)]).toEqual([
+			'Good evening',
+			'Good evening',
+			'Working late?',
+			'Working late?',
+		])
 	})
 })
 
@@ -25,7 +40,7 @@ describe('projectHomeHeadingParts', () => {
 		const project = { name: 'çağrı-işleme' }
 		const parts = projectHomeHeadingParts(project)
 		expect(parts).toEqual({
-			before: 'What should we work on in ',
+			before: 'What’s next in ',
 			name: 'çağrı-işleme',
 			after: '?',
 		})

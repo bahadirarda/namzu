@@ -26,7 +26,8 @@
         "namzu/microsoft-sign-in",
         "namzu/browser-sign-in",
         "namzu/computer-frame-jpeg",
-        "namzu/tool-servers"
+        "namzu/tool-servers",
+        "namzu/retry-live-input"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -887,7 +888,7 @@
           "ScheduleStateCode": "104a87f028d00b77",
           "ScheduleLastRunAnswer": "a83594dc4bd5cb39",
           "ScheduleBlockedAnswer": "0ebcc8c626c4faac",
-          "ScheduleJobSummaryAnswer": "8794c9d08846f7ee",
+          "ScheduleJobSummaryAnswer": "456ed24ba6ea834f",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
           "ScheduleJobDetailAnswer": "0e12a48e5f84ba6d",

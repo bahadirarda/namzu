@@ -29,6 +29,9 @@ function render(thread: ThreadState) {
 	return renderToStaticMarkup(createElement(Transcript, { thread }))
 }
 
+/** Without the heading a screen reader meets at each message, which repeats its first words. */
+const seen = (html: string) => html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+
 /** The words a person reads: a row's verb sits in its own element, so tags are not part of a phrase. */
 const plain = (html: string) => html.replace(/<[^>]+>/g, '')
 
@@ -67,7 +70,7 @@ describe('public transcript content', () => {
 			result: 'The settings match.',
 		})
 		const before = structuredClone(thread)
-		const html = render(thread)
+		const html = seen(render(thread))
 		expect(html).toContain('data-message-phase="commentary"')
 		expect(html).toContain('aria-label="Progress update"')
 		expect(html).toContain('aria-label="Thinking"')
@@ -85,14 +88,15 @@ describe('public transcript content', () => {
 		expect(thread).toEqual(before)
 	})
 
-	it('keeps restored commentary inside work details without inventing a successful outcome', () => {
+	it('keeps restored commentary in view without inventing work or a successful outcome', () => {
 		const thread = restoreMessages(emptyThread(), [
 			{ role: 'user', text: 'Check' },
 			{ role: 'assistant', text: 'Reading the file.', phase: 'commentary' },
 			{ role: 'assistant', text: 'Verified.', phase: 'final_answer' },
 		])
-		const html = render(thread)
-		expect(html).toContain('aria-label="Work details"')
+		const html = seen(render(thread))
+		// Only steps fold: a restored note has no work line of its own to be hidden behind.
+		expect(html).not.toContain('turn-activity')
 		expect(html).toContain('aria-label="Progress update"')
 		expect(html.indexOf('Reading the file.')).toBeLessThan(html.indexOf('Verified.'))
 		expect(html).not.toContain('Worked')
@@ -136,12 +140,10 @@ describe('truthful action receipts in normal and Pal views', () => {
 				calls: [{ id: 'review', name: 'exec', input: {}, isDestructive: false }],
 			},
 		})
-		// The live work view also keeps its last actions in view under the folded line, so the normal
-		// view says the cancelled one twice: folded in the work block and in view under it.
-		for (const [html, times] of [
-			[render(thread), 2],
-			[renderToStaticMarkup(createElement(PalActivity, { thread })), 1],
-		] as const) {
+		for (const html of [
+			render(thread),
+			renderToStaticMarkup(createElement(PalActivity, { thread })),
+		]) {
 			expect(html).toContain('data-tool-state="waiting"')
 			expect(plain(html)).toContain('Waiting to run check-review')
 			expect(html).toContain('data-tool-state="running"')
@@ -184,19 +186,18 @@ describe('truthful action receipts in normal and Pal views', () => {
 			status: 'failed',
 			view: { kind: 'generic', label: 'Open the document', outcome: 'cancelled' },
 		})
-		// The live work view also keeps its last actions in view under the folded line, so the normal
-		// view says the cancelled one twice: folded in the work block and in view under it.
-		for (const [html, times] of [
-			[render(thread), 2],
-			[renderToStaticMarkup(createElement(PalActivity, { thread })), 1],
-		] as const) {
+		// Each action is drawn once: no copy of the last ones hangs under the closed line.
+		for (const html of [
+			render(thread),
+			renderToStaticMarkup(createElement(PalActivity, { thread })),
+		]) {
 			expect(plain(html)).toContain('Create a progress step')
 			expect(html).toContain('Completed')
 			expect(html).toContain('data-tool-state="cancelled"')
 			expect(html).toContain('Cancelled')
 			expect(html).not.toContain('tool failed')
 			expect(html).not.toContain('tool-content')
-			expect(plain(html).match(/Open the document/g)).toHaveLength(times)
+			expect(plain(html).match(/Open the document/g)).toHaveLength(1)
 		}
 	})
 })

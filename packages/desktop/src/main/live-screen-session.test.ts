@@ -53,7 +53,8 @@ describe('live turn ownership', () => {
 		await finish('unverified')
 		await finish('reported')
 		expect(host.outcome.mock.calls).toEqual([['activated'], ['unverified']])
-		expect(host.effectObserved).toHaveBeenCalledOnce()
+		// The unconfirmed step may have changed the screen too.
+		expect(host.effectObserved).toHaveBeenCalledTimes(2)
 		expect(host.navigationStage).toHaveBeenLastCalledWith('stopped')
 	})
 	it('reports only the verified press on the original session, after the operator is idle', async () => {
@@ -153,7 +154,22 @@ describe('live turn ownership', () => {
 				? reason
 				: 'reported',
 		)
-		expect(host.clickResult).not.toHaveBeenCalled()
+		// Where the press may have gone out it is answered as interrupted, which is not sent again
+		// unasked. Another screen, a closed session and a sequence get no answer.
+		expect(host.clickResult.mock.calls).toEqual(
+			reason === 'changed' || reason === 'closed' || reason === 'sequence'
+				? []
+				: [
+						[
+							{
+								sessionId: 'live',
+								commandId: 'reviewed',
+								status: 'interrupted',
+								code: 'user_input',
+							},
+						],
+					],
+		)
 		expect(host.run).toHaveBeenCalledOnce()
 		expect(host.halt).toHaveBeenCalledTimes(reason === 'interrupted' || reason === 'closed' ? 1 : 0)
 		expect(live.working).toBe(false)
@@ -169,7 +185,13 @@ describe('live turn ownership', () => {
 		expect(live.working).toBe(false)
 		expect(await live.reviewed('Next')).toBe(true)
 		await finish('reported')
-		expect(host.clickResult).not.toHaveBeenCalled()
+		// The press that failed to dispatch is answered once, as interrupted.
+		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+			sessionId: 'live',
+			commandId: 'gone',
+			status: 'interrupted',
+			code: 'user_input',
+		})
 	})
 	it('keeps a queued location bound to its picture without extending its lifetime', async () => {
 		const { live, finish, host } = fixture()
@@ -221,9 +243,15 @@ describe('live turn ownership', () => {
 			if (scenario === 'review') host.reviewing.mockReturnValue(true)
 			if (scenario === 'interrupted') live.interrupt()
 			await finish('activated')
-			expect(host.clickResult).not.toHaveBeenCalled()
-			expect(host.run).toHaveBeenCalledTimes(scenario === 'fresh' ? 2 : 1)
-			if (scenario === 'fresh') expect(host.run).toHaveBeenLastCalledWith('Second')
+			expect(host.clickResult.mock.calls.map(([receipt]) => receipt.status)).toEqual(
+				// The app it opened is what the click was for; a stopped click is not sent again. One that
+				// pointed at the screen as it was before is answered as not made.
+				scenario === 'first click' ? ['succeeded'] : scenario === 'old position' ? ['skipped'] : [],
+			)
+			// One that points at nothing keeps its place however long the task before it took.
+			const runs = scenario === 'fresh' || scenario === 'late'
+			expect(host.run).toHaveBeenCalledTimes(runs ? 2 : 1)
+			if (runs) expect(host.run).toHaveBeenLastCalledWith('Second')
 			else if (scenario !== 'interrupted') expect(host.expired).toHaveBeenCalledOnce()
 		},
 	)
@@ -252,6 +280,14 @@ describe('live turn ownership', () => {
 					commandId: 'queued',
 					sessionId: 'live',
 					status: 'skipped',
+				})
+			} else if (mode === 'interrupted' || mode === 'cancelled') {
+				// What stopped the work asks for nothing again.
+				expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+					commandId: 'queued',
+					sessionId: 'live',
+					status: 'interrupted',
+					code: 'user_input',
 				})
 			} else expect(host.clickResult).not.toHaveBeenCalled()
 			expect(host.run.mock.calls).toEqual(mode === 'replaced' ? [['First'], ['New']] : [['First']])
@@ -671,8 +707,9 @@ describe('live turn ownership', () => {
 		vi.advanceTimersByTime(4000)
 		expect(live.submit('Later')).toBe(false)
 		await finish('cancelled')
-		expect(host.run).toHaveBeenCalledExactlyOnceWith('First')
-		expect(host.expired).toHaveBeenCalledOnce()
+		// The correction points at nothing, so it kept its place however long the stop took.
+		expect(host.run.mock.calls).toEqual([['First'], ['Correction']])
+		expect(host.expired).not.toHaveBeenCalled()
 	})
 	it.each(['failed', 'cancelled', 'unverified'] as const)(
 		'never continues an ordinary queue after %s',
@@ -701,14 +738,22 @@ describe('live turn ownership', () => {
 			)
 		},
 	)
-	it.each(['screen', 'time', 'review', 'permission', 'pause', 'close', 'input'] as const)(
+	it('runs a queued request that points at nothing however long the task before it takes', async () => {
+		const { live, host, finish } = fixture()
+		live.submit('First')
+		live.submit('Next')
+		vi.advanceTimersByTime(60_000)
+		await finish('reported')
+		expect(host.run.mock.calls).toEqual([['First'], ['Next']])
+		expect(host.expired).not.toHaveBeenCalled()
+	})
+	it.each(['screen', 'review', 'permission', 'pause', 'close', 'input'] as const)(
 		'invalidates pending work on %s',
 		async (reason) => {
 			const { live, host, finish } = fixture()
 			live.submit('First')
 			live.submit('Next')
 			if (reason === 'screen') host.sameTarget.mockReturnValue(false)
-			if (reason === 'time') vi.advanceTimersByTime(4000)
 			if (reason === 'review') host.reviewing.mockReturnValue(true)
 			if (reason === 'permission') host.current.mockReturnValue(false)
 			if (reason === 'pause') live.clearPending()
@@ -758,9 +803,9 @@ describe('live turn ownership', () => {
 
 		it.each([
 			['reported', 'succeeded'],
-			['refused', undefined],
+			['refused', 'interrupted'],
 		] as const)(
-			'answers a task whose command already sent an input only when it ran: %s',
+			'never calls a task whose command already sent an input failed: %s',
 			async (outcome, status) => {
 				const { live, host, finish } = fixture()
 				// A draft's press of its field went out before the task that types into it.
@@ -769,19 +814,71 @@ describe('live turn ownership', () => {
 				)
 				await finish(outcome)
 				// Failed would say nothing of the command ran, and nothing of the flag reaches the answer.
-				expect(answers(host)).toEqual(
-					status ? [{ ...command, status, timestamp: expect.any(Number) }] : [],
-				)
+				expect(answers(host)).toEqual([
+					{
+						...command,
+						status,
+						...(status === 'interrupted'
+							? { code: 'user_input' }
+							: { timestamp: expect.any(Number) }),
+					},
+				])
 			},
 		)
 
 		it.each(['unverified', 'failed', 'cancelled'] as const)(
-			'never answers a task whose effect is unknown (%s)',
+			'answers a task whose effect is unknown as interrupted, never as run or unrun (%s)',
 			async (outcome) => {
 				const { live, host, finish } = fixture()
 				live.submit('Open Notes.', false, undefined, command)
 				await finish(outcome)
-				expect(host.clickResult).not.toHaveBeenCalled()
+				await finish(outcome)
+				expect(answers(host)).toEqual([{ ...command, status: 'interrupted', code: 'user_input' }])
+			},
+		)
+
+		it.each(['activated', 'failed', 'unverified', 'outdated'] as const)(
+			'answers a queued click the task before it left unrun, once, and never presses it (%s)',
+			async (outcome) => {
+				const { live, host, finish } = fixture()
+				live.submit('Open an app')
+				const point = {
+					x: 12,
+					y: 42,
+					clickId: 'queued',
+					screenId: 'live',
+					expiresAt: Date.now() + 3000,
+					current: () => true,
+				}
+				expect(live.submit('Click there.', false, point)).toBe(true)
+				await finish(outcome)
+				expect(answers(host)).toEqual([
+					{ sessionId: 'live', commandId: 'queued', status: 'skipped' },
+				])
+				expect(host.run).toHaveBeenCalledOnce()
+			},
+		)
+
+		it.each([
+			['at once', 'failed'],
+			['at once', 'cancelled'],
+			['at once', 'unverified'],
+			['after what waited was given up', 'failed'],
+			['after what waited was given up', 'cancelled'],
+			['after what waited was given up', 'unverified'],
+		] as const)(
+			'answers each command once when Escape is read %s, after a task that %s',
+			async (when, outcome) => {
+				const { live, host, finish } = fixture()
+				live.submit('Open Notes.', false, undefined, command)
+				live.submit('Open Maps.', false, undefined, { ...command, commandId: 'waiting' })
+				const ended = finish(outcome)
+				// At once, what waited is still in its slot; a turn later it has been given up.
+				if (when !== 'at once') await ended
+				live.escape()
+				await ended
+				const ids = answers(host).map((answer) => answer.commandId)
+				expect(ids.sort()).toEqual([command.commandId, 'waiting'].sort())
 			},
 		)
 
@@ -827,12 +924,14 @@ describe('live turn ownership', () => {
 			first.live.submit(launchPath, false, undefined, command)
 			await first.finish('refused')
 			expect(answers(first.host)).toEqual([expect.objectContaining({ status: 'failed' })])
-			// After the app opened, a refused click leaves the route half done: no answer.
+			// After the app opened, a refused click leaves the route half done: interrupted.
 			const later = fixture(true)
 			later.live.submit(launchPath, false, undefined, command)
 			await later.finish('activated', 'Work Chat')
 			await later.finish('refused')
-			expect(later.host.clickResult).not.toHaveBeenCalled()
+			expect(answers(later.host)).toEqual([
+				{ ...command, status: 'interrupted', code: 'user_input' },
+			])
 		})
 	})
 })

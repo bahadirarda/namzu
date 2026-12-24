@@ -9,6 +9,7 @@ import { createClickGuard } from './approval-gate.js'
 import { useCardDraft } from './card-drafts.js'
 import { ChevronDownIcon } from './icons.js'
 import { QUOTE_SHORTENED } from './line-reference.js'
+import { MENU_OFFSET } from './menu-metrics.js'
 import { MarkdownContent } from './message.js'
 import { notify } from './notify.js'
 import { planApprovalResponse } from './plan-approval-card-model.js'
@@ -162,7 +163,7 @@ export function ComposerPlanApproval({
 												<Menu.Positioner
 													collisionPadding={FLOATING_PADDING}
 													className="conversation-actions-positioner"
-													sideOffset={4}
+													sideOffset={MENU_OFFSET}
 													align="end"
 												>
 													<Menu.Popup
