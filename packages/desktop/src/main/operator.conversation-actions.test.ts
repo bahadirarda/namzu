@@ -77,6 +77,12 @@ async function setup(
 	return { owner, project, events, root, requests }
 }
 
+/** The saved file once the writes the app has queued are on disk, as the next start reads it. */
+function saved(owner: Operator, root: string) {
+	owner.flushDrafts()
+	return new DesktopConversationStore(root).read()
+}
+
 it('renames through the host, updates the catalogue and the saved store, and emits the new view', async () => {
 	const { owner, project, events, root, requests } = await setup()
 	await owner.listConversations(project.id)
@@ -93,9 +99,7 @@ it('renames through the host, updates the catalogue and the saved store, and emi
 		}),
 	)
 	expect(
-		new DesktopConversationStore(root)
-			.read()
-			?.conversations.find((item) => item.view.id === 'saved')?.view.title,
+		saved(owner, root)?.conversations.find((item) => item.view.id === 'saved')?.view.title,
 	).toBe('Release plan')
 	// An empty title asks the host to restore the derived one.
 	expect((await owner.renameConversation('saved', '   ')).title).toBe('Derived title')
@@ -114,17 +118,15 @@ it('pins and unpins desktop-locally, persists the flag and keeps it in the listi
 			view: pinned,
 		}),
 	)
-	expect(
-		new DesktopConversationStore(root).read()?.conversations.find((i) => i.view.id === 'saved')
-			?.view.pinned,
-	).toBe(true)
+	expect(saved(owner, root)?.conversations.find((i) => i.view.id === 'saved')?.view.pinned).toBe(
+		true,
+	)
 	expect((await requests()).some((call) => call.method.includes('rename'))).toBe(false)
 	await owner.listConversations(project.id)
 	const unpinned = await owner.setConversationPinned('saved', false)
 	expect('pinned' in unpinned).toBe(false)
 	expect(
-		new DesktopConversationStore(root).read()?.conversations.find((i) => i.view.id === 'saved')
-			?.view,
+		saved(owner, root)?.conversations.find((i) => i.view.id === 'saved')?.view,
 	).not.toHaveProperty('pinned')
 	await expect(owner.setConversationPinned('saved', 'yes' as never)).rejects.toThrow('Invalid')
 })
@@ -166,11 +168,9 @@ it('forks at the owned journal position and saves the selected prompt as the new
 	expect(fork.composerText).toBe('Selected prompt')
 	expect(owner.draft('saved')).toBe('')
 	expect(owner.draft(fork.id)).toBe('Selected prompt')
-	expect(
-		new DesktopConversationStore(root)
-			.read()
-			?.conversations.find((item) => item.view.id === fork.id)?.draft,
-	).toBe('Selected prompt')
+	expect(saved(owner, root)?.conversations.find((item) => item.view.id === fork.id)?.draft).toBe(
+		'Selected prompt',
+	)
 	expect(
 		(await requests()).find((request) => request.method === 'namzu/conversations/fork')?.params,
 	).toEqual({ sessionId: 'runtime-saved', userOrdinal: 2, expectedText: 'Selected prompt' })
@@ -354,8 +354,7 @@ it('renames and pins a catalogue-only conversation by adopting it, and the pin s
 	const listed = await owner.listConversations(project.id)
 	expect(listed.find((row) => row.id === 'sidebar')?.pinned).toBe(true)
 	expect(
-		new DesktopConversationStore(root).read()?.conversations.find((i) => i.view.id === 'sidebar')
-			?.view,
+		saved(owner, root)?.conversations.find((i) => i.view.id === 'sidebar')?.view,
 	).toMatchObject({ title: 'Renamed from sidebar', pinned: true })
 })
 
@@ -383,10 +382,9 @@ it('lists archived conversations and restores one into the catalogue, store and 
 			view: restored,
 		}),
 	)
-	expect(
-		new DesktopConversationStore(root).read()?.conversations.find((i) => i.view.id === 'old')?.view
-			.title,
-	).toBe('Restored title')
+	expect(saved(owner, root)?.conversations.find((i) => i.view.id === 'old')?.view.title).toBe(
+		'Restored title',
+	)
 	// Restoring twice needs a fresh listing.
 	await expect(owner.restoreConversation('old')).rejects.toThrow('archived list')
 })
@@ -462,14 +460,13 @@ for (const restart of [false, true]) {
 		])
 
 		expect(await owner.removeConversation('saved')).toMatchObject({ archived: true })
-		const store = new DesktopConversationStore(root)
-		expect(store.read()).toMatchObject({
+		expect(saved(owner, root)).toMatchObject({
 			archivedDrafts: [
 				{ sessionId: 'saved', draft: 'Çalışma taslağı 📝 東京', draftSettings: settings },
 			],
 			attachments: [{ ownerId: 'saved', view: file, text: 'unsent notes' }],
 		})
-		expect(store.read()?.conversations.some((item) => item.view.id === 'saved')).toBe(false)
+		expect(saved(owner, root)?.conversations.some((item) => item.view.id === 'saved')).toBe(false)
 
 		let restored = owner
 		if (restart) {
@@ -483,7 +480,7 @@ for (const restart of [false, true]) {
 		expect(restored.draft('saved')).toBe('Çalışma taslağı 📝 東京')
 		expect(restored.draftSettings('saved')).toEqual(settings)
 		expect(restored.attachments('saved')).toEqual([file])
-		expect(store.read()?.archivedDrafts ?? []).toEqual([])
+		expect(saved(restored, root)?.archivedDrafts ?? []).toEqual([])
 	})
 }
 
@@ -493,9 +490,9 @@ it('drops draft bytes when a conversation is permanently removed without an arch
 	owner.saveDraft(view.id, 'unsent')
 	owner.addAttachments(view.id, [{ name: 'draft.txt', bytes: new Uint8Array([65]) }])
 	expect(await owner.removeConversation(view.id)).toMatchObject({ archived: false })
-	const saved = new DesktopConversationStore(root).read()
-	expect(saved?.archivedDrafts ?? []).toEqual([])
-	expect(saved?.attachments).toEqual([])
+	const kept = saved(owner, root)
+	expect(kept?.archivedDrafts ?? []).toEqual([])
+	expect(kept?.attachments).toEqual([])
 })
 
 it('opens an older search hit through its scoped history without consulting the capped list', async () => {
@@ -559,13 +556,12 @@ it.each(['yes', 'refuse'])(
 		owner.saveDraft('saved', 'unsent draft')
 		owner.addAttachments('saved', [{ name: 'draft.txt', bytes: new Uint8Array([65]) }])
 		await owner.removeConversation('saved')
-		const store = new DesktopConversationStore(root)
-		expect(store.read()?.archivedDrafts).toHaveLength(1)
+		expect(saved(owner, root)?.archivedDrafts).toHaveLength(1)
 		const deleting = owner.deleteConversation('saved')
 		if (confirmation === 'yes') {
 			await deleting
-			expect(store.read()?.archivedDrafts ?? []).toEqual([])
-			expect(store.read()?.attachments ?? []).toEqual([])
+			expect(saved(owner, root)?.archivedDrafts ?? []).toEqual([])
+			expect(saved(owner, root)?.attachments ?? []).toEqual([])
 			expect(events.at(-1)).toMatchObject({
 				kind: 'conversation-removed',
 				sessionId: 'saved',
@@ -573,8 +569,8 @@ it.each(['yes', 'refuse'])(
 			})
 		} else {
 			await expect(deleting).rejects.toThrow('not confirmed')
-			expect(store.read()?.archivedDrafts).toHaveLength(1)
-			expect(store.read()?.attachments).toHaveLength(1)
+			expect(saved(owner, root)?.archivedDrafts).toHaveLength(1)
+			expect(saved(owner, root)?.attachments).toHaveLength(1)
 		}
 		expect(
 			(await requests()).find((call) => call.method === 'namzu/conversations/delete')?.params,
@@ -602,7 +598,7 @@ it('deletes an idle conversation that is still in the list, without archiving it
 		sessionId: 'saved',
 		archived: false,
 	})
-	const store = new DesktopConversationStore(root).read()
+	const store = saved(owner, root)
 	expect(store?.conversations.some((item) => item.view.id === 'saved')).toBe(false)
 	expect(store?.archivedDrafts ?? []).toEqual([])
 	expect(store?.conversationTitles?.saved).toBeUndefined()
