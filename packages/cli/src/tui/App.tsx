@@ -3196,12 +3196,13 @@ function AppBody({
 	 * when the session opens and again when another conversation is resumed:
 	 * the run may have been cut short when the person left it.
 	 */
+	const recoveringRef = useRef<Promise<void>>(Promise.resolve())
 	const announceUnfinishedRuns = useCallback((): void => {
 		const source = session?.workflows
 		if (!source) return
 		// The conversation itself, not its id: a switch clears the notices before the id moves.
 		const asked = conversationGenRef.current
-		void source
+		recoveringRef.current = source
 			.recoverUnfinished()
 			.then(async (notices) => {
 				// Where the reply is offered too, going on with it tells the model of the agents,
@@ -5854,7 +5855,8 @@ function AppBody({
 			session?.onSubagentReport?.((report) => {
 				if (
 					previousSessionRef.current !== session ||
-					scopeRef.current?.sessionId !== report.parentSessionId
+					scopeRef.current?.sessionId !== report.parentSessionId ||
+					report.parentSessionId === leavingConversationRef.current
 				)
 					return
 				const label = 'Child follow-up ended. Its report is available to the parent.'
@@ -5882,7 +5884,8 @@ function AppBody({
 		return session?.onSubagentMessage?.((message) => {
 			if (
 				previousSessionRef.current !== session ||
-				scopeRef.current?.sessionId !== message.parentSessionId
+				scopeRef.current?.sessionId !== message.parentSessionId ||
+				message.parentSessionId === leavingConversationRef.current
 			) {
 				// A teammate outlives a cleared conversation, and its mail is already marked read: say
 				// so on screen instead of letting the answer vanish. The model of this conversation
@@ -5935,6 +5938,7 @@ function AppBody({
 				if (
 					previousSessionRef.current !== session ||
 					scopeRef.current?.sessionId !== completion.parentSessionId ||
+					completion.parentSessionId === leavingConversationRef.current ||
 					completion.stoppedBy === 'user'
 				)
 					return
@@ -10907,7 +10911,12 @@ function AppBody({
 				// Said once the turn really continues: a scheduled park can still
 				// be left waiting or abandoned above.
 				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
-				// What was cut short, found on opening, is told to the model as a new reply is.
+				// What was cut short, found on opening, is told to the model as a new reply is. A saved
+				// step takes no later news, so the finding of it is waited for.
+				if (!scheduled) {
+					await recoveringRef.current
+					if (!stillHere() || ac.signal.aborted) return true
+				}
 				const cutShort = new Map(
 					scheduled
 						? []
@@ -10960,6 +10969,8 @@ function AppBody({
 				if (stillHere()) {
 					flushStream(st)
 					if (st.assistantId) finalizeMessage(st.assistantId)
+					// Paused again: nothing but the person may close it, as after any reply.
+					if (st.queuePauseOutcome === 'paused') setQueuePause({ outcome: 'paused' })
 					if (st.completed && cutShort.size > 0) {
 						for (const id of cutShort.keys()) wakeLedgerRef.current.dropWorkflow(id)
 						markOrphanNoticesDelivered([...cutShort.keys()])
@@ -11010,6 +11021,7 @@ function AppBody({
 			pushMessage,
 			session,
 			setHandoffPark,
+			setQueuePause,
 			state,
 			pushSystem,
 			takeToolServerSwitches,
