@@ -114,6 +114,7 @@ describe('radius, shadow and layer scales', () => {
 			'--z-dialog',
 			'--z-dialog-top',
 			'--z-popover',
+			'--z-popover-dialog',
 			'--z-tooltip',
 			'--z-toast',
 		].map(tier)

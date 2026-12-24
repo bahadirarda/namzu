@@ -472,6 +472,8 @@
 	--z-dialog: 121;
 	--z-dialog-top: 122;
 	--z-popover: 130;
+	/* A dialog opened from inside a popover: the popover stays on screen behind it. */
+	--z-popover-dialog: 131;
 	--z-tooltip: 140;
 	--z-toast: 1000;
 	--sidebar-icon-color: color-mix(
