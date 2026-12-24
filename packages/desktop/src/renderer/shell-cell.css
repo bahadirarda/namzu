@@ -175,6 +175,10 @@
 	min-height: 24px;
 	padding: 4px 4px 0 12px;
 }
+/* With no output under it, the header is the box's last line and needs its own room below. */
+.command-output-head:has(+ .shell-cell-foot[data-empty]) {
+	padding-bottom: 8px;
+}
 .command-output-head .command-exit {
 	min-width: 0;
 }

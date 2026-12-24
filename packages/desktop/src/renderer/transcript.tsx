@@ -395,32 +395,33 @@ function ToolRun({
 	const groupRows =
 		presentations.length > 0 &&
 		presentations.every((item) => item.kind === 'delegate' || item.shell?.background === true)
-	if (groupRows || (sole && !live))
-		return (
-			<div className="tool-group-entries" data-sole>
-				{entries.map((entry) => (
-					<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
-				))}
-			</div>
-		)
+	// Without a header of its own the run is only its rows. The same elements stand either way, so
+	// a row the person opened stays open, with its focus, when the header goes as the reply ends.
+	const bare = groupRows || (sole && !live)
 	return (
 		<Collapsible
-			className={`tool tool-group${active ? ' active' : ''}${states.includes('waiting') ? ' waiting' : ''}`}
-			open={controlled ? (saved ?? defaultOpen) : (chosenOpen ?? defaultOpen)}
+			className={
+				bare
+					? 'contents'
+					: `tool tool-group${active ? ' active' : ''}${states.includes('waiting') ? ' waiting' : ''}`
+			}
+			open={bare || (controlled ? (saved ?? defaultOpen) : (chosenOpen ?? defaultOpen))}
 			onOpenChange={(open) => {
 				if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
 				else setChosenOpen(open)
 			}}
 		>
-			<CollapsibleTrigger className="tool-trigger tool-run-trigger">
-				<Icon className="tool-icon" aria-hidden="true" />
-				<span className="tool-label" title={fullLabel}>
-					{label}
-				</span>
-				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-			</CollapsibleTrigger>
-			<CollapsiblePanel keepMounted>
-				<div className="tool-group-entries">
+			{bare ? null : (
+				<CollapsibleTrigger className="tool-trigger tool-run-trigger">
+					<Icon className="tool-icon" aria-hidden="true" />
+					<span className="tool-label" title={fullLabel}>
+						{label}
+					</span>
+					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+				</CollapsibleTrigger>
+			)}
+			<CollapsiblePanel keepMounted instant={bare} className={bare ? 'contents' : undefined}>
+				<div className="tool-group-entries" data-sole={bare || undefined}>
 					{entries.map((entry) => (
 						<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
 					))}
