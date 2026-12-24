@@ -32,6 +32,16 @@ test("closed conversation tabs reopen in order and in their pane across restarts
 		};
 		const reopen = () => world.page.keyboard.press("ControlOrMeta+Shift+t");
 
+		// Adding the project opened its own chat in a tab. It is closed, so the first pane holds only
+		// what is opened here and closing its last one collapses it.
+		const projectChat = world.page.locator(".conversation-tab", { hasText: "project" }).getByRole("tab");
+		await expect(projectChat).toHaveCount(1);
+		await projectChat.click();
+		await expect(projectChat).toHaveAttribute("aria-selected", "true");
+		await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled();
+		await world.page.keyboard.press("ControlOrMeta+w");
+		await expect(projectChat).toHaveCount(0);
+
 		await send(1, "alpha");
 		await pane(1).getByRole("button", { name: "New conversation tab" }).click({ button: "right" });
 		await world.page.getByRole("menuitem", { name: "New conversation to the right" }).click();
