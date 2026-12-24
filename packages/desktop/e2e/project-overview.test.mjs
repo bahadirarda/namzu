@@ -16,13 +16,18 @@ import { createWorld, dispose, expect, launch, picture, pictureDir, relaunch, re
 const T = 90_000;
 const SHOTS = pictureDir(process.env.OVERVIEW_SHOTS, resolve(repoRoot, "e2e-pictures/project-overview"));
 
+// Waits for the animations that are running and for those that start as a result: a new window size
+// begins the width transition of the panel a frame or more after the size itself has changed.
 const settled = (w) =>
 	w.page.evaluate(async () => {
-		const ending = document
-			.getAnimations()
-			.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
-		await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
-		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+		for (;;) {
+			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			const ending = document
+				.getAnimations()
+				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity && a.playState !== "finished");
+			if (ending.length === 0) return;
+			await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
+		}
 	});
 const shot = async (w, name) => {
 	await settled(w);
