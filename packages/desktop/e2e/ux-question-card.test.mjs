@@ -126,6 +126,9 @@ flow(
 	"a question is a card above the box, the recommended choice is named, and a pick with Send answers it",
 	{ rules: [rule(/make the deck/i, [AUDIENCE])] },
 	async (w) => {
+		// A conversation beside the project's own: that one has no row, and the row is what says what it waits for.
+		await w.page.getByRole("button", { name: "New conversation" }).first().click();
+		await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 		await send(w, "Please make the deck");
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await expect(card(w).getByText("Who is the audience for the deck?")).toBeVisible();
@@ -165,7 +168,7 @@ flow(
 		await expect(row(w, /Engineers/)).toHaveAttribute("aria-checked", "true");
 		await send_(w).click();
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.match(toolResult(w), /User answered "Who is the audience for the deck\?": "Engineers"/);
 	},
 );
@@ -207,7 +210,7 @@ flow(
 		await expect(send_(w)).not.toHaveAttribute("data-held", "true");
 		await w.page.keyboard.press("Control+Enter");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const result = toolResult(w);
 		assert.match(result, /Audience \(own words\): "the sales team"/);
 		assert.match(result, /Environment: "Staging", "Production"/);
@@ -264,7 +267,7 @@ flow(
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("Escape");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.match(toolResult(w), /did not answer/);
 	},
 );
@@ -286,7 +289,7 @@ flow(
 		await expect(send_(w)).not.toHaveAttribute("data-held", "true");
 		await w.page.keyboard.press("NumpadEnter");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.match(toolResult(w), /"Engineers"/);
 	},
 );
@@ -316,7 +319,7 @@ flow(
 	},
 	async (w) => {
 		await send(w, "Please make the deck");
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.equal(await card(w).count(), 0);
 		assert.match(toolResult(w), /did not answer/);
 	},
@@ -338,7 +341,7 @@ flow(
 		await expect(words).toHaveValue("the sales team");
 		await w.page.keyboard.press("Escape");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.match(toolResult(w), /did not answer/);
 	},
 );
@@ -407,7 +410,7 @@ flow(
 		await expect(submit).not.toHaveAttribute("data-held", "true");
 		await w.page.keyboard.press("Control+Enter");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
-		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Noted, going on.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const result = toolResult(w);
 		assert.match(result, /Time: "09:00\ntomorrow"/);
 		assert.match(result, /"7"/);
