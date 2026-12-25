@@ -9,7 +9,10 @@
 import { createServer } from "node:http";
 import { failureHeaders } from "./fake-failure.mjs";
 
-/** @typedef {{ text: string | ((messages: object[]) => string) } | { tool: string, args: object | ((messages: object[]) => object) }} Step */
+/**
+ * One answer: words, or a tool call. A call's `say` is what the model says in the same answer before it.
+ * @typedef {{ text: string | ((messages: object[]) => string) } | { tool: string, args: object | ((messages: object[]) => object), say?: string }} Step
+ */
 
 export async function startFakeModel(rules = [], options = {}) {
 	const requests = [];
@@ -288,7 +291,12 @@ function respondResponses(res, request, step) {
 				status: "completed",
 				content: [{ type: "output_text", text: step.text, annotations: [] }],
 			};
-	const response = { id, object: "response", model: request.model, status: "completed", output: [item], usage };
+	const said =
+		step.tool && step.say
+			? { type: "message", id: "msg_e2e", role: "assistant", status: "completed", content: [{ type: "output_text", text: step.say, annotations: [] }] }
+			: undefined;
+	const output = said ? [said, item] : [item];
+	const response = { id, object: "response", model: request.model, status: "completed", output, usage };
 	if (!request.stream) {
 		res.setHeader("content-type", "application/json");
 		res.end(JSON.stringify(response));
@@ -298,17 +306,20 @@ function respondResponses(res, request, step) {
 	let seq = 0;
 	const send = (event) => res.write(`event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: seq++ })}\n\n`);
 	send({ type: "response.created", response: { ...response, status: "in_progress", output: [], usage: undefined } });
-	if (step.tool) {
-		send({ type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "", status: "in_progress" } });
-		send({ type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments });
-		send({ type: "response.function_call_arguments.done", item_id: item.id, output_index: 0, arguments: item.arguments });
-	} else {
-		send({ type: "response.output_item.added", output_index: 0, item: { ...item, content: [], status: "in_progress" } });
-		send({ type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
-		send({ type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: step.text });
-		send({ type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: step.text });
+	for (const [output_index, part] of output.entries()) {
+		if (part.type === "function_call") {
+			send({ type: "response.output_item.added", output_index, item: { ...part, arguments: "", status: "in_progress" } });
+			send({ type: "response.function_call_arguments.delta", item_id: part.id, output_index, delta: part.arguments });
+			send({ type: "response.function_call_arguments.done", item_id: part.id, output_index, arguments: part.arguments });
+		} else {
+			const text = part.content[0].text;
+			send({ type: "response.output_item.added", output_index, item: { ...part, content: [], status: "in_progress" } });
+			send({ type: "response.content_part.added", item_id: part.id, output_index, content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
+			send({ type: "response.output_text.delta", item_id: part.id, output_index, content_index: 0, delta: text });
+			send({ type: "response.output_text.done", item_id: part.id, output_index, content_index: 0, text });
+		}
+		send({ type: "response.output_item.done", output_index, item: part });
 	}
-	send({ type: "response.output_item.done", output_index: 0, item });
 	send({ type: "response.completed", response });
 	res.end();
 }
@@ -328,7 +339,7 @@ function respond(res, request, step) {
 	const message = step.tool
 		? {
 				role: "assistant",
-				content: null,
+				content: step.say ?? null,
 				tool_calls: [
 					{
 						id: `call_${Math.abs(hash(JSON.stringify(step)))}`,
@@ -376,7 +387,7 @@ function respond(res, request, step) {
 			chunk(
 				{
 					role: "assistant",
-					content: null,
+					content: step.say ?? null,
 					tool_calls: [
 						{
 							index: 0,
