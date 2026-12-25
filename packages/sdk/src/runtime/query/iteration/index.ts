@@ -926,6 +926,8 @@ export class IterationOrchestrator {
 					// edge BEFORE compaction runs (so the refreshed slot is what
 					// compaction preserves). No-op when no provider is configured.
 					await refreshWorkingMemory(this.ctx)
+					// After the slot above, which forgets a count when it writes.
+					if (iterationNum === 1) this.applyCarriedPrompt()
 					// What the reminders were just read against, to see below whether a
 					// compaction took any of it out again.
 					const reminded = this.ctx.reminders?.restate ? [...recorder.messages] : undefined
@@ -2960,6 +2962,24 @@ export class IterationOrchestrator {
 			await this.ctx.checkpointMgr.create(this.ctx.recorder, this.ctx.recorder.currentIteration)
 		}
 		return delivered
+	}
+
+	#carriedPrompt: { readonly tokens: number; readonly through: Message } | undefined
+
+	/**
+	 * The count an earlier turn's request measured, for the first compaction check of this one:
+	 * it covers the history up to `through`.
+	 */
+	carryPrompt(tokens: number, through: Message): void {
+		this.#carriedPrompt = { tokens, through }
+	}
+
+	private applyCarriedPrompt(): void {
+		const carried = this.#carriedPrompt
+		this.#carriedPrompt = undefined
+		if (!carried) return
+		const at = this.ctx.recorder.messages.lastIndexOf(carried.through)
+		if (at >= 0) this.ctx.recorder.carryPromptTokens(carried.tokens, at + 1)
 	}
 
 	/**

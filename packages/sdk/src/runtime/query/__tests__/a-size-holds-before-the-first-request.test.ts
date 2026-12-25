@@ -21,7 +21,7 @@ class CountingProvider extends MockLLMProvider {
 	}
 }
 
-async function secondTurn(options: { size?: number; model?: string }) {
+async function secondTurn(options: { size?: number; model?: string; memory?: boolean }) {
 	const session = memorySession()
 	const events: SessionEvent[] = []
 	const run = (text: string, model: string, size: number | undefined) =>
@@ -41,6 +41,8 @@ async function secondTurn(options: { size?: number; model?: string }) {
 					...(size !== undefined ? { autoCompactWindowTokens: size } : {}),
 				}),
 				retry: false,
+				// It reads differently each turn, so the slot is written again before the first check.
+				...(options.memory ? { workingMemoryProvider: () => `What matters now: ${text}` } : {}),
 			},
 			(event) => {
 				events.push(event)
@@ -57,6 +59,12 @@ async function secondTurn(options: { size?: number; model?: string }) {
 describe('a size asked for after the last reply', () => {
 	it('shortens the history before the next request goes out', async () => {
 		const { started, replied } = await secondTurn({ size: 300_000 })
+		expect(started).toBeGreaterThanOrEqual(0)
+		expect(started).toBeLessThan(replied)
+	})
+
+	it('holds where the host adds a memory slot ahead of the history', async () => {
+		const { started, replied } = await secondTurn({ size: 300_000, memory: true })
 		expect(started).toBeGreaterThanOrEqual(0)
 		expect(started).toBeLessThan(replied)
 	})

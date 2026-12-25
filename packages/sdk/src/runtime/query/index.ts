@@ -2883,13 +2883,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						(carriedPrompt.providerId === undefined ||
 							carriedPrompt.providerId === params.provider.id)
 					) {
-						const messages = ctx.recorder.messages
-						for (let last = messages.length - 1; last >= 0; last--) {
-							if (historyIds.get(messages[last] as Message) !== carriedPrompt.throughMessageId)
-								continue
-							ctx.recorder.carryPromptTokens(carriedPrompt.tokens, last + 1)
-							break
-						}
+						const through = initialMessages.find(
+							(message) => historyIds.get(message) === carriedPrompt.throughMessageId,
+						)
+						if (through) iterationOrchestrator.carryPrompt(carriedPrompt.tokens, through)
 					}
 				}
 				// Fresh and continuation histories seed the same operator state.
