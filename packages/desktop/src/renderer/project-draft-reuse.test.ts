@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+	arriveWithBox,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -119,3 +120,23 @@ it('leaves the hold to a newer navigation that took over', async () => {
 	await landing
 	expect(events).toEqual(['hold:true'])
 })
+
+it.each([true, false])(
+	'hands on what was typed while the project connected, when what arrives is its chat: %s',
+	(isChat) => {
+		const events: string[] = []
+		arriveWithBox({
+			target: 'first',
+			from: 'project-box',
+			box: 'first',
+			carry: (from, to) => events.push(`carry:${from}:${to}`),
+			opened: () => {
+				if (isChat) events.push('opened')
+				return isChat
+			},
+			show: () => events.push('shown'),
+		})
+		// Owed before the conversation is shown: the box that takes it over is the one in front next.
+		expect(events).toEqual(['carry:project-box:first', isChat ? 'opened' : 'shown'])
+	},
+)

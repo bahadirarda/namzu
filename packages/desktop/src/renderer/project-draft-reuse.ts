@@ -75,3 +75,28 @@ export async function landWithSendHeld<T>({
 		if (current()) hold(false)
 	}
 }
+
+/**
+ * What happens when a project's first conversation arrives. `opened` is the project's chat, which
+ * shows itself and says so; anything else is shown by `show`. The words and files of the box `from`
+ * go to `box`.
+ */
+export function arriveWithBox({
+	target,
+	from,
+	box,
+	carry,
+	opened,
+	show,
+}: {
+	target: string
+	from: string
+	box: string
+	carry: (from: string, to: string) => void
+	opened: (target: string) => boolean
+	show: () => void
+}): void {
+	// Owed first: the chat shows itself, and what was typed while the project connected moves with it.
+	carry(from, box)
+	if (!opened(target)) show()
+}

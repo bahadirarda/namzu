@@ -361,8 +361,8 @@ export async function openProject(world) {
 	await expect(consent).toBeVisible({ timeout: 30000 });
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
 	// A new project's home is drawn, and its box takes words, while the project connects; the screen
-	// then moves onto the project's own chat, and words typed before that stay behind. Wait for the
-	// chat, unless the world's settings turn it off.
+	// then moves onto the project's own chat. Wait for the chat, unless the world's settings turn it
+	// off, so that a flow types into the box it means.
 	if (!projectChatOff(world))
 		await expect(page.locator("[data-project-welcome]")).toBeVisible({ timeout: 60000 });
 	// Typing starts only once the box accepts it: the app holds sending while the project's first

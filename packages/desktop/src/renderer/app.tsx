@@ -456,6 +456,7 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
+	arriveWithBox,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -5477,9 +5478,14 @@ export function App({
 		void (async () => {
 			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
-			if (arriveOverview(target)) return
-			carryPendingDraft(paneOwnerOfRef.current(item.id), target)
-			setSessionId(target)
+			arriveWithBox({
+				target,
+				from: paneOwnerOfRef.current(item.id),
+				box: target,
+				carry: carryPendingDraft,
+				opened: arriveOverview,
+				show: () => setSessionId(target),
+			})
 		})().catch((failure) => showError(failure, 'open the new project'))
 	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
 	// A project that was just added lands on its chat with the composer focused; there is no
@@ -5510,18 +5516,25 @@ export function App({
 					const from = movingBox.current === draftOwnerRef.current ? movingBox.current : undefined
 					movingBox.current = undefined
 					rememberPlace(item.id)
-					if (arriveOverview(target)) return
 					const pane = paneOwnerOfRef.current(item.id)
-					boxPlace.current = from ? item.id : undefined
-					carryPendingDraft(from ?? pane, target || pane)
-					setProjectId(item.id)
-					setSessionId(target)
-					setConversationSelection(null)
-					setPalScreen(undefined)
-					setRailSection(null)
-					setPalsPage(false)
-					setSideOpen(false)
-					setJobsOpen(false)
+					arriveWithBox({
+						target,
+						from: from ?? pane,
+						box: target || pane,
+						carry: carryPendingDraft,
+						opened: arriveOverview,
+						show: () => {
+							boxPlace.current = from ? item.id : undefined
+							setProjectId(item.id)
+							setSessionId(target)
+							setConversationSelection(null)
+							setPalScreen(undefined)
+							setRailSection(null)
+							setPalsPage(false)
+							setSideOpen(false)
+							setJobsOpen(false)
+						},
+					})
 				},
 			})
 			if (generation !== navigation.current) return
