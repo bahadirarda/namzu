@@ -169,11 +169,15 @@ test("Recents groups by day with pinned conversations apart, and shows no mark o
 		const page = w.page;
 		await openProject(w);
 		await besideProjectChat(page);
+		// Each reply has ended before the person leaves it: one that ends unwatched is marked unread.
+		const ended = () => expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await send(w, "alpha chat");
 		await expect(page.getByText("Reply alpha.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await ended();
 		await page.getByRole("button", { name: "New conversation tab" }).click();
 		await send(w, "charlie chat");
 		await expect(page.getByText("Reply charlie.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await ended();
 
 		// Folding the project puts every conversation in Recents. The folded panel keeps its rows
 		// for the length of the fold, so the flow works on Recents' own rows.
