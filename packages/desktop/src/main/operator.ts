@@ -7105,6 +7105,9 @@ export class Operator {
 		const catalogued = catalogue?.get(session.view.id)
 		if (catalogued) catalogue?.set(session.view.id, { ...catalogued, replied: true })
 		this.persistDesktop(true)
+		this.emitConversationView(session)
+	}
+	private emitConversationView(session: Conversation): void {
 		this.emit({
 			kind: 'conversation-updated',
 			sessionId: session.view.id,
@@ -10444,6 +10447,7 @@ export class Operator {
 				assertCurrent()
 				session.hasPrompted = false
 				session.needsHistory = false
+				this.emitConversationView(session)
 				return
 			}
 			assertCurrent()
@@ -14462,14 +14466,7 @@ export class Operator {
 	/** Says in the chat what its threads did, where no reply will. */
 	private writeThreadLines(session: Conversation, news: readonly ThreadNews[]): void {
 		this.threadLines().add(session.view.id, news)
-		this.emitThreadLines(session)
-	}
-	private emitThreadLines(session: Conversation): void {
-		this.emit({
-			kind: 'conversation-updated',
-			sessionId: session.view.id,
-			view: this.displayConversation(session.view),
-		})
+		this.emitConversationView(session)
 	}
 	/** What still waits for a reply in a project is written down: the person is stopping its threads. */
 	private writeHeldThreadNews(projectId: string): void {
@@ -14730,7 +14727,7 @@ export class Operator {
 			const shown = this.threadLines().take(session.view.id)
 			taken = [...shown, ...(this.heldThreadNews.get(session.view.id) ?? [])]
 			this.heldThreadNews.delete(session.view.id)
-			if (shown.length > 0) this.emitThreadLines(session)
+			if (shown.length > 0) this.emitConversationView(session)
 		} else if (prompt === WORK_WAKE_PREFIX) {
 			taken = this.reportingNews.get(session.view.id) ?? []
 			this.reportingNews.delete(session.view.id)
@@ -15090,6 +15087,17 @@ export class Operator {
 					unsent = true
 				}
 			}
+			// A pane without the transcript only sees the row, which still says nothing was sent here
+			// after a first turn that was recorded and got no reply, or that never arrived.
+			if (
+				!hadPrompted &&
+				!session.computerSession &&
+				!completed &&
+				!session.view.replied &&
+				(session.hasPrompted || notSent) &&
+				!this.closing
+			)
+				this.emitConversationView(session)
 			// The first message turned out never to have arrived: that is remembered as well.
 			if (item.first && dispatched && !session.hasPrompted && !this.closing)
 				this.persistDesktop(true)
@@ -15159,7 +15167,7 @@ export class Operator {
 			if (taken.length > 0 && untold) this.writeThreadLines(session, taken)
 			// A turn nobody typed carries the news too: once it ends, its lines have been read.
 			if (wake && !untold && this.threadLines().take(session.view.id).length > 0)
-				this.emitThreadLines(session)
+				this.emitConversationView(session)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)

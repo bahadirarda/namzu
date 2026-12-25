@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { archivableChats } from '../renderer/project-row-model.js'
+import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
@@ -15,6 +16,15 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
+
+/** A promise and the call that settles it. */
+function signal() {
+	let resolve = () => {}
+	const promise = new Promise<void>((done) => {
+		resolve = done
+	})
+	return { promise, resolve: () => resolve() }
+}
 
 /** A project with one saved conversation that was sent something, as the last run left it. */
 async function setup(
@@ -43,13 +53,20 @@ async function setup(
 		projectDrafts: [],
 		attachments: [],
 	})
+	const events: DesktopEvent[] = []
+	const asked = signal()
+	const settled = signal()
 	const owner = new Operator(
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
 			env: { ...process.env, ...env },
 		},
-		() => {},
+		(event) => {
+			events.push(event)
+			if (event.kind === 'permission') asked.resolve()
+			if (event.kind === 'state' && !event.running) settled.resolve()
+		},
 		root,
 	)
 	owners.push(owner)
@@ -59,7 +76,7 @@ async function setup(
 		archivableChats(await owner.listConversations(project.id, true), project.id).map(
 			(row) => row.id,
 		)
-	return { owner, project, root, counted }
+	return { owner, project, root, counted, events, asked, settled }
 }
 
 /** The saved conversation's log is under the runtime id; its tab's own id has none. */
@@ -178,3 +195,26 @@ it('keeps words written while the archive request is out', async () => {
 	await owner.archiveProjectChats(project.id, { stopRunning: false })
 	expect(owner.draft(unsent.id)).toBe('written late')
 })
+
+it.each([
+	['stopped before an answer', 1],
+	['refused before it arrived', 0],
+] as const)(
+	'tells a window that never read the conversation what a first message left: %s',
+	async (fate, archivable) => {
+		const { owner, project, events, asked, settled } = await setup({ FIXTURE_ARCHIVE: 'missing' })
+		const chat = await owner.openOverview(project.id)
+		const stopped = fate === 'stopped before an answer'
+		owner.send(chat.id, stopped ? 'the first message' : 'Reject turn with fixture')
+		if (stopped) {
+			await asked.promise
+			await owner.cancel(chat.id)
+		}
+		await settled.promise
+
+		const rows = events.flatMap((event) =>
+			event.kind === 'conversation-updated' && event.sessionId === chat.id ? [event.view] : [],
+		)
+		expect(archivableChats([rows.at(-1) ?? chat], project.id)).toHaveLength(archivable)
+	},
+)
