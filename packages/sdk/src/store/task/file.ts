@@ -119,6 +119,19 @@ const LIST_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
 
 const HIGH_WATER = '.highwatermark'
 
+/** Whether a record carries every required field of a task, under the id its file names. */
+function isWholeTask(task: Stored, id: TaskId): boolean {
+	const text = [task.sessionId, task.turnId, task.subject]
+	const edges = [task.blocks, task.blockedBy]
+	return (
+		task.id === id &&
+		text.every((value) => typeof value === 'string') &&
+		Object.hasOwn(STATUS_ORDER, task.status) &&
+		typeof task.createdAt === 'number' &&
+		edges.every((list) => Array.isArray(list) && list.every((other) => typeof other === 'string'))
+	)
+}
+
 /**
  * Changes made by this process to one list run one after another. The file lock still keeps other
  * processes out, but waiting for it here would block the event loop of a terminal, so callers of one
@@ -257,11 +270,10 @@ export class FileTaskStore implements ClaimableTaskStore {
 		}
 		try {
 			const parsed = JSON.parse(raw) as Stored
-			if (typeof parsed?.id !== 'string' || typeof parsed.seq !== 'number') {
-				if (strict) throw new Error(`The record of task ${id} is incomplete.`)
-				return undefined
-			}
-			return parsed
+			const listed = typeof parsed?.id === 'string' && typeof parsed.seq === 'number'
+			if (strict && !(listed && isWholeTask(parsed, id)))
+				throw new Error(`The record of task ${id} is incomplete or names another task.`)
+			return listed ? parsed : undefined
 		} catch (error) {
 			this.log.error('Corrupt task JSON on disk', { 'namzu.task.id': id })
 			if (strict) throw error

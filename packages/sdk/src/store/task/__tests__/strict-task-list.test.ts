@@ -1,4 +1,4 @@
-import { mkdtemp, rename, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -60,5 +60,24 @@ it('holds a shared list to the same rule: a damaged or incomplete record is not 
 		await writeFile(join(shared.directory, `${broken.id}.json`), record)
 		expect((await shared.list()).map((task) => task.id)).toEqual([valid.id])
 		await expect(shared.listStrict()).rejects.toThrow()
+	}
+})
+it('refuses a shared record that lacks a required field or names another task', async () => {
+	const { paths, sessionId, turnId } = await fixture()
+	const shared = new FileTaskStore({ listId: 'strict-team', rootDir: paths.tasks({ sessionId }) })
+	const task = await shared.create({ sessionId, turnId, subject: 'Whole item' })
+	const other = await shared.create({ sessionId, turnId, subject: 'Other item' })
+	const file = join(shared.directory, `${task.id}.json`)
+	const whole = JSON.parse(await readFile(file, 'utf8'))
+	const fields = ['sessionId', 'turnId', 'subject', 'status', 'blocks', 'blockedBy', 'createdAt']
+	const damaged = [
+		...fields.map((field) => ({ ...whole, [field]: undefined })),
+		{ ...whole, status: 'finished' },
+		{ ...whole, id: other.id },
+	]
+	for (const record of damaged) {
+		await writeFile(file, JSON.stringify(record))
+		expect(await shared.list()).toHaveLength(2)
+		await expect(shared.listStrict()).rejects.toThrow('incomplete or names another task')
 	}
 })
