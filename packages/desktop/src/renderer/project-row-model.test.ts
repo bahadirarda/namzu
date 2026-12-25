@@ -55,7 +55,7 @@ describe('archivableChats', () => {
 		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a', 'd'])
 	})
 	it('takes the project’s own chat only once something is in it', () => {
-		const chat = { ...row('chat', 'p1'), overview: true as const }
+		const chat = { ...row('chat', 'p1'), overview: true as const, unsent: true as const }
 		const rows = [chat, row('a', 'p1')]
 		const ids = (list: ConversationView[], written?: (id: string) => boolean) =>
 			archivableChats(list, 'p1', written).map((item) => item.id)
@@ -63,6 +63,8 @@ describe('archivableChats', () => {
 		expect(ids(rows, (id) => id === 'chat')).toEqual(['chat', 'a'])
 		expect(ids([{ ...chat, replied: true }])).toEqual(['chat'])
 		expect(ids([{ ...chat, greeted: true }])).toEqual(['chat'])
+		// Sent to and never answered: its log holds the message, so it can be archived.
+		expect(ids([{ ...row('chat', 'p1'), overview: true as const }])).toEqual(['chat'])
 	})
 })
 

@@ -1562,6 +1562,8 @@ export class Operator {
 	 * carries the mark: the saved file is shared with older versions, which refuse an unknown field.
 	 */
 	private readonly scheduledSessions = new Set<string>()
+	/** Conversations an engine has listed: each has a log, whatever this run saw sent in it. */
+	private readonly listedConversations = new Set<string>()
 	private readonly projects = new Map<string, Project>()
 	/** Projects the person removed in this run: a window may still ask about one as it goes. */
 	private readonly removedProjects = new Set<string>()
@@ -6189,9 +6191,11 @@ export class Operator {
 		const rows = answered.filter((row) => row.more !== true)
 		project.listHasMore = rows.length < answered.length
 		project.listedDepth = depth
-		for (const row of rows)
-			if (row.scheduled === true)
-				this.scheduledSessions.add(this.runtimeSession(project, row.id)?.view.id ?? row.id)
+		for (const row of rows) {
+			const listedId = this.runtimeSession(project, row.id)?.view.id ?? row.id
+			this.listedConversations.add(listedId)
+			if (row.scheduled === true) this.scheduledSessions.add(listedId)
+		}
 		let forgotDraft = false
 		for (const row of rows)
 			if (
@@ -6358,6 +6362,15 @@ export class Operator {
 		await this.cancel(sessionId)
 		await session.runSettled
 	}
+	/** Whether nothing was ever sent in an open conversation: no log brings it back once it goes. */
+	private neverSent(session: Conversation): boolean {
+		return (
+			!session.hasPrompted &&
+			!session.needsHistory &&
+			!session.projection.messages.some((message) => message.role === 'user' && !message.unsent) &&
+			!session.projection.timeline.some((entry) => entry.kind !== 'message')
+		)
+	}
 	async removeConversation(
 		sessionId: string,
 		options?: { stop?: boolean },
@@ -6387,15 +6400,7 @@ export class Operator {
 		if (!view)
 			throw new ExpectedHostAnswer('This conversation is no longer in the connected catalogue.')
 		const runtimeId = session?.runtimeSessionId
-		const unsent = Boolean(
-			session &&
-				!session.hasPrompted &&
-				!session.needsHistory &&
-				!session.projection.messages.some(
-					(message) => message.role === 'user' && !message.unsent,
-				) &&
-				!session.projection.timeline.some((entry) => entry.kind !== 'message'),
-		)
+		const unsent = Boolean(session && this.neverSent(session))
 		// Only a row that was never live this run (unsent, catalogue-only, or restored from the
 		// saved list and not yet loaded) may be dropped on the host's word that no journal exists.
 		const deadRow = unsent || !session || Boolean(session.restorePending)
@@ -7078,13 +7083,17 @@ export class Operator {
 	private displayConversation(view: ConversationView): ConversationView {
 		const title =
 			view.harness && view.harness !== 'namzu' ? this.conversationTitles.get(view.id) : undefined
-		const { threadNews: _earlier, ...kept } = view
+		const { threadNews: _earlier, unsent: _was, ...kept } = view
 		const news = this.threadLines().of(view.id)
+		const open = this.conversations.get(view.id)
 		return {
 			...kept,
 			title: title ?? view.title,
 			...(news.length ? { threadNews: news } : {}),
 			...(this.scheduledSessions.has(view.id) ? { scheduled: true as const } : {}),
+			...(open && !this.listedConversations.has(view.id) && this.neverSent(open)
+				? { unsent: true as const }
+				: {}),
 		}
 	}
 	/**
@@ -9510,7 +9519,7 @@ export class Operator {
 					// The chat opens with its old title; the name is tried again the next time.
 				}
 			}
-			return { ...existing.view }
+			return this.displayConversation(existing.view)
 		}
 		return this.newConversation(projectId, { overview: true })
 	}
@@ -9871,7 +9880,7 @@ export class Operator {
 				}),
 			)
 			if (!options.computer) this.persistDesktop()
-			return view
+			return this.displayConversation(view)
 		} finally {
 			if (palId) {
 				const remaining = (this.startingPalConversations.get(palId) ?? 1) - 1

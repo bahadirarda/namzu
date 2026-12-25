@@ -149,7 +149,7 @@ export function archivableChats(
 		(item) =>
 			item.projectId === projectId &&
 			!item.palId &&
-			(!item.overview || item.replied || item.greeted || written(item.id)),
+			(!item.overview || !item.unsent || item.replied || item.greeted || written(item.id)),
 	)
 }
 
