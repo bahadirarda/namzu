@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdDisplayForThisProcess } from "./display-lock.mjs";
 import { startFakeMessages } from "./fake-messages.mjs";
@@ -135,10 +135,13 @@ export async function launch(world) {
 			JSON.stringify({ version: 1, finishedAt: "2026-01-01T00:00:00.000Z", outcome: "skipped" }),
 		);
 	const env = {};
-	for (const [k, v] of Object.entries(process.env))
-		if (INHERIT.test(k) && v !== undefined) env[k] = v;
+	for (const [k, v] of Object.entries(process.env)) {
+		// Windows spells it `Path`: one name, so a flow's own PATH replaces it instead of sitting beside it.
+		const name = process.platform === "win32" && k.toUpperCase() === "PATH" ? "PATH" : k;
+		if (INHERIT.test(name) && v !== undefined) env[name] = v;
+	}
 	// Programs the flow wants found first on PATH (a stand-in for an installed engine CLI).
-	if (world.pathPrefix) env.PATH = `${world.pathPrefix}:${env.PATH ?? ""}`;
+	if (world.pathPrefix) env.PATH = [world.pathPrefix, env.PATH].filter(Boolean).join(delimiter);
 	// Nothing reaches the real npm registry: the engine update check asks a dead loopback port unless a flow serves one.
 	env.NAMZU_ENGINE_REGISTRY = "http://127.0.0.1:9";
 	Object.assign(env, world.env ?? {});
