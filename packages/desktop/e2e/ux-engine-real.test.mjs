@@ -18,6 +18,7 @@
 //                                     next run (a folder that holds ready.json); without it a temp folder
 //                                     is made and removed.
 //   ENGINE_REAL_SHOTS=<dir>           write pictures, dark and light for the main states.
+// Not on Windows: see SKIP below.
 // Run: pnpm -r build && xvfb-run -a node --test e2e/ux-engine-real.test.mjs
 import assert from "node:assert/strict";
 import {
@@ -50,6 +51,8 @@ import { addFolderFromSearch, createWorld, dispose, expect, launch, openModelMor
 const T = 60000;
 const SHOTS = process.env.ENGINE_REAL_SHOTS;
 const TARGET = `${process.platform}-${process.arch}`;
+/** Which engine a process runs is read with its working folder, from ps and lsof or from /proc. Windows has neither. */
+const SKIP = process.platform === "win32" && "this file cannot read another process's working folder on Windows";
 const WRITE = {
 	match: /write the file/i,
 	steps: [{ tool: "write", args: { path: "out.txt", content: "hello from the model\n" } }, { text: "Wrote out.txt." }],
@@ -151,6 +154,7 @@ let release;
 let keepRelease = false;
 before(
 	async () => {
+		if (SKIP) return;
 		const given = process.env.NAMZU_E2E_REAL_ENGINE_DIR;
 		keepRelease = Boolean(given);
 		const dir = given ?? mkdtempSync(join(tmpdir(), "namzu-real-engines-"));
@@ -227,8 +231,15 @@ function macFolder(pid, key) {
 	return macFolders.get(key);
 }
 
+/** ps joins the arguments with spaces: the folders of this run that have a space in their name are kept whole. */
+function argumentsOf(command, folders) {
+	let line = command;
+	for (const folder of folders) line = line.replaceAll(folder, folder.replaceAll(" ", "\0"));
+	return line.split(" ").filter(Boolean).map((part) => part.replaceAll("\0", " "));
+}
+
 /** Every process of this computer: its number, when it began, its arguments and its working folder. */
-function running() {
+function running(folders) {
 	// A Mac has no /proc: the same is read from ps and lsof.
 	if (process.platform === "darwin")
 		return execFileSync("/bin/ps", ["-axww", "-o", "pid=,lstart=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024 })
@@ -238,7 +249,7 @@ function running() {
 				if (!match) return [];
 				const [, pid, started, command] = match;
 				const key = `${pid}:${started}`;
-				return [{ pid: Number(pid), key, argv: command.split(" ").filter(Boolean), folder: () => macFolder(pid, key) }];
+				return [{ pid: Number(pid), key, argv: argumentsOf(command, folders), folder: () => macFolder(pid, key) }];
 			});
 	const found = [];
 	for (const pid of readdirSync("/proc").filter((n) => /^\d+$/u.test(n))) {
@@ -264,7 +275,7 @@ function running() {
 
 function processes(world) {
 	const found = [];
-	for (const { pid, key, argv, folder } of running()) {
+	for (const { pid, key, argv, folder } of running([release.A, world.root])) {
 		const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
 		if (!entry) continue;
 		const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
@@ -466,7 +477,7 @@ async function worldWithB(manifest, options) {
 // The ten proofs.
 // ---------------------------------------------------------------------------------------------
 
-test("1-3: the app finds B, checks it for real, runs the next project on it, and starts on it again", { timeout: 900000 }, async () => {
+test("1-3: the app finds B, checks it for real, runs the next project on it, and starts on it again", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -575,7 +586,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 	}
 });
 
-test("4: C passes the self-check, fails the next project, and the app goes back to B by itself, once", { timeout: 900000 }, async () => {
+test("4: C passes the self-check, fails the next project, and the app goes back to B by itself, once", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MC");
 	let failed = true;
 	try {
@@ -629,7 +640,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 	}
 });
 
-test("5: \"Use this app's own engine\" runs the next project on A, and the setting off asks nothing", { timeout: 900000 }, async () => {
+test("5: \"Use this app's own engine\" runs the next project on A, and the setting off asks nothing", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MB");
 	let failed = true;
 	try {
@@ -673,7 +684,7 @@ test("5: \"Use this app's own engine\" runs the next project on A, and the setti
 	}
 });
 
-test("6: an engine with another data epoch is not installed; the screen says it needs a newer app", { timeout: 900000 }, async () => {
+test("6: an engine with another data epoch is not installed; the screen says it needs a newer app", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MD");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -695,7 +706,7 @@ test("6: an engine with another data epoch is not installed; the screen says it 
 	}
 });
 
-test("7: a description that withdraws B while B is current: the next open does not use B", { timeout: 900000 }, async () => {
+test("7: a description that withdraws B while B is current: the next open does not use B", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MW");
 	let failed = true;
 	try {
@@ -746,7 +757,7 @@ const TAMPERS = {
 	},
 };
 for (const [what, tamper] of Object.entries(TAMPERS)) {
-	test(`8: after install, ${what}: the next open does not run B`, { timeout: 900000 }, async () => {
+	test(`8: after install, ${what}: the next open does not run B`, { skip: SKIP, timeout: 900000 }, async () => {
 		const { w, feed } = await worldWithB("MB");
 		let failed = true;
 		try {
@@ -771,7 +782,7 @@ for (const [what, tamper] of Object.entries(TAMPERS)) {
 	});
 }
 
-test("9: the app killed in the middle of the download and of the unpacking starts again, clean, and gets the engine", { timeout: 900000 }, async () => {
+test("9: the app killed in the middle of the download and of the unpacking starts again, clean, and gets the engine", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -838,7 +849,7 @@ function countFiles(dir) {
 	return n;
 }
 
-test("11: a newer engine becoming ready while a reply runs, and a second project opening on it, never stop that reply", { timeout: 900000 }, async () => {
+test("11: a newer engine becoming ready while a reply runs, and a second project opening on it, never stop that reply", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed, {
 		rules: [{ match: /keep going/i, steps: [{ hold: "first", text: "The first reply finished by itself." }] }],
@@ -871,7 +882,7 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 	}
 });
 
-test("10: with no test key and no stand-in engine the feed is never asked", { timeout: 900000 }, async () => {
+test("10: with no test key and no stand-in engine the feed is never asked", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed, { noKey: true });
 	let failed = true;
