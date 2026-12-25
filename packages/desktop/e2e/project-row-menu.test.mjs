@@ -87,7 +87,7 @@ flow("the menu lists Pin, Edit, Project settings, Open, Archive conversations an
 			"Edit",
 			"Project settings",
 			// Named after the computer's own file manager.
-			process.platform === "darwin" ? "Reveal in Finder" : "Open in File Manager",
+			{ darwin: "Reveal in Finder", win32: "Open in File Explorer" }[process.platform] ?? "Open in File Manager",
 			"Archive conversations",
 			"Archived conversations",
 			"Restart engine",

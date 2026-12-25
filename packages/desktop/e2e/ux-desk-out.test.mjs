@@ -240,8 +240,10 @@ flow(
 		await openProjectHome(w);
 		await ask(w, "write a short menu document for the coffee shop");
 		await acceptUntil(w, /I wrote docs\/menu\.md/);
-		// The reply has ended (its foot is drawn), which is when a file would open by itself.
-		await expect(w.page.getByRole("button", { name: "Copy message" }).first()).toBeAttached({ timeout: T });
+		// The reply has ended (its own foot is drawn and nothing runs), which is when a file would open by itself.
+		// The words alone can be on screen before that, and "Copy message" belongs to the person's own message.
+		await expect(w.page.getByRole("button", { name: "Copy reply" }).first()).toBeAttached({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await shot(w, "document");
 		await only(async () => {
 			await expect(w.page.locator("[data-output-preview]")).toHaveCount(0);

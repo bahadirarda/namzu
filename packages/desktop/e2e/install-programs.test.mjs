@@ -21,8 +21,8 @@ const mode = fs.readFileSync(process.env.FAKE_NPM_MODE, "utf8").trim();
 if (mode === "denied") { console.error("npm ERR! code EACCES\\nnpm ERR! permission denied"); process.exit(243); }
 if (mode === "offline") { console.error("npm ERR! code ENOTFOUND registry.npmjs.org"); process.exit(1); }
 const bin = path.dirname(process.argv[1]);
-const target = path.join(bin, "codex");
-fs.writeFileSync(target, '#!/bin/sh\\necho "codex-cli 0.200.0"\\n', { mode: 0o755 });
+if (process.platform === "win32") fs.writeFileSync(path.join(bin, "codex.cmd"), "@echo codex-cli 0.200.0\\r\\n");
+else fs.writeFileSync(path.join(bin, "codex"), '#!/bin/sh\\necho "codex-cli 0.200.0"\\n', { mode: 0o755 });
 `;
 
 const HIDE_INSTALLED = join(dirname(fileURLToPath(import.meta.url)), "hide-installed-engines.cjs");
@@ -47,13 +47,22 @@ function flow(name, mode, body) {
 		const modeFile = join(control, "mode");
 		writeFileSync(modeFile, mode);
 		const pathPrefix = mkdtempSync(join(tmpdir(), "namzu-e2e-bin-"));
-		writeFileSync(join(pathPrefix, "npm"), FAKE_NPM);
-		chmodSync(join(pathPrefix, "npm"), 0o755);
 		// "Missing" has to be true on a developer's own computer too: nothing on PATH but the stand-ins,
 		// Node (the stand-in npm is a script of it) and the system's own programs.
-		symlinkSync(process.execPath, join(pathPrefix, "node"));
-		const PATH = process.platform === "win32" ? undefined : `${pathPrefix}:/usr/bin:/bin:/usr/sbin:/sbin`;
-		const w = await createWorld({ pathPrefix, mainPreload: HIDE_INSTALLED, env: { FAKE_NPM_MODE: modeFile, ...(PATH ? { PATH, SHELL: "/bin/sh" } : {}) } });
+		// Windows starts a `.cmd`, which names Node itself; elsewhere the script is the program and finds Node on PATH.
+		const windows = process.platform === "win32";
+		if (windows) {
+			writeFileSync(join(pathPrefix, "npm.js"), FAKE_NPM);
+			writeFileSync(join(pathPrefix, "npm.cmd"), `@"${process.execPath}" "%~dp0npm.js" %*\r\n`);
+		} else {
+			writeFileSync(join(pathPrefix, "npm"), FAKE_NPM);
+			chmodSync(join(pathPrefix, "npm"), 0o755);
+			symlinkSync(process.execPath, join(pathPrefix, "node"));
+		}
+		const PATH = windows
+			? `${pathPrefix};${join(process.env.SystemRoot ?? "C:\\Windows", "System32")}`
+			: `${pathPrefix}:/usr/bin:/bin:/usr/sbin:/sbin`;
+		const w = await createWorld({ pathPrefix, mainPreload: HIDE_INSTALLED, env: { FAKE_NPM_MODE: modeFile, PATH, ...(windows ? {} : { SHELL: "/bin/sh" }) } });
 		let failed = true;
 		try {
 			await launch(w);

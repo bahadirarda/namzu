@@ -32,6 +32,12 @@ async function converse(w, text) {
 	await expect(w.page.getByText(answer, { exact: true })).toBeVisible({ timeout: T });
 	await idle(w);
 }
+/** A chord that moves the front does it over a round trip: one more trip, then two frames for the page to draw. */
+const settled = (w) =>
+	w.page.evaluate(async () => {
+		await window.namzu.projects();
+		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+	});
 const barHeight = (w) =>
 	w.page.evaluate(() => document.querySelector(".workspace-conversation-header")?.getBoundingClientRect().height);
 const bar = (w) => w.page.locator(".conversation-bar");
@@ -85,9 +91,14 @@ test("hidden by default: one 36 px bar, sidebar and chords still move between co
 			await expect(frontTitle(w)).toContainText(`Explain the ${front} thing`);
 			await expect(w.page.getByText(`${front === "first" ? "First" : "Second"} answer.`, { exact: true })).toBeVisible({ timeout: T });
 		}
-		for (const chord of ["Control+Tab", "Control+Shift+Tab"]) await w.page.keyboard.press(chord);
-		await expect(frontTitle(w)).toContainText("Explain the first thing");
-		await expect(w.page.locator("[data-composer-home]")).toHaveCount(0);
+		for (const chord of ["Control+Tab", "Control+Shift+Tab"]) {
+			// A chord is dropped while a conversation loads, which would pass the checks below for nothing.
+			await expect(bar(w).getByRole("button", { name: "Terminal", exact: true })).toBeEnabled({ timeout: T });
+			await w.page.keyboard.press(chord);
+			await settled(w);
+			await expect(frontTitle(w)).toContainText("Explain the first thing");
+			await expect(w.page.locator("[data-composer-home]")).toHaveCount(0);
+		}
 		await rowFor(w, "second thing").click();
 		await expect(frontTitle(w)).toContainText("Explain the second thing");
 		// The chord is dropped while a conversation loads: wait for its reply to be on the page.
