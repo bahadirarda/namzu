@@ -9,6 +9,7 @@ import {
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -174,6 +175,84 @@ it('authorizes and reads tasks through the same state if the application home ch
 	}
 })
 
+/**
+ * Says when a task list was last changed. A filesystem keeps its own times, some only to a few
+ * milliseconds, so the order of two writes a test makes is stated here and not left to the clock.
+ */
+function changedAt(directory: string, iso: string): void {
+	const at = new Date(iso)
+	for (const name of readdirSync(directory)) utimesSync(join(directory, name), at, at)
+	utimesSync(directory, at, at)
+}
+
+async function twoLists() {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const team = new FileTaskStore({
+		listId: teamNameFor(sessionId),
+		rootDir: join(state.root, 'tasks'),
+	})
+	const alone = new DiskTaskStore({
+		paths: state.paths,
+		session: { sessionId },
+		tenantId: state.tenantId,
+	})
+	return {
+		team,
+		alone,
+		teamDir: team.directory,
+		aloneDir: state.paths.tasks({ sessionId }),
+		plan: (store: DiskTaskStore | FileTaskStore, subject: string) =>
+			store.create({ sessionId, turnId: generateTurnId(), subject }),
+		read: () => host['namzu/tasks/list']({ sessionId }),
+		close: async () => {
+			closeSessions(state)
+			await owner.close()
+		},
+	}
+}
+
+it('keeps an edited team task as the plan over a solo plan written before the edit', async () => {
+	const lists = await twoLists()
+	try {
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		changedAt(lists.teamDir, '2026-11-01T10:00:00Z')
+		await lists.plan(lists.alone, 'Planned alone')
+		changedAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		await lists.team.update(planned.id, { subject: 'Reworded with teammates on' })
+		changedAt(lists.teamDir, '2026-11-01T12:00:00Z')
+		expect(await lists.read()).toEqual({
+			tasks: [expect.objectContaining({ taskId: planned.id })],
+		})
+	} finally {
+		await lists.close()
+	}
+})
+
+it('keeps the list the last task was deleted from as the plan', async () => {
+	const lists = await twoLists()
+	try {
+		const alone = await lists.plan(lists.alone, 'Planned alone')
+		changedAt(lists.aloneDir, '2026-11-01T10:00:00Z')
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		changedAt(lists.teamDir, '2026-11-01T11:00:00Z')
+		await lists.team.delete(planned.id)
+		changedAt(lists.teamDir, '2026-11-01T12:00:00Z')
+		// The team plan was emptied: the older solo plan does not come back.
+		expect(await lists.read()).toEqual({ tasks: [] })
+		await lists.alone.delete(alone.id)
+		changedAt(lists.aloneDir, '2026-11-01T13:00:00Z')
+		await lists.plan(lists.team, 'Planned again with teammates on')
+		changedAt(lists.teamDir, '2026-11-01T11:30:00Z')
+		// And the same the other way round: the solo list was emptied last.
+		expect(await lists.read()).toEqual({ tasks: [] })
+	} finally {
+		await lists.close()
+	}
+})
+
 it('reads the plan from the team list a conversation with teammates on writes it to', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
@@ -191,6 +270,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			turnId: generateTurnId(),
 			subject: 'Planned with teammates on',
 		})
+		changedAt(team.directory, '2026-11-01T10:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: planned.id, status: 'pending' })],
 		})
@@ -201,6 +281,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			session: { sessionId },
 			tenantId: state.tenantId,
 		}).create({ sessionId, turnId: generateTurnId(), subject: 'Planned alone, later' })
+		changedAt(state.paths.tasks({ sessionId }), '2026-11-01T11:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: own.id })],
 		})
