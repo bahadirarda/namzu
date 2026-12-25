@@ -2408,7 +2408,7 @@ describe("the service's memory of a live session", () => {
 		const sent = (call: number) => screenVoice.signal.mock.calls[call]
 		await open({ offer: mine, fresh: empty }, undefined, resume)
 		expect(sent(0)?.[3]).toContain('Send the private note.')
-		expect(sent(0)?.[4]).toContain('unfinished tasks')
+		expect(sent(0)?.[4]).toContain('finish what is still open')
 		await open({ owner: 'someone', offer: mine, fresh: empty }, undefined, resume)
 		expect(sent(1)?.[3]).not.toContain('Send the private note.')
 		expect(sent(1)?.[4]).toBeUndefined()
