@@ -8,7 +8,6 @@ import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
-import type { FolderTrustGuard } from './trusted-folders.js'
 
 const owners: Operator[] = []
 const directories: string[] = []
@@ -18,12 +17,7 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
-function operator(
-	directory: string,
-	log: string,
-	emit: (event: DesktopEvent) => void = () => {},
-	folderGuard?: FolderTrustGuard,
-) {
+function operator(directory: string, log: string, emit: (event: DesktopEvent) => void = () => {}) {
 	const owner = new Operator(
 		{
 			program: process.execPath,
@@ -36,10 +30,6 @@ function operator(
 		},
 		emit,
 		directory,
-		undefined,
-		undefined,
-		undefined,
-		folderGuard,
 	)
 	owners.push(owner)
 	return owner
@@ -256,76 +246,6 @@ it('waits out the read of a restored row before judging whether it may be remove
 	expect(settled).toBe(false)
 	session.reattaching = undefined
 	fail(new Error('This conversation does not belong to this project.'))
-	await expect(removal).resolves.toMatchObject({ sessionId: view.id, removed: true })
-})
-
-it('waits for a load still checking the folder before it removes the restored row', async () => {
-	vi.stubEnv('FIXTURE_ARCHIVE', 'archived')
-	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
-	const root = await directory()
-	const log = join(root, 'requests.ndjson')
-	const projectId = 'loading-project'
-	const view = {
-		id: 'loading-ui-session',
-		projectId,
-		title: 'alpha chat',
-		updatedAt: '2026-10-04T00:00:00.000Z',
-		replied: true as const,
-	}
-	new DesktopConversationStore(root).write({
-		version: 1,
-		projects: [{ id: projectId, path: process.cwd() }],
-		conversations: [{ view, runtimeSessionId: 'loading-runtime', hasPrompted: true, draft: '' }],
-		projectDrafts: [],
-		attachments: [],
-	})
-	const gate = () => {
-		let open: () => void = () => {}
-		const opened = new Promise<void>((resolve) => {
-			open = resolve
-		})
-		return { open, opened }
-	}
-	const folder = gate()
-	const folderRead = gate()
-	const jobs = gate()
-	const history = gate()
-	const historyRead = gate()
-	let holding = false
-	const owner = operator(root, log, () => {}, {
-		check: async () => {
-			if (!holding) return []
-			folderRead.open()
-			await folder.opened
-			return []
-		},
-		record: async () => {},
-		forget: () => {},
-	})
-	await owner.openProject(process.cwd())
-	const request = RuntimeClient.prototype.request
-	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
-		this: RuntimeClient,
-		...args: Parameters<RuntimeClient['request']>
-	) {
-		if (args[0] === 'namzu/jobs/list') await jobs.opened
-		if (args[0] === 'namzu/conversations/history') {
-			historyRead.open()
-			await history.opened
-		}
-		return await request.apply(this, args)
-	})
-	holding = true
-	const read = owner.contextUsage(view.id).catch(() => undefined)
-	await folderRead.opened
-	const removal = owner.removeConversation(view.id)
-	removal.catch(() => undefined)
-	folder.open()
-	await historyRead.opened
-	jobs.open()
-	await new Promise((resolve) => setImmediate(resolve))
-	history.open()
-	await read
 	await expect(removal).resolves.toMatchObject({ sessionId: view.id, removed: true })
 })
 

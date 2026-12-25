@@ -10511,29 +10511,13 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'The computer session ended when the engine disconnected. Start a new one.',
 			)
-		// One load per conversation in flight: a second caller joins the first one's promise. It is
-		// registered before the folder read, which takes real time, so a removal that starts during
-		// that read waits for the whole load.
+		// One load per conversation in flight: a second caller joins the first one's promise. The
+		// check comes before the folder read, which takes real time, and again after it, because the
+		// load that was running when this caller arrived may have finished while it waited.
 		if (session.reattaching) return await session.reattaching
-		const operation = this.loadIntoEngine(session, requested)
-		session.reattaching = operation
-		try {
-			await operation
-		} finally {
-			if (session.reattaching === operation) session.reattaching = undefined
-		}
-	}
-	/** The load itself. Only `reattach` calls it, which keeps it to one at a time. */
-	private async loadIntoEngine(
-		session: Conversation,
-		requested?: {
-			engine: HarnessView['selected']
-			provider?: string
-			model?: string
-		},
-	): Promise<void> {
 		await this.assertSettingsUnchanged(this.project(session.view.projectId))
 		if (!session.needsLoad) return
+		if (session.reattaching) return await session.reattaching
 		const project = this.project(session.view.projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		const client = session.client
@@ -10574,50 +10558,89 @@ export class Operator {
 			if (session.client !== client || project.view.status !== 'ready')
 				throw new ExpectedHostAnswer('The connection changed while reopening this conversation.')
 		}
-		if (session.hasPrompted) await this.restoreConversationHistory(session)
-		if (session.hasPrompted) {
-			stillOwned()
-			try {
-				await client.request('session/load', {
-					sessionId: session.runtimeSessionId,
-					cwd: project.view.path,
-				})
-			} catch (error) {
-				// The engine already holds this conversation on this connection: it is open, which
-				// is what the load was for.
-				if (!(error instanceof Error && error.message.includes(ENGINE_ALREADY_OPEN))) throw error
-			}
-		} else {
-			// A never-started session has no durable CLI history to load. Keep
-			// its UI/draft owner and create only its replacement runtime slot.
-			if (session.replacement?.client !== client) {
-				const result = (await client.request('session/new', {
-					cwd: project.view.path,
-				})) as { sessionId: string }
+		const operation = (async () => {
+			if (session.hasPrompted) await this.restoreConversationHistory(session)
+			if (session.hasPrompted) {
 				stillOwned()
-				if (typeof result.sessionId !== 'string' || !result.sessionId)
-					throw new Error('Namzu returned an invalid conversation identity.')
-				const owner = this.runtimeSession(project, result.sessionId)
-				if (owner && owner !== session)
-					throw new Error('Namzu returned an identity owned by another conversation.')
-				session.runtimeSessionId = result.sessionId
-				this.backgroundWork.invalidate(session.view.id)
-				session.replacement = { client, id: result.sessionId }
-			}
-			if (session.view.palId)
-				await client.request('namzu/pals/conversations/claim', {
-					palId: session.view.palId,
-					sessionId: session.runtimeSessionId,
-				})
-			if (engine && engine !== 'namzu') {
-				const restored = (await client.request('namzu/harnesses/select', {
-					sessionId: session.runtimeSessionId,
-					engine,
-				})) as HarnessView
-				stillOwned()
-				if (restored.selected !== engine)
-					throw new Error('Namzu couldn’t reopen this assistant. Your draft is kept.')
-				if (choice?.provider === engine && choice.model) {
+				try {
+					await client.request('session/load', {
+						sessionId: session.runtimeSessionId,
+						cwd: project.view.path,
+					})
+				} catch (error) {
+					// The engine already holds this conversation on this connection: it is open, which
+					// is what the load was for.
+					if (!(error instanceof Error && error.message.includes(ENGINE_ALREADY_OPEN))) throw error
+				}
+			} else {
+				// A never-started session has no durable CLI history to load. Keep
+				// its UI/draft owner and create only its replacement runtime slot.
+				if (session.replacement?.client !== client) {
+					const result = (await client.request('session/new', {
+						cwd: project.view.path,
+					})) as { sessionId: string }
+					stillOwned()
+					if (typeof result.sessionId !== 'string' || !result.sessionId)
+						throw new Error('Namzu returned an invalid conversation identity.')
+					const owner = this.runtimeSession(project, result.sessionId)
+					if (owner && owner !== session)
+						throw new Error('Namzu returned an identity owned by another conversation.')
+					session.runtimeSessionId = result.sessionId
+					this.backgroundWork.invalidate(session.view.id)
+					session.replacement = { client, id: result.sessionId }
+				}
+				if (session.view.palId)
+					await client.request('namzu/pals/conversations/claim', {
+						palId: session.view.palId,
+						sessionId: session.runtimeSessionId,
+					})
+				if (engine && engine !== 'namzu') {
+					const restored = (await client.request('namzu/harnesses/select', {
+						sessionId: session.runtimeSessionId,
+						engine,
+					})) as HarnessView
+					stillOwned()
+					if (restored.selected !== engine)
+						throw new Error('Namzu couldn’t reopen this assistant. Your draft is kept.')
+					if (choice?.provider === engine && choice.model) {
+						await client.request('namzu/providers/select', {
+							sessionId: session.runtimeSessionId,
+							provider: choice.provider,
+							model: choice.model,
+						})
+						stillOwned()
+						session.providerSelection = {
+							provider: choice.provider,
+							model: choice.model,
+						}
+						session.providerSetupFailure = undefined
+					} else if (requested) {
+						// Explicit engine choice is confirmed independently of optional model metadata.
+						session.providerSelection = undefined
+					} else {
+						throw new Error(
+							session.providerSetupFailure ??
+								'Choose a model for this engine again. Your draft is retained.',
+						)
+					}
+					session.view.harness = engine
+					this.backgroundWork.invalidate(session.view.id)
+				} else if (requested) {
+					const restored = (await client.request('namzu/harnesses/select', {
+						sessionId: session.runtimeSessionId,
+						engine: requested.engine,
+					})) as HarnessView
+					stillOwned()
+					if (restored.selected !== requested.engine)
+						throw new Error('Namzu couldn’t reopen this assistant. Your draft is kept.')
+					session.view.harness = requested.engine
+					this.backgroundWork.invalidate(session.view.id)
+				}
+				if (
+					(!engine || engine === 'namzu') &&
+					choice?.model &&
+					!['codex-cli', 'claude-code'].includes(choice.provider)
+				) {
 					await client.request('namzu/providers/select', {
 						sessionId: session.runtimeSessionId,
 						provider: choice.provider,
@@ -10628,76 +10651,45 @@ export class Operator {
 						provider: choice.provider,
 						model: choice.model,
 					}
-					session.providerSetupFailure = undefined
-				} else if (requested) {
-					// Explicit engine choice is confirmed independently of optional model metadata.
-					session.providerSelection = undefined
-				} else {
-					throw new Error(
-						session.providerSetupFailure ??
-							'Choose a model for this engine again. Your draft is retained.',
-					)
 				}
-				session.view.harness = engine
-				this.backgroundWork.invalidate(session.view.id)
-			} else if (requested) {
-				const restored = (await client.request('namzu/harnesses/select', {
-					sessionId: session.runtimeSessionId,
-					engine: requested.engine,
-				})) as HarnessView
-				stillOwned()
-				if (restored.selected !== requested.engine)
-					throw new Error('Namzu couldn’t reopen this assistant. Your draft is kept.')
-				session.view.harness = requested.engine
-				this.backgroundWork.invalidate(session.view.id)
+				// Auto the person chose before the runtime restarted. A runtime that can no longer
+				// route (the routing block was removed) leaves the conversation on its model; the next
+				// send asks for Auto again and says why it cannot.
+				if (
+					(!engine || engine === 'namzu') &&
+					!session.view.palId &&
+					session.draftSettings?.autoRouting === true
+				) {
+					try {
+						await client.request('namzu/providers/select_auto', {
+							sessionId: session.runtimeSessionId,
+						})
+					} catch {
+						stillOwned()
+					}
+				}
 			}
-			if (
-				(!engine || engine === 'namzu') &&
-				choice?.model &&
-				!['codex-cli', 'claude-code'].includes(choice.provider)
-			) {
-				await client.request('namzu/providers/select', {
-					sessionId: session.runtimeSessionId,
-					provider: choice.provider,
-					model: choice.model,
+			// A new engine process holds nothing: it is handed what the person chose before.
+			if (this.conversationAllows.has(session.view.id))
+				await this.sendConversationAllows(session).catch((error) => {
+					// Late is not refused: what the engine may still take stays listed.
+					if (unanswered(error)) return
+					this.conversationAllows.delete(session.view.id)
+					this.announceConversationAllows(session.view.id)
 				})
-				stillOwned()
-				session.providerSelection = {
-					provider: choice.provider,
-					model: choice.model,
-				}
-			}
-			// Auto the person chose before the runtime restarted. A runtime that can no longer
-			// route (the routing block was removed) leaves the conversation on its model; the next
-			// send asks for Auto again and says why it cannot.
-			if (
-				(!engine || engine === 'namzu') &&
-				!session.view.palId &&
-				session.draftSettings?.autoRouting === true
-			) {
-				try {
-					await client.request('namzu/providers/select_auto', {
-						sessionId: session.runtimeSessionId,
-					})
-				} catch {
-					stillOwned()
-				}
-			}
+			stillOwned()
+			session.needsLoad = false
+			session.restorePending = false
+			session.replacement = undefined
+			session.turn.restartLoaded()
+			this.persistDesktop()
+		})()
+		session.reattaching = operation
+		try {
+			await operation
+		} finally {
+			if (session.reattaching === operation) session.reattaching = undefined
 		}
-		// A new engine process holds nothing: it is handed what the person chose before.
-		if (this.conversationAllows.has(session.view.id))
-			await this.sendConversationAllows(session).catch((error) => {
-				// Late is not refused: what the engine may still take stays listed.
-				if (unanswered(error)) return
-				this.conversationAllows.delete(session.view.id)
-				this.announceConversationAllows(session.view.id)
-			})
-		stillOwned()
-		session.needsLoad = false
-		session.restorePending = false
-		session.replacement = undefined
-		session.turn.restartLoaded()
-		this.persistDesktop()
 	}
 	/**
 	 * One automatic attempt after the host dropped. It either clears the loss (new connection,
