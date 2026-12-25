@@ -436,7 +436,6 @@ export class FileTaskStore implements ClaimableTaskStore {
 		const result = await this.inTasks([id], () => {
 			const task = this.readStored(id)
 			if (!task) return undefined
-			const before = JSON.stringify(task)
 			const previousStatus = task.status
 			// A change here never takes a task from its owner (that is what a claim is for), and a task
 			// that still waits on an unfinished blocker is not completed.
@@ -476,8 +475,7 @@ export class FileTaskStore implements ClaimableTaskStore {
 				if (updates.status === 'in_progress' && !task.startedAt) task.startedAt = Date.now()
 				if (isTerminalTaskStatus(updates.status)) task.completedAt = Date.now()
 			}
-			// A file's time says when its task last changed, so an unchanged record is not written again.
-			if (JSON.stringify(task) !== before) this.writeStored(task)
+			this.writeStored(task)
 			return { task, previousStatus }
 		})
 		if (!result) return undefined

@@ -271,7 +271,6 @@ export class DiskTaskStore implements TaskStore {
 			const task = await this.readTask(id)
 			if (!task) return undefined
 
-			const before = JSON.stringify(task)
 			const previousStatus = task.status
 
 			if (updates.subject !== undefined) task.subject = updates.subject
@@ -301,8 +300,7 @@ export class DiskTaskStore implements TaskStore {
 				}
 			}
 
-			// A file's time says when its task last changed, so an unchanged record is not written again.
-			if (JSON.stringify(task) !== before) await records.write(this.taskPath(id), task)
+			await records.write(this.taskPath(id), task)
 			this.emit({ type: 'task.updated', taskId: id, task, previousStatus, timestamp: Date.now() })
 			return task
 		})
