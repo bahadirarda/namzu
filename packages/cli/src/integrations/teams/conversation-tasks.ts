@@ -36,7 +36,8 @@ async function listFolder(
 /**
  * The task list of a conversation, read from disk. A conversation whose teammates are on (a
  * project's own conversation always is) keeps it in its team's list and not in its own folder, so
- * the one changed last is the plan: an edit and a removed task count as much as a new one.
+ * the one changed last is the plan: an edit and a removed task count as much as a new one. The read
+ * is complete or it fails; a record that cannot be read is never shown as a task that went away.
  */
 export async function readConversationTasks(input: {
 	readonly root: string
@@ -56,7 +57,7 @@ export async function readConversationTasks(input: {
 		(name) => name === '.highwatermark' || name.endsWith('.json'),
 	)
 	if (teamFolder && teamUsed && teamFolder.changedAt >= (ownFolder?.changedAt ?? 0)) {
-		const all = await team.list()
+		const all = await team.listStrict()
 		const tasks = all.filter((task) => task.tenantId === undefined || task.tenantId === tenantId)
 		// A list holding only another tenant's tasks is not this conversation's plan.
 		if (tasks.length > 0 || all.length === 0) return tasks

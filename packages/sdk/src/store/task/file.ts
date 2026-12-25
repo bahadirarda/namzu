@@ -246,7 +246,8 @@ export class FileTaskStore implements ClaimableTaskStore {
 		return nested ? step(0) : serialised(this.dir, () => step(0))
 	}
 
-	private readStored(id: TaskId): Stored | undefined {
+	/** `strict`: a record that is there but cannot be read is an error, not an absent task. */
+	private readStored(id: TaskId, strict = false): Stored | undefined {
 		let raw: string
 		try {
 			raw = readFileSync(this.taskFile(id), 'utf8')
@@ -256,10 +257,14 @@ export class FileTaskStore implements ClaimableTaskStore {
 		}
 		try {
 			const parsed = JSON.parse(raw) as Stored
-			if (typeof parsed?.id !== 'string' || typeof parsed.seq !== 'number') return undefined
+			if (typeof parsed?.id !== 'string' || typeof parsed.seq !== 'number') {
+				if (strict) throw new Error(`The record of task ${id} is incomplete.`)
+				return undefined
+			}
 			return parsed
-		} catch {
+		} catch (error) {
 			this.log.error('Corrupt task JSON on disk', { 'namzu.task.id': id })
+			if (strict) throw error
 			return undefined
 		}
 	}
@@ -268,7 +273,7 @@ export class FileTaskStore implements ClaimableTaskStore {
 		writeAtomicSync(this.taskFile(stored.id), `${JSON.stringify(stored)}\n`, this.sleep)
 	}
 
-	private allStored(): Stored[] {
+	private allStored(strict = false): Stored[] {
 		let names: string[]
 		try {
 			names = readdirSync(this.dir)
@@ -279,7 +284,7 @@ export class FileTaskStore implements ClaimableTaskStore {
 		const out: Stored[] = []
 		for (const name of names) {
 			if (!name.endsWith('.json')) continue
-			const stored = this.readStored(name.slice(0, -'.json'.length) as TaskId)
+			const stored = this.readStored(name.slice(0, -'.json'.length) as TaskId, strict)
 			if (stored) out.push(stored)
 		}
 		return out.sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id))
@@ -320,6 +325,14 @@ export class FileTaskStore implements ClaimableTaskStore {
 		if (filter?.status) tasks = tasks.filter((t) => t.status === filter.status)
 		if (filter?.owner) tasks = tasks.filter((t) => t.owner === filter.owner)
 		return tasks
+	}
+
+	/**
+	 * Read the complete list or reject an unreadable directory or record. Hosts replacing what they
+	 * show must not mistake a partial read for task deletion. A list not yet created is empty.
+	 */
+	async listStrict(): Promise<Task[]> {
+		return this.allStored(true).map(strip)
 	}
 
 	async unresolvedBlockers(task: Task): Promise<TaskId[]> {

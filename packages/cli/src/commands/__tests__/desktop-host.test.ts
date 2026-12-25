@@ -253,6 +253,20 @@ it('keeps the list the last task was deleted from as the plan', async () => {
 	}
 })
 
+it('does not treat a damaged team task as a deletion', async () => {
+	const lists = await twoLists()
+	try {
+		await lists.plan(lists.team, 'First')
+		const second = await lists.plan(lists.team, 'Second')
+		writeFileSync(join(lists.teamDir, `${second.id}.json`), '{PRIVATE_BROKEN_RECORD')
+		await expect(lists.read()).rejects.toThrow(
+			'Task list unavailable; its records could not be read completely.',
+		)
+	} finally {
+		await lists.close()
+	}
+})
+
 it('reads the plan from the team list a conversation with teammates on writes it to', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
