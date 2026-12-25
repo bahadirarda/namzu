@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
 	arriveWithBox,
+	boxMoveQueue,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -140,3 +141,32 @@ it.each([true, false])(
 		expect(events).toEqual(['carry:project-box:first', isChat ? 'opened' : 'shown'])
 	},
 )
+
+it('starts the second box move only when the first has finished', async () => {
+	const moves = boxMoveQueue()
+	const events: string[] = []
+	let finish = () => {}
+	const first = moves(
+		() =>
+			new Promise<void>((resolve) => {
+				events.push('first')
+				finish = resolve
+			}),
+	)
+	const second = moves(async () => {
+		events.push('second')
+	})
+	// The first of a quiet queue has started by now; the second waits for it.
+	expect(events).toEqual(['first'])
+	finish()
+	await Promise.all([first, second])
+	expect(events).toEqual(['first', 'second'])
+})
+
+it('goes on to the next box move after one that was refused', async () => {
+	const moves = boxMoveQueue()
+	const refused = moves(() => Promise.reject(new Error('refused')))
+	const next = moves(async () => {})
+	await expect(refused).rejects.toThrow('refused')
+	await expect(next).resolves.toBeUndefined()
+})

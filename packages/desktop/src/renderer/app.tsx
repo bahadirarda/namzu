@@ -457,6 +457,7 @@ import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
 	arriveWithBox,
+	boxMoveQueue,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -5400,6 +5401,7 @@ export function App({
 	const movedBox = useRef<{ from: string; to: string }>(undefined)
 	const moveBoxRef = useRef(moveBox)
 	moveBoxRef.current = moveBox
+	const [boxMoves] = useState(boxMoveQueue)
 	const carryPendingDraft = useCallback((from: string, target: string) => {
 		pendingCarry.current = { from, target }
 	}, [])
@@ -5407,9 +5409,9 @@ export function App({
 		const carry = pendingCarry.current
 		if (!carry || carry.target !== draftOwner) return
 		pendingCarry.current = undefined
-		void moveBoxRef
-			.current(carry.from, carry.target)
-			.catch((failure) => showError(failure, 'move your message'))
+		void boxMoves(() => moveBoxRef.current(carry.from, carry.target)).catch((failure) =>
+			showError(failure, 'move your message'),
+		)
 	})
 	/** The box a folder was added or located from, whose words go with the new place. */
 	const movingBox = useRef<string | undefined>(undefined)

@@ -100,3 +100,21 @@ export function arriveWithBox({
 	carry(from, box)
 	if (!opened(target)) show()
 }
+
+/**
+ * Box moves run one after the other, so that each reads what the one before left. A move asked of a
+ * quiet queue starts at once: a held send asks what moved in the same commit.
+ */
+export function boxMoveQueue(): (move: () => Promise<void>) => Promise<void> {
+	let tail: Promise<void> | undefined
+	return (move) => {
+		const run = tail ? tail.then(move) : move()
+		const settled: Promise<void> = run
+			.catch(() => undefined)
+			.then(() => {
+				if (tail === settled) tail = undefined
+			})
+		tail = settled
+		return run
+	}
+}
