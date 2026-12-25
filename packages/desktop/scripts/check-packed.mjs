@@ -158,7 +158,8 @@ export function stripComments(src) {
 const PATTERNS = [
 	[/\bimport\s*(?:[\w*${}\s,]+?\s*from\s*)?(['"])([^'"\n]+)\1/g, 'import'],
 	[/\bexport\s*(?:\*|\{[^}]*\})(?:\s*as\s+\w+)?\s*from\s*(['"])([^'"\n]+)\1/g, 'export-from'],
-	[/\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g, 'dynamic-import'],
+	// Not `name.import('...')`: that is a method of some object, such as a script text for another engine.
+	[/(?<![.\w$])import\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g, 'dynamic-import'],
 	[/\brequire\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g, 'require'],
 	[/\brequire\.resolve\s*\(\s*(['"])([^'"\n]+)\1/g, 'require.resolve'],
 	[/\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*(['"])([^'"\n]+)\1/g, 'worker-url'],
