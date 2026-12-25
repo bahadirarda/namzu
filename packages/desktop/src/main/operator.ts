@@ -6329,7 +6329,10 @@ export class Operator {
 			{
 				chats: async () => {
 					// Every chat of the project, the older ones the list does not show included.
-					const rows = (await this.listConversations(projectId, true)).filter((row) => !row.palId)
+					// One never sent in that holds words or files stays: no log brings it back once gone.
+					const rows = (await this.listConversations(projectId, true)).filter(
+						(row) => !row.palId && !(row.unsent && this.boxHolds(row.id)),
+					)
 					// The project chat is working while its threads are, with or without a reply.
 					const threads = await this.threadsNow(project)
 					return rows.map((row) => ({
@@ -6353,6 +6356,13 @@ export class Operator {
 				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
 			},
 			options,
+		)
+	}
+	/** Whether an open conversation's message box holds words or files that were not sent. */
+	private boxHolds(sessionId: string): boolean {
+		return (
+			Boolean(this.conversations.get(sessionId)?.draft.trim()) ||
+			[...this.attachmentFiles.values()].some((file) => file.ownerId === sessionId && file.draft)
 		)
 	}
 	/** A person's one "stop and archive" or "stop and delete": the reply ends before anything else. */

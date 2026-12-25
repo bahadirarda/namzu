@@ -103,7 +103,7 @@ lines.on('line', (line) => {
 		if (process.env.FIXTURE_MOVE === 'fail') send({ id, error: { code: -32603, message: 'The other folder could not be written.' } })
 		else reply(id, { id: `moved-${randomUUID()}`, title: params.sessionId === 'runtime-saved' ? 'Saved title' : 'Moved conversation' })
 	}
-	else if (method === 'namzu/conversations/archive') reply(id, process.env.FIXTURE_ARCHIVE === 'missing' ? { sessionId: params.sessionId, archived: false, missing: true } : { sessionId: params.sessionId, archived: true })
+	else if (method === 'namzu/conversations/archive') reply(id, process.env.FIXTURE_ARCHIVE === 'missing' || (process.env.FIXTURE_ARCHIVE === 'missing-unsaved' && params.sessionId !== 'runtime-saved') ? { sessionId: params.sessionId, archived: false, missing: true } : { sessionId: params.sessionId, archived: true })
 	else if (method === 'namzu/conversations/unarchive') reply(id, { id: params.sessionId, title: 'Restored title', updatedAt: '2026-10-05T00:00:00.000Z' })
 	else if (method === 'namzu/conversations/markdown') reply(id, { markdown: '# Exported', truncated: false })
 	else if (method === 'namzu/project/pr') reply(id, JSON.parse(process.env.FIXTURE_PR))

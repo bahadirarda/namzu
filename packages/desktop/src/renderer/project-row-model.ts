@@ -136,8 +136,9 @@ export function projectCardModel(input: {
 
 /**
  * Conversations a project's "Archive conversations" would put in the archive: its own, never a
- * Pal's. The project's own chat is one of them once something is in it; archiving an empty one only
- * removes it, so counting it would ask about one conversation more than the answer then names.
+ * Pal's, and those something was sent in, the project's own chat among them. One never sent in has
+ * no log, so nothing of it goes to the archive: counting it would ask about one conversation more
+ * than the answer then names. The host leaves such a one in place while its box holds something.
  */
 export function archivableChats(
 	conversations: readonly ConversationView[],
@@ -149,7 +150,7 @@ export function archivableChats(
 		(item) =>
 			item.projectId === projectId &&
 			!item.palId &&
-			(!item.overview || !item.unsent || item.replied || item.greeted || written(item.id)),
+			(!item.unsent || item.replied || item.greeted || written(item.id)),
 	)
 }
 
