@@ -192,6 +192,15 @@ it('writes nothing for a model the conversation no longer runs', async () => {
 	expect(existsSync(config())).toBe(false)
 })
 
+it('writes only what it would offer now', async () => {
+	const { set } = await open()
+	await expect(set('a-model', 250_000)).rejects.toThrow('no summary size to pick')
+	const off = await open({ autoCompact: false })
+	await expect(off.set('a-model', 400_000)).rejects.toThrow('no summary size to pick')
+	await expect(off.set('a-model', 'auto')).rejects.toThrow('no summary size to pick')
+	expect(existsSync(config())).toBe(false)
+})
+
 it('says so and changes nothing when the pick cannot be written', async () => {
 	writeFileSync(config(), 'autoCompactByModel: [\n')
 	const { set, notices } = await open()

@@ -3687,6 +3687,21 @@ export function createCliAcpRuntime(
 		const size = record.session.autoCompactReading?.().sizeTokens
 		return size !== undefined && size < window ? { ...event, contextWindowTokens: size } : event
 	}
+	/** The last figures of an open conversation; before its first reply, those its log holds. */
+	const figuresOf = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+	): Promise<{
+		readonly tokens?: number
+		readonly windowTokens?: number
+		readonly measuredBy?: 'provider' | 'estimate'
+		readonly sizeOutOfDate?: boolean
+	} | null> => {
+		const figures = contextTracker.figures(sessionId)
+		if (figures?.windowTokens || !record.conversations) return figures ?? null
+		const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+		return storedContext(saved.records, saved.messages)
+	}
 	/** Says a conversation's usage again, outside a reply: its window or its size changed. */
 	const announceUsage = async (
 		sessionId: string,
@@ -3694,17 +3709,7 @@ export function createCliAcpRuntime(
 		modelKey: string | undefined,
 	): Promise<void> => {
 		try {
-			let figures: {
-				readonly tokens?: number
-				readonly windowTokens?: number
-				readonly measuredBy?: 'provider' | 'estimate'
-				readonly sizeOutOfDate?: boolean
-			} | null = contextTracker.figures(sessionId) ?? null
-			// Reopened and not replied to yet: the log's last count is what the app shows.
-			if (!figures?.windowTokens && record.conversations) {
-				const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
-				figures = storedContext(saved.records, saved.messages)
-			}
+			const figures = await figuresOf(sessionId, record)
 			if (!figures?.windowTokens) return
 			const size = record.session.autoCompactReading?.(modelKey ? { modelKey } : {}).sizeTokens
 			const window = limitedWindow(figures.windowTokens, size)
@@ -6157,6 +6162,13 @@ export function createCliAcpRuntime(
 				stripModelWindowSuffix(model) !== stripModelWindowSuffix(record.model)
 			)
 				throw new Error('This conversation no longer runs that model.')
+			// What may be written is what would be offered now, not what an earlier report listed.
+			const figures = await figuresOf(sessionId, record).catch(() => null)
+			const offer = figures?.windowTokens
+				? autoCompactOf(sessionId, figures.windowTokens)?.setting
+				: undefined
+			if (!offer || (value !== 'auto' && !offer.sizes.includes(value)))
+				throw new Error('This conversation has no summary size to pick.')
 			setUserConfigValue([AUTO_COMPACT_BY_MODEL_KEY, key], value)
 			// The pick is kept. Redrawing the rings reads each conversation's saved cost, which the
 			// answer to the person does not wait for: a slow log would read as a failed save.

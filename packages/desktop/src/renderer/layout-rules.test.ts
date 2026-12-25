@@ -96,6 +96,17 @@ describe('the context breakdown', () => {
 		expect(rule(css, '.context-panel-choices .menu-item[data-disabled]').opacity).toBe('1')
 		expect(rule(css, '.context-panel-setting-trigger').color).toBe('var(--foreground)')
 	})
+	it('a folded list’s name starts where the row names above it do', () => {
+		const row = rule(css, '.context-panel-row')
+		const group = rule(css, '.context-panel-group')
+		expect(group['column-gap']).toBe(row['column-gap'])
+		// A server's chevron sits under the list's name, and its tools under the server's.
+		expect(rule(css, '.context-panel-row-server')['padding-inline-start']).toBe('20px')
+		expect(rule(css, '.context-panel-server .context-panel-sublist')['margin-inline-start']).toBe(
+			'40px',
+		)
+		expect(rule(css, '.context-panel-sublist').margin).toBe('2px 0 4px 20px')
+	})
 	it('a heading draws its chevron only while it is folded', () => {
 		const source = readFileSync(
 			fileURLToPath(new URL('./context-panel.tsx', import.meta.url)),

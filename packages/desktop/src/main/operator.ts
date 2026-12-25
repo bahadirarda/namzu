@@ -16830,9 +16830,57 @@ export class Operator {
 			{ sessionId: runtimeSessionId, provider, model, value },
 			8_000,
 		)
+		// Not waited for: the answer to the person is this conversation's.
+		void this.redrawRings(session)
 		if (this.session(sessionId) !== session || session.runtimeSessionId !== runtimeSessionId)
 			return null
 		return readContextReport(result)
+	}
+	/**
+	 * A size is kept for a model, so it holds in every conversation of that model, in whichever
+	 * project: the window of each other ring is read again. One not attached to its engine, or
+	 * whose engine sleeps, reads it when it is opened.
+	 */
+	private async redrawRings(picked: Conversation): Promise<void> {
+		for (const session of [...this.conversations.values()]) {
+			const { client, runtimeSessionId } = session
+			if (
+				session === picked ||
+				session.needsLoad ||
+				session.view.palId ||
+				(session.view.harness && session.view.harness !== 'namzu') ||
+				session.projection.usage?.contextWindowTokens === undefined ||
+				!client.supportsContextPanel() ||
+				client.isSleeping?.()
+			)
+				continue
+			const report = await client
+				.request(CONTEXT_REQUEST, { sessionId: runtimeSessionId, detail: 'summary' }, 8_000)
+				.then(readContextReport)
+				.catch(() => null)
+			const usage = session.projection.usage
+			if (
+				!report ||
+				!usage ||
+				report.windowTokens === usage.contextWindowTokens ||
+				this.conversations.get(session.view.id) !== session ||
+				session.runtimeSessionId !== runtimeSessionId
+			)
+				continue
+			// A notice is the whole picture, so what the ring already holds is said with it.
+			this.emit({
+				kind: 'usage',
+				sessionId: session.view.id,
+				contextWindowTokens: report.windowTokens,
+				...(usage.contextTokens === undefined ? {} : { contextTokens: usage.contextTokens }),
+				// A count a summary has overtaken is shown as an estimate, however it was measured.
+				...(usage.measuredBy
+					? { contextMeasuredBy: usage.sizeOutOfDate ? 'estimate' : usage.measuredBy }
+					: {}),
+				...(usage.cost === undefined ? {} : { cost: usage.cost }),
+				...(usage.costDescription === undefined ? {} : { costDescription: usage.costDescription }),
+			})
+		}
 	}
 	agentSupport(sessionId: string): boolean {
 		const session = this.session(sessionId)

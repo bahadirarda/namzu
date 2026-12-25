@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { SkillInfo } from '../../skills/store.js'
 import { ContextGridRow } from '../ContextGridRow.js'
+import { contextMeter } from '../context-meter.js'
 import {
 	type ContextSources,
 	collectContextView,
 	effectiveContextWindow,
+	idleMinTokens,
+	shownContext,
 } from '../context-usage.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
@@ -31,6 +34,41 @@ const skill = (name: string, description: string, over: Partial<SkillInfo> = {})
 	source: 'user',
 	tier: 'user',
 	...over,
+})
+
+describe('the figures the terminal shows', () => {
+	const reported = { tokens: 270_000, measured: true, windowTokens: 1_000_000 }
+	const picked = { enabled: true, sizeTokens: 400_000, percent: 70, picked: true }
+
+	it('come from the size, the switch and the provider limit in force now', () => {
+		const shown = shownContext(reported, picked)
+		expect(shown).toMatchObject({ windowTokens: 400_000, thresholdTokens: 280_000 })
+		// Ten thousand short of the trigger, which the window's own reserve would not say.
+		expect(contextMeter({ ...shown, autoCompact: true })?.text).toBe('4% until auto-compact')
+		expect(shownContext({ ...reported, providerCompactTokens: 250_000 }, picked)).toMatchObject({
+			thresholdTokens: 250_000,
+		})
+		const off = shownContext(reported, { ...picked, enabled: false })
+		expect(off.autoCompact).toBe(false)
+		expect(off).not.toHaveProperty('thresholdTokens')
+		// The same report, read after the size is taken back.
+		expect(shownContext(reported, { enabled: true }).windowTokens).toBe(1_000_000)
+	})
+
+	it('keep in /context the room past the trigger', async () => {
+		const view = await collectContextView(
+			sources({ context: shownContext(reported, picked), autoCompact: true }),
+		)
+		expect(view.text).toContain('120k')
+	})
+
+	it('leave an unused conversation alone below a picked size', () => {
+		expect(idleMinTokens(200_000, shownContext(reported, picked))).toBe(280_000)
+		expect(idleMinTokens(200_000, shownContext(reported, { ...picked, picked: false }))).toBe(
+			200_000,
+		)
+		expect(idleMinTokens(200_000, undefined)).toBe(200_000)
+	})
 })
 
 describe('the window compaction measures against', () => {

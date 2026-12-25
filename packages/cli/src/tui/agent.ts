@@ -1120,6 +1120,8 @@ export type AgentEvent =
 			readonly contextMeasuredBy?: 'provider' | 'estimate'
 			readonly contextWindowTokens?: number
 			readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
+			/** See `SessionEvent`'s `token_usage_updated`: the provider's own limit on the trigger. */
+			readonly providerCompactTokens?: number
 	  }
 	/**
 	 * Context was discarded, or an attempt to discard it declined.
@@ -4492,12 +4494,19 @@ export async function createAgentSession(
 		providerId: string,
 		modelId: string,
 		byModel: AutoCompactByModel = autoCompactPicks(),
-	): CompactionConfig =>
-		compactionConfigFor(options.compaction, {
-			modelKey: autoCompactModelKey(providerId, modelId),
-			byModel,
-			fixedTokens: fixedCompactSize,
-		})
+	): CompactionConfig => {
+		const modelKey = autoCompactModelKey(providerId, modelId)
+		return {
+			...compactionConfigFor(options.compaction, {
+				modelKey,
+				byModel,
+				fixedTokens: fixedCompactSize,
+			}),
+			// Said back into the log, so a reopened conversation finds this model's size: a reply
+			// names its driver, which several configured providers can share.
+			...(modelKey !== undefined ? { settingsKey: modelKey } : {}),
+		}
+	}
 	let latestTurnCompactKey: string | undefined
 	const compactModelKey = (): string | undefined =>
 		latestTurnCompactKey ?? autoCompactModelKey(primary.id, model)
@@ -9830,6 +9839,24 @@ export async function createAgentSession(
 					latestTurnCompactKey = autoCompactModelKey(turnProviderId, turnModelId)
 					// Read once per reply: a model the reply moves to takes its own size from the same picks.
 					const turnPicks = autoCompactPicks()
+					// A size picked for the model also holds off the summary and the trimming that a
+					// lapsed prompt cache would do before it.
+					const sizePicked = autoCompactChoice({
+						saved: options.compaction,
+						byModel: turnPicks,
+						modelKey: latestTurnCompactKey,
+						fixedTokens: fixedCompactSize,
+						override: autoCompactOverride(),
+					}).picked
+					// A routed turn has no fallback chain, like a pinned resume.
+					const fallbacks = autoRoute
+						? []
+						: fallbackPlan
+								.build(currentToken, turnScope.sessionId, constructCurrentProvider)
+								.map((member) => ({
+									...member,
+									provider: textOnlyModels.informing(member.provider),
+								}))
 					for await (const event of runTurn({
 						retry: retryFor(turnProviderId, {
 							...terminalProviderRetry(opts?.restartableOutput === true),
@@ -9838,13 +9865,16 @@ export async function createAgentSession(
 						provider: textOnlyModels.informing(turnProvider),
 						...(computerCommandPrefix ? { computerCommandPrefix } : {}),
 						fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
-						compactionConfigForModel: (servingModel) => {
-							latestTurnCompactKey = autoCompactModelKey(turnProviderId, servingModel)
-							return compactionFor(turnProviderId, servingModel, turnPicks)
+						compactionConfigForModel: (servingModel, member) => {
+							const servingProvider = member
+								? (fallbacks[member.index - 1]?.choiceId ?? member.providerId)
+								: turnProviderId
+							latestTurnCompactKey = autoCompactModelKey(servingProvider, servingModel)
+							return compactionFor(servingProvider, servingModel, turnPicks)
 						},
 						compactionConfig: {
 							...compactionFor(turnProviderId, turnModelId, turnPicks),
-							...(opts?.clearStaleToolResults
+							...(opts?.clearStaleToolResults && !sizePicked
 								? { clearStaleToolResultsAtStart: opts.clearStaleToolResults }
 								: {}),
 						},
@@ -9878,15 +9908,7 @@ export async function createAgentSession(
 						// that expired hours ago — and a chain whose own members are stale
 						// is a fallback that fails for the reason the fallback exists to
 						// survive. Building a driver is a client object, not a request.
-						// A routed turn has no fallback chain, like a pinned resume.
-						fallbackProviders: autoRoute
-							? []
-							: fallbackPlan
-									.build(currentToken, turnScope.sessionId, constructCurrentProvider)
-									.map((member) => ({
-										...member,
-										provider: textOnlyModels.informing(member.provider),
-									})),
+						fallbackProviders: fallbacks,
 						model: autoRoute?.model ?? model,
 						toolsets: runToolsets,
 						...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
@@ -11345,7 +11367,10 @@ interface FallbackPlan {
 		headToken: string | undefined,
 		sessionId?: SessionId,
 		construct?: typeof constructProvider,
-	): readonly ProviderChainMember[]
+	): readonly (ProviderChainMember & {
+		/** The id the member is configured by, which is not always its driver's. */
+		readonly choiceId: ProviderChoice['id']
+	})[]
 }
 
 function planFallbacks(
@@ -11392,7 +11417,7 @@ function planFallbacks(
 	return {
 		notices,
 		build(headToken, sessionId, construct = constructProvider) {
-			const out: ProviderChainMember[] = []
+			const out: (ProviderChainMember & { readonly choiceId: ProviderChoice['id'] })[] = []
 			for (const { choice, det } of usable) {
 				const entry = PROVIDER_REGISTRY[choice.id]
 				if (!entry) continue
@@ -11408,6 +11433,7 @@ function planFallbacks(
 							sessionId,
 						}),
 						model: memberModel,
+						choiceId: choice.id,
 					})
 				} catch {
 					// A member that will not construct is left OUT of the chain rather
@@ -12424,7 +12450,7 @@ interface TurnParams {
 	/** The kernel's compaction configuration for this session, strategy included. */
 	readonly compactionConfig: CompactionConfig
 	/** The same for a model the turn moves to; see `QueryParams.compactionConfigForModel`. */
-	readonly compactionConfigForModel?: (model: string) => CompactionConfig
+	readonly compactionConfigForModel?: Parameters<typeof query>[0]['compactionConfigForModel']
 	/** Where the turn's learnings go when the project asked for consolidation. */
 	readonly consolidateInto?: MemoryStore
 	/** The session's job registry and the owner its jobs are bound to. */
@@ -13615,6 +13641,9 @@ export function toAgentEvent(
 					? { contextWindowTokens: event.contextWindowTokens }
 					: {}),
 				...(event.windowSource !== undefined ? { windowSource: event.windowSource } : {}),
+				...(event.providerCompactTokens !== undefined
+					? { providerCompactTokens: event.providerCompactTokens }
+					: {}),
 			}
 		case 'provider_fallback':
 			return {

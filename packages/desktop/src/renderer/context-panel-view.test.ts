@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ContextReport } from '../shared/context-protocol.js'
 import { contextPanelModel } from './context-panel-model.js'
-import { ContextPanelView } from './context-panel.js'
+import { ContextPanelView, Items } from './context-panel.js'
 
 const report: ContextReport = {
 	detail: 'full',
@@ -61,6 +61,15 @@ describe('the context panel', () => {
 		const running = html({}, { compacting: true })
 		expect(running).not.toContain('Summarise at')
 		expect(running).toContain('Namzu is shortening this conversation…')
+	})
+
+	it('keeps an item’s whole name on hover and its source outside the part that is cut', () => {
+		const name = 'docs/architecture/notes/a-very-long-file-name.md'
+		const out = renderToStaticMarkup(
+			createElement(Items, { items: [{ name, note: 'project', size: '2k' }] }),
+		)
+		expect(out).toContain(`<span class="context-panel-name" title="${name}">${name}</span>`)
+		expect(out).toContain('</span> <span class="context-panel-note">project</span>')
 	})
 
 	it('keeps the heading plain where the panel does not fold', () => {

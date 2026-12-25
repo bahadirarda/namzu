@@ -81,6 +81,11 @@ export interface ContextUsageInput {
 	/** Whether the session summarises on its own. */
 	readonly autoCompact: boolean
 	/**
+	 * The room to keep free, for a host that knows where summarising starts; absent, the reserve
+	 * is worked out from `autoCompact` and `maxOutputTokens`.
+	 */
+	readonly bufferTokens?: number
+	/**
 	 * The size of everything being sent: counted by the provider, or estimated.
 	 * Absent, the conversation is estimated from `messages`.
 	 */
@@ -153,6 +158,7 @@ function nonNegative(value: number | undefined): number {
 }
 
 function bufferFor(input: ContextUsageInput): number {
+	if (input.bufferTokens !== undefined) return nonNegative(input.bufferTokens)
 	if (input.autoCompact) {
 		// Drawn whenever the session summarises on its own, for every window
 		// source: it is the room the trigger keeps for the next reply.

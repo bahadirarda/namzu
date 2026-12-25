@@ -75,6 +75,20 @@ describe('what is offered', () => {
 		])
 	})
 
+	it('offers no size above the window, and keeps the one saved for a wider one', () => {
+		for (const more of [
+			{ byModel: { [KEY]: 500_000 } },
+			{ saved: { autoCompactWindowTokens: 500_000 } },
+		]) {
+			expect(read({ ...more, modelWindow: 400_000 })).toMatchObject({
+				choice: 'auto',
+				sizes: [400_000, 300_000],
+				sizeTokens: 500_000,
+				windowTokens: 400_000,
+			})
+		}
+	})
+
 	it('offers nothing under 300,000, with summarising off, or with no model known', () => {
 		for (const more of [
 			{ modelWindow: 299_999 },

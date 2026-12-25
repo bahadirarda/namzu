@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
@@ -624,4 +625,67 @@ it('shows a stored conversation when a reply starts while its history is being r
 	expect((await opening).messages).toContainEqual(
 		expect.objectContaining({ role: 'user', text: 'Sent while it was being read' }),
 	)
+})
+
+it('reads the window of every other ring again after a size is picked, in any project', async () => {
+	const events: DesktopEvent[] = []
+	const root = await directory()
+	const other = await directory()
+	const log = join(root, 'requests.ndjson')
+	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
+	vi.spyOn(RuntimeClient.prototype, 'supportsAutoCompactSize').mockReturnValue(true)
+	const send = RuntimeClient.prototype.request
+	const asked: unknown[] = []
+	let size = 1_000_000
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		method: string,
+		...rest: [Record<string, unknown>?, number?]
+	) {
+		if (method === SET_AUTO_COMPACT_REQUEST) {
+			size = 400_000
+			return Promise.resolve(null)
+		}
+		if (method !== CONTEXT_REQUEST) return send.call(this, method, ...rest)
+		asked.push(rest[0])
+		return Promise.resolve({
+			sessionId: 's',
+			detail: 'summary',
+			windowTokens: size,
+			totalTokens: 101_000,
+			percentage: 25,
+			categories: [],
+			autoCompact: { enabled: true, bufferTokens: 33_000 },
+		})
+	})
+	const owner = operator(root, log, (event) => events.push(event))
+	const first = await owner.openProject(process.cwd())
+	const picked = await owner.newConversation(first.id)
+	const second = await owner.openProject(other)
+	const watching = await owner.newConversation(second.id)
+	// The ring of the other project's conversation, as its engine last drew it.
+	const drawn = {
+		kind: 'usage',
+		sessionId: watching.id,
+		contextTokens: 101_000,
+		contextWindowTokens: 1_000_000,
+		contextMeasuredBy: 'provider',
+		cost: 0.5,
+	} as const
+	Reflect.get(owner, 'emit').call(owner, drawn)
+
+	await owner.setAutoCompact(picked.id, 'mock', 'a-model', 400_000)
+
+	await vi.waitFor(() =>
+		expect(events.at(-1)).toMatchObject({
+			kind: 'usage',
+			sessionId: watching.id,
+			contextTokens: 101_000,
+			contextWindowTokens: 400_000,
+			contextMeasuredBy: 'provider',
+			cost: 0.5,
+		}),
+	)
+	// The conversation picked in has its report as the answer; only the other is read.
+	expect(asked).toHaveLength(1)
 })

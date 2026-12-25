@@ -54,7 +54,7 @@ export interface ContextPanelSource {
 
 const ITEMS_SHOWN = 8
 
-function Items({ items }: { items: PanelItem[] }) {
+export function Items({ items }: { items: PanelItem[] }) {
 	const [all, setAll] = useState(false)
 	const shown = all ? items : items.slice(0, ITEMS_SHOWN)
 	return (

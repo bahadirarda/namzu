@@ -164,6 +164,20 @@ describe('a reopened conversation and the size it is summarised at', () => {
 		expect(lastStoredModelKey([turnStarted('a-model')], messages('hi'))).toBeUndefined()
 	})
 
+	it('takes the key the engine logged, which a shared driver’s name does not give', () => {
+		const records = [
+			turnStarted('a-model'),
+			usage({ settingsKey: 'custom:0f1e/a-model' }),
+			completed(),
+		]
+		// The reply names the driver both this endpoint and others run on.
+		expect(lastStoredModelKey(records, [reply('a-model')])).toBe('custom:0f1e/a-model')
+		// A later turn that logged none is read as before, not from the turn before it.
+		expect(lastStoredModelKey([...records, turnStarted('a-model')], [reply('a-model')])).toBe(
+			'mock/a-model',
+		)
+	})
+
 	it('measures the stored count against the size, held to the provider limit', async () => {
 		const report = (providerCompactTokens?: number) =>
 			storedContextReport({
