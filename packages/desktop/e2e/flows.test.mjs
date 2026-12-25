@@ -839,6 +839,16 @@ flow(
 		assert.ok(!/active work|another window/.test(text), "no refusal of the closing on screen");
 		assert.ok(!/Error invoking remote method/.test(text), "no IPC prefix on screen");
 		assert.ok(!/could not be loaded/.test(text), "no load banner on screen");
+		// Its row goes with it: nothing was kept in its box, and there is nothing left to open.
+		await expect
+			.poll(
+				() =>
+					JSON.parse(readFileSync(join(w.userData, "desktop-conversations.json"), "utf8")).conversations.filter(
+						(row) => row.view.title === "hello there",
+					).length,
+				{ timeout: T },
+			)
+			.toBe(0);
 	},	[
 		{
 			source: "main",

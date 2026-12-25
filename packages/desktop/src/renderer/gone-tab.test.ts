@@ -12,19 +12,24 @@ const steps = (over: Partial<GoneTabSteps> = {}): GoneTabSteps => ({
 	leave: () => {},
 	...over,
 })
-/** A close that answers when the test says so. */
+/** A close that answers when the test says so; `called` settles once it has been asked. */
 function held() {
 	let answer: () => void = () => {}
+	let asked: () => void = () => {}
+	const called = new Promise<void>((resolve) => {
+		asked = resolve
+	})
 	const close = () =>
 		new Promise<void>((resolve) => {
 			answer = resolve
+			asked()
 		})
-	return { close, answer: () => answer() }
+	return { close, called, answer: () => answer() }
 }
 
 it('drops the row only once the tab has closed, and does not wait for the drop', async () => {
 	const order: string[] = []
-	const { close, answer } = held()
+	const { close, called, answer } = held()
 	const done = closeGoneTab(
 		steps({
 			close,
@@ -35,6 +40,7 @@ it('drops the row only once the tab has closed, and does not wait for the drop',
 			leave: () => order.push('leave'),
 		}),
 	)
+	await called
 	expect(order).toEqual([])
 	answer()
 	await done
@@ -44,11 +50,13 @@ it('drops the row only once the tab has closed, and does not wait for the drop',
 it('keeps the tab taken up from before its row goes until the tab has closed', async () => {
 	const taken = { current: null as string | null }
 	const whenForgotten: (string | null)[] = []
-	const { close, answer } = held()
+	const { close, called, answer } = held()
 	const done = closeGoneTab(
 		steps({ taken, close, forget: () => whenForgotten.push(taken.current) }),
 	)
 	expect(whenForgotten).toEqual(['gone'])
+	expect(taken.current).toBe('gone')
+	await called
 	expect(taken.current).toBe('gone')
 	answer()
 	await done
@@ -57,8 +65,9 @@ it('keeps the tab taken up from before its row goes until the tab has closed', a
 it('leaves the screen to a tab that was taken up while this one was closing', async () => {
 	const taken = { current: null as string | null }
 	const leave = vi.fn()
-	const { close, answer } = held()
+	const { close, called, answer } = held()
 	const done = closeGoneTab(steps({ taken, close, leave }))
+	await called
 	taken.current = 'the next tab'
 	answer()
 	await done
@@ -68,12 +77,35 @@ it('leaves the screen to a tab that was taken up while this one was closing', as
 it('goes to the home where no tab is left to take up', async () => {
 	const taken = { current: null as string | null }
 	const leave = vi.fn()
-	const { close, answer } = held()
+	const { close, called, answer } = held()
 	const done = closeGoneTab(steps({ taken, close, leave }))
+	await called
 	taken.current = null
 	answer()
 	await done
 	expect(leave).toHaveBeenCalledOnce()
+})
+
+it('asks what is kept while the tab is open, so the close that ends that does not keep the row', async () => {
+	let open = true
+	const order: string[] = []
+	await closeGoneTab(
+		steps({
+			holds: async () => {
+				order.push('holds')
+				if (!open) throw new Error('This conversation moved to another window.')
+				return false
+			},
+			close: async () => {
+				order.push('close')
+				open = false
+			},
+			drop: async () => {
+				order.push('drop')
+			},
+		}),
+	)
+	expect(order).toEqual(['holds', 'close', 'drop'])
 })
 
 it('says nothing about a refused drop', async () => {
