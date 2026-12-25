@@ -177,7 +177,7 @@ export async function launch(world) {
 			executablePath: require("electron"),
 			args: [...(world.mainPreload ? ["-r", world.mainPreload] : []), appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
 			env,
-		}),
+		}, world.pathPrefix),
 	);
 	world.app = app;
 	collectLogs(world);

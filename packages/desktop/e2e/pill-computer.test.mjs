@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { computerStub } from "./computer-stub.mjs";
+import { COMPUTER_STUB_ENV, computerStub } from "./computer-stub.mjs";
 import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
@@ -32,6 +32,7 @@ function flow(name, options, body) {
 			providers: [{ id: "anthropic", model: "claude-sonnet-5-5" }],
 			messagesRules: rules,
 			pathPrefix: bin,
+			env: COMPUTER_STUB_ENV,
 		});
 		// Computer use is off until the person's own settings turn it on.
 		writeFileSync(join(world.home, "config.yaml"), "computerUse:\n  enabled: true\n");

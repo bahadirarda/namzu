@@ -235,6 +235,14 @@ export function replacedModelNotice(
 	}
 }
 
+/**
+ * Whether the home screen may ask what a model can do: only of a service its read lists as set up.
+ * The selected one may not be, and the engine refuses a question about that.
+ */
+export function homeCanDescribe(providers: ProviderView, provider: string): boolean {
+	return providers.available.some((row) => row.id === provider)
+}
+
 export function resolveComposerModelChoice({
 	providers,
 	draftChoice,

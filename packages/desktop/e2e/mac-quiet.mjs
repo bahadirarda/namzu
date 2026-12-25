@@ -4,12 +4,13 @@
 //   - the two halves of the quiet preload (mac-quiet-preload.cjs, mac-quiet.m),
 //   - a system sandbox around the app and everything it starts: no network but loopback, none of the
 //     programs that drive the desktop, the clipboard, the keychain or the login session, no
-//     microphone or camera, and none of the person's own agent folders.
+//     microphone or camera, and none of the person's own agent folders. A flow's own stand-ins for those
+//     programs, in the folder it puts first on PATH, do run.
 // Elsewhere it returns the options unchanged. NAMZU_E2E_SHOW_WINDOWS=1 shows the windows again; the
 // sandbox and the rest stay.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ function profile() {
 	return `(version 1)
 (allow default)
 (deny process-exec (regex #"/(${programs})$"))
+(allow process-exec (subpath (param "STAND_INS")))
 ; ps is set-user-id, which a sandbox may not start; the flows that count processes need it.
 (allow process-exec (literal "/bin/ps") (with no-sandbox))
 (deny network-outbound (remote ip "*:*"))
@@ -43,7 +45,7 @@ function prepare(electron) {
 	const bundle = electron.slice(0, electron.indexOf(".app/") + 4);
 	const source = readFileSync(join(here, "mac-quiet.m"), "utf8");
 	const rules = profile();
-	const key = createHash("sha256").update(`${electron}\n${source}\n${rules}`).digest("hex").slice(0, 16);
+	const key = createHash("sha256").update(`${electron}\n${source}\n${rules}\nstand-ins`).digest("hex").slice(0, 16);
 	const out = join(tmpdir(), `namzu-e2e-quiet-${key}`);
 	const app = join(out, "Electron.app");
 	const made = {
@@ -69,7 +71,7 @@ function prepare(electron) {
 	writeFileSync(join(staging, "sandbox.sb"), rules);
 	writeFileSync(
 		join(staging, "electron"),
-		`#!/bin/sh\nexec /usr/bin/sandbox-exec -f '${join(out, "sandbox.sb")}' '${join(app, "Contents/MacOS/Electron")}' "$@"\n`,
+		`#!/bin/sh\nexec /usr/bin/sandbox-exec -D "STAND_INS=\${NAMZU_E2E_STAND_INS:-/var/empty}" -f '${join(out, "sandbox.sb")}' '${join(app, "Contents/MacOS/Electron")}' "$@"\n`,
 	);
 	chmodSync(join(staging, "electron"), 0o755);
 	try {
@@ -82,8 +84,11 @@ function prepare(electron) {
 	return made;
 }
 
-/** @param {{ executablePath: string, args: string[], env: Record<string, string> }} options */
-export function quietLaunch(options) {
+/**
+ * @param {{ executablePath: string, args: string[], env: Record<string, string> }} options
+ * @param {string} [standIns] the flow's own folder of stand-in programs
+ */
+export function quietLaunch(options, standIns) {
 	if (process.platform !== "darwin") return options;
 	const { starter, library } = prepare(options.executablePath);
 	const show = process.env.NAMZU_E2E_SHOW_WINDOWS;
@@ -94,6 +99,8 @@ export function quietLaunch(options) {
 		env: {
 			...options.env,
 			NAMZU_E2E_QUIET_LIBRARY: library,
+			// The sandbox matches what a path resolves to.
+			...(standIns ? { NAMZU_E2E_STAND_INS: realpathSync(standIns) } : {}),
 			...(show ? { NAMZU_E2E_SHOW_WINDOWS: show } : {}),
 		},
 	};

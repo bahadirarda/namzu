@@ -337,6 +337,7 @@ import {
 	blockedService,
 	effortToSend,
 	followsPalModel,
+	homeCanDescribe,
 	isUnchosen,
 	modelRefusal,
 	replacedModelNotice,
@@ -3829,8 +3830,10 @@ export function App({
 		setPluginStates((all) => ({ ...all, [key]: { loading: false, value } }))
 		window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
 	}
+	// The home screen has no project to wait for, so it asks only about a service its own read lists.
+	const homeAsks = !projectId && !sessionId && homeCanDescribe(activeProviders, choice.provider)
 	useEffect(() => {
-		const hosted = !projectId && !sessionId ? api.homeModelSettings : undefined
+		const hosted = homeAsks ? api.homeModelSettings : undefined
 		if (!hosted && (!projectId || !providerReady)) return
 		if (!choice.provider || !modelId || modelSettingsBusy) return
 		const remembered = warmSessions.current
@@ -3870,6 +3873,7 @@ export function App({
 		projectId,
 		sessionId,
 		providerReady,
+		homeAsks,
 		choice.provider,
 		modelId,
 		modelSettingsKey,

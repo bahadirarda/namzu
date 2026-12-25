@@ -20,9 +20,13 @@ export function isQuitRefusal(error: unknown): boolean {
 }
 
 /**
- * What the handler of a request refused that way throws. Never a value in its place: the window
- * reads an answer as the result it asked for, and a list it asked for would be no list at all.
+ * What the handler of a request refused that way, or cut off by a connection the app closed itself
+ * (a restart, a pause), throws. An expected condition, so Electron prints no handler error. Never a
+ * value in its place: the window reads an answer as the result it asked for, and a list it asked
+ * for would be no list at all.
  */
-export function quitRefusalAnswer(quitting: boolean, error: unknown): unknown {
-	return quitting && isQuitRefusal(error) ? new ExpectedHostAnswer('Namzu is closing.') : error
+export function refusalAnswer(quitting: boolean, error: unknown): unknown {
+	if (quitting && isQuitRefusal(error)) return new ExpectedHostAnswer('Namzu is closing.')
+	if (error instanceof ExpectedRuntimeCloseError) return new ExpectedHostAnswer(error.message)
+	return error
 }
