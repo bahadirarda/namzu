@@ -5377,6 +5377,8 @@ export function App({
 		// Both before anything is awaited: the held send of `from` asks in the same commit.
 		movedBox.current = { from, to }
 		setPlaceDropped((at) => (at === from ? to : at))
+		// Files first: a folder that cannot take them refuses, and the words stay with them.
+		if (files) await attached.promote(from, to)
 		if (moved) {
 			const saved = draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))
 			// Read again: the person may have typed while it was read.
@@ -5393,7 +5395,6 @@ export function App({
 			})
 			void api.saveDraft(from, '').catch((failure) => showError(failure, 'save your draft'))
 		}
-		if (files) await attached.promote(from, to)
 	}
 	// The composer is usable while a conversation is still being made or its place is changing, so
 	// the box is handed on once the new one is the pane's owner: text typed up to the render that
@@ -5404,6 +5405,8 @@ export function App({
 	const moveBoxRef = useRef(moveBox)
 	moveBoxRef.current = moveBox
 	const [boxMoves] = useState(boxMoveQueue)
+	const boxFilesRef = useRef(attached.get)
+	boxFilesRef.current = attached.get
 	const carryPendingDraft = useCallback((from: string, target: string) => {
 		pendingCarry.current = { from, target }
 	}, [])
@@ -5468,7 +5471,10 @@ export function App({
 		return true
 	}, [])
 	// The project whose chat is owed: it is still connecting, or waits for the person's say.
-	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
+	// `held` is the box whose words and files wait for that folder to take files.
+	const landedConnecting = useRef<{ id: string; generation: number; held?: string } | undefined>(
+		undefined,
+	)
 	const paneOwnerOfRef = useRef(paneOwnerOf)
 	paneOwnerOfRef.current = paneOwnerOf
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
@@ -5488,9 +5494,16 @@ export function App({
 			return
 		}
 		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
+		// A failed start leaves what waited for it where it is.
+		if (item.status === 'error') landed.held = undefined
 		if (item.status !== 'ready' || !item.trusted) return
 		landedConnecting.current = undefined
 		void (async () => {
+			const { held } = landed
+			if (held)
+				await boxMoves(() => moveBoxRef.current(held, paneOwnerOfRef.current(item.id))).catch(
+					(failure) => showError(failure, 'move your message'),
+				)
 			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
 			arriveWithBox({
@@ -5502,7 +5515,7 @@ export function App({
 				show: () => setSessionId(target),
 			})
 		})().catch((failure) => showError(failure, 'open the new project'))
-	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
+	}, [projects, landingTarget, arriveOverview, carryPendingDraft, boxMoves, showError])
 	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
 	const draftOwnerRef = useRef(draftOwner)
@@ -5510,10 +5523,18 @@ export function App({
 	const landOnProject = useCallback(
 		async (item: ProjectView, generation: number, source?: string) => {
 			updateProject(item)
+			// Files cannot go to a folder that is not ready for them; their words wait with them.
+			const held =
+				source &&
+				source === draftOwnerRef.current &&
+				(item.status !== 'ready' || !item.trusted) &&
+				boxFilesRef.current(source).length > 0
+					? source
+					: undefined
 			// A project whose engine is still starting (a new one), or that waits for the person's
 			// say, gets its chat when it is ready.
 			if (item.status === 'connecting' || !item.trusted)
-				landedConnecting.current = { id: item.id, generation }
+				landedConnecting.current = { id: item.id, generation, held }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -5533,7 +5554,7 @@ export function App({
 					const pane = paneOwnerOfRef.current(item.id)
 					arriveWithBox({
 						target,
-						from: from ?? pane,
+						from: held ? pane : (from ?? pane),
 						box: target || pane,
 						carry: carryPendingDraft,
 						opened: arriveOverview,
@@ -12768,8 +12789,11 @@ export function App({
 									folderAccess.box?.generation === navigation.current
 										? folderAccess.box.owner
 										: undefined
+								// Cancelled: what waited for this folder stays where it was written.
 								const cancelAccess = (chooseAgain = false) => {
 									const source = pickedBox()
+									const landed = landedConnecting.current
+									if (landed?.id === target.id) landed.held = undefined
 									setFolderAccess(undefined)
 									if (chooseAgain) void act(() => openProject(source))
 								}
