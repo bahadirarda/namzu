@@ -12,6 +12,10 @@ import type { Message } from '@namzu/sdk'
 
 import type { SkillsConfig } from '../config/schema.js'
 import {
+	type SummaryLimits,
+	summaryThreshold,
+} from '../integrations/compaction/auto-compact-choice.js'
+import {
 	describeCacheLifetime,
 	promptCacheTtl,
 	providerOffersCacheLifetime,
@@ -67,6 +71,63 @@ export function effectiveContextWindow(
 	}
 }
 
+/** A conversation's size as a reply last reported it, against the model's own window. */
+export interface ReportedContext {
+	readonly tokens: number
+	readonly measured: boolean
+	readonly windowTokens: number
+	readonly windowSource?: ContextSources['context']['windowSource']
+	/** The provider's own limit, where it bears on the trigger. */
+	readonly providerCompactTokens?: number
+}
+
+/** What bears on the figures now: the size in force for the model and the switch. */
+export interface ContextReading extends SummaryLimits {
+	readonly enabled: boolean
+	/** The size in force was picked for this model. */
+	readonly picked?: boolean
+}
+
+/**
+ * The figures every terminal view draws, worked out again from the last report whenever the size,
+ * the switch or the model changes rather than kept from the moment it arrived.
+ */
+export function shownContext(
+	reported: ReportedContext,
+	reading: ContextReading,
+): ContextSources['context'] {
+	const window = effectiveContextWindow(reported, reading.sizeTokens)
+	return {
+		tokens: reported.tokens,
+		measured: reported.measured,
+		...window,
+		autoCompact: reading.enabled,
+		...(reading.enabled
+			? {
+					thresholdTokens: summaryThreshold(
+						reported.windowTokens,
+						reading,
+						reported.providerCompactTokens,
+					),
+				}
+			: {}),
+		...(reading.picked ? { picked: true } : {}),
+	}
+}
+
+/**
+ * The size below which an unused conversation is left alone. A size picked for the model says when
+ * it is summarised, so nothing does that sooner.
+ */
+export function idleMinTokens(
+	minTokens: number,
+	context: ContextSources['context'] | undefined,
+): number {
+	return context?.picked && context.thresholdTokens !== undefined
+		? Math.max(minTokens, context.thresholdTokens)
+		: minTokens
+}
+
 export interface ContextSources {
 	/** The latest report from the kernel; the view needs its window. */
 	readonly context: {
@@ -77,6 +138,12 @@ export interface ContextSources {
 		readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
 		/** See `effectiveContextWindow`: the auto-compact size that the model's window capped. */
 		readonly windowRequested?: number
+		/** Whether the conversation summarises on its own; absent reads as yes. */
+		readonly autoCompact?: boolean
+		/** Where it starts to, in tokens. */
+		readonly thresholdTokens?: number
+		/** The size in force was picked for this model. */
+		readonly picked?: boolean
 	}
 	/**
 	 * The conversation was rewritten (compacted, summarised in part) since that
@@ -147,8 +214,13 @@ function mcpLabel(name: string, server: string): string {
 }
 
 export async function collectContextView(sources: ContextSources): Promise<ContextView> {
+	const { thresholdTokens, windowTokens } = sources.context
 	const { breakdown, windowSource, mcp, memory, skillSizes, agentSizes } = await gatherContext({
 		...sources,
+		// The room kept is what is past the point where summarising starts.
+		...(sources.autoCompact && thresholdTokens !== undefined
+			? { bufferTokens: Math.max(0, windowTokens - thresholdTokens) }
+			: {}),
 		context: {
 			tokens: sources.context.tokens,
 			windowTokens: sources.context.windowTokens,
@@ -271,7 +343,7 @@ export async function buildContextRow(input: ContextRowInput): Promise<ContextVi
 		...(input.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
 		terminalColumns: input.columns,
 		...(input.model ? { model: input.model } : {}),
-		autoCompact: true,
+		autoCompact: context.autoCompact !== false,
 		...(providerOffersCacheLifetime(input.providerId)
 			? { cacheLifetime: describeCacheLifetime(promptCacheTtl()) }
 			: {}),

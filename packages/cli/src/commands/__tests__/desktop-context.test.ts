@@ -56,7 +56,7 @@ describe('where summarising starts', () => {
 		const got = buildContextReport({
 			sessionId: 's',
 			detail: 'summary',
-			figures: { tokens: 32_000, windowTokens: 40_000, measuredBy: 'provider' },
+			figures: { tokens: 32_000, windowTokens: 40_000, measuredBy: 'provider', version: 0 },
 			limits: { enabled: true, maxOutputTokens: 3_000 },
 			gathering: await gatherContext({
 				context: { tokens: 32_000, windowTokens: 40_000, measured: true },

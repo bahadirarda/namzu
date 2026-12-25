@@ -16,7 +16,7 @@
  * A size never raises the window: the smaller of the two is what counts.
  */
 
-import { stripModelWindowSuffix } from '@namzu/sdk'
+import { resolveTriggerThreshold, stripModelWindowSuffix } from '@namzu/sdk'
 
 import type { CompactionCliConfig } from '../../config/schema.js'
 import type { AutoCompactOverride } from './auto-compact-switch.js'
@@ -126,4 +126,37 @@ export function autoCompactChoice(input: AutoCompactInput): AutoCompactReading {
 				}
 			: {}),
 	}
+}
+
+/** What moves the point at which summarising starts, beside the model's window. */
+export interface SummaryLimits {
+	/** `compaction.autoCompactPercent`. */
+	readonly percent?: number
+	/** The size in force; absent for the model's own window. */
+	readonly sizeTokens?: number
+	/** What the model may write in one reply, where its driver says. */
+	readonly maxOutputTokens?: number
+}
+
+/** Where summarising starts, in tokens: the engine's rule, held to the provider's own limit. */
+export function summaryThreshold(
+	modelWindow: number,
+	limits: SummaryLimits,
+	providerCompactTokens: number | undefined,
+	fixedTokens?: number,
+): number {
+	const rule = Math.round(
+		resolveTriggerThreshold(
+			limits.percent === undefined ? undefined : limits.percent / 100,
+			modelWindow,
+			limits.maxOutputTokens,
+			limits.sizeTokens,
+			fixedTokens,
+		) * modelWindow,
+	)
+	if (providerCompactTokens === undefined) return rule
+	// Beside a size the provider's limit is a ceiling; with neither a size nor a percent it is
+	// the trigger itself.
+	if (limits.sizeTokens !== undefined) return Math.min(rule, providerCompactTokens)
+	return limits.percent === undefined ? providerCompactTokens : rule
 }

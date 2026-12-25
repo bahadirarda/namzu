@@ -2,10 +2,12 @@ import {
 	AUTO_COMPACT_WINDOW_MAX_TOKENS,
 	AUTO_COMPACT_WINDOW_MIN_TOKENS,
 	type SessionEvent,
-	resolveTriggerThreshold,
 } from '@namzu/sdk'
 
-import type { AutoCompactChoice } from '../integrations/compaction/auto-compact-choice.js'
+import {
+	type AutoCompactChoice,
+	summaryThreshold,
+} from '../integrations/compaction/auto-compact-choice.js'
 import type { ContextGathering } from '../integrations/sessions/context-gather.js'
 
 /**
@@ -77,29 +79,6 @@ export interface ContextAutoCompactSetting {
 /** The window a conversation is measured against: the model's, or a smaller size in force. */
 export function limitedWindow(modelWindow: number, sizeTokens: number | undefined): number {
 	return sizeTokens === undefined ? modelWindow : Math.min(modelWindow, sizeTokens)
-}
-
-/** Where summarising starts, in tokens: the engine's rule, held to the provider's own limit. */
-function summaryThreshold(
-	modelWindow: number,
-	limits: ContextLimits,
-	providerCompactTokens: number | undefined,
-	fixedTokens: number,
-): number {
-	const rule = Math.round(
-		resolveTriggerThreshold(
-			limits.percent === undefined ? undefined : limits.percent / 100,
-			modelWindow,
-			limits.maxOutputTokens,
-			limits.sizeTokens,
-			fixedTokens,
-		) * modelWindow,
-	)
-	if (providerCompactTokens === undefined) return rule
-	// Beside a size the provider's limit is a ceiling; with neither a size nor a percent it is
-	// the trigger itself.
-	if (limits.sizeTokens !== undefined) return Math.min(rule, providerCompactTokens)
-	return limits.percent === undefined ? providerCompactTokens : rule
 }
 
 /** How many entries one list on the wire may hold. */

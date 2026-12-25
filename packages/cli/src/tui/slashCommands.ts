@@ -572,6 +572,9 @@ export interface SlashContext {
 			readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
 			/** The auto-compact size that the model's window capped. */
 			readonly windowRequested?: number
+			/** Whether the conversation summarises on its own, and from how many tokens. */
+			readonly autoCompact?: boolean
+			readonly thresholdTokens?: number
 		}
 	} | null
 	/**

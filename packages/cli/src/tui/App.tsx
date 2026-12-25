@@ -745,7 +745,12 @@ import { browserWindowQuestionApp, screenQuestionApp } from './computer-use-scre
 import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
-import { buildContextRow, effectiveContextWindow } from './context-usage.js'
+import {
+	type ReportedContext,
+	buildContextRow,
+	idleMinTokens,
+	shownContext,
+} from './context-usage.js'
 import { assistantTranscriptTexts } from './conversation-history.js'
 import {
 	type CopyResponseTarget,
@@ -3282,7 +3287,7 @@ function AppBody({
 			}
 		})
 	}, [announceUnfinishedRuns, session])
-	const [usage, setUsage] = useState<{
+	const [reportedUsage, setUsage] = useState<{
 		budget?: Extract<AgentEvent, { kind: 'usage' }>['budget']
 		totalTokens: number
 		cost: CostInfo
@@ -3292,14 +3297,32 @@ function AppBody({
 		 * tokens of the summary point (`context-meter.ts`) — the always-on gauge
 		 * was removed on purpose (iteration 168).
 		 */
-		context?: {
-			tokens: number
-			windowTokens: number
-			measured: boolean
-			windowAssumed: boolean
-			windowRequested?: number
-		}
+		/** As reported, against the model's own window; `usage` holds what is shown. */
+		context?: ReportedContext
 	} | null>(null)
+	// Counted up by `/autocompact`, which changes what is in force without a new report.
+	const [sizeChanges, setSizeChanges] = useState(0)
+	// The window, the switch and the trigger are read now, not when the reply reported its size.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the reading is taken from the session, which the model and `/autocompact` change without changing its identity.
+	const usage = useMemo<SlashContext['usage']>(() => {
+		if (!reportedUsage) return null
+		const { context, ...rest } = reportedUsage
+		if (!context) return rest
+		const saved = ctx.compaction
+		return {
+			...rest,
+			context: shownContext(
+				context,
+				session?.autoCompactReading?.({ modelWindow: context.windowTokens }) ?? {
+					enabled: saved?.autoCompact !== false,
+					...(saved?.autoCompactWindowTokens !== undefined
+						? { sizeTokens: saved.autoCompactWindowTokens }
+						: {}),
+					...(saved?.autoCompactPercent !== undefined ? { percent: saved.autoCompactPercent } : {}),
+				},
+			),
+		}
+	}, [reportedUsage, session, session?.modelSummary, sizeChanges, ctx.compaction])
 	/**
 	 * The model's current reasoning, last line only, for the live region.
 	 * Never appended to a message: the kernel keeps reasoning out of its
@@ -5177,6 +5200,8 @@ function AppBody({
 	} | null>(null)
 	const contextTokens = usage?.context?.tokens
 	const contextWindow = usage?.context?.windowTokens
+	const contextSummarises = usage?.context?.autoCompact !== false
+	const contextThreshold = usage?.context?.thresholdTokens
 	const addNotice = notices.add
 	// A passing line from the pointer (a copy, a link): the status area shows it for a moment, and
 	// the rows of the conversation do not move for it.
@@ -5210,12 +5235,20 @@ function AppBody({
 				: contextMeter({
 						tokens: contextTokens,
 						windowTokens: contextWindow,
-						// The CLI's strategies (structured, salience) both summarise on their own.
-						autoCompact: true,
+						autoCompact: contextSummarises,
+						...(contextThreshold !== undefined ? { thresholdTokens: contextThreshold } : {}),
 					})
 		if (meter) addNotice(contextNotice(meter))
 		else removeNotice(CONTEXT_NOTICE_KEY)
-	}, [contextHidden, contextTokens, contextWindow, addNotice, removeNotice])
+	}, [
+		contextHidden,
+		contextTokens,
+		contextWindow,
+		contextSummarises,
+		contextThreshold,
+		addNotice,
+		removeNotice,
+	])
 	/** Take down a pending "press again to exit". */
 	const disarmExit = useCallback(() => {
 		if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
@@ -5614,9 +5647,6 @@ function AppBody({
 	// Who is answering, read when a reply begins: the detailed transcript names it on each reply.
 	const replyModelRef = useRef<string | null>(null)
 	replyModelRef.current = session?.modelSummary ?? null
-	// The size the conversation is summarised at, a pick for its model included.
-	const autoCompactSizeRef = useRef<AgentSession['autoCompactSize']>(undefined)
-	autoCompactSizeRef.current = session?.autoCompactSize
 	const pushMessage = useCallback(
 		(
 			role: TranscriptMessage['role'],
@@ -10647,10 +10677,10 @@ function AppBody({
 			? {
 					strategy: session.pickedStrategy?.() ?? ctx.compaction?.strategy ?? 'salience',
 					softTarget: 0.5,
-					triggerThreshold: resolveTriggerThreshold(
-						undefined,
-						usage?.context?.windowTokens ?? 200_000,
-					),
+					triggerThreshold:
+						usage?.context?.thresholdTokens !== undefined
+							? usage.context.thresholdTokens / usage.context.windowTokens
+							: resolveTriggerThreshold(undefined, usage?.context?.windowTokens ?? 200_000),
 					...compactionTally,
 				}
 			: null,
@@ -15136,15 +15166,11 @@ function AppBody({
 									context: {
 										tokens: event.contextTokens,
 										measured: event.contextMeasuredBy === 'provider',
-										...effectiveContextWindow(
-											{
-												windowTokens: event.contextWindowTokens,
-												...(event.windowSource ? { windowSource: event.windowSource } : {}),
-											},
-											autoCompactSizeRef.current
-												? autoCompactSizeRef.current()
-												: ctxRef.current.compaction?.autoCompactWindowTokens,
-										),
+										windowTokens: event.contextWindowTokens,
+										...(event.windowSource ? { windowSource: event.windowSource } : {}),
+										...(event.providerCompactTokens !== undefined
+											? { providerCompactTokens: event.providerCompactTokens }
+											: {}),
 									},
 								}
 							: {}),
@@ -21049,6 +21075,7 @@ function AppBody({
 								session?.autoCompactSize,
 							),
 						)
+						setSizeChanges((n) => n + 1)
 						return
 					}
 					case 'fast-mode': {
@@ -21469,7 +21496,10 @@ function AppBody({
 	const idleCompaction = useIdleCompaction({
 		conversationKey: () =>
 			`${scopeRef.current?.sessionId ?? ''}|${session?.providerSummary ?? ''}|${session?.modelSummary ?? ''}`,
-		settings: () => session?.idleCompaction,
+		settings: () => {
+			const settings = session?.idleCompaction
+			return settings && { minTokens: idleMinTokens(settings.minTokens, usage?.context) }
+		},
 		lastInteractionAt: () => lastKeyAtRef.current,
 		isTurnRunning: () => abortRef.current !== null || compactingRef.current,
 		isDialogOpen: () => idleStateRef.current.dialogOpen,

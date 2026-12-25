@@ -38,6 +38,8 @@ export interface ContextMeterInput {
 	/** Whether the session summarises on its own at the threshold. */
 	readonly autoCompact: boolean
 	readonly triggerThreshold?: number
+	/** Where summarising starts, in tokens, for a host that has it; else the window's own rule. */
+	readonly thresholdTokens?: number
 }
 
 /** `null` while there is room to spare; otherwise the words for the footer. */
@@ -46,7 +48,9 @@ export function contextMeter(input: ContextMeterInput): ContextMeter | null {
 	if (!Number.isFinite(tokens) || !Number.isFinite(windowTokens) || windowTokens <= 0) return null
 	const threshold = resolveTriggerThreshold(input.triggerThreshold, windowTokens)
 	// With auto-compact the end of the road is the threshold; without it, the window.
-	const ceiling = autoCompact ? Math.floor(windowTokens * threshold) : windowTokens
+	const ceiling = autoCompact
+		? (input.thresholdTokens ?? Math.floor(windowTokens * threshold))
+		: windowTokens
 	if (ceiling <= 0 || tokens < ceiling - CONTEXT_WARNING_MARGIN_TOKENS) return null
 	const left = Math.max(0, Math.round(((ceiling - tokens) / ceiling) * 100))
 	return autoCompact

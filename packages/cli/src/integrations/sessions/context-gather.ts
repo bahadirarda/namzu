@@ -46,6 +46,8 @@ export interface ContextGatherSources {
 	readonly sizeOutOfDate?: boolean
 	readonly autoCompact: boolean
 	/** What the model may write in one reply, when known. */
+	/** See `ContextUsageInput.bufferTokens`. */
+	readonly bufferTokens?: number
 	readonly maxOutputTokens?: number
 	readonly systemPrompt?: string
 	/** Tools in the request now. */
@@ -141,6 +143,7 @@ export async function gatherContext(sources: ContextGatherSources): Promise<Cont
 		windowSource,
 		autoCompact: sources.autoCompact,
 		...(sources.maxOutputTokens !== undefined ? { maxOutputTokens: sources.maxOutputTokens } : {}),
+		...(sources.bufferTokens !== undefined ? { bufferTokens: sources.bufferTokens } : {}),
 		...(sources.sizeOutOfDate
 			? {}
 			: {

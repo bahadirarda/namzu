@@ -1120,6 +1120,8 @@ export type AgentEvent =
 			readonly contextMeasuredBy?: 'provider' | 'estimate'
 			readonly contextWindowTokens?: number
 			readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
+			/** See `SessionEvent`'s `token_usage_updated`: the provider's own limit on the trigger. */
+			readonly providerCompactTokens?: number
 	  }
 	/**
 	 * Context was discarded, or an attempt to discard it declined.
@@ -13639,6 +13641,9 @@ export function toAgentEvent(
 					? { contextWindowTokens: event.contextWindowTokens }
 					: {}),
 				...(event.windowSource !== undefined ? { windowSource: event.windowSource } : {}),
+				...(event.providerCompactTokens !== undefined
+					? { providerCompactTokens: event.providerCompactTokens }
+					: {}),
 			}
 		case 'provider_fallback':
 			return {
