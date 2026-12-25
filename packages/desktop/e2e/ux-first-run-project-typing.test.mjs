@@ -72,6 +72,38 @@ const FLOWS = {
 	},
 };
 
+test("first run: words typed while the project's chat is being made go to the chat with it", { timeout: 240000 }, async () => {
+	const w = await createWorld({ noPrefs: true, rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		await expect(addButton(w).first()).toBeVisible({ timeout: T });
+		// The chat's own answer is held until the words are in the box, so it arrives after them on any machine.
+		await w.app.evaluate(({ ipcMain }) => {
+			const channel = "namzu:openOverview";
+			const answer = ipcMain._invokeHandlers.get(channel);
+			const held = new Promise((release) => (globalThis.__releaseChat = release));
+			ipcMain._invokeHandlers.set(channel, async (...args) => {
+				globalThis.__chatAsked = true;
+				const view = await answer(...args);
+				await held;
+				return view;
+			});
+		});
+		await addFolder(w);
+		await expect.poll(() => w.app.evaluate(() => globalThis.__chatAsked === true), { timeout: T }).toBe(true);
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).fill("typed early");
+		await w.app.evaluate(() => globalThis.__releaseChat());
+		await expect(w.page.getByText("Welcome to project.", { exact: false })).toBeVisible({ timeout: T });
+		await expect(box(w)).toHaveValue("typed early", { timeout: T });
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
 for (const tabs of ["hidden", "shown"]) {
 	for (const [name, body] of Object.entries(FLOWS)) {
 		test(`first run, conversation tabs ${tabs}: ${name}`, { timeout: 240000 }, async () => {
