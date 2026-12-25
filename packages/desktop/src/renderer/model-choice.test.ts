@@ -8,6 +8,7 @@ import {
 	effortToSend,
 	followCatalogue,
 	followsPalModel,
+	homeCanDescribe,
 	isUnchosen,
 	modelDisplayLabel,
 	modelRefusal,
@@ -809,4 +810,15 @@ describe('why this conversation’s model cannot answer', () => {
 			own: true,
 		})
 	})
+})
+
+it('asks about a model on the home screen only where its service is set up', () => {
+	const listed: ProviderView = {
+		available: [{ id: 'openai', label: 'OpenAI', defaultModel: 'gpt' }],
+		selected: { id: 'openai', model: 'gpt' },
+	}
+	expect(homeCanDescribe(listed, 'openai')).toBe(true)
+	// Still the saved choice, with nothing to sign in as: the engine would refuse the question.
+	expect(homeCanDescribe({ available: [], selected: listed.selected }, 'openai')).toBe(false)
+	expect(homeCanDescribe(listed, '')).toBe(false)
 })
