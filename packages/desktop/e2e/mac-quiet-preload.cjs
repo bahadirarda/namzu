@@ -133,6 +133,9 @@ try {
 				shownByCall.add(this);
 				showInactive.call(this);
 				focus(this);
+				// The recording chooser fills itself on "show", which an unseen window may never say. It is said
+				// here, so only for a window the app itself asked to show.
+				if (this.getTitle() === "Record your screen") this.emit("show", { sender: this });
 			},
 			showInactive() {
 				shownByCall.add(this);

@@ -163,24 +163,6 @@ test("Record your screen: the menu, the chooser, the pill, the review, Send and 
 		step(1);
 		// The chooser: what is recorded, where it goes, the warning, the end shortcut.
 		const chooser = await windowTitled(w, "Record your screen");
-		// The chooser is filled when its window says it is shown. On a Mac the quiet run keeps every window
-		// unseen, and an unseen window never says so: it is said here, as often as it takes for the page to
-		// have its words.
-		if (process.platform === "darwin")
-			await expect
-				.poll(
-					async () => {
-						const text = await chooser.locator("#disclosure").textContent();
-						if (!text)
-							await w.app.evaluate(({ BrowserWindow }) => {
-								for (const window of BrowserWindow.getAllWindows())
-									if (window.getTitle() === "Record your screen") window.emit("show");
-							});
-						return text;
-					},
-					{ timeout: T },
-				)
-				.not.toBe("");
 		await expect(chooser.locator("#disclosure")).toContainText("goes to", { timeout: T });
 		await expect(chooser.locator("#disclosure")).toContainText("as a message you can read first");
 		await expect(chooser.locator("#warning")).toContainText("Don't type passwords or secrets");
