@@ -237,8 +237,11 @@ flow("rewind code and conversation to a prompt", { rules: [WRITE] }, async (w) =
 	const card = w.page.getByRole("region", { name: "Permission to act" });
 	await card.getByRole("button", { name: "Allow once", exact: true }).click();
 	await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
+	// The row is drawn again when the reply ends, and only then does the pointer over it count.
+	const rewind = w.page.getByRole("button", { name: "Rewind to here", exact: true });
+	await expect(rewind).toBeEnabled({ timeout: T });
 	await w.page.locator('[data-message-role="user"]').first().hover();
-	await w.page.getByRole("button", { name: "Rewind to here", exact: true }).click();
+	await rewind.click();
 	await expect(w.page.getByRole("menuitem", { name: "Restore code", exact: true })).toBeVisible();
 	await expect(w.page.getByRole("menuitem", { name: "Restore conversation", exact: true })).toBeVisible();
 	await w.page.getByRole("menuitem", { name: "Both", exact: true }).click();
