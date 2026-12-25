@@ -1,6 +1,6 @@
 {
   "name": "@namzu/ollama",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Ollama model driver for the Namzu agent engine. Local-first: run Llama, Mistral, Phi and 100+ open models on your own hardware.",
   "keywords": [
     "agent",

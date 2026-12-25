@@ -1,6 +1,6 @@
 {
   "name": "@namzu/anthropic",
-  "version": "7.4.1",
+  "version": "7.5.0",
   "description": "Anthropic model driver for the Namzu agent engine via the official @anthropic-ai/sdk. Messages API with streaming, tool use and extended thinking.",
   "keywords": [
     "agent",

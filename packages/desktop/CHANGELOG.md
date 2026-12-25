@@ -1,5 +1,1108 @@
 # @namzu/desktop
 
+## 0.8.106
+
+### Patch Changes
+
+- ca41a3d: A new conversation has a quiet, moving background: Open dome by default, or First snow, Moon print,
+  Sprout garden, Frost or Long exposure. Choose it in Settings, Appearance, or choose Off to leave the
+  screen empty. It follows the theme and accent colour, stands still when reduced motion is asked for,
+  and goes away with the heading on the first message.
+- ca41a3d: New version, read this first: **what changes when you update the desktop app.** Each point is described in full further on.
+
+  - A Claude or ChatGPT sign-in made in Namzu now comes before one borrowed from Claude Code or Codex, so the account in use can change. Sign out of Namzu's own in Settings, Models to keep the borrowed one.
+  - A hook or tool server that a folder's own files add or change waits for your approval. In a project that declares tool servers, your own now start too.
+  - Stopping a reply also ends the command it was running.
+  - A scheduled run that waits for your approval now declines the step after 2 hours without activity, not 7 days, also for tasks you already have. In a terminal, `namzu schedule edit <task> --approval-ttl 7d` keeps the longer wait.
+  - The computer is kept from idle sleep while a scheduled run works, on battery too. The switch is "Keep computer awake while Namzu works" in Settings.
+  - Starting a thread no longer asks for its own approval in the Ask and accept-edits modes. `start_thread: ask` under `permissions` in your settings keeps it.
+  - Cards no longer offer "Allow for this conversation".
+  - Pressing a microphone listens at once: Namzu's own "Turn on voice input?" question and its switch are gone, and what your system allows is what counts.
+  - With computer use on: some input allowed before is now refused, a decision model may pick the model for a screen task, and the new Computer Use bar **starts with Full access on**. If you build the app for macOS yourself, also allow "Namzu Computer Use" in Accessibility, or typing and keys do not work.
+  - **Before you go back to 0.8.105**, read "If you go back to the version before (Desktop app 0.8.105)": some things do not show or are not used there, and hooks or tool servers you turned off can run again.
+
+- ca41a3d: While a model works in silence the terminal now says `Working`, with the time and the token count, and no longer turns red or says "no reply for …": many models send nothing for minutes while they think. The desktop app says `Working` where it said "Waiting for the model reply", and after thirty quiet seconds "Still waiting for a reply". A connection that really stops sending is still ended after five minutes, and the screen says so.
+- ca41a3d: A project Overview's panel that you had opened and closed in a narrow window opened again by itself
+  the next time the project was shown in a wide one. It now stays closed.
+- ca41a3d: When you went on with a paused reply and it started or continued another agent, that agent was cancelled as soon as an earlier agent of the same reply finished. Each now runs to its own end and reports.
+- ca41a3d: A reply that had been continued and was then cut off, by a crash or a kill, left the conversation refusing every new message in the desktop app. It is now closed like any other cut reply, its messages stay, and the next message goes through.
+- ca41a3d: **In the terminal, a paused reply that you continued (Enter, `/resume` or an automatic try) never asked you anything.** In the default permission mode, edits and commands that need your approval ran without it, and a question from the model got no answer. A continued reply now asks like any other reply.
+
+  A continued reply now has what a new reply has, and keeps what it was begun with, in the terminal, the desktop app, headless runs and scheduled runs:
+
+  - Your effort, fast mode and hypermode apply, messages you type while it runs reach it, and background commands, monitors and workflows are offered. A long standalone `sleep` is refused.
+  - It keeps its time, spend, token and response size limits, its auto-continue and Stop-hook limits, a Pal's reasoning limit and the text hooks added. Your `turn_start`, `user_prompt_submit` and `subagent_start` hooks are not run again when a paused reply is continued. Changed project instructions are read.
+  - A message delivered during the reply, and a tool call waiting for approval, stay in the history.
+  - In the terminal, the plan and a "Worked for" line for the whole reply are printed at its end.
+  - Enter after a pause goes on from the saved step, also after file, task-list and background tools. A paused reply under a spend limit can be continued. Messages queued behind it run once it has continued, also if the first try failed.
+  - `namzu drain` continues a reply under the permission mode and tool list it was running with, not in auto mode. When that mode has since been turned off (`permissions.disableAutoMode`, `disableBypassMode`, or bypass as root), only preapproved calls run; when the conversation's log cannot be read, or another turn starts as the pass begins, the pass stops with exit code 1. Replies recorded before this upgrade are still continued as before.
+  - A scheduled run continued in a terminal keeps the job's rules, mode and tools, also through further pauses and for its agents, and follows a permission change made while it runs. A terminal leaves a reply the scheduler is still working on to the scheduler. Opening a conversation in plan mode no longer answers or declines a waiting run.
+  - In the desktop app, Retry keeps the model Auto chose and a narrowed tool set, and is still offered after a restart. It updates usage, context and the title, and does not repeat a notice about finished background work.
+
+  A reply whose tools leave out `web_search` no longer uses the model service's own web search. This applies to new replies too.
+
+- ca41a3d: A scheduled run that was answered and continued in a terminal, and whose terminal then crashed or was killed, stayed waiting for good, and the desktop app refused every new message in its conversation. The scheduler now ends such a run as interrupted once nothing runs it; its messages stay.
+- ca41a3d: A reply cut off by the connection is no longer sent again on its own when the service may already have started a web search in it. In the terminal, `exec --wait-for-provider`, scheduled runs and the desktop app the turn waits for you and says why. A reply that is written again is no longer left looking doubled, and a tool call cut before its arguments arrived is reported as cut off instead of running with none.
+
+  For SDK users: `ProviderErrorInfo` adds `replayRisk` (`'hosted_tool'` or `'shown_text'`), so a host that resumes paused turns by itself should not resume `hosted_tool`. `collectChatCompletion` drops a failed attempt's text, reasoning and tool calls when it starts over, and adds up the usage. A fallback chain no longer moves on after a finish reason. The `provider_retry` update carries `resumed`. `@namzu/http` closes each Anthropic-dialect tool call as soon as it is complete, and `@namzu/openai` ends a Responses reply at its closing event.
+
+- ca41a3d: An update whose download does not match its checksum now says that the download was damaged, instead
+  of only that it could not be downloaded.
+- ca41a3d: A damaged task file in a team's list made that task disappear from Activity as if it had been removed. The list now reports that it could not be read, and what was shown stays. `FileTaskStore` gained `listStrict()`, which rejects a record it cannot read, one without a required task field and one whose id is not that of its file; `list()` reads as before.
+- ca41a3d: A file a page offers in your own tab can now be saved: a save dialog asks where, the pane shows the progress and then Show in folder, and a download that breaks off is shown as failed. Before, the file was refused without a word. Tabs Namzu drives still save nothing, and Namzu is now told which file was not saved.
+- ca41a3d: Typing `@` in the desktop app now offers folders as well as files, each with a folder icon and a `/` after its name. Choosing a folder writes its name into the message and adds it above the box the way a dropped folder is added. The list is read again each time you start an `@`, so what was made since the last one is there, and a read that failed is tried again. The file filter shows matches from the list it last read while it reads again. It works in a conversation with no project too, for that conversation's own files. With nothing typed yet, the list starts with both folders and files. A project whose sandbox holds no files of this computer offers no folders, since the reply could not open them.
+
+  **If you go back to the version before** (Desktop app 0.8.105)
+
+  - What you typed or attached in a message box with no project does not show there. It is kept, and is back when you update again.
+  - Some conversations with no project may not be in the list there. They are back when you update again.
+  - Before you install 0.8.105, turn off "Download updates automatically" and "Keep the engine up to date", or it updates again.
+  - Waiting messages do not show there.
+  - A project's permission mode is not used there, and speech is off if you had chosen an English voice. Both are back when you update again. Removing the voice there also removes the English voices you downloaded.
+
+- ca41a3d: A message naming a folder or file could be replaced by another one when the name read like a failure: removing a busy project in a folder called `Network Error` said the network could not be reached. The name is now read as a name, and the message stays.
+- ca41a3d: Starting the app with a tab whose conversation is no longer on disk now closes that tab. Before, the tab could stay open under "Stop this conversation's active work before removing it", or close under "This conversation moved to another window".
+- ca41a3d: Opening a conversation whose saved history is gone closed its tab and removed it, together with a message you had not sent and the files attached to it. A conversation that holds either now stays in the list, and its words and files are kept.
+- ca41a3d: Starting the app with a tab whose conversation is no longer on disk could leave "This conversation could not be loaded" over the project's own chat after that tab had closed, or leave the new-conversation screen there in place of the chat. Now the tab closes and the next one shows.
+- ca41a3d: A conversation whose program was killed or crashed can be used again at once. Until now it was refused as in use for up to five minutes.
+
+  `isLeaseLive` now reads a lease as free when its holder is a turn holder (`turnHolder`) written in this place (`currentPlace`) and no process has that id any more; claiming, the running or interrupted state of a turn and every listing follow. It takes an optional third argument that replaces the process probe. A holder from another machine or container, one written by an older version without a place, another kind of holder name and a process id that is in use again wait for the expiry, as before. On macOS and Windows the place now includes the machine's own identity (the hardware UUID, the machine GUID), so two computers with the same name sharing a folder are told apart; holders written before this, and by a machine whose identity cannot be read, wait for the expiry. A writer judged gone that writes after all is still refused by its fence. If you hand a lease named by `turnHolder()` to another process, keep the process that claimed it running while the lease is used.
+
+- ca41a3d: A file the conversation made is shown as a card at the end of the reply: its mark, its title, what kind
+  it is, and on hover "Open" with "Show in folder" and "Save a copy". A file handed over with
+  `present_file` gets one, and so does a document, page or picture that the reply links to, also when a
+  script made it. Where two or more cards can be saved, "Save all" saves them one after another. A card
+  for a file that is gone stays, with a muted title, and cannot be pressed. A card shows the file the
+  reply named by its own path, not another with the same ending, and a file made later does not change
+  an earlier reply's cards. The former small chips, their size badge and their right-click menu are gone.
+
+  A path in a reply that holds spaces (for example one under "Application Support") is now pressable like
+  any other file path, also when it is written as inline code, and it wraps with the line. A path with
+  spaces that a command prints is now found. A command line in inline code is no longer taken for a path,
+  and a link or path inside a code block or a picture no longer makes a card.
+
+  The `present_file` description and the desktop prompt now ask the model to hand a finished file over and
+  not to write out its internal path. The desktop app keeps `present_file` loaded instead of behind the
+  tool search.
+
+- ca41a3d: A right click in a page of the built-in browser now opens a menu: open or copy a link, save or copy a picture, spelling, look up, and the edit lines. It never opens on a tab Namzu is driving.
+- ca41a3d: A message is now sent or queued only after it is on disk; when the disk cannot be written, the words stay in the box and you are told. A message for a running reply leaves the box at once, so what you type next is not joined to it, and comes back if it is not taken. The exception: if the file that holds waiting messages cannot be changed (a newer Namzu wrote it), a message sent while no reply is running still goes, without that copy on disk; nothing is queued, and a message for a running reply stays in the box. Saving the project list no longer holds up the window, and a conversation whose replies could not be saved is not unloaded.
+- ca41a3d: Pressing a microphone now listens, without Namzu asking first. The "Turn on voice input?" card and the "Microphone access" switch in Settings are gone: only Namzu's own windows may open the microphone, for audio only, and whether Namzu may use it at all is what your system allows. A Mac asks the first time; on Windows the system's microphone privacy setting decides. When the system has refused, the message says so and offers to open the system's microphone settings.
+- ca41a3d: Renaming a new conversation in the first moment of its first reply no longer fails with "Couldn't rename the conversation". The name is kept and written when the reply ends.
+- ca41a3d: A page you ask the desktop app to open or show now goes to its Browser pane, where the model looks at what loaded, puts that tab in front of you and then says so. Your own browser is still used when you ask for it. In the terminal nothing about opening a page changes.
+
+  The Browser pane opens on that tab, also when you had closed it, and in a narrow window it lies over the conversation. The window is not brought over another app. A tab you have taken over or are typing in stays on screen, and so does a pane you are typing in that the Browser pane would cover or replace. In a conversation you are not looking at nothing moves: the tab is the one selected there.
+
+  A tab Namzu opens now stays behind the one in the pane until it is asked to show it, so pages the model only reads for itself do not come forward. The first tab it opens in a conversation still opens the pane, as before. With several windows, that tab goes to the window that has the conversation.
+
+  The model is also told to try an address directly only once, then use the site's own search, and to keep the shell for what no other tool covers. With computer use on and the Browser pane, an open browser window of yours is the target only when it is the one you mean, and a reply without the browser tool is no longer told how to use it.
+
+  In `@namzu/sdk`, the `browser` tool's `tabs` call takes an optional `show` with `op: 'select'`, which a `BrowserHost` receives to mean the person should see the tab, and its one-line summary now says that it shows pages and reads them (for a browser with no window: opens and reads them).
+
+- ca41a3d: A window a page opens in the built-in browser now loads in its own tab. A link that opens in a new tab, or a sign-in window, left a blank tab before.
+- ca41a3d: A pane no longer opens with panes left over from other work: opening a file, a page or a task while no
+  pane is showing shows that one pane. With "Auto-open files Namzu writes" on, a page, picture or PDF
+  opens when the reply ends, once, and a file handed over opens as it arrives. A Markdown file is no
+  longer opened by itself, and neither is a generated picture. Nothing opens by itself in a narrow
+  window, after you closed a pane during the reply, over text you have not saved, or while you are typing
+  in the pane it would cover. The engine tells the model that Desktop may open such a file.
+- ca41a3d: A delegated agent that stopped because the service could not be reached or kept failing is now called paused, with the cause, instead of failed or still running. The conversation that started it is told that the work is partial and that a message to the agent continues it, and the message does: what the agent had done is kept, also after closing and reopening. A saved agent can be named by the id of the task that started it.
+
+  A paused agent is counted as paused, not failed, in agent summaries, stays paused after the conversation is reopened, reads "Paused subagent" on its row in the desktop app and is left out of its finished work (the list of live agents says why it paused in `pausedCause`). A paused teammate is reported to the lead as paused. An agent that worked in its own checkout is said to be impossible to continue, which was already true. Work given to a finished agent and then cut short is shown and named as unfinished.
+
+  A paused agent also stays paused where its ending used to read as a failure: on its desktop row after reopening, in the desktop app's line about finished background work, in a named workflow's summary, and on a teammate's row in the terminal. A project thread that stops this way is still recorded as failed, and the conversation is now told that it takes no more messages instead of being asked to send one. The engine's delegation facts have a new optional field, `paused`.
+
+- ca41a3d: **What breaks:** in a folder whose project declares tool servers, your own tool servers now start too. Before, the project's list could hide them. Servers from your config file, the project's `.mcp.json`, its settings files and its local files are joined by name, and where two use one name the project's entry is used. A `.mcp.json` server with the name of one of yours is listed and asked about like any other; yours is used until you approve it.
+
+  **To keep the old way:** for one run, pass `--strict-mcp-config` with `--mcp-config <file>` to use only the servers in that file. For a folder, declare the list in a profile and select that profile: a profile's `mcpServers` still replaces the whole list, as do `--settings` and the organization-managed file. You can also turn one of your servers off, which applies in every project.
+
+  **If you go back to the version before** (terminal and SDK: cli 70.2.2, sdk 89.1.0). Your conversations still open.
+
+  - First set `updates.auto: false` in `config.yaml`, or the old version installs the newest one again.
+  - Hooks and tool servers you turned off, or never approved, can run again, in the desktop app too. Take them out of their files first.
+  - If you edited a message, do not restore files in that conversation: `/rewind` can also undo earlier, unrelated changes.
+  - Finish or abandon paused replies first. The permission and tool list they started with are not carried over.
+  - For `namzu exec --strict-config`, remove `keepAwake` and `computerUseModels`. Remove any `fastModel` or `reasoningModel` you typed under `computerUse`, or Namzu will not start.
+  - A `manual` scheduled task cannot be read until you update again. A Claude Code or Codex sign-in comes before your Namzu one again, so the account can change.
+
+- ca41a3d: Removing a project that is still connecting, still changing or still busy now says so in the dialog. For a folder such as `app`, it said only "Couldn’t remove it. Try again."
+- ca41a3d: The conversation reads more plainly:
+
+  - Actions you declined are named on the closed line of a reply and are not counted as steps done.
+  - A failed command stays closed. Its row says that it failed; open it to read why.
+  - An opened command and its output are one box.
+  - A long message you are writing grows further and ends on a whole line.
+  - The pointer stays an arrow over buttons, rows and menus. The hand is for links.
+
+- ca41a3d: A request that could not connect at all (the name did not resolve, or no connection opened) no longer counts against a token budget, and is retried like any lost connection. Before, with a budget set, one failed connection stopped the reply as if spend were unknown. A connection that drops after the request was sent is counted as before.
+
+  `ProviderRequestError` has a new `neverSent` mark for such a request, and `ProviderRequestErrorInit` a matching optional field for a custom driver that knows nothing was sent. A Google sign-in that cannot be renewed while offline is now reported as a lost connection rather than as refused credentials.
+
+  The Zen and generic HTTP drivers keep the mark when they rewrite an error. A Microsoft 365 reply that has already sent a message is not sent again from the start when a later message of it cannot connect.
+
+- ca41a3d: Restarting or pausing a project while the app was still reading from it no longer writes "Error occurred in handler" lines to the app's log. The window is told the same thing as before.
+- ca41a3d: A reply that is resumed (by Enter, `/resume`, the automatic try after a pause, or `namzu exec --wait-for-provider`) now retries as a new one does: up to ten tries instead of three, and on the screen a reply cut after some text starts over instead of pausing again. The desktop app's Try again and automatic retry, and resumed scheduled runs, follow the same rule.
+- ca41a3d: Fixes in how a sent message and the work after it are shown:
+
+  - "Send again" on a message that was not sent moves it at once to where it will stand, and a refusal puts it back.
+  - Sending an edited message no longer marks the reply before it "Work incomplete", and an edit that joins a report Namzu began by itself no longer hides the earlier exchange.
+  - A message waiting in the list is not also drawn in the conversation as "Not sent".
+  - A thread panel stays at its end while the reply grows, and a message to a finished thread is not treated as arrived because the thread ran again.
+  - A collapsed project keeps its count of running conversations beside its count of running threads.
+  - A screen reader hears the current subagent's name under a new work line.
+
+- ca41a3d: Being unable to renew a Claude or ChatGPT sign-in because there is no answer (offline, a time limit, a busy service, or another Namzu window still renewing) is now treated as a lost connection: the reply starts, and each of its requests tries the renewal again, instead of failing at once. A sign-in the service really refuses still asks you to sign in again, and a refusal that is not about the grant no longer looks like a network problem.
+
+  The same holds for a saved additional ChatGPT account, which no longer keeps a session from opening, for a model chosen for an agent, and for a renewal whose answer is cut off on the way back.
+
+- ca41a3d: The context panel's folded lists no longer go missing when its first read is slow to answer.
+- ca41a3d: The context figures follow your summarising settings and the size picked for the model, and the app
+  can ask the engine to keep a new size. With an older engine nothing is offered.
+- ca41a3d: A browser tab that makes sound is marked and can be muted. A page that asks for the camera or microphone is still refused, and the pane now says so.
+- ca41a3d: A project thread that carries on keeps its conversation. After Namzu restarts, writing to a finished or cut-off thread, or resuming it, continues the same conversation with what it had read, run and been told; before, a new conversation began that knew only the task and the last report.
+
+  A thread saved before its conversation was recorded is matched to it when only one can be meant. While a Namzu that was killed still holds a conversation, which lasts a few minutes, nothing is sent and you are asked to try again. In the terminal, `/overview resume`, `restart`, `pause` and `stop` now work on saved threads right after a restart. A thread continued in a new conversation is listed once.
+
+  When the conversation cannot be continued (the thread worked in its own copy of the folder, or its saved log does not read), a new conversation starts with the task, the last report and your words, and the thread says it started afresh. A finished thread with its own copy now takes a message and starts again in a new copy instead of refusing it. Stopped and failed threads take nothing, as before.
+
+  A thread another run of Namzu is working on is left alone: resume, restart, pause, stop and messages say so and change nothing. Threads that waited for a provider limit keep waiting after a restart instead of starting when the first control opens them. In Desktop, Resume now shows why a thread cannot carry on yet.
+
+  SDK: `RestoreChildOptions` has a new optional `interrupted` flag for a host that cut a child's turn itself or lost the process running it: a cancelled turn is then not read as a stop, and a turn that never ended is closed as abandoned with its messages kept. Without the flag restore behaves as before.
+
+- ca41a3d: Delegated agents that were still working when Namzu closed or crashed no longer look as if they were still working. Opening the conversation again says how many did not finish, the assistant is told with your next message, or as you go on with an unfinished reply (in the desktop app only the assistant is told, not you), and asking to go on continues them with what they had done; nothing starts by itself and a command that was running is not run again. An agent with a role of its own, or in its own checkout, cannot be continued and is named as such. The engine's `restoreChild` takes a new `closeUnfinished` option for this. What is noticed in one conversation is never told to another one you switch to.
+
+  An agent cut by a crash is recognised when the conversation is reopened at once, without waiting for its hold on the saved conversation to run out. Asked about saved agents, the assistant is given how the newest work of each went, not its first assignment's answer.
+
+- ca41a3d: Sub-agents, teammates, threads and workflow agents now retry a failed model call the way the main reply does (ten tries, starting a cut reply over) instead of three tries within a few seconds, after which the agent ended as failed. In the terminal, an agent that cannot reach its provider waits for the network like the reply itself: its row stays running, marked "waiting for the network", and it goes on from where it was when the connection returns. Once the next try begins, the mark is dropped. `namzu exec --wait-for-provider` lets its agents wait out of the same budget as the reply. The desktop app gets the ten tries, not the wait.
+- ca41a3d: Computer Use cards about an app now offer "Always allow". It lets Namzu see and use the app in every conversation without that card (on the card about a browser window: see, click and type in every window of that browser, as the card says), and Settings, Computer use lists these apps with Remove, which brings the card back, in conversations that are already open too. The list is kept in a file of the Desktop app's own, so no settings file or project can add to it. Namzu still asks before a step it recognises as closing, deleting, sending or submitting, and about the whole screen. That recognition can miss a step, and in Full access neither is asked. Nothing changes for apps you allow with "Allow" or "Allow once".
+
+  The working pill and the Computer Use bar offer the same, with the same words. A step that works on more apps than can be named is still asked about, and the conversation details say "Take back everywhere" for an app allowed in every conversation.
+
+- ca41a3d: A background agent that was still working after its reply ended could fail with "Cannot replace or remove an existing token budget account" when something small was counted to that reply afterwards, such as the suggested next message. It is now counted on the same record the agent writes.
+- ca41a3d: The task list of a conversation could switch back to an older plan after you turned teammates off and on and then edited a team task. The list whose tasks were written most recently is now the one shown, and an empty list does not replace one that holds tasks.
+- ca41a3d: A project's Overview that you wrote to and got no answer from, for example because you stopped the
+  reply, was left out of "Archive conversations", and after a restart the choice was greyed out when it
+  was the only conversation. It is counted and archived again, whether or not you opened it first.
+
+  A conversation started before a restart and first written to after it could lose what was in its
+  message box when it was archived. Restoring it now brings back the draft and the attached files.
+
+- ca41a3d: What a conversation shows now matches what happened.
+
+  - `@namzu/sdk`: a live `tool_call` update carries `skipped: true` for a call a hook skipped, and a number question's facts carry its `unit`. A question longer than 2,000 characters is cut, ending in an ellipsis, in the facts a host draws after it was asked.
+  - `@namzu/cli`: the desktop history sends the public text items of a reply that had several (`messages[].textParts`), and keeps the answered questions and decided plans that a shortening removed with their turns (`work.shortenings[].decisions`). An older application ignores both.
+  - `@namzu/desktop`: a failed edit, read or web step is no longer counted as done and is flagged on its line; a screen reader hears new failures; a skipped plan review no longer reads as approved; a commentary-only reply is not shown twice; commentary stays after reopening; file cards hang under the answer, not under a progress note.
+
+- ca41a3d: The "Updated tasks" line no longer touches the notes around it, work lines align with the notes, and on a touch screen the sidebar's row buttons no longer cover the title.
+- ca41a3d: A question you answered and a plan you decided on stay in the conversation, live, after reopening it and after a restart. The question row shows what was asked and what you chose or typed; the plan row says what you decided and opens to the plan you were shown (a very long one is cut). Conversations saved before this say that the answer or the plan text was not saved.
+
+  An answered question shows its short name and a number's unit, and an opened plan is labelled and keeps the arrow that opens it.
+
+- ca41a3d: A project's card and its "Archive conversations" question no longer count the project's own conversation while nothing is written in it, so the question names as many conversations as are then archived. Archiving them also no longer raises a "Wait for this conversation's removal to finish" message over the window.
+- ca41a3d: "Archive conversations" on a project threw away what you had typed or attached in a conversation that
+  had nothing to put in the archive, such as a new project's Overview, with no way to get it back. Such
+  a conversation now stays where it is with its draft, also when Stop has just put your first message
+  back in the box. The question counts only the conversations that go to the archive.
+- ca41a3d: Namzu no longer installs the background service by itself. When a task is first switched on and there is no service, it asks once whether tasks should also run while the app is closed; nothing is added to the computer unless you say yes, and a failed install says why. A service that is already installed stays as it is, and a switch you turned off stays off.
+- ca41a3d: After the first message of a conversation without a project, Back returned to the empty screen with
+  its message box switched off. The box takes words again; the conversation stays in its tab, and
+  Forward, the tab or a tab shortcut returns to it. While no tab is shown as open, here or on the home
+  screen Namzu starts on, the close-tab shortcut no longer closes a conversation you cannot see.
+- ca41a3d: A Namzu window behind another one now recedes: green buttons and marks turn grey and names and titles dim, so it is plain where typing goes. Waiting, warning, error and running colours stay. Moving focus into the browser pane does not count as leaving the window.
+- ca41a3d: The line under the message box now names the project's branch, also when it has no pull request, and the pull request shows what GitHub says about it: checks running, passed or failed, and merge conflicts. Checks that ran on another commit than the one you have checked out are marked as not current, and an answer kept from before is marked as possibly out of date when GitHub cannot be reached. Fix writes a request into the box under whatever you have typed; nothing is sent, pushed or merged by itself. The terminal footer is unchanged.
+
+  For a program that drives `namzu acp --desktop`: the `namzu/project/pr` reply also carries `branch` and `unread`, and `pr` may carry `checks` and `conflicting`.
+
+  Every check GitHub lists counts, also two with the same workflow and job names, so where an earlier run of the same commit was cancelled no verdict is shown. A verdict is cleared as soon as you commit, a check that cannot be read for the network stops being polled after a few tries, and looking does not keep an idle project's engine awake.
+
+- ca41a3d: A page with unsaved changes no longer makes back, reload and the address bar do nothing: you are asked whether to leave it. A tab the model is using leaves without a question.
+- ca41a3d: In the built-in browser, an address of this computer or the local network typed without a scheme now opens by http, so a development server loads. Words typed into the address bar that are not an address are now searched for with Google, so they are sent to Google. Text shaped like a key, a token, a sign-in, a file path or an address with a user name is not sent; the check goes by shape only, so do not type a password or other secret there. Addresses the model or a page asks for are never searched.
+- ca41a3d: The built-in browser now tells sites it is the Chromium inside it, without the app's name or the shell's: some sites refused to sign a person in. The Chromium version is unchanged, and scripts, request headers, frames and workers all read the same string.
+- ca41a3d: The Browser pane has its own keys while it or its page has the keyboard: focus the address bar, new tab, close, reopen a closed tab, change tabs, reload (Ctrl+R or F5 on Windows and Linux, Command+R on a Mac) and hard reload. You can change them in Settings, under Shortcuts. In the conversation the same keys do what they did. The reload button stops a page while it loads.
+- ca41a3d: The Browser pane keeps the page on screen matching the tab in front, and drops a leftover still picture of a page that has closed or failed. Escape in the address bar no longer also stops the running reply, and text typed there no longer follows you into another tab.
+- ca41a3d: The Browser pane can zoom a page, find words in it and lay it out at phone, tablet, laptop or your own size, from the new menu beside the address. With the keyboard on the page, the usual Find, zoom in, zoom out and actual-size keys work on it; Find with the keyboard anywhere in the Browser pane searches the page rather than the conversation.
+
+  Zoom and page sizes apply to the tabs you open. A tab Namzu drives keeps its own size; while you have taken one over you can give it a page size, which goes back when you hand it back.
+
+- ca41a3d: **What breaks in the SDK types:** `BrowserObserveAction` has two new members, `read_console` and `read_network`. Code that switches over every member needs the two new cases.
+
+  The `browser` tool can now read why a page is blank or broken. `read_console` returns what the active tab's page wrote to its console and the errors nothing caught; `read_network` returns the page's requests with their HTTP status or the reason no answer came. Both take `query` to show only matching lines.
+
+  What they return is marked as page content. Query values, fragments and sign-in parts of addresses are blanked, also in an address written without its site, as are the values of authorization, cookie and key headers a page prints and text shapes that look like credentials; request and response headers and bodies are never read. Requests are only seen while Namzu is connected to the tab, and none while you hold it.
+
+  For hosts that implement `BrowserHost` themselves: set the new `capabilities.pageLog` and answer the two observe actions with `console` or `network` in the result. A host that does not set it is offered neither.
+
+- ca41a3d: When a page cannot load or has crashed, the built-in browser says why and offers Reload, where it showed a blank space before.
+- ca41a3d: A PDF now shows in the built-in browser, for you and for the model, where the page was blank before.
+- ca41a3d: Tabs in the built-in browser show the page's own icon, have a menu on right click (open in default browser, mute, close, close other tabs) and can be put in another order by dragging.
+- ca41a3d: The changed-files count now matches what it opens and what is on disk after Undo. Replies you undid completely no longer count towards the totals or appear under "Conversation edits" (partly undone replies stay, and Redo brings them back). Pressing the count opens this conversation's edits instead of "All changes", which is still one choice away, and each Undo row is named by your message rather than "Reply 2".
+- ca41a3d: Fixes for the terminal and one-shot runs:
+
+  - A computer-use question that appears on its own (turn computer use on, use the screen, click in a browser window, send screenshots to another provider) now starts on the refusing option. A number only moves to a row, and keys pressed as the card appears grant nothing.
+  - Signing in or out no longer sends the messages you stopped with Ctrl+C.
+  - A queued command waits while a question is on screen, instead of starting behind it and leaving the terminal unable to answer either.
+  - When a reply fails before anything is recorded, such as after a sign-in was removed, your `!` command output is kept and your message goes back in the box.
+  - `/resume` now runs a conversation on the account it last used, as `--resume` does, so signing in records the change.
+  - `namzu exec --continue` and `--resume` send the waiting `!` output with the first message.
+
+- ca41a3d: Selected lines in Changes and in a file's source view can carry a comment. "Comment on line N" opens a field under the lines; comments stay there, with a count on the file, until the message is sent, and all of them go with one send, each with its lines. A comment can be edited or removed, and a long pasted text is refused there so that it stays marked as pasted when it goes in the message box.
+
+  Quoted lines and files added to a message are now also marked as material, not as your own words, when the message is added to a reply that is still running.
+
+- ca41a3d: **What breaks for a program that drives `namzu acp --desktop`:** `namzu/project/commit-preview` no longer asks a model for a commit message (`messageSource` is always `plain`). To get a written one, send `namzu/project/commit` with an empty message and `sessionId`.
+
+  Commit changes now lists the changed files of the project folder, with the ones the conversation edited ticked and the rest unticked. Not offered: local settings files, files that look like they hold secrets, a file staged for removal but kept in the folder, and names that could not be committed back. Each of the two lists, and one commit, holds up to 200 files. It works when the project is a subfolder of a repository, and a renamed file is committed with both its names, so the old one no longer stays behind. The box opens at once: a message left blank is written when you press Commit, from the ticked files only, and is no longer shown before the commit is made. File names are passed to Git literally, so a name like `[id].tsx` cannot pull in another file.
+
+  Commit changes refuses when the branch or its last commit changed while the box was open, when a file became part of a rename, when a ticked name overlaps a staged one (before anything is sent to the model), and when another file has taken a ticked rename's old name without being ticked. It offers no commit while files have conflicts, and takes new files out of the index again when a hook refuses. The box has a Check again button and shows the end of a long hook report.
+
+  `namzu/project/commit-preview` also takes `others: true` to list the folder's other changes, and returns `head` and `keptUntracked`; `namzu/project/commit` accepts `head`.
+
+- ca41a3d: Stop now also stops a "Send again" that is still choosing its model. A Quick Entry line is not placed with, or sent along with, a file that is being added. "Put back in the box" on an unconfirmed message keeps the box's permission mode. A message held while offline is no longer dropped only because the running reply ended. Escape stops the reply when the card above the box has nothing for it to answer, and a conversation that holds only a waiting message is no longer treated as a blank one.
+- ca41a3d: With computer use switched on, a message no longer waits for the computer helper, and no longer starts it. The tool is in the first request as before; the helper starts at the first action that needs it, and "Starting the computer helper" shows only while an action is waiting for it. What only a start can tell, such as a missing permission or why the helper could not start, is said in that action's result. A helper that cannot start is therefore found at the first action, not when the conversation opens; switching computer use off and on tries again, as before.
+
+  The tool's description is now written from what the computer is expected to have and does not change when the helper comes up, so the start of a request stays the same for the whole conversation. An action this computer turns out not to have is refused when it is called.
+
+  `@namzu/computer-use` adds `planComputerUseHost()`, which describes the host this machine is expected to have without starting anything.
+
+  Stopping the action that is waiting for the helper, closing its approval request or closing the conversation now gives the start up, and a later action starts it again. The first action keeps the usual two-minute limit once the helper is up. Before the helper is up, a computer action counts as one that shares the screen, so the screen question is asked first. When a screen task cannot take its last picture, the result says why.
+
+  `@namzu/computer-use` also adds `initialize({ signal })` on `SubprocessComputerUseHost` and an `onProgress` notice option (in `windows`, and on the macOS helper functions) for messages that only matter while a build or download runs; without it they still go to `onNotice`.
+
+- ca41a3d: Switching computer use off now stops a task that is already running: its next look, click or key is refused, also after a wait inside a batch. `namzu exec`, `namzu drain` and scheduled runs read the switch and the Denied apps list again while they run, so turning computer use off or adding an application there applies to them too.
+
+  Stopping a turn, closing an approval request or stopping a voice input ends the wait for a starting computer helper, also while it lists the windows. A start that nobody waits for any more is given up: the Windows downloads, the macOS signing and launch and the last checks of a Linux start end with it.
+
+  A `cursor_position` call made before any screenshot exists returns one, so it is now counted as a call that shares the screen and the screen question is asked first.
+
+  On Windows with the pinned driver turned off and no native helper to fetch, the tool no longer offers double-clicks that PowerShell cannot do. When a start finds that the computer takes fewer clicks than the tool described, the first result says so.
+
+  `@namzu/computer-use` adds the `allowed` option of `SubprocessComputerUseHost`, `ComputerUseOffError`, and an optional `signal` on `resolveManagedNativeHelper`. A given-up Windows start launches neither the computer driver nor the PowerShell fallback.
+
+- ca41a3d: New in the desktop app: the Computer Use bar, a small floating bar where you type or say a task for your computer, which **starts with Full access on: it acts without asking before each step, sending and deleting included**, except that in a live voice session a press the voice model marks as sending, deleting, paying or the like still waits for your yes (that mark is the model's judgment, not a guarantee), and you can turn Full access off in Settings, Computer use.
+
+  - Open it with the Computer Use button. With Full access off, tasks ask before they act, and turning it on again asks you to confirm. Denied apps stay refused either way.
+  - It needs computer use turned on (off by default), and the permissions your operating system asks for.
+  - Tasks run on the model you chose in Namzu, or on the screen model set under Computer use in Settings, so screenshots may go to that model's provider. In `decision` mode the words of your request can also go to the decision service, which picks the model.
+  - A task, its follow-ups and its queued requests stay in the bar, outside your conversation list. Closing the bar drops queued requests; words you typed and did not send come back when you open it again, until you quit Namzu.
+  - The bar keeps a history of what was asked, answered and done in a file on this computer: words and steps, no pictures or sound, with what looks like a secret taken out. Its History button opens and clears it. Excerpts of it are sent to ChatGPT, in later subscription voice sessions, only if you turn on "Remember recent voice sessions" (off by default). "Show the last answer" and "Search answers for total" (or their Turkish forms) look through the latest replies without asking a model.
+  - Stop with the Stop button: it ends the running task and, where voice is on, voice and screen sharing with it. On macOS (the app has to be built from source there), Command+Shift+Period stops everything Namzu is doing on the computer, from any app, and Control+Option+B opens or hides the bar (during a live voice session it ends the session). "Start talking shortcut" (macOS and Windows) opens the bar and starts listening; it is off until you set it. All three can be changed, and a key macOS already uses is not taken.
+  - On macOS, "Namzu Computer Use" shows in the Dock and the app switcher once you open the bar or a live voice session, with Show and Stop in its menu. Quitting it lets go of held keys, ends voice and closes the bar.
+  - Settings can put the bar's controls beside the camera notch (off by default) and turn off its listening sounds (on by default).
+
+  To not use it, do not open it, or leave computer use off.
+
+- ca41a3d: **What breaks, on macOS:** `type_text` and `key` for the screen now go through the Namzu helper app instead of AppleScript. The helper needs its own Accessibility permission, and it has a new name and bundle id, so macOS has not given it that permission yet. Until it has, typing and keys do not work; macOS may ask for Screen Recording again too.
+
+  **What to do:** allow "Namzu Computer Use" in System Settings, Privacy & Security, Accessibility. To type through AppleScript as before, create the host with `a11y: false` or set `NAMZU_COMPUTER_USE_A11Y=off`; that also turns off the helper's window list, window capture, control tree and scrolling. Where the helper cannot be built, AppleScript is used as before.
+
+  Stopping now also reaches input that is already going out. A stopped reply stops the text, key, scroll, click or drag the helper is sending, and the result says how many characters went out instead of letting the rest arrive. Text and keys sent by the helper are reported as delivered but not confirmed. Where there is no helper, the AppleScript or `cliclick` program is ended when the call is stopped. `SpawnOptions` takes an optional `signal`.
+
+- ca41a3d: Turning computer use on now goes on to a first try, at first run and in Settings: allowing the microphone (or going on without voice), the shortcut, and a button that opens the bar. The shortcut row also says when the shortcut is off and where to set one, on Mac and Windows; on Windows it stays off until you set one. The shortcut now opens the bar during first run too. Until something has been asked there, the bar offers a few requests; choosing one puts it in the field and sends nothing.
+- ca41a3d: Computer use texts now promise only what happens. The app access card says which steps it asks before and that this is no guarantee. Turning computer use on says the Computer Use bar has Full access and acts without asking there, and the bar says so before a task. On Linux nothing claims that your window is put back, and a run without a terminal screen says Ctrl+C stops it.
+- ca41a3d: Connectors are now handled in one place, the Plugins page, under one name. Each connector has the switch plugins have: turn one off without removing it, and turn it on again later; the + menu in the message box has the same switch. A connector's page shows where it stands and offers Test at any time, Sign in, and, for your own, Edit and Remove. One dialog adds a program to run or a web address, with an optional header read from an environment variable. The line that says a connector is missing from a conversation now signs you in right there.
+
+  A switch for one of your own connectors says that it applies to every project. A project's own connectors now join yours, and one with the same name as yours takes its place there. Where a profile, a list given at launch or your organization's list replaces the whole set, the page still lists those of yours it leaves out, marked as not used, so you can change or remove them. Settings no longer has a second list of tool servers; its search and links open the Plugins page. The switch needs a Namzu engine that offers it.
+
+  A row's menu says when a switch turns a connector off in every project, a passed Test is reported also when the list cannot be read again, and the command form keeps repeated arguments.
+
+- ca41a3d: Typing `/context` in a conversation with nothing counted yet opens the context panel, which says so,
+  instead of sending the words as a message.
+- ca41a3d: The Denied apps list is kept in more places. A screen recording (Windows) keeps no picture while a listed app is on the recorded display, and nothing done in that app. While the list cannot be read it keeps no picture and nothing you say, point at or type. It goes on by itself once the list can be read, and the review says why it paused. The list counts for the project the recording was started from and the project of the conversation in front. Without a trusted project, a recording keeps nothing when your own or the computer's settings name a Denied apps list.
+
+  `@namzu/cli` answers `namzu/computer/denied-apps` with the list alone, and `@namzu/computer-use` exports `createNativeScreenAreaReader`, which reads where the windows are through the Windows helper.
+
+- ca41a3d: **What breaks:** with a non-empty Denied apps list, a picture of the whole display is now refused, with the reason, when the computer cannot say where its windows are. A `ComputerUseHost` of your own has to implement `listScreenAreas` or `listWindows` to keep taking such pictures.
+
+  Applications on your Denied apps list are now kept out of pictures and shared screens, not only out of clicks and typing. Their windows are black in pictures of the display, no picture is taken of their windows, and the activity record keeps no screenshot while the list is not empty. In Desktop a shared screen is sent as black while one of them shows on it, and the Computer Use bar says why. Changes to the list apply without a restart. With an empty list nothing changes.
+
+  On Linux under Wayland the whole picture is black while a listed application has a window that is not minimised. A newly built Mac helper also covers menus, floating panels and tooltips.
+
+  New: `WindowCaptureOptions.record`, a fourth argument of `ComputerUseHost.freshWindowFrame`, the optional `ComputerUseHost.listScreenAreas`, `ScreenArea` (with `bundleName`), `UiSnapshot.bundleName`, `deniedScreenAreas`, `record: false` on the `screenshot` action, and `createMacScreenAreaReader` in `@namzu/computer-use`.
+
+- ca41a3d: A scheduled run that stopped for your approval or for a sign-in now shows what it holds on its task in Scheduled and in its conversation, with the answer: approve or decline, or continue or stop. Runs that were already waiting get the same card. It needs the Namzu engine that ships with this version, and a scheduler started by it.
+- ca41a3d: Back in the title bar returns to the new conversation the app opens on when you have no project, for example after you open Scheduled from it. The button stayed grey there.
+- ca41a3d: The message box and the cards above it are plainer and stay put.
+
+  - The send button is always at the end of the box, with an arrow that points up. It is quiet until there is something to send, so nothing moves when you type the first letter. While a reply runs, Stop stands in that place until you have typed something, and Esc stops either way. On a touch screen, and while a card waits above the box (Esc answers the card then), both are shown.
+  - The empty box shows one short invitation. What a message does while a reply runs or a request waits is now on the send button's tooltip, and screen readers hear it with the box.
+  - A question card has Skip and Send together at its foot.
+  - A permission card says Deny and Allow once, where it said Reject, Not now and Accept. Where saying yes also lets Namzu look at your screen for the rest of the conversation, the button says Allow.
+  - A plan card has one button for going on, with the other ways in the menu beside it. Holding Enter down does not pick one of them.
+  - While a card waits, a long message you are writing stays shorter, so the card is not pushed out of the window.
+
+- ca41a3d: One broken or signed-out connector no longer stops your message. The reply runs without it, and a line above the message box names it, with Retry and, where the server wants one, Sign in.
+- ca41a3d: The app menu (the header menu on Windows and Linux) has "Check for updates…", and it always answers: a version found, nothing new, or what could not be checked. A damaged download or a server error no longer reads as a lost connection. About now lists versions only; update status and buttons are on Settings > Desktop app, where "Last checked" is the app's own check.
+- ca41a3d: A project conversation whose side panel you closed stays that way after a restart. The panel opened again each time the app started.
+- ca41a3d: A message naming a file that has gone stays in the box, also on retry. A plugin's tool server that is still connecting is waited for before the reply, and one that dropped is connected again on Retry. An older authentication failure no longer names a key or sign-in it cannot know.
+- ca41a3d: - Allowing an application no longer also allows pictures of the whole screen or the window list, and approval cards say when a yes shares the screen with the model provider.
+  - A forked or moved conversation does not carry Full access with it. Full access shows no browser permission card.
+  - An allowance the engine was slow to answer stays listed so it can be removed.
+  - Projects that could not be searched are named, and a search result opens at its match, also in a split view.
+  - The Changes count, review and Undo agree and say when only the latest messages are counted.
+  - Reopening a long conversation returns to the message you were reading. Shortcuts no longer leave a conversation from a text box or question card.
+- ca41a3d: A failed reply now says what happened and about which account. A used-up allowance says so, with the reset time when it is known, instead of asking you to wait a minute. An expired ChatGPT or Codex sign-in no longer asks you to sign in to Claude; the card keeps what the engine said and offers the account that failed. A model or credit problem offers "Switch model", and trying a message again after the reply had already done work says that steps may run twice.
+- ca41a3d: A file or folder you drop or pick that is already inside the conversation's folders is now named by its path instead of being copied into the message, so Namzu reads and changes the file itself. The chip says so and offers "Attach a copy". Pictures are still attached as pictures, and files from elsewhere are still copies, marked "Copy". A folder outside the project is said, with a way to Project settings; attaching never widens what Namzu can reach. A message that names a file which has since left those folders is not sent: it says which one, and stays in the box.
+- ca41a3d: On start, the sidebar no longer lists a project's own conversation as a row for a moment and then removes it, which moved the rows under it. The first frame now draws the same rows as the ones that follow.
+- ca41a3d: The "Install another way" window of an engine now opens over the engine list it was opened from. The list could lie on top of it and cover its Close button.
+- ca41a3d: A long model list in a short window now shrinks to the room above or below its button and scrolls. It no longer opens beside the button, where it covered the message box on the first screen.
+- ca41a3d: A new project looks and lands the same with and without a folder: its conversation, its name and its goal.
+
+  - The goal typed on the form is kept as the project's goal in the app and shown on the welcome card. It is no longer written into an AGENTS.md file in your folder; a file an earlier version wrote stays and is still read.
+  - The form takes several folders. The project works in the first one, and each further one is given only after you agree to it.
+  - The icon, goal and further folders are kept when a folder first asks whether you trust it.
+  - Choosing a folder that is already a project opens it and says which of your entries were not applied.
+
+- ca41a3d: A project's folders are now listed in one place, Project settings, Environment. The folder list in
+  the project conversation's Context tab, the folder chip and "No folder yet" card on the home screen, the
+  "No folder" words under the message box, the "Which folder should this conversation use?" question,
+  the Default folder choice with "Ask every time", and the Source folders list in Edit project are
+  gone. Edit project now changes the name only and links to Environment.
+
+  A new conversation works in the folder marked Default: the project's own folder, or, in a project
+  with none, the first folder you gave. A project with no folder of its own also tells a conversation
+  that is already open about its folder with the next message. Folders you chose for conversations
+  stay as they are. The Default projects folder setting is no longer shown.
+
+  A scheduled task that works in a folder you gave a project is listed under that project.
+
+- ca41a3d: Projects are one list. The separate Folders section is gone: a folder you added and a project made in the app sit together under Projects, and on the Projects page, and either one opens its project conversation.
+
+  - The conversation of a folder project takes the folder's name (it was called Overview) and keeps its history. "New conversation" still starts a separate conversation in that project.
+  - Every project conversation opens on a short written welcome. Namzu no longer asks the model for a first message when the conversation is made, and the setting for it is not shown.
+  - The header menu of a project conversation can open the folder in your editor, the file manager or a terminal.
+  - A thread opens beside the project conversation, and fills the window when the window is narrow.
+  - The Projects page shows a folder that is missing (with a way to locate it) or still waits for your permission.
+
+- ca41a3d: The app's own update now has one place: a row at the foot of the sidebar, or a single button on the narrow rail while the sidebar is away. It replaces the floating "Restart to update" line with its "Later" button, the dot and tooltip the Settings gear took on for app updates, and the dot beside "Desktop app" in Settings. "Restart to update" restarts in one press. While a restart waits, the row says for what and offers "Don't restart"; a failed download or restart stays in the same row with its reason and a way to try again; "Try again and restart" is used where trying again restarts the app. Settings shows the same row under its section list while a restart waits on another page.
+- ca41a3d: A newer version of a program Namzu works with no longer announces itself: there is no toast, no dot on the Settings gear and no mark on the closed engine chip. It is read on the program's row under Settings > Desktop app and in the model picker, and is updated only when you press "Update". The Namzu engine's "a newer version is installed" line moves from About to the engine settings, and "Use it now" no longer asks to stop running work: it switches when nothing is in the way, tries again after earlier failed attempts, and otherwise says what it waits for. An engine that is already downloaded is no longer reported as newer than the one you have.
+- ca41a3d: Select words in a conversation and press "Quote" to add them to the message you are writing, as a removable chip. The same works on a plan waiting for approval: the passage goes into what should change. A quote is marked line by line as earlier text, is shortened after 2,000 characters and says so, and nothing is sent until you send it.
+- ca41a3d: A restart for an update now says so at once, in one window that cannot be dismissed ("Restarting to update"), on every kind of installation; the separate "Update available" and "Downloading update" windows are gone. When a new version is started and fails, the sidebar says that once ("Update didn’t start") with a "Dismiss" button, instead of offering to try the same version again, and a check by hand says the same. The messages for a restart that did not happen are shorter. `/release notes` is described as what it does: showing the version and checking for updates.
+- ca41a3d: "Restart to update" pressed in Settings now restarts when nothing is in the way, instead of waiting for Settings to be closed, and a notice on screen no longer holds it back. A restart now also waits, and says so, while an edit or a message is not saved or sent (a temporary side conversation included), while a terminal you used or started a task in is still open, while voice input or a screen recording is under way, while the Computer Use bar holds unsent words or queued requests, while a scheduled run waits for your answer, while a commit is being made, while Quick Entry is open or holds something not sent (a box you left empty does not count), or while a program is updating. Switching to a newer engine waits for such terminals, for side conversation replies and for a commit too. Trying again after a failed update waits for running work the same way the first try does.
+
+  A failed update also says more truthfully why: a folder Namzu may not write to and a full disk are no longer reported as a lost connection, an update that cannot be unpacked is reported without closing the app, and "Close the other copy and update" closes only the copies it named.
+
+  A line sent from Quick Entry now always gets a conversation of its own, so it no longer replaces text you had left unsent in a project's new conversation.
+
+- ca41a3d: An update no longer restarts over a command typed into a terminal and not yet run, or over files still being chosen or added. In a CLI-surface conversation a second Enter no longer starts a second terminal, words typed while it starts stay in the box, and files still being added are waited for. Opening a notice now uncovers the conversation in a narrow window, a scheduled run is told once, and "Check for updates" answers as soon as you leave a conversation that is asking something.
+- ca41a3d: In the desktop app, `/` now also lists your own commands and skills, and sending `/name arguments` runs one, by the same files, precedence, hooks and permission rules as in the terminal. Before, the line went to the model as plain text. Picking a row only writes the line; a long paste stays text; a command that cannot run is refused with the reason and your draft is kept. The conversation shows the line you sent, and the model reads the command's instructions after it. `/compact` summarises the conversation on request.
+
+  For hosts that embed the engine: `session/prompt` takes an optional `command` (the typed line `prompt` starts with), announced as `promptCommands`; a `UserMessage` can carry `commandText`, which only the model request and the summary read. Both are additions: an older app sends no `command`, and an older engine that opens a conversation with `commandText` shows the typed line and does not send the instructions again. New methods: `namzu/commands/list` and `namzu/conversations/compact`.
+
+  A command runs only from a `/name` you typed, picked from the list or started with "Try in a conversation", which refuses a name something else owns. A line you pasted, recalled, restored or queued and then rewrote under another name is sent as text, and the app says so. Retry and "Send again" run a command only when the message they repeat ran one. Quoted passages, excerpts and named files are never read as a command's arguments. A plugin's skill run by name is guarded by the hooks it carries, a turned-off plugin lists and runs nothing, and a failed command does not print its shell lines or their output.
+
+  For hosts, also optional: the ACP `initialize` answer can carry `noHostFiles` (set when the sandbox workspace is `ephemeral`, so the app attaches copies), and `InlineShellError` has a `detail`.
+
+- ca41a3d: The Scheduled screen now says what is true about a task.
+
+  - A held task says its saved definition was changed outside Namzu, also after the scheduler has set it back to waiting.
+  - A pause made from a conversation reads "Paused by Namzu", not "by you"; a task made with the form is no longer "created in a conversation"; history lines are sentences instead of codes.
+  - Names keep letters such as the Turkish dotless i.
+  - Run notices follow each task's "Tell me when" switches, one switched-off kind no longer hides the others, the sidebar mark shows a failed last run, and a run notice that cannot open its conversation says why.
+  - Cancelling the confirmation that follows the form removes the task again. Delete and Run now messages no longer name places that do not exist.
+  - When turning background runs on fails, Settings shows why and offers Repair.
+
+  For hosts: `namzu/schedule/jobs` and `namzu/schedule/job` answer with each task's `notify` switches and, for one task, `made` (`form`, `conversation` or `terminal`); history reasons no longer carry terminal commands. Both fields are additions an older application ignores.
+
+- ca41a3d: A scheduled task whose watched connector changed now says so and can be reviewed and confirmed. A task that waits for you to accept changed folder settings no longer shows a next run time, and the project's task list marks tasks that cannot do their work.
+- ca41a3d: A dialog you open on a settings page while the page is still reading your settings, such as the one for a provider key on Models, no longer closes when the settings arrive, and what a row there has just said stays on screen.
+- ca41a3d: Settings no longer lists what changes only the terminal app or the command line: the terminal app's
+  theme, mouse, message box, status line and notification rows, its trigger words, fast-mode default,
+  output format, quiet output and profiles, command line updates, goal rounds and learning by itself.
+  Nothing is removed from your config file; change these in the terminal app or in the file. The
+  Terminal page now holds only this app's terminal tabs, and the long-conversation and computer use
+  model settings are folded under "Advanced" (search still finds and opens them).
+- ca41a3d: A provider row in Settings that is connected through a sign-in now offers "Sign in again". Use it
+  when that sign-in has ended, or to change to another account.
+
+  If the browser cannot be opened, or the sign-in fails or expires, a code is offered (for ChatGPT with the address to enter it at), also on the card in a conversation.
+
+- ca41a3d: A restart for an update now waits while an account's or a connector's sign-in is unfinished, so the browser has somewhere to come back to. A provider list that answers late no longer turns a finished sign-in back into "not connected".
+- ca41a3d: Signing in to Claude or ChatGPT no longer starts with a code. Namzu opens your browser and
+  continues by itself when the browser comes back, then brings its window to the front. "Use a code
+  instead" stays beside it while Namzu waits, and takes over when the browser does not open or Namzu
+  cannot listen for it. This has not yet been confirmed against the real sign-in services. The card in
+  a conversation no longer opens the sign-in page twice.
+- ca41a3d: "Switch model" on a replaced-model line and on a failed reply opens the model list in the message box. It used to open the Providers settings page, which cannot change the model of the conversation you are in.
+- ca41a3d: Namzu now tells you when a scheduled task stops itself.
+
+  - A notice says that a task switched itself off after failures or too many changes, was switched off by one of its runs, is held or waits to be confirmed, has its watch on hold, has a check that cannot start, or has folder settings that changed. It is told once, when it begins. What already stood that way when you first open this version is not announced.
+  - A task with changed folder settings says so on the Scheduled page, lists what changed, and can be reviewed and confirmed there.
+  - Clicking a notice about a task that has no conversation opens that task.
+
+  The fields this reads need the matching `@namzu/cli`; with an older one, the settings, watch and check notices do not appear.
+
+- ca41a3d: The app no longer writes an error to its log when a read of a project's threads finds nothing to answer: while it is quitting, or in a conversation whose engine has no delegated work.
+- ca41a3d: A message box that appears with words already in it, such as after "Try in a conversation", now has its caret after them. Before, the command list could open over the words, and Enter ran its first row instead of sending.
+- ca41a3d: The notice above split panes, such as the one for a window too small to split, is no longer drawn under the sidebar, back and forward buttons or under the window's own buttons.
+- ca41a3d: Splitting a pane in a zoomed window now goes by the room the page has. Zoomed out, a split that fitted could be refused with "This workspace changed".
+- ca41a3d: Cancelling the confirmation of a task you just made no longer deletes it when it was confirmed or changed somewhere else in the meantime, such as in a terminal. The task is kept and the app says so. `namzu/schedule/delete` accepts `unconfirmed: true`, which removes a task only while it is as it was created; an older engine refuses the request and keeps the task.
+- ca41a3d: Typing no longer writes the drafts file for every key, which could stall the app on a slow disk. A draft is written a moment after you pause (within half a second while you keep typing) and before quit. A write that fails is shown as a notice.
+- ca41a3d: The diagnostic log no longer records the engine's ordinary start notes as warnings with the reason "unclassified", so a real failure stands out. A warning or an error from the engine is logged as before, and no line's text is written to the log.
+- ca41a3d: An engine that was put to sleep now stays asleep while the tasks list is on screen. The list read it again every two seconds, which started the engine right after each stop. While the engine sleeps the list shows the workflow runs it last read. Finished commands are held only by the engine, so they leave the list when it sleeps.
+- ca41a3d: When a card is waiting above the message box, Esc now answers that card wherever the focus is, instead of stopping the whole reply. It does what Esc does inside the card: No to an approval, Skip on a question, Cancel on a review. On a plan it moves to the box where you say what to change.
+
+  With no card, Esc stops the reply the same way the Stop button does, and shows "Stopping" until it has ended.
+
+- ca41a3d: The desktop app lists every conversation, however many there are. Before, conversations beyond the first 20 saved folders dropped out of the sidebar after a restart, a new conversation could be missing once its tab was closed, and past 256 conversations and projects nothing of the app's state was saved. A conversation nobody has open is now listed from what was saved and starts its engine when you open it; the one folder that conversations of older versions shared still starts with the app. Past 200 conversations and projects the saved state is kept in two files.
+
+  The command line's desktop host answers two new methods, `namzu/folders/search` and `namzu/folders/markdown`, so the app can search and export conversations in folders no engine was started in.
+
+- ca41a3d: Picking a size for a model now redraws the ring of every other open conversation of that model, in
+  other projects too.
+- ca41a3d: A failed or refused step is now flagged on the line of its steps while the reply is still being written, and no longer opens every row by itself. A first red test run no longer pushes the conversation around.
+- ca41a3d: When Namzu has a faster model to suggest for screen steps, a screen task no longer waits for your answer: it runs at once on the model already set, and the question comes after it. Nothing changes without your yes. In `decision` mode there is no question, because the model is picked for each task.
+- ca41a3d: On macOS, a terminal opened on an engine the app had fetched by itself failed with a permission error, because the terminal helper was unpacked without permission to run. It is now unpacked able to run, and an engine fetched earlier is put right the next time the app uses it.
+- ca41a3d: "Try again" is not offered for a message of which only the start is loaded.
+- ca41a3d: Find in a conversation with Command+F (Control+F on Windows and Linux), Find Next and Find Previous, also under Edit and in the search box. Matches inside folded work and long messages are opened, and a search result opens at what was found.
+
+  Long conversations are no longer cut to their latest part: "Show earlier messages" loads the ones before, including those from before a conversation was shortened, and a very long message has "Show the whole message". Messages from before a shortening can be read and copied, not forked or rewound from.
+
+- ca41a3d: The message you send is drawn once, where it stays: it no longer disappears and comes back, and opening a conversation animates nothing.
+
+  While a reply is awaited there is one mark, a word or phrase for what is going on and, after two seconds, the time, such as "Working · 11s". The word is `Working` unless there is something else to say: the message is still being sent, Namzu is waiting for you, a pause, shortening, a retry, the computer helper, a running step, thinking, or thirty quiet seconds. "Reading your message", "Writing the reply" and "Preparing the next step" are gone.
+
+  A thread's panel opens with a closed line, "Instructions from the project chat", instead of drawing them as your message. A working thread's card shows a breathing dot and what it is doing. A thread you start from a single suggestion opens beside the conversation when there is room and you have not moved on.
+
+- ca41a3d: On the first screen, the switch that was called Notifications is now named for what it does (the
+  Dock badge and bounce on a Mac, the taskbar badge and flash on Windows) and says that notification
+  banners are set in Settings. Your choice is unchanged.
+- ca41a3d: The dot on a folded Projects heading turns to the waiting colour when a conversation inside is waiting for your answer.
+- ca41a3d: When Namzu reaches for a file outside a project's folders, the approval card now offers the folder:
+  **Allow once** allows that one request, and **Allow for this project…** shows the usual consent, gives the
+  project the folder and allows the request. Work already running reaches the folder at once, so it
+  stops asking. A drive, the home folder, a system folder or a hidden folder of your home folder is
+  never offered, and no card appears in Full access, where outside folders are refused, or in a sandbox.
+
+  SDK: a turn reads its `additionalDirectories` array as it is at each call, also when it started
+  empty, so a caller can add or take out a folder while the turn runs.
+
+- ca41a3d: **What breaks:** a hook or a tool server that a folder's own files add or change no longer runs until you approve it. This also holds for unattended runs (`exec`, scheduled runs): they skip it and say so.
+
+  **What to do:** approve it once, when the terminal or Desktop asks, or with `namzu hooks approve [id...]` (`namzu hooks approve --yes` in a setup script). `namzu hooks off <id>` turns one off, and `namzu hooks` shows each id.
+
+  This covers the `hooks` and `mcpServers` of `namzu.config.json`, `.namzu/settings.json` and the local settings files, and the hooks of the folder's skill and agent files.
+
+  - **What you already have keeps running.** In a folder that is already trusted, entries in files unchanged since your first start of this version are taken as approved. A file changed after that is asked about, including entries in it that stayed the same if the folder had not been opened yet.
+  - **Trusting a new folder** approves what the screen lists. Anything beyond what it shows is asked about one at a time. Desktop's trust dialog lists the tool servers a folder can start.
+  - **In a trusted folder** the terminal asks before the session starts (`y` run it, `n` not now, `x` turn it off). A running conversation asks with a question card, which starts on "Not now", ignores approving keys for a moment, and lets a number key only move to its row. Desktop's Hooks settings have Approve, Turn off and Turn on.
+  - **An approval covers the declaration as listed**, not the contents of a script it calls. A different command under the same server name is asked about, and a server that a profile and the default configuration declare differently is approved once for each. Project skills found during a conversation and changed skill or agent files are asked about too.
+
+  Hooks in your own config, the managed file and plugins are unchanged, and so is the approval of `.mcp.json` servers. An older Namzu sharing the same home ignores the new approval records, so it still runs such entries without asking.
+
+- ca41a3d: Project instructions you are writing on a project's Context tab are no longer thrown away. Switching to Threads, opening a thread or going elsewhere in the window keeps the text until you save or discard it, and a quit still asks about it. If the instructions file changes while you write, your text stays and you can look at the file's new text, save over it or discard yours. The Memory page's editor now does the same instead of replacing your text with the file's.
+- ca41a3d: **Changed default:** the computer is now kept from idle sleep while a scheduled run is working, on battery too. The display still turns off, closing a laptop lid still sleeps, and nothing wakes a sleeping computer.
+
+  **To keep the old behaviour:** for runs on macOS and Linux, set `keepAwake: { scheduledRuns: false }` in your `config.yaml`; `keepAwake.onBattery: false` limits it to mains power instead. The Desktop app holds the computer by its own switches, which editing `config.yaml` does not change: turn off "Keep computer awake while Namzu works" (it covers conversations too) or "Keep awake on battery power" in its Settings. Those switches also write the two values above.
+
+  A run uses `caffeinate` on macOS and `systemd-inhibit`, where it exists, on Linux. A run on native Windows or in WSL holds nothing itself; on Windows the running Desktop app holds the computer awake while the run works. "Keep computer awake", for as long as the app is open, is a separate switch and stays off unless you turn it on. A project file cannot set `keepAwake`.
+
+- ca41a3d: **What breaks:** the computer tool (`createComputerUseTool`) no longer answers with a picture of the whole display when the window it works in cannot be captured or was closed. It says so instead, and the display is shown when the model asks for it with `display_reason`, which a host can put to the person. There is no option for the old fallback: a caller that wants the display passes `display_reason`.
+
+  What the person allowed, refused or removed now holds for the whole reply.
+
+  - `looksBeyondWindows` also reports an action that would end in a picture of the display.
+  - An application denied while a batch runs is refused before its next input. A window another application opens during a batch is counted, not named.
+  - `BrowserWindowAnswer` accepts `allow-once`: a yes for the call that asked only. Full access answers browser questions that way, so it leaves no approval behind. A host that switches over this type should handle the new value.
+  - `query()` and agent configs accept `outsideRootRefused`, asked at every call, so "Files outside the project: Refuse" chosen mid-reply applies at once. A browser or screen setting tightened during a reply stays tightened until the next message.
+  - Removing an application or an allowance while an approval card is open, or while an earlier request is still being handled, no longer brings it back or widens what the card says.
+
+- ca41a3d: The keyboard moves between conversations. Cmd+Shift+] and [ (Ctrl+Shift+] and [ on Windows and Linux) go to the next or previous conversation in the sidebar, and Cmd+[ and ] (Alt+Left and Right) go back and forward, as the two header buttons do. With conversation tabs hidden, Cmd/Ctrl+1 to 8 open that row of the sidebar and 9 the last, instead of stepping tabs that are not shown; Ctrl+Tab still reaches terminals and unsent drafts. All of them can be changed in Settings under keyboard shortcuts.
+- ca41a3d: A commit made from one window now clears the pull request's checks verdict in every window. A message held because you are offline is sent by itself only if its words, files and destination are still what they were when you pressed Send; otherwise it stays in the box for you to send. Closing a window no longer loses a Quick Entry message that was not sent: another window, or the next one you open, shows it with its files.
+- ca41a3d: Small repairs to waiting messages, notifications, split windows and files added from another pane. A restart for an update now also waits while you answer a question or while a command is still starting.
+- ca41a3d: Reopened conversations read as they happened: no sentence is shown twice, stopped and delegated replies keep their progress notes, and searches and decisions stay in their places. Copy and Read aloud take the whole final answer. A plan with no saved decision is not called approved, a very long saved question is shortened (also by `admitToolFacts` in `@namzu/sdk`), and a file's chip no longer appears above the message that asked for it.
+- ca41a3d: Scheduled tasks: what is refused or fails after you answer a waiting run in the terminal now counts in its history; a wait that has run out of time can no longer be answered; runs recorded by an earlier version open in the folder they ran in; and setting the clock back no longer silences run notifications.
+- ca41a3d: Waiting work in project conversations and scheduled tasks:
+
+  - A half-written answer or note stays on its card while you look at another request.
+  - A scheduled run you already answered no longer asks for you, one that waits is counted on the app icon, and its conversation opens up again once it finishes. A rerun of a finished task that waits shows under Needs attention.
+  - Quitting on Windows, and restarting to update, check for scheduled tasks that are still running before they go on.
+  - Writing to a finished thread no longer hides the steps of the work it then does.
+  - Project conversations left open no longer keep their idle engines awake.
+  - Scheduled results keep their place among later thread reports, and a folded line no longer counts the threads shown as cards.
+
+- ca41a3d: On macOS, the computer tool reaches message boxes nested more deeply and captures a window at its own display scale. Protected fields no longer expose their values or accept direct writes. With `requireFocusedWindow`, a batch stops after `type_text` or `set_value` when a click, invoke or Return follows: check the draft first and send it in a separate call.
+- ca41a3d: Live voice keeps working on what you asked for. When the live session is replaced or loses its
+  connection, the next one is given the memory of the work that this computer kept (in memory only,
+  until you quit, clear the voice history or sign in with another account) and goes on with the
+  unfinished tasks by itself. A question or a remark in between no longer ends the request under way,
+  typed words no longer report a planned step as interrupted, a command the service takes back no
+  longer stops a running task it did not start, and a task you stopped with Escape, Stop or by saying
+  so stays stopped. Long sessions keep their context within its limit, also with a very long typed
+  message, of which the start and the end are then told.
+
+  Words you type while a text is going out now end it, so that the rest of it, a Return included, is
+  not sent. With "Remember recent voice sessions" off, a voice session you start yourself is given
+  nothing of earlier ones. Nothing of a lost session is handed to another sign-in, and clearing the
+  voice history also clears what a replacing session would be told.
+
+  A desktop app and an engine of different versions keep working together: without the memory on
+  either side, a session behaves as before.
+
+- ca41a3d: Asked who it is, live voice and the typed question about the screen now answer with the app's own
+  name instead of another product's.
+- ca41a3d: Live voice that shares your screen sees all your screens: the one you are working on large, and each screen as a small numbered picture. It can bring another screen up, and it follows your pointer from one screen to another. You are asked before anything of another screen is sent, and can keep it to the screen the bar is on ("This screen only"). The Denied apps list holds on every screen.
+- ca41a3d: New on macOS (the app has to be built from source; the published installer is for Windows): a live voice session that shares your screen can work the Mac for you and draw on it.
+
+  **With Full access (on by default)** the voice model clicks (also right, middle, double and with keys held), drags inside one window, scrolls, types, presses keys and shortcuts, opens apps and links, and reaches the menu bar, the Dock, menus, system panels and notifications. Your pointer does not move. What it cannot do this way, such as dragging between apps, it starts as a task on your selected model.
+
+  **What asks first.** The model is told to mark a press that would send, post, share, delete, pay, sign, install, grant access, sign out or change credentials, and a marked press waits for your yes on a card. That is the model's judgment, not a guarantee. Keys, Return and Delete among them, and typed text get no card.
+
+  **What it does not do.** No typing or keys into terminals or remote desktop apps, or while a password field has the keyboard. Nothing in denied apps, Namzu's own windows, macOS sign-in and consent windows, or on a locked screen. In code editors it types only where their built-in terminal does not have the keyboard, and in some editors never. The browser setting "Only look" keeps typed text and other keys out of browsers; page keys (Space, the arrows, Home, End, Page Up and Page Down), clicks, drags and scrolling still go through.
+
+  **Stopping.** Press Escape once to interrupt, twice within a second to end the session, or use Stop. When you press a key, click or scroll, what was planned is not sent; it goes on from a new picture once you stop. Moving the mouse alone does not interrupt. Words already being typed are not cut when you speak again, which drops what was planned after them, or by a new task, which starts once they are out. An action is reported as interrupted by you only when you stopped it, by your keyboard or mouse, Escape, Stop or by saying so; anything else that cuts one short is told to the model as failed or out of date, with a note to look before doing it again. The diagnostics log says what stopped an input.
+
+  **With Full access off** it does not work the screen by itself: each task it proposes waits for your approval.
+
+  **Drawing.** It can put labels, shapes, freehand ink and panels on the screen. They stay until you ask to clear them, press Stop, or the voice session ends. With your pointer over a panel, a button on its top left corner closes it; near a drawing, a button just up and left of it erases it. At an edge of the screen these buttons stay inside it. One Escape leaves them on screen, and so does a muted voice that ends by itself.
+
+  **Permissions.** Allow the microphone and Screen Recording for the desktop app, and Accessibility and Screen Recording for "Namzu Computer Use". During a session that helper watches key presses only to tell your keys from its own; it reads no characters.
+
+- ca41a3d: New in the desktop app: talk to the Computer Use bar. Nothing is heard or shared until you start it.
+
+  **Two voice sources.** "On this device" turns speech into text with a downloaded model, and the task runs on your selected model. "Subscription" is a live conversation with ChatGPT and sends your microphone audio there. It needs a paid ChatGPT plan, uses that plan's allowance, and needs "Keep listening after each request" (on by default). Without screen sharing it also needs the Codex CLI installed and signed in (on Windows the `codex.exe` program, not an npm `.cmd` wrapper).
+
+  **Screen sharing** is for macOS 15 or later with computer use turned on; the published desktop installer is for Windows, so on a Mac the app has to be built from source. It sends your screen, or your screens when you have several, and your microphone live to ChatGPT, with the ChatGPT sign-in you use in Namzu or Codex. While a denied app shows on a screen, a black picture is sent in its place. "Ask about screen" shares the screen for one typed question, without the microphone and without running anything.
+
+  **What else is sent.** A shared-screen session also gets your standing instructions from Settings (the first 4,000 characters), not project instruction files. "Remember recent voice sessions", off by default, adds excerpts of the stored voice history, words you said or typed, tasks, answers and steps: up to 10 entries of 200 characters each from up to 5 sessions of the last 14 days, about 2,600 characters in all, and only from sessions held under the same ChatGPT account.
+
+  **Control.** The microphone button starts voice, cancels it while it connects, and then mutes and unmutes (Cmd or Ctrl+Shift+M while the bar has the keyboard); it moves with your level while it hears you. Once you mute, nothing more you say is sent; what you said just before still is. One Stop button, there while voice is on or a task runs, ends the task, voice and screen sharing together. A muted voice with nothing left to do ends by itself, sharing included, after running work is over; its last answer and drawings stay. With "Keep listening after each request" off, the microphone button shows a square that finishes the dictation and sends it, and Escape discards it. Nothing from the microphone is sent while you type in the bar, and while sharing the screen you can say you are done to end the session. The bar remembers your last voice choice, including screen sharing, once its microphone has listened, but listens only when you start it. Choosing a voice after the "Start talking" key starts the microphone only and offers screen sharing next. If "On this device" is saved and its model is not downloaded, the bar asks which voice to use again. Choose the microphone in Settings; the system default takes over if it cannot be used.
+
+  A dropped or expired session reconnects by itself, up to six times in a row (the count starts again after 30 seconds of listening), and nothing said or shown in the gap is sent. It does not reconnect after a refused sign-in, a used-up allowance, a changed ChatGPT sign-in, a refused microphone or an end you asked for. A used-up allowance says when it returns, if the service says.
+
+- ca41a3d: Choose compatible local transcription models, voices and screen models in the model library. A task typed or spoken in the Computer Use bar can go straight to the screen model you chose when it is from the same provider as the conversation's model. Ollama clients can opt into tool calls with `enableTools`. Existing clients keep their previous behavior.
+- ca41a3d: A long message of your own, such as a pasted brief, is now cut at about 300 pixels with "Show more" under it, so it no longer pushes the reply screens away. All of the text is one click away and is copied whole.
+- ca41a3d: A paste (or a dragged stretch of text) too long for the message box is now attached whole as a text file instead of being cut off at 50,000 characters. With an assistant that takes no attachments, the box still cuts it and says how much was left out.
+- ca41a3d: A paste too long for the message box, which is attached as `pasted-text.txt`, is now kept with its draft or waiting message across a quit or a crash. It used to disappear, although it was the only copy.
+- ca41a3d: Screen control can use a second display on macOS and Windows. A screenshot names the display it shows and lists the others; asking for one by name shows it, and clicks, drags, scrolling and zoom then land on that display until another one is named. With one display nothing changes. Linux screenshots already showed every monitor.
+
+  For host authors (`@namzu/sdk`, all additive): `ComputerUseCapabilities.displays`, `ComputerUseHost.listDisplays()`, `DisplayInfo.name`, an optional `display` on screenshot and pointer actions, and a third `display` argument on `captureRegion`.
+
+  On Windows the default driver shows the primary display only, so the others are shown and clicked by the native helper, or by PowerShell without one. The x64 Desktop installer carries the helper. The npm packages do not, so there it is PowerShell unless you point Namzu at a helper yourself; the list of displays is read once, behind the start of screen control. A helper is downloaded only where a release pins one. With the pinned driver the list is refreshed in the background, so a display plugged in during a session may be named one screenshot later. On macOS, making another display the primary one during a session no longer leaves clicks on the old display's scale. The Mac helper now tells its connections about every change of the displays; it has to be rebuilt to give displays their own names and to announce changes; an older one lists them as "Display 1", "Display 2" and keeps the list it first gave until a picture no longer fits it.
+
+- ca41a3d: If you build the app for macOS yourself: a project's engine is no longer stopped after a minute away because the computer was wrongly read as low on memory, so going back to another project no longer waits for it to start again. Engines still stop after 15 minutes unused and when too many are awake.
+- ca41a3d: On macOS, Computer use can now show which permissions Namzu Computer Use still needs. Open the relevant System Settings pane and drag the helper there, or show it in Finder. You choose whether to grant each permission.
+
+  The new `readMacHelperPermissions()` function prepares the local helper and returns its application path and the current Accessibility and Screen Recording permissions. Checking does not request access or capture the screen.
+
+- ca41a3d: On macOS, text and keys for a window are no longer sent while the app's keyboard is in another of its windows; they are reported as not sent. Text with a tab or return stops if the app or window changes after it.
+- ca41a3d: If you build the app for macOS yourself: New conversation and Search now have separate rows when the sidebar is collapsed.
+- ca41a3d: If you build the app for macOS yourself: the Control keys work in text boxes again. Control+N, K, B, O and P move and edit where you type instead of starting a conversation, opening the command palette, hiding the sidebar, adding a project or opening "Go to file", and Control+F moves the caret in Settings. Use Command for those actions, or set your own binding under Settings, Shortcuts.
+- ca41a3d: The menu bar and the tray icon offer the basic actions. On a Mac (the app has to be built from source there): New conversation, New project and Add folder under File, Back, Forward and Toggle sidebar under View, and Check for Updates in the app menu where the copy can update itself. Back and Forward are greyed out when there is nowhere to go. The tray has New conversation and Quick Entry. A row chosen while no window is open opens one, and Settings and Keyboard shortcuts now do too.
+- ca41a3d: Stopping all computer use in a project conversation now also keeps its threads from starting a reply afterwards: what they end with is written as a line until you write again. A thread's question no longer counts as one the conversation asked.
+- ca41a3d: A message now appears in the conversation the moment you press Enter, drawn quieter until the app has accepted it, and the box is free for the next one. Stop (or Esc) works from then on, and gives your words back if nothing was sent. If a message is refused while you have already typed something else, it stays in the conversation as Not sent, with Send again and Put back in the box. An Enter that cannot send now says why.
+- ca41a3d: Changing the model while a reply runs no longer stops you from adding messages to it.
+
+  - What you add to the running reply keeps its model. A note above the box says the new one starts after it.
+  - A waiting message keeps the model it was written for and starts on it. Its row names the model when that differs from the running reply's.
+  - A message you release with "Resume" or "Send now" after a stop uses the model chosen in the box then.
+  - A waiting message that cannot start, and whose words cannot go back into the box, stays in the list instead of being dropped.
+
+- ca41a3d: On a Mac (the app built from source), Namzu no longer leaves the Dock, the app switcher and the menu bar while it is running. It happened as soon as one of its floating windows was first made, such as the working pill or the recording control, and lasted until the app was restarted. Those windows still stay on every desktop and above full screen apps, and the pill's buttons take the first click while another app is in front.
+- c1e41a2: The message box stays in place while a new project's chat opens and while a conversation is read again after its engine came back. Letters typed in that moment went nowhere before, and the box had to be clicked again.
+- ca41a3d: **What breaks:** a sign-in you made in Namzu is now the one Namzu uses, so if you also have one in Claude Code or Codex, the account in use can change when you upgrade. Before, the Claude or ChatGPT/Codex sign-in borrowed from Claude Code (file or macOS Keychain) or from Codex came first.
+
+  **To keep the borrowed account:** run `/logout claude` or `/logout codex` (or `namzu auth logout claude|codex`), which removes Namzu's own sign-in.
+
+  The terminal and Desktop share this rule. Two exceptions keep the borrowed sign-in first: a Namzu sign-in that has ended and cannot be renewed (including one whose renewal the service has refused; that shows once, and the next start uses the other sign-in), and Namzu Desktop's sign-in read from a WSL terminal. A refused Namzu sign-in no longer moves to another Claude Code session by itself; sign in again, or log out. An older Namzu sharing the same home still takes the borrowed sign-in first.
+
+  Also:
+
+  - After signing in, the conversation keeps its provider and model. It moves to the service you signed in to only when there is nothing usable, and saves that choice. One line says what happened, and an `/auth` account of that service stops being used.
+  - After `/logout`, a running session goes on with Claude Code's or Codex's sign-in where there is one.
+  - `/login claude` and `/login codex` start that sign-in.
+  - `l` also works where Namzu asks you to choose between sign-ins it found.
+  - A refused sign-in, key or helper key each say so and name what to do. A sign-in that cannot start or finish because ChatGPT or Claude is offline, slow, busy or refusing says which.
+
+- ca41a3d: "Summarise at" is not shown while the next message goes to another model than the one the figures are
+  for, or while Auto picks the model, so a size cannot be saved for the wrong one.
+- ca41a3d: The diagnostic log no longer records an ordinary answer as a failure. A plugin list or a model list that carries a short note (for example "No plugins are installed for this project.") was written as a warning with the reason "unclassified"; such answers are no longer written to the log at all. Real failures are logged as before.
+- ca41a3d: What the model writes while it works now stays on the screen, between the steps it took. Each run of steps is one closed line between those notes, and opens to its rows. Before, the notes moved into one folded block for the whole reply and the last two steps were listed under it.
+- ca41a3d: Nothing is sent later or somewhere else than you meant. A message you pressed Enter on while offline is now sent only if the words, files, model and conversation are still the same when the connection returns; otherwise it stays in the box and says so. A conversation whose model's service is signed out or not running keeps that model and tells you why it cannot send, instead of moving to another one. If you relied on the switch, choose another model once.
+- ca41a3d: Older conversations stay reachable in the desktop sidebar. Recent conversations now counts only the rows it shows itself, starts with ten and has "Show more", and a project with more than 100 conversations offers "Show more" after its list, which lists the next hundred. A project's "Archive conversations" takes all of its conversations, not only the listed 100, and its count says so. For hosts of the CLI: `namzu/conversations/list` accepts `limit` and `moreRow`; without them it answers as before.
+- ca41a3d: An older Namzu Desktop keeps working as it did with a newer engine. After it signs in, a conversation that was already open is built again at its next message, so it does not stay on the account before. Its plugin switch in the message box's + menu changes that conversation only and saves nothing. A new app saves the switch, and says it holds for this conversation only when the engine cannot save it.
+
+  For a program that drives `namzu acp --desktop`: an engine that can save a plugin switch answers its plugin lists with `saves: true`. After `namzu/providers/refresh`, an open conversation whose sign-in or keys changed is rebuilt at its next message, unless the request says `signedIn: false`.
+
+- ca41a3d: A damaged saved file no longer costs every draft, title and pin. A missing or unreadable attachment, or one bad record, now leaves everything else in place: the app says what did not come back and keeps the original file beside the new one. A file written by a newer Namzu, or one that cannot be opened, is left exactly as it is, and the app says that changes to drafts, titles and pins are not saved until that is solved.
+- ca41a3d: When the first thing Namzu does with your screen names the window it works on, the desktop app now asks once, "Allow Namzu to see and use that app", and says the picture goes to your model provider, instead of asking for the screen and then again for the app. Listing windows or looking at the whole display still asks on its own, as before. The terminal is unchanged.
+- ca41a3d: The sidebar says a conversation's state once. A project's row no longer wears a "Running", "Waiting" or "New reply" badge: with the project open the conversation's own row carries the mark, and a folded project carries one small mark without words. The project's row also marks what has no row on screen, such as a conversation behind "Show more" or the project's threads.
+- ca41a3d: The permission card is one surface: the question and the path are plain lines, and only the change or command has a ground of its own. Warnings such as "Outside the project folder." are unchanged. A step row no longer adds "Failed", "Declined" or "Cancelled" when its own words already say it. Other boxed paths and warnings (folder access, undo, an unconfirmed scheduled task, the header of a code block) lost their fills in the same way.
+- ca41a3d: A plugin switch in Namzu Desktop now means one thing wherever it is pressed: the choice is saved. Before, the switch in the message box's + menu held for that conversation only and was forgotten when the engine restarted. It now also applies to new conversations, and a plugin you turn on there stays on until you turn it off. Turning a plugin off on the Plugins page no longer asks first. A plugin installed for a project is switched in this computer's file for the folder, never in the file the project shares. The terminal app is unchanged.
+
+  For a program that drives `namzu acp --desktop`: `namzu/plugins/set_enabled` takes an optional `save: true`. With it the choice is saved as well as applied, and the request fails, changing nothing, when it cannot be saved; without it the switch holds for that conversation only, as before. Its reply carries the same rows as `namzu/plugins/list`; a row the open conversation has not loaded carries `loaded: false`. `namzu/plugins/enable` also writes this computer's file for the folder when another file there would otherwise still decide.
+
+- ca41a3d: The gear at the top right of a conversation is gone, so the one gear left, at the foot of the sidebar, always opens the app's Settings. Project settings stays in the project's menu in the sidebar, on the Projects page and in the menu beside an open project's name.
+- ca41a3d: A reply cut off by the network is explained once, also when a tool run by the AI service was in progress, and a retry that succeeds no longer credits the model that refused the earlier attempt. `ProviderErrorInfo` adds the optional `textShown`.
+- ca41a3d: The app uses one word for a conversation. Where it said chat or session for one, it now says
+  conversation: "Archive conversations", "No conversations yet", "New side conversation", "Project
+  conversation", "Open conversation" on a scheduled run. The right panel is "Details". A conversation
+  without a project is listed under "No project", as the sidebar already had it. Threads are still
+  called threads. Nothing stored changes.
+- ca41a3d: The file panel can open a document in the program your computer uses for it. "Open in default app" is offered for pages, documents, pictures, sheets and slides, and the Open button goes there for a Word, PDF, spreadsheet or picture file. Programs, scripts and Office formats that can carry macros are never handed to the system, also when a link with a harmless name points at one. "Open terminal here" is no longer offered on macOS and Linux, where it could only answer that it is not available.
+- ca41a3d: The app now opens on a new conversation with the cursor in the message box, instead of a page that asks you to add a project; closing or deleting the last conversation does the same. No project is needed to write and send a message. A project can be picked in the bar under the box at any time. The box stands in the middle of the pane's height, the top bar counted, with the heading above it and the ideas below; a banner at the top of the pane does not push it down where there is room. The heading is set in the same face as the Namzu name in the sidebar, project names included; a name with a letter that face lacks is drawn whole in the interface face. The box on this screen is two lines of writing with the add button, the microphone and send in a row of their own inside it, and it grows downward with a long message; the column it shares with the heading is narrower than a conversation's. In a conversation the box stays one row and takes the same two parts when the words no longer fit on it or a file is attached, except in a short pane. The add menu opens under the box on this screen, and a click on an empty part of the box puts the cursor in it.
+- ca41a3d: A reply that a network outage stopped now continues by itself when the connection comes back or the computer wakes. Before, after about three minutes offline it waited for you to press Try again. It goes on once, the same way Try again would, and only where that is safe: not after you stopped it, sent another message or continued without it, not while it waits for you to do something, not where the service had already run a tool in the cut reply, and not in a project with "Continue automatically" turned off. While you are waiting the card says so. `namzu/sessions/retry` accepts `afterOutage`.
+- ca41a3d: Sending a message no longer puts up "This conversation’s attachments changed while loading. Try again." when nothing is wrong. The same holds for the message about message settings changing while loading, which could appear when a setting was changed, or a conversation left, before its settings had been read.
+
+  Opening a conversation no longer puts up "This conversation changed while it was opening. Try again." when its engine started, its project changed or a saved key changed during the opening: the app reads the conversation again by itself, and words already in the message box stay there. A reply that starts while the conversation is being opened no longer fails the opening either. A message remains only when the conversation keeps changing through several reads.
+
+  Around the same moments: a tab closed while its conversation was still opening stays closed; choosing a conversation another pane holds no longer leaves this pane loading; unsent words stay in the box when saving them fails, and a conversation that comes back to a pane shows the words last written in it; and the place you were reading is restored after a slow opening.
+
+- ca41a3d: The page options of the built-in browser can now copy the link, save a screenshot, print the page and open it in your default browser.
+- ca41a3d: A waiting message that was held back, because the reply before it was stopped or failed, now runs only when you run it. Before, it ran by itself after your next successful reply, and "Send now" took every earlier waiting message along with the one you picked.
+
+  - Held messages are marked "Paused". "Resume" under them releases them in order.
+  - "Send now" sends only the message you press it on.
+  - A message released this way uses the permission mode shown in the message box, not the one it was written under.
+
+- ca41a3d: A message added to a running reply now keeps track of the text you pasted into it, as an ordinary send does, so the model reads it as pasted material and not as your own instructions. `namzu/conversations/input` takes an optional `pasted` list of ranges, and its status answer says `pasted: true` where the host takes it.
+- ca41a3d: A plugin or skill row no longer says where it came from twice: "Installed locally" and "Built in" stand once on the row.
+- ca41a3d: A connector defined by one of your profiles is shown as that profile's, without Edit and Remove. Before, Remove on it deleted your own connector of the same name, which is a different definition. The tool server listing has a new `profile` field on such rows.
+- ca41a3d: A folder removed from a project now stays removed. Conversations opened afterwards no longer get it
+  back, a conversation already open drops it before its next reply starts, and removing it in Edit
+  project stops the work set to run in it. A project that is paused or not connected is no longer
+  overwritten by the New project form when its folder is chosen again. Desktop also asks the engine
+  about a project's threads again, so it no longer sleeps or quits over working threads without a word.
+- ca41a3d: A project's further folders now reach its threads and other helper agents, which are also told about
+  them. A folder added to a project arrives in open conversations with their next reply, and one taken
+  away leaves at once, also for work already running. Approval cards no longer call a file in one of
+  these folders outside the project, show the change to it, and the schedule tool counts them too.
+
+  The terminal's helper agents now reach the folders added with `/add dir` or `--add-dir` as well.
+
+  SDK: `QueryAgentConfig` takes `additionalDirectories`, passed to each run.
+
+- ca41a3d: A new conversation now starts in the permission mode you last picked in that project (Ask first,
+  Edit automatically, Auto or Plan only) instead of always Ask first. Full access is never carried
+  over: you choose it for each conversation. Pals, scheduled tasks and conversations already going
+  are not affected. The "Default permission mode" row, which only the terminal app reads, is no
+  longer listed in Settings.
+- ca41a3d: - A thread resumed after you narrowed the permission mode runs under the new mode, not the old one.
+  - A thread you just messaged or resumed counts as running work, so quitting asks first.
+  - After Stop, Stop on a retried reply, or Stop and archive, a thread that ends no longer starts a reply.
+  - Removing a folder stops the running replies and background commands of the whole project, wherever they started. An engine that cannot take the folder away while it runs is restarted.
+  - Opening a waiting thread shows that thread's own request.
+  - A thread can be stopped from its own panel.
+  - Project settings no longer asks for an engine restart after a folder change the engine already took.
+  - Threads queued behind a paused thread's files no longer keep the computer awake or hold back updates.
+  - A folder's own instructions file is no longer shown as its goal, and every project edits its instructions in the Context tab. An empty folder offers starters that fit it.
+  - Editing instructions longer than the limit no longer cuts off the end of the file. Saving waits until the text fits.
+  - A thread resumed, or a report started, right after you change the permission mode waits for the engine to take the new mode.
+- ca41a3d: The pull request number under the message box now opens a panel that lists the failing checks by name and the review comments that are not resolved, with their files and lines. Fix writes the ones you choose into the message box; the words other people wrote go in as a block of their own, marked to the model as material and still so after a restart, and nothing is sent, replied to or pushed. Such a message is sent from the app even where the terminal is chosen. A message that comes back to the box ahead of newer words keeps every quoted and pull request block marked. The panel closes when the branch changes, and comments already read are kept when reading further ones fails. "Open in browser" moved into the panel. It needs the GitHub command line tool, signed in, as the pull request chip already did.
+
+  New engine method: `namzu/project/pr-review`.
+
+- ca41a3d: Quick Entry no longer throws your words away when you click elsewhere: it hides, and the shortcut or the tray brings it back as it was. Escape discards. It takes several lines (Shift+Enter), and files and pictures you paste or drop onto it, each shown with a way to remove it. It says where the new conversation will be and starts it only there. If something cannot be sent, the box or the conversation keeps it and says why. A paste too long for the box becomes a text file, and one message can now be as long as the message box holds, not 4,000 characters. A file or folder you bring that already lies inside that project's folders is named by its path instead of copied, as in the message box. A command or a skill of yours runs from Quick Entry only when you typed its `/name` there; a pasted line is sent as text.
+- ca41a3d: A Quick Entry line, "Try in a conversation", "New skill" and the other actions that bring their own text no longer write into a message box that already holds words or files; they open a new conversation and leave the unsent one as it was. Before, a Quick Entry line could replace half-written text and be sent with the files attached to it. If the line cannot be sent, Namzu says so and keeps it.
+- ca41a3d: The buttons on the Projects and Recents headings in the sidebar now show when you point at the heading or reach it with the keyboard. A filter or the archive view that is switched on keeps its button in sight, and with no project the plus stays.
+- ca41a3d: Screens that offered one action twice now offer it once. With no project in the sidebar, the "Add new project" row is gone; use the "+" beside Projects. The empty Scheduled page no longer repeats "New task" with a second button, an empty terminal pane leaves "New terminal" to its "+", an empty project files panel leaves "Upload files" to its "+", and the Plugins page shows "Add marketplace" once. When the time to add a removed project back has run out, the message now says to search for "existing folder" to choose it again.
+- ca41a3d: The line at the top of a conversation saying that some model source is not available is gone. A
+  conversation speaks only when its own model cannot be reached, in a note above the message box that
+  names the case: a local program that cannot be reached, a sign-in that no longer works, a source that
+  is not connected, or the removed free models. A sign-in is offered only where signing in helps. A
+  program started or a sign-in made outside the app is picked up when you come back to it, or at the
+  next send.
+
+  A send, a retry, a review or a terminal run on a model that cannot answer is refused and keeps what
+  you typed, and a scheduled run whose service is missing does not go on with another model unless you
+  pick one. Words added to a reply in progress still go.
+
+  The notes about a replaced default model, a scheduled run that cannot go on and unconnected tool
+  servers moved from the top of the window to the same place. Opening a conversation shows a spinner
+  instead of a line of text, and what still stands at the top follows the width of the conversation.
+
+  The CLI no longer reports a replaced default for a scheduled run that goes on with its own model.
+
+- ca41a3d: Quitting, or closing a window, now asks about everything it would lose or stop, and names it: unsaved file edits, project instructions and settings, a side conversation, a Quick Entry message or Computer Use bar words that were not sent, attached files and recordings that are not kept, a terminal you used, voice input under way, and a commit, sign-in or engine update still under way. Stay keeps all of it. Where the unsaved work can be saved (file edits and project instructions) the question also offers to save it first. A waiting message is no longer called kept when a file of it is not. A shell nobody typed into asks nothing. Restarting without extensions asks the same way. Two windows saving the same project instructions no longer overwrite each other: the second is told the file changed and stays unsaved.
+- ca41a3d: Quitting while a window was still asking for something could break that window's page just before it closed. Such a request is now answered as refused instead of with an empty result.
+- ca41a3d: Opening or folding a project, folding Projects, or pressing Show more under a project no longer changes Recents. Recents now lists your recent conversations whether or not a project above also shows them, so one can appear in both places; only the row you opened it from is highlighted. Pinned conversations are listed under Pinned only, no longer also under their project; where there is no Pinned group (a Needs you or Running filter, the archive, or grouping set to None) they stay under their project. While "Project overview and threads" is on, a project's own conversation is opened from the project's row and is not listed in Recents.
+- ca41a3d: Removing a project no longer writes an error to the log when the window asks for that project's message settings as it goes.
+- ca41a3d: Editing your last message now replaces it. Edit puts the words and the
+  attached files back in the message box; sending takes the place of that
+  message and its reply, and Cancel edit leaves both as they were. Only the last
+  message can be edited, and files the earlier reply changed stay changed. With
+  an older engine, or where a message cannot be replaced, Edit copies it back
+  and sending adds a new message. An update does not restart while you are editing.
+- ca41a3d: A turn can take the place of the last user message. `QueryParams.replaceFrom`
+  names that message; the turn then starts from the conversation before it, and
+  the replaced message and its replies leave the history while staying in the
+  session log. Files the replaced turn changed are not reverted. The ACP server
+  takes the same choice as `replaces` on `session/prompt` and says so with
+  `promptReplaces` when the host sets `supportsPromptReplaces`.
+
+  It is refused when newer work follows that message: a later message, a turn
+  the runtime opened itself, or a shortening of the conversation.
+
+  The log stores this as a `compaction` record with the strategy `edit`, so
+  earlier releases still read it. Also exported: `EDIT_COMPACTION_STRATEGY`,
+  `turnsReplacedByEdits`, `indexOfReplacedMessage`, `blockerOfReplacement` and the
+  types
+  `ReplacedUserMessage` and `AcpPromptReplaces`. Nothing changes for a caller
+  that does not pass them.
+
+  `ReplacedUserMessage.readThrough` (optional) also refuses the replacement when a turn or a shortening was written after the message was chosen. In Desktop, a very long message comes back whole when edited after a restart, or Edit says why it cannot, and sending an edited document never writes over a saved copy that was changed since.
+
+- ca41a3d: A reply gives you more to do with what is in it. Under a table are buttons to copy it (formatted for a document, tab-separated for a sheet) and to open it large. A right-click on a file link offers to open the file, show it in its folder, copy its full or relative path, or copy what it holds.
+
+  Copying a whole reply now also keeps a table's empty cells and empty rows, so pasting it into a sheet leaves every value in its column.
+
+- ca41a3d: Trying a reply again now goes by what the message box shows at that moment. If you switched from Full access to Ask first, the retry asks, and a mode changed while a reply is still being made ready applies to that reply. Messages queued during a retry start when it succeeds and stay waiting when it fails, and Send now works during it. Pressing Stop also holds back a follow-up that was still on its way. Retry and Send again keep what you pasted marked as pasted.
+
+  Switching to Full access now answers a Computer Use question already on screen. After you replace or remove a saved API key, an open conversation uses the new one from its next message; one with background work still running changes once that work ends.
+
+  An update no longer restarts over an unsent screen recording, copied document, large picture or half-edited waiting message. Editing a long last message after a restart brings its pictures back. A token limit written for a workflow, such as `+500k`, inside an attached file is no longer taken as yours.
+
+- ca41a3d: A scheduled run that fails before it does anything is now tried again after 5, 15 and then 30 minutes, when the cause may pass: no sign-in for the provider, a network or provider error, or a tool server that is not there. A run that called any tool, one you started by hand and one with a changed folder or settings are not retried. A waiting retry is dropped when the task's next time comes first, or when the task is switched off or changed.
+
+  The run and its retries count as one failure toward the automatic pause, and are told once. History marks the retries and says when the next one was set; the task shows when it will try again, and Run now does not wait for it.
+
+- ca41a3d: Repairs to notices, Quick Entry and forms. A conversation behind a maximised pane notifies, turning a kind of notification down withdraws what was waiting, a scheduled run that asks is told once, and a reply's words are not shown on a locked screen. Quick Entry keeps a message that could not be sent, with its files, until you send or discard it, and never moves it to another project unasked; a message with files goes from Desktop even when new conversations open in a terminal. Add folder no longer throws away a half-filled new project form, Go to file no longer takes the keys from an answer you are typing, and a plugin switch shows the saved value.
+- ca41a3d: A code review can be asked for from the app. `/review` in the message box, or "Review…" in the Changes view, offers the uncommitted changes, a branch or one commit, also on the new conversation screen; `/review` followed by your own words sends those words, with the lines and comments you added to the message. In the reply to such a review, a `file:line` link to a changed file, one removed or renamed since included, opens it in Changes on what was reviewed, at that line. In any reply, a name without an extension given with a line, such as `Dockerfile:12`, now links to the file when there is one.
+
+  `/review` in the terminal and in the app now asks for each place to be written as `path:line` in backticks. The host gains `namzu/project/review`, which returns the message a review sends or the reason there is nothing to review.
+
+- ca41a3d: Arabic, Hebrew, Persian and other right-to-left text now reads correctly in the desktop app. Every text box, your messages, replies and documents (with their lists, quotes and tables) and the names in the sidebar and tabs take the direction of their first letter, and so does each item of a list, with its marker beside it. Code stays left to right.
+- ca41a3d: A message waiting behind a running command now says which command it waits for. "Run in background and send now" moves the command to the background, where it stays listed and can be stopped, and lets the message through. Nothing moves unless you press it.
+- ca41a3d: Run now starts a task that is switched off or finished, as long as it is still confirmed and not past its end date. It runs once and the task stays off or finished. `namzu schedule run <job>` does the same, where it used to refuse.
+- ca41a3d: One saved file that cannot be opened no longer hides every draft and title: what the other files hold is shown, nothing is rewritten, and the notice names what is missing. A file a newer Namzu wrote is left as it is, and damaged attachment data is copied aside before it is repaired.
+- ca41a3d: The window no longer stops while drafts and waiting messages are saved: both files are now written off the main process, in order, and everything still waiting is written before the app quits or the computer ends the session. A message is on disk as possibly sent before the engine is asked, so a crash at that moment neither loses it nor sends it again. A save that fails is said once, instead of failing the action you took. Conversations nobody has on screen let go of their history (beyond the ten most recently used, or after three hours) and read it again when opened. A line in the log about a frozen window now says how much processor time the app used, what it was doing and whether the computer was asleep.
+- ca41a3d: The card of a scheduled run that waits has a second yes, "Accept for later runs
+  too", which saves the rules listed above the buttons to the task. The task's
+  page lists them and can remove each one.
+- ca41a3d: Scheduled tasks can be changed in a form that opens filled in; you read what saving will confirm before you save. Every run in a task's history has an Open button, including runs that were put in the archive. Conversations made by scheduled runs carry a clock mark and show as unread when a run ends. A task's page shows its notes, changes its runs suggested and changes waiting for a run to end, each with a way to answer.
+- ca41a3d: The "Set up manually" form can save a task that runs only when you run it.
+- ca41a3d: A scheduled task made in a conversation now posts its results into that conversation in the Desktop app, as the task's card says it will. Results already waiting show too. Each row says how the run ended, with its summary or reason and a button that opens the run. The rows are not part of the conversation's record and the model never reads them.
+
+  `@namzu/cli` adds the desktop host method `namzu/schedule/results`.
+
+- ca41a3d: Scheduled tasks: fixes for waiting runs, Run now, retries and permissions saved for later runs. Nothing stored is rewritten; new fields are ones an older Namzu ignores.
+
+  - A waiting run takes one answer. A terminal answer is used only if the run still waits on exactly what was shown and nobody answered it first (Desktop, the scheduler or another terminal); otherwise nothing is saved or continued and you are told why.
+  - A decline is recorded as yours, not as a rule's block. A wait that ends unanswered is said where it happens: notifications, the task card and the terminal, which also says when a waiting run will be declined.
+  - Run now is written down before it is confirmed to you, is refused for a task that changed or whose folder settings changed, and no longer runs beside a waiting retry. A task edited before the run starts is not run, and its history says so. A task changed to run only by hand starts nothing that was already due.
+  - When the scheduler does not answer a Run now in time, you are told that it is not known yet whether the run was queued, instead of that nothing is running.
+  - A waiting Run now or retry is kept where an older Namzu neither starts nor drops it; it starts when this version schedules again.
+  - A scheduler that lost its turn while the computer slept writes nothing more over the one that took over.
+  - Retries: a run whose check command already ran is not tried again, a task edited since is not retried, notes you left are kept for the next try, and the last failed try is announced.
+  - The terminal shows a task that is switched on but cannot run as blocked, with the way on. `schedule confirm` releases a watch whose server changed.
+  - Desktop: each new request of a waiting run is notified, old history entries of a moved task open in the folder they ran in, the computer stays awake while the app's own scheduler runs a task, and a clock set back no longer silences notifications.
+  - The desktop host's job list, history and service answers carry three new optional fields (`activeRun.since`, `folder`, `scheduling`).
+
+- ca41a3d: A scheduled run that waits for you now carries the same mark in the sidebar as a thread that waits, and its project says a conversation is waiting. A scheduled run at work counts as running work: an update waits for it to finish, and on Windows, where quitting would end a run the app's own scheduler started, Namzu asks first. A run's conversation that was read again after the scheduler moved it on no longer misses the first lines of your next message.
+- ca41a3d: The desktop app no longer offers "Allow for this conversation", which answered most later questions, deletions and commands included, with nothing on screen to say so or to undo it. A card now offers only what it names, such as commands starting with `git commit`, pages on one site, one connected tool, or all file edits (which switches the conversation to "Edit automatically"). What was allowed is listed in the conversation details with Remove, lasts until Namzu closes, and is never written to a settings file.
+
+  The engine adds `namzu/session/conversation-allows` and, on each permission request, what would cover a call. A desktop app with an older engine offers no standing yes; an older desktop app with this engine works as before. The terminal is unchanged.
+
+- ca41a3d: **What breaks:** computer use now refuses input it allowed before.
+
+  - It clicks but does not type in VS Code Insiders and OSS, Kiro, Trae, Antigravity, RustRover, MacVim, Neovide, Zed Preview, Script Editor, Automator, Shortcuts, regedit and AutoHotkey, and it never types into cmux or Rio. Dia, Comet, ChatGPT Atlas, Orion, SigmaOS and Zen are treated as browsers, so they follow the Browser windows setting. Use the file and shell tools for what was typed there before.
+  - On Windows without the computer driver, the window in front is now read before typing: nothing is typed into a terminal or an editor there, and typing is refused when that window, or the program it belongs to, cannot be read (keys that only move a page still go to a browser that may only be looked at). With the PowerShell backend each click or keystroke takes about a second longer. A `ComputerUseHost` of your own that sets the new `capabilities.frontWindow` gets the same refusals, so its `listWindows` has to name the application in front.
+  - A control named by reference is checked even when its window was never listed, and is not acted on when its application cannot be told. On a host that lists no windows, its `ui_snapshot` has to name the application.
+
+  A drag is now checked at both of its ends. With a Denied apps list, a click or drag that follows another step in the same batch is judged again by the window then under it. On a Mac set to another language, an app whose name the system translates is also judged by its file name (with a newly built Mac helper).
+
+  Live voice with Full access has its own, wider rule: it types in Script Editor, Automator and Shortcuts, and in the editor part of VS Code Insiders, Code OSS, Kiro, Trae and Antigravity as it does in VS Code, never in their terminal.
+
+  New in `@namzu/sdk`: `WindowInfo.bundleName` and `ComputerUseCapabilities.frontWindow`.
+
+- ca41a3d: The two screen models of `decision` mode, `computerUse.fastModel` and `computerUse.reasoningModel`, are saved in `config.yaml` as `fast` and `reasoning` under `computerUseModels`. An older Namzu that shares the folder ignores that, where it would not start on a `computerUse` key it does not know. An older version run with `--strict-config` refuses the unknown `computerUseModels` section; remove it for that. A file that has the two under `computerUse` is still read, and saving either one moves both; if you write them by hand, use `computerUseModels` to keep an older version starting.
+- ca41a3d: A screen reader can follow a conversation. Every message starts with a heading that says who wrote it and how it begins, so you can jump from message to message; the conversation is a named region; a message's buttons are grouped under its heading; and when a reply ends, is stopped, fails, is interrupted or waits for your answer, that is said once, and a reply that finishes on a question says so. Opening saved history says nothing. A Pal's chat and a side conversation work the same way, so a reply there is no longer read out by itself as it arrives: you hear that it ended and move to it by its heading. Nothing looks different.
+- ca41a3d: **What breaks:** with computer use turned on and `computerUse.model` not set, screen tasks now run in `decision` mode when you have connected a decision model, or are chatting on a recognized paid ChatGPT plan and have not turned the decision service off or declined it. Before, the conversation model handled every screen task.
+
+  **To keep the old way:** set `computerUse.model` to `same` (`namzu config set computerUse.model same`). A model you had already chosen is still used, with one exception: `decision` is now the name of the mode, so write a model with that id as `provider/decision`.
+
+  In `decision` mode a decision model is given the task's goal and how to tell it is done, and picks which of two models runs the screen steps: a fast one for clearly routine tasks, a stronger one for the rest. Choose both under Computer use in Settings. Nothing is sent to the decision model when there is no separate fast model to use, or when the task's description is over 1,500 characters; the stronger model then runs the task. The one picked sees your screenshots, and Namzu asks before sending them to a different provider. An older Namzu sharing the same home reads a saved `decision` as a model name and, when the service refuses it, says so and uses the conversation model.
+
+  Namzu Desktop now shows a floating indicator for both direct and delegated screen tasks. It shows the app and a short status, keeps Stop within reach and expands for approval. The status omits typed text and the full task description.
+
+  Start a screen task from the message box. In Settings under Capabilities and Computer use, turn on “Show short replies on screen” to see a brief answer near the pointer. This is off by default because others can see the answer over your apps.
+
+- ca41a3d: The scroll thumb can be seen. It is now the text colour at 35% in both themes, at the same 6 px, and every scroll area uses it: replies, code blocks, tables, diffs, the terminal, the document viewer and the Pal chat, which had none.
+- ca41a3d: The search box (Cmd/Ctrl+K and the sidebar's Search) now opens on your conversations: pinned ones, the five you used last, "New conversation" and "Add project: use existing folder". Everything else appears once you type, and rows that cannot be used are no longer listed greyed out; the keyboard shortcuts sheet still lists every command. While it is still searching what was said it shows "Searching" instead of "No matching conversations", a project whose search failed is said with "Try again", and matches found only in what was said go under "Found in conversations" at the end, so the highlighted row does not move when they arrive.
+- ca41a3d: Searching conversations now finds what you typed yourself: your messages, the guidance you sent while a reply was running and your goals, not only replies and tool output. Nothing is re-indexed or rewritten; the words are read from the conversation logs, so an older Namzu running beside this one is unaffected. The first search after a start reads each conversation once and can take longer on a large history. Each search result now carries the conversation's name and date, so the desktop app lists it by name. What the agent's own search of past conversations returns is unchanged. The SDK now exports `readSteeringNote`, the inverse of `formatSteeringNote`.
+- ca41a3d: Conversation search now finds accented words in replies the way Find does, so `calisma` matches `çalışma`. It no longer returns a reply that was replaced by editing a message that held only attachments.
+
+  SDK: evidence search takes two new optional fields. `foldText` ignores accents, the dotted and dotless i and the length of white space, and checks every part without index narrowing. `sources` limits the search to the named sources. Both are off by default.
+
+- ca41a3d: Search results that show an excerpt have their own height, so they no longer sit on top of each other. Every row keeps its project and keys in sight, not only the highlighted one, and once you type, every conversation row says when it last changed. A long project name is cut short before the date is.
+- ca41a3d: Fixes to sending while a reply runs or the network is gone. A follow-up starts
+  on the model chosen when you wrote it. Stop now also wins over a message held
+  while offline and over "Run in background and send now". A message stopped
+  while the model was still being chosen is kept in the waiting list, and you are
+  told if it cannot be saved. Cancel edit also cancels the replacement on a
+  message still waiting. A long paste is no longer dropped when it moves from the
+  message box to the waiting list; one too large to keep is refused when you
+  paste it. A crash right after a first message no longer detaches the
+  conversation from what the engine recorded.
+- ca41a3d: In the Desktop app, a changed setting now reaches an open conversation at your next message, not
+  only new conversations: permission rules, sandbox, web and browser, memory, skills, hooks, tool
+  servers, reply style and the rest of what a conversation is built from. A reply that is running
+  keeps what it has, except that a permission you take away stops at its next step. While something
+  in the conversation is still working in the background (a command, a monitor, a workflow or a
+  thread), the change waits for it to end. The terminal app is unchanged.
+- ca41a3d: Where a long conversation is shortened, one quiet line now stays in the transcript with the sizes before and after, and it is still there after reopening. Before, the note disappeared at the next step. The engine's `namzu/conversations/history` reply carries the places in a new optional field, `work.shortenings`; an older app ignores it, and an older engine sends none.
+- ca41a3d: Names in the sidebar get more of their row. A conversation's age no longer keeps an empty column (the card that opens on hover shows it), a long project name beside a title gives way before the title does, and a project's "…" button takes room only while the row is under the pointer or has keyboard focus. Waiting, running, background and terminal marks are unchanged.
+- ca41a3d: Sidebar rows no longer keep an empty place before their title: a conversation under a project starts where the project's name starts, and what it is doing (running, a new reply, waiting for you) shows at the end of the row, in projects and in Recents alike.
+- ca41a3d: Rows you pick from are now drawn at the app's text size: the sidebar, the settings navigation, the command palette, file and change lists, settings choices, the Pal panel, and similar lists. Sidebar headings are a step larger too. Row heights are unchanged, so a long name shows a few characters less before it is cut.
+- ca41a3d: Fine tree lines now join a project in the sidebar to the conversations and terminals under it, in the empty column below its icon. Nothing moves, and the lines are hidden while you select rows.
+- ca41a3d: An open conversation uses the new account after you sign in again. A successful sign-in clears an earlier "Key not accepted", and the model list updates when a sign-in finishes after its controls were folded away.
+- ca41a3d: Settings, Models now has Sign out for a Claude or ChatGPT sign-in that Namzu holds, and it says which other sign-in or key is used afterwards. A sign-in that belongs to another program says whose it is and is never removed. Open conversations stop using a removed sign-in at their next message.
+
+  For a connected app: provider rows carry `ownSignIn`, and `namzu/providers/signin/signout` now also takes `anthropic` and `codex`.
+
+- ca41a3d: When a connection goes silent in the middle of a reply, the failure card now says that no data arrived from the provider in time, instead of saying the provider took too long to answer.
+- ca41a3d: An update that was taken back is no longer listed as ready after you try to restart into it and, on Windows, is not started the next time Namzu opens. Closing another copy for an update ends only the very process that was named, and asks again when that cannot be told.
+
+  On Windows, adding a folder no longer opens another project whose folder differs only in the case of its letters when the disk keeps the two apart, and a folder renamed only in letter case is not added a second time.
+
+- ca41a3d: The Changes view can stage, unstage and revert a single file or a single block of it. "Unstaged changes" and "Staged changes" are two new views beside "Uncommitted changes". A revert can be undone from the same view, and a new file that Git does not track yet goes to the system trash instead of being deleted. A write reaches only the file named, and is refused when that file changed since it was shown, when something else now stands in its place or on the way to it, while a file’s removal under or above its name is not staged yet, or while a reply is running in that folder.
+
+  "Commit changes" can now commit what is staged, so a block you left unstaged stays in your file; it still commits whole files when you choose that, and says so when a ticked file is only partly staged. What another program stages while you confirm is not taken into the commit, nor shown to the model that writes a blank message, and a change a commit hook made never replaces something staged meanwhile; the commit says so when it left something as it was (`note`, new on the answer of `namzu/project/commit`). Committing a rename that only changes the case of a name (`Button.tsx` to `button.tsx`) no longer fails with "will not add file alias".
+
+  The host gains `namzu/project/index-changes`, `namzu/project/index-diff` and `namzu/project/change`, and `namzu/project/commit` takes an optional `staged` value.
+
+- ca41a3d: Stop pressed right after sending now stops. Before, a Stop that arrived while the message was still being made ready (the conversation reopening, files being saved) was lost and the reply started anyway. The message is now marked "Not sent", its words and files come back to the message box, and waiting messages stay waiting.
+- ca41a3d: **What breaks:** stopping a reply now ends the `bash` or `powershell` command it was running. Before, an interrupt (`Esc`, `Ctrl+C`, `SIGINT` to a headless run) moved that command to a background job and it kept running.
+
+  **To keep a long command alive:** start it with `run_in_background`, or move it to the background while it runs (`Ctrl+B` in the terminal, `foreground.background()` in the SDK). In the SDK, your own `execHostShell` calls can still pass `adoptOnInterrupt: true`; the two built-in tools no longer set it and have no option to turn it back on. A command that passes its time limit is still moved to the background.
+
+  In the terminal, one `Esc` now stops the running reply or `!` command:
+
+  - Waiting messages come back into the message box, ahead of anything typed there, and nothing is sent by itself. Before, the first `Esc` only took them back while the reply went on, and a message the reply had not read started the next one.
+  - Waiting commands stay in the list, held. So does every waiting message when the box holds a `/` or `!` line.
+  - A command the reply had moved to the background so that your message could reach the model is stopped too.
+
+  Send now is not a stop, in the terminal (`ctrl+x ctrl+s`) or in Desktop: the reply ends so your message can go first, and a command it was running carries on as a background job. In Desktop this is new, Send now used to end that command; it needs an engine of this version or later. With an older engine, where sending would still end the command, the button says "Stop command and send now". In the SDK this is `new TurnCancelled('user', { keepCommands: true })` as the abort reason, and `keepCommands: true` in the parameters of ACP `session/cancel`.
+
+- ca41a3d: A Stop is no longer lost when pressed right after Retry: the reply still being prepared is stopped (the ACP server keeps a `session/cancel` that arrives before a host request has started its turn). A dictated message is not sent when a Stop arrives while its model is still being chosen.
+- ca41a3d: **Changed default:** in an application that shows each thread as it starts, such as Namzu Desktop, starting a thread no longer asks for its own approval in the Ask and accept-edits modes. What a thread then does is asked as before. To keep the approval, add `start_thread: ask` under `permissions` in your settings. Strict and plan modes, an `ask` or `deny` rule on `start_thread`, and the terminal are unchanged.
+
+  A project conversation can now suggest threads without starting them: the suggestion shows with a Start button on each, and one to start them all. Pressing sends your go as an ordinary message.
+
+  `@namzu/sdk` adds a `thread_suggestions` member to `ToolFacts`, sent over ACP and admitted by `admitToolFacts`. The CLI adds the read-only `suggest_threads` tool for project conversations of such applications.
+
+- ca41a3d: The context panel has a "Summarise at" row: pick the size at which Namzu summarises older messages for
+  the model in use. A size already used up is greyed, a pick made during a reply holds from the next one,
+  and a pick that could not be kept is said. No row is drawn where the engine offers no size.
+- ca41a3d: From half the window the context panel ends with a "Summarise now" button, which does what `/compact`
+  does, and says how much is left before Namzu summarises by itself. It waits while a reply runs. The
+  warning sentence shown from 80% used is gone, since this row says it.
+- ca41a3d: The branch under the message box is now a menu: switch to another local branch, or create one and switch to it. Uncommitted files are counted before a switch and are never stashed or discarded; git does the switch without force, its refusal is shown in its own words, it is refused while a reply is running in that folder, here or in a terminal, and when files changed after the menu listed them. A Namzu terminal counts from the start of its turn to its end, a wait for your approval included, and not while it sits at its prompt; the terminal's progress indicator now shows paused during that wait, where it was cleared before. Another engine's terminal that was given something to do counts until it has been quiet for a minute. Your checkout hooks run. A folder with no branch checked out now says "Detached HEAD" there instead of showing nothing.
+
+  New engine methods: `namzu/project/branches` and `namzu/project/switch-branch`. `namzu/project/pr` may answer `detached`.
+
+- ca41a3d: A tool server switched off or removed while a task waits is no longer used when the task goes on. This covers automatic and manual retries in the app, a conversation kept open for work still running, and the wait for a provider in `namzu exec` and scheduled runs. A server named with `--mcp-config` stays.
+- ca41a3d: A tool server turned off in another window is not used by a paused reply that resumes. Asking for one conversation's usage limits asks only its provider. Clearing the reply language or time zone takes effect in the app, and a conversation without a project is no longer told to open a project page.
+- ca41a3d: In the context panel the names of the folded lists and what is inside them now start where the rows
+  above them do.
+- ca41a3d: The context panel ends with closed lists and their counts: connector tools, project notes, custom
+  agents, skills, and the connector tools loaded when needed. Pressing the underlined name of Skills,
+  Project notes or Custom agents in the rows above opens its list. Where the panel is narrow, long row
+  names wrap instead of being cut.
+- ca41a3d: Pressing the context mark beside the model now shows the context panel itself, with the account limits
+  under it, and `/context` opens it without sending anything. Hovering the mark says the conversation's
+  size. A conversation served by another engine no longer offers a breakdown it cannot fill.
+- ca41a3d: In the context panel, long names no longer print over each other in a narrow window, a cut name shows
+  in full on hover, and a size that cannot be picked still says why in readable text.
+- ca41a3d: **Questions and failures each stand as one thing.** A question the agent puts to you no longer says "Waiting for approval". Once answered it is one card with the question and what you chose. A failed reply that can be tried again is one card too: what happened, what trying again will do, then retry, copy and details.
+- ca41a3d: **Moving about in a long conversation.**
+
+  - Earlier messages load by themselves as you scroll up toward them, and what you were reading stays in place. The "Show earlier messages" button shows only while a page is read or after one failed; the keyboard and screen readers can still reach it.
+  - Pressing on the words, or moving with the keyboard, holds the view still while a reply is being written. Scrolling back to the end follows again.
+  - Tab now reaches one message, and Up and Down go to the ones beside it. Screen readers are told each message's position. Arrow keys inside code, tables and fields, and after clicking a message, work as before.
+  - While you read above a reply that is still being worked on, the button back to the newest messages shows the working mark.
+
+- ca41a3d: **Replies and your messages read differently.**
+
+  - Long lines in code blocks now wrap unless you turn that off. If you never pressed "Wrap long lines", press the button on any code block to go back to scrolling sideways; the choice is kept.
+  - A reply being written arrives in even, soft-edged runs of a few words. Unfinished markup waits until it is complete, and what follows the words waits for them. With reduced motion nothing fades. New words on the working line rise into place.
+  - Paragraphs, headings and lists read at a measure of their own, narrower than code, tables and cards. Heading levels show by the space above them, nested lists show their depth, and long inline code wraps with the words around it. Stored replies wrap differently once.
+  - Tables are flat: no frame, a line under each row, the reply's text size.
+  - The end of a reply no longer moves it when the buttons appear under it.
+  - Your own messages take up to 85% of the column, with rounder corners. A very long one folds shorter, and files and pictures you sent stand in one row.
+  - The wider widths in Settings, Appearance are clearly wider (Medium 928px, Wide 1248px). The default is unchanged.
+
+- ca41a3d: **The lines about what a reply did are easier to read and open.**
+
+  - A row that opens always shows its chevron. "Failed" and the other endings stand right after its words, with only that word in red, and a finished work line shows removed lines beside added ones.
+  - The line stays on one row: words that do not fit fade at the end. The time, the counts and the notes about failures stay whole; in a narrow pane those notes take lines of their own.
+  - A failure the same reply went on to make good is no longer counted on the work line. The step's own row still says "Failed".
+  - When a reply did one thing, that step's row is the line, so one click shows its output. Work that held one thought opens straight to it.
+  - Two or more opened steps read as one card. A step that used a connected server is named "Used <server>: <tool>" and opens to what was asked and what came back, with Copy; secrets in what was asked are hidden. With an older engine the card shows the answer alone.
+  - Pressing Stop is answered at once with "Stopping…".
+  - Folds open and close a little quicker.
+
+- ca41a3d: With the chosen AI service not set up, the home screen no longer asks what its model can do, which was refused with "This provider is not configured" and logged as a fault.
+- ca41a3d: A conversation past the size it is summarised at reads the same share on the mark, on hover and in
+  the panel, above 100%. The pie still stops at full.
+- ca41a3d: `/usage` shows how much of a signed-in subscription's 5-hour and weekly limits is used and when they reset, `/status` shows the same for the conversation's subscription, and a status line command receives `rate_limits` once they are known. A conversation on a second account is shown that account's limits, with the usual sign-in listed apart. A read that fails says so beside the last numbers, in the terminal and on the app's Usage page; the terminal adds their time, and the app does once they are more than a few minutes old. `/usage` is yours alone: the model cannot run it, and a `/status` it runs carries no account readings. No message is sent to measure anything, and a provider that reports no limits is said to report none. A command or skill of your own named `usage` keeps the name.
+- ca41a3d: While the model thinks, the live line says "Thinking" and then the time ("Thinking · 8s"), in a conversation and in a Pal chat. It no longer shows the thought's headline or first sentence there; the thought keeps its own row in the work behind the line. A background agent that works on beside the reply is named by its own row and no longer on this line. A model that reports no thinking shows "Working".
+
+  Also: a tool call that takes long to write is no longer called "Still waiting for a reply"; a fallback keeps the thought of an earlier step; after a Stop, the reply to the edited message is not treated as stopped; and a file given back by a send that failed at once stays in the message box.
+
+- ca41a3d: A thread's request for approval now reaches you even when the project conversation is not replying. The card
+  in the project conversation says which thread asks and can open it, stays up after the reply ends or is
+  stopped, and Namzu notifies you. **Allow for this thread** on that card covers that thread only; a
+  project conversation's own card now says that its standing yes covers the conversation and its threads. A later thread that takes the same name is asked again.
+
+  SDK: `ACPServer` gains `askSessionPermission`, which asks the person of an open session outside any
+  prompt, and the `teammate` of `session/request_permission` may carry `title`, `sessionId` and
+  `detached` (type `AcpPermissionTeammate`). Older clients ignore them.
+
+- ca41a3d: A thread can now ask you a question. When the desktop app shows threads, each one has the
+  `ask_user_question` tool: the card names the thread and offers to open it, the thread reads
+  as waiting for you, and it stays open when the conversation's reply ends. Writing to the thread
+  instead closes the question. The terminal app and other agents are unchanged.
+
+  For hosts of the engine: the `namzu/session/question` notification may carry `teammate`
+  (who asks, with `detached: true`). Answer it as any question; it can arrive while no turn
+  is running.
+
+- ca41a3d: In a project conversation, every thread your request started now shows under it as a card with its name, where it stands and what it is doing; click it to open the thread.
+
+  `@namzu/sdk` adds a `thread` member to `ToolFacts` (`name`, `title`), sent over ACP and admitted by `admitToolFacts`. The CLI's `start_thread` reports that fact, and `namzu/agents/list` rows of threads carry an added `threadName`.
+
+- ca41a3d: A thread that worked in a Git worktree of its own can be found again. Its record in
+  `threads.json` keeps the worktree and branch (up to 8), and the desktop app shows the
+  branch on the thread's card and, in the thread's panel, the files that changed, whether
+  they are committed and already merged, and the command that brings them in. Nothing is
+  merged or removed for you. A thread that is resumed in a new worktree is now told where
+  its earlier work is, instead of only that its changes are still in the files.
+
+  For hosts of the engine: `namzu/agents/list` thread rows may carry `branch`, and
+  `namzu/agents/read` may carry `copies`. Both are optional.
+
+- ca41a3d: The plan card of a conversation whose teammates are on (a project's own conversation always is) no longer disappears when the reply ends: `namzu/tasks/list` now answers with the list the reply wrote, the team's, instead of the conversation's empty one.
+- ca41a3d: A project's working threads now count as running work in Namzu Desktop. It no longer puts a project's engine to sleep, restarts it, switches engines or installs an update over a thread that is working or waiting to go on, and quitting asks first. Pausing a project pauses its threads so each can be resumed; removing a project or archiving its conversations stops them, and the question says so. A finished thread that a message wakes again shows as working.
+- ca41a3d: Two windows open on one folder no longer let two threads work on the same files: one that starts while another claims them waits, or takes its own worktree in a Git folder, and writing to a finished thread sees what the other window started.
+- ca41a3d: Threads are now told what the project remembers: the curated memory files and the index of stored
+  memories, the same text the conversation that started them gets, at every request of the thread.
+  This adds that text to each thread's token use. Ordinary helper agents are unchanged.
+- ca41a3d: In a project conversation, threads now keep working after Namzu's reply has ended, and the conversation is told when
+  they finish: Namzu starts a reply for it once no other thread is still working. After you press Stop,
+  and after a restart until you write again, no reply starts; the conversation shows a line such as
+  `Thread “Name” finished.` and Namzu reads the result with your next message. Threads that were waiting
+  to start begin when you open the project conversation, and a waiting thread says what it waits for.
+- ca41a3d: A thread that finished since you last looked is marked "New messages" in the Threads tab and on its card. A finished, failed or stopped thread can be resolved and reopened; resolved ones fold away. The panel of a thread now has a box for finished and held threads too, and says why when a thread cannot take a message.
+- ca41a3d: A reply that did not go as asked is now described truthfully. A reply lost because the app or its engine stopped unexpectedly says it was interrupted, instead of "You continued without this reply". While the conversation cannot be saved (a full disk, a used-up quota, a read-only folder) a line says so, and says afterwards if anything was lost. When a model declines, a line names it and what is being tried, and only says another model answered once it has. A connection that breaks part way through a reply says the connection was lost, not that the service could not be reached.
+
+  SDK: the ACP turn failure (`AcpTurnFailure`) has a new optional field `cutOff`, set when part of the reply had arrived before the connection was lost.
+
+- ca41a3d: The desktop app's log now says why a reply failed, not only that it did: a short code such as `network`, `rate_limit`, `auth` or `server_error`, the service's HTTP status, and how often the engine had retried. A reply that a provider failure paused is logged too. The log still holds no message text, and nothing on screen changes.
+
+  `@namzu/sdk` adds an optional `stopDetail` (`code`, `status`, `retries`; type `AcpStopDetail`) to `AcpSessionPromptResult`, and to the `data` of a failed prompt's JSON-RPC error. A client that does not read it needs no change.
+
+- ca41a3d: Two texts of one reply no longer run together. Where a search, a tool call or a thought lay between
+  them, or they came from two messages, they are now separate paragraphs, while the reply arrives, after
+  it is reopened and when it is copied. No line is added where the sentence runs on or inside code.
+- ca41a3d: When the engine ends a reply as stopped and nobody asked it to, the desktop log now keeps how it ended (for example `cancelled` or `aborted`) and the reason code the engine gave. Only lower-case code words are kept; any message text is dropped. Before, the log said only that such a stop happened.
+- ca41a3d: Opening Home or Scheduled no longer starts engines for conversations you have not opened, searching message text starts at most a few at a time, an export waits until every saved conversation is listed, and unopened conversations show the date they last changed. The engine adds `namzu/folders/dates` and searches several folders at once.
+- ca41a3d: A message that did not reach the conversation is no longer lost. If it cannot go back into the message box, it waits, paused, in the list that survives a quit, and only from there is it sent again. Long pastes, text files up to 128 KB and pictures survive the quit with it; of a PDF, a larger file or a recording only the name does. A message the engine had been asked for but had not yet shown it holds comes back as "Delivery not confirmed" after a crash, never sent by itself.
+- ca41a3d: The usage limits panel beside the model leads each account with its service's mark, makes the share used stand out, and writes a warning in words as well as colour. Plan names read "Pro Max" and "Pro Lite" instead of "Promax" and "Prolite".
+- ca41a3d: Usage limits no longer wait on sign-ins you did not ask about. `/status` answers from its own provider while another is slow, `/usage` right after it does not ask that subscription twice, and a question about one provider no longer opens the other providers' credentials.
+- ca41a3d: Settings, Usage has a new layout: account limits line up under each service's mark, a limit that runs high says so in words and colour, the total, its token split and the chart share one band above a shorter breakdown, and a spending budget is edited from a button beside its account. The chart is drawn in one colour, with each provider's amount shown when you point at a bar, and a plus marks a bar whose cost leaves out tokens with no known price.
+- ca41a3d: The dictation keys act in the split pane you press them in. Screen recording opens one narration microphone for a window, not one for each split pane.
+- ca41a3d: A conversation that waits for your approval or answer now tells you while you are working in another one. You get the notification and the count on the app icon unless that conversation is on screen in the window you are using, and with the sidebar hidden its button carries a dot. Notifications about finished and failed replies still show only while no Namzu window has focus. The notification settings work as before.
+- ca41a3d: Waiting messages now survive quitting or a crash. They come back marked "Paused" and nothing is sent until you resume them or press "Send now".
+
+  - A message that may already have reached Namzu says "Delivery not confirmed" and is never sent again by itself. "Put back in the box" gives you its words.
+  - Long pastes, attached text files up to 128 KB and pictures are kept with the message, up to 32 MB for all waiting messages together. A recording, a PDF or Office file, any other attached file over 128 KB, a picture over about 3 MB and whatever is past that total are not: the message keeps the file's name and is not sent without it.
+  - Archive and Delete now work on a conversation that is still working: one question, then Namzu stops the reply and does it. Waiting messages are kept by Archive and deleted by Delete.
+
+  The messages are stored in a new file, `desktop-waiting-messages.json`, which an older Namzu ignores.
+
+  A command you typed stays a command while its message waits, a restart for an update waits when a waiting message holds a file that could not be saved to disk, and ending the Windows session saves the words you typed last. A message removed or edited while "Send now" is still asking is not sent as it was, one the running reply turns out not to have received goes back to its place, and editing a queued message keeps its pasted stretches.
+
+- ca41a3d: In the conversation, a step that used the browser, opened a page in your own browser or fetched a page is now named for that, in the summary line and in its own row. Such steps were counted as "ran a command".
+- ca41a3d: What you typed in a newly added project while it was still connecting disappeared from the message
+  box when the project's Overview opened. The same happened to a message written before adding a
+  folder from a new conversation. Those words now move into the Overview's box, together with attached
+  files: while the folder cannot take files yet, both wait where you wrote them. A folder pick you
+  cancel moves nothing later.
+
+  Files dropped on a conversation that was not ready were discarded without a word when another one
+  took its place. Namzu now says that they were not added.
+
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+- Updated dependencies [ca41a3d]
+  - @namzu/sdk@90.0.0
+  - @namzu/computer-use@5.0.0
+
 ## 0.8.105
 
 ### Patch Changes

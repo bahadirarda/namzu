@@ -1,6 +1,6 @@
 {
   "name": "@namzu/openrouter",
-  "version": "4.0.4",
+  "version": "4.0.5",
   "description": "OpenRouter model driver for the Namzu agent engine. Access to 200+ models (Claude, GPT-4, Llama, Mixtral) via OpenRouter's unified API.",
   "keywords": [
     "agent",
