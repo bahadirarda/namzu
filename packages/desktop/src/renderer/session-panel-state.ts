@@ -57,3 +57,16 @@ export function markOverviewPanelShown(
 		// A blocked store only means the panel opens again after a restart.
 	}
 }
+
+/**
+ * True when a project's chat opens its panel by itself now; `fits` is whether it has room for it. A
+ * panel seen open, however that came about, has had its one time: what the person then does stands.
+ */
+export function overviewPanelStep(
+	storage: Pick<Storage, 'getItem' | 'setItem'> | undefined,
+	{ sessionId, open, fits }: { sessionId: string; open: boolean; fits: boolean },
+): boolean {
+	if (overviewPanelWasShown(storage, sessionId) || !(open || fits)) return false
+	markOverviewPanelShown(storage, sessionId)
+	return !open
+}

@@ -515,8 +515,7 @@ import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
 import {
-	markOverviewPanelShown,
-	overviewPanelWasShown,
+	overviewPanelStep,
 	readSessionPanelOpen,
 	writeSessionPanelOpen,
 } from './session-panel-state.js'
@@ -1745,12 +1744,12 @@ export function App({
 	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
 	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
 	useEffect(() => {
-		if (!overviewHere || !sessionId || overviewPanelWasShown(viewState, sessionId)) return
+		if (!overviewHere || !sessionId) return
 		const workspace = document.querySelector('.workspace')?.clientWidth
-		if (!overviewPanelFits(workspace || window.innerWidth)) return
-		markOverviewPanelShown(viewState, sessionId)
-		setSessionPanelOpen(true)
-	}, [overviewHere, sessionId, setSessionPanelOpen])
+		const fits = overviewPanelFits(workspace || window.innerWidth)
+		if (overviewPanelStep(viewState, { sessionId, open: sessionPanelOpen, fits }))
+			setSessionPanelOpen(true)
+	}, [overviewHere, sessionId, sessionPanelOpen, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
