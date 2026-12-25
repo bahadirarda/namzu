@@ -5,6 +5,7 @@ it('drops the row only once the tab has closed, and does not wait for the drop',
 	const order: string[] = []
 	let closed: () => void = () => {}
 	const done = closeGoneTab({
+		holds: async () => false,
 		close: () =>
 			new Promise<void>((resolve) => {
 				closed = () => {
@@ -27,6 +28,7 @@ it('drops the row only once the tab has closed, and does not wait for the drop',
 it('says nothing about a refused drop', async () => {
 	const closeFailed = vi.fn()
 	await closeGoneTab({
+		holds: async () => false,
 		close: async () => undefined,
 		drop: () =>
 			Promise.reject(new Error('Stop this conversation’s active work before removing it.')),
@@ -39,7 +41,21 @@ it('reports a close that failed and still drops the row', async () => {
 	const failure = new Error('The window is closing.')
 	const closeFailed = vi.fn()
 	const drop = vi.fn(async () => undefined)
-	await closeGoneTab({ close: () => Promise.reject(failure), drop, closeFailed })
+	const holds = async () => false
+	await closeGoneTab({ close: () => Promise.reject(failure), drop, holds, closeFailed })
 	expect(closeFailed).toHaveBeenCalledWith(failure)
 	expect(drop).toHaveBeenCalledOnce()
+})
+
+it.each([
+	['unsent words or files are kept with it', async () => true],
+	['whether anything is kept with it cannot be read', () => Promise.reject(new Error('closing'))],
+])('closes the tab and keeps the row when %s', async (_why, holds) => {
+	const close = vi.fn(async () => undefined)
+	const drop = vi.fn(async () => undefined)
+	const closeFailed = vi.fn()
+	await closeGoneTab({ close, drop, holds, closeFailed })
+	expect(close).toHaveBeenCalledOnce()
+	expect(drop).not.toHaveBeenCalled()
+	expect(closeFailed).not.toHaveBeenCalled()
 })
