@@ -242,18 +242,34 @@ it('moves the command when a message is sent while it runs', async () => {
 	await screen.waitForRender()
 })
 
-it('leaves the command running and says so when the turn is interrupted', async () => {
-	const screen = await mount()
-	await submit(screen, 'run the tests')
-	await turnStarted
-	await screen.waitForRender()
-	handOverOnInterrupt = true
-	screen.press('\x1b')
+async function rowsUntilInterrupted(screen: Awaited<ReturnType<typeof mount>>): Promise<string> {
 	while (!screen.viewport().join('\n').includes('Interrupted')) {
 		await screen.waitForRender()
 		await new Promise<void>((resolve) => setImmediate(resolve))
 	}
-	expect(screen.viewport().join('\n')).toContain(
+	return screen.viewport().join('\n')
+}
+
+it('does not say the command goes on when Esc stops the reply', async () => {
+	const screen = await mount()
+	await submit(screen, 'run the tests')
+	await turnStarted
+	await screen.waitForRender()
+	screen.press('\x1b')
+	const shown = await rowsUntilInterrupted(screen)
+	expect(shown).toContain('Interrupted · What should Namzu do instead?')
+	expect(shown).not.toContain('continues in the background')
+})
+
+it('leaves the command running and says so when a waiting message is sent now', async () => {
+	const screen = await mount()
+	await submit(screen, 'run the tests')
+	await turnStarted
+	await submit(screen, 'also check the lint output')
+	handOverOnInterrupt = true
+	screen.press('\x18')
+	screen.press('\x13')
+	expect(await rowsUntilInterrupted(screen)).toContain(
 		'Interrupted · The command continues in the background',
 	)
 })

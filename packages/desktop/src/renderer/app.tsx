@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
+import { MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
@@ -7,6 +7,7 @@ import {
 	freshBackgroundWorkStatus,
 } from '../shared/background-work-protocol.js'
 import { MAX_BROWSER_TABS } from '../shared/browser-pane.js'
+import type { ChangeRequestView, ChangeScope } from '../shared/change-protocol.js'
 import {
 	COMMANDS,
 	type CommandId,
@@ -14,6 +15,7 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
+import { commandHead, joinComposed } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	CONVERSATION_FILES_HEADING,
@@ -21,19 +23,36 @@ import {
 	conversationFilesId,
 	splitScratchPath,
 } from '../shared/conversation-files.js'
+import { conversationThreadGlyph } from '../shared/conversation-status.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { type MoveConversationsResult, moveResultText } from '../shared/move-conversation.js'
-import { namedFailure } from '../shared/named-failures.js'
+import { type FailedAccount, namedFailure, signInFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
-import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
-import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
+import { NO_PROJECT_DRAFT } from '../shared/no-project.js'
+import {
+	HELD_LINE,
+	HOLD_DROPPED_LINE,
+	OFFLINE_LINE,
+	holdsSend,
+	releaseHeld,
+} from '../shared/offline-hold.js'
+import {
+	isAbsoluteOutputPath,
+	outputKey,
+	outputToProjectPath,
+	tidyOutputPath,
+} from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
+	BROWSER_PANE_ADDRESS_EVENT,
+	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
 	PANE_FOCUS_ACTIONS,
 	type PaneFocusAction,
+	browserChord,
+	keyIsForTyping,
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
@@ -42,23 +61,34 @@ import {
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
 import {
+	type ThreadRow,
 	overviewClick,
-	overviewGreeting,
 	overviewNotReadyText,
 	overviewStarters,
 } from '../shared/project-threads.js'
-import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
+import {
+	type ThreadState,
+	applyEvent,
+	emptyThread,
+	outlivesTurn,
+	restoreMessages,
+	withWholeText,
+} from '../shared/projection.js'
 import type {
+	AttachmentInput,
 	ChatMessage,
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
 	ConversationView,
+	DesktopCommands,
 	DesktopEvent,
 	DraftSettings,
 	ForkPrompt,
 	HarnessView,
+	HeldQuickEntry,
 	HumanComputerView,
 	JobView,
+	MenuCommand,
 	PalComputerInput,
 	PalComputerStreamView,
 	PalCreateInput,
@@ -68,11 +98,16 @@ import type {
 	ProjectGitView,
 	ProjectView,
 	ProviderView,
+	QuickEntryItem,
+	ScheduledRunOpening,
 	WorkflowRunView,
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
+import { sameRoute } from '../shared/reply-model.js'
+import type { ReviewComparisonView, ReviewTargetView } from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
+import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
 import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
@@ -84,13 +119,10 @@ import {
 	BackgroundWorkContext,
 	type DelegationActions,
 	OpenMemoryContext,
+	type ThreadCardActions,
+	ThreadCardsContext,
 } from './activity-actions.js'
-import {
-	ADD_PROJECT_LABEL,
-	AddProjectMenu,
-	NEW_PROJECT_LABEL,
-	USE_EXISTING_FOLDER_LABEL,
-} from './add-project-menu.js'
+import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
 import { scriptFilePath } from './approval-card-model.js'
 import {
 	type ArchiveBatch,
@@ -99,6 +131,7 @@ import {
 	removeFromArchiveBatch,
 } from './archive-notice.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
+import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
 import {
 	BackgroundTasksPane,
@@ -107,12 +140,17 @@ import {
 	useTaskChoices,
 } from './background-tasks-pane.js'
 import { type LinkClick, decideBrowserLink, matchingPersonTab } from './browser-link-routing.js'
+import { cursorHeldInPane } from './browser-show.js'
+import { forgetCardDrafts } from './card-drafts.js'
+import { escapeAnswersCard, forwardedEscape } from './card-escape.js'
 import { createCatalogueWait } from './catalogue-wait.js'
 import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
-import { type ChangeTotals, changeTotals, receiptOf } from './changes-totals.js'
+import { conversationFiles as reviewFiles, totalsOf } from './changes-review/model.js'
+import { type ChangeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
+import { type DraftEdit, REPLACED, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
 import { CommandShortcutsContext } from './command-shortcuts-context.js'
 import { CommitDialog } from './commit-dialog.js'
@@ -120,6 +158,8 @@ import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
 import { historyEntries } from './composer-history.js'
+import { DRAFT_LIMIT } from './composer-input.js'
+import { commandNamed } from './composer-menu-model.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
 import { Composer } from './composer.js'
@@ -129,6 +169,7 @@ import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-
 import { ComputerKeyboardOwners } from './computer-keyboard-owner.js'
 import { createComputerReadScheduler } from './computer-read-pace.js'
 import { ComputerUseDecisionOfferCard } from './computer-use-decision-offer-card.js'
+import { ComputerUseLauncher, computerUseSetup } from './computer-use-launcher.js'
 import { computerWorkspaceIds } from './computer-workspace-toolbar.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -147,7 +188,8 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
-import { ConversationFolderDialog } from './conversation-folder-dialog.js'
+import { askToFind, onFindAsked, takeFind } from './conversation-find-handoff.js'
+import { ConversationFind, type FindRequest } from './conversation-find.js'
 import {
 	type LocalActivity,
 	compareConversationRecency,
@@ -170,16 +212,25 @@ import {
 import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
+import { recordScope, switchLayer } from './customize-plugins-model.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
+import { EarlierMessages, WholeMessageContext, useEarlierMessages } from './earlier-messages.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
+import { type EditingMessage, EditingMessageBar } from './editing-message.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
+import { forgetListing, readListing } from './file-listing.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
+import {
+	type FileLinkAction,
+	fileLinkActions,
+	pathOnComputer,
+} from './file-panel/file-link-actions.js'
 import { FilePanelBody } from './file-panel/file-panel.js'
 import {
 	type PanelTabsState,
@@ -187,6 +238,7 @@ import {
 	activeFilePath,
 	closePanelTab,
 	emptyPanelTabs,
+	fileDraftKey,
 	filePaths,
 	fileTab,
 	openFileTab,
@@ -194,9 +246,13 @@ import {
 	writePanelTabs,
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
-import { useEditors } from './file-panel/open-in.js'
-import { ProjectFilesContext } from './file-panel/project-files.js'
-import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
+import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
+import {
+	type ProjectFiles,
+	ProjectFilesContext,
+	ReviewLinksContext,
+} from './file-panel/project-files.js'
+import { citedPlace, createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
 import { FolderTrustDialog } from './folder-trust-dialog.js'
 import {
@@ -209,13 +265,28 @@ import {
 	withoutSavedClaim,
 } from './friendly-errors.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
+import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
+import { type HistoryPlace, boxWaitsForTab, historyPlace, paneAtHome } from './history-place.js'
+import {
+	HOME_PLACE_KEY,
+	NO_CHAT_LINE,
+	NO_PLACE,
+	NO_PLACE_SAVED,
+	PLACE_DROPPED_LINE,
+	PLACE_HELD_LINE,
+	PLACE_LEFT_LINE,
+	homePlace,
+	joinBoxWords,
+} from './home-place.js'
+import { HomeNotice } from './home-screen.js'
 import {
 	ArchiveIcon,
 	ArrowUpIcon,
 	ChevronDownIcon,
 	FolderIcon,
+	LoaderCircleIcon,
 	PanelLeftIcon,
 	PlusIcon,
 	RefreshIcon,
@@ -228,17 +299,28 @@ import {
 	TerminalIcon,
 	XIcon,
 } from './icons.js'
+import {
+	conversationsInViewNow,
+	useConversationsInView,
+	useReportInView,
+	useWindowCover,
+} from './in-view.js'
+import { JumpToLatest } from './jump-to-latest.js'
 import { KeepAwakeItem } from './keep-awake.js'
-import { LineFeedback, type ReferenceJump } from './line-feedback.js'
+import { useLineComments } from './line-comments.js'
+import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
 import {
 	type LineReference,
 	formatReferenceDraft,
+	liveReference,
+	quoteReference,
 	readReferenceDraft,
 	referenceKey,
+	relativeToProject,
 } from './line-reference.js'
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
-import { requestAddConnector } from './mcp-servers-model.js'
+import { MacHelperCard, macHelperNeedsCheck } from './mac-helper-card.js'
 import {
 	EditMessageAction,
 	ForkMessageAction,
@@ -251,12 +333,17 @@ import {
 	modelCatalogueDisplayCacheForApi,
 } from './model-catalogue-display-cache.js'
 import {
+	ModelUnavailableRefusal,
+	blockedService,
 	effortToSend,
 	followsPalModel,
+	homeCanDescribe,
 	isUnchosen,
+	modelRefusal,
 	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
+	runUnavailableNotice,
 	staleEffort,
 } from './model-choice.js'
 import {
@@ -286,16 +373,28 @@ import {
 import { normalConversationProject } from './normal-conversation.js'
 import { noticeClickAction } from './notice-target.js'
 import { dismissNotice, notify } from './notify.js'
-import { OutputCardsContext, type OutputCardsContextValue } from './output-card.js'
+import {
+	type OutgoingMessage,
+	arrived,
+	delivered,
+	filesInBox,
+	keepEarlier,
+	recordSent,
+	settleSent,
+	withOutgoing,
+	withSent,
+} from './outgoing-message.js'
+import { OutputCardsContext, type OutputCardsContextValue, describeAll } from './output-card.js'
 import {
 	type MadeOutput,
+	type OpenWatch,
 	type OutputFile,
-	opensInBrowser,
+	markOpened,
 	outputFiles,
 	outputOpensInBrowser,
 	outputToOpen,
+	watchOutputs,
 } from './outputs-model.js'
-import { OverviewHeaderChip } from './overview-header-chip.js'
 import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
@@ -346,32 +445,39 @@ import {
 	placePane,
 	setMaximised,
 	setSessionWanted,
+	showPane,
 	toggleSessionWide,
 } from './pane-grid.js'
 import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-ranges.js'
 import { pendingMessages } from './pending-messages.js'
 import type { PendingActions } from './pending-tail.js'
 import { plainError, plainErrorText } from './plain-error.js'
-import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT } from './plugin-create.js'
+import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 import type { PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
+	type PickedBox,
+	arriveWithBox,
+	boxMoveQueue,
+	boxToTakeAlong,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
+	startFolderTry,
 } from './project-draft-reuse.js'
-import { ProjectFolderStrip } from './project-folder-strip.js'
 import {
+	alreadyAddedText,
+	homeStarterText,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
-import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
+import { openFolderLabel } from './project-row-model.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
@@ -383,6 +489,16 @@ import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import {
+	QuickEntryUnsent,
+	dropUnsent,
+	holdOnTheWay,
+	keepUnsent,
+	setUnsentMissing,
+	useUnsentQuickEntries,
+} from './quick-entry-unsent.js'
+import { QuoteSelection } from './quote-selection.js'
+import { type ReadingAnchor, readingAnchor, showReadingAnchor } from './reading-anchor.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -391,12 +507,23 @@ import { replyUndoRows } from './reply-undo-model.js'
 import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
-import { retryableReply } from './retry-reply.js'
+import { pastedWithin, retryableReply } from './retry-reply.js'
+import { ReviewDialog } from './review-dialog.js'
+import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { RUN_RESTORED, runOpeningNotice } from './schedule-project.js'
+import { resultRows } from './scheduled-results-model.js'
+import { useScheduledResults } from './scheduled-results.js'
+import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
-import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
+import { readingEvent, readsHere } from './scroll-follow.js'
+import {
+	overviewPanelStep,
+	readSessionPanelOpen,
+	writeSessionPanelOpen,
+} from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
@@ -417,7 +544,8 @@ import {
 import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
-import type { SlashHandlers } from './slash-actions.js'
+import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
+import { StartScene, bootHomeScene } from './start-scene/start-scene.js'
 import {
 	launchSeed,
 	rememberSidebar,
@@ -432,7 +560,7 @@ import { useBackgroundAgents } from './subagent-live.js'
 import { workingAgents } from './subagent-pane-model.js'
 import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
-import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-keys.js'
+import { type TabChord, movedTabIndex, selectedTabIndex, steppedTab, tabChord } from './tab-keys.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
@@ -441,15 +569,22 @@ import {
 	shellTerminalRequest,
 	signInTerminalRequest,
 } from './terminal-request.js'
+import { foldedIncludes } from './text-fold.js'
 import type { ThreadRowActions } from './thread-card.js'
+import { AwaitStartedThread } from './thread-cards.js'
+import { ThreadPane } from './thread-pane.js'
+import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
+import { joinedWork, undoneEdits } from './turn-changes.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
+import { useUnsavedWork } from './unsaved-work.js'
+import { UpdateAnnouncer } from './update-notice.js'
 import {
 	createLimitsRefresher,
 	mergeLimits,
@@ -462,13 +597,14 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
-import { useAttachments } from './use-attachments.js'
+import { type FoundFiles, useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
 import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop-settings.js'
 import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
+import { opensHomeMenu, useArrivalFocus, useGreeting, useReadyChat } from './use-home.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
@@ -477,13 +613,18 @@ import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
-import { usePullRequest } from './use-pull-request.js'
+import {
+	noteProjectCommit,
+	noteProjectSwitch,
+	useProjectMoves,
+	usePullRequest,
+} from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
 import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
-import { viewState } from './view-state.js'
+import { useStateKey, viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
 import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
@@ -504,7 +645,11 @@ import {
 	readWorkspacePresentation,
 	writeWorkspacePresentation,
 } from './workspace-presentation.js'
-import { WorkspaceSessionCache } from './workspace-session-cache.js'
+import {
+	OpeningOverflowError,
+	WorkspaceSessionCache,
+	admitOpening,
+} from './workspace-session-cache.js'
 
 const errorText = plainErrorText
 const conversationIsGone = (error: unknown) =>
@@ -638,6 +783,8 @@ export function App({
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
 	const [noticeConversation, setNoticeConversation] = useState<string | null>(null)
+	// A conversation a clicked notice asked for, until it is no longer behind a pane.
+	const [revealConversation, setRevealConversation] = useState<string | null>(null)
 	const [catalogueReady, setCatalogueReady] = useState(false)
 	const catalogueWait = useRef(createCatalogueWait())
 	const [catalogueEpoch, setCatalogueEpoch] = useState(0)
@@ -646,6 +793,10 @@ export function App({
 	// it shows in place while the start settles; nothing else reads either.
 	const [lists, setLists] = useState<ReadonlyMap<string, ListOutcome>>(() => new Map())
 	const deliveredKeys = useRef(new Map<string, { pinned: boolean; updatedAt: string }>())
+	// Projects with conversations older than the ones listed; asked after every listing.
+	const [olderProjects, setOlderProjects] = useState<ReadonlySet<string>>(() => new Set())
+	const [loadingOlder, setLoadingOlder] = useState(false)
+	const olderLoad = useRef(false)
 	// True for the render that a background list caused, so nothing in the sidebar slides.
 	const quietSidebarMotion = useRef(false)
 	const noteListing = useCallback(
@@ -672,14 +823,31 @@ export function App({
 				// An outcome already recorded is not a change; a new map would render again.
 				return next ?? previous
 			})
+			if (!api?.olderConversations) return
+			for (const [index, target] of targets.entries()) {
+				if (target.palId || results[index]?.status !== 'fulfilled') continue
+				void api.olderConversations(target.id).then(
+					(older) =>
+						setOlderProjects((previous) => {
+							if (previous.has(target.id) === older) return previous
+							const next = new Set(previous)
+							if (older) next.add(target.id)
+							else next.delete(target.id)
+							return next
+						}),
+					() => undefined,
+				)
+			}
 		},
-		[],
+		[api],
 	)
 	const catalogueTabsKey = JSON.stringify(group.tabs)
 	const catalogueOwner = useRef<{ projects: unknown; tabsKey: string } | null>(null)
 	const activation = useRef<string | null>(null)
 	const missingActivation = useRef<string | null>(null)
 	const hydratedSession = useRef<string | null>(null)
+	/** A first message is making its conversation here; its new tab is not one to reopen. */
+	const creatingHere = useRef(false)
 	const warmSessions = useRef(
 		new WorkspaceSessionCache<{
 			providers: ProviderView
@@ -711,7 +879,17 @@ export function App({
 		sessionId: string
 		scrollTop: number
 		follow: boolean
+		anchor?: ReadingAnchor
 	} | null>(null)
+	/** A saved place in messages that are not loaded yet; earlier pages are read until it is found. */
+	const soughtAnchor = useRef<{
+		generation: number
+		sessionId: string
+		anchor: ReadingAnchor
+		scrollTop: number
+		reads: number
+	} | null>(null)
+	const [anchorSearches, setAnchorSearches] = useState(0)
 
 	const [palRecords, setPals] = useState<PalView[]>([])
 	const pals = useMemo(
@@ -730,12 +908,14 @@ export function App({
 	const [palsPage, setPalsPage] = useState(false)
 	// The new-project screen is a page over the main area; the view under it is left as it was.
 	const [newProjectOpen, setNewProjectOpen] = useState(false)
+	const [paneHidesChat, setPaneHidesChat] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
 	const [deletingPal, setDeletingPal] = useState<PalView>()
 	// The in-app folder consent. `broad` is main's one-time proof for a drive, home or system folder.
 	const [folderAccess, setFolderAccess] = useState<{
 		projectId: string
+		box?: PickedBox
 		broad?: NonNullable<ProjectView['broadFolder']>
 		risky?: NonNullable<ProjectView['riskySettings']>
 		/** A picked folder that is not in the app yet; only a confirmed trust adds it. */
@@ -745,7 +925,10 @@ export function App({
 	}>()
 	// The navigation whose folder chooser is open; its busy state starts when a folder comes back.
 	const folderChoosing = useRef<number | undefined>(undefined)
-	const [removingConversation, setRemovingConversation] = useState<ConversationView>()
+	const [removingConversation, setRemovingConversation] = useState<{
+		view: ConversationView
+		running: boolean
+	}>()
 	const [movingConversations, setMovingConversations] = useState<{
 		rows: ConversationView[]
 		trigger: HTMLElement | null
@@ -767,6 +950,8 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	const [renamingProject, setRenamingProject] = useState<ProjectView>()
+	// The threads the open "Remove project" or "Archive chats" question would stop.
+	const [threadsToStop, setThreadsToStop] = useState<{ projectId: string; working: number }>()
 	// The project row's pins (by folder) and the "Archive chats" question that is open.
 	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
 	const [archivingChats, setArchivingChats] = useState<{
@@ -776,6 +961,8 @@ export function App({
 	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
 	const projectRenameTrigger = useRef<HTMLElement | null>(null)
+	/** What the New project form asked for while its folder waits for the trust answer. */
+	const newProjectWaiting = useRef<{ token: string; input: NewProjectInput }>(undefined)
 	const removalTrigger = useRef<HTMLElement | null>(null)
 	const [communicationOwner, setCommunicationOwner] = useState<{
 		palId: string
@@ -875,8 +1062,16 @@ export function App({
 		const tabbed = startAtHome
 			? undefined
 			: sidebarStart?.tabs.find((view) => view.id === group.activeTabId)?.projectId
-		return listed.find((item) => item.id === tabbed)?.id ?? listed[0]?.id ?? ''
+		return (
+			listed.find((item) => item.id === tabbed)?.id ??
+			homePlace(listed, { remembered: viewState.getItem(HOME_PLACE_KEY) })
+		)
 	})
+	// The place whose box stands on the new conversation: the app's own choice, or one picked in the
+	// box's bar. A project the person opened from its row is not one: it has its own screens.
+	const boxPlace = useRef<string | undefined>(
+		startAtHome || !group.activeTabId ? projectId : undefined,
+	)
 	const [initialExpanded] = useState(() => {
 		const listed = new Set((sidebarStart?.projects ?? []).map((item) => item.id))
 		return [...new Set([...(sidebarStart?.snapshot?.expandedProjects ?? []), projectId])].filter(
@@ -886,6 +1081,8 @@ export function App({
 	const [conversationRecords, setConversations] = useState<ConversationView[]>([])
 	// When each conversation was last worked in here. The sidebar orders by it, so the one in use leads.
 	const [localActivity, setLocalActivity] = useState<LocalActivity>({})
+	// The missing-server line the person dismissed: one conversation's one outage.
+	const [dismissedServers, setDismissedServers] = useState('')
 	const activityRunning = useRef(new Map<string, boolean>())
 	// Saved views of the launch tabs. They are never listed: a row is actionable only once its
 	// folder is connected. They tell the restore which folder a tab belongs to before the
@@ -910,7 +1107,13 @@ export function App({
 		setSideChat((current) => (current?.sessionId === sessionId ? current : undefined))
 	}, [sessionId])
 	const [agentEngine, setAgentEngine] = useState('')
-	const [agentPane, setAgentPane] = useState<{ owner: string; child: string; label: string }>()
+	const [agentPane, setAgentPane] = useState<{
+		owner: string
+		child: string
+		label: string
+		/** The thread's name when the pane shows a thread of the project: it is followed by it. */
+		thread?: string
+	}>()
 	useEffect(() => {
 		if (!sessionId || !api.agentSupport) return
 		let current = true
@@ -950,11 +1153,6 @@ export function App({
 		[api, agentPane],
 	)
 
-	useEffect(() => {
-		if (projectId) return
-		const first = projects.find((item) => !item.palId)
-		if (first) setProjectId(first.id)
-	}, [projects, projectId])
 	const [, setOpenTabIds] = useState<string[]>([])
 	const [loading, setLoading] = useState(false)
 	const [, setTabsRestored] = useState(false)
@@ -962,6 +1160,7 @@ export function App({
 	// The project whose last Try again ended in the same failed state.
 	const [stillFailingId, setStillFailingId] = useState('')
 	const [tabRestoreAttempt, setTabRestoreAttempt] = useState(0)
+	const [restoreAsked, setRestoreAsked] = useState(0)
 	const restoreNavigation = useRef(-1)
 	// The tab whose restore a deliberate navigation retired before it ran: when that navigation ends, the
 	// restore must not wake up and pull the screen back to that tab (a slow start shows this: a project
@@ -1006,46 +1205,75 @@ export function App({
 		'spaces' | 'customize' | 'scheduled' | 'projects' | null
 	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
-		entries: (
-			| { view: 'conversation'; projectId: string; sessionId: string }
-			| { view: 'scheduled' }
-		)[]
+		entries: HistoryPlace[]
 		index: number
 	}>({ entries: [], index: -1 })
 	const historyReplay = useRef<string | null>(null)
+	// The tab that was in front when Back returned to a home; it stays in the strip, not open.
+	const [heldTab, setHeldTab] = useState<string>()
+	useEffect(() => {
+		if (sessionId) setHeldTab(undefined)
+	}, [sessionId])
+	/** The pane shows its home over its tabs, from the home-screen start or from Back. */
+	const homeOverTabs = paneAtHome({
+		launch: startAtHome,
+		held: heldTab,
+		activeTabId: group.activeTabId,
+		sessionId,
+	})
+	// The home-screen start brings no saved tab back, also once a new conversation is shown.
+	const restoresNoTab = startAtHome || homeOverTabs
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
-	const historyProjectId = scheduledVisible ? '' : projectId
-	const historySessionId = scheduledVisible ? '' : sessionId
+	const shownPlace = historyPlace({
+		scheduled: scheduledVisible,
+		projectId,
+		sessionId,
+		chatProject: Boolean(projects.find((item) => item.id === projectId)?.isChat),
+		settled: projectsLoaded && !restoringTabs,
+	})
+	const placeKind = shownPlace?.view
+	const historyProjectId = shownPlace?.view === 'conversation' ? shownPlace.projectId : ''
+	const historySessionId = shownPlace?.view === 'conversation' ? shownPlace.sessionId : ''
 	useEffect(() => {
-		if (!scheduledVisible && !historyProjectId) return
-		const key = scheduledVisible ? 'scheduled' : `${historyProjectId}/${historySessionId}`
+		if (!placeKind) return
+		const key = placeKind === 'scheduled' ? 'scheduled' : `${historyProjectId}/${historySessionId}`
 		const replay = historyReplay.current === key
 		historyReplay.current = null
 		setNavigationHistory((previous) => {
 			const current = previous.entries[previous.index]
 			if (replay) return previous
 			if (
-				scheduledVisible
+				placeKind === 'scheduled'
 					? current?.view === 'scheduled'
 					: current?.view === 'conversation' &&
 						current.projectId === historyProjectId &&
 						current.sessionId === historySessionId
 			)
 				return previous
-			const entry = scheduledVisible
-				? { view: 'scheduled' as const }
-				: {
-						view: 'conversation' as const,
-						projectId: historyProjectId,
-						sessionId: historySessionId,
-					}
+			const entry: HistoryPlace =
+				placeKind === 'scheduled'
+					? { view: 'scheduled' }
+					: {
+							view: 'conversation',
+							projectId: historyProjectId,
+							sessionId: historySessionId,
+						}
 			const entries = [...previous.entries.slice(0, previous.index + 1), entry].slice(-100)
 			return { entries, index: entries.length - 1 }
 		})
-	}, [scheduledVisible, historyProjectId, historySessionId])
+	}, [placeKind, historyProjectId, historySessionId])
 	const [threads, setThreads] = useState<Record<string, ThreadState>>({})
+	// A request that was answered or taken back takes what was written on its card with it.
+	const openRequests = useRef(new Set<string>())
+	useEffect(() => {
+		const open = new Set(
+			Object.values(threads).flatMap((item) => item.permissions.map((request) => request.id)),
+		)
+		for (const id of openRequests.current) if (!open.has(id)) forgetCardDrafts(id)
+		openRequests.current = open
+	}, [threads])
 	// Display provenance is separate from write admission. A closed tab may show
 	// its last loaded history while main refreshes it; it cannot reuse metadata.
 	const loadedHistory = useRef(new Map<string, { projectId: string; connection: number }>())
@@ -1060,6 +1288,14 @@ export function App({
 	const [drafts, setDrafts] = useState<Record<string, string>>({})
 	const draftsRef = useRef<Record<string, string>>({})
 	const draftEditRevisions = useRef(new Map<string, number>())
+	// A conversation that left this pane may be written in elsewhere: what is stored is read when it
+	// comes back.
+	const draftTabs = useRef(group.tabs)
+	useEffect(() => {
+		const departed = draftTabs.current.filter((id) => !group.tabs.includes(id))
+		for (const id of departed) delete draftsRef.current[id]
+		draftTabs.current = group.tabs
+	}, [group.tabs])
 	const draftAdmissions = useRef(
 		new Map<
 			string,
@@ -1093,18 +1329,7 @@ export function App({
 		selected: null,
 	})
 	const [providerOwner, setProviderOwner] = useState('')
-	// A provider the engine's live answer no longer has: named, so it does not just vanish from the list.
-	const providerDropNotice = providers.dropped?.length
-		? providers.dropped
-				.map((row) =>
-					row.freeRemoved
-						? 'The free models were removed. Connect a model to continue.'
-						: row.reason
-							? `${row.reason}. ${row.label} is not available until you sign in again.`
-							: `${row.label} is not available on this computer right now.`,
-				)
-				.join(' ')
-		: undefined
+	const [homeRead, setHomeRead] = useState<ProviderView>()
 	const providerKey = JSON.stringify([projectId, sessionId])
 	const providerReadOwner = useRef(providerKey)
 	providerReadOwner.current = providerKey
@@ -1118,6 +1343,12 @@ export function App({
 	const [sideOpen, setSideOpen] = useState(false)
 	const [commandOpen, setCommandOpen] = useState(false)
 	const conversationSearch = useConversationSearch(api, commandOpen)
+	/** Find, open over one conversation, and over the archived one being looked at. */
+	const [find, setFind] = useState<FindRequest & { sessionId: string }>()
+	const [previewFind, setPreviewFind] = useState<FindRequest>()
+	/** The conversation whose find bar is open, for the key handler. */
+	const findOpenRef = useRef<string | undefined>(undefined)
+	findOpenRef.current = find?.sessionId
 	const commandTrigger = useRef<HTMLElement | null>(null)
 	const commandRead = useRef(0)
 	const [commandListing, setCommandListing] = useState({
@@ -1259,6 +1490,8 @@ export function App({
 	// The panes beside the conversation are showing. What they hold is the layout below; this flag is
 	// what a conversation switch or a new conversation clears, so a pane is never carried across.
 	const [jobsOpen, setJobsOpen] = useState(false)
+	const jobsOpenRef = useRef(jobsOpen)
+	jobsOpenRef.current = jobsOpen
 	// Which panes are open, where, and how big, remembered per conversation group.
 	const [paneLayout, setPaneLayout] = useState<PaneLayout>(() =>
 		readLayout(viewState, group.id, readSessionPanelOpen(viewState)),
@@ -1285,7 +1518,7 @@ export function App({
 	// Tied to its conversation, so a switch never shows another conversation's file for a frame.
 	const [changesFocusState, setChangesFocusState] = useState<{
 		sessionId: string
-		focus: { path?: string; turn: number }
+		focus: { path?: string; turn?: number }
 	}>()
 	const changesFocus =
 		changesFocusState?.sessionId === sessionId ? changesFocusState.focus : undefined
@@ -1295,6 +1528,8 @@ export function App({
 		[sessionId],
 	)
 	const clearChangesFocus = useCallback(() => setChangesFocusState(undefined), [])
+	// Opening from a count shows what was counted: this conversation's edits.
+	const showConversationChanges = () => setChangesFocusState({ sessionId, focus: {} })
 	// The drawer opens from the details popover, so closing it returns focus to the popover's icon.
 	const [limitsView, setLimitsViewState] = useState<LimitsNotification | undefined>(() =>
 		readStoredLimits(viewState, Date.now()),
@@ -1308,7 +1543,11 @@ export function App({
 		if (limitsView) writeStoredLimits(viewState, limitsView)
 	}, [limitsView])
 	// The conversation and files the dialog was opened for: what it shows does not move under the person.
-	const [commitFor, setCommitFor] = useState<{ sessionId: string; paths: string[] }>()
+	const [commitFor, setCommitFor] = useState<{
+		sessionId: string
+		paths: string[]
+		staged?: true
+	}>()
 	const commitTrigger = useRef<HTMLElement | null>(null)
 	const [budgets, setBudgets] = useState(() => readBudgets(viewState))
 	const sessionPanelOpen = paneLayout.sessionWanted
@@ -1331,7 +1570,10 @@ export function App({
 		before: ForkPrompt
 		both: boolean
 	}>()
+	// The conversations whose last message is back in the box, to be replaced by what is sent next.
+	const [editing, setEditing] = useState<Record<string, EditingMessage>>({})
 	const [restoreSupport, setRestoreSupport] = useState<{
+		replace?: boolean
 		owner: string
 		redo: boolean
 		rewind: boolean
@@ -1356,6 +1598,22 @@ export function App({
 	const closeDetails = useCallback(() => {
 		setJobsOpen(false)
 	}, [])
+	// A click on a notice shows the conversation: a pane that covers it steps back.
+	useEffect(() => {
+		if (!revealConversation || revealConversation !== sessionId || loading) return
+		// A maximised pane only steps back. The request is kept until the layout that follows is drawn,
+		// which may still cover the conversation.
+		if (paneLayout.maximised) {
+			updatePaneLayout((value) => setMaximised(value, undefined))
+			return
+		}
+		setRevealConversation(null)
+		// Read from the grid as drawn: `paneHidesChat` is a render behind it. A thread or a pane that
+		// has the whole width closes.
+		const drawn = paneRoot.current?.dataset
+		if (drawn?.sessionFill !== undefined) setAgentPane(undefined)
+		if (drawn?.paneMode === 'overlay') closeDetails()
+	}, [revealConversation, sessionId, loading, paneLayout.maximised, updatePaneLayout, closeDetails])
 	// A pane's close hands the keyboard back to the button that opened it.
 	const focusPaneButton = useCallback((kind: PaneKind) => {
 		requestAnimationFrame(() =>
@@ -1377,6 +1635,11 @@ export function App({
 	// What detection of a signed-out engine reads: the cleaned original, since its sentence is the clue.
 	const rawError = errorDetails && errorDetails.text === error ? errorDetails.details : error
 	const showError = useCallback((failure: unknown, context?: string) => {
+		// The line above the box already says why: no error card over the conversation for it.
+		if (failure instanceof ModelUnavailableRefusal) {
+			notify(failure.message, { tone: 'warning' })
+			return
+		}
 		const plain = plainError(failure, context)
 		setError(plain.text)
 		setErrorDetails(plain.details ? { text: plain.text, details: plain.details } : undefined)
@@ -1384,10 +1647,35 @@ export function App({
 	// The conversation whose "Continue without this reply" failed, so the card also offers a copy.
 	const [sending, setSending] = useState<Record<string, boolean>>({})
 	const sendingRef = useRef(new Set<string>())
+	// Messages drawn at Enter and not yet shown by their conversation. The ref is read by steps that
+	// run between renders.
+	const [outgoing, setOutgoing] = useState<readonly OutgoingMessage[]>([])
+	const outgoingRef = useRef(outgoing)
+	const changeOutgoing = useCallback(
+		(change: (all: readonly OutgoingMessage[]) => readonly OutgoingMessage[]) => {
+			outgoingRef.current = change(outgoingRef.current)
+			setOutgoing(outgoingRef.current)
+		},
+		[],
+	)
+	const dropOutgoing = useCallback(
+		(id: string) => changeOutgoing((all) => all.filter((item) => item.id !== id)),
+		[changeOutgoing],
+	)
+	// Sends the person stopped. Kept by id, apart from the drawn messages, which go once given back.
+	const stoppedSends = useRef(new Set<string>())
+	/** How often each conversation was stopped, for a message still on its way behind a reply. */
+	const stopCounts = useRef(new Map<string, number>())
+	// Stopped before there was a conversation to keep them in; kept once there is one.
+	const unkeptSends = useRef(new Set<string>())
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
+	// What a chosen menu or tray row does here; filled in once the actions exist.
+	const runMenuCommandRef = useRef<(command: MenuCommand) => void>(() => undefined)
 	const toldRunNotices = useRef(new Set<string>())
+	// The runs a notice was shown for, by conversation: their task and folder.
+	const runNoticeSessions = useRef(new Map<string, { name: string; folder?: string }>())
 	const transcript = useRef<HTMLDivElement>(null)
 	const follow = useRef(true)
 	// Where the reader stopped is kept with the rest of the conversation's view, so a restart
@@ -1404,6 +1692,16 @@ export function App({
 	const project = projects.find((item) => item.id === projectId)
 	// A folder that failed to open gets its own stage, which already carries the error text.
 	const stage = project ? projectStage(project) : undefined
+	/** No conversation is in front and nothing is made for one: the box has no project behind it. */
+	const standIn = !project && !sessionId
+	/** The pane shows a new conversation with no tab selected. */
+	const atHome = !sessionId && !project?.palId
+	/** It stands where the app put it, so the box stays also while the place is not ready. */
+	const homeShown = atHome && (standIn || boxPlace.current === projectId)
+	/** No engine of the place can answer for the box's models, so the background host does. */
+	const homeHosted =
+		homeShown &&
+		(!project || project.status === 'error' || (project.status === 'ready' && !project.trusted))
 	// Terminal tabs share this pane's strip. The conversation side never sees them.
 	const terminalById = new Map((terminalGroup?.tabs ?? []).map((tab) => [tab.id, tab]))
 	const stripTerminals = (terminalGroup?.order ?? []).flatMap((id) => {
@@ -1412,6 +1710,8 @@ export function App({
 	})
 	const activeTerminal =
 		!startAtHome && terminalGroup?.activeId ? terminalById.get(terminalGroup.activeId) : undefined
+	// A home shown over the tabs has no conversation in front, for the strip and for the keys.
+	const activeConversationTab = homeOverTabs ? '' : group.activeTabId || sessionId
 	const terminalBridge = terminalApi(window.namzu)
 	const terminalReady = Boolean(
 		terminalBridge &&
@@ -1431,7 +1731,7 @@ export function App({
 	)
 	const restoreHold =
 		restoreDecision({
-			startupHome: startAtHome,
+			startupHome: restoresNoTab,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
 			failed: Boolean(error),
@@ -1441,12 +1741,7 @@ export function App({
 	const conversation = conversations.find((item) => item.id === sessionId)
 	// The Overview of a project: with the setting on it gets the Threads and Context panel.
 	const overviewOn = useOverviewOn()
-	const chatProject = projects.find((item) => item.id === conversation?.projectId)
 	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
-	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
-		tab: 'threads',
-		nonce: 0,
-	})
 	const overviews = useMemo(
 		() =>
 			conversations
@@ -1458,17 +1753,87 @@ export function App({
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
 	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
 	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
-	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
-		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		if (!overviewHere || !sessionId) return
 		const workspace = document.querySelector('.workspace')?.clientWidth
-		if (!overviewPanelFits(workspace || window.innerWidth)) return
-		panelShownFor.current.add(sessionId)
-		setSessionPanelOpen(true)
-	}, [overviewHere, sessionId, setSessionPanelOpen])
+		const fits = overviewPanelFits(workspace || window.innerWidth)
+		if (overviewPanelStep(viewState, { sessionId, open: sessionPanelOpen, fits }))
+			setSessionPanelOpen(true)
+	}, [overviewHere, sessionId, sessionPanelOpen, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
+	const earlier = useEarlierMessages({
+		api,
+		sessionId,
+		thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setThreads((all) => {
+				const current = all[id]
+				if (!current) return all
+				return {
+					...all,
+					[id]: {
+						...current,
+						messages: current.messages.map((message) =>
+							message.messageId === messageId && message.clipped
+								? withWholeText(message, whole)
+								: message,
+						),
+					},
+				}
+			}),
+	})
+	const previewEarlier = useEarlierMessages({
+		api,
+		sessionId: archivedPreview?.view.id ?? '',
+		thread: archivedPreview?.thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setArchivedPreview((value) =>
+				value?.view.id === id
+					? {
+							...value,
+							thread: {
+								...value.thread,
+								messages: value.thread.messages.map((message) =>
+									message.messageId === messageId && message.clipped
+										? withWholeText(message, whole)
+										: message,
+								),
+							},
+						}
+					: value,
+			),
+	})
+	/** Reading back or jumping to a match: the view no longer follows the newest message. */
+	const stopFollowing = useCallback(() => {
+		follow.current = false
+	}, [])
+	useEffect(() => {
+		setFind((value) => (value && value.sessionId !== sessionId ? undefined : value))
+	}, [sessionId])
+	// A search result opens at its words in the pane that shows the conversation.
+	useEffect(() => {
+		if (!sessionId) return
+		const seek = () => {
+			const query = takeFind(sessionId)
+			if (query)
+				setFind((value) => ({
+					query,
+					seek: true,
+					request: (value?.request ?? 0) + 1,
+					sessionId,
+				}))
+		}
+		seek()
+		return onFindAsked(seek)
+	}, [sessionId])
+	useEffect(() => {
+		if (!archivedPreview) setPreviewFind(undefined)
+	}, [archivedPreview])
+	const previewBody = useRef<HTMLDivElement>(null)
 	const backgroundDelegation = Object.values(thread.tools)
 		.filter(
 			(tool) =>
@@ -1530,6 +1895,47 @@ export function App({
 				onOpenSettings={() => openSettingsRef.current('models')}
 			/>
 		)
+	// The scheduler writes to a waiting run's conversation from outside: read it again when it moves.
+	// A read that fails leaves what is on screen; the dock or the next opening reads it again.
+	const rereadScheduled = async (id: string, waiting: boolean) => {
+		if (!api.rereadScheduledConversation || !projectId) return
+		const history = await api.rereadScheduledConversation(projectId, id, waiting)
+		if (!history) return
+		setThreads((all) => ({
+			...all,
+			[id]: {
+				...emptyThread(),
+				...history.thread,
+				messages: history.messages,
+				partial: history.partial,
+				revision: Math.max(history.thread?.revision ?? 0, all[id]?.revision ?? 0),
+			},
+		}))
+	}
+	// What scheduled tasks made in this conversation reported back: rows in the transcript only.
+	const postedResults = useScheduledResults(api, sessionId, thread.running)
+	const scheduledRows = useMemo(() => resultRows(postedResults?.results ?? []), [postedResults])
+	const openResultRun = async (result: ScheduleResultAnswer) => {
+		if (!api.openScheduledRun || !result.sessionId) return
+		const unopened = (opening?: ScheduledRunOpening) =>
+			notify((opening && runOpeningNotice(opening)) || 'That run’s conversation did not open.', {
+				tone: 'warning',
+			})
+		try {
+			const opening = await api.openScheduledRun(result.sessionId, result.folder)
+			if (opening.kind !== 'opened') return void unopened(opening)
+			if (opening.restored) notify(RUN_RESTORED)
+			updateProject(opening.project)
+			setRailSection(null)
+			await openConversation(opening.conversation)
+		} catch {
+			unopened()
+		}
+	}
+	const scheduledDock =
+		api.scheduleAsk && sessionId ? (
+			<ScheduledRunDock key={sessionId} api={api} sessionId={sessionId} onMoved={rereadScheduled} />
+		) : null
 	const subagentChip =
 		workingNow.length > 0 ? (
 			<SubagentChip
@@ -1699,6 +2105,8 @@ export function App({
 			api.listProjectDirectory,
 	)
 	const filesEnabled = projectFilesEnabled || conversationFiles
+	// What the Files calls, the editor's drafts and their guard name the files by.
+	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
 	const [panelTabsState, setPanelTabsState] = useState<{
 		sessionId: string
 		tabs: PanelTabsState
@@ -1761,19 +2169,46 @@ export function App({
 			current = false
 		}
 	}, [sessionId, thread.running, historyPending, outputsEnabled])
+	const made = madeFiles?.sessionId === sessionId ? madeFiles.files : undefined
+	// Keyed on what names a file, so a streamed word does not rebuild the list or redraw the replies.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: outputFiles reads only these parts of the thread.
 	const outputs = useMemo(
-		() =>
-			outputsEnabled
-				? outputFiles(
-						thread,
-						madeFiles?.sessionId === sessionId ? madeFiles.files : [],
-						project?.path,
-					)
-				: [],
-		[outputsEnabled, thread, madeFiles, sessionId, project?.path],
+		() => (outputsEnabled ? outputFiles(thread, made, project?.path, conversationFiles) : []),
+		[
+			outputsEnabled,
+			thread.timeline,
+			thread.tools,
+			thread.turns,
+			thread.undo,
+			made,
+			project?.path,
+			conversationFiles,
+		],
 	)
+	const keyOfOutput = useCallback(
+		(path: string) => outputKey(path, project?.path, conversationFiles),
+		[project?.path, conversationFiles],
+	)
+	// The replies on a loaded earlier page have cards too, so theirs count the pages' files.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: as above; `outputs` stands for the thread's own.
+	const replyOutputs = useMemo(() => {
+		const all = joinedWork(earlier.pages, thread)
+		const numbers = new Map(
+			Object.entries(all.turns).flatMap(([turn, state]) =>
+				state.turnId ? [[state.turnId, Number(turn)] as const] : [],
+			),
+		)
+		return {
+			outputs:
+				outputsEnabled && earlier.pages.length
+					? outputFiles({ ...all, undo: thread.undo }, made, project?.path, conversationFiles)
+					: outputs,
+			turnAt: (turnId: string) => numbers.get(turnId),
+		}
+	}, [earlier.pages, outputs, thread.turns])
 	// The conversation's browser pages; a page a turn writes is opened in them by the effect below.
-	const browserPane = useBrowserPane(api, sessionId)
+	const showTabRef = useRef<(tabId: string) => void>(() => undefined)
+	const browserPane = useBrowserPane(api, sessionId, (tabId) => showTabRef.current(tabId))
 	const browserActRef = useRef(browserPane?.act)
 	browserActRef.current = browserPane?.act
 	// The first time Namzu opens a tab of its own in a conversation, the Browser pane shows (as the Files
@@ -1833,7 +2268,7 @@ export function App({
 		const act = browserActRef.current
 		if (!act) return
 		act({ kind: 'open', path })
-		openPaneRef.current('browser')
+		showAskedRef.current('browser')
 	}, [])
 	const canOpenFileInBrowser = !!browserPane
 	const saveFileCopy = useCallback(
@@ -1845,7 +2280,6 @@ export function App({
 		},
 		[api, sessionId, announce],
 	)
-	const madeOutputs = useMemo(() => outputs.filter((file) => file.made), [outputs])
 	// Files this conversation wrote or shared that are not in its own folder, for the Files pane.
 	const elsewhereOutputs = useMemo(
 		() => (conversationFiles ? outputs.filter((file) => !splitScratchPath(file.path)) : []),
@@ -1866,21 +2300,27 @@ export function App({
 				)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
-				openPaneRef.current('files')
+				showAskedRef.current('files')
 			}
-			guardFile(projectIdForEdits, inside === activePath ? undefined : activePath, open)
+			guardFile(filesProjectId, inside === activePath ? undefined : activePath, open)
 		},
-		[updatePanelTabs, project?.path, guardFile, projectIdForEdits, activePath, conversationFiles],
+		[updatePanelTabs, project?.path, guardFile, filesProjectId, activePath, conversationFiles],
 	)
-	// A page or a picture opens in the Browser pane; a document or code opens in Files.
-	const openOutput = useCallback(
-		(file: OutputFile) => {
-			if (outputOpensInBrowser(file) && browserActRef.current) {
-				openFileInBrowser(file.path)
-			} else openOutputBeside(file.path)
-		},
-		[openFileInBrowser, openOutputBeside],
-	)
+	// The Browser pane loads local files from the project's folder only.
+	const browserShows = (file: OutputFile) =>
+		outputOpensInBrowser(file) &&
+		Boolean(browserActRef.current) &&
+		!conversationFiles &&
+		!isAbsoluteOutputPath(keyOfOutput(file.path))
+	// A page or a picture opens in the Browser pane; a document, code or a file elsewhere in Files.
+	const openOutput = (file: OutputFile) => {
+		if (browserShows(file)) openFileInBrowser(file.path)
+		else openOutputBeside(file.path)
+	}
+	// Read through a ref, so that opening one file does not redraw every reply's cards.
+	const openOutputBesideRef = useRef(openOutputBeside)
+	openOutputBesideRef.current = openOutputBeside
+	const openFromReply = useCallback((path: string) => openOutputBesideRef.current(path), [])
 	const outputCardsValue = useMemo<OutputCardsContextValue | undefined>(
 		() =>
 			outputsEnabled && sessionId
@@ -1888,62 +2328,125 @@ export function App({
 						api,
 						sessionId,
 						projectPath: project?.path,
-						made: madeOutputs,
-						onOpen: openOutputBeside,
+						outputs: replyOutputs.outputs,
+						turnAt: replyOutputs.turnAt,
+						keyOf: keyOfOutput,
+						onOpen: openFromReply,
 						onNotice: announce,
 					}
 				: undefined,
-		[outputsEnabled, api, sessionId, project?.path, madeOutputs, openOutputBeside, announce],
+		[
+			outputsEnabled,
+			api,
+			sessionId,
+			project?.path,
+			replyOutputs,
+			keyOfOutput,
+			openFromReply,
+			announce,
+		],
 	)
-	// The versions of each output already known, so only a write made after this is news.
-	const outputsSeen = useRef(new Map<string, Map<string, number>>())
-	// Opens a pane for the kind of file a turn wrote: a page in the Browser, a document in Files.
+	// What the conversation on screen has had a chance to open; another one starts afresh, but what
+	// opened in it before stays opened.
+	const openWatch = useRef<{ sessionId: string; watch: OpenWatch }>(undefined)
+	const openedByItself = useRef(new Map<string, ReadonlySet<string>>())
+	// A pane the person closed during a turn is not answered with another opening.
+	const closedPaneInTurn = useRef(false)
 	const openPaneRef = useRef<(kind: GridKind) => void>(() => undefined)
-	// A document a turn wrote opens as a tab of the Files pane (the ref was declared but never pointed at it).
-	const openChangedFileRef = useRef<(path: string) => void>(() => undefined)
-	openChangedFileRef.current = openOutputBeside
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only a change to the outputs or a turn starting or ending decides.
+	const showAskedRef = useRef<(kind: GridKind) => void>(() => undefined)
+	// True when the file did open.
+	const openUnaskedRef = useRef<(file: OutputFile) => boolean>(() => false)
 	useEffect(() => {
 		if (!sessionId || historyPending) return
-		const seen = outputsSeen.current.get(sessionId) ?? new Map<string, number>()
-		outputsSeen.current.set(sessionId, seen)
-		const news = thread.running && autoOpenRef.current ? outputToOpen(outputs, seen) : undefined
-		for (const file of outputs) seen.set(file.path, file.version)
-		if (!news) return
-		if (opensInBrowser(news.kind)) {
-			openFileInBrowser(news.path)
-		} else openChangedFileRef.current(news.path)
-	}, [sessionId, outputs, thread.running, historyPending, openFileInBrowser])
+		const held =
+			openWatch.current?.sessionId === sessionId
+				? openWatch.current.watch
+				: watchOutputs(outputs, openedByItself.current.get(sessionId))
+		if (thread.running && !held.running) closedPaneInTurn.current = false
+		const next = outputToOpen(held, outputs, thread.running)
+		let watch = next.watch
+		if (next.open && autoOpenRef.current && openUnaskedRef.current(next.open))
+			watch = markOpened(watch, next.open.path)
+		openWatch.current = { sessionId, watch }
+		openedByItself.current.set(sessionId, watch.opened)
+	}, [sessionId, outputs, thread.running, historyPending])
 	/** Opens a pane (the panes are showing from here on) where the layout puts it. */
 	const openPane = useCallback(
-		(kind: GridKind) => {
+		(kind: GridKind, restore = false) => {
+			const showing = restore || jobsOpenRef.current
+			jobsOpenRef.current = true
 			setJobsOpen(true)
 			const height = paneRoot.current?.clientHeight ?? window.innerHeight
-			updatePaneLayout((value) => placePane(value, kind, height))
+			updatePaneLayout((value) => showPane(value, kind, height, showing))
 		},
 		[updatePaneLayout],
 	)
 	openPaneRef.current = openPane
+	// What the person asks to see is seen: in front where one pane lies over everything, and with the
+	// Session pane closed where it leaves the columns no room.
+	showAskedRef.current = (kind) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? 0
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = showPane(paneLayout, kind, height, jobsOpenRef.current)
+		openPane(kind)
+		if (host?.dataset.paneMode === 'overlay') setOverlayPane(kind)
+		if (room > 0 && next.sessionWanted && fitPanes(next, room, height).yielded)
+			setSessionPanelOpen(false)
+	}
+	// A file opens by itself only beside the conversation, and never over what the person is doing.
+	openUnaskedRef.current = (file) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? window.innerWidth
+		if (columnCapacity(room) === 0 || closedPaneInTurn.current) return false
+		const kind = browserShows(file) ? 'browser' : 'files'
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = showPane(paneLayout, kind, height, jobsOpenRef.current)
+		// Where the Session pane leaves no room for it, nothing is closed to show it.
+		if (next.sessionWanted && fitPanes(next, room, height).yielded) return false
+		if (cursorHeldInPane(document.activeElement, false, openKinds(next), kind)) return false
+		// Opening another file over an unsaved one would ask the person what to do with it.
+		if (
+			kind === 'files' &&
+			filesProjectId &&
+			activePath &&
+			fileEdits.drafts.has(fileDraftKey(filesProjectId, activePath))
+		)
+			return false
+		openOutput(file)
+		return true
+	}
+	// A tab the agent asks the person to see is put in front, beside the conversation or, in a window
+	// too narrow for that, over it. A closed pane opens again. Nothing takes the keyboard.
+	showTabRef.current = (tabId) => {
+		const host = paneRoot.current
+		const room = host?.clientWidth ?? window.innerWidth
+		const overlaid = host?.dataset.paneMode === 'overlay' || columnCapacity(room) === 0
+		const height = host?.clientHeight ?? window.innerHeight
+		const next = showPane(paneLayout, 'browser', height, jobsOpenRef.current)
+		if (cursorHeldInPane(document.activeElement, overlaid, openKinds(next))) return
+		browserActRef.current?.({ kind: 'present', tabId })
+		openPane('browser')
+		setOverlayPane('browser')
+		if (room > 0 && paneLayout.sessionWanted && fitPanes(next, room, height).yielded)
+			setSessionPanelOpen(false)
+	}
 	const [referenceJump, setReferenceJump] = useState<ReferenceJump & { owner?: string }>()
 	const referenceJumpSequence = useRef(0)
 	/** Opens one file in the Files pane, as a tab. */
 	const openProjectFile = useCallback(
 		(path: string, line?: number, reference?: LineReference) => {
-			guardFile(
-				projectIdForEdits,
-				reference || path !== activePath ? activePath : undefined,
-				() => {
-					setReferenceJump(
-						reference
-							? { reference, owner: sessionId, sequence: ++referenceJumpSequence.current }
-							: undefined,
-					)
-					updatePanelTabs((state) => openFileTab(state, path, line))
-					openPane('files')
-				},
-			)
+			guardFile(filesProjectId, reference || path !== activePath ? activePath : undefined, () => {
+				setReferenceJump(
+					reference
+						? { reference, owner: sessionId, sequence: ++referenceJumpSequence.current }
+						: undefined,
+				)
+				updatePanelTabs((state) => openFileTab(state, path, line))
+				showAskedRef.current('files')
+			})
 		},
-		[updatePanelTabs, openPane, guardFile, projectIdForEdits, activePath, sessionId],
+		[updatePanelTabs, guardFile, filesProjectId, activePath, sessionId],
 	)
 	// Opens the Session pane: its list holds what the work in this conversation is doing.
 	const openSessionPane = useCallback(() => setSessionPanelOpen(true), [setSessionPanelOpen])
@@ -1957,10 +2460,12 @@ export function App({
 	)
 	// A link in a reply opens like the file chip: an absolute path is a file the conversation made.
 	const openLinkedFile = useCallback(
-		(path: string, line?: number, system?: boolean) => {
+		(path: string, line?: number, system?: boolean, root?: string) => {
 			const absolute = isAbsoluteOutputPath(tidyOutputPath(path, 'posix'))
 			if (system) {
-				const whole = absolute ? path : `${project?.path ?? ''}/${path}`
+				// A conversation with no project has a folder of its own, which the host names.
+				const folder = (conversationFiles ? root : project?.path) ?? ''
+				const whole = absolute ? path : pathOnComputer(folder, path)
 				if (sessionId)
 					api.openSessionOutput?.(sessionId, whole, 'system').catch((failure: unknown) => {
 						announce(plainErrorText(failure, 'open the file'))
@@ -1970,7 +2475,14 @@ export function App({
 			if (absolute) openOutputBeside(path)
 			else openProjectFile(path, line)
 		},
-		[api, sessionId, project?.path, announce, openOutputBeside, openProjectFile],
+		[api, sessionId, project?.path, conversationFiles, announce, openOutputBeside, openProjectFile],
+	)
+	const openLinkedRef = useRef(openLinkedFile)
+	openLinkedRef.current = openLinkedFile
+	const openFromLink = useCallback(
+		(path: string, line?: number, system?: boolean, root?: string) =>
+			openLinkedRef.current(path, line, system, root),
+		[],
 	)
 	const editors = useEditors(api, filesEnabled)
 	const linkCache = useMemo(
@@ -1980,8 +2492,30 @@ export function App({
 			),
 		[api],
 	)
-	// Keyed on the id: any other change to the project must not make every reply look its links up again.
-	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
+	// Read when a file link's menu opens: handing these to the links would look every reply up again.
+	const fileMenu = useRef<(path: string, line?: number, root?: string) => FileLinkAction[]>(
+		() => [],
+	)
+	fileMenu.current = (path, line, root) =>
+		filesProjectId
+			? fileLinkActions(
+					{
+						path,
+						line,
+						absolute: isAbsoluteOutputPath(tidyOutputPath(path, 'posix')),
+						root: conversationFiles ? root : project?.path,
+						projectId: filesProjectId,
+						sessionId,
+						editors,
+					},
+					api,
+					notify,
+				)
+			: []
+	const fileLinkMenu = useCallback(
+		(path: string, line?: number, root?: string) => fileMenu.current(path, line, root),
+		[],
+	)
 	const projectFiles = useMemo(
 		() =>
 			filesEnabled && filesProjectId && api.resolveProjectLinks
@@ -1994,19 +2528,19 @@ export function App({
 								.map((ref) => ({ ref, path: outputLinkPath(ref) }))
 								.filter((item): item is { ref: string; path: string } => !!item.path)
 							if (outside.length === 0 || !sessionId || !api.describeSessionOutputs) return found
-							const rows = await api
-								.describeSessionOutputs(
-									sessionId,
-									outside.map((item) => item.path),
-								)
-								.catch(() => [])
+							const describe = api.describeSessionOutputs
+							const rows = await describeAll(
+								(paths) => describe(sessionId, paths),
+								outside.map((item) => item.path),
+							).catch(() => [])
 							const present = new Set(rows.filter((row) => !row.missing).map((row) => row.path))
 							for (const item of outside)
 								if (present.has(item.path)) found.set(item.ref, { ref: item.ref, path: item.path })
 							return found
 						},
-						open: openLinkedFile,
+						open: openFromLink,
 						openInBrowser: canOpenFileInBrowser ? openFileInBrowser : undefined,
+						actions: fileLinkMenu,
 					}
 				: null,
 		[
@@ -2015,9 +2549,10 @@ export function App({
 			api,
 			linkCache,
 			sessionId,
-			openLinkedFile,
+			openFromLink,
 			canOpenFileInBrowser,
 			openFileInBrowser,
+			fileLinkMenu,
 		],
 	)
 	// The working tree is read through the host, for a trusted, ready project the person opened.
@@ -2035,6 +2570,19 @@ export function App({
 										unlessSlow,
 									)
 							: undefined,
+						index:
+							api.projectIndexChanges && api.projectIndexDiff && api.projectChange
+								? {
+										changes: (scope: ChangeScope) =>
+											api.projectIndexChanges?.(filesProjectId, scope) ?? Promise.resolve(null),
+										diff: (scope: ChangeScope, path: string) =>
+											api.projectIndexDiff?.(filesProjectId, scope, path) ??
+											Promise.reject(new Error('Unavailable.')),
+										change: (request: ChangeRequestView) =>
+											api.projectChange?.(filesProjectId, request) ??
+											Promise.reject(new Error('Unavailable.')),
+									}
+								: undefined,
 					}
 				: undefined,
 		[filesEnabled, filesProjectId, api, project?.isChat],
@@ -2046,6 +2594,8 @@ export function App({
 			pending.sessionId !== sessionId ||
 			pending.generation !== navigation.current ||
 			historyPending ||
+			// The transcript is not drawn yet; the frames below would run out waiting for it.
+			restoreHold ||
 			(historyDisplay?.sessionId === sessionId && historyDisplay.saved) ||
 			workDisclosureView.sessionId !== sessionId
 		)
@@ -2062,7 +2612,15 @@ export function App({
 			if (!node) return
 			node.scrollTop = pending.scrollTop
 			follow.current = pending.follow
-			if (complete) pendingPresentationScroll.current = null
+			const { anchor } = pending
+			const found = !anchor || pending.follow || showReadingAnchor(node, anchor)
+			if (complete) {
+				pendingPresentationScroll.current = null
+				if (anchor && !found) {
+					soughtAnchor.current = { ...pending, anchor, reads: 0 }
+					setAnchorSearches((value) => value + 1)
+				}
+			}
 		}
 		// The transcript can mount a few frames after its history is ready (the page behind it is
 		// still settling); wait for it, up to a second's worth of frames, instead of giving up.
@@ -2084,35 +2642,67 @@ export function App({
 		historyPending,
 		historyDisplay?.sessionId,
 		historyDisplay?.saved,
+		restoreHold,
 		workDisclosureView,
 	])
+	// Reads back one page at a time until the message a reader was on is drawn.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `anchorSearches` starts a search and the page count moves it on.
+	useEffect(() => {
+		const sought = soughtAnchor.current
+		const node = transcript.current
+		if (!sought || !node) return
+		if (sought.sessionId !== sessionId || sought.generation !== navigation.current) {
+			soughtAnchor.current = null
+			return
+		}
+		if (earlier.loading) return
+		if (showReadingAnchor(node, sought.anchor) || earlier.remaining <= 0 || earlier.failed) {
+			soughtAnchor.current = null
+			return
+		}
+		// A message that is gone for good does not read the whole history.
+		if (sought.reads++ >= 40) {
+			soughtAnchor.current = null
+			return
+		}
+		follow.current = false
+		void earlier.load()
+	}, [sessionId, anchorSearches, earlier.pages.length, earlier.loading, earlier.failed])
 	useLayoutEffect(() => {
 		const node = transcript.current
 		if (!node || !sessionId) return
 		const retire = () => {
+			// The reader moved: a saved place no longer says where they want to be.
+			if (soughtAnchor.current?.sessionId === sessionId) soughtAnchor.current = null
 			const pending = pendingPresentationScroll.current
 			if (pending?.sessionId === sessionId && activeSession.current === sessionId)
 				pendingPresentationScroll.current = null
 		}
 		const onKey = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
 			if (
-				!event.defaultPrevented &&
-				!event.altKey &&
-				!event.ctrlKey &&
-				!event.metaKey &&
-				['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)
+				['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) ||
+				(event.target instanceof Element && readsHere(event.target, event.key))
 			)
 				retire()
+		}
+		// A press on the words, or a move to another message, is the reader reading where they are.
+		const onPress = (event: PointerEvent) => {
+			if (event.button === 0 && event.target instanceof Element && readsHere(event.target)) retire()
 		}
 		// A reader action on visible retained history supersedes its old saved offset.
 		// Scroll events alone also come from layout and programmatic restoration.
 		node.addEventListener('wheel', retire, { passive: true })
 		node.addEventListener('touchmove', retire, { passive: true })
 		node.addEventListener('keydown', onKey)
+		node.addEventListener('pointerdown', onPress, { passive: true })
+		node.addEventListener(readingEvent, retire)
 		return () => {
 			node.removeEventListener('wheel', retire)
 			node.removeEventListener('touchmove', retire)
 			node.removeEventListener('keydown', onKey)
+			node.removeEventListener('pointerdown', onPress)
+			node.removeEventListener(readingEvent, retire)
 		}
 	}, [sessionId])
 	useEffect(() => {
@@ -2160,22 +2750,41 @@ export function App({
 		}
 	}, [api, showError])
 	const visibleJobs = jobsSessionId === sessionId ? jobs : []
-	const changes = Object.values(thread.tools).filter(
-		(tool) => tool.status === 'completed' && tool.view.kind === 'diff',
+	// The loaded earlier pages are part of what changed, so they are counted and reviewed too.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only these parts of the thread are read; the rest changes with every streamed word.
+	const work = useMemo(
+		() => joinedWork(earlier.pages, thread),
+		[earlier.pages, thread.tools, thread.timeline, thread.turns, thread.messages],
+	)
+	// Also when a loaded page left edits out: a count is then not the whole.
+	const changesPartial =
+		earlier.remaining > 0 ||
+		Boolean(thread.historyWorkPartial) ||
+		earlier.pages.some((page) => page.historyWorkPartial)
+	const changes = Object.values(work.tools).filter(
+		(tool) => tool.status === 'completed' && receiptOf(tool),
 	).length
+	// A reply put fully back by Undo is off disk, so nothing counts it; a redo brings it back.
+	const undoneKey = Object.entries(thread.undo ?? {})
+		.filter(([, row]) => row.status === 'undone')
+		.map(([turnId]) => turnId)
+		.sort()
+		.join()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the keys stand for the finished edits, what was undone and the pages loaded.
+	const undone = useMemo(
+		() => undoneEdits({ ...work, ...(thread.undo ? { undo: thread.undo } : {}) }),
+		[sessionId, changes, undoneKey, earlier.pages],
+	)
 	// Line totals compare whole files, so they are read only while someone is looking.
 	// Also read for the top bar's changes button, so it follows the count of finished edits (a
 	// finished edit is never revised) and not every streamed update.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in thread.tools.
+	// The same files the Changes pane lists, so the two never disagree.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in work.tools.
 	const totals = useMemo<ChangeTotals>(() => {
 		if (changes === 0) return { added: 0, removed: 0, files: 0, cut: false }
-		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
-			if (receipt) receipts.push(receipt)
-		}
-		return changeTotals(receipts)
-	}, [sessionId, changes])
+		const files = reviewFiles({ tools: work.tools, timeline: work.timeline, undone })
+		return { ...totalsOf(files), files: files.length }
+	}, [sessionId, changes, undone, earlier.pages])
 	const sources = useMemo(
 		() => (sessionPanelOpen && !palConversation ? conversationSources(thread.messages) : []),
 		[sessionPanelOpen, palConversation, thread.messages],
@@ -2183,10 +2792,10 @@ export function App({
 	const providerReady = providerOwner === providerKey
 	// Until the engine has answered, the list kept from the last run is shown, marked as being checked.
 	// Nothing is sent from it: a send waits for `providerReady`, which only the live answer sets.
-	const keptProviders = useMemo<ProviderView | undefined>(
-		() => (seed?.providers ? { ...seed.providers, checking: true } : undefined),
-		[seed],
-	)
+	const keptProviders = useMemo<ProviderView | undefined>(() => {
+		const kept = homeRead ?? seed?.providers
+		return kept ? { ...kept, checking: true } : undefined
+	}, [seed, homeRead])
 	const activeProviders: ProviderView = providerReady
 		? providers
 		: (keptProviders ?? { available: [], selected: null })
@@ -2195,20 +2804,63 @@ export function App({
 		? 'namzu'
 		: (harnessView?.selected ?? conversation?.harness ?? 'namzu')
 	const externalHarness = permissionEngine !== 'namzu'
+	// The person's own commands and skills, for the "/" list; read again each time that list opens.
+	const [ownCommands, setOwnCommands] = useState<{ key: string; value: DesktopCommands }>()
+	const commandsWanted = Boolean(project?.trusted) && !palConversation && !externalHarness
+	const commandsKey = `${project?.id ?? ''}:${sessionId}`
+	const commandsKeyRef = useRef(commandsKey)
+	commandsKeyRef.current = commandsKey
+	const projectIdForCommands = project?.id
+	const loadCommands = useCallback(() => {
+		if (!commandsWanted || !projectIdForCommands || !api.listCommands) return
+		const key = `${projectIdForCommands}:${sessionId}`
+		api.listCommands(projectIdForCommands, sessionId || undefined).then(
+			(value) => {
+				if (commandsKeyRef.current === key) setOwnCommands({ key, value })
+			},
+			// The window's own rows stay; the next opening of the list reads again.
+			() => undefined,
+		)
+	}, [api, commandsWanted, projectIdForCommands, sessionId])
+	useEffect(() => loadCommands(), [loadCommands])
+	const listedCommands =
+		commandsWanted && ownCommands?.key === commandsKey ? ownCommands.value : undefined
 	const sessionWork = externalHarness
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
 	const needsAttention = sessionWork.state === 'known' && sessionWork.needsAttention
-	const pullRequest = usePullRequest(api, !pal && !externalHarness ? project?.id : undefined, {
+	// A chat without a project has no branch of its own to name.
+	const branchProject = !pal && !externalHarness && !project?.isChat ? project?.id : undefined
+	const pullRequest = usePullRequest(api, branchProject, {
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
+	// The conversations a summary was asked for by hand, until it has been answered.
+	const [summarisingByHand, setSummarisingByHand] = useState<readonly string[]>([])
 	const contextPanelSource: ContextPanelSource | undefined =
-		palConversation || !sessionId || !api.contextUsage
+		// Another engine does not report what its conversations hold, so it has no breakdown to open.
+		palConversation || externalHarness || !sessionId || !api.contextUsage
 			? undefined
 			: {
 					ask: (detail) => api.contextUsage?.(sessionId, detail) ?? Promise.resolve(null),
-					compacting: thread.compaction?.state === 'running',
+					compacting:
+						thread.compaction?.state === 'running' || summarisingByHand.includes(sessionId),
+					replying: thread.running || thread.permissions.some((request) => !outlivesTurn(request)),
+					...(listedCommands?.compact && conversation && api.compactConversation
+						? { summarise: () => void act(() => summarise(conversation.id, '')) }
+						: {}),
+					...(api.setAutoCompact
+						? {
+								setAutoCompact: async (provider, model, value) => {
+									try {
+										return (await api.setAutoCompact?.(sessionId, provider, model, value)) ?? null
+									} catch (failure) {
+										notify(plainErrorText(failure, 'change the summary size'), { tone: 'warning' })
+										return null
+									}
+								},
+							}
+						: {}),
 				}
 	const detailsWork: SessionWork = externalHarness
 		? { state: 'unavailable' }
@@ -2228,15 +2880,93 @@ export function App({
 		project && !palConversation && !project.isChat && project.trusted && project.status === 'ready'
 			? project.id
 			: undefined
+	// Where connectors can be read and acted on: a conversation without a project has a workspace too.
+	const connectorProjectId =
+		project && !palConversation && !project.palId && project.trusted && project.status === 'ready'
+			? project.id
+			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
-	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
-	// panel stays where it is; everywhere else a thread opens in the side area as before.
-	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
-	const projectHeader = overviewHere && project?.kind === 'project'
-	// The same chat opens on a written welcome card, always at the top, instead of the empty-screen greeting.
-	const welcomeCard = projectHeader
-	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
+	// The chat shows one request at a time, the oldest, unless the person asked for a thread's own.
+	const [frontRequest, setFrontRequest] = useState<string>()
+	const waitingRequests = useRef(thread.permissions)
+	waitingRequests.current = thread.permissions
+	const shownPermissions = useMemo(() => {
+		const front = thread.permissions.find((permission) => permission.id === frontRequest)
+		return front
+			? [front, ...thread.permissions.filter((permission) => permission !== front)]
+			: thread.permissions
+	}, [thread.permissions, frontRequest])
+	// A thread waits for the person: its request is in this chat, which this brings into view.
+	const answerThread = useCallback((child: string) => {
+		setAgentPane(undefined)
+		setFrontRequest(
+			waitingRequests.current.find((permission) => permission.asker?.sessionId === child)?.id,
+		)
+		// The card is in the chat; bring it into view once the chat is back on screen.
+		requestAnimationFrame(() =>
+			document
+				.querySelector('[data-chat-composer-body][data-approval="true"]')
+				?.scrollIntoView?.({ block: 'center' }),
+		)
+	}, [])
+	// The Start of a suggested thread sends the person's go; what it sends through is read at the press.
+	const startThreadsRef = useRef<ThreadCardActions['start']>(async () => {})
+	// The one thread the person started with a button, until its pane has opened or must not.
+	const [awaitedThread, setAwaitedThread] = useState<{
+		owner: string
+		messageId: string
+		generation: number
+		stops: number
+		panes: string
+	}>()
+	// What is open beside the conversation: after any change to it, nothing opens by itself.
+	const openPanes = [
+		agentPane?.child,
+		sideChat?.key,
+		paneLayout.sessionWanted,
+		detailsOpen,
+		paneLayout.maximised,
+		...openKinds(paneLayout),
+	].join('|')
+	useEffect(() => {
+		setAwaitedThread((request) => (request?.panes === openPanes ? request : undefined))
+	}, [openPanes])
+	useEffect(() => {
+		setAwaitedThread((request) => (request?.owner === sessionId ? request : undefined))
+	}, [sessionId])
+	// In a project chat every thread a request started has its card under it.
+	const cardsProject = project?.id
+	const threadCards = useMemo<ThreadCardActions | null>(
+		() =>
+			overviewHere && cardsProject && sessionId
+				? {
+						api,
+						overviewId: sessionId,
+						projectId: cardsProject,
+						open: (row) =>
+							setAgentPane({
+								owner: sessionId,
+								child: row.id,
+								label: row.title,
+								...(row.name ? { thread: row.name } : {}),
+							}),
+						answer: answerThread,
+						start: (message, one) => startThreadsRef.current(message, one),
+					}
+				: null,
+		[overviewHere, cardsProject, sessionId, api, answerThread],
+	)
+	// A project's chat reads as the project itself in the header: its tile and name.
+	const projectHeader = overviewHere && Boolean(project) && !project?.palId && !project?.isChat
+	// The chat opens on a written welcome card, always at the top. A chat an older Namzu greeted
+	// already begins with that greeting, so no card is stacked over it.
+	const welcomeCard =
+		projectHeader &&
+		!(
+			conversation?.greeted === true &&
+			(historyPending || thread.messages[0]?.role === 'assistant')
+		)
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
@@ -2250,7 +2980,11 @@ export function App({
 	)
 	const sessionPanelActive =
 		sessionPanelOpen && !palConversation && Boolean(sessionId) && !panesNeedSession
-	const mcp = useMcpServers(api, sessionPanelActive ? gitProjectId : undefined)
+	// Read again on the way back from the Plugins page, where a connector may have been switched.
+	const mcp = useMcpServers(
+		api,
+		sessionPanelActive && railSection !== 'customize' ? gitProjectId : undefined,
+	)
 	const sessionServers: SessionServers =
 		!project || project.isChat || externalHarness || !api.mcpServers
 			? { state: 'hidden' }
@@ -2315,6 +3049,8 @@ export function App({
 				usage: thread.usage,
 				servers: sessionServers,
 				totals,
+				changesPartial,
+				changesUndone: undone.size > 0,
 				work: detailsWork,
 			})
 		: undefined
@@ -2351,13 +3087,16 @@ export function App({
 					writeBudgets(viewState, next)
 					return next
 				}),
-			onOpen: () =>
+			onOpen: () => {
 				void limitsRefresher?.refresh()?.then(
 					(view) => {
 						if (view) setLimitsView(view)
 					},
 					() => {},
-				),
+				)
+				// Also when this opening asked for nothing new: an earlier request may still be out.
+				return limitsRefresher?.latest()
+			},
 			// Refresh asks every account again at once (the host still answers a repeat within seconds from
 			// its last reading).
 			onRefresh: async () => {
@@ -2386,21 +3125,19 @@ export function App({
 				: {
 						...usageSettings,
 						onSeeAll: () => openSettingsRef.current('usage'),
-						onDetails: () => setSessionPanelOpen(true),
 					},
-		[palConversation, usageSettings, setSessionPanelOpen],
+		[palConversation, usageSettings],
 	)
 	const commitPaths = useMemo(() => {
 		if (!sessionPanelActive) return []
 		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
+		for (const [id, tool] of Object.entries(work.tools)) {
+			const receipt = !undone.has(id) && tool.status === 'completed' ? receiptOf(tool) : undefined
 			if (receipt) receipts.push(receipt)
 		}
 		return changedPaths(receipts)
-	}, [sessionPanelActive, thread.tools])
+	}, [sessionPanelActive, work.tools, undone])
 	const commitState = commitButtonState({
-		hasChanges: commitPaths.length > 0,
 		trusted: Boolean(project?.trusted),
 		repository: Boolean(git && git.projectId === gitProjectId && git.value),
 		running: thread.running,
@@ -2501,9 +3238,12 @@ export function App({
 		if (wasRunning.current && !turnRunning) setFilesRefresh(refreshAllFiles)
 		wasRunning.current = turnRunning
 	}, [turnRunning])
-	// Read when the popover opens, and again if a turn ends while it is open. The host caches briefly.
+	const gitMoves = useProjectMoves(gitProjectId)
+	// Read when the popover opens, and again if a turn ends or the repository is moved from the app
+	// while it is open. The host caches briefly.
 	useEffect(() => {
 		void turnRunning
+		void gitMoves
 		if (!sessionPanelOpen || !gitProjectId || !api.projectGit) return
 		let current = true
 		void api.projectGit(gitProjectId).then(
@@ -2517,7 +3257,7 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [sessionPanelOpen, gitProjectId, turnRunning, api])
+	}, [sessionPanelOpen, gitProjectId, turnRunning, gitMoves, api])
 	const normalTabs = group.tabs.map(
 		(id): ConversationView =>
 			conversations.find((item) => item.id === id) ??
@@ -2530,7 +3270,18 @@ export function App({
 			},
 	)
 	const composerHistory = useMemo(() => historyEntries(thread.messages), [thread.messages])
-	const draftOwner = sessionId || `project:${projectId}:workspace:${windowId}:${group.id}`
+	/** The box of this pane for a place, while there is no conversation. A chat's has no project. */
+	const paneOwnerOf = (id: string) => {
+		const chat = projects.find((item) => item.id === id)?.isChat
+		return `project:${id && !chat ? id : NO_PROJECT_DRAFT}:workspace:${windowId}:${group.id}`
+	}
+	const paneOwner = paneOwnerOf(projectId)
+	const draftOwner = sessionId || paneOwner
+	/** The conversation with the message on its way in it, for the transcript alone. */
+	const sentThread = useMemo(
+		() => withSent(thread, outgoing, draftOwner),
+		[thread, outgoing, draftOwner],
+	)
 	const draft = drafts[draftOwner] ?? ''
 	const [lineSelection, setLineSelection] = useState<{ id: string; reference: LineReference }>()
 	const selectLine = useCallback((id: string, reference?: LineReference) => {
@@ -2539,16 +3290,48 @@ export function App({
 		)
 	}, [])
 	const openReference = (reference: LineReference) => {
-		if (reference.side) {
+		if (reference.live) {
+			const inProject = relativeToProject(reference.path, project?.path)
+			if (inProject && reference.live === 'file') openProjectFile(inProject)
+		} else if (reference.side) {
 			setReferenceJump({ reference, owner: sessionId, sequence: ++referenceJumpSequence.current })
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
 	}
-	// Main answers a draft only for a project it has registered. A project the window is told about
-	// before main has reached it (the start opens them one at a time) is still `connecting`, and the
-	// pane shows the connecting stage instead of a composer: the draft is read once it has connected,
-	// so a read that cannot succeed yet is never made, and never shown as a failure.
-	const draftReadable = Boolean(project) && project?.status !== 'connecting' && !project?.missing
+	const [reviewAsk, setReviewAsk] = useState<{
+		owner: string
+		target?: ReviewTargetView
+		from: HTMLElement | null
+	}>()
+	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${project?.id ?? ''}`)
+	const reviews = useMemo(() => readReviews(storedReviews), [storedReviews])
+	const lineComments = useLineComments({
+		owner: draftOwner,
+		draft,
+		// The same moments at which "Add to message" adds nothing.
+		write: (next) => {
+			if (
+				!draftReadable ||
+				cliSurface ||
+				sendingRef.current.has(draftOwner) ||
+				editingQueue.current.has(draftOwner)
+			) {
+				announce('The message box can’t take a change right now.')
+				return false
+			}
+			const value = next(draftsRef.current[draftOwner] ?? '')
+			if (value === undefined) return false
+			changeDraft(draftOwner, value)
+			return true
+		},
+		open: openReference,
+		refuse: announce,
+	})
+	// What a draft carries besides its words (files, message settings) is read once the project has
+	// connected; until then there is no engine to check it against.
+	const draftReadable = project
+		? project.status !== 'connecting' && !project.missing
+		: !sessionId && !projectId
 	const attached = useAttachments(
 		draftOwner,
 		draftReadable && !historyPending,
@@ -2596,6 +3379,8 @@ export function App({
 		palModel: pal?.model,
 		sessionId,
 		palConversation: Boolean(pal),
+		external: externalHarness,
+		started: thread.messages.length > 0 || thread.running,
 	})
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
@@ -2603,43 +3388,48 @@ export function App({
 		readDismissed(viewState),
 	)
 	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
-	const replacedNotice =
-		providerReady && !pal && permissionEngine === 'namzu'
-			? replacedModelNotice(activeProviders, savedSettings.value.choice, choice)
-			: undefined
-	const replacedShown = Boolean(
-		replacedNotice &&
-			noticeVisible({
-				key: replacedNotice.key,
-				own: replacedNotice.own,
-				dismissed: replacedDismissed,
-				here: replacedHere,
-				sessionId,
-			}),
-	)
-	useEffect(() => {
-		if (!providerReady || pal || permissionEngine !== 'namzu') return
-		const pruned = pruneDismissed(replacedDismissed, replacedNotice?.key)
-		if (pruned.length === replacedDismissed.length) return
-		setReplacedDismissed(pruned)
-		writeDismissed(viewState, pruned)
-	}, [providerReady, pal, permissionEngine, replacedNotice?.key, replacedDismissed])
-	const replacedKey = replacedNotice?.key
-	useEffect(() => {
-		if (!replacedKey || !replacedShown) return
-		markAnnounced(replacedKey)
-		setReplacedHere((now) =>
-			now?.key === replacedKey && now.sessionId === sessionId
-				? now
-				: { key: replacedKey, sessionId },
-		)
-	}, [replacedKey, replacedShown, sessionId])
 	const autoRouting = resolveAutoRouting({
 		providers: activeProviders,
 		saved: savedSettings.value.autoRouting,
 		palConversation: Boolean(pal),
 		engine: permissionEngine,
 	})
+	const replacedNotice =
+		providerReady &&
+		!savedSettings.loading &&
+		!pal &&
+		permissionEngine === 'namzu' &&
+		// Auto picks for itself: a saved model it does not use stops nothing.
+		!autoRouting.active
+			? replacedModelNotice(
+					activeProviders,
+					savedSettings.value.choice,
+					choice,
+					thread.messages.length > 0 || thread.running,
+				)
+			: undefined
+	const replacedShown = Boolean(
+		replacedNotice &&
+			// A conversation that cannot send says so for as long as that is true.
+			(replacedNotice.own ||
+				noticeVisible({
+					key: replacedNotice.key,
+					own: replacedNotice.own,
+					dismissed: replacedDismissed,
+					here: replacedHere,
+					sessionId,
+				})),
+	)
+	useEffect(() => {
+		if (!providerReady) return
+		const pruned = pruneDismissed(
+			replacedDismissed,
+			activeProviders.available.map((row) => row.id),
+		)
+		if (pruned.length === replacedDismissed.length) return
+		setReplacedDismissed(pruned)
+		writeDismissed(viewState, pruned)
+	}, [providerReady, activeProviders, replacedDismissed])
 	/** The settings to save with a change: the person's Auto choice rides along unless it is being set. */
 	const keepAuto = (value: DraftSettings): DraftSettings => ({
 		...(savedSettings.value.autoRouting !== undefined
@@ -2653,10 +3443,49 @@ export function App({
 		target: string,
 		route: { provider: string; model: string },
 		auto: boolean,
-	): Promise<void> =>
-		auto && api.selectAuto
-			? api.selectAuto(target)
-			: api.selectProvider(target, route.provider, route.model)
+	): Promise<void> => {
+		if (auto && api.selectAuto) return api.selectAuto(target)
+		const select = () => api.selectProvider(target, route.provider, route.model)
+		// A model that cannot be reached is not asked of the engine, and no other is put in its place.
+		const blocked = blockedFor(route)
+		if (!blocked) return select()
+		return lookAgain(blocked).then((back) => {
+			// A scheduled run's service being back does not make another model the run's.
+			if (!back || blocked !== route.provider) throw new ModelUnavailableRefusal(activeProviders)
+			return select()
+		})
+	}
+	/** The service that keeps this conversation from sending on `route`, if one does. */
+	const blockedFor = (route: { provider: string }) =>
+		pal || externalHarness
+			? undefined
+			: blockedService(activeProviders, savedSettings.value.choice, route)
+	/**
+	 * Reads this conversation's services after the engine has looked at the computer anew: a program
+	 * started or a sign-in made outside the app is there then. True when `provider` is back.
+	 */
+	const lookAgain = async (provider: string): Promise<boolean> => {
+		if (!project) return false
+		const owner = providerKey
+		const epoch = providerGeneration.current
+		const view = await api
+			.providers(project.id, sessionId || undefined, true)
+			.catch(() => undefined)
+		if (!view || providerReadOwner.current !== owner || providerGeneration.current !== epoch)
+			return false
+		setProviders(view)
+		setProviderOwner(owner)
+		return view.available.some((row) => row.id === provider)
+	}
+	// Coming back to the app is when a program may have been started: look, while one is missing.
+	const missingService = blockedFor(choice)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the read is this conversation's.
+	useEffect(() => {
+		if (!missingService) return
+		const look = () => void lookAgain(missingService)
+		window.addEventListener('focus', look)
+		return () => window.removeEventListener('focus', look)
+	}, [missingService, providerKey, project?.id])
 	const choiceUnchosen =
 		!pal &&
 		isUnchosen({
@@ -2669,6 +3498,12 @@ export function App({
 		activeProviders.available.find((provider) => provider.id === choice.provider)?.defaultModel ||
 		''
 	const modelSettingsKey = JSON.stringify([projectId, sessionId, choice.provider, modelId])
+	// The engine offers a size for the model it runs; the box may already hold another for the next
+	// message, or Auto, and then there is nothing to pick here.
+	const contextPanelOfComposer: ContextPanelSource | undefined = contextPanelSource && {
+		...contextPanelSource,
+		route: autoRouting.active ? null : { provider: choice.provider, model: modelId },
+	}
 	const modelSettingsBusy =
 		harnessBusy ||
 		loading ||
@@ -2709,6 +3544,16 @@ export function App({
 			? 'Open a trusted project to run this in a terminal.'
 			: undefined
 	const cliSurface = surfacePref === 'cli' && !surfaceReason && !startedConversation
+	const computerSetup =
+		api.macHelperPermissions &&
+		!pal &&
+		!externalHarness &&
+		!cliSurface &&
+		macHelperNeedsCheck(thread.computerBackend) ? (
+			<MacHelperCard key={draftOwner} api={api} placement="chat" fallback={decisionOfferCard} />
+		) : (
+			decisionOfferCard
+		)
 	const surfaceControl: EngineSurfaceControl = {
 		value: cliSurface ? 'cli' : 'desktop',
 		onChange: (value) => {
@@ -2753,7 +3598,9 @@ export function App({
 	}
 	const openConversationAt = async (place: NewTabPlacement) => {
 		if (context.current.frozen) return
-		let destination = normalConversationProject(projects, projectId, previousNormalProject.current)
+		let destination = projectId
+			? normalConversationProject(projects, projectId, previousNormalProject.current)
+			: undefined
 		if (!destination) {
 			if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
 			destination = await api.openChat()
@@ -2794,8 +3641,15 @@ export function App({
 		setTerminalShown(opened.terminal.id)
 	}
 	const terminalStarting = useRef(false)
+	// What the panes' own buttons do: a pane closed that way stays closed for the turn.
+	const updatePanesByHand = (change: (layout: PaneLayout) => PaneLayout) =>
+		updatePaneLayout((value) => {
+			const next = change(value)
+			if (openKinds(next).length < openKinds(value).length) closedPaneInTurn.current = true
+			return next
+		})
 	/** A pane button: opens its pane, or closes it when it is open. */
-	const togglePaneKind = (kind: PaneKind) => {
+	const togglePaneKind = (kind: PaneKind, onShow?: () => void) => {
 		// Hidden before the first message, so its shortcut does nothing either.
 		if (!(startedConversation && !pageOpen) && !paneAvailableBeforeStart(kind)) return
 		if (kind === 'session') {
@@ -2807,6 +3661,7 @@ export function App({
 		const host = paneRoot.current
 		const overlayed = host?.dataset.paneMode === 'overlay'
 		if (overlayed && hasPane(paneLayout, kind) && host?.dataset.paneFront !== kind) {
+			onShow?.()
 			setOverlayPane(kind)
 			return
 		}
@@ -2821,19 +3676,23 @@ export function App({
 			hasPane(paneLayout, kind) &&
 			fitPanes(paneLayout, room, roomHeight).yielded
 		) {
+			onShow?.()
 			setSessionPanelOpen(false)
 			return
 		}
 		if (detailsOpen && hasPane(paneLayout, kind)) {
 			const close = () => {
+				closedPaneInTurn.current = true
 				updatePaneLayout((value) => closePane(value, kind))
 				focusPaneButton(kind)
 			}
-			if (kind === 'files') guardFile(projectIdForEdits, activePath, close)
+			if (kind === 'files') guardFile(filesProjectId, activePath, close)
 			else close()
 			return
 		}
-		openPane(kind)
+		onShow?.()
+		// The header's own button brings the panes back as they were left.
+		openPane(kind, true)
 		// A pane the person asks for is shown: where the Session pane leaves it no room, that pane closes.
 		if (
 			room > 0 &&
@@ -2853,7 +3712,7 @@ export function App({
 	togglePaneRef.current = togglePaneKind
 	// The pane never sits empty: shown with no terminal of this project, it starts a shell at once, in
 	// whatever way it was opened (a button, a shortcut, a restored layout, a project that became ready
-	// after the press). One try per project; a failed start shows the pane's own "New terminal" button.
+	// after the press). One try per project; after a failed start, "+" in the pane's tab strip tries again.
 	const terminalPaneShown = detailsOpen && hasPane(paneLayout, 'terminal')
 	const paneHasTerminal = stripTerminals.some((tab) => tab.projectId === project?.id)
 	const autoStartedFor = useRef<string | undefined>(undefined)
@@ -2871,7 +3730,8 @@ export function App({
 		})
 	})
 	const headerActionsVisibleRef = useRef(false)
-	const openEngineTerminal = async (prompt = '') => {
+	/** `revision` is the draft's when `prompt` was read: words typed after that stay in the box. */
+	const openEngineTerminal = async (prompt = '', revision = 0) => {
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
 		const engine = surfaceEngine
 		const request = engineTerminalRequest({
@@ -2886,7 +3746,12 @@ export function App({
 			draft: prompt,
 		})
 		const result = await window.namzu.openTerminal(request)
-		if (request.kind === 'engine' && request.prompt && !result.omitted.includes(PROMPT_NOT_PASSED))
+		if (
+			request.kind === 'engine' &&
+			request.prompt &&
+			!result.omitted.includes(PROMPT_NOT_PASSED) &&
+			(draftEditRevisions.current.get(draftOwner) ?? 0) === revision
+		)
 			changeDraft(draftOwner, '')
 		if (result.omitted.length > 0) {
 			const kept = result.omitted.includes(PROMPT_NOT_PASSED)
@@ -2951,13 +3816,30 @@ export function App({
 		plugin: ComposerPluginInventory['plugins'][number],
 		enabled: boolean,
 	) => {
-		if (!sessionId) throw new Error('Send a message before changing conversation plugins.')
+		if (!sessionId) throw new Error('Send a message before changing plugins.')
 		const key = pluginsKey
+		// One this conversation did not load has only its saved value to change.
+		const scope = recordScope(plugin)
+		if (plugin.loaded === false && plugin.id && scope && api.enablePlugin) {
+			const saved = await api.enablePlugin(
+				{ id: plugin.id, scope: switchLayer(scope), enabled },
+				projectId,
+			)
+			if (!saved) throw new Error('Update Namzu to change plugins from here.')
+			await loadPlugins()
+			window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
+			return
+		}
 		const value = await api.setPluginEnabled(sessionId, plugin.name, enabled)
 		setPluginStates((all) => ({ ...all, [key]: { loading: false, value } }))
+		window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
 	}
+	// The home screen has no project to wait for, so it asks only about a service its own read lists.
+	const homeAsks = !projectId && !sessionId && homeCanDescribe(activeProviders, choice.provider)
 	useEffect(() => {
-		if (!projectId || !providerReady || !choice.provider || !modelId || modelSettingsBusy) return
+		const hosted = homeAsks ? api.homeModelSettings : undefined
+		if (!hosted && (!projectId || !providerReady)) return
+		if (!choice.provider || !modelId || modelSettingsBusy) return
 		const remembered = warmSessions.current
 			.read(sessionId, projectId)
 			?.modelSettings.get(modelSettingsKey)
@@ -2968,8 +3850,11 @@ export function App({
 		}
 		if (modelSettings?.key === modelSettingsKey) return
 		let current = true
-		void api
-			.modelSettings(projectId, choice.provider, modelId, sessionId || undefined)
+		void (
+			hosted
+				? hosted(choice.provider, modelId)
+				: api.modelSettings(projectId, choice.provider, modelId, sessionId || undefined)
+		)
 			.then((value) => {
 				modelSettingsRetry.current.succeeded(modelSettingsKey)
 				if (current) setModelSettings({ key: modelSettingsKey, value })
@@ -2992,6 +3877,7 @@ export function App({
 		projectId,
 		sessionId,
 		providerReady,
+		homeAsks,
 		choice.provider,
 		modelId,
 		modelSettingsKey,
@@ -3017,6 +3903,41 @@ export function App({
 		(item: ProjectView) => setProjects((items) => replaceProject(items, item)),
 		[],
 	)
+	/** The place a person used, remembered across restarts. Opening the app writes nothing. */
+	const rememberPlace = useCallback((id: string) => {
+		const item = catalogueRows.current.projects.find((entry) => entry.id === id)
+		if (item?.palId) return
+		viewState.setItem(HOME_PLACE_KEY, !id || item?.isChat ? NO_PLACE_SAVED : id)
+	}, [])
+	// Read through a ref: the event handlers that empty the pane are not made again for it.
+	const takeHomePlace = useRef((_front: string) => {})
+	takeHomePlace.current = (front) => {
+		const listed = catalogueRows.current.projects.filter(
+			(item) =>
+				!removedProjects.current.has(item.id) &&
+				!(item.palId && removedPals.current.has(item.palId)),
+		)
+		const next = homePlace(listed, { front, remembered: viewState.getItem(HOME_PLACE_KEY) })
+		boxPlace.current = next
+		setProjectId(next)
+	}
+	/** The conversation in front went: a Pal keeps its own screen, anything else goes home. */
+	const leaveForHome = useRef(() => {})
+	leaveForHome.current = () => {
+		const front = activeProjectId.current
+		if (!catalogueRows.current.projects.find((item) => item.id === front)?.palId)
+			takeHomePlace.current(front)
+	}
+	// The folder and engine of a conversation with no project, made on the first act in its box.
+	const chat = useReadyChat(api.openChat, (item) => {
+		updateProject(item)
+		if (activeSession.current || activeProjectId.current) return
+		boxPlace.current = item.id
+		setProjectId(item.id)
+	})
+	const readyChat = () => {
+		if (standIn && !projectId) chat.ready()
+	}
 	// A refreshed row replaces the old one in place; a copy that is new to this window leads.
 	const upsertConversation = useCallback((view: ConversationView) => {
 		if (removedConversations.current.has(view.id)) return
@@ -3239,11 +4160,22 @@ export function App({
 		// A notice sent while this window was still opening is waiting in main; one live and one
 		// waiting for the same run are told once.
 		const showRunNotice = (event: Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>) => {
+			// A later click, on this notice or the system's, needs the folder and knows it is a run.
+			if (event.sessionId)
+				runNoticeSessions.current.set(event.sessionId, {
+					name: event.jobName,
+					...(event.folder ? { folder: event.folder } : {}),
+				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
+			// One pane says it for the window, and not about a conversation any pane has in front.
+			if (event.bannered || !context.current.focused) return
+			// A pane or window opened in the next minute is not handed this one again.
+			void api.takeScheduledRunNotices?.(event.key).catch(() => undefined)
 			const shown = scheduledRunNoticeFor(event, {
-				focused: context.current.focused,
-				activeSession: activeSession.current,
+				focused: true,
+				activeSession:
+					event.sessionId && conversationsInViewNow().has(event.sessionId) ? event.sessionId : '',
 			})
 			if (!shown) return
 			const target = event.sessionId
@@ -3256,18 +4188,28 @@ export function App({
 					onClick: () =>
 						target
 							? setNoticeConversation(target)
-							: window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: {} })),
+							: window.dispatchEvent(
+									new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.jobName } }),
+								),
 				},
 			})
 		}
-		void api.takeScheduledRunNotices?.().then(
-			(waiting) => {
-				for (const event of waiting ?? []) showRunNotice(event)
-			},
-			() => undefined,
-		)
+		// Taken by the pane that would say them: they are handed out once.
+		if (context.current.focused)
+			void api.takeScheduledRunNotices?.().then(
+				(waiting) => {
+					for (const event of waiting ?? []) showRunNotice(event)
+				},
+				() => undefined,
+			)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
+			if (event.kind === 'project-committed') {
+				noteProjectCommit(event.projectId)
+				// A switch of branch changes the files the panes are showing.
+				setFilesRefresh(refreshAllFiles)
+				return
+			}
 			if (event.kind === 'pending-entry') {
 				pullPendingRef.current()
 				return
@@ -3336,12 +4278,16 @@ export function App({
 					snapshotRead.current = null
 					invalidateComputerInput()
 					setSessionId('')
-					setProjectId('')
+					takeHomePlace.current('')
 					setHistoryDisplay(null)
 				}
 				return
 			}
 			if (event.kind === 'settings' || event.kind === 'terminals') return
+			if (event.kind === 'find') {
+				if (context.current.focused && !context.current.frozen) runFindRef.current(event.command)
+				return
+			}
 			if (event.kind === 'tab-command') {
 				if (context.current.focused && !context.current.frozen)
 					runTabChordRef.current({ kind: event.command })
@@ -3356,13 +4302,19 @@ export function App({
 				showRunNotice(event)
 				return
 			}
+			if (event.kind === 'show-scheduled-task') {
+				window.dispatchEvent(
+					new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.name } }),
+				)
+				return
+			}
 			if (event.kind === 'open-shortcuts') {
 				if (context.current.focused && !context.current.frozen) setShortcutsOpen(true)
 				return
 			}
 			if (event.kind === 'open-settings') {
 				if (context.current.focused && !context.current.frozen)
-					openSettingsRef.current(event.section)
+					openSettingsRef.current(event.section, event.focusId)
 				return
 			}
 			if (event.kind === 'project-removed') {
@@ -3397,7 +4349,7 @@ export function App({
 					snapshotRead.current = null
 					invalidateComputerInput()
 					setSessionId('')
-					setProjectId('')
+					takeHomePlace.current('')
 					setHistoryDisplay(null)
 				}
 				return
@@ -3425,7 +4377,7 @@ export function App({
 				setBackgroundWork((all) => omitRecords(all, ids))
 				setDrafts((all) => omitRecords(all, ids))
 				draftsRef.current = omitRecords(draftsRef.current, ids)
-				setRemovingConversation((value) => (value?.id === id ? undefined : value))
+				setRemovingConversation((value) => (value?.view.id === id ? undefined : value))
 				if (
 					snapshotRead.current?.sessionId === id ||
 					openFlights.current.get(id)?.generation === navigation.current
@@ -3435,6 +4387,7 @@ export function App({
 					navigation.current++
 					snapshotRead.current = null
 					setSessionId('')
+					leaveForHome.current()
 					setHistoryDisplay(null)
 				}
 				return
@@ -3452,7 +4405,20 @@ export function App({
 				const shown = engineTimeoutNotices.current.get(event.projectId)
 				if (event.state === 'slow') {
 					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
-					if (!shown && activeProjectId.current === event.projectId) {
+					// A message of this window on its way already says in its own row that it waits.
+					// Another conversation's or another project's says nothing about what is on screen.
+					const shownConversation = activeSession.current
+					const shownHere = catalogueRows.current.conversations.some(
+						(row) => row.id === shownConversation && row.projectId === event.projectId,
+					)
+					const sendingNow = outgoingRef.current.some(
+						(item) =>
+							item.state === 'sending' &&
+							(shownConversation
+								? shownHere && item.owner === shownConversation
+								: item.owner.startsWith(`project:${event.projectId}:`)),
+					)
+					if (!shown && !sendingNow && activeProjectId.current === event.projectId) {
 						const id = event.projectId
 						const notice = notify('Still working on it. This is taking longer than usual.', {
 							tone: 'neutral',
@@ -3542,8 +4508,8 @@ export function App({
 			}
 			// The unread store listens for its own event; nothing here belongs to a conversation.
 			if (event.kind === 'unread') return
-			// Settings listens for this one itself.
-			if (event.kind === 'config-file-changed') return
+			// Settings listens for this one itself. Which files may be listed is one of the settings.
+			if (event.kind === 'config-file-changed') return forgetListing()
 			// What the providers say about the account: held in memory for the popover and the ring.
 			if (event.kind === 'limits') {
 				setLimitsView(event.limits)
@@ -3570,6 +4536,29 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			if (event.kind === 'conversation-released') {
+				// One in front here keeps its copy; any other is read again when it is shown.
+				if (
+					activeSession.current === id ||
+					context.current.group.activeTabId === id ||
+					openFlights.current.has(id)
+				)
+					return
+				loadedHistory.current.delete(id)
+				warmSessions.current.forget(id)
+				if (hydratedSession.current === id) hydratedSession.current = null
+				setThreads((all) => omitRecords(all, new Set([id])))
+				return
+			}
+			// Also for a conversation that is not on screen: its message may open a reply later.
+			settleSent(event)
+			// A server that came back, or another one missing, ends the outage that was dismissed.
+			if (event.kind === 'tool-servers')
+				setDismissedServers((dismissed) =>
+					dismissed.startsWith(`${id}\n`) && dismissed !== `${id}\n${event.missing.join('\n')}`
+						? ''
+						: dismissed,
+				)
 			// Order moves when a message is sent or a turn starts or ends, never per streamed token.
 			if (event.kind === 'prompt')
 				setLocalActivity((all) => recordLocalActivity(all, id, new Date()))
@@ -3588,9 +4577,8 @@ export function App({
 					const editRevision = draftEditRevisions.current.get(id) ?? 0
 					const currentDraft = draftsRef.current[id] ?? ''
 					if (
-						(admission
-							? admission.prompt === restoredDraft && admission.editRevision === editRevision
-							: editRevision === 0) &&
+						(!admission ||
+							(admission.prompt === restoredDraft && admission.editRevision === editRevision)) &&
 						(!currentDraft || currentDraft === restoredDraft)
 					) {
 						draftsRef.current[id] = restoredDraft
@@ -3635,6 +4623,8 @@ export function App({
 				setThreads((all) => applyCachedAttachmentPreviewEviction(all, event))
 				return
 			}
+			// A stop is over with its reply: an edit can give a later reply the same turn number.
+			if (event.kind === 'state' && !event.running) setStopRequests((all) => clearStop(all, id))
 			if (
 				!context.current.group.tabs.includes(id) &&
 				read?.sessionId !== id &&
@@ -3669,7 +4659,7 @@ export function App({
 						activeSession.current === event.sessionId &&
 						navigation.current === generation
 					)
-						showError(failure, 'update the conversation')
+						showError(failure, 'load the attached files')
 				})
 			}
 			if (event.kind === 'prompt' && !event.wake)
@@ -3731,10 +4721,37 @@ export function App({
 			current = false
 		}
 	}, [project, sessionId, api, metadataEpoch, historyPending, showError])
+	// With no project, or one that cannot be used, the models come from the background host, which
+	// needs no folder.
 	useEffect(() => {
-		if (!projectId || !api || !draftReadable) return
+		// Read again after a choice settles and after Settings, where a provider is connected.
+		void metadataEpoch
+		if (settingsOpen || !homeHosted || !api.homeProviders) return
 		let current = true
-		const owner = `project:${projectId}:workspace:${windowId}:${group.id}`
+		const owner = providerKey
+		void api.homeProviders().then(
+			(view) => {
+				if (!current) return
+				setHomeRead(view)
+				// A project's own box only shows the list: nothing is sent to it from here.
+				if (projectId) return
+				setProviders(view)
+				setProviderOwner(owner)
+			},
+			(failure) => {
+				if (current) showError(failure, 'load the models')
+			},
+		)
+		return () => {
+			current = false
+		}
+	}, [homeHosted, projectId, providerKey, api, metadataEpoch, settingsOpen, showError])
+	// Words are read and saved as soon as main knows the project, connected or not.
+	const paneReadable = projectId ? Boolean(project) : !sessionId
+	useEffect(() => {
+		if (!api || !paneReadable) return
+		let current = true
+		const owner = paneOwner
 		if (draftsRef.current[owner] !== undefined) return
 		void api
 			.draft(owner)
@@ -3749,7 +4766,7 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [projectId, windowId, group.id, api, showError, draftReadable])
+	}, [paneOwner, api, showError, paneReadable])
 	useEffect(() => {
 		if (!sessionId || !api || palConversation || historyPending || restoringTabs || !jobsWanted) {
 			setJobs([])
@@ -3913,10 +4930,6 @@ export function App({
 		restoringTabs,
 		showError,
 	])
-	// The text the next new conversation opens with in its message box, set by "New skill".
-	const pendingSeed = useRef<string | null>(null)
-	/** The conversation `newConversation` last opened, for a flow that sends into it at once. */
-	const createdSession = useRef<string | undefined>(undefined)
 	// Older tabs a new conversation or a sidebar click replaces (strip hidden, or a Pal's sibling).
 	// One flow retires a tab at a time, and a tab the pane no longer holds is never asked about: the
 	// host refuses a read for a conversation that is not in this window.
@@ -3954,100 +4967,224 @@ export function App({
 	)
 	const draftHoldsRef = useRef<(id: string) => boolean>(() => false)
 	draftHoldsRef.current = (id) =>
-		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
+		Boolean(draftsRef.current[id]?.trim()) ||
+		attached.isBusy(id) ||
+		filesInBox(attached.get(id), outgoingRef.current, id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
-	const newConversation = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
-			let destination = normalConversationProject(
-				projects,
-				projectId,
-				previousNormalProject.current,
-			)
-			if (!destination) {
-				if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
-				destination = await api.openChat()
-				updateProject(destination)
+	/**
+	 * Whether a conversation's message box already holds words or files, or a message of it is on its
+	 * way. One that cannot be read counts as holding something.
+	 */
+	const draftOccupied = useCallback(
+		async (id: string): Promise<boolean> => {
+			const holds = () =>
+				sendingRef.current.has(id) ||
+				draftHoldsRef.current(id) ||
+				Boolean(threadsRef.current[id]?.queuedItems.length)
+			if (holds()) return true
+			try {
+				const [text, files] = await Promise.all([api.draft(id), api.attachments(id)])
+				return Boolean(text.trim()) || files.length > 0 || holds()
+			} catch {
+				return true
 			}
-			if (generation !== navigation.current) return
-			if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
-			previousNormalProject.current = destination.id
-			setProjectId(destination.id)
-			if (destination.trusted && destination.status === 'ready') {
-				// New goes back to the project's draft while it has not been sent, so text typed there waits
-				// through a visit to a past conversation; only a used draft is followed by another one.
-				await catalogueWait.current.whenReady()
+		},
+		[api],
+	)
+	/**
+	 * Opens a new conversation and answers its id, or nothing when a newer navigation took over or
+	 * none could be opened here. A plain "New" goes back to the draft that was not sent. A caller that
+	 * brings words or files of its own (`fill`) gets a conversation whose box holds nothing: in the
+	 * place named (`null` for none) and never in another when that one cannot take it, with
+	 * `fill.seed` in the box when given. `fill.staged` says the seed asks for a skill by its name.
+	 */
+	const newConversation = useCallback(
+		async (fill?: {
+			projectId?: string | null
+			seed?: string
+			staged?: { description?: string }
+		}) => {
+			// The empty new conversation is already on screen: only the cursor goes to it.
+			if (!fill && newOnScreen.current()) return undefined
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
+			let opened: string | undefined
+			try {
+				const named = fill?.projectId
+				let destination =
+					named === undefined
+						? projectId
+							? normalConversationProject(projects, projectId, previousNormalProject.current)
+							: undefined
+						: projects.find((item) => item.id === named && !item.palId)
+				if (named && !(destination?.trusted && destination.status === 'ready'))
+					throw new Error('That project isn’t available right now.')
+				if (!destination) {
+					if (!api.openChat)
+						throw new Error('Restart the desktop app to open a normal conversation.')
+					destination = await api.openChat()
+					updateProject(destination)
+				}
 				if (generation !== navigation.current) return
-				const candidate =
-					projectDrafts.current.get(destination.id) ??
-					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
-				// An empty draft already in front is not left for another empty one; a draft the person
-				// went away from, or one that holds words or files, is the one New returns to.
-				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
-				const reusable = left
-					? reusableProjectDraft({
-							candidate,
-							projectId: destination.id,
-							conversations: catalogueRows.current.conversations,
-							thread: threadsRef.current[candidate ?? ''],
-						})
-					: undefined
-				const kept = reusable
-					? catalogueRows.current.conversations.find((item) => item.id === reusable)
-					: undefined
-				const view = kept ?? (await api.newConversation(destination.id))
-				projectDrafts.current.set(destination.id, view.id)
-				if (!kept) {
-					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
-				}
-				// A kept draft may be no tab of this pane (another conversation took its place, or the app
-				// restarted): it comes to the front as a tab, which also reads its saved text.
-				if (kept) await bringDraftToFrontRef.current(kept.id)
-				else setOpenTabIds((all) => [...all, view.id])
-				if (generation !== navigation.current) return
-				// With the strip hidden a new conversation takes the place of the one before, as a
-				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!kept && !showTabsRef.current && !destination.palId) {
-					const groupId = context.current.group.id
-					const stale = tabsReplacedOnOpen(
-						view,
-						context.current.group.tabs,
-						catalogueRows.current.conversations,
-					)
-					// A close waits for the operation that asked for it before it holds the pane still, so it
-					// cannot be waited for here. The composer stays off until it has landed instead: it would
-					// otherwise take the first words typed and lose them to the pane being held.
-					retireTabsHeld(stale, groupId)
-				}
-				createdSession.current = view.id
-				setSessionId(view.id)
-				// "New skill" starts here with its request in the box, ready to send.
-				const seed = pendingSeed.current
-				pendingSeed.current = null
-				if (seed) {
-					draftsRef.current[view.id] = seed
-					setDrafts((all) => ({ ...all, [view.id]: seed }))
-					void api.saveDraft(view.id, seed).catch(() => undefined)
-				}
-			} else {
-				pendingSeed.current = null
-				setSessionId('')
+				if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
+				previousNormalProject.current = destination.id
+				rememberPlace(destination.id)
+				boxPlace.current = undefined
+				setProjectId(destination.id)
+				if (destination.trusted && destination.status === 'ready') {
+					// New goes back to the project's draft while it has not been sent, so text typed there waits
+					// through a visit to a past conversation; only a used draft is followed by another one.
+					await catalogueWait.current.whenReady()
+					if (generation !== navigation.current) return
+					const candidate =
+						projectDrafts.current.get(destination.id) ??
+						emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+					// An empty draft already in front is not left for another empty one; a draft the person
+					// went away from, or one that holds words or files, is the one New returns to.
+					const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+					// A conversation whose first message is on its way is not a draft any more.
+					const unsent = (id: string | undefined) =>
+						id !== undefined &&
+						(sendingRef.current.has(id) || outgoingRef.current.some((item) => item.owner === id))
+							? undefined
+							: reusableProjectDraft({
+									candidate: id,
+									projectId: destination.id,
+									conversations: catalogueRows.current.conversations,
+									thread: threadsRef.current[id ?? ''],
+								})
+					let reusable: string | undefined
+					if (!fill) reusable = left ? unsent(candidate) : undefined
+					else
+						for (const id of new Set([sessionIdRef.current, candidate])) {
+							const found = unsent(id)
+							// The project's own chat is never taken for a draft.
+							const chat = catalogueRows.current.conversations.find((item) => item.id === id)
+							if (!found || chat?.overview || (await draftOccupied(found))) continue
+							reusable = found
+							break
+						}
+					if (generation !== navigation.current) return
+					const kept = reusable
+						? catalogueRows.current.conversations.find((item) => item.id === reusable)
+						: undefined
+					const view = kept ?? (await api.newConversation(destination.id))
+					// A draft that was passed over because it holds something stays the one "New" returns to.
+					if (!fill || !unsent(candidate) || candidate === view.id)
+						projectDrafts.current.set(destination.id, view.id)
+					if (!kept) {
+						setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+						setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+					}
+					// A kept draft may be no tab of this pane (another conversation took its place, or the app
+					// restarted): it comes to the front as a tab, which also reads its saved text.
+					if (kept) await bringDraftToFrontRef.current(kept.id)
+					else setOpenTabIds((all) => [...all, view.id])
+					if (generation !== navigation.current) return
+					// With the strip hidden a new conversation takes the place of the one before, as a
+					// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
+					if (!kept && !showTabsRef.current && !destination.palId) {
+						const groupId = context.current.group.id
+						const stale = tabsReplacedOnOpen(
+							view,
+							context.current.group.tabs,
+							catalogueRows.current.conversations,
+						)
+						// A close waits for the operation that asked for it before it holds the pane still, so it
+						// cannot be waited for here. The composer stays off until it has landed instead: it would
+						// otherwise take the first words typed and lose them to the pane being held.
+						retireTabsHeld(stale, groupId)
+					}
+					// "New skill" and "Try in chat" start here with their words in the box, ready to send.
+					let seed = fill?.seed
+					if (seed && fill?.staged) {
+						// The destination's own commands decide: a skill is not the same in every folder.
+						// Asked before the box is shown, so nothing typed there is written over.
+						const listed = await api.listCommands?.(destination.id, view.id).catch(() => undefined)
+						if (generation !== navigation.current) return
+						const row = listed && commandNamed(listed.commands, seed)
+						// The list cuts a description shorter than the Skills page does.
+						const wanted = fill.staged.description?.slice(0, 500)
+						if (row?.source === 'skill' && (wanted === undefined || row.description === wanted))
+							commandDrafts.current.set(view.id, { draft: seed, skill: row.description })
+						else {
+							notify(
+								`“${seed.trim()}” doesn’t run this skill in this conversation. Ask for the skill by name in a message instead.`,
+								{ timeoutMs: 0 },
+							)
+							seed = undefined
+						}
+					}
+					// Words left in this place's own box, before a look elsewhere, come to its draft.
+					if (!fill)
+						pendingCarry.current = {
+							from: paneOwnerOfRef.current(destination.isChat ? '' : destination.id),
+							target: view.id,
+						}
+					setSessionId(view.id)
+					if (seed) {
+						const words = seed
+						draftsRef.current[view.id] = words
+						setDrafts((all) => ({ ...all, [view.id]: words }))
+						void api.saveDraft(view.id, words).catch(() => undefined)
+					}
+					opened = view.id
+				} else setSessionId('')
+				setConversationSelection(null)
+				setError('')
+				setPalScreen(undefined)
+				setRailSection(null)
+				setPalsPage(false)
+				setSideOpen(false)
+				setJobsOpen(false)
+				requestAnimationFrame(() => input.current?.focus())
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			setConversationSelection(null)
-			setError('')
-			setPalScreen(undefined)
-			setRailSection(null)
-			setPalsPage(false)
-			setSideOpen(false)
-			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld])
+			return opened
+		},
+		[
+			projects,
+			projectId,
+			updateProject,
+			abandonTabRestore,
+			api,
+			retireTabsHeld,
+			draftOccupied,
+			rememberPlace,
+		],
+	)
+
+	/**
+	 * Whether the pane already shows an empty new conversation with no tab, and nothing to go back
+	 * to: then "New" only puts the cursor in it, and makes nothing however often it is pressed.
+	 */
+	const newOnScreen = useRef<() => boolean>(() => false)
+	newOnScreen.current = () => {
+		if (project?.palId || activeTerminal || restoreHold) return false
+		// A project's own screen (connecting, failed, access) has no box to put the cursor in.
+		if (!sessionId && project && stage !== 'ready' && !homeShown) return false
+		// A chat nothing was sent in is that screen too: another would make another hidden one.
+		const untouchedChat =
+			project?.isChat &&
+			conversation?.title === EMPTY_CONVERSATION_TITLE &&
+			!thread.messages.length &&
+			!thread.running
+		if (sessionId ? !untouchedChat : group.activeTabId && !homeOverTabs) return false
+		const draft = project && !project.isChat ? projectDrafts.current.get(project.id) : undefined
+		if (draft && draftHoldsRef.current(draft)) return false
+		rememberPlace(projectId)
+		setConversationSelection(null)
+		setError('')
+		setPalScreen(undefined)
+		setRailSection(null)
+		setPalsPage(false)
+		setSideOpen(false)
+		setJobsOpen(false)
+		requestAnimationFrame(() => input.current?.focus())
+		return true
+	}
 
 	const selectHarness = async (engine: HarnessView['selected']) => {
 		if (
@@ -4086,6 +5223,7 @@ export function App({
 				if (!sessionId) {
 					const current = generation === navigation.current
 					const text = current ? (draftsRef.current[sourceOwner] ?? capturedDraft) : capturedDraft
+					moveCommandDraft(sourceOwner, target, text)
 					draftsRef.current[target] = text
 					setDrafts((all) => ({ ...all, [target]: text }))
 					if (current) {
@@ -4238,34 +5376,55 @@ export function App({
 		},
 		[api, bringDraftToFront],
 	)
-	// The composer is usable while a project's conversation is still being made, and what a person
-	// types in that gap lives under the pane's own key. The landing hands it on once the new
-	// conversation is the pane's owner: text typed up to the render that shows it is still carried.
-	const pendingCarry = useRef<{ projectKey: string; target: string } | undefined>(undefined)
-	const carryPendingDraftRef = useRef((_projectKey: string, _target: string) => {})
-	carryPendingDraftRef.current = (projectKey, target) => {
-		const owner = `project:${projectKey}:workspace:${windowId}:${group.id}`
-		const text = draftsRef.current[owner] ?? ''
-		const files = attached.get(owner).length > 0
-		if (!target || owner === target || (!text && !files)) return
-		if (text && !(draftsRef.current[target] ?? '')) {
-			draftsRef.current[target] = text
-			setDrafts((all) => ({ ...all, [target]: text }))
-			void api.saveDraft(target, text).catch((failure) => showError(failure, 'save your draft'))
+	/** The words and files of one box go to another, after what that one already holds. */
+	const moveBox = async (from: string, to: string) => {
+		if (!to || from === to) return
+		const moved = draftsRef.current[from] ?? ''
+		const files = attached.get(from).length > 0
+		if (!moved && !files) return
+		// Both before anything is awaited: the held send of `from` asks in the same commit.
+		movedBox.current = { from, to }
+		setPlaceDropped((at) => (at === from ? to : at))
+		// Files first: a folder that cannot take them refuses, and the words stay with them.
+		if (files) await attached.promote(from, to)
+		if (moved) {
+			const saved = draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))
+			// Read again: the person may have typed while it was read.
+			const latest = draftsRef.current[from] ?? moved
+			const words = joinBoxWords(draftsRef.current[to] ?? saved, latest)
+			if (words === latest) moveCommandDraft(from, to, latest)
+			draftsRef.current[to] = words
+			draftsRef.current[from] = ''
+			setDrafts((all) => ({ ...all, [to]: words, [from]: '' }))
+			void api.saveDraft(to, words).catch((failure) => {
+				showError(failure, 'save your draft')
+				// Refused there, the carried words stay stored where they were.
+				if (!draftsRef.current[from]) void api.saveDraft(from, latest).catch(() => undefined)
+			})
+			void api.saveDraft(from, '').catch((failure) => showError(failure, 'save your draft'))
 		}
-		draftsRef.current[owner] = ''
-		setDrafts((all) => ({ ...all, [owner]: '' }))
-		void api.saveDraft(owner, '').catch((failure) => showError(failure, 'save your draft'))
-		if (files) void attached.promote(owner, target)
 	}
-	const carryPendingDraft = useCallback((projectKey: string, target: string) => {
-		pendingCarry.current = { projectKey, target }
+	// The composer is usable while a conversation is still being made or its place is changing, so
+	// the box is handed on once the new one is the pane's owner: text typed up to the render that
+	// shows it is still carried.
+	const pendingCarry = useRef<{ from: string; target: string } | undefined>(undefined)
+	/** The last words and files moved from one box to another. */
+	const movedBox = useRef<{ from: string; to: string }>(undefined)
+	const moveBoxRef = useRef(moveBox)
+	moveBoxRef.current = moveBox
+	const [boxMoves] = useState(boxMoveQueue)
+	const boxFilesRef = useRef(attached.get)
+	boxFilesRef.current = attached.get
+	const carryPendingDraft = useCallback((from: string, target: string) => {
+		pendingCarry.current = { from, target }
 	}, [])
 	useEffect(() => {
 		const carry = pendingCarry.current
 		if (!carry || carry.target !== draftOwner) return
 		pendingCarry.current = undefined
-		carryPendingDraftRef.current(carry.projectKey, carry.target)
+		void boxMoves(() => moveBoxRef.current(carry.from, carry.target)).catch((failure) =>
+			showError(failure, 'move your message'),
+		)
 	})
 	const composerFocusFor = useRef(-1)
 	useEffect(() => {
@@ -4289,48 +5448,47 @@ export function App({
 			return
 		}
 	}, [projects, folderAccess])
-	// A project made in the app opens on its Overview, which greets the person at once, when the
-	// Overview is on; every other way of landing on a project opens its draft conversation.
+	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
+	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
-	const landOpenConversationRef = useRef<
-		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
-	>(async () => {})
+	const landOpenConversationRef = useRef<(view: ConversationView, from?: string) => Promise<void>>(
+		async () => {},
+	)
 	const landingTarget = useCallback(
-		async (item: ProjectView, overview: boolean): Promise<string> => {
-			// A project made in the app opens on its own chat, and a new folder on its Overview, while the Overview is on.
-			const chat =
-				(overview && overviewOnRef.current) ||
-				(item.kind === 'project' && (overviewOnRef.current || !overviewKnown()))
-			if (chat && api.openOverview && item.trusted) {
+		async (item: ProjectView): Promise<string> => {
+			const chat = !item.palId && !item.isChat && (overviewOnRef.current || !overviewKnown())
+			if (chat && api.openOverview && item.trusted && item.status === 'ready') {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
 					return view.id
 				} catch {
-					// The Overview could not be made now: the project opens on its ordinary conversation.
+					// The chat could not be made now: the project opens on its ordinary conversation.
 				}
 			}
 			return createProjectDraft(item)
 		},
 		[api, createProjectDraft],
 	)
-	// The Overview a project landed on opens like any conversation (its tab, its history), and then greets.
-	const arriveOverview = useCallback(
-		(target: string): boolean => {
-			const view = overviewLanded.current
-			if (!view || view.id !== target) return false
-			overviewLanded.current = undefined
-			void landOpenConversationRef.current(view, 'projects').then(
-				() => api.overviewFirstTurn?.(view.id).catch(() => undefined),
-				() => undefined,
-			)
-			return true
-		},
-		[api],
+	// The chat a project landed on opens like any conversation: its tab, its history.
+	const arriveOverview = useCallback((target: string): boolean => {
+		const view = overviewLanded.current
+		if (!view || view.id !== target) return false
+		overviewLanded.current = undefined
+		// The opening takes the box with it, and hands it over only once this pane shows the chat:
+		// when another pane holds it, nothing is left waiting here for a later draft.
+		const from = pendingCarry.current?.from
+		pendingCarry.current = undefined
+		void landOpenConversationRef.current(view, from).catch(() => undefined)
+		return true
+	}, [])
+	// The project whose chat is owed: it is still connecting, or waits for the person's say.
+	// `held` is the box whose words and files wait for that folder to take files.
+	const landedConnecting = useRef<{ id: string; generation: number; held?: string } | undefined>(
+		undefined,
 	)
-	const landedConnecting = useRef<
-		{ id: string; generation: number; overview?: boolean } | undefined
-	>(undefined)
+	const paneOwnerOfRef = useRef(paneOwnerOf)
+	paneOwnerOfRef.current = paneOwnerOf
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
 	// is made and the screen moves onto it, unless the person went somewhere else meanwhile.
 	useEffect(() => {
@@ -4341,28 +5499,54 @@ export function App({
 			landedConnecting.current = undefined
 			return
 		}
-		if (item.status === 'connecting') return
-		landedConnecting.current = undefined
-		if (item.status !== 'ready' || !item.trusted) return
 		// The navigation at landing: if the person went elsewhere meanwhile, nothing moves them back.
 		const generation = landed.generation
-		if (generation !== navigation.current) return
+		if (generation !== navigation.current) {
+			landedConnecting.current = undefined
+			return
+		}
+		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
+		// A failed start leaves what waited for it where it is.
+		if (item.status === 'error') landed.held = undefined
+		if (item.status !== 'ready' || !item.trusted) return
+		landedConnecting.current = undefined
 		void (async () => {
-			const target = await landingTarget(item, landed.overview === true)
+			const { held } = landed
+			if (held)
+				await boxMoves(() => moveBoxRef.current(held, paneOwnerOfRef.current(item.id))).catch(
+					(failure) => showError(failure, 'move your message'),
+				)
+			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
-			if (arriveOverview(target)) return
-			carryPendingDraft(item.id, target)
-			setSessionId(target)
+			arriveWithBox({
+				target,
+				from: paneOwnerOfRef.current(item.id),
+				box: target,
+				carry: carryPendingDraft,
+				opened: arriveOverview,
+				show: () => setSessionId(target),
+			})
 		})().catch((failure) => showError(failure, 'open the new project'))
-	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
-	// A project that was just added lands on its home with the composer focused; there is no
+	}, [projects, landingTarget, arriveOverview, carryPendingDraft, boxMoves, showError])
+	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
+	const draftOwnerRef = useRef(draftOwner)
+	draftOwnerRef.current = draftOwner
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number, options: { overview?: boolean } = {}) => {
+		async (item: ProjectView, generation: number, source?: string) => {
 			updateProject(item)
-			// A project whose engine is still starting (a new one) gets its draft when it is ready.
-			if (item.status === 'connecting')
-				landedConnecting.current = { id: item.id, generation, overview: options.overview }
+			// Files cannot go to a folder that is not ready for them; their words wait with them.
+			const held =
+				source &&
+				source === draftOwnerRef.current &&
+				(item.status !== 'ready' || !item.trusted) &&
+				boxFilesRef.current(source).length > 0
+					? source
+					: undefined
+			// A project whose engine is still starting (a new one), or that waits for the person's
+			// say, gets its chat when it is ready.
+			if (item.status === 'connecting' || !item.trusted)
+				landedConnecting.current = { id: item.id, generation, held }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -4374,18 +5558,30 @@ export function App({
 			await landWithSendHeld({
 				hold: setLoading,
 				current: () => generation === navigation.current,
-				make: () => landingTarget(item, options.overview === true),
+				make: () => landingTarget(item),
 				arrive: (target) => {
-					if (arriveOverview(target)) return
-					carryPendingDraft(item.id, target)
-					setProjectId(item.id)
-					setSessionId(target)
-					setConversationSelection(null)
-					setPalScreen(undefined)
-					setRailSection(null)
-					setPalsPage(false)
-					setSideOpen(false)
-					setJobsOpen(false)
+					// Added from the box of a new conversation: what is in it comes along.
+					const from = source === draftOwnerRef.current ? source : undefined
+					rememberPlace(item.id)
+					const pane = paneOwnerOfRef.current(item.id)
+					arriveWithBox({
+						target,
+						from: held ? pane : (from ?? pane),
+						box: target || pane,
+						carry: carryPendingDraft,
+						opened: arriveOverview,
+						show: () => {
+							boxPlace.current = from ? item.id : undefined
+							setProjectId(item.id)
+							setSessionId(target)
+							setConversationSelection(null)
+							setPalScreen(undefined)
+							setRailSection(null)
+							setPalsPage(false)
+							setSideOpen(false)
+							setJobsOpen(false)
+						},
+					})
 				},
 			})
 			if (generation !== navigation.current) return
@@ -4395,16 +5591,18 @@ export function App({
 			composerFocusFor.current = generation
 			if (context.current.focused && !context.current.frozen) input.current?.focus()
 		},
-		[updateProject, landingTarget, arriveOverview, carryPendingDraft],
+		[updateProject, landingTarget, arriveOverview, carryPendingDraft, rememberPlace],
 	)
 	// What a pick (or an add-back) answered: a folder that still needs an answer waits in the
 	// dialog and is not in the app yet; any other lands on its home.
 	const adoptPicked = useCallback(
-		async (item: ProjectView | null, generation: number) => {
+		async (item: ProjectView | null, generation: number, source?: string) => {
+			const box = source ? { owner: source, generation } : undefined
 			if (item?.pending && item.trustCheck) {
 				// Not in the app yet, and not looked at yet: the dialog opens now and checks the folder itself.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					check: item.trustCheck,
 					pending: { name: item.name, path: item.path },
 				})
@@ -4412,42 +5610,31 @@ export function App({
 				// Not in the app yet: only a confirmed answer adds it, and cancelling adds nothing.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					risky: item.riskySettings,
 					broad: item.broadFolder,
 					pending: { name: item.name, path: item.path },
 				})
 			} else if (item) {
 				const { alreadyAdded, ...project } = item
-				await landOnProject(project, generation)
+				await landOnProject(project, generation, source)
 				// Said once, so a pick that adds nothing does not look like a silent failure.
 				if (alreadyAdded) notify(`“${item.name}” is already in your projects, so it was opened.`)
 			}
 		},
 		[landOnProject],
 	)
-	const openProject = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
-		// not while the chooser is still opening.
-		folderChoosing.current = generation
-		try {
-			await adoptPicked(await api.openProject(), generation)
-		} catch (failure) {
-			if (generation === navigation.current) throw failure
-		} finally {
-			if (folderChoosing.current === generation) folderChoosing.current = undefined
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [abandonTabRestore, adoptPicked, api])
-	const locateProject = useCallback(
-		async (value: ProjectView) => {
-			if (!api.locateProject) return
+	// `source` is the box a pick was made from. It goes with that pick alone, so a cancelled one
+	// leaves nothing behind for the next.
+	const openProject = useCallback(
+		async (source?: string) => {
 			abandonTabRestore()
 			const generation = ++navigation.current
+			// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
+			// not while the chooser is still opening.
 			folderChoosing.current = generation
 			try {
-				await adoptPicked(await api.locateProject(value.id), generation)
+				await adoptPicked(await api.openProject(), generation, source)
 			} catch (failure) {
 				if (generation === navigation.current) throw failure
 			} finally {
@@ -4457,8 +5644,32 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const openNewProject = useCallback(() => setNewProjectOpen(true), [])
-	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
+	const locateProject = useCallback(
+		async (value: ProjectView, source?: string) => {
+			if (!api.locateProject) return
+			abandonTabRestore()
+			const generation = ++navigation.current
+			folderChoosing.current = generation
+			try {
+				await adoptPicked(await api.locateProject(value.id), generation, source)
+			} catch (failure) {
+				if (generation === navigation.current) throw failure
+			} finally {
+				if (folderChoosing.current === generation) folderChoosing.current = undefined
+				if (generation === navigation.current) setLoading(false)
+			}
+		},
+		[abandonTabRestore, adoptPicked, api],
+	)
+	const createBox = useRef<PickedBox>(undefined)
+	const openNewProject = useCallback(() => {
+		createBox.current = undefined
+		setNewProjectOpen(true)
+	}, [])
+	const closeNewProject = useCallback(() => {
+		createBox.current = undefined
+		setNewProjectOpen(false)
+	}, [])
 	// Any other move (a project, a conversation, a page) leaves the screen behind.
 	useEffect(() => {
 		void [projectId, sessionId, railSection, palsPage]
@@ -4469,7 +5680,7 @@ export function App({
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
 			abandonTabRestore()
-			const generation = ++navigation.current
+			const { source, generation } = startFolderTry(createBox.current, navigation)
 			setLoading(true)
 			try {
 				let item: ProjectView
@@ -4480,22 +5691,38 @@ export function App({
 				}
 				// A folder that still needs the person's say opens the trust dialog, over the form.
 				if (item.pending) {
-					await adoptPicked(item, generation)
+					const token =
+						item.broadFolder?.token ?? item.riskySettings?.token ?? item.trustCheck?.token
+					newProjectWaiting.current = token ? { token, input } : undefined
+					await adoptPicked(item, generation, source)
 					return
 				}
+				createBox.current = undefined
 				setNewProjectOpen(false)
-				await landOnProject(item, generation, { overview: !item.alreadyAdded })
-				if (item.alreadyAdded) {
-					notify(`“${item.name}” is already in your projects, so it was opened.`)
-					return
-				}
+				const { createNote, alreadyAdded, ...project } = item
+				await landOnProject(project, generation, source)
+				if (createNote) notify(createNote, { tone: 'warning' })
+				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
 		},
 		[abandonTabRestore, adoptPicked, landOnProject, api],
 	)
+	/** A place picked in the bar of a box with no tab: nothing is made, the box only moves. */
+	const chooseHomePlace = (id: string) => {
+		abandonTabRestore()
+		const generation = ++navigation.current
+		setLoading(false)
+		boxPlace.current = id
+		carryPendingDraft(draftOwner, paneOwnerOf(id))
+		setProjectId(id)
+		rememberPlace(id)
+		composerFocusFor.current = generation
+	}
 	const leaveProject = async () => {
+		const from = draftOwner
+		rememberPlace('')
 		if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
 		abandonTabRestore()
 		const generation = ++navigation.current
@@ -4506,7 +5733,7 @@ export function App({
 			if (generation !== navigation.current) return
 			const target = await createProjectDraft(item)
 			if (generation !== navigation.current) return
-			carryPendingDraft(item.id, target)
+			carryPendingDraft(from, target)
 			setProjectId(item.id)
 			setSessionId(target)
 			setConversationSelection(null)
@@ -4520,25 +5747,34 @@ export function App({
 			if (generation === navigation.current) setLoading(false)
 		}
 	}
-	const selectProject = async (id: string) => {
+	// A project opens on its own chat, with its panel beside it. `draft` is for choosing the
+	// project of an ordinary conversation, which stays an ordinary conversation.
+	const selectProject = async (id: string, opening: 'chat' | 'draft' = 'chat', from?: string) => {
 		const item = projects.find((item) => item.id === id)
 		if (!item || context.current.frozen) return
-		// A project made in the app opens on its own chat, with its panel beside it.
-		if (
-			item.kind === 'project' &&
-			api.openOverview &&
+		rememberPlace(id)
+		// Picked in the bar of a box (`from`), the box stays; opened from its row, the project's own screens.
+		boxPlace.current = from ? id : undefined
+		const chat =
+			opening === 'chat' &&
+			!item.palId &&
+			!item.isChat &&
+			Boolean(api.openOverview) &&
 			(overviewOnRef.current || !overviewKnown())
-		) {
+		if (chat && item.status === 'ready' && item.trusted) {
 			await openOverview(id)
 			return
 		}
 		abandonTabRestore()
 		const generation = ++navigation.current
+		// Still connecting or waiting for access: its home says so now, and the chat opens once it can.
+		if (chat) landedConnecting.current = { id, generation }
 		setLoading(true)
 		try {
 			const target = await createProjectDraft(item)
 			if (generation !== navigation.current) return
-			carryPendingDraft(id, target)
+			const pane = paneOwnerOf(id)
+			carryPendingDraft(from ?? pane, target || pane)
 			projectLanding.current = { session: target, generation }
 			setProjectId(id)
 			setSessionId(target)
@@ -4557,6 +5793,8 @@ export function App({
 			view: ConversationView,
 			collection: ConversationCollection = 'projects',
 			restoring = false,
+			/** A box that comes to this conversation once this pane shows it. */
+			from?: string,
 		) => {
 			if (removedConversations.current.has(view.id) || removedProjects.current.has(view.projectId))
 				return Promise.resolve()
@@ -4573,11 +5811,16 @@ export function App({
 						groupId: context.current.group.id,
 					})
 					const destination = next.layout.windows.find((item) => item.id === windowId)
-					if (
-						generation !== navigation.current ||
-						destination?.focusedGroupId !== context.current.group.id
-					)
+					if (generation !== navigation.current) return
+					if (destination?.focusedGroupId !== context.current.group.id) {
+						// Another pane holds it and took the focus. What this pane was still opening is
+						// still wanted, and its answers were let go when this click began: ask again.
+						if (restoringNow.current) {
+							activation.current = null
+							setRestoreAsked((asked) => asked + 1)
+						}
 						return
+					}
 					abandonTabRestore()
 					// A Pal has one tab: opening its newest conversation replaces an older one.
 					// With the strip hidden the conversation just opened takes the place of the one before.
@@ -4602,20 +5845,11 @@ export function App({
 				if (generation !== navigation.current) return
 				openingHistory.current = generation
 				const remembered = warmSessions.current.read(view.id, view.projectId)
-				const ticket = warmSessions.current.ticket(view.id, view.projectId)
-				const previousHistory = loadedHistory.current.get(view.id)
-				const retained =
-					previousHistory?.projectId === view.projectId &&
-					previousHistory.connection === ticket.connection
-				const read = {
-					generation,
-					sessionId: view.id,
-					events: [] as DesktopEvent[],
-					characters: 0,
-					overflow: false,
-				}
-				snapshotRead.current = remembered ? null : read
+				let read: NonNullable<typeof snapshotRead.current> | undefined
+				if (remembered) snapshotRead.current = null
 				let shown = false
+				/** The messages on screen were read before the pane was told of a change. */
+				let overtakenHistory = false
 				const showConversation = () => {
 					if (shown) return
 					shown = true
@@ -4651,6 +5885,7 @@ export function App({
 							sessionId: view.id,
 							scrollTop: presentation.scrollTop,
 							follow: presentation.follow,
+							...(presentation.anchor ? { anchor: presentation.anchor } : {}),
 						}
 					} else {
 						setJobsOpen(false)
@@ -4661,90 +5896,124 @@ export function App({
 				try {
 					let status = remembered?.providers
 					if (!remembered) {
-						// Retained messages are a saved display, never admission. Main's
-						// current history and all metadata must still succeed before actions.
-						setRestoringTabs(true)
-						hydratedSession.current = null
-						setProviderOwner('')
-						setHistoryDisplay({
-							sessionId: view.id,
-							saved: retained,
-							refreshing: true,
-							pending: !retained,
-						})
-						showConversation()
-						const readMetadata = () =>
-							Promise.all([
-								api.providers(view.projectId, view.id),
-								api.draft(view.id).then((savedDraft) => {
-									// The owned local draft can be displayed while model readiness
-									// is pending. Publishing it does not enable the composer.
-									if (
-										generation === navigation.current &&
-										(restoring || draftsRef.current[view.id] === undefined)
-									) {
-										draftsRef.current[view.id] = savedDraft
-										setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
+						// The panes' stores join a read still out, so one from before a change has to end
+						// before it is asked again.
+						let outstanding: Promise<unknown> = Promise.resolve()
+						/** The stored words this opening put in the box. */
+						let shownDraft: string | undefined
+						const admitted = await admitOpening(
+							warmSessions.current,
+							{
+								sessionId: view.id,
+								projectId: view.projectId,
+								drained: () => outstanding,
+								// A pane that closed must not ask again: asking opens the tab again.
+								wanted: () =>
+									mounted.current &&
+									generation === navigation.current &&
+									!removedConversations.current.has(view.id) &&
+									!removedProjects.current.has(view.projectId),
+							},
+							async (ticket, attempt) => {
+								const previousHistory = loadedHistory.current.get(view.id)
+								const retained =
+									previousHistory?.projectId === view.projectId &&
+									previousHistory.connection === ticket.connection
+								const arriving = {
+									generation,
+									sessionId: view.id,
+									events: [] as DesktopEvent[],
+									characters: 0,
+									overflow: false,
+								}
+								read = arriving
+								snapshotRead.current = arriving
+								// Retained messages are a saved display, never admission. Main's
+								// current history and all metadata must still succeed before actions.
+								setRestoringTabs(true)
+								hydratedSession.current = null
+								setProviderOwner('')
+								// A read that starts over keeps what the last one showed, as being read.
+								setHistoryDisplay((current) =>
+									attempt > 1 && current?.sessionId === view.id
+										? { ...current, refreshing: true }
+										: {
+												sessionId: view.id,
+												saved: retained,
+												refreshing: true,
+												pending: !retained,
+											},
+								)
+								showConversation()
+								const readMetadata = () => {
+									// Words put in the box after the stored draft was asked for, carried
+									// from another box, are newer than what was stored.
+									const boxed = draftsRef.current[view.id]
+									const reads = [
+										api.providers(view.projectId, view.id),
+										api.draft(view.id).then((savedDraft) => {
+											// The owned local draft can be displayed while model readiness
+											// is pending. Publishing it does not enable the composer.
+											if (
+												generation === navigation.current &&
+												draftsRef.current[view.id] === boxed &&
+												(restoring || boxed === undefined || boxed === shownDraft)
+											) {
+												shownDraft = savedDraft
+												draftsRef.current[view.id] = savedDraft
+												setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
+											}
+										}),
+										savedSettings.refresh(view.id),
+										attached.reload(view.id),
+									] as const
+									outstanding = Promise.allSettled(reads)
+									return Promise.all(reads)
+								}
+								// A retained session already exists in main. Its independent metadata
+								// can overlap history; first opens wait for main registration.
+								const metadata = retained ? readMetadata() : undefined
+								void metadata?.catch(() => {})
+								const history = await api.openConversation(view.projectId, view.id)
+								if (generation !== navigation.current) return
+								if (arriving.overflow) throw new OpeningOverflowError()
+								overtakenHistory = !warmSessions.current.current(ticket)
+								const replay = [...arriving.events]
+								if (snapshotRead.current === arriving) snapshotRead.current = null
+								setThreads((all) => {
+									let restored: ThreadState = {
+										...emptyThread(),
+										...history.thread,
+										messages: history.messages,
+										partial: history.partial,
 									}
-									return savedDraft
-								}),
-								savedSettings.refresh(view.id),
-								attached.reload(view.id),
-							])
-						// A retained session already exists in main. Its independent metadata
-						// can overlap history; first opens wait for main registration.
-						const metadata = retained ? readMetadata() : undefined
-						void metadata?.catch(() => {})
-						const history = await api.openConversation(view.projectId, view.id)
-						if (generation !== navigation.current) return
-						if (read.overflow)
-							throw new Error(
-								'This conversation changed while opening. Open it again for its latest history.',
-							)
-						const replay = [...read.events]
-						if (snapshotRead.current === read) snapshotRead.current = null
-						setThreads((all) => {
-							let restored: ThreadState = {
-								...emptyThread(),
-								...history.thread,
-								messages: history.messages,
-								partial: history.partial,
-							}
-							if (!history.thread) {
-								restored = restoreMessages(restored, history.messages)
-								for (const event of replay) restored = applyEvent(restored, event)
-							} else restored = rebase(restored, undefined, replay)
-							return (all[view.id]?.revision ?? 0) > restored.revision
-								? all
-								: { ...all, [view.id]: restored }
-						})
-						loadedHistory.current.set(view.id, {
-							projectId: view.projectId,
-							connection: ticket.connection,
-						})
-						setHistoryDisplay({
-							sessionId: view.id,
-							saved: false,
-							refreshing: false,
-						})
-						showConversation()
-						const [[available, savedDraft]] = await Promise.all([
-							metadata ?? readMetadata(),
-							api.readyConversation?.(view.projectId, view.id),
-						])
-						if (generation !== navigation.current) return
-						status = available
-						if (restoring || draftsRef.current[view.id] === undefined) {
-							draftsRef.current[view.id] = savedDraft
-							setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
-						}
-						if (
-							!warmSessions.current.remember(ticket, {
-								providers: available,
-								modelSettings: new Map(),
-							})
+									if (!history.thread) {
+										restored = restoreMessages(restored, history.messages)
+										for (const event of replay) restored = applyEvent(restored, event)
+									} else restored = rebase(restored, undefined, replay)
+									return (all[view.id]?.revision ?? 0) > restored.revision
+										? all
+										: { ...all, [view.id]: restored }
+								})
+								loadedHistory.current.set(view.id, {
+									projectId: view.projectId,
+									connection: ticket.connection,
+								})
+								setHistoryDisplay({
+									sessionId: view.id,
+									saved: false,
+									refreshing: false,
+								})
+								showConversation()
+								const [[available]] = await Promise.all([
+									metadata ?? readMetadata(),
+									api.readyConversation?.(view.projectId, view.id),
+								])
+								return { providers: available, modelSettings: new Map() }
+							},
 						)
-							throw new Error('This conversation changed while it was opening. Try again.')
+						if (!admitted) return
+						status = admitted.providers
 					}
 					if (!status) return
 					hydratedSession.current = view.id
@@ -4756,18 +6025,22 @@ export function App({
 					setProviders(status)
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
 					if (remembered) showConversation()
+					const along = boxToTakeAlong(from, sendingRef.current)
+					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
 				} catch (failure) {
 					if (generation === navigation.current) {
 						setHistoryDisplay((current) =>
-							current?.sessionId === view.id ? { ...current, refreshing: false } : current,
+							current?.sessionId === view.id
+								? { ...current, saved: current.saved || overtakenHistory, refreshing: false }
+								: current,
 						)
 						throw failure
 					}
 				} finally {
-					if (snapshotRead.current === read) snapshotRead.current = null
+					if (read && snapshotRead.current === read) snapshotRead.current = null
 					if (openingHistory.current === generation) openingHistory.current = null
 				}
 			})()
@@ -4786,10 +6059,23 @@ export function App({
 			windowId,
 			savedSettings.refresh,
 			attached.reload,
+			carryPendingDraft,
 			retireTabsHeld,
 		],
 	)
-	landOpenConversationRef.current = openConversation
+	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
+	// The first list of projects: a pane with no conversation takes its place from it.
+	const arrivedList = useRef((_items: readonly ProjectView[]) => {})
+	arrivedList.current = (items) => {
+		if (activeSession.current || items.some((item) => item.id === activeProjectId.current)) return
+		const next = homePlace(items, { remembered: viewState.getItem(HOME_PLACE_KEY) })
+		const none = paneOwnerOf('')
+		// Words typed before the list arrived move to the place when it does.
+		if (next && (draftEditRevisions.current.get(none) ?? 0) > 0)
+			carryPendingDraft(none, paneOwnerOf(next))
+		if (startAtHome || !context.current.group.activeTabId) boxPlace.current = next
+		setProjectId(next)
+	}
 	useEffect(() => {
 		let current = true
 		void tabRestoreAttempt
@@ -4800,7 +6086,7 @@ export function App({
 				if (!current) return
 				setProjects(items)
 				setProjectsLoaded(true)
-				setProjectId((previous) => previous || items.find((item) => !item.palId)?.id || '')
+				arrivedList.current(items)
 			})
 			.catch((failure) => {
 				if (!current) return
@@ -4913,6 +6199,7 @@ export function App({
 	}, [projectsLoaded, catalogueReady, catalogueEpoch, projects, conversations])
 	useEffect(() => {
 		void metadataEpoch
+		void restoreAsked
 		setOpenTabIds([...group.tabs])
 		if (paneHold.current) {
 			if (paneHold.current === sessionId && !group.tabs.includes(sessionId)) {
@@ -4922,7 +6209,7 @@ export function App({
 			}
 			paneHold.current = ''
 		}
-		const target = startAtHome ? '' : group.activeTabId || ''
+		const target = restoresNoTab ? '' : group.activeTabId || ''
 		if (abandonedRestore.current) {
 			if (abandonedRestore.current === target) {
 				setTabsRestored(true)
@@ -4937,6 +6224,7 @@ export function App({
 				navigation.current++
 				setSessionId('')
 				setConversationSelection(null)
+				leaveForHome.current()
 			}
 			setTabsRestored(true)
 			setRestoringTabs(false)
@@ -4953,7 +6241,7 @@ export function App({
 		// A deliberate navigation is under way (opening a Pal, adding a project): re-opening the
 		// tab in front now would start a newer navigation and silently abandon that one. The
 		// effect runs again when it ends.
-		if (loading) return
+		if (loading || creatingHere.current) return
 		// The person is on the Pals page or another page that replaced the conversation: opening the
 		// tab in front now would navigate away from it (and unmount what they are using) whenever the
 		// catalogue is read again. The effect runs again when they come back.
@@ -4976,6 +6264,7 @@ export function App({
 				if (missingActivation.current === target) return
 				missingActivation.current = target
 				setError('')
+				boxPlace.current = undefined
 				setProjectId(savedOwner.id)
 				setSessionId('')
 				setConversationSelection(null)
@@ -4999,7 +6288,10 @@ export function App({
 				)
 				setError(failure.message)
 				// Show the failed folder's own page, with Try again, instead of a banner over another project.
-				if (savedOwner?.status === 'error') setProjectId(savedOwner.id)
+				if (savedOwner?.status === 'error') {
+					boxPlace.current = undefined
+					setProjectId(savedOwner.id)
+				}
 				onLoadFailure(target, failure)
 			}
 			return
@@ -5034,18 +6326,26 @@ export function App({
 				if (conversationIsGone(failure)) {
 					// Its journal is gone: there is nothing to open, so the tab closes and the
 					// project's home shows instead of an error over an empty composer.
-					activation.current = null
 					setError('')
-					setConversations((all) => all.filter((item) => item.id !== target))
-					void api.removeConversation?.(target).catch(() => undefined)
-					void onAction({ kind: 'close', groupId: context.current.group.id, tabId: target })
-						.catch((closeFailure) => showError(closeFailure, 'close the tab'))
-						.finally(() => {
+					void closeGoneTab({
+						tabId: target,
+						taken: activation,
+						forget: () => setConversations((all) => all.filter((item) => item.id !== target)),
+						close: () =>
+							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
+						// Not through the pane's own bridge: that one refuses while the close has the pane frozen.
+						drop: () => window.namzu.removeConversation?.(target),
+						holds: async () =>
+							Boolean(await api.draft(target)) || (await api.attachments(target)).length > 0,
+						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
+						leave: () => {
 							setSessionId('')
+							takeHomePlace.current(view.projectId)
 							setConversationSelection(null)
 							setTabsRestored(true)
 							setRestoringTabs(false)
-						})
+						},
+					})
 					return
 				}
 				showError(failure, 'open the conversation')
@@ -5053,7 +6353,7 @@ export function App({
 			})
 	}, [
 		group.activeTabId,
-		startAtHome,
+		restoresNoTab,
 		savedViews,
 		group.tabs,
 		catalogueReady,
@@ -5065,6 +6365,7 @@ export function App({
 		conversations,
 		projects,
 		metadataEpoch,
+		restoreAsked,
 		openConversation,
 		sessionId,
 		onLoadFailure,
@@ -5168,7 +6469,10 @@ export function App({
 	const requestConversationRemoval = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || !api.removeConversation) return
 		removalTrigger.current = trigger
-		setRemovingConversation(value)
+		setRemovingConversation({
+			view: value,
+			running: Boolean(threadsRef.current[value.id]?.running),
+		})
 	}
 	const requestConversationDeletion = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || value.overview || !api.deleteConversation) return
@@ -5185,6 +6489,17 @@ export function App({
 				? 'Its own working files, which Namzu made, are deleted too.'
 				: 'Files in the project are not touched.'
 		}`
+	}
+	/** What happens to messages that have not been sent. A thread not loaded here cannot be counted. */
+	const waitingFate = (id: string, fate: 'kept' | 'deleted') => {
+		const count = threadsRef.current[id]?.queued.length
+		if (count === 0) return ''
+		if (fate === 'kept')
+			return count === undefined ? '' : ' Messages still waiting are kept and not sent.'
+		if (count === undefined) return ' Any message still waiting in it is deleted too.'
+		return count === 1
+			? ' The message still waiting is deleted too.'
+			: ` The ${count} messages still waiting are deleted too.`
 	}
 	// Archives and offers Undo through the same host path whether a menu, a shortcut or a row button asked.
 	const archiveBatch = useRef<ArchiveBatch | undefined>(undefined)
@@ -5248,9 +6563,9 @@ export function App({
 		else if (!after && archiveNoticeId.current) dismissNotice(archiveNoticeId.current)
 		if (!after) archiveNoticeId.current = ''
 	}
-	const archiveConversation = async (value: ConversationView, report = true) => {
+	const archiveConversation = async (value: ConversationView, report = true, stop = false) => {
 		if (!api.removeConversation) throw new Error('Conversation removal is unavailable.')
-		const result = await api.removeConversation(value.id)
+		const result = await api.removeConversation(value.id, stop ? { stop } : undefined)
 		if (result.sessionId !== value.id || result.removed !== true)
 			throw new Error('Conversation removal was not confirmed. Try again.')
 		if (!result.archived) return false
@@ -5291,14 +6606,26 @@ export function App({
 	// A row's Archive button: with an Undo path there is nothing to confirm, so it archives at once.
 	const archiveConversationNow = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || !api.removeConversation) return
-		if (!api.restoreConversation) return requestConversationRemoval(value, trigger)
+		// Stopping a reply that is running is asked about first.
+		if (!api.restoreConversation || threadsRef.current[value.id]?.running)
+			return requestConversationRemoval(value, trigger)
 		void act(() => confirmedRemoval(() => archiveConversation(value)))
 	}
 	const requestProjectRemoval = (value: ProjectView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || value.isChat || !api.removeProject) return
 		projectRemovalTrigger.current = trigger
 		setRemovingProject(value)
+		askThreadWork(value.id)
 	}
+	const askThreadWork = (projectId: string) => {
+		setThreadsToStop(undefined)
+		void api
+			.projectThreadWork?.(projectId)
+			.then((work) => setThreadsToStop({ projectId, working: work.working }))
+			.catch(() => undefined)
+	}
+	const workingThreadsIn = (projectId: string) =>
+		threadsToStop?.projectId === projectId ? threadsToStop.working : 0
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the pins are read once, when the window opens
 	useEffect(() => {
 		let current = true
@@ -5324,18 +6651,64 @@ export function App({
 		})
 	}
 	/** The project actions the Projects page and an open project's header share. */
-	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined =>
-		api.removeProject
-			? {
-					pinned: pinnedFolders.has(item.path),
-					...(api.setProjectPinned
-						? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
-						: {}),
-					onEdit: () => requestProjectEdit(item, null),
-					onSettings: () => openProjectSettings(item.id),
-					onRemove: () => requestProjectRemoval(item, null),
-				}
-			: undefined
+	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined => {
+		if (!api.removeProject) return undefined
+		const openAt = (target: 'editor' | 'file-manager' | 'terminal') => () =>
+			void act(() => api.openProjectPath?.(item.id, '', target) ?? Promise.resolve())
+		return {
+			pinned: pinnedFolders.has(item.path),
+			...(api.setProjectPinned
+				? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+				: {}),
+			// A folder that is gone has nothing to edit: the project can be located or removed.
+			...(item.missing
+				? {}
+				: {
+						onEdit: () => requestProjectEdit(item, null),
+						onSettings: () => openProjectSettings(item.id),
+					}),
+			...(api.openProjectPath && item.trusted && item.status === 'ready' && !item.missing
+				? {
+						onOpenFolder: openAt('file-manager'),
+						openFolderLabel: openFolderLabel(navigator.platform),
+						...(terminalOpensHere() ? { onOpenTerminal: openAt('terminal') } : {}),
+						...(editors[0]
+							? { onOpenEditor: openAt('editor'), editorLabel: editors[0].label }
+							: {}),
+					}
+				: {}),
+			onRemove: () => requestProjectRemoval(item, null),
+		}
+	}
+	const showOlderConversations = async (projectIds: readonly string[]) => {
+		const older = api.olderConversations
+		if (!older || olderLoad.current) return
+		const targets = projects.filter((item) => projectIds.includes(item.id))
+		olderLoad.current = true
+		setLoadingOlder(true)
+		try {
+			await act(async () => {
+				await Promise.all(targets.map((item) => older(item.id, true)))
+				const results = await Promise.allSettled(targets.map((item) => api.conversations(item.id)))
+				const listed = targets.filter((_item, index) => results[index]?.status === 'fulfilled')
+				noteListing(
+					listed,
+					results.filter((result) => result.status === 'fulfilled'),
+				)
+				setConversations((previous) =>
+					mergeConversationCatalogues(
+						previous,
+						results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
+						listed.map((item) => item.id),
+					),
+				)
+				for (const result of results) if (result.status === 'rejected') throw result.reason
+			})
+		} finally {
+			olderLoad.current = false
+			setLoadingOlder(false)
+		}
+	}
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -5345,10 +6718,13 @@ export function App({
 		if (chats.total === 0) return
 		projectRemovalTrigger.current = trigger
 		setArchivingChats({ project: value, ...chats })
+		askThreadWork(value.id)
 	}
 	const archiveProjectChats = async (value: ProjectView, running: number) => {
-		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
-		const result = await api.archiveProjectChats(value.id, { stopRunning: running > 0 })
+		if (!api.archiveProjectChats) throw new Error('Archiving conversations is unavailable.')
+		const result = await api.archiveProjectChats(value.id, {
+			stopRunning: running > 0 || workingThreadsIn(value.id) > 0,
+		})
 		archived.refresh()
 		notify(archiveProjectChatsNotice(value.name, result), {
 			tone: result.skipped > 0 ? 'warning' : 'success',
@@ -5455,6 +6831,7 @@ export function App({
 				moveRight: true,
 				moveWindow: true,
 				openIn: Boolean(api.openProjectPath),
+				openTerminal: terminalOpensHere(),
 				unread: Boolean(api.setConversationUnread),
 			},
 		}
@@ -5542,7 +6919,8 @@ export function App({
 								permissions: live.permissions.length,
 							}
 						: input
-					if (action === 'archive' && archiveBlockedReason(activity)) {
+					// Several at once never stop a reply.
+					if (action === 'archive' && (activity.running || archiveBlockedReason(activity))) {
 						if (activity.running && activity.permissions === 0) running += 1
 						else other += 1
 						continue
@@ -6235,11 +7613,7 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
-	// The project's Overview row: the conversation is made on the first click and found again after that.
-	// A click before the project's engine is connected waits for the connection instead of doing nothing:
-	// the Overview opens as soon as the project is ready, and a project that cannot connect says so.
-	const overviewWaiting = useRef<string | undefined>(undefined)
-	const openOverviewRef = useRef<(id: string) => Promise<void>>(async () => {})
+	// A project's chat: the conversation is made the first time and found again after that.
 	const makeOverviewRef = useRef<(id: string) => Promise<ConversationView>>(
 		async () => undefined as never,
 	)
@@ -6254,28 +7628,17 @@ export function App({
 	const openOverview = async (id: string) => {
 		if (!api.openOverview) return
 		const item = projects.find((candidate) => candidate.id === id)
-		const click = overviewClick(item?.status)
-		if (click !== 'open') {
-			if (click === 'wait') overviewWaiting.current = id
-			else announce(overviewNotReadyText())
+		if (overviewClick(item?.status) !== 'open') {
+			announce(overviewNotReadyText())
 			return
 		}
+		abandonTabRestore()
+		const generation = ++navigation.current
 		const view = await makeOverview(id)
+		if (generation !== navigation.current) return
 		await openConversation(view, 'projects')
-		// An Overview nobody has spoken in greets the person before they type; the app decides whether it may.
-		void api.overviewFirstTurn?.(view.id).catch(() => undefined)
 	}
-	openOverviewRef.current = openOverview
 	makeOverviewRef.current = makeOverview
-	useEffect(() => {
-		const id = overviewWaiting.current
-		if (!id) return
-		const item = projects.find((candidate) => candidate.id === id)
-		if (item?.status === 'connecting') return
-		overviewWaiting.current = undefined
-		if (item?.status === 'ready') void act(() => openOverviewRef.current(id))
-		else announce(overviewNotReadyText())
-	}, [projects, act, announce])
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -6344,6 +7707,29 @@ export function App({
 		)
 		if (toast) notify(toast.message, { tone: toast.tone })
 	}, [setupOutcome, shownSetupNote, shownSetupAction, pal?.name])
+	// What a person can see of a conversation here, for the notices about ones they cannot.
+	const chatCovered =
+		paneHidesChat ||
+		newProjectOpen ||
+		palsPage ||
+		Boolean(activeTerminal) ||
+		railSection === 'customize' ||
+		railSection === 'scheduled' ||
+		railSection === 'projects' ||
+		(computerPage &&
+			(computerChat === 'hidden' || (computerChat === 'floating' && floatingChatMinimized)))
+	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
+	useWindowCover(api, settingsOpen)
+	const conversationsInView = useConversationsInView()
+	const sidebarShown = mobile ? sideOpen : !sideCollapsed
+	// With the sidebar away no row can show its mark, so the button that brings it back does.
+	const waitingUnseen =
+		!sidebarShown &&
+		conversations.some((item) => {
+			if (item.palId || conversationsInView.has(item.id)) return false
+			const { kind } = conversationThreadGlyph(threads[item.id], false)
+			return kind === 'permission' || kind === 'question'
+		})
 	useEffect(() => {
 		if (focused)
 			onShellState({
@@ -6360,7 +7746,7 @@ export function App({
 	const savePresentation = useCallback(() => {
 		if (!sessionId || !context.current.group.tabs.includes(sessionId)) return
 		const disclosureView = workDisclosureViewRef.current
-		const pendingPosition = pendingPresentationScroll.current
+		const pendingPosition = pendingPresentationScroll.current ?? soughtAnchor.current
 		const position = pendingPosition?.sessionId === sessionId ? pendingPosition : undefined
 		const workDisclosures =
 			!palConversation &&
@@ -6381,9 +7767,13 @@ export function App({
 			computerProfileOpen,
 			jobsOpen: detailsOpen,
 			panelTab: hasPane(paneLayout, 'changes') ? 'changes' : 'jobs',
-			follow: position?.follow ?? kept?.follow ?? follow.current,
+			follow:
+				(position && 'follow' in position ? position.follow : undefined) ??
+				kept?.follow ??
+				follow.current,
 			scrollTop:
 				position?.scrollTop ?? (measured ? (node?.scrollTop ?? 0) : (kept?.scrollTop ?? 0)),
+			anchor: position ? position.anchor : measured && node ? readingAnchor(node) : kept?.anchor,
 			workDisclosures,
 		})
 	}, [
@@ -6758,14 +8148,16 @@ export function App({
 				},
 				hostComputer: humanComputer,
 				activity: palRecentActivity(thread),
-				outputs: changes
+				outputs: totals.files
 					? [
 							{
 								id: sessionId,
-								label: `${changes} changed ${changes === 1 ? 'file' : 'files'}`,
+								label: `${totals.files} changed ${totals.files === 1 ? 'file' : 'files'}`,
 								content: (
 									<ChangesPanel
-										tools={thread.tools}
+										undone={undone}
+										tools={work.tools}
+										timeline={work.timeline}
 										dark={
 											appearance === 'dark' ||
 											(appearance === 'system' &&
@@ -6852,6 +8244,9 @@ export function App({
 				navigation.current += 1
 				invalidateComputerInput()
 				setPalScreen(undefined)
+				// Without this the tab in front disagrees with the empty pane, and its box stays off.
+				if (!projects.find((item) => item.id === destination.projectId)?.palId)
+					setHeldTab(context.current.group.activeTabId || undefined)
 				setProjectId(destination.projectId)
 				setSessionId('')
 				setRailSection(null)
@@ -6980,7 +8375,7 @@ export function App({
 	/** The confirmation for removing a project; while Settings is open it stacks inside that dialog. */
 	const projectRemovalDialog = removingProject
 		? (() => {
-				const copy = projectRemovalCopy(removingProject)
+				const copy = projectRemovalCopy(removingProject, workingThreadsIn(removingProject.id))
 				return (
 					<ConfirmRemovalDialog
 						key={`remove-project:${removingProject.id}`}
@@ -6998,6 +8393,88 @@ export function App({
 	// While the sidebar is open its foot holds the rail's controls, and the rail is drawn only when the
 	// sidebar is collapsed (or an overlay, in a narrow window). A control with the focus moves with it.
 	const railDrawn = mobile || sideCollapsed
+	// The app's update is a row in the sidebar while that is on screen, and one rail button when not.
+	const noticeInSidebar = mobile ? sideOpen : !sideCollapsed
+	const noticeWanted = useRef(false)
+	const showUpdateNotice = () => {
+		noticeWanted.current = true
+		if (mobile) setSideOpen(true)
+		else setSideCollapsed(false)
+	}
+	useEffect(() => {
+		if (!noticeInSidebar || !noticeWanted.current) return
+		noticeWanted.current = false
+		const frame = requestAnimationFrame(() =>
+			document.querySelector<HTMLElement>('#namzu-sidebar [data-update-primary]')?.focus(),
+		)
+		return () => cancelAnimationFrame(frame)
+	}, [noticeInSidebar])
+	const composerDraftDisabled =
+		loading ||
+		restoringTabs ||
+		replacingTabs ||
+		frozen ||
+		// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
+		boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })
+	const composerConnected = standIn
+		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
+		: project?.status === 'ready' &&
+			// A reply that stopped on a provider failure does not hold the conversation: sending
+			// closes it and runs on the model selected now.
+			(thread.retryClosable ||
+				(!thread.retry && !thread.retryNotice && thread.reason !== 'paused')) &&
+			palCanChat &&
+			providerReady &&
+			attached.loaded &&
+			project.trusted &&
+			!savedSettings.loading &&
+			!harnessBusy &&
+			!loading &&
+			!restoringTabs
+	const computerUseLauncher =
+		project &&
+		api.configSettings &&
+		api.openControlBar &&
+		!palConversation &&
+		!externalHarness &&
+		!cliSurface &&
+		thread.permissions.length === 0 &&
+		(!providerReady || usableProviders(activeProviders).length > 0) ? (
+			<ComputerUseLauncher
+				key={draftOwner}
+				projectId={project.id}
+				side={railDrawn ? 'right' : 'top'}
+				disabled={!composerConnected || composerDraftDisabled || !!sending[draftOwner]}
+				control={{
+					read: api.configSettings,
+					openSettings: (target) => openSettings(target.section, target.focusId),
+					open: () =>
+						void act(
+							() => api.openControlBar?.(project.id, sessionId || undefined) ?? Promise.resolve(),
+						),
+				}}
+			/>
+		) : undefined
+	/** The Computer Use shortcut was pressed while there was no bar. */
+	const computerUseRequested = useRef(false)
+	const [computerUseRequests, setComputerUseRequests] = useState(0)
+	// The shortcut opens the bar as the button does, once this window can.
+	const computerUseReady =
+		!!computerUseLauncher && composerConnected && !composerDraftDisabled && !sending[draftOwner]
+	const openRequestedRef = useRef<() => void>(() => undefined)
+	openRequestedRef.current = () => {
+		if (!computerUseRequested.current || !project || !api.configSettings) return
+		computerUseRequested.current = false
+		const projectId = project.id
+		void computerUseSetup(api.configSettings, projectId).then((setting) => {
+			if (setting) openSettings(setting.section, setting.focusId)
+			else
+				void act(() => api.openControlBar?.(projectId, sessionId || undefined) ?? Promise.resolve())
+		})
+	}
+	useEffect(() => {
+		if (computerUseRequests && computerUseReady) openRequestedRef.current()
+	}, [computerUseRequests, computerUseReady])
 	const frameFocus = useRef<string | null>(null)
 	useEffect(() => {
 		const track = (event: FocusEvent) => {
@@ -7032,46 +8509,68 @@ export function App({
 	}, [railDrawn])
 	const openSettingsRef = useRef(openSettings)
 	openSettingsRef.current = openSettings
+	// Each menu row does what the window's own control does.
+	runMenuCommandRef.current = (command) => {
+		setCommandOpen(false)
+		setShortcutsOpen(false)
+		if (command === 'open-settings') return openSettings()
+		if (command === 'open-updates') return openSettings('desktop', 'version')
+		if (command === 'open-shortcuts') return setShortcutsOpen(true)
+		if (command === 'toggle-sidebar') return toggleSidebar()
+		closeSettings()
+		// A half-filled New project form stays until a folder is chosen; a cancelled chooser loses nothing.
+		if (command === 'add-folder') return void act(openProject)
+		closeNewProject()
+		if (command === 'next-conversation' || command === 'previous-conversation')
+			return void runTabChordRef.current({
+				kind: 'conversation',
+				delta: command === 'next-conversation' ? 1 : -1,
+			})
+		if (command === 'new-conversation') void act(newConversation)
+		else if (command === 'new-project') openNewProject()
+		else void act(() => navigateHistory(command === 'back' ? -1 : 1))
+	}
+	const canGoBack = !historyLoading && navigationHistory.index > 0
+	const canGoForward =
+		!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
+	useEffect(() => {
+		if (focused) void api?.setHistoryState?.(canGoBack, canGoForward).catch(() => undefined)
+	}, [api, focused, canGoBack, canGoForward])
 	// Settings > Skills > New skill: a new conversation that opens with the skill request in its box.
 	const sessionIdRef = useRef(sessionId)
 	sessionIdRef.current = sessionId
 	const newConversationRef = useRef(newConversation)
 	newConversationRef.current = newConversation
+	/**
+	 * "Try in chat" stages the skill's line only when sending it would run that skill. A window row
+	 * of the same name is known here; the commands of the conversation it lands in are asked there.
+	 */
+	const tryInChat = async (name: string, description?: string) => {
+		if (
+			SLASH_DEFINITIONS.some((row) => row.name === name || row.aliases?.includes(name) === true)
+		) {
+			notify(
+				`“/${name}” runs something built into Namzu, not this skill. Ask for the skill by name in a message instead.`,
+				{ timeoutMs: 0 },
+			)
+			return
+		}
+		await newConversation({
+			seed: `/${name} `,
+			staged: description !== undefined ? { description } : {},
+		})
+	}
 	useEffect(() => {
 		const start = () => {
-			pendingSeed.current = newSkillPrompt('')
 			setSettingsOpen(false)
-			void act(newConversationRef.current)
+			void act(() => newConversationRef.current({ seed: newSkillPrompt('') }))
 		}
 		// The saved-skill card's link: the Plugins page on the Skills chip.
 		const openSkills = () => openCustomizeRef.current('skills')
 		// Plugins, Add, Create with Namzu: the request waits in the box, unsent.
 		const startPlugin = () => {
 			setSettingsOpen(false)
-			// An empty conversation with nothing typed in it takes the request, so no second tab is left behind.
-			const current = sessionIdRef.current
-			const empty = current ? threadsRef.current[current] : undefined
-			if (
-				current &&
-				empty &&
-				empty.messages.length === 0 &&
-				!empty.running &&
-				!draftsRef.current[current]?.trim()
-			) {
-				draftsRef.current[current] = NEW_PLUGIN_PROMPT
-				setDrafts((all) => ({ ...all, [current]: NEW_PLUGIN_PROMPT }))
-				void api.saveDraft(current, NEW_PLUGIN_PROMPT).catch(() => undefined)
-				setConversationSelection(null)
-				setPalScreen(undefined)
-				setRailSection(null)
-				setPalsPage(false)
-				setSideOpen(false)
-				setJobsOpen(false)
-				requestAnimationFrame(() => input.current?.focus())
-				return
-			}
-			pendingSeed.current = NEW_PLUGIN_PROMPT
-			void act(newConversationRef.current)
+			void act(() => newConversationRef.current({ seed: NEW_PLUGIN_PROMPT }))
 		}
 		window.addEventListener(NEW_SKILL_EVENT, start)
 		window.addEventListener(NEW_PLUGIN_EVENT, startPlugin)
@@ -7093,7 +8592,7 @@ export function App({
 			window.removeEventListener(OPEN_SKILLS_EVENT, openSkills)
 			window.removeEventListener(OPEN_SCHEDULED_EVENT, openTask)
 		}
-	}, [act, api])
+	}, [act])
 	// Record your screen: whether the Skills Add menu offers it, and the recording waiting above the box.
 	const recording = useRecording(api, {
 		onMessage: (text) => notify(text, { tone: 'warning' }),
@@ -7135,23 +8634,97 @@ export function App({
 	// Where a paste into the box landed, until the change it causes arrives.
 	const pendingPaste = useRef<{ owner: string; start: number; text: string } | undefined>(undefined)
 	const pasteRanges = useRef(new Map<string, readonly PasteRange[]>())
-	const changeDraft = (target: string, value: string) => {
+	// A line runs a command only when the person wrote its "/name" themselves: typed, picked from the
+	// "/" list, or staged by "Try in chat". Held with the whole draft that was true of, so a draft put
+	// there past this page's own changes is only text. `skill` is what "Try in chat" staged.
+	const commandDrafts = useRef(new Map<string, { draft: string; skill?: string }>())
+	/** A draft that moves to its new conversation keeps whose command it is. */
+	const moveCommandDraft = (from: string, to: string, text: string) => {
+		const intent = commandDrafts.current.get(from)
+		if (intent?.draft === text) commandDrafts.current.set(to, intent)
+	}
+	const changeDraft = (target: string, value: string, edit?: DraftEdit) => {
 		if (editingQueue.current.has(target)) return
+		const before = draftsRef.current[target] ?? ''
+		const intent = commandDrafts.current.get(target)
+		const armed = intent?.draft === before
+		if (keepsCommand(armed, before, value, edit)) {
+			const same = armed && edit !== 'picked' && commandHead(value) === commandHead(before)
+			commandDrafts.current.set(target, {
+				draft: value,
+				...(same && intent.skill !== undefined ? { skill: intent.skill } : {}),
+			})
+		} else commandDrafts.current.delete(target)
 		// What was pasted stays known while the person edits around it.
 		const pending = pendingPaste.current
 		pendingPaste.current = undefined
-		let tracked = trackEdit(
-			pasteRanges.current.get(target) ?? [],
-			draftsRef.current[target] ?? '',
-			value,
-		)
+		let tracked = pasteRanges.current.get(target) ?? []
+		// The words alone move what was pasted among them: what is named after them sits behind.
+		if (tracked.length)
+			tracked = trackEdit(
+				tracked,
+				readReferenceDraft(before).text,
+				readReferenceDraft(value).text,
+				// A whole new text has no place where it began to differ.
+				typeof edit === 'object' && edit !== REPLACED && !edit.unplaced ? edit.start : undefined,
+			)
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
 		else pasteRanges.current.delete(target)
 		draftEditRevisions.current.set(target, (draftEditRevisions.current.get(target) ?? 0) + 1)
 		draftsRef.current[target] = value
 		setDrafts((all) => ({ ...all, [target]: value }))
+		if (target === draftOwner && !sessionId && value) readyChat()
 		void api.saveDraft(target, value).catch((failure) => showError(failure, 'save your draft'))
+	}
+	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
+	const takeFound = async (owner: string, adding: Promise<FoundFiles>) => {
+		const { live, outsideFolders } = await adding
+		if (live.length) {
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const named = new Set(references.filter((item) => item.live).map((item) => item.path))
+			changeDraft(
+				owner,
+				formatReferenceDraft(text, [
+					...references,
+					...live
+						.filter((item) => !named.has(item.path))
+						.map((item) => liveReference(item.path, item.folder ? 'folder' : 'file')),
+				]),
+			)
+		}
+		const [first] = outsideFolders
+		if (first === undefined) return
+		const owned = project && !project.isChat && !project.palId ? project.id : undefined
+		const said =
+			outsideFolders.length === 1
+				? `“${first}” is a folder outside this ${owned ? 'project' : 'conversation'}, so it wasn’t attached.`
+				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'conversation'} weren’t attached.`
+		notify(
+			owned
+				? `${said} Add it to the project to let Namzu read it.`
+				: `${said} Drop the files you need instead.`,
+			owned
+				? {
+						action: {
+							label: 'Project settings',
+							onClick: () => openProjectSettings(owned, 'environment'),
+						},
+					}
+				: {},
+		)
+	}
+	/** The person wants a copy after all: the copy takes the place of the name in the draft. */
+	const attachCopy = async (owner: string, path: string) => {
+		await attached.copy(path)
+		const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+		changeDraft(
+			owner,
+			formatReferenceDraft(
+				text,
+				references.filter((item) => !(item.live && item.path === path)),
+			),
+		)
 	}
 	// Which waiting message is open for editing in the conversation. It is only what the person is doing
 	// right now, like an open dialog: it is not kept, and it is not part of the conversation.
@@ -7162,8 +8735,33 @@ export function App({
 		canSendNow: Boolean(api.sendNow),
 		disabled: loading || restoringTabs || frozen,
 		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
-		onSave: (id, text) => act(() => api.updateQueued?.(sessionId, id, text) ?? Promise.resolve()),
+		onSave: (id, text, command) =>
+			act(async () => {
+				const row = threadsRef.current[sessionId]?.queuedItems.find((item) => item.id === id)
+				await api.updateQueued?.(sessionId, id, text, command)
+				const head = commandHead(text)
+				if (row?.command && head && (!command || head !== commandHead(row.prompt)))
+					notify(`“${head}” will be sent as text. To run it, send it from the message box.`)
+			}),
 		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
+		...(sessionId && api.resumeQueued
+			? { onResume: () => void act(() => api.resumeQueued?.(sessionId) ?? Promise.resolve()) }
+			: {}),
+		onRecover: (id) => void act(() => editQueued(id)),
+		...(sessionId && api.runInBackground
+			? {
+					onRunInBackground: (row) =>
+						void act(
+							// One already in the reply is read as soon as the command is out of the way. A
+							// waiting one is named, so the app's main process hands it over unless a Stop came.
+							() =>
+								api.runInBackground?.(sessionId, row.kind === 'queued' ? row.id : undefined) ??
+								Promise.resolve(),
+						),
+				}
+			: {}),
+		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
+		onPutBack: (id) => putBack(id),
 	}
 	const onPendingEditingChange = (id: string | null) =>
 		setPendingEditing(id === null ? null : { sessionId, id })
@@ -7182,13 +8780,20 @@ export function App({
 				if (message !== null) {
 					draftsRef.current[target] = message
 					setDrafts((all) => ({ ...all, [target]: message }))
+					// A waiting command is still the line the person submitted, so it still runs.
+					if (item?.command && item.prompt === message)
+						commandDrafts.current.set(target, { draft: message })
 					await attached.reload(target)
 					if (item)
 						await savedSettings.save(target, {
 							...savedSettings.get(target),
 							options: {
 								effort: item.effort,
-								permissionMode: item.permissionMode ?? (pal ? 'auto' : 'prompt'),
+								// A parked message does not bring back the mode it was written under.
+								permissionMode:
+									item.paused || item.uncertain
+										? savedSettings.get(target).options?.permissionMode
+										: (item.permissionMode ?? (pal ? 'auto' : 'prompt')),
 							},
 						})
 				}
@@ -7210,29 +8815,74 @@ export function App({
 			pal,
 		],
 	)
-	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
-	const failedProviderLabel = activeProviders.available.find(
+	const chosenProviderLabel = activeProviders.available.find(
 		(item) => item.id === choice.provider,
 	)?.label
+	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
 	const replyError =
 		thread.error ??
 		(thread.stopReason === 'error'
 			? (thread.turns[thread.turn]?.error ?? unfinishedReply)
 			: undefined)
+	// Retry runs on the model selected now. When that is not the one that stopped, say which.
+	const selectedModelId =
+		choice.model ||
+		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
+		''
+	const failedTurn = thread.turns[thread.turn]
+	// The engine's typed cause belongs to the turn's own sentence, not to another one shown here.
+	const turnFailure =
+		replyError !== undefined && failedTurn?.error === replyError ? failedTurn.failure : undefined
+	const failedProvider = activeProviders.available.find(
+		(item) => item.id === (turnFailure?.providerId ?? choice.provider),
+	)
+	const failedAt = failedTurn?.endedAt ?? failedTurn?.endedTime?.at
+	// The model that was chosen when this stop was first seen, so a later switch is known.
+	const failedRoutes = useRef(new Map<string, string>())
+	const chosenRoute = `${choice.provider ?? ''}\n${selectedModelId}`
+	const failureSeen = `${sessionId}\n${thread.turn}\n${failedAt ?? ''}`
+	if (replyError !== undefined && choice.provider && !failedRoutes.current.has(failureSeen)) {
+		const original = thread.retry?.original
+		failedRoutes.current.set(
+			failureSeen,
+			original ? `${original.provider}\n${original.model}` : chosenRoute,
+		)
+	}
+	const failedRoute = failedRoutes.current.get(failureSeen)
+	// And the way it signed in when it was first seen: a key removed since does not rewrite the failure.
+	const failedVias = useRef(new Map<string, NonNullable<typeof failedProvider>['via']>())
+	if (
+		replyError !== undefined &&
+		failedTurn?.endedAt !== undefined &&
+		failedProvider?.via &&
+		!failedVias.current.has(failureSeen)
+	)
+		failedVias.current.set(failureSeen, failedProvider.via)
+	const spentWindows = limitsView?.providers
+		.find((item) => item.provider === turnFailure?.providerId)
+		?.windows?.filter((window) => window.rejected || window.usedFraction >= 1)
+		.flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
 	// The last message never reached the engine: there is no saved turn to repeat, so the card says
 	// so and offers nothing but the message's own Send again.
 	const lastUnsent =
 		thread.stopReason === 'error' &&
 		[...thread.messages].reverse().find((item) => item.role === 'user')?.unsent === true
 	const replyFailures = combineStopped(
-		replyError ? describeFailure(replyError, failedProviderLabel) : undefined,
+		replyError
+			? describeFailure(replyError, failedProvider?.label, {
+					failure: turnFailure,
+					at: failedAt,
+					...(spentWindows?.length ? { resetsAt: Math.max(...spentWindows) } : {}),
+					// How the request signed in is not recorded: only a failure seen as it happened is
+					// read with the way Namzu signed in then.
+					via: failedTurn?.endedAt !== undefined ? failedVias.current.get(failureSeen) : undefined,
+					switched:
+						(failedRoute !== undefined && failedRoute !== chosenRoute) ||
+						(turnFailure?.providerId !== undefined && turnFailure.providerId !== choice.provider),
+				})
+			: undefined,
 		thread.retryNotice ? describeBlockedRetry(thread.retryNotice) : undefined,
 	).map((failure) => (lastUnsent ? withoutSavedClaim(failure) : failure))
-	// Retry runs on the model selected now. When that is not the one that stopped, say which.
-	const selectedModelId =
-		choice.model ||
-		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
-		''
 	const retryModel =
 		thread.retry?.original &&
 		selectedModelId &&
@@ -7260,20 +8910,29 @@ export function App({
 	// The provider sign-in Namzu keeps expired or is missing: the error card signs in on the spot and tries
 	// the failed reply again. An external engine keeps its own sign-in advice instead.
 	const failureText = savedSettings.error || rawError || project?.error || error
-	const failureReason = namedFailure(failureText)
+	// Which account the card is about: the one the engine's sentence names, or, when a model is
+	// chosen and nothing is set up for it, the account that model needs.
+	const signInAccount: FailedAccount | undefined =
+		signInFailure(failureText)?.account ??
+		(namedFailure(failureText) === 'provider-not-configured' && choice.provider === 'anthropic'
+			? { provider: 'anthropic', label: 'Claude' }
+			: undefined)
 	const accountSignInFailed =
 		!externalHarness &&
 		!project?.lost &&
 		!restoringTabs &&
 		project?.status !== 'error' &&
-		(failureReason === 'provider-sign-in-expired' ||
-			(failureReason === 'provider-not-configured' && choice.provider === 'anthropic'))
+		signInAccount !== undefined
 	const [stillSignedOut, setStillSignedOut] = useState<string>()
 	const [modelMenuRequest, setModelMenuRequest] = useState(0)
 	const [wslHint, setWslHint] = useState<string>()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the card showing is the whole input.
 	useEffect(() => {
-		if (!accountSignInFailed || !api.providerConnections) return
+		if (!accountSignInFailed || signInAccount?.provider !== 'anthropic') {
+			setWslHint(undefined)
+			return
+		}
+		if (!api.providerConnections) return
 		let live = true
 		void api
 			.providerConnections()
@@ -7286,10 +8945,22 @@ export function App({
 			live = false
 		}
 	}, [accountSignInFailed])
+	/** A paused reply goes on under what the composer says now, not what it first ran under. */
+	const resumeCheckpoint = async (checkpoint: { turnId: string; checkpointId: string }) => {
+		await api.retryTurn?.(sessionId, checkpoint.turnId, checkpoint.checkpointId, {
+			permissionMode: settings.permissionMode,
+		})
+	}
+	/** Tries the paused reply again, on the model chosen now, applied the way a send applies it. */
+	const retryCheckpoint = async () => {
+		const retry = thread.retry
+		if (!retry) return
+		if (choice.provider) await applyRoute(sessionId, { ...choice }, autoRouting.active)
+		await resumeCheckpoint(retry)
+	}
 	const retryFailedReply = async () => {
 		if (api.retryTurn && thread.retry) {
-			if (choice.provider) await applyRoute(sessionId, { ...choice }, autoRouting.active)
-			await api.retryTurn(sessionId, thread.retry.turnId, thread.retry.checkpointId)
+			await retryCheckpoint()
 		} else if (retrySavedMessage && !retryUnavailable) {
 			if (choice.provider) await applyRoute(sessionId, choice, autoRouting.active)
 			await api.retryLastTurn?.(sessionId)
@@ -7300,10 +8971,10 @@ export function App({
 	const signedInNow = async (view: ProviderView | undefined) => {
 		if (api.providerConnections) {
 			const rows = await api.providerConnections().catch(() => undefined)
-			const row = rows?.find((item) => item.id === 'anthropic')
+			const row = rows?.find((item) => item.id === signInAccount?.provider)
 			if (row) return row.state === 'connected'
 		}
-		return Boolean(view?.available.some((item) => item.id === 'anthropic'))
+		return Boolean(view?.available.some((item) => item.id === signInAccount?.provider))
 	}
 	const accountRetry = () => {
 		// `act` clears the shown error before it runs; a re-read that changed nothing puts it back.
@@ -7325,6 +8996,7 @@ export function App({
 	}
 	const accountCard =
 		accountSignInFailed &&
+		signInAccount &&
 		api.startProviderSignIn &&
 		api.providerSignInStatus &&
 		api.cancelProviderSignIn &&
@@ -7336,7 +9008,7 @@ export function App({
 						cancelProviderSignIn: api.cancelProviderSignIn,
 						completeProviderSignIn: api.completeProviderSignIn,
 					},
-					openUrl: (url: string) => void api.openExternal?.(url).catch(() => {}),
+					account: signInAccount,
 					onSignedIn: () =>
 						act(async () => {
 							await retryConversationSetup()
@@ -7361,12 +9033,95 @@ export function App({
 		promptForkInput?.can.fork &&
 		!promptForkInput.isPal &&
 		(!conversation.harness || conversation.harness === 'namzu')
+	// Only the last message can be edited: replacing an earlier one would take later ones with it.
+	const lastPrompt = thread.messages
+		.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
+		.at(-1)
+	const editingHere = sessionId ? editing[sessionId] : undefined
+	// The edit ends by itself once another message is the last one.
+	const editActive =
+		editingHere && editingHere.messageId === lastPrompt?.messageId ? editingHere : undefined
 	// Editing puts the message back in the message box; it never replaces a draft the person has typed.
 	const promptEditReason = thread.running
 		? 'Editing is unavailable while Namzu is working.'
-		: draft.trim()
-			? 'Send or clear the message box first.'
-			: undefined
+		: !thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused')
+			? 'The last reply stopped early. Try it again or continue without it first.'
+			: editActive
+				? 'You are already editing this message.'
+				: draft.trim() && draft !== lastPrompt?.text
+					? 'Send or clear the message box first.'
+					: undefined
+	const stopEditing = (owner: string) => setEditing(({ [owner]: _ended, ...rest }) => rest)
+	const editMessage = async (message: ChatMessage) => {
+		const owner = sessionId
+		const { messageId } = message
+		const reopen = api.reopenLastMessage
+		if (!owner) return
+		// A copied message has no id of its own yet, so only its words can come back.
+		if (!reopen || !messageId) {
+			putMessageBack(message.text)
+			return
+		}
+		const back = await reopen(owner, messageId)
+		if (back.pasted?.length)
+			pasteRanges.current.set(
+				owner,
+				back.pasted.map((range) => ({ ...range, text: back.text.slice(range.start, range.end) })),
+			)
+		else pasteRanges.current.delete(owner)
+		draftsRef.current[owner] = back.text
+		setDrafts((all) => ({ ...all, [owner]: back.text }))
+		await attached.reload(owner)
+		if (back.replaces)
+			setEditing((all) => ({
+				...all,
+				[owner]: {
+					messageId,
+					text: back.text,
+					files: back.attachments.map((file) => file.id),
+				},
+			}))
+		else notify('Sending this adds a new message. The earlier one stays.')
+		if (back.missing?.length)
+			notify(
+				`Couldn’t bring back ${back.missing.join(', ')}. Attach again if you still need ${back.missing.length === 1 ? 'it' : 'them'}.`,
+				{ tone: 'warning' },
+			)
+		if (activeSession.current === owner) requestAnimationFrame(() => input.current?.focus())
+	}
+	/** Whether the box still holds exactly what Edit put there. */
+	const editUntouched = (edit: EditingMessage) => {
+		const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		return (
+			(draftsRef.current[draftOwner] ?? '') === edit.text &&
+			files.length === edit.files.length &&
+			files.every((file) => edit.files.includes(file.id))
+		)
+	}
+	// Cancelling takes back what Edit brought and nothing the person has since typed or attached.
+	const cancelEdit = () => {
+		const edit = editActive
+		if (!edit || !sessionId) return
+		const untouched = editUntouched(edit)
+		stopEditing(sessionId)
+		// What was already written as the replacement, and is still waiting, no longer replaces.
+		keepEarlier(edit.messageId)
+		changeOutgoing((all) =>
+			all.map((item) =>
+				item.owner === sessionId && item.replaces === edit.messageId
+					? { ...item, replaces: undefined }
+					: item,
+			),
+		)
+		void act(() => api.dropReplacement?.(sessionId, edit.messageId) ?? Promise.resolve())
+		if (untouched) {
+			changeDraft(sessionId, '')
+			void act(async () => {
+				for (const id of edit.files) await attached.remove(id)
+			})
+		} else notify('What is in the box stays. Sending it adds a new message.')
+		requestAnimationFrame(() => input.current?.focus())
+	}
 	const renderUnsentAction = (message: ChatMessage) => (
 		<MessageActionButton
 			label="Send again"
@@ -7379,16 +9134,18 @@ export function App({
 						: undefined
 			}
 			onClick={() =>
-				void act(async () => {
-					// The text came back into the box when the message failed. It is being sent now, so the
-					// box is cleared first: if this attempt fails too, the host puts the text back again.
-					if (sessionId && draftsRef.current[sessionId] === message.text) {
-						draftsRef.current[sessionId] = ''
-						setDrafts((all) => ({ ...all, [sessionId]: '' }))
-						await api.saveDraft(sessionId, '')
-					}
-					await retryReply(message.text)
-				})
+				void act(() =>
+					retryReply(message.text, {
+						command: message.command,
+						pasted: pastedWithin(message),
+						again: true,
+						// The failed words are back in the box of an edit: they still replace.
+						replaces:
+							sessionId && draftsRef.current[sessionId] === message.text
+								? editActive?.messageId
+								: undefined,
+					}),
+				)
 			}
 		>
 			<RefreshIcon aria-hidden="true" />
@@ -7400,14 +9157,18 @@ export function App({
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
 						<CopyButton text={message.text} label="Copy message" />
-						<ForkMessageAction
-							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
-							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
-							onFork={() => {
-								if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
-							}}
-						/>
-						{canRewind && (
+						{!message.shortened && (
+							<ForkMessageAction
+								reason={
+									promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)
+								}
+								description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
+								onFork={() => {
+									if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
+								}}
+							/>
+						)}
+						{canRewind && !message.shortened && (
 							<RewindMessageAction
 								disabled={Boolean(promptForkReason || !messageId)}
 								reason={promptForkReason}
@@ -7419,14 +9180,13 @@ export function App({
 								}}
 							/>
 						)}
-						<EditMessageAction
-							reason={promptEditReason}
-							onEdit={() => {
-								draftsRef.current[sessionId] = message.text
-								setDrafts((all) => ({ ...all, [sessionId]: message.text }))
-								requestAnimationFrame(() => input.current?.focus())
-							}}
-						/>
+						{message === lastPrompt && (
+							<EditMessageAction
+								reason={promptEditReason}
+								replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
+								onEdit={() => void act(() => editMessage(message))}
+							/>
+						)}
 					</Fragment>
 				)
 			}
@@ -7468,34 +9228,128 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
+	/** The command of the person's a line names, asked at the moment it is sent. */
+	const namedCommand = async (line: string, target: string) => {
+		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return undefined
+		const { commands } = await api.listCommands(project.id, target)
+		return commandNamed(commands, line)
+	}
+	/**
+	 * Whether a line runs the command it names: the person wrote the name, and a skill they staged
+	 * is still what that name runs.
+	 */
+	const runsCommand = (
+		row: Awaited<ReturnType<typeof namedCommand>>,
+		typed: { skill?: string } | undefined,
+	) =>
+		row !== undefined &&
+		typed !== undefined &&
+		(typed.skill === undefined || (row.source === 'skill' && row.description === typed.skill))
+	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
+	const summarise = async (target: string, keep: string) => {
+		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		setSummarisingByHand((all) => [...all, target])
+		try {
+			const result = await api.compactConversation?.(target, keep || undefined)
+			if (result?.outcome === 'nothing') announce('There is nothing to summarise yet.')
+			else if (result?.outcome === 'refused')
+				announce(
+					result.reason
+						? `A hook refused the summary: ${result.reason}`
+						: 'A hook refused the summary.',
+				)
+			else if (result)
+				announce('Conversation summarised. Your next message goes on from the summary.')
+		} finally {
+			dismissNotice(working)
+			setSummarisingByHand((all) => all.filter((id) => id !== target))
+		}
+	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<string | undefined>()
+	// What was on screen at Enter while offline, and how it was to be delivered.
+	const [heldSend, setHeldSend] = useState<{
+		owner: string
+		signature: string
+		delivery: 'current' | 'queue'
+		/** A reply was running at Enter. That it ends meanwhile changes nothing of the message. */
+		running: boolean
+	}>()
+	// The conversation whose held send was dropped, until it is sent or held again.
+	const [droppedHold, setDroppedHold] = useState<string>()
+	// A message of a new conversation that waits for its place to be ready.
+	const [placeHeld, setPlaceHeld] = useState<{
+		owner: string
+		words: string
+		files: string
+		delivery: 'current' | 'queue'
+	}>()
+	const [placeDropped, setPlaceDropped] = useState<string>()
+	/** The new conversation cannot take a send yet: no chat made, connecting, or still being read. */
+	const placeWaiting =
+		atHome &&
+		!loading &&
+		(standIn ||
+			project?.status === 'connecting' ||
+			(project?.status === 'ready' &&
+				project.trusted &&
+				(!providerReady || !attached.loaded || savedSettings.loading || harnessBusy)))
+	/** Everything a send would take with it, as one string. */
+	const heldSignature = (words = draft) =>
+		JSON.stringify([
+			words,
+			filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).map((file) => file.id),
+			// Whether the line runs a command, and where it goes.
+			commandDrafts.current.get(draftOwner)?.draft === words,
+			cliSurface,
+			choice.provider,
+			choice.model,
+			settings,
+			autoRouting.active,
+			editActive?.messageId,
+		])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
-	// "Which folder should this conversation use?", asked before the first message when the project
-	// has no default folder. Settles with the folder (or null for the project's files), or with
-	// 'cancelled' when the person backs out; undefined when nothing was asked.
-	const [folderAsk, setFolderAsk] = useState<{
-		options: { path: string; own?: true }[]
-		files: boolean
-		settle: (answer: { path: string | null } | 'cancelled') => void
-	}>()
-	const askConversationFolder = async (
-		askedProjectId: string,
-	): Promise<{ path: string | null } | 'cancelled' | undefined> => {
-		const read = api.projectFolderChoice
-		if (!read) return undefined
-		const answer = await read(askedProjectId).catch(() => undefined)
-		if (!answer?.ask) return undefined
-		return await new Promise((settle) =>
-			setFolderAsk({ options: answer.options, files: answer.files, settle }),
-		)
-	}
-	const send = async (delivery: 'current' | 'queue' = 'current') => {
+	/** Sends what is in the box, or `given` words, which leave the box and its files as they are. */
+	const send = async (delivery: 'current' | 'queue' = 'current', given?: string) => {
 		if (context.current.frozen) return
-		if (cliSurface) {
-			await openEngineTerminal(draft)
+		const ownWords = given === undefined
+		// The latest words, also when they were put in the box by the press that sends them.
+		const words = given ?? draftsRef.current[draftOwner] ?? draft
+		// A terminal takes only words: a message with files goes from here, so none is left behind.
+		const othersWords = readReferenceDraft(words).references.some((reference) => reference.pr)
+		const insteadOfTerminal =
+			ownWords && cliSurface && (attached.get(draftOwner).length > 0 || othersWords)
+		if (ownWords && cliSurface && !insteadOfTerminal) {
+			// The same lock as a message sent from here: a second Enter starts no second terminal. A file
+			// still on its way is waited for, or the words would go without it.
+			const owner = draftOwner
+			const wait = sendingRef.current.has(owner)
+				? 'Your last message is still being sent. Press Enter again in a moment.'
+				: attached.isBusy(owner)
+					? 'Files are still being added. Press Enter again in a moment.'
+					: words.trim() && !attached.loaded
+						? 'Still getting ready. Press Enter again in a moment.'
+						: undefined
+			// A terminal opened with words would take them out of the box to a model that cannot answer.
+			const unreachable = !wait && words.trim() && !autoRouting.active && blockedFor(choice)
+			if (unreachable) {
+				void lookAgain(unreachable)
+				notify(`${modelRefusal(activeProviders)} Your message is kept.`, { tone: 'warning' })
+				return
+			}
+			if (wait) {
+				notify(wait, { tone: 'warning' })
+				return
+			}
+			sendingRef.current.add(owner)
+			setSending((all) => ({ ...all, [owner]: true }))
+			try {
+				await openEngineTerminal(words, draftEditRevisions.current.get(owner) ?? 0)
+			} finally {
+				sendingRef.current.delete(owner)
+				setSending((all) => ({ ...all, [owner]: false }))
+			}
 			return
 		}
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
@@ -7504,24 +9358,93 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
+		// A new conversation whose place is not ready yet: the message waits and goes by itself.
+		if (ownWords && placeWaiting) {
+			const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+			if (!words.trim() && files.length === 0) return
+			if (chat.failed) chat.retry()
+			else readyChat()
+			setDroppedHold(undefined)
+			movedBox.current = undefined
+			setPlaceHeld({
+				owner: draftOwner,
+				words,
+				files: files.map((file) => file.id).join(),
+				delivery,
+			})
+			return
+		}
+		const boxFiles = ownWords
+			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+			: []
+		// Words added to the running reply stay on its model; only a new message needs the chosen one.
+		const addsToReply =
+			delivery === 'current' &&
+			thread.running &&
+			thread.liveInputSupported &&
+			boxFiles.length === 0 &&
+			!palConversation
+		const blocked = addsToReply || autoRouting.active ? undefined : blockedFor(choice)
+		const unreachable = blocked && `${modelRefusal(activeProviders)} Your message is kept.`
+		// An Enter that cannot send says why; an empty box has nothing to say.
+		const refusal =
+			!words.trim() && boxFiles.length === 0
+				? undefined
+				: sendingRef.current.has(draftOwner)
+					? 'Your last message is still being sent. Press Enter again in a moment.'
+					: !project?.trusted || project.status !== 'ready'
+						? 'This project isn’t connected yet. Your message is kept.'
+						: !providerReady || !attached.loaded || savedSettings.loading || harnessBusy
+							? 'Still getting ready. Press Enter again in a moment.'
+							: attached.isBusy(draftOwner)
+								? 'Files are still being added. Press Enter again in a moment.'
+								: (unreachable ??
+									(!choice.provider ? 'Choose a model first. Your message is kept.' : undefined))
+		let back = false
+		if (refusal && !loading && !restoringTabs) {
+			// The program may have been started since the list was read: one look before saying no.
+			if (blocked && refusal === unreachable) {
+				const owner = draftOwner
+				sendingRef.current.add(owner)
+				back = await lookAgain(blocked).finally(() => sendingRef.current.delete(owner))
+			}
+			if (!back || blocked !== choice.provider) {
+				notify(refusal, { tone: 'warning' })
+				return
+			}
+		}
 		if (
 			loading ||
 			restoringTabs ||
-			(!draft.trim() && attached.get(draftOwner).length === 0) ||
+			(!words.trim() && boxFiles.length === 0) ||
 			!project?.trusted ||
 			!palCanChat ||
 			project.status !== 'ready' ||
 			!choice.provider ||
 			!providerReady ||
 			// Free keyless models are offered, not a connection; the composer says what to do.
-			usableProviders(activeProviders).length === 0 ||
+			(!back && usableProviders(activeProviders).length === 0) ||
 			!attached.loaded ||
 			savedSettings.loading ||
 			harnessBusy ||
 			sendingRef.current.has(draftOwner) ||
 			attached.isBusy(draftOwner)
-		)
+		) {
+			if (insteadOfTerminal)
+				notify(
+					othersWords
+						? 'Not sent: a terminal can’t mark pull request text as another’s, and it can’t be sent from here yet. Your message is kept.'
+						: 'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
+					{ tone: 'warning' },
+				)
 			return
+		}
+		if (insteadOfTerminal)
+			notify(
+				othersWords
+					? 'A terminal can’t mark pull request text as another’s, so this message is sent here.'
+					: 'A terminal can’t take files, so this message is sent here.',
+			)
 		// No connection: the message stays in the box and goes out by itself when it is back.
 		if (
 			holdsSend({
@@ -7529,19 +9452,30 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend(draftOwner)
+			setDroppedHold(undefined)
+			setHeldSend({
+				owner: draftOwner,
+				// The words this press read, which the box of this render may not show yet.
+				signature: heldSignature(ownWords ? words : draft),
+				delivery,
+				running: thread.running,
+			})
 			return
 		}
-		let folderChoice: { path: string | null } | undefined
-		if (thread.messages.length === 0 && !project.isChat && !project.palId) {
-			const asked = await askConversationFolder(project.id)
-			if (asked === 'cancelled') return
-			folderChoice = asked
+		if (editActive && thread.running) {
+			notify('Wait for the reply to finish, or cancel the edit. Your message is kept.', {
+				tone: 'warning',
+			})
+			return
 		}
+		if (!pal) rememberPlace(project.id)
 		const owner = draftOwner
-		const prompt = draft
-		const attachmentIds = attached.get(owner).map((file) => file.id)
-		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
+		const prompt = words
+		const replaces = ownWords ? editActive?.messageId : undefined
+		const attachmentIds = boxFiles.map((file) => file.id)
+		const intent = commandDrafts.current.get(owner)
+		const typed = intent?.draft === prompt ? intent : undefined
+		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
 		if (
 			settings.speed &&
@@ -7556,29 +9490,100 @@ export function App({
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds,
 			...(pastedRanges.length ? { pasted: pastedRanges } : {}),
+			...(replaces ? { replaces } : {}),
 		}
 		const originalSettings = savedSettings.get(owner)
-		if (thread.running && originalSettings.modelPending)
-			throw new Error('Wait for the reply to finish to send with your selected model.')
+		setHeldSend(undefined)
+		setDroppedHold(undefined)
+		setPlaceDropped((at) => (at === draftOwner ? undefined : at))
 		const route = { ...choice }
 		const autoNow = autoRouting.active
 		const generation = navigation.current
 		let target = sessionId
 		let targetEditRevision = draftEditRevisions.current.get(owner) ?? 0
 		let submitted = false
+		// A message that starts a reply is drawn now and the box is free for the next one. One for a
+		// running reply keeps its own way in, and the box until it is taken.
+		const echo: OutgoingMessage | undefined = thread.running
+			? undefined
+			: {
+					id: crypto.randomUUID(),
+					owner,
+					text: prompt,
+					at: Date.now(),
+					attachments: boxFiles,
+					...(ownWords && pasteRanges.current.has(owner)
+						? { pasted: pasteRanges.current.get(owner) }
+						: {}),
+					...(typed ? { typed } : {}),
+					...(replaces ? { replaces } : {}),
+					state: 'sending',
+				}
+		const stopsBefore = stopCounts.current.get(owner) ?? 0
+		const stopped = () =>
+			echo
+				? stoppedSends.current.has(echo.id)
+				: (stopCounts.current.get(owner) ?? 0) !== stopsBefore
+		/** What a message for a running reply took out of the box, to put back if it isn't taken. */
+		let left: { ranges?: ReturnType<typeof pasteRanges.current.get> } | undefined
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
+		if (echo) {
+			recordSent(echo.id, echo.at, { replaces: echo.replaces })
+			changeOutgoing((all) => [...all, echo])
+		}
+		if (echo && ownWords) {
+			pasteRanges.current.delete(owner)
+			// Only what is shown: the saved draft keeps the words until the engine has them.
+			draftsRef.current[owner] = ''
+			setDrafts((all) => ({ ...all, [owner]: '' }))
+		}
+		// Following starts at the press, for a waiting message too. Nothing pins the view again later,
+		// so a reader who scrolls up stays there.
+		follow.current = true
+		transcriptScroll.pinNow()
 		try {
 			if (!target) {
-				const view = await api.newConversation(project.id)
+				let place = project
+				// Another pane may have sent in the chat this one readied: each chat has its own folder.
+				if (
+					place.isChat &&
+					api.openChat &&
+					catalogueRows.current.conversations.some(
+						(row) =>
+							row.projectId === place.id &&
+							(row.title !== EMPTY_CONVERSATION_TITLE ||
+								threadsRef.current[row.id]?.messages.length),
+					)
+				) {
+					place = await api.openChat()
+					updateProject(place)
+					if (generation === navigation.current) setProjectId(place.id)
+				}
+				creatingHere.current = true
+				const view = await api.newConversation(place.id).catch((failure) => {
+					creatingHere.current = false
+					throw failure
+				})
 				target = view.id
+				const created = view.id
 				targetEditRevision = draftEditRevisions.current.get(target) ?? 0
-				setConversations((all) => [view, ...all])
+				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
 				// The created conversation owns retries, even if route selection fails.
 				// Move typing that arrived during creation rather than replacing it.
+				// With the message drawn, the box holds only what was typed since Enter.
 				const latest =
-					generation === navigation.current ? (draftsRef.current[owner] ?? prompt) : prompt
+					generation === navigation.current
+						? (draftsRef.current[owner] ?? (echo || !ownWords ? '' : prompt))
+						: echo || !ownWords
+							? ''
+							: prompt
+				if (echo)
+					changeOutgoing((all) =>
+						all.map((item) => (item.id === echo.id ? { ...item, owner: created } : item)),
+					)
+				moveCommandDraft(owner, target, latest || prompt)
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -7601,13 +9606,30 @@ export function App({
 						collection: 'projects',
 					})
 					setSideOpen(false)
+					// Sending ends the home-screen start: the conversation's tab is the chosen one.
+					if (homeOverTabs)
+						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(
+							() => undefined,
+						)
 				}
+				creatingHere.current = false
 				// Admit both saves before yielding to newer typing in the promoted editor.
-				draftWrites.push(api.saveDraft(target, latest))
+				// With nothing newer typed, the words stay saved until the message is taken.
+				draftWrites.push(api.saveDraft(target, latest || (echo && ownWords ? prompt : '')))
+				const pastedBefore = pasteRanges.current.get(owner)
+				if (!ownWords && pastedBefore) pasteRanges.current.set(created, pastedBefore)
 				await Promise.all(draftWrites)
 				await attached.promote(owner, target)
 				await promotedSettings
 				if (savedSettings.get(owner) === originalSettings) await savedSettings.save(owner, {})
+			}
+			if (stopped()) {
+				const unkept =
+					echo && unkeptSends.current.delete(echo.id)
+						? outgoingRef.current.find((item) => item.id === echo.id)
+						: undefined
+				if (unkept) keepNotSent(unkept)
+				return
 			}
 			// Preserve the actual route even when it came from a provider default.
 			// A Pal's conversation runs on the Pal's own model and never pins a copy of it.
@@ -7618,9 +9640,15 @@ export function App({
 					options: settings,
 				}),
 			)
-			// The folder the person chose for this conversation goes with its first message.
-			if (folderChoice && api.chooseConversationFolder)
-				await api.chooseConversationFolder(project.id, target, folderChoice.path)
+			const row = await namedCommand(prompt, target)
+			const named = row !== undefined
+			const command = runsCommand(row, typed)
+			const sent = command ? { ...options, command: true } : options
+			// Kept with the drawn message, so sending or keeping it later runs what this press would.
+			if (command && echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, command: true } : item)),
+				)
 			const admission = {
 				prompt,
 				editRevision: targetEditRevision,
@@ -7629,6 +9657,8 @@ export function App({
 			}
 			const currentSender = api.sendCurrent
 			const usingCurrent =
+				// A command starts a message of its own, after the reply that is running.
+				!command &&
 				delivery === 'current' &&
 				thread.running &&
 				thread.liveInputSupported &&
@@ -7640,35 +9670,77 @@ export function App({
 				const destination = target
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
+			if (stopped()) {
+				// One behind a reply was never drawn: its words and files are still in the box.
+				if (!echo) notify('Stopped. Your message wasn’t sent.')
+				return
+			}
+			if (echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
+				)
+			// It leaves the box at once: the write it waits for must not collect what is typed next.
+			if (!echo && draftsRef.current[target] === prompt) {
+				left = { ranges: pasteRanges.current.get(target) }
+				pasteRanges.current.delete(target)
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
 			if (usingCurrent && currentSender) {
-				const result = await currentSender(target, prompt, options)
+				const result = await currentSender(target, prompt, sent)
 				if (result === 'queued') draftAdmissions.current.delete(target)
-			} else await api.send(target, prompt, options)
+			} else
+				await api.send(target, prompt, {
+					...sent,
+					...(echo ? { submissionId: echo.id } : {}),
+				})
 			submitted = true
-			pasteRanges.current.delete(owner)
+			if (!echo) {
+				if (!left && ownWords) pasteRanges.current.delete(owner)
+			}
+			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
+			// engine or a preview that answers without one.
+			else window.setTimeout(() => dropOutgoing(echo.id), 5_000)
+			const head = commandHead(prompt)
+			if (
+				head &&
+				(named ? !command : !typed && head === '/compact' && listedCommands?.compact === true)
+			)
+				notify(`Sent “${head}” as text. To run it, type it or pick it from the “/” list.`)
 			attached.consume(target, attachmentIds)
-			// A fast failure may settle before this admission reply arrives. Read main's
-			// draft after consumption as well as on settlement, so retry files stay visible.
+			// The read the consumption began, so that a failure of it is said here.
 			void attached.reload(target).catch((failure) => {
+				// A message without files has none that could be missing from the box.
 				if (
+					attachmentIds.length > 0 &&
 					mounted.current &&
 					activeSession.current === target &&
 					navigation.current === generation
 				)
-					showError(failure, 'open the conversation')
+					showError(failure, 'load the attached files')
 			})
-			if (
-				draftsRef.current[target] === prompt &&
-				!admission.restored &&
-				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
-			) {
-				draftsRef.current[target] = ''
-				setDrafts((all) => ({ ...all, [target]: '' }))
+		} catch (failure) {
+			if (left && target) {
+				// Not taken: back into the box, ahead of anything typed since.
+				const box = target
+				const since = draftsRef.current[box] ?? ''
+				const back = !since || since === prompt ? prompt : joinComposed(prompt, since)
+				draftsRef.current[box] = back
+				setDrafts((all) => ({ ...all, [box]: back }))
+				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
+				void api.saveDraft(box, back).catch((error) => showError(error, 'save your draft'))
 			}
-			if (activeSession.current === target) {
-				follow.current = true
-				transcriptScroll.pinNow()
+			// A refusal before the conversation took the message: its words go back.
+			if (!echo) throw failure
+			if (arrived(echo, threadsRef.current[target])) {
+				// The conversation has it: its own copy stands, and nothing is still on its way.
+				attached.consume(target, attachmentIds)
+				dropOutgoing(echo.id)
+				throw failure
 			}
+			giveBack(echo.id)
+			if (!stopped()) throw failure
+			notify('Stopped. Your message wasn’t sent.')
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
 			sendingRef.current.delete(owner)
@@ -7677,30 +9749,404 @@ export function App({
 		}
 	}
 
+	/**
+	 * A message that was not sent goes back into a box that holds nothing else, and is otherwise kept
+	 * where it was drawn, with a way to send it.
+	 */
+	const giveBack = (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		if (!message || message.state !== 'sending') return
+		const box = message.owner
+		// Its unsent copy is still in the conversation: only the box is put back as it was.
+		if (message.again) {
+			if (message.again.box && !draftsRef.current[box]) {
+				draftsRef.current[box] = message.text
+				setDrafts((all) => ({ ...all, [box]: message.text }))
+			}
+			dropOutgoing(id)
+			return
+		}
+		// The app's main process may already have written these words back.
+		if (
+			(!draftsRef.current[box] || draftsRef.current[box] === message.text) &&
+			filesInBox(attached.get(box), outgoingRef.current, box).length === 0
+		) {
+			draftsRef.current[box] = message.text
+			setDrafts((all) => ({ ...all, [box]: message.text }))
+			void api
+				.saveDraft(box, message.text)
+				.catch((failure) => showError(failure, 'save your draft'))
+			if (message.pasted) pasteRanges.current.set(box, message.pasted)
+			if (message.typed) commandDrafts.current.set(box, message.typed)
+			dropOutgoing(id)
+		} else {
+			changeOutgoing((all) =>
+				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
+			)
+			if (box.startsWith('project:')) unkeptSends.current.add(id)
+			else keepNotSent(message)
+		}
+	}
+	/**
+	 * Kept by the app, not only by this window: a reload or a quit must not lose it. The waiting row
+	 * takes the drawn message's place; should the app refuse, it stays drawn and the person is told.
+	 */
+	const keepNotSent = (message: OutgoingMessage) => {
+		const box = message.owner
+		const pasted = confirmedRanges(message.pasted, message.text)
+		const keep = async () => {
+			// Stopped before the command list answered: it is asked now.
+			const command =
+				message.command === true ||
+				(message.typed !== undefined &&
+					runsCommand(await namedCommand(message.text, box).catch(() => undefined), message.typed))
+			await api.send(box, message.text, {
+				...savedSettings.get(box).options,
+				attachmentIds: message.attachments.map((file) => file.id),
+				submissionId: message.id,
+				held: true,
+				...(pasted.length ? { pasted } : {}),
+				...(command ? { command: true } : {}),
+				...(message.replaces && message.replaces === lastPrompt?.messageId
+					? { replaces: message.replaces }
+					: {}),
+			})
+		}
+		void keep().catch((failure) => showError(failure, 'keep your message'))
+	}
+	/** Moves a message that was not sent back into the box, after whatever is there. */
+	const putBack = (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		if (!message) return
+		const now = draftsRef.current[message.owner] ?? ''
+		const value = now.trim() ? joinComposed(now, message.text) : message.text
+		if (value.length > DRAFT_LIMIT) {
+			notify('The box is too full for this message. Make room, then try again.', {
+				tone: 'warning',
+			})
+			return
+		}
+		changeDraft(message.owner, value)
+		// Alone in the box they are the same words: what was pasted or typed in them still holds.
+		if (value === message.text) {
+			if (message.pasted) pasteRanges.current.set(message.owner, message.pasted)
+			if (message.typed) commandDrafts.current.set(message.owner, message.typed)
+		}
+		dropOutgoing(id)
+	}
+	const sendAgain = async (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		const target = sessionId
+		if (!message || message.state !== 'not-sent' || !target || message.owner !== target) return
+		if (sendingRef.current.has(target)) return
+		const update = (change: Partial<OutgoingMessage>) =>
+			changeOutgoing((all) => all.map((item) => (item.id === id ? { ...item, ...change } : item)))
+		const attachmentIds = message.attachments.map((file) => file.id)
+		sendingRef.current.add(target)
+		setSending((all) => ({ ...all, [target]: true }))
+		follow.current = true
+		transcriptScroll.pinNow()
+		// A new try: what was stopped or handed over the last time does not count, and its wait starts
+		// now, on the row as on the clock.
+		stoppedSends.current.delete(id)
+		const at = Date.now()
+		recordSent(id, at, {
+			replaces: message.replaces === lastPrompt?.messageId ? message.replaces : undefined,
+		})
+		update({ state: 'sending', handedOver: undefined, at })
+		try {
+			if (!thread.running) await applyRoute(target, { ...choice }, autoRouting.active)
+			// Stopped meanwhile: the Stop has already given the message back.
+			if (stoppedSends.current.has(id)) return
+			const command =
+				message.command === true ||
+				(message.typed !== undefined &&
+					runsCommand(await namedCommand(message.text, target), message.typed))
+			if (stoppedSends.current.has(id)) return
+			update({ handedOver: true })
+			const pasted = confirmedRanges(message.pasted, message.text)
+			await api.send(target, message.text, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds,
+				submissionId: id,
+				...(pasted.length ? { pasted } : {}),
+				...(command ? { command: true } : {}),
+				...(message.replaces && message.replaces === lastPrompt?.messageId
+					? { replaces: message.replaces }
+					: {}),
+			})
+			window.setTimeout(() => dropOutgoing(id), 5_000)
+			attached.consume(target, attachmentIds)
+		} catch (failure) {
+			update({ state: 'not-sent' })
+			if (!stoppedSends.current.has(id)) throw failure
+		} finally {
+			sendingRef.current.delete(target)
+			setSending((all) => ({ ...all, [target]: false }))
+		}
+	}
+	// The drawn message gives way to the conversation's own, and its files leave the box with it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the attachment store is a fresh object each render.
+	useEffect(() => {
+		const done = outgoing.filter((item) =>
+			// One that was given back and is in the conversation after all goes too.
+			item.state === 'sending'
+				? delivered(item, threads[item.owner])
+				: arrived(item, threads[item.owner]),
+		)
+		if (done.length === 0) return
+		for (const item of done)
+			attached.consume(
+				item.owner,
+				item.attachments.map((file) => file.id),
+			)
+		changeOutgoing((all) => all.filter((item) => !done.some((gone) => gone.id === item.id)))
+	}, [outgoing, threads, changeOutgoing])
+	/** Stop, from the button or Escape: a message on its way is stopped like a reply. */
+	const stopReply = (target: string) => {
+		const live = threadsRef.current[target]
+		const waiting = live?.running
+			? undefined
+			: outgoingRef.current.find(
+					(item) => item.owner === target && item.state === 'sending' && !delivered(item, live),
+				)
+		if (waiting) {
+			stoppedSends.current.add(waiting.id)
+			// Before the app's main process has it, nothing else knows of it: the words come back now.
+			if (!waiting.handedOver) {
+				giveBack(waiting.id)
+				notify('Stopped. Your message wasn’t sent.')
+			} else void act(() => api.cancel(target))
+			return
+		}
+		stopCounts.current.set(target, (stopCounts.current.get(target) ?? 0) + 1)
+		setStopRequests((all) => requestStop(all, target, thread))
+		void act(async () => {
+			try {
+				await api.cancel(target)
+			} catch (failure) {
+				setStopRequests((all) => clearStop(all, target))
+				throw failure
+			}
+		})
+	}
+	const sendingHere = outgoing.some(
+		(item) => item.owner === draftOwner && item.state === 'sending' && !delivered(item, thread),
+	)
+	/** A message this window drew is in this conversation, so it is not an empty one. */
+	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !delivered(item, thread))
+	// Escape stops through the same function as the Stop button: the reply, or a message whose reply
+	// has not started.
+	const escapeStopRef = useRef(() => {})
+	escapeStopRef.current = () => {
+		if (thread.running && !loading && !restoringTabs) {
+			if (!isStopping(stopRequests, sessionId, thread)) stopReply(draftOwner)
+		} else if (sendingHere) stopReply(draftOwner)
+		// Only an edit that changed nothing yet leaves at a key press.
+		else if (editActive && editUntouched(editActive)) cancelEdit()
+	}
+
+	// Hidden while the edited message is on its way: the transcript is about to change.
+	const editBar = editActive && !thread.running && !sendingHere && (
+		<EditingMessageBar
+			ran={thread.timeline
+				.slice(
+					thread.timeline.findIndex(
+						(entry) => entry.kind === 'message' && thread.messages[entry.index] === lastPrompt,
+					) + 1,
+				)
+				.some((entry) => entry.kind === 'tool')}
+			onCancel={cancelEdit}
+		/>
+	)
 	latestSend.current = send
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend, draftOwner })
-		if (step === 'send') {
-			setHeldSend(undefined)
-			void act(() => latestSend.current())
+		if (!placeHeld) return
+		if (placeHeld.owner !== draftOwner) {
+			// Dropped, and said: on the box that holds the words now (a picked place takes them
+			// along), and at once when that box is not the one in front.
+			const taken = movedBox.current?.from === placeHeld.owner ? movedBox.current.to : undefined
+			setPlaceHeld(undefined)
+			setPlaceDropped(taken ?? placeHeld.owner)
+			if (taken !== draftOwner) notify(PLACE_LEFT_LINE, { tone: 'warning' })
+			return
 		}
-	}, [online, heldSend, draftOwner])
+		if (chat.failed) return setPlaceHeld(undefined)
+		const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		if (draft !== placeHeld.words || files.map((file) => file.id).join() !== placeHeld.files) {
+			setPlaceHeld(undefined)
+			setPlaceDropped(draftOwner)
+			return
+		}
+		if (placeWaiting) return
+		setPlaceHeld(undefined)
+		void act(() => latestSend.current(placeHeld.delivery))
+	}, [placeHeld, draftOwner, draft, attached.files, placeWaiting, chat.failed])
+	// The line stays with its box, also while another is in front, until what it spoke of is gone.
+	const droppedSeen = useRef(false)
+	useEffect(() => {
+		if (!placeDropped || placeDropped !== draftOwner) droppedSeen.current = false
+		else if (draft.trim() || attached.files.length) droppedSeen.current = true
+		else if (droppedSeen.current) setPlaceDropped(undefined)
+	}, [placeDropped, draftOwner, draft, attached.files])
+	/** The conversation in front has nothing in it yet: its heading and box stand together. */
+	const emptyStage =
+		!pal &&
+		!historyPending &&
+		thread.messages.length === 0 &&
+		!welcomeCard &&
+		!drawnHere &&
+		!thread.queuedItems.length
+	/** The place the box stands on; a stand-in while there is no project, so nothing is read for it. */
+	const place = project ?? NO_PLACE
+	const greeting = useGreeting(atHome ? 'home' : sessionId)
+	useArrivalFocus(
+		!activeTerminal && !restoreHold && !pal && (atHome || emptyStage)
+			? sessionId || (project && !project.isChat ? project.id : NO_PROJECT_DRAFT)
+			: undefined,
+		input,
+		() =>
+			context.current.focused &&
+			!context.current.frozen &&
+			!settingsOpen &&
+			!palsPage &&
+			!newProjectOpen &&
+			railSection === null,
+	)
+	const retryProject = (item: ProjectView) =>
+		void act(async () => {
+			// Show connecting at once; the answer replaces it.
+			updateProject({ ...item, status: 'connecting', error: undefined })
+			try {
+				const next = await api.reconnectProject(item.id)
+				setStillFailingId(reconnectFailure(next) ? item.id : '')
+				updateProject(next)
+			} catch (failure) {
+				updateProject(item)
+				throw failure
+			}
+		})
+	// What stands between a new conversation and its place, in one line above the box.
+	const homeNotice =
+		chat.failed && standIn ? (
+			<HomeNotice text={NO_CHAT_LINE} action="Try again" onAction={chat.retry} />
+		) : placeHeld?.owner === draftOwner && online ? (
+			<HomeNotice text={PLACE_HELD_LINE} />
+		) : placeDropped === draftOwner ? (
+			<HomeNotice text={PLACE_DROPPED_LINE} />
+		) : !homeShown || !project ? undefined : stage === 'error' && project.missing ? (
+			<HomeNotice
+				text={`${project.name} can’t be found.`}
+				action="Locate folder"
+				onAction={() => {
+					void act(() =>
+						api.locateProject ? locateProject(project, draftOwner) : openProject(draftOwner),
+					)
+				}}
+			/>
+		) : stage === 'error' ? (
+			<HomeNotice
+				text={`Namzu couldn’t open ${project.name}.`}
+				action="Try again"
+				onAction={() => retryProject(project)}
+			/>
+		) : stage === 'gate' && project.status === 'ready' ? (
+			<HomeNotice
+				text={`${project.name} needs your permission.`}
+				action="Review folder access"
+				onAction={() => setFolderAccess({ projectId: project.id })}
+			/>
+		) : undefined
+	const offlineLine =
+		heldSend?.owner === draftOwner && !online ? (
+			<output className="composer-offline">{HELD_LINE}</output>
+		) : droppedHold === draftOwner && draft.trim() ? (
+			<output className="composer-offline">{HOLD_DROPPED_LINE}</output>
+		) : !online ? (
+			<output className="composer-offline">{OFFLINE_LINE}</output>
+		) : undefined
+	// Only this window knows that a box holds the last message being edited: after a restart its
+	// words would come back as an ordinary draft, and sending it would add a second message.
+	const editUnderWay = Object.entries(editing).some(
+		([owner, edit]) =>
+			threads[owner]?.messages
+				.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
+				.at(-1)?.messageId === edit.messageId,
+	)
+	// A message promised for when the connection is back, still being handed over, or drawn and not yet
+	// kept by the app, is not anyone's but this window's. Emptying its box takes a promise back.
+	useUnsavedWork(editUnderWay, 'An edit of your last message')
+	useUnsavedWork(
+		Object.values(sending).some(Boolean) || outgoing.length > 0,
+		'A message that hasn’t been handed over yet',
+	)
+	useUnsavedWork(
+		heldSend !== undefined &&
+			(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0),
+		'A message set to send after the reply, which won’t be sent by itself',
+	)
+	// A message held behind a reply outlives that reply only when it ends well: after a Stop or a
+	// failure nothing goes out by itself. Files still being read say nothing yet.
+	const changedSinceHeld =
+		heldSend !== undefined &&
+		attached.loaded &&
+		(heldSignature() !== heldSend.signature ||
+			(thread.running
+				? !heldSend.running || isStopping(stopRequests, sessionId, thread)
+				: heldSend.running && thread.stopReason !== 'end_turn'))
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
+	useEffect(() => {
+		const step = releaseHeld({
+			online,
+			held: heldSend?.owner,
+			draftOwner,
+			changed: changedSinceHeld,
+		})
+		if ((step !== 'send' || !attached.loaded) && step !== 'drop') return
+		setHeldSend(undefined)
+		if (step === 'drop') setDroppedHold(heldSend?.owner)
+		else {
+			const delivery = heldSend?.delivery
+			void act(() => latestSend.current(delivery))
+		}
+	}, [online, heldSend, draftOwner, changedSinceHeld, attached.loaded])
 
-	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
-	// project the last conversation used, or on Home. The steps wait for each render in between.
+	// Quick Entry: what the global box sent starts a conversation of its own, where the box said it
+	// would. The steps wait for each render in between, and only that conversation is filled or sent.
 	const [quickEntry, setQuickEntry] = useState<{
-		text: string
-		stage: 'new' | 'creating' | 'fill' | 'send'
+		item: QuickEntryItem
+		stage: 'new' | 'creating' | 'fill' | 'attaching' | 'send'
+		target?: string
 	} | null>(null)
-	const quickQueue = useRef<string[]>([])
+	const quickQueue = useRef<QuickEntryItem[]>([])
+	// A message asked to be tried again is picked up by the steps below.
+	const [quickRetries, setQuickRetries] = useState(0)
+	const unsentQuickEntries = useUnsentQuickEntries()
+	/**
+	 * Gives a conversation files one at a time, so that what it takes is told apart from what it
+	 * does not: returns those it did not take.
+	 */
+	const addQuickFiles = async (target: string, files: AttachmentInput[]) => {
+		const missing: AttachmentInput[] = []
+		if (!attached.get(target).length) await attached.reload(target).catch(() => undefined)
+		for (const file of files) {
+			const before = attached.get(target).length
+			await attached
+				.addTo(target, [file])
+				.catch((failure: unknown) => showError(failure, 'add the files'))
+			if (attached.get(target).length <= before) missing.push(file)
+		}
+		return missing
+	}
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
 	const startNextQuickEntry = useCallback(() => {
 		if (quickEntry) return
-		const text = quickQueue.current.shift()
-		if (text !== undefined) setQuickEntry({ text, stage: 'new' })
+		const item = quickQueue.current.shift()
+		if (item) setQuickEntry({ item, stage: 'new' })
 	}, [quickEntry])
 	const startVoiceRequest = useCallback(() => {
 		if (!voiceRequested.current) return
@@ -7714,11 +10160,46 @@ export function App({
 			controls.toggle()
 		}
 	}, [])
+	// Menu and tray rows chosen for this window, run one at a time once it can take them.
+	const menuQueue = useRef<MenuCommand[]>([])
+	const [menuRequests, setMenuRequests] = useState(0)
+	const settingsAsked = useRef<{ section?: SettingsSection; focusId?: string }>(undefined)
+	useEffect(() => {
+		// A window just opened does not know its projects yet: "New conversation" waits for them.
+		if (!menuRequests || loading || frozen || !projectsLoaded) return
+		const settings = settingsAsked.current
+		settingsAsked.current = undefined
+		if (settings) openSettingsRef.current(settings.section, settings.focusId)
+		const command = menuQueue.current.shift()
+		if (!command) return
+		runMenuCommandRef.current(command)
+		if (menuQueue.current.length) setMenuRequests((count) => count + 1)
+	}, [menuRequests, loading, frozen, projectsLoaded])
 	pullPendingRef.current = () => {
+		// One pane answers for the window: the one the person is in.
+		if (!context.current.focused) return
 		void api?.takePendingEntries?.().then(
 			(pending) => {
 				if (!pending || !mounted.current) return
-				quickQueue.current.push(...pending.quickEntries)
+				if (pending.commands) menuQueue.current.push(...pending.commands)
+				if (pending.settings) settingsAsked.current = pending.settings
+				if (pending.commands || pending.settings) setMenuRequests((count) => count + 1)
+				quickQueue.current.push(
+					...pending.quickEntries.map((entry) =>
+						typeof entry === 'string' ? { text: entry } : entry,
+					),
+				)
+				// Says again what waits behind the one being sent.
+				if (pending.quickEntries.length) setQuickRetries((count) => count + 1)
+				for (const entry of pending.unsent ?? []) keepUnsent(entry)
+				if (pending.computerUse) {
+					computerUseRequested.current = true
+					// Dropped when it cannot open soon, so that it does not open much later by itself.
+					window.setTimeout(() => {
+						computerUseRequested.current = false
+					}, VOICE_REQUEST_WAIT_MS)
+					setComputerUseRequests((count) => count + 1)
+				}
 				if (pending.voice) {
 					voiceRequested.current = true
 					// A request that never becomes possible is dropped, so it cannot start the microphone much later.
@@ -7736,28 +10217,95 @@ export function App({
 	useEffect(() => {
 		pullPendingRef.current()
 	}, [])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the queue is a ref; the count says it changed.
+	useEffect(() => {
+		const waiting: HeldQuickEntry[] = quickQueue.current.map((item) => ({ item, onTheWay: true }))
+		if (quickEntry) {
+			const { item, stage, target } = quickEntry
+			waiting.unshift({
+				item,
+				onTheWay: true,
+				...(target ? { target } : {}),
+				...(target && stage !== 'send' && item.files ? { missing: item.files } : {}),
+			})
+		}
+		holdOnTheWay(group.id, waiting, api?.holdQuickEntries)
+	}, [api, group.id, quickEntry, quickRetries])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the draft writer, the attachments and the notice are fresh closures each render; the stages drive this.
 	useEffect(() => {
 		if (!quickEntry) {
 			if (quickQueue.current.length > 0 && !loading && !context.current.frozen)
 				startNextQuickEntry()
 			return
 		}
-		if (quickEntry.stage !== 'creating' && (loading || context.current.frozen)) return
-		if (quickEntry.stage === 'new') {
-			setQuickEntry({ ...quickEntry, stage: 'creating' })
-			void act(newConversation).then(() =>
-				setQuickEntry((current) => (current ? { ...current, stage: 'fill' } : current)),
-			)
-		} else if (quickEntry.stage === 'creating') {
+		const { item, stage, target } = quickEntry
+		if (stage === 'creating' || stage === 'attaching') return
+		if (loading || context.current.frozen) return
+		if (stage === 'new') {
+			// A window just opened may not have the named project connected yet.
+			const named = item.projectId
+				? projects.find((entry) => entry.id === item.projectId)
+				: undefined
+			if (!projectsLoaded || named?.status === 'connecting') return
+			setQuickEntry({ item, stage: 'creating' })
+			setSettingsOpen(false)
+			let made: string | undefined
+			void act(async () => {
+				made = await newConversation({ projectId: item.projectId })
+			}).then(() => {
+				if (made) setQuickEntry({ item, stage: 'fill', target: made })
+				else {
+					setQuickEntry(null)
+					keepUnsent({ item })
+				}
+			})
 			return
-		} else if (quickEntry.stage === 'fill') {
-			draftsRef.current[draftOwner] = quickEntry.text
-			setDrafts((all) => ({ ...all, [draftOwner]: quickEntry.text }))
-			setQuickEntry({ ...quickEntry, stage: 'send' })
-		} else if (draft === quickEntry.text) {
+		}
+		if (!target) return
+		if (stage === 'fill') {
+			// A file the conversation already reaches is named by its path, as one dropped in the box is.
+			const named = item.files?.flatMap((file) => (file.live ? [file.live] : [])) ?? []
+			if (named.length) {
+				const text = formatReferenceDraft(
+					item.text,
+					named.map((file) => liveReference(file.path, file.folder ? 'folder' : 'file')),
+				)
+				const copies = item.files?.filter((file) => !file.live)
+				setQuickEntry({ item: { ...item, text, files: copies }, stage, target })
+				return
+			}
+			changeDraft(target, item.text)
+			// What was typed in the box is the person's: its "/name" may run. What was pasted there is
+			// material, as it is when pasted into the message box.
+			if (item.typedCommand) commandDrafts.current.set(target, { draft: item.text })
+			let ranges: readonly PasteRange[] = []
+			for (const stretch of item.pasted ?? []) {
+				const words = stretch.trim()
+				const at = words ? item.text.indexOf(words) : -1
+				if (at >= 0) ranges = addPaste(ranges, item.text, at, words)
+			}
+			if (ranges.length) pasteRanges.current.set(target, ranges)
+			const files = item.files
+			if (!files?.length) {
+				setQuickEntry({ item, stage: 'send', target })
+				return
+			}
+			setQuickEntry({ item, stage: 'attaching', target })
+			void addQuickFiles(target, files).then((missing) => {
+				// A message never goes with less than the person brought.
+				if (!missing.length) setQuickEntry({ item, stage: 'send', target })
+				else {
+					setQuickEntry(null)
+					keepUnsent({ item, target, missing })
+				}
+			})
+		} else if (target !== draftOwner) {
+			setQuickEntry(null)
+			keepUnsent({ item, target })
+		} else if (draft === item.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
 			// that ends would do nothing. Wait for them. When they never come (no model connected, say),
-			// the timer below lets go and the line stays in the box.
+			// the timer below lets go and the message stays in the box.
 			if (
 				!quickEntryReadyToSend({
 					savedChoicesLoading: savedSettings.loading,
@@ -7768,11 +10316,25 @@ export function App({
 			)
 				return
 			setQuickEntry(null)
-			void act(() => latestSend.current())
+			// Only what Quick Entry brought goes by itself: a file added meanwhile is for the person to
+			// send.
+			if (
+				attached.isBusy(draftOwner) ||
+				attached.get(draftOwner).length > (item.files?.length ?? 0)
+			)
+				notify(
+					'Your Quick Entry message is in the message box with another file, not sent. Press Enter to send all of it.',
+					{ tone: 'warning' },
+				)
+			else void act(() => latestSend.current())
 		}
 	}, [
+		api,
 		quickEntry,
+		quickRetries,
 		loading,
+		projects,
+		projectsLoaded,
 		draft,
 		draftOwner,
 		act,
@@ -7786,12 +10348,24 @@ export function App({
 	const quickEntryStage = quickEntry?.stage
 	useEffect(() => {
 		if (quickEntryStage !== 'send') return
-		const timer = window.setTimeout(
-			() => setQuickEntry((current) => (current?.stage === 'send' ? null : current)),
-			QUICK_ENTRY_WAIT_MS,
-		)
+		const timer = window.setTimeout(() => {
+			setQuickEntry((current) => (current?.stage === 'send' ? null : current))
+			notify(
+				'Your Quick Entry message is in the message box, not sent yet. Press Enter to send it.',
+				{ tone: 'warning' },
+			)
+		}, QUICK_ENTRY_WAIT_MS)
 		return () => window.clearTimeout(timer)
 	}, [quickEntryStage])
+	// Where a new conversation from here would be, for the box to show before anything is typed.
+	const quickEntryPlace =
+		projectId && !project?.isChat
+			? normalConversationProject(projects, projectId, previousNormalProject.current)?.id
+			: undefined
+	useEffect(() => {
+		if (focused && projectsLoaded)
+			void api?.setQuickEntryDestination?.(quickEntryPlace ?? null).catch(() => undefined)
+	}, [api, focused, projectsLoaded, quickEntryPlace])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a waiting voice request tries again when the conversation or the voice engine changes.
 	useEffect(() => {
 		if (voiceRequested.current) startVoiceRequest()
@@ -7807,7 +10381,9 @@ export function App({
 				!dictationPressed(dictationChoice, event, macPlatform)
 			)
 				return
-			if (!(event.target instanceof Element) || !event.target.closest('.composer-input')) return
+			// Every pane of a split listens: only the one the keys were pressed in answers.
+			if (!(event.target instanceof Element) || !paneRoot.current?.contains(event.target)) return
+			if (!event.target.closest('.composer-input')) return
 			event.preventDefault()
 			const { voice: controls, listening: engine, hasConversation } = voiceRef.current
 			if (controls.phase !== 'off' || micAvailable({ voice: controls, engine, hasConversation }))
@@ -7819,7 +10395,25 @@ export function App({
 
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
-	const retryReply = async (prompt: string) => {
+	/**
+	 * `command` says the message ran one; transcript text is never read as a new command. `pasted`
+	 * is what of it was pasted. `replaces` names the message an edited one takes the place of.
+	 * `again` sends an unsent message once more: from the press it is drawn where it will stand.
+	 */
+	const retryReply = async (
+		prompt: string,
+		{
+			command,
+			pasted,
+			replaces,
+			again,
+		}: {
+			command?: boolean
+			pasted?: { start: number; end: number }[]
+			replaces?: string
+			again?: boolean
+		} = {},
+	) => {
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -7829,18 +10423,300 @@ export function App({
 			!project?.trusted ||
 			project.status !== 'ready' ||
 			!choice.provider ||
-			!providerReady
+			!providerReady ||
+			sendingRef.current.has(sessionId)
 		)
 			return
+		const target = sessionId
 		const route = { ...choice }
-		await applyRoute(sessionId, route, autoRouting.active)
-		await api.send(sessionId, prompt, {
+		// The text of a message that failed is back in the box. It stays there until this one is
+		// admitted: a refusal before that has nothing to put back.
+		const admission = {
+			prompt,
+			editRevision: draftEditRevisions.current.get(target) ?? 0,
+			restored: false,
+			started: false,
+		}
+		let submitted = false
+		sendingRef.current.add(target)
+		setSending((all) => ({ ...all, [target]: true }))
+		follow.current = true
+		transcriptScroll.pinNow()
+		const echo: OutgoingMessage | undefined = again
+			? {
+					id: crypto.randomUUID(),
+					owner: target,
+					text: prompt,
+					at: Date.now(),
+					attachments: [],
+					...(pasted?.length
+						? {
+								pasted: pasted.map((range) => ({
+									...range,
+									text: prompt.slice(range.start, range.end),
+								})),
+							}
+						: {}),
+					...(command ? { command: true as const } : {}),
+					...(replaces ? { replaces } : {}),
+					state: 'sending',
+					again: { box: draftsRef.current[target] === prompt },
+				}
+			: undefined
+		if (echo) {
+			// Its row is on screen already: it changes place without a second entrance.
+			recordSent(echo.id, echo.at, { replaces, drawn: true })
+			changeOutgoing((all) => [...all, echo])
+			if (echo.again?.box) {
+				// Only what is shown: the saved draft keeps the words until the engine has them.
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		}
+		try {
+			await applyRoute(target, route, autoRouting.active)
+			// Stopped meanwhile: the Stop has already given the message back.
+			if (echo && stoppedSends.current.has(echo.id)) return
+			draftAdmissions.current.set(target, admission)
+			if (echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
+				)
+			await api.send(target, prompt, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds: [],
+				...(command ? { command: true } : {}),
+				...(pasted?.length ? { pasted } : {}),
+				...(replaces ? { replaces } : {}),
+				...(echo ? { submissionId: echo.id } : {}),
+			})
+			submitted = true
+			if (echo) window.setTimeout(() => dropOutgoing(echo.id), 5_000)
+			if (
+				draftsRef.current[target] === prompt &&
+				!admission.restored &&
+				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
+			) {
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		} catch (failure) {
+			if (!echo) throw failure
+			giveBack(echo.id)
+			if (!stoppedSends.current.has(echo.id)) throw failure
+		} finally {
+			if (!submitted) draftAdmissions.current.delete(target)
+			sendingRef.current.delete(target)
+			setSending((all) => ({ ...all, [target]: false }))
+		}
+	}
+
+	/** Reviews run where the project's repository is read. */
+	const canReview = Boolean(
+		api.projectReview &&
+			!palConversation &&
+			!project?.isChat &&
+			project?.trusted &&
+			project.status === 'ready',
+	)
+	/** Why words cannot be sent from here just now; nothing when they can. */
+	const sendRefusal = () =>
+		!choice.provider || !providerReady
+			? 'No model is connected. Connect one first.'
+			: !autoRouting.active && blockedFor(choice)
+				? modelRefusal(activeProviders)
+				: context.current.frozen ||
+						loading ||
+						restoringTabs ||
+						!attached.loaded ||
+						savedSettings.loading ||
+						harnessBusy ||
+						sendingRef.current.has(draftOwner)
+					? 'This conversation is not ready yet. Try again in a moment.'
+					: holdsSend({
+								online,
+								providerVia: activeProviders.available.find((item) => item.id === choice.provider)
+									?.via,
+							})
+						? 'There is no connection. Try again when it is back.'
+						: undefined
+	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
+	const sendWords = async (words: string) => {
+		if (!thread.running) return retryReply(words, { again: true })
+		await api.send(sessionId, words, {
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
 		})
+	}
+	const startReview = async (target: ReviewTargetView): Promise<string | undefined> => {
+		if (!canReview || !project) return 'This project is not ready for a review.'
+		const refused = sendRefusal()
+		if (refused) return refused
+		const reply = await api.projectReview?.(project.id, target)
+		if (!reply) return 'This version of Namzu cannot review from the app.'
+		if ('reason' in reply) return reply.reason
+		if (reply.comparison) storeReviews(writeReviews(reviews, reply.prompt, reply.comparison))
+		if (sessionId) return void (await sendWords(reply.prompt))
+		// From the new conversation screen: the review is its first message.
+		setReviewAsk(undefined)
+		void act(() => send('current', reply.prompt))
+	}
+	const openReview = (target?: ReviewTargetView) =>
+		setReviewAsk({
+			owner: sessionId,
+			target,
+			from: document.activeElement as HTMLElement | null,
+		})
+	/** The files the reviewed comparison lists, removed and renamed ones among them. */
+	const reviewedFiles = async (comparison: ReviewComparisonView) => {
+		const view =
+			comparison.kind === 'uncommitted'
+				? await workingTree?.changes()
+				: await workingTree?.compare?.({ op: 'changes', base: comparison })
+		return view && 'files' in view ? view.files : []
+	}
+	/** A finding's place, in Changes on what was reviewed; a file that did not change opens itself. */
+	const openFinding = async (comparison: ReviewComparisonView, path: string, line?: number) => {
+		const files = await reviewedFiles(comparison)
+		const renamed = files.find((item) => item.oldPath === path)
+		const file = files.find((item) => item.path === path) ?? renamed
+		if (!file) return openLinkedFile(path, line)
+		openReference({
+			path: file.path,
+			start: line ?? 1,
+			end: line ?? 1,
+			excerpt: '',
+			// A removed line, and a line under the old name, are on the old side.
+			side: file.status === 'deleted' || file.path !== path ? 'old' : 'new',
+			comparison: comparisonOf(comparison),
+		})
+	}
+	const reviewRef = useRef({ openFinding, reviewedFiles })
+	reviewRef.current = { openFinding, reviewedFiles }
+	const reviewLinks = useCallback(
+		(asked: string, files: ProjectFiles): ProjectFiles | undefined => {
+			const record = reviews.find((item) => item.message === messageKey(asked))
+			if (!record) return undefined
+			return {
+				...files,
+				// A finding may cite a file the change removed or renamed, which the folder no longer has.
+				resolve: async (refs) => {
+					const found = await files.resolve(refs)
+					const missing = refs.filter((ref) => !found.has(ref))
+					if (!missing.length) return found
+					const changed = await reviewRef.current.reviewedFiles(record.comparison).catch(() => [])
+					const all = new Map(found)
+					for (const ref of missing) {
+						const place = citedPlace(ref)
+						// A commit reviewed earlier may name a file the folder has lost since.
+						if (changed.some((file) => file.path === place.path || file.oldPath === place.path))
+							all.set(ref, { ref, ...place })
+					}
+					return all
+				},
+				open: (path, line, system, root) => {
+					if (system) return openLinkedFile(path, line, system, root)
+					reviewRef.current
+						.openFinding(record.comparison, path, line)
+						.catch(() => openLinkedFile(path, line, system, root))
+				},
+			}
+		},
+		[reviews, openLinkedFile],
+	)
+	startThreadsRef.current = async (message, one) => {
+		// Every way this can not be sent is said: a press must not do nothing.
+		if (thread.running) throw new Error('Wait for the reply to finish.')
+		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
+			throw new Error('The last reply stopped early. Finish or close it first, then press Start.')
+		if (context.current.frozen || loading || restoringTabs || !sessionId)
+			throw new Error('This conversation is not ready yet. Press Start again in a moment.')
+		if (!project?.trusted || project.status !== 'ready')
+			throw new Error('This project is not ready. Open it again, then press Start.')
+		if (!choice.provider || !providerReady)
+			throw new Error('No model is connected. Connect one, then press Start.')
 		follow.current = true
 		transcriptScroll.pinNow()
+		// Named here, so the sentence settles in the transcript like any message the person sends.
+		const submissionId = crypto.randomUUID()
+		recordSent(submissionId, Date.now())
+		const messageId = `live:${submissionId}`
+		setAwaitedThread(
+			one
+				? {
+						owner: sessionId,
+						messageId,
+						generation: navigation.current,
+						stops: stopCounts.current.get(sessionId) ?? 0,
+						panes: openPanes,
+					}
+				: undefined,
+		)
+		try {
+			await applyRoute(sessionId, { ...choice }, autoRouting.active)
+			await api.send(sessionId, message, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds: [],
+				submissionId,
+			})
+		} catch (failure) {
+			setAwaitedThread((request) => (request?.messageId === messageId ? undefined : request))
+			throw failure
+		}
+	}
+
+	/**
+	 * Opens the thread the person just started beside the chat, once, and only where that takes
+	 * nothing from what they are doing or reading. Otherwise it is forgotten: its card opens it.
+	 */
+	const openStartedThread = (row: ThreadRow | undefined) => {
+		const request = awaitedThread
+		setAwaitedThread(undefined)
+		if (!row || !request || request.owner !== sessionId) return
+		if (
+			request.generation !== navigation.current ||
+			request.stops !== (stopCounts.current.get(sessionId) ?? 0)
+		)
+			return
+		if (!headerActionsVisible || !follow.current || openedAgent) return
+		if (sideChat?.sessionId === sessionId) return
+		// The project panel gives way only as an idle list: its Context holds what is being read or
+		// written there, and a search is something the person is doing.
+		if (
+			document.querySelector(
+				'[data-project-threads-panel] :is(#project-tabpanel-context, input[type="search"]:not(:placeholder-shown))',
+			)
+		)
+			return
+		if (
+			document.querySelector('[role="dialog"]:not(.toast-root), [role="alertdialog"], dialog[open]')
+		)
+			return
+		if (
+			draftsRef.current[sessionId]?.trim() ||
+			filesInBox(attached.get(sessionId), outgoingRef.current, sessionId).length > 0
+		)
+			return
+		// It opens beside the chat or not at all: never over it, and no open pane gives way to it.
+		const room = paneRoot.current?.clientWidth ?? 0
+		const fitted = fitPanes(
+			{
+				...(detailsOpen ? paneLayout : { ...paneLayout, columns: [], maximised: undefined }),
+				sessionWanted: true,
+			},
+			room,
+			paneRoot.current?.clientHeight ?? window.innerHeight,
+		)
+		if (columnCapacity(room) === 0 || fitted.yielded || fitted.session.mode !== 'dock') return
+		setAgentPane({
+			owner: sessionId,
+			child: row.id,
+			label: row.title,
+			...(row.name ? { thread: row.name } : {}),
+		})
 	}
 
 	/** What a workflow's card and its row may do: stop the run, or pick a stopped one up again. */
@@ -7876,7 +10752,7 @@ export function App({
 
 	// The pane's strip in order (terminals included) and the tab in front.
 	const stripIds = terminalGroup ? terminalGroup.order : group.tabs
-	const frontTabId = activeTerminal?.id ?? (group.activeTabId || sessionId)
+	const frontTabId = activeTerminal?.id ?? activeConversationTab
 	const showTab = (id: string) => {
 		const activate = () =>
 			void onAction({ kind: 'activate', groupId: group.id, tabId: id }).catch((failure) =>
@@ -7885,7 +10761,8 @@ export function App({
 		if (terminalById.has(id)) return activate()
 		const view = conversations.find((item) => item.id === id)
 		if (!view?.projectId) return
-		if (activeTerminal) activate()
+		// Behind a terminal a conversation is already open; the one a home holds is not yet.
+		if (activeTerminal && !homeOverTabs) activate()
 		else void act(() => openConversation(view))
 	}
 	// Returns whether the chord meant something here, so an inert chord stays the browser's.
@@ -7923,6 +10800,37 @@ export function App({
 					terminals: new Set(terminalById.keys()),
 					conversations,
 				})
+	// The sidebar's conversations in the order it shows them: what the keys walk when no tab does.
+	const shownSidebarRows = (fromRecents = false) => {
+		// A conversation can be listed twice (recent, and under its project). It is one stop: stepping
+		// by row would never get past it. The stop is the Recents row when that list opened it.
+		const seen = new Set<string>()
+		const rows = [
+			...document.querySelectorAll<HTMLElement>(
+				'[data-app-sidebar] [data-thread-item][data-session-id]',
+			),
+		]
+		const recent = new Set(
+			rows.filter((row) => row.closest('.sidebar-recents')).map((row) => row.dataset.sessionId),
+		)
+		return rows.filter((row) => {
+			const id = row.dataset.sessionId ?? ''
+			if (seen.has(id) || row.closest('[hidden], [data-archive-view="archived"]')) return false
+			if (fromRecents && recent.has(id) && !row.closest('.sidebar-recents')) return false
+			seen.add(id)
+			return true
+		})
+	}
+	const openSidebarRow = (row: HTMLElement | undefined) => {
+		const id = row?.dataset.sessionId
+		if (!row || !id || (id === sessionId && !activeTerminal && !pageOpen)) return
+		row.scrollIntoView({ block: 'nearest' })
+		const view = conversations.find((item) => item.id === id)
+		// A row remembered from the last run is not listed yet; the row's own click waits for it.
+		if (!view) return row.querySelector<HTMLElement>('.sidebar-conversation-button')?.click()
+		const collection = row.closest('.sidebar-recents') ? 'recents' : 'projects'
+		void act(() => openConversation(view, collection))
+	}
 	const runTabChord = (chord: TabChord): boolean => {
 		if (replaceHold.current.held()) {
 			// Queued, not dropped: it runs when the pane settles, against the pane as it is then.
@@ -7948,11 +10856,34 @@ export function App({
 			case 'previous': {
 				if (stripIds.length === 0) return false
 				const step = chord.kind === 'next' ? 1 : -1
-				const target = stripIds[(Math.max(at, 0) + step + stripIds.length) % stripIds.length]
+				const target = steppedTab(stripIds, at, step)
 				if (target && target !== frontTabId) showTab(target)
 				return true
 			}
+			case 'conversation': {
+				if (renamingConversation || removingConversation || deletingConversation) return false
+				const rows = shownSidebarRows(conversationCollection === 'recents')
+				if (rows.length === 0) return false
+				const from = rows.findIndex((row) => row.dataset.sessionId === sessionId)
+				const next =
+					from < 0
+						? chord.delta > 0
+							? 0
+							: rows.length - 1
+						: (from + chord.delta + rows.length) % rows.length
+				openSidebarRow(rows[next])
+				return true
+			}
 			case 'select': {
+				// Numbers never step tabs nobody can see: with the strip hidden they pick sidebar rows.
+				if (!showTabsRef.current) {
+					if (renamingConversation || removingConversation || deletingConversation) return false
+					const rows = shownSidebarRows()
+					const row = selectedTabIndex(chord.number, rows.length)
+					if (row === undefined) return false
+					openSidebarRow(rows[row])
+					return true
+				}
 				const index = selectedTabIndex(chord.number, stripIds.length)
 				const target = index === undefined ? undefined : stripIds[index]
 				if (target && target !== frontTabId) showTab(target)
@@ -8029,11 +10960,8 @@ export function App({
 				return startSetupConversation(start, {
 					ready: now.ready,
 					settings: now.settings,
-					open: async () => {
-						createdSession.current = undefined
-						await newConversationRef.current()
-						return createdSession.current
-					},
+					// A conversation of its own: its message and settings never land on a half-written one.
+					open: () => newConversationRef.current({}),
 					save: (id, options) => now.save(id, now.keepAuto({ choice: { ...now.choice }, options })),
 					route: (id) => now.applyRoute(id, { ...now.choice }, now.auto),
 					send: (id, message, options) =>
@@ -8063,6 +10991,46 @@ export function App({
 			detach()
 		}
 	}, [setupChat.controller, api])
+	/** Opens Find over what is in front, or moves to the next or previous match of an open one. */
+	const runFind = (command: 'open' | 'next' | 'previous'): boolean => {
+		const step = command === 'next' ? 1 : command === 'previous' ? -1 : undefined
+		const next = (value: FindRequest | undefined): FindRequest => ({
+			query: value?.query ?? '',
+			seek: false,
+			request: (value?.request ?? 0) + 1,
+			// Find Next with nothing open only opens it: there are no words to move through yet.
+			...(step && value ? { step } : {}),
+		})
+		if (archivedPreview) {
+			setPreviewFind(next)
+			return true
+		}
+		if (renamingConversation || removingConversation || deletingConversation) return false
+		// With the keyboard in the Browser pane, Find is the page's.
+		if (document.activeElement?.closest('[data-browser-pane]')) {
+			window.dispatchEvent(new CustomEvent(BROWSER_PANE_FIND_EVENT, { detail: command }))
+			return true
+		}
+		// The menu's Find with the keyboard in a terminal is the terminal's own.
+		const terminal =
+			document.activeElement?.closest<HTMLElement>('[data-terminal-tab]')?.dataset.terminalTab ??
+			activeTerminal?.id
+		if (terminal) {
+			if (command !== 'open') return false
+			openTerminalFind(terminal)
+			return true
+		}
+		if (!sessionId || pageOpen) return false
+		setFind((value) => ({
+			...next(value?.sessionId === sessionId ? value : undefined),
+			sessionId,
+		}))
+		return true
+	}
+	const runFindRef = useRef(runFind)
+	runFindRef.current = runFind
+	const navigateHistoryRef = useRef(navigateHistory)
+	navigateHistoryRef.current = navigateHistory
 	const runTabChordRef = useRef(runTabChord)
 	runTabChordRef.current = runTabChord
 	useEffect(() => {
@@ -8076,6 +11044,7 @@ export function App({
 		setNoticeConversation(null)
 		if (action.kind === 'open') {
 			openConversationRef.current(action.view)
+			setRevealConversation(noticeConversation)
 			return
 		}
 		if (loading) return
@@ -8083,12 +11052,29 @@ export function App({
 		// that conversation's own folder. Main finds it by the run's id; anything else goes Home.
 		const home = () => void act(newConversation)
 		if (!api.openScheduledRun) return home()
-		void api.openScheduledRun(noticeConversation).then((opening) => {
-			if (opening.kind !== 'opened') return home()
-			updateProject(opening.project)
-			setRailSection(null)
-			openConversationRef.current(opening.conversation)
-		}, home)
+		// A scheduled run that cannot be opened says why and shows its task, not an empty chat.
+		const run = runNoticeSessions.current.get(noticeConversation)
+		const unopened = (opening?: ScheduledRunOpening) => {
+			if (!run) return home()
+			notify(
+				opening
+					? (runOpeningNotice(opening) ?? 'That run’s conversation did not open.')
+					: 'That run’s conversation did not open. Try again from its task.',
+				{ tone: 'warning' },
+			)
+			window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: run.name } }))
+		}
+		void api.openScheduledRun(noticeConversation, run?.folder).then(
+			(opening) => {
+				if (opening.kind !== 'opened') return unopened(opening)
+				if (opening.restored) notify(RUN_RESTORED)
+				updateProject(opening.project)
+				setRailSection(null)
+				openConversationRef.current(opening.conversation)
+				setRevealConversation(opening.conversation.id)
+			},
+			() => unopened(),
+		)
 	}, [
 		noticeConversation,
 		conversations,
@@ -8148,10 +11134,27 @@ export function App({
 		runPaneFocus,
 	])
 
+	const focusBrowserAddress = useCallback(() => {
+		const field = paneRoot.current?.querySelector<HTMLInputElement>(
+			'.pane-tile[data-pane="browser"] .browser-address',
+		)
+		field?.focus()
+		field?.select()
+	}, [])
+	// A key pressed in a page of the Browser pane that asks for the address bar.
+	useEffect(() => {
+		const onAddress = () => {
+			if (context.current.focused && !context.current.frozen && !settingsOpenRef.current)
+				focusBrowserAddress()
+		}
+		window.addEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+		return () => window.removeEventListener(BROWSER_PANE_ADDRESS_EVENT, onAddress)
+	}, [focusBrowserAddress])
+
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
-			if (event.defaultPrevented) return
+			if (event.defaultPrevented || forwardedEscape(event)) return
 			// The dialog owns the keyboard while it is open: nothing behind it reacts.
 			if (settingsOpenRef.current) return
 			const target = event.target instanceof HTMLElement ? event.target : undefined
@@ -8187,6 +11190,25 @@ export function App({
 				event.preventDefault()
 				return
 			}
+			// With the keyboard in the Browser pane, the browser keys and the tab keys are its own.
+			const inBrowser = target?.closest('.pane-tile[data-pane="browser"], [data-browser-keys]')
+			// In a text box a letter put on a command is still a letter.
+			const chord =
+				inBrowser && !(typing && keyIsForTyping(event))
+					? browserChord(event, macPlatform, commandShortcuts)
+					: undefined
+			if (chord) {
+				event.preventDefault()
+				if (event.repeat && ['close', 'new-tab', 'reopen'].includes(chord.do)) return
+				if (chord.do !== 'address') {
+					browserActRef.current?.({ kind: 'key', chord })
+					// A tab that closes may take the focused button with it; the keyboard stays here.
+					if (chord.do !== 'new-tab' && !target?.matches('.browser-address'))
+						paneRoot.current?.querySelector<HTMLElement>('.pane-tile[data-pane="browser"]')?.focus()
+				}
+				if (chord.do === 'address' || chord.do === 'new-tab') focusBrowserAddress()
+				return
+			}
 			if (pressed('toggle-sidebar')) {
 				event.preventDefault()
 				toggleSidebar()
@@ -8203,8 +11225,24 @@ export function App({
 				void act(() => openShellRef.current())
 				return
 			}
+			// Keys that move in a text box, or in a question or approval card, belong to it, so a
+			// shortcut bound to one of them does not leave the conversation from there.
+			const movingKey = /^(Arrow(Left|Right|Up|Down)|Home|End|Backspace|Delete)$/.test(event.key)
+			const keptByTarget =
+				(typing &&
+					!terminalInput &&
+					movingKey &&
+					// Alt with an arrow edits nothing outside a Mac, where it is Back and Forward.
+					!(!macPlatform && event.altKey && !event.ctrlKey && !event.metaKey)) ||
+				(Boolean(target?.closest('.approval-surface')) &&
+					(movingKey || !(event.ctrlKey || event.metaKey)))
 			const tabAction = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
-			if (tabAction && acceptsWindowChord && runTabChordRef.current(tabAction)) {
+			if (
+				tabAction &&
+				acceptsWindowChord &&
+				!(tabAction.kind === 'conversation' && keptByTarget) &&
+				runTabChordRef.current(tabAction)
+			) {
 				event.preventDefault()
 				return
 			}
@@ -8213,17 +11251,48 @@ export function App({
 				openSettingsRef.current()
 				return
 			}
+			const finding = pressed('find-in-conversation')
+				? 'open'
+				: pressed('find-next')
+					? 'next'
+					: pressed('find-previous')
+						? 'previous'
+						: undefined
+			if (finding && runFindRef.current(finding)) {
+				event.preventDefault()
+				return
+			}
+			const historyStep = pressed('history-back') ? -1 : pressed('history-forward') ? 1 : 0
+			if (
+				historyStep &&
+				!keptByTarget &&
+				!renamingConversation &&
+				!removingConversation &&
+				!deletingConversation
+			) {
+				event.preventDefault()
+				void act(() => navigateHistoryRef.current(historyStep))
+				return
+			}
 			if (pressed('dismiss-or-cancel')) {
 				if (computerPage) {
 					showPalChat()
+					return
+				}
+				// An open find bar is what Escape closes first, wherever the keyboard is.
+				if (findOpenRef.current === sessionId && !pageOpen) {
+					setFind(undefined)
 					return
 				}
 				// The panes stay open: they hold a terminal, a page, a diff. A maximised one steps back first.
 				if (sideOpen) setSideOpen(false)
 				else if (detailsOpen && paneLayout.maximised)
 					updatePaneLayout((value) => setMaximised(value, undefined))
-				else if (thread.running && !loading && !restoringTabs && !pageOpen)
-					void act(() => api.cancel(sessionId))
+				else if (!pageOpen && !renamingConversation && !removingConversation) {
+					// A held key answers one card and no more: what it repeats never stops the reply.
+					if (event.repeat || deletingConversation) return
+					if (!escapeAnswersCard(paneRoot.current)) escapeStopRef.current()
+				}
 				return
 			}
 			// Dialogs own the keyboard, and a chord only means an action when it is not AltGr or IME input.
@@ -8256,13 +11325,12 @@ export function App({
 		window.addEventListener('keydown', onKey)
 		return () => window.removeEventListener('keydown', onKey)
 	}, [
+		focusBrowserAddress,
 		sideOpen,
 		detailsOpen,
 		paneLayout.maximised,
 		updatePaneLayout,
 		sessionId,
-		thread.running,
-		restoringTabs,
 		act,
 		newConversation,
 		openProject,
@@ -8301,6 +11369,50 @@ export function App({
 				.map((view) => [view.id, view] as const),
 		).values(),
 	].sort(compareConversationRecency)
+	// The box opens on the way back to work: what the person pinned, then what they used last.
+	const palettePinned = paletteConversations.filter((view) => view.pinned)
+	const paletteRecent = paletteConversations.filter((view) => !view.pinned)
+	const paletteRows = [
+		...palettePinned.map((view, index) => ({
+			view,
+			group: 'Pinned',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+		...paletteRecent.map((view, index) => ({
+			view,
+			group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+	]
+	/** "Sep 3", with the year once it is not this one. */
+	const dayOf = (updatedAt: string) => {
+		const changed = Date.parse(updatedAt)
+		if (!Number.isFinite(changed)) return undefined
+		return new Date(changed).toLocaleDateString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			year: new Date(changed).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+		})
+	}
+	/** The words to open a chosen result at: none when its name, not what was said, matched. */
+	const soughtIn = (id: string, title: string): string | undefined => {
+		const found = conversationSearch.matches
+		const hit = found?.hits?.find((entry) => entry.conversationId === id)
+		if (!found || !hit) return undefined
+		// The engine says whether a message holds the words. An older one does not, and a title that
+		// matches is then taken to be the whole match.
+		if (hit.findable !== undefined) return hit.findable ? found.query : undefined
+		return foldedIncludes(title, found.query) ? undefined : found.query
+	}
+	const seekIn = (value: FindRequest | undefined, query: string): FindRequest => ({
+		query,
+		seek: true,
+		request: (value?.request ?? 0) + 1,
+	})
+	const openAtMatch = async (view: ConversationView, query: string | undefined) => {
+		await openConversation(view)
+		if (query) askToFind(view.id, query)
+	}
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
 			const owner = projects.find((item) => item.id === hit.projectId)
@@ -8314,27 +11426,32 @@ export function App({
 			const target: ConversationView = view ?? {
 				id: hit.conversationId,
 				projectId: owner.id,
-				title: 'Conversation',
-				updatedAt: '',
+				title: hit.title ?? 'Conversation',
+				updatedAt: hit.updatedAt ?? '',
 			}
 			return [
 				{
 					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
-					label: view?.title ?? hit.excerpt,
+					// An older engine sends no name; what matched is then all there is to show.
+					label: view?.title ?? hit.title ?? hit.excerpt,
 					meta: owner.name,
-					group: hit.archived ? 'Archived' : 'Conversations',
+					day: dayOf(target.updatedAt),
+					keywords: [owner.name],
+					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
 						void act(async () => {
+							const sought = soughtIn(target.id, view?.title ?? hit.title ?? '')
 							if (!hit.archived) {
-								await openConversation(target)
+								await openAtMatch(target, sought)
 								return
 							}
 							const preview = await api.openArchivedConversation?.(target.id)
-							if (preview)
-								setArchivedPreview({
-									view: { ...target, title: preview.title },
-									thread: preview.thread,
-								})
+							if (!preview) return
+							setArchivedPreview({
+								view: { ...target, title: preview.title },
+								thread: preview.thread,
+							})
+							if (sought) setPreviewFind((value) => seekIn(value, sought))
 						}),
 				},
 			]
@@ -8358,6 +11475,11 @@ export function App({
 			return
 		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
 		const key = referenceKey(lineSelection.reference)
+		// Lines that already carry a comment are in the message, comment and all.
+		if (references.some((item) => referenceKey(item) === key && item.note !== undefined)) {
+			selectLine(lineSelection.id)
+			return
+		}
 		const value = formatReferenceDraft(text, [
 			...references.filter((reference) => referenceKey(reference) !== key),
 			lineSelection.reference,
@@ -8369,16 +11491,48 @@ export function App({
 		changeDraft(draftOwner, value)
 		selectLine(lineSelection.id)
 	}
+	/** A selected passage of the conversation, added to the draft as a marked quote. */
+	const quotePassage = (passage: string) => {
+		if (editingQueue.current.has(draftOwner)) return
+		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
+		const quote = quoteReference(passage)
+		const key = referenceKey(quote)
+		const value = formatReferenceDraft(text, [
+			...references.filter((reference) => referenceKey(reference) !== key),
+			quote,
+		])
+		if (value.length > 50_000) {
+			announce('Keep this draft under 50,000 characters.')
+			return
+		}
+		changeDraft(draftOwner, value)
+		input.current?.focus()
+	}
 	const lineFeedback =
 		draftReadable && !cliSurface && !loading && !restoringTabs && !replacingTabs && !frozen
 			? {
 					selection: lineSelection,
 					select: selectLine,
 					add: addLineReference,
+					comments: lineComments,
 					jump: referenceJump?.owner === sessionId ? referenceJump : undefined,
 				}
 			: null
 	const commandItems: CommandPaletteItem[] = [
+		...paletteRows.map(({ view, group, atRest }) => {
+			const owner = projects.find((item) => item.id === view.projectId)
+			return {
+				id: `conversation:${view.id}`,
+				label: view.title,
+				group,
+				atRest,
+				meta: owner?.name,
+				day: dayOf(view.updatedAt),
+				keywords: [owner?.name ?? '', view.id],
+				disabled: !owner?.trusted || owner.status !== 'ready',
+				onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),
+			}
+		}),
 		{
 			id: 'add-line-selection',
 			label: 'Add selected lines to message',
@@ -8397,23 +11551,11 @@ export function App({
 				requestAnimationFrame(() => runPaneFocus(id, from))
 			},
 		})),
-		...paletteConversations.map((view, index) => {
-			const owner = projects.find((item) => item.id === view.projectId)
-			return {
-				id: `conversation:${view.id}`,
-				label: view.title,
-				group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
-				meta: owner?.name,
-				keywords: [owner?.name ?? '', view.id],
-				disabled: !owner?.trusted || owner.status !== 'ready',
-				onAction: () => void act(() => openConversation(view)),
-			}
-		}),
-		...indexedSearchItems,
 		{
 			id: 'new-conversation',
 			label: 'New conversation',
 			group: 'Actions',
+			atRest: true,
 			icon: <SquarePenIcon aria-hidden="true" />,
 			shortcut: paletteKeys('new-conversation'),
 			disabled: loading,
@@ -8474,6 +11616,19 @@ export function App({
 			disabled: loading,
 			onAction: () => newTabMenuAction('conversation-below'),
 		},
+		...(sessionId && !activeTerminal && !pageOpen
+			? [
+					{
+						id: 'find-in-conversation',
+						label: 'Find in conversation',
+						group: 'Actions',
+						icon: <SearchIcon aria-hidden="true" />,
+						shortcut: paletteKeys('find-in-conversation'),
+						keywords: ['search', 'find', 'words'],
+						onAction: () => void runFindRef.current('open'),
+					},
+				]
+			: []),
 		...(activeTerminal
 			? [
 					{
@@ -8555,7 +11710,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('next-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'next' }),
 		},
 		{
@@ -8564,7 +11719,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('previous-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'previous' }),
 		},
 		{
@@ -8573,7 +11728,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-left'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: -1 }),
 		},
 		{
@@ -8582,7 +11737,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-right'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: 1 }),
 		},
 		{
@@ -8622,6 +11777,7 @@ export function App({
 			id: 'open-project',
 			label: `Add project: ${USE_EXISTING_FOLDER_LABEL.toLowerCase()}`,
 			group: 'Actions',
+			atRest: true,
 			icon: <FolderIcon aria-hidden="true" />,
 			shortcut: paletteKeys('open-project'),
 			keywords: ['new project', 'open folder'],
@@ -8641,6 +11797,8 @@ export function App({
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
 				},
 			})),
+		// Last, because they arrive after the rest: nothing moves under the highlighted row.
+		...indexedSearchItems,
 	]
 	const palTabs: ConversationPalWorkspace | undefined =
 		palWorkspace && pal && sessionId
@@ -8711,7 +11869,7 @@ export function App({
 	const groupTabs = (
 		<ConversationTabs
 			tabs={normalTabs}
-			active={startAtHome ? '' : group.activeTabId || sessionId}
+			active={activeConversationTab}
 			busy={loading || harnessBusy || frozen}
 			onRemove={api.removeConversation ? requestConversationRemoval : undefined}
 			actions={tabActions}
@@ -8725,7 +11883,7 @@ export function App({
 				// A tab whose conversation the catalogue has not delivered yet names no project to open it in.
 				!view.projectId
 					? undefined
-					: activeTerminal
+					: activeTerminal && !homeOverTabs
 						? // The conversation behind the terminal is already open; fronting its tab is a layout change.
 							void onAction({ kind: 'activate', groupId: group.id, tabId: view.id }).catch(
 								(failure) => showError(failure, 'switch tabs'),
@@ -8830,6 +11988,19 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		// Instructions after the name are sent by the box itself, as any message is.
+		if (canReview) slashHandlers.review = () => openReview()
+		if (listedCommands?.compact && conversation && api.compactConversation) {
+			const target = conversation.id
+			slashHandlers.compact = (argument) => {
+				const keep = argument.trim()
+				if (thread.running) {
+					announce('Wait for the reply to finish, then summarise.')
+					return `/compact ${keep}`.trim()
+				}
+				void act(() => summarise(target, keep))
+			}
+		}
 		if (offered.has('rename'))
 			slashHandlers.rename = (argument) => {
 				const title = argument.trim()
@@ -8868,19 +12039,110 @@ export function App({
 			if (!loading) void act(newConversation)
 		}
 	}
+	// The tool servers the latest reply ran without. Their rows are read only while the line shows.
+	const missingServers = thread.missingToolServers
+	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
+	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
+	const missingRead = useMcpServers(
+		api,
+		serversMissingShown && railSection !== 'customize' ? connectorProjectId : undefined,
+	)
+	// One that was switched off since is not missing: the next message runs without it on purpose.
+	const stillMissing = missingServers?.filter(
+		(name) => !missingRead.view?.servers.some((server) => server.name === name && server.off),
+	)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
+	// The side panel already reads a project's list while it is open.
+	const panelHasServers = sessionPanelActive && Boolean(gitProjectId)
 	const composerServers = useMcpServers(
 		api,
-		toolServersWanted && !sessionPanelActive ? gitProjectId : undefined,
+		toolServersWanted && !panelHasServers && railSection !== 'customize'
+			? connectorProjectId
+			: undefined,
 	)
+	const plusRead = panelHasServers ? mcp : composerServers
+	const [connectorFocus, setConnectorFocus] = useState<string>()
+	const openConnectors = (name?: string) => {
+		setConnectorFocus(name)
+		openCustomize('connectors')
+	}
+	const runNotice =
+		!pal && permissionEngine === 'namzu' && !replacedNotice?.own
+			? runUnavailableNotice(activeProviders, savedSettings.value.choice)
+			: undefined
+	const boxNotice = runNotice ?? (replacedNotice && replacedShown ? replacedNotice : undefined)
+	const anotherModel = usableProviders(activeProviders).length > 0
+	/** Above the box, where the model is chosen; the error card's own sign-in speaks first. */
+	const modelNotice = boxNotice && !accountCard && (
+		<ModelReplacedNotice
+			text={boxNotice.text}
+			onSignIn={boxNotice.signIn ? () => openSettings('models', 'models') : undefined}
+			onSwitch={anotherModel ? () => setModelMenuRequest((count) => count + 1) : undefined}
+			// Said once per run of the app, and only counted as said once it is on screen.
+			shownAs={!runNotice && replacedNotice ? `${replacedNotice.key}\n${sessionId}` : undefined}
+			onShown={() => {
+				if (!replacedNotice) return
+				markAnnounced(replacedNotice.key)
+				setReplacedHere({ key: replacedNotice.key, sessionId })
+			}}
+			onDismiss={
+				runNotice || !replacedNotice || replacedNotice.own
+					? undefined
+					: () => {
+							const next = [...replacedDismissed, replacedNotice.key]
+							setReplacedDismissed(next)
+							writeDismissed(viewState, next)
+						}
+			}
+		/>
+	)
+	const toolServersNotice = serversMissingShown &&
+		stillMissing &&
+		stillMissing.length > 0 &&
+		!pal && (
+			<ToolServersNotice
+				// What Retry found holds until the next message, which reports the servers again.
+				key={`${missingKey}\n${thread.turn}`}
+				missing={stillMissing}
+				view={missingRead.view}
+				signIn={missingRead.rowActions}
+				{...(missingRead.rowActions
+					? {
+							onTest: (name: string) =>
+								missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+							onRetried: () => missingRead.reload?.(),
+						}
+					: {})}
+				onManage={openConnectors}
+				onDismiss={() => setDismissedServers(missingKey)}
+			/>
+		)
 	const plusServers: AddMenuToolServers | undefined =
-		palConversation || !gitProjectId || externalHarness || !api.mcpServers
+		!connectorProjectId || externalHarness || !api.mcpServers
 			? undefined
 			: {
-					view: (sessionPanelActive ? mcp.view : composerServers.view) ?? undefined,
+					view: plusRead.view,
 					onOpen: () => setToolServersWanted(true),
-					onManage: () => openCustomize('connectors'),
+					onManage: openConnectors,
+					...(api.setMcpServerEnabled && plusRead.view?.switchSupported
+						? {
+								onSwitch: async (server, on) => {
+									try {
+										await api.setMcpServerEnabled?.(
+											connectorProjectId,
+											server.name,
+											server.origin,
+											on,
+										)
+									} catch (failure) {
+										showError(failure, 'change the connector')
+									}
+									// The line about missing connectors reads apart, and goes by the switch too.
+									await Promise.all([plusRead.reload?.(), missingRead.reload?.()])
+								},
+							}
+						: {}),
 				}
 
 	// A pane is open while the panes are showing and the layout holds it; the Session pane is its own flag.
@@ -8911,8 +12173,10 @@ export function App({
 	const shownTerminal = paneTerminals.find((tab) => tab.id === terminalShown) ?? paneTerminals[0]
 	// Closing the last terminal closes the pane; it is never left empty.
 	const closeTerminalTab = (id: string) => {
-		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id)
+		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id) {
+			closedPaneInTurn.current = true
 			updatePaneLayout((value) => closePane(value, 'terminal'))
+		}
 		void onAction({ kind: 'close', groupId: group.id, tabId: id }).catch((failure) =>
 			showError(failure, 'close the terminal'),
 		)
@@ -9004,16 +12268,6 @@ export function App({
 									: (terminalUnavailableReason({ bridge: Boolean(terminalBridge), project }) ??
 										'Terminals are not available here.')}
 							</p>
-							{terminalReady && (
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost-muted"
-									onClick={() => void act(() => openTerminalInPane())}
-								>
-									New terminal
-								</Button>
-							)}
 						</div>
 					),
 			}
@@ -9026,8 +12280,9 @@ export function App({
 					<LineFeedback.Provider value={lineFeedback}>
 						<ChangesPanel
 							key={sessionId}
-							tools={thread.tools}
-							timeline={thread.timeline}
+							tools={work.tools}
+							timeline={work.timeline}
+							undone={undone}
 							focus={changesFocus}
 							onFocusHandled={clearChangesFocus}
 							scopeKey={sessionId}
@@ -9050,11 +12305,32 @@ export function App({
 									notify('Copy is unavailable.', { tone: 'error' }),
 								)
 							}
+							onReview={
+								canReview
+									? (base) =>
+											openReview(
+												base.kind === 'branch'
+													? { kind: 'branch', branch: base.ref }
+													: base.kind === 'commit'
+														? { kind: 'commit', sha: base.sha }
+														: { kind: 'uncommitted' },
+											)
+									: undefined
+							}
+							onCommit={
+								sessionId && api.commitPreview && api.commit && !externalHarness
+									? () => {
+											commitTrigger.current = document.activeElement as HTMLButtonElement | null
+											// Changes offers this beside what is staged.
+											setCommitFor({ sessionId, paths: commitPaths, staged: true })
+										}
+									: undefined
+							}
 							dark={darkTheme}
 							top={
 								<ReplyUndo
 									rows={replyUndoRows(
-										thread,
+										{ ...thread, ...work },
 										api.undoPreview && api.undoTurn
 											? (turnId) => setUndoingTurn({ sessionId, turnId })
 											: undefined,
@@ -9091,7 +12367,7 @@ export function App({
 					active={activePath ? `file:${activePath}` : homeId}
 					onSelect={(id) => {
 						const path = id === homeId ? undefined : id.slice('file:'.length)
-						guardFile(projectIdForEdits, path === activePath ? undefined : activePath, () =>
+						guardFile(filesProjectId, path === activePath ? undefined : activePath, () =>
 							updatePanelTabs((state) =>
 								path === undefined
 									? { ...state, active: undefined, browsing: false, line: undefined }
@@ -9101,7 +12377,7 @@ export function App({
 					}}
 					onClose={(id) => {
 						const path = id.slice('file:'.length)
-						guardFile(projectIdForEdits, path, () =>
+						guardFile(filesProjectId, path, () =>
 							updatePanelTabs((state) => closePanelTab(state, fileTab(path))),
 						)
 					}}
@@ -9186,7 +12462,12 @@ export function App({
 			<div className="conversation-header-actions">
 				<PaneButtons
 					open={paneOpen}
-					onToggle={togglePaneKind}
+					onToggle={(kind) =>
+						togglePaneKind(
+							kind,
+							kind === 'changes' && totals.files > 0 ? showConversationChanges : undefined,
+						)
+					}
 					unavailable={{
 						...(filesEnabled ? {} : { files: 'Files are shown for a project folder.' }),
 						...(terminalReady || stripTerminals.length > 0
@@ -9198,12 +12479,12 @@ export function App({
 								}),
 					}}
 					started={startedConversation && !pageOpen}
-					projectSettings={
-						project && !project.isChat && !project.palId && !project.missing
-							? { onOpen: () => openProjectSettings(project.id) }
-							: undefined
-					}
-					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
+					changes={{
+						files: totals.files,
+						added: totals.added,
+						removed: totals.removed,
+						partial: changesPartial,
+					}}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),
 						running: visibleJobs.filter((job) => job.status === 'running').length,
@@ -9266,6 +12547,7 @@ export function App({
 		computerPage,
 		project,
 		sessionId,
+		atHome: homeShown,
 		conversation,
 		thread: historyPending ? undefined : threads[sessionId],
 		openedFromProject:
@@ -9526,18 +12808,34 @@ export function App({
 									? { id: folderAccess.projectId, ...folderAccess.pending }
 									: projects.find((item) => item.id === folderAccess.projectId)
 								if (!target) return null
+								const pickedBox = () =>
+									folderAccess.box?.generation === navigation.current
+										? folderAccess.box.owner
+										: undefined
+								// Cancelled: what waited for this folder stays where it was written.
+								const cancelAccess = (chooseAgain = false) => {
+									const source = pickedBox()
+									const landed = landedConnecting.current
+									if (landed?.id === target.id) landed.held = undefined
+									setFolderAccess(undefined)
+									if (chooseAgain) void act(() => openProject(source))
+								}
 								// Trusting a pending folder adds it: the row appears at once, the engine starts behind it.
 								const trustPending = async (proof: string | undefined) => {
 									if (!proof || !api.trustFolder)
 										throw new Error('Restart the desktop app, then choose the folder again.')
 									// Sending is held from the answer until the first conversation is in front, not
 									// only while it is made: the trusted folder is usable in between.
-									const generation = ++navigation.current
+									const { source, generation } = startFolderTry(folderAccess.box, navigation)
 									setLoading(true)
 									try {
-										const added = await api.trustFolder(proof)
+										const { createNote, alreadyAdded, ...added } = await api.trustFolder(proof)
 										setFolderAccess(undefined)
-										await landOnProject(added, generation)
+										if (createNote) notify(createNote, { tone: 'warning' })
+										const asked = newProjectWaiting.current
+										if (alreadyAdded && asked?.token === proof)
+											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
+										await landOnProject(added, generation, source)
 									} finally {
 										if (generation === navigation.current) setLoading(false)
 									}
@@ -9563,10 +12861,9 @@ export function App({
 											}
 											onTrust={() => trustPending(token)}
 											onCancel={(chooseAgain) => {
-												setFolderAccess(undefined)
 												void api.cancelFolderCheck?.(token)?.catch(() => undefined)
 												// A drive or system folder offers "Choose another folder".
-												if (chooseAgain) void act(openProject)
+												cancelAccess(chooseAgain)
 											}}
 											returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
 										/>
@@ -9586,13 +12883,9 @@ export function App({
 												? target.settingsChanged
 												: undefined
 										}
-										onClose={() => setFolderAccess(undefined)}
+										onClose={() => cancelAccess()}
 										returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
-										onCancel={() => {
-											const choose = Boolean(folderAccess.broad)
-											setFolderAccess(undefined)
-											if (choose) void act(openProject)
-										}}
+										onCancel={() => cancelAccess(Boolean(folderAccess.broad))}
 										onConfirm={async () => {
 											// Confirming a known folder is consent the renderer captured: the person
 											// already added it. A broad folder needs main's token; main answers an
@@ -9785,9 +13078,15 @@ export function App({
 									archivingChats.project.name,
 									archivingChats.total,
 									archivingChats.running,
+									workingThreadsIn(archivingChats.project.id),
+									olderProjects.has(archivingChats.project.id),
 								)}
-								failureAction="archive these chats"
-								tone={archivingChats.running > 0 ? 'destructive' : 'default'}
+								failureAction="archive these conversations"
+								tone={
+									archivingChats.running > 0 || workingThreadsIn(archivingChats.project.id) > 0
+										? 'destructive'
+										: 'default'
+								}
 								onClose={() => setArchivingChats(undefined)}
 								returnFocus={projectRemovalReturnFocus}
 								onConfirm={() =>
@@ -9795,20 +13094,6 @@ export function App({
 										archiveProjectChats(archivingChats.project, archivingChats.running),
 									)
 								}
-							/>
-						)}
-						{folderAsk && (
-							<ConversationFolderDialog
-								options={folderAsk.options}
-								files={folderAsk.files}
-								onChoose={(path) => {
-									folderAsk.settle({ path })
-									setFolderAsk(undefined)
-								}}
-								onCancel={() => {
-									folderAsk.settle('cancelled')
-									setFolderAsk(undefined)
-								}}
 							/>
 						)}
 						{movingConversations && (
@@ -9827,46 +13112,56 @@ export function App({
 						)}
 						{removingConversation && (
 							<ConfirmRemovalDialog
-								key={`remove-conversation:${removingConversation.id}`}
-								title="Archive this conversation?"
-								description="It leaves your sidebar. Its history stays saved on this computer."
-								actionLabel="Archive"
-								pendingLabel="Archiving…"
+								key={`remove-conversation:${removingConversation.view.id}`}
+								title={
+									removingConversation.running ? 'Stop and archive?' : 'Archive this conversation?'
+								}
+								description={`${
+									removingConversation.running
+										? `“${removingConversation.view.title || 'Untitled'}” is still working. Namzu stops the reply, then archives it. `
+										: ''
+								}It leaves your sidebar. Its history stays saved on this computer.${waitingFate(removingConversation.view.id, 'kept')}`}
+								actionLabel={removingConversation.running ? 'Stop and archive' : 'Archive'}
+								pendingLabel={removingConversation.running ? 'Stopping…' : 'Archiving…'}
 								onClose={() => setRemovingConversation(undefined)}
 								returnFocus={removalReturnFocus}
-								onConfirm={() => confirmedRemoval(() => archiveConversation(removingConversation))}
+								onConfirm={() =>
+									confirmedRemoval(() =>
+										archiveConversation(
+											removingConversation.view,
+											true,
+											removingConversation.running,
+										),
+									)
+								}
 							/>
 						)}
 
 						{deletingConversation && (
 							<ConfirmRemovalDialog
-								key={`delete-conversation:${deletingConversation.view.id}:${deletingConversation.running}`}
+								key={`delete-conversation:${deletingConversation.view.id}`}
 								title={
-									deletingConversation.running
-										? 'This conversation is still working'
-										: 'Delete this conversation?'
+									deletingConversation.running ? 'Stop and delete?' : 'Delete this conversation?'
 								}
-								description={
+								description={`${
 									deletingConversation.running
-										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it, then delete it.`
-										: deleteConversationBody(deletingConversation.view)
-								}
-								actionLabel={deletingConversation.running ? 'Stop' : 'Delete'}
+										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Namzu stops the reply first. `
+										: ''
+								}${deleteConversationBody(deletingConversation.view)}${waitingFate(deletingConversation.view.id, 'deleted')}`}
+								actionLabel={deletingConversation.running ? 'Stop and delete' : 'Delete'}
 								pendingLabel={deletingConversation.running ? 'Stopping…' : 'Deleting…'}
-								failureAction={deletingConversation.running ? 'stop it' : 'delete it'}
-								tone={deletingConversation.running ? 'neutral' : 'destructive'}
+								failureAction="delete it"
 								onClose={() => setDeletingConversation(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={() =>
 									confirmedRemoval(async () => {
 										const id = deletingConversation.view.id
-										if (deletingConversation.running) {
-											await api.cancel(id)
-											return
-										}
 										if (!api.deleteConversation)
 											throw new Error('Deleting a conversation is unavailable.')
-										await api.deleteConversation(id)
+										await api.deleteConversation(
+											id,
+											deletingConversation.running ? { stop: true } : undefined,
+										)
 										withdrawFromArchiveNotice(id)
 										notify('Conversation deleted', { tone: 'success' })
 									})
@@ -9876,7 +13171,7 @@ export function App({
 						{deletingArchived && (
 							<ConfirmRemovalDialog
 								title="Delete this conversation?"
-								description={deleteConversationBody(deletingArchived)}
+								description={`${deleteConversationBody(deletingArchived)}${waitingFate(deletingArchived.id, 'deleted')}`}
 								actionLabel="Delete"
 								pendingLabel="Deleting…"
 								failureAction="delete it"
@@ -9909,8 +13204,30 @@ export function App({
 											<Dialog.Description className="dialog-body">
 												Restore this conversation to reply.
 											</Dialog.Description>
-											<div className="max-h-[55vh] overflow-y-auto">
-												<Transcript thread={archivedPreview.thread} />
+											<div className="relative">
+												{previewFind && (
+													<ConversationFind
+														key={archivedPreview.view.id}
+														ask={previewFind}
+														root={() => previewBody.current}
+														ready
+														earlier={previewEarlier}
+														onJump={() => {}}
+														onClose={() => setPreviewFind(undefined)}
+													/>
+												)}
+												<div className="max-h-[55vh] overflow-y-auto" ref={previewBody}>
+													<WholeMessageContext.Provider
+														value={api.wholeMessage ? previewEarlier.showWhole : null}
+													>
+														<EarlierMessages
+															key={archivedPreview.view.id}
+															earlier={previewEarlier}
+															page={(past) => <Transcript past thread={past} />}
+														/>
+														<Transcript thread={archivedPreview.thread} />
+													</WholeMessageContext.Provider>
+												</div>
 											</div>
 											<textarea
 												className="w-full"
@@ -9979,6 +13296,9 @@ export function App({
 							onRetry={refreshCommands}
 							onQueryChange={conversationSearch.onQueryChange}
 							textMatches={conversationSearch.matches}
+							searching={conversationSearch.searching}
+							searchIncomplete={conversationSearch.incomplete}
+							onSearchRetry={conversationSearch.retry}
 						/>
 						<ShortcutsSheet
 							open={shortcutsOpen}
@@ -9991,18 +13311,19 @@ export function App({
 							appearance={appearance}
 							onBack={() => void act(() => navigateHistory(-1))}
 							onForward={() => void act(() => navigateHistory(1))}
-							canGoBack={!historyLoading && navigationHistory.index > 0}
-							canGoForward={
-								!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
-							}
+							canGoBack={canGoBack}
+							canGoForward={canGoForward}
 							onToggleSidebar={toggleSidebar}
-							sidebarExpanded={mobile ? sideOpen : !sideCollapsed}
+							sidebarExpanded={sidebarShown}
+							waitingUnseen={waitingUnseen}
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							newConversationDisabled={loading}
+							update={update}
 							onError={setError}
 						/>
+						{update && <UpdateAnnouncer state={update.state} />}
 						{railDrawn && (
 							<NavigationRail
 								section={railSection ?? 'home'}
@@ -10015,8 +13336,9 @@ export function App({
 								}}
 								onProjects={openProjectsPage}
 								onSettings={() => openSettings()}
-								update={update}
-								onOpenUpdates={() => openSettings('desktop', 'version')}
+								update={noticeInSidebar ? undefined : update}
+								onShowUpdate={showUpdateNotice}
+								computerUse={computerUseLauncher}
 							/>
 						)}
 						<Sidebar
@@ -10024,8 +13346,9 @@ export function App({
 								<SidebarFoot
 									section={railSection ?? 'home'}
 									onSettings={() => openSettings()}
-									update={update}
-									onOpenUpdates={() => openSettings('desktop', 'version')}
+									update={noticeInSidebar ? update : undefined}
+									onUpdateFocusLost={() => input.current?.focus({ preventScroll: true })}
+									computerUse={railDrawn ? undefined : computerUseLauncher}
 								/>
 							}
 							newActive={newScreenIsOpen}
@@ -10103,6 +13426,9 @@ export function App({
 							pinnedFolders={pinnedFolders}
 							projectIcons={projectIcons}
 							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
+							olderProjects={olderProjects}
+							onShowOlder={api.olderConversations ? showOlderConversations : undefined}
+							loadingOlder={loadingOlder}
 							onRestartProject={restartProject}
 							onLocateProject={
 								api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
@@ -10146,12 +13472,8 @@ export function App({
 							collapsed={sideCollapsed}
 							opening={loading}
 							onClose={() => setSideOpen(false)}
-							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
-							onOpenOverview={
-								api.openOverview ? (id) => void act(() => openOverview(id)) : undefined
-							}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
 							onConversation={(view, collection) => {
@@ -10226,7 +13548,7 @@ export function App({
 									<span className="project-header-tile" data-project-header-tile aria-hidden="true">
 										<ProjectIconGlyph
 											icon={projectIcons.get(project.id)}
-											kind="project"
+											kind={project.kind ?? 'folder'}
 											size={16}
 										/>
 									</span>
@@ -10262,15 +13584,6 @@ export function App({
 										) : undefined
 									) : (
 										<>
-											{overviewHere && project && (
-												<OverviewHeaderChip
-													project={project}
-													onOpen={() => {
-														setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
-														setSessionPanelOpen(true)
-													}}
-												/>
-											)}
 											<ConversationActionsMenu
 												input={conversationActionInput(conversation)}
 												mac={macPlatform}
@@ -10299,9 +13612,17 @@ export function App({
 						</ConversationBar>
 					) : !stripVisible && (pageOpen || palsPage) ? (
 						<div className="flex-1" aria-hidden="true" />
-					) : !pal && !project && !conversation ? (
-						// The welcome page already says what to do; a breadcrumb of "Workspace" would repeat it.
-						<div className="flex-1" aria-hidden="true" />
+					) : !pal && !conversation && atHome && (!project || project.isChat) ? (
+						// No project, no project part.
+						<WorkspaceBreadcrumb ariaLabel="Conversation breadcrumb" className="breadcrumb flex-1">
+							<WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+								<h2 className="min-w-0 flex-1">
+									<WorkspaceBreadcrumbText data-conversation-title>
+										Start a conversation
+									</WorkspaceBreadcrumbText>
+								</h2>
+							</WorkspaceBreadcrumbItem>
+						</WorkspaceBreadcrumb>
 					) : (
 						<WorkspaceBreadcrumb ariaLabel="Conversation breadcrumb" className="breadcrumb flex-1">
 							<WorkspaceBreadcrumbItem className="breadcrumb-project shrink">
@@ -10382,7 +13703,9 @@ export function App({
 							variant="glass"
 							size="icon-sm"
 							className="computer-chat-launcher"
-							aria-label={floatingChatMinimized ? 'Restore chat' : 'Open floating chat'}
+							aria-label={
+								floatingChatMinimized ? 'Restore conversation' : 'Open floating conversation'
+							}
 							onClick={() => {
 								setComputerChat('floating')
 								setFloatingChatMinimized(false)
@@ -10479,6 +13802,8 @@ export function App({
 				{railSection === 'customize' && (
 					<CustomizePage
 						api={api}
+						connectorFocus={connectorFocus}
+						onConnectorFocused={() => setConnectorFocus(undefined)}
 						projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
 						filter={pluginFilter}
 						onFilterChange={setPluginFilter}
@@ -10491,15 +13816,7 @@ export function App({
 						onSetEnabled={setPluginEnabled}
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
-						onTryInChat={(name) => {
-							pendingSeed.current = `/${name} `
-							void act(newConversation)
-						}}
-						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
-						onAddConnector={() => {
-							requestAddConnector()
-							openSettings('plugins', 'mcpServers')
-						}}
+						onTryInChat={(name, description) => void act(() => tryInChat(name, description))}
 						onOpenExtension={() => {
 							// The extension's screen opens in Settings.
 							openSettings('plugins')
@@ -10509,7 +13826,7 @@ export function App({
 				)}
 				{railSection === 'projects' && !newProjectOpen && (
 					<ProjectsPage
-						projects={splitByKind(projects.filter((item) => !item.palId && !item.isChat)).projects}
+						projects={projects.filter((item) => !item.palId && !item.isChat)}
 						conversations={conversations}
 						icons={projectIcons}
 						pinned={pinnedFolders}
@@ -10517,6 +13834,9 @@ export function App({
 						onOpen={(id) => void act(() => selectProject(id))}
 						onCreate={openNewProject}
 						onPin={api.setProjectPinned ? requestProjectPin : undefined}
+						onLocate={
+							api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
+						}
 						menuActions={projectMenuActions}
 					/>
 				)}
@@ -10532,10 +13852,9 @@ export function App({
 						{...(scheduledProject ? { projectId: scheduledProject } : {})}
 						onProjectHandled={() => setScheduledProject(undefined)}
 						onFocusHandled={() => setScheduledFocus(undefined)}
-						onCreateWithNamzu={(request) => {
-							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
-							void act(newConversation)
-						}}
+						onCreateWithNamzu={(request) =>
+							void act(() => newConversation({ seed: request ?? NEW_SCHEDULE_PROMPT }))
+						}
 						onOpenSession={async (runSessionId, folder) => {
 							// A run's conversation is kept with the task's folder. A chat's own folder opens as a
 							// chat (main decides, and says why when it cannot); a project of this window opens in it.
@@ -10586,22 +13905,39 @@ export function App({
 					/>
 				)}
 
-				{!error && !pal && permissionEngine === 'namzu' && activeProviders.runSignedOut && (
-					<ModelReplacedNotice
-						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
-					/>
-				)}
-				{replacedNotice && !error && replacedShown && (
-					<ModelReplacedNotice
-						text={replacedNotice.text}
-						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
-						onDismiss={() => {
-							const next = [...replacedDismissed, replacedNotice.key]
-							setReplacedDismissed(next)
-							writeDismissed(viewState, next)
+				{focused && (
+					<QuickEntryUnsent
+						entries={unsentQuickEntries}
+						elsewhere={({ item }) => {
+							if (!item.projectId) return undefined
+							const named = projects.find((entry) => entry.id === item.projectId && !entry.palId)
+							if (named?.trusted && named.status === 'ready') return undefined
+							const place = normalConversationProject(
+								projects,
+								projectId,
+								previousNormalProject.current,
+							)
+							return place && place.id !== item.projectId && !place.isChat
+								? { id: place.id, label: `Send to ${place.name}` }
+								: { id: null, label: 'Send with no project' }
+						}}
+						onRetry={(entry, instead) => {
+							dropUnsent(entry.key)
+							quickQueue.current.push(
+								instead === undefined ? entry.item : { ...entry.item, projectId: instead },
+							)
+							setQuickRetries((count) => count + 1)
+						}}
+						onOpen={(entry) => {
+							const target = entry.target
+							if (!target) return
+							if (!entry.missing?.length) dropUnsent(entry.key)
+							void act(() => bringDraftToFrontRef.current(target))
+						}}
+						onAddFiles={async (entry) => {
+							if (!entry.target || !entry.missing) return
+							const missing = await addQuickFiles(entry.target, entry.missing)
+							setUnsentMissing(entry.key, missing)
 						}}
 					/>
 				)}
@@ -10732,36 +14068,12 @@ export function App({
 					) : (
 						<RestoreSkeleton />
 					)
-				) : !project && !projectsLoaded ? (
-					// The list has not been read yet: not knowing is not the same as having none.
+				) : !project && sessionId ? (
+					// The conversation's project is not known yet.
 					<div className="welcome" aria-busy="true" />
-				) : !project ? (
-					<Empty className="welcome">
-						<EmptyHeader className="max-w-lg px-8">
-							<EmptyTitle>
-								<h1>What would you like to work on?</h1>
-							</EmptyTitle>
-							<EmptyDescription>
-								Open a project to pick up where you left off,
-								<br />
-								or start a new conversation.
-							</EmptyDescription>
-						</EmptyHeader>
-						<AddProjectMenu
-							disabled={loading}
-							onCreate={openNewProject}
-							onOpen={() => void act(openProject)}
-							trigger={
-								<Button type="button" className="primary" size="default">
-									<Icon name="folder" />
-									{ADD_PROJECT_LABEL}
-								</Button>
-							}
-						/>
-					</Empty>
-				) : stage === 'connecting' ? (
-					<ProjectConnecting key={project.id} name={project.name} />
-				) : stage === 'error' && project.missing ? (
+				) : project && !homeShown && stage === 'connecting' ? (
+					<ProjectConnecting key={project.id} name={project.name} noProject={project.isChat} />
+				) : project && !homeShown && stage === 'error' && project.missing ? (
 					<ProjectFolderMissing
 						name={project.name}
 						path={project.path}
@@ -10775,26 +14087,13 @@ export function App({
 						}
 						removeDisabled={frozen}
 					/>
-				) : stage === 'error' ? (
+				) : project && !homeShown && stage === 'error' ? (
 					<ProjectOpenError
 						message={project.error || 'Namzu could not connect to this folder.'}
 						stillFailing={stillFailingId === project.id}
-						onRetry={() =>
-							void act(async () => {
-								// Show connecting at once; the answer replaces it.
-								updateProject({ ...project, status: 'connecting', error: undefined })
-								try {
-									const next = await api.reconnectProject(project.id)
-									setStillFailingId(reconnectFailure(next) ? project.id : '')
-									updateProject(next)
-								} catch (failure) {
-									updateProject(project)
-									throw failure
-								}
-							})
-						}
+						onRetry={() => retryProject(project)}
 					/>
-				) : stage === 'gate' ? (
+				) : project && !homeShown && stage === 'gate' ? (
 					<Empty className="welcome">
 						<EmptyHeader className="max-w-lg px-8">
 							<EmptyTitle>
@@ -10829,8 +14128,15 @@ export function App({
 						id={palWorkspace ? computerIds.chatPanel : undefined}
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
-						data-empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
-						data-thread-open={threadInMain || undefined}
+						data-empty={emptyStage}
+						// The first act on a menu of a box with no project makes its chat ready behind it.
+						onPointerDownCapture={(event) => {
+							if (opensHomeMenu(event.target)) readyChat()
+						}}
+						onKeyDownCapture={(event) => {
+							if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key))
+								if (opensHomeMenu(event.target)) readyChat()
+						}}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -10849,16 +14155,16 @@ export function App({
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Minimize chat"
+									aria-label="Minimize conversation"
 									onClick={() => setFloatingChatMinimized(true)}
 								>
 									<Minus aria-hidden="true" />
 								</Button>
-								<span>Chat</span>
+								<span>Conversation</span>
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Dock chat panel"
+									aria-label="Dock conversation panel"
 									onClick={() => {
 										setComputerChat('split')
 										setFloatingChatMinimized(false)
@@ -10869,23 +14175,35 @@ export function App({
 							</header>
 						)}
 						<div className="conversation-lane">
-							{historyPending && (
-								<output className="notice conversation-refresh" aria-live="polite">
-									{historyDisplay?.refreshing
-										? 'Opening conversation…'
-										: 'Conversation could not be loaded.'}
-								</output>
-							)}
+							{historyPending &&
+								(historyDisplay?.refreshing ? (
+									<output className="conversation-loading" aria-live="polite">
+										<LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+										<span className="sr-only">Opening conversation…</span>
+									</output>
+								) : (
+									// The error card, when up, already says why and offers the retry.
+									!error && (
+										<output className="notice conversation-failed">
+											Conversation could not be loaded.
+										</output>
+									)
+								))}
 							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
-								<output className="notice conversation-refresh">
+								<output className="sr-only">
 									{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
 								</output>
 							)}
-							{providerDropNotice && (
-								<output className="notice" data-provider-dropped="true">
-									{providerDropNotice} Choose another model, or sign in again in Settings, under
-									Models.
-								</output>
+							{find && find.sessionId === sessionId && (
+								<ConversationFind
+									key={sessionId}
+									ask={find}
+									root={() => transcript.current}
+									ready={!historyPending}
+									earlier={earlier}
+									onJump={stopFollowing}
+									onClose={() => setFind(undefined)}
+								/>
 							)}
 							<div
 								className="transcript"
@@ -10896,229 +14214,346 @@ export function App({
 											? 'saved'
 											: 'authoritative'
 								}
-								role={pal ? 'region' : undefined}
-								aria-label={pal ? `${pal.name} conversation` : undefined}
+								// biome-ignore lint/a11y/useSemanticElements: the scrolling box is a named region as it stands.
+								role="region"
+								aria-label={pal ? `${pal.name} conversation` : 'Conversation'}
 								tabIndex={pal ? 0 : undefined}
 								ref={transcriptScroll.ref}
 							>
 								<div className="conversation-body" aria-busy={historyPending}>
-									{thread.partial && (
+									{thread.partial && thread.historyStart === undefined && (
 										<p className="notice">
 											Showing the latest part of this conversation. The full record remains on this
 											device.
 										</p>
 									)}
 									{pal ? (
-										<PalChatTranscript
-											key={sessionId}
-											thread={thread}
-											name={pal.name}
-											providerName={providerName(choice.provider, failedProviderLabel)}
-											intro={conversation?.palGreeting}
-											received={palOperatorMessages}
-											pending={pendingMessages(thread)}
-											pendingActions={pendingActions}
-											pendingEditing={
-												pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
-											}
-											onPendingEditingChange={onPendingEditingChange}
-											renderMessageAction={(message, key) => (
-												<MessageActions text={message.text}>
-													<LocalSpeechReadAloud
-														speech={speech}
-														messageId={key}
-														text={message.text}
+										<WholeMessageContext.Provider
+											value={api.wholeMessage ? earlier.showWhole : null}
+										>
+											<EarlierMessages
+												key={`earlier:${sessionId}`}
+												earlier={earlier}
+												onMove={stopFollowing}
+												page={(past) => (
+													<PalChatTranscript
+														past
+														thread={past}
+														name={pal.name}
+														intro={past.historyStart === 0 ? conversation?.palGreeting : undefined}
+														renderMessageAction={(message) => (
+															<MessageActions text={message.text} />
+														)}
 													/>
-												</MessageActions>
-											)}
-										/>
+												)}
+											/>
+											<PalChatTranscript
+												key={sessionId}
+												thread={sentThread}
+												stopping={isStopping(stopRequests, sessionId, thread)}
+												name={pal.name}
+												providerName={providerName(choice.provider, chosenProviderLabel)}
+												intro={
+													earlier.remaining || earlier.pages.length
+														? undefined
+														: conversation?.palGreeting
+												}
+												received={palOperatorMessages}
+												pending={withOutgoing(
+													pendingMessages(thread),
+													outgoing,
+													draftOwner,
+													thread,
+												)}
+												pendingActions={pendingActions}
+												pendingEditing={
+													pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
+												}
+												onPendingEditingChange={onPendingEditingChange}
+												renderMessageAction={(message, key) => (
+													<MessageActions text={message.text}>
+														<LocalSpeechReadAloud
+															speech={speech}
+															messageId={key}
+															text={message.text}
+														/>
+													</MessageActions>
+												)}
+											/>
+										</WholeMessageContext.Provider>
 									) : (
 										<>
 											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
 											<ProviderNameContext.Provider
-												value={providerName(choice.provider, failedProviderLabel)}
+												value={providerName(choice.provider, chosenProviderLabel)}
 											>
-												<ProjectFilesContext.Provider value={projectFiles}>
-													<OpenMemoryContext.Provider
-														value={
-															projectIdForEdits
-																? () => openProjectSettings(projectIdForEdits, 'memory')
-																: null
-														}
-													>
-														<BackgroundWorkContext.Provider value={openBackgroundWork}>
-															<BackgroundJobsContext.Provider value={backgroundJobs}>
-																<WorkflowActionsContext.Provider value={workflowActions}>
-																	<PalStartContext.Provider value={palStartControls}>
-																		<OutputCardsContext.Provider value={outputCardsValue}>
-																			<Transcript
-																				key={sessionId || 'blank'}
-																				thread={thread}
-																				delegation={delegationActions}
-																				sessionId={sessionId || undefined}
-																				pending={pendingMessages(thread)}
-																				pendingActions={pendingActions}
-																				pendingEditing={
-																					pendingEditing?.sessionId === sessionId
-																						? pendingEditing.id
-																						: null
-																				}
-																				onPendingEditingChange={onPendingEditingChange}
-																				animate={!historyPending && !restoringTabs}
-																				workDisclosures={
-																					workDisclosureView.sessionId === sessionId
-																						? workDisclosureView.choices
-																						: undefined
-																				}
-																				onWorkDisclosureChange={(key, open) =>
-																					onWorkDisclosureChange(sessionId, key, open)
-																				}
-																				onOpenTurnChanges={(path, turn) => {
-																					focusChangesFile(path, turn)
-																					openPane('changes')
-																				}}
-																				onOpenChangedFile={
-																					projectFiles ? openChangedFile : undefined
-																				}
-																				onOpenPalInbox={openPalInbox}
-																				onCopySummary={(text) =>
-																					void copyToClipboard(text, 'Summary copied.').catch(() =>
-																						notify('Copy is unavailable.', { tone: 'error' }),
-																					)
-																				}
-																				onOpenTasks={() => {
-																					openSessionPane()
-																				}}
-																				onUndoTurn={
-																					api.undoPreview && api.undoTurn
-																						? (turnId) => setUndoingTurn({ sessionId, turnId })
-																						: undefined
-																				}
-																				onRedoTurn={
-																					canRedo && api.undoPreview && api.undoTurn
-																						? (turnId) =>
-																								setUndoingTurn({ sessionId, turnId, redo: true })
-																						: undefined
-																				}
-																				undoKept={undoKept}
-																				projectRoot={project?.path}
-																				closedWhileRunning={
-																					conversation?.closedWhileRunning === true
-																				}
-																				onContinueStopped={
-																					conversation?.closedWhileRunning === true &&
-																					!thread.running &&
-																					!loading &&
-																					!restoringTabs &&
-																					!frozen &&
-																					project?.trusted &&
-																					project.status === 'ready' &&
-																					choice.provider &&
-																					providerReady
-																						? () =>
-																								void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																						: undefined
-																				}
-																				stopShownBelow={stopShownBelow}
-																				renderPromptAction={renderPromptAction}
-																				renderUnsentAction={renderUnsentAction}
-																				renderMessageAction={(message, key) => (
-																					<MessageActions
-																						text={message.text}
-																						citations={message.citations}
-																						onRetry={
-																							retryable && retryable.reply === message
-																								? () => void act(() => retryReply(retryable.prompt))
-																								: undefined
-																						}
+												<ReviewLinksContext.Provider value={reviewLinks}>
+													<ProjectFilesContext.Provider value={projectFiles}>
+														<ThreadCardsContext.Provider value={threadCards}>
+															<OpenMemoryContext.Provider
+																value={
+																	projectIdForEdits
+																		? () => openProjectSettings(projectIdForEdits, 'memory')
+																		: null
+																}
+															>
+																<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																	<BackgroundJobsContext.Provider value={backgroundJobs}>
+																		<WorkflowActionsContext.Provider value={workflowActions}>
+																			<PalStartContext.Provider value={palStartControls}>
+																				<OutputCardsContext.Provider value={outputCardsValue}>
+																					<WholeMessageContext.Provider
+																						value={api.wholeMessage ? earlier.showWhole : null}
 																					>
-																						{renderReplyBranch?.(message)}
-																						<LocalSpeechReadAloud
-																							speech={speech}
-																							messageId={key}
-																							text={message.text}
+																						<EarlierMessages
+																							key={`earlier:${sessionId}`}
+																							earlier={earlier}
+																							onMove={stopFollowing}
+																							page={(past) => (
+																								<Transcript
+																									past
+																									thread={past}
+																									sessionId={sessionId || undefined}
+																									projectRoot={project?.path}
+																									renderPromptAction={(message) => (
+																										<CopyButton
+																											text={message.text}
+																											label="Copy message"
+																										/>
+																									)}
+																									renderMessageAction={(message, key, text) => (
+																										<MessageActions
+																											text={text}
+																											citations={message.citations}
+																										>
+																											<LocalSpeechReadAloud
+																												speech={speech}
+																												messageId={key}
+																												text={text}
+																											/>
+																										</MessageActions>
+																									)}
+																								/>
+																							)}
 																						/>
-																					</MessageActions>
-																				)}
-																			/>
-																		</OutputCardsContext.Provider>
-																	</PalStartContext.Provider>
-																</WorkflowActionsContext.Provider>
-															</BackgroundJobsContext.Provider>
-														</BackgroundWorkContext.Provider>
-													</OpenMemoryContext.Provider>
-												</ProjectFilesContext.Provider>
+																						<Transcript
+																							key={sessionId || 'blank'}
+																							thread={sentThread}
+																							stopping={isStopping(stopRequests, sessionId, thread)}
+																							scheduledResults={scheduledRows}
+																							scheduledResultsProblem={postedResults?.problem}
+																							onOpenScheduledRun={
+																								api.openScheduledRun
+																									? (result) => void openResultRun(result)
+																									: undefined
+																							}
+																							delegation={delegationActions}
+																							sessionId={sessionId || undefined}
+																							pending={withOutgoing(
+																								pendingMessages(thread),
+																								outgoing,
+																								draftOwner,
+																								thread,
+																							)}
+																							pendingActions={pendingActions}
+																							pendingEditing={
+																								pendingEditing?.sessionId === sessionId
+																									? pendingEditing.id
+																									: null
+																							}
+																							onPendingEditingChange={onPendingEditingChange}
+																							animate={!historyPending && !restoringTabs}
+																							workDisclosures={
+																								workDisclosureView.sessionId === sessionId
+																									? workDisclosureView.choices
+																									: undefined
+																							}
+																							onWorkDisclosureChange={(key, open) =>
+																								onWorkDisclosureChange(sessionId, key, open)
+																							}
+																							onOpenTurnChanges={(path, turn) => {
+																								focusChangesFile(path, turn)
+																								openPane('changes')
+																							}}
+																							onOpenChangedFile={
+																								projectFiles ? openChangedFile : undefined
+																							}
+																							onOpenPalInbox={openPalInbox}
+																							onCopySummary={(text) =>
+																								void copyToClipboard(text, 'Summary copied.').catch(
+																									() =>
+																										notify('Copy is unavailable.', {
+																											tone: 'error',
+																										}),
+																								)
+																							}
+																							onOpenTasks={() => {
+																								openSessionPane()
+																							}}
+																							onUndoTurn={
+																								api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({ sessionId, turnId })
+																									: undefined
+																							}
+																							onRedoTurn={
+																								canRedo && api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({
+																												sessionId,
+																												turnId,
+																												redo: true,
+																											})
+																									: undefined
+																							}
+																							undoKept={undoKept}
+																							projectRoot={project?.path}
+																							closedWhileRunning={
+																								conversation?.closedWhileRunning === true
+																							}
+																							threadNews={conversation?.threadNews}
+																							threadNewsNoun={
+																								conversation?.overview ? 'Thread' : 'Agent'
+																							}
+																							onContinueStopped={
+																								conversation?.closedWhileRunning === true &&
+																								!thread.running &&
+																								!loading &&
+																								!restoringTabs &&
+																								!frozen &&
+																								project?.trusted &&
+																								project.status === 'ready' &&
+																								choice.provider &&
+																								providerReady
+																									? () =>
+																											void act(() =>
+																												retryReply(CONTINUE_STOPPED_PROMPT),
+																											)
+																									: undefined
+																							}
+																							stopShownBelow={stopShownBelow && !sendingHere}
+																							renderPromptAction={renderPromptAction}
+																							renderUnsentAction={renderUnsentAction}
+																							renderMessageAction={(message, key, text) => (
+																								<MessageActions
+																									text={text}
+																									citations={message.citations}
+																									onRetry={
+																										retryable && retryable.reply === message
+																											? () =>
+																													void act(() =>
+																														retryReply(retryable.prompt, retryable),
+																													)
+																											: undefined
+																									}
+																								>
+																									{renderReplyBranch?.(message)}
+																									<LocalSpeechReadAloud
+																										speech={speech}
+																										messageId={key}
+																										text={text}
+																									/>
+																								</MessageActions>
+																							)}
+																						/>
+																					</WholeMessageContext.Provider>
+																				</OutputCardsContext.Provider>
+																			</PalStartContext.Provider>
+																		</WorkflowActionsContext.Provider>
+																	</BackgroundJobsContext.Provider>
+																</BackgroundWorkContext.Provider>
+															</OpenMemoryContext.Provider>
+														</ThreadCardsContext.Provider>
+													</ProjectFilesContext.Provider>
+												</ReviewLinksContext.Provider>
 											</ProviderNameContext.Provider>
 										</>
 									)}
-									<TurnRecovery
-										key={recoveryKey(sessionId, replyFailures)}
-										retry={thread.retry}
-										retrySavedMessage={retrySavedMessage}
-										retryUnavailable={retryUnavailable}
-										model={retryModel}
-										failures={replyFailures}
-										time={stopTime}
-										onAction={(action) => {
-											if (action === 'settings') openSettings('models', 'models')
-											else if (action === 'continue') void act(continueWithoutReply)
-										}}
-										disabled={
-											thread.running ||
-											loading ||
-											restoringTabs ||
-											frozen ||
-											project.status !== 'ready'
-										}
-										onRetry={
-											api.retryTurn && thread.retry
-												? () => {
-														const retry = thread.retry
-														const retryTurn = api.retryTurn
-														// Retry runs on the model chosen now. The choice is applied the way a
-														// send applies it, so a switch made after the stop is not lost.
-														const route = { ...choice }
-														const autoNow = autoRouting.active
-														if (retry && retryTurn)
-															void act(async () => {
-																if (route.provider) await applyRoute(sessionId, route, autoNow)
-																await retryTurn(sessionId, retry.turnId, retry.checkpointId)
-															})
-													}
-												: retrySavedMessage && !retryUnavailable
-													? () =>
-															void act(async () => {
-																if (choice.provider)
-																	await applyRoute(sessionId, choice, autoRouting.active)
-																await api.retryLastTurn?.(sessionId)
-															})
-													: undefined
-										}
-									/>
+									{/* While a message is on its way the stop before it stands in its own turn,
+									    above the message, not under it. */}
+									{!sendingHere && (
+										<TurnRecovery
+											key={recoveryKey(sessionId, replyFailures)}
+											retry={thread.retry}
+											local={failedProvider?.via === 'local'}
+											retrySavedMessage={retrySavedMessage}
+											retryUnavailable={retryUnavailable}
+											model={retryModel}
+											failures={replyFailures}
+											time={stopTime}
+											repeatsWork={
+												retrySavedMessage &&
+												thread.timeline.some(
+													(entry) => entry.kind === 'tool' && entry.turn === thread.turn,
+												)
+											}
+											onAction={(action) => {
+												if (action === 'continue') void act(continueWithoutReply)
+												else if (action === 'model') setModelMenuRequest((count) => count + 1)
+												else openSettings('models', 'models')
+											}}
+											disabled={
+												thread.running ||
+												loading ||
+												restoringTabs ||
+												frozen ||
+												place.status !== 'ready'
+											}
+											onRetry={
+												api.retryTurn && thread.retry
+													? () => void act(retryCheckpoint)
+													: retrySavedMessage && !retryUnavailable
+														? () =>
+																void act(async () => {
+																	if (choice.provider)
+																		await applyRoute(sessionId, choice, autoRouting.active)
+																	await api.retryLastTurn?.(sessionId)
+																})
+														: undefined
+											}
+										/>
+									)}
 								</div>
 							</div>
-							{transcriptScroll.showLatest && !historyPending && (
-								<Button
-									className="transcript-latest"
-									variant="glass"
-									size="icon"
-									aria-label="Jump to latest messages"
-									title="Jump to latest messages"
-									onClick={transcriptScroll.jumpToLatest}
-								>
-									<ArrowDown aria-hidden="true" />
-								</Button>
-							)}
-							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
+							<JumpToLatest
+								key={`latest:${sessionId}`}
+								shown={transcriptScroll.showLatest && !historyPending}
+								working={thread.running && thread.stopReason === undefined}
+								onJump={transcriptScroll.jumpToLatest}
+							/>
+							{!emptyStage && offlineLine}
+							{sessionId &&
+								draftReadable &&
+								!cliSurface &&
+								!loading &&
+								!restoringTabs &&
+								!replacingTabs &&
+								!frozen && (
+									<QuoteSelection
+										scope=".chat-stage"
+										within=".message-body, .message-bubble"
+										onQuote={quotePassage}
+									/>
+								)}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
+								userCommands={listedCommands?.commands}
+								onCommandsWanted={loadCommands}
 								loadProjectFiles={
 									filesEnabled && api.projectFileIndex
 										? (id) =>
-												api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list'))
+												readListing(
+													id,
+													api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list')),
+												).then((found) =>
+													// A folder is named by its place on this computer, which a sandbox
+													// with no host files does not have.
+													project?.noHostFiles ? { ...found, folders: [] } : found,
+												)
 										: undefined
 								}
+								filesId={conversationFiles ? filesProjectId : undefined}
 								toolServers={plusServers}
 								variant={pal ? 'pal' : 'default'}
 								suggestion={pal ? undefined : conversation?.promptSuggestion}
@@ -11128,17 +14563,15 @@ export function App({
 								blockedNotice={
 									pal?.paused ? `${pal.name} is paused. Resume ${pal.name} to chat.` : undefined
 								}
-								draftDisabled={
-									loading ||
-									restoringTabs ||
-									replacingTabs ||
-									frozen ||
-									Boolean(group.activeTabId && group.activeTabId !== sessionId)
-								}
+								draftDisabled={composerDraftDisabled}
 								inputRef={input}
-								permissions={thread.permissions}
+								permissions={shownPermissions}
 								palNames={palNames}
 								palRunning={palRunning}
+								threadsToo={overviewHere}
+								onOpenThread={(child, label) => {
+									if (sessionId) setAgentPane({ owner: sessionId, child, label })
+								}}
 								onOpenScript={(script) => {
 									const path = scriptFilePath(thread.tools, script)
 									if (path) openOutputBeside(path)
@@ -11170,9 +14603,7 @@ export function App({
 									api.retryTurn && thread.handoff
 										? async () => {
 												const waiting = thread.handoff
-												const resume = api.retryTurn
-												if (waiting && resume)
-													await act(() => resume(sessionId, waiting.turnId, waiting.checkpointId))
+												if (waiting) await act(() => resumeCheckpoint(waiting))
 											}
 										: undefined
 								}
@@ -11196,98 +14627,101 @@ export function App({
 									})
 									return delivered
 								}}
-								projectName={project.name}
+								projectName={place.name}
+								noProject={place.isChat}
 								starters={
-									overviewHere
-										? overviewStarters(project.folderless === true)
+									// An empty folder has nothing to explore or review yet.
+									overviewHere && (place.folderless || !place.emptyFolder)
+										? overviewStarters(place.folderless === true)
 										: homeStarters(project)
 								}
 								startersAfterGreeting={
 									overviewHere &&
 									(welcomeCard || thread.messages.length > 0) &&
+									!drawnHere &&
 									!thread.messages.some((message) => message.role === 'user')
 								}
+								starterText={overviewHere ? undefined : homeStarterText}
 								emptyHeading={
-									overviewHere ? `Welcome to ${project.name}` : projectHomeHeading(project)
+									overviewHere
+										? `Welcome to ${place.name}`
+										: !project && !projectsLoaded
+											? ''
+											: project && !project.isChat
+												? projectHomeHeading(project)
+												: greeting
 								}
 								emptyHeadingParts={
 									overviewHere
-										? { before: 'Welcome to ', name: project.name, after: '' }
+										? { before: 'Welcome to ', name: place.name, after: '' }
 										: projectHomeHeadingParts(project)
 								}
-								homeAside={
-									overviewHere ? (
-										<div className="overview-greeting" data-overview-greeting>
-											{overviewGreeting().map((line) => (
-												<p key={line}>{line}</p>
-											))}
-										</div>
-									) : !project.palId && !project.isChat ? (
-										<ProjectFolderStrip
-											project={project}
-											onOpenSettings={() => openProjectSettings(project.id, 'environment')}
-										/>
-									) : undefined
+								opening={homeShown && project?.status === 'connecting'}
+								noFolderProjects={
+									projectsLoaded && !projects.some((item) => !item.palId && !item.isChat)
 								}
-								projectId={project.id}
+								projectId={place.id}
 								sessionId={sessionId || undefined}
-								projectPath={project.path}
+								projectPath={place.path}
 								harnessView={harnessView}
 								permissionEngine={permissionEngine}
 								harnessBusy={harnessBusy || loading || restoringTabs || frozen}
 								onHarnessChange={(engine) => void act(() => selectHarness(engine))}
 								onRecheckEngines={() => act(retryConversationSetup)}
 								attachmentsSupported={!externalHarness}
-								reviewModes={offeredPermissionModes(permissionEngine, project.permissionModes)}
+								reviewModes={offeredPermissionModes(permissionEngine, place.permissionModes)}
 								permissionScope={draftOwner}
-								onLeaveProject={() => void act(leaveProject)}
+								onLeaveProject={() => (sessionId ? void act(leaveProject) : chooseHomePlace(''))}
 								projects={projects.filter((item) => !item.palId)}
-								onSelectProject={(item) => selectProject(item.id)}
-								onOpenProject={() => void act(openProject)}
-								onCreateProject={openNewProject}
-								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
+								onSelectProject={(item) =>
+									sessionId
+										? void act(() =>
+												selectProject(item.id, overviewHere ? 'chat' : 'draft', draftOwner),
+											)
+										: chooseHomePlace(item.id)
+								}
+								onOpenProject={() => void act(() => openProject(draftOwner))}
+								onCreateProject={() => {
+									openNewProject()
+									createBox.current = { owner: draftOwner, generation: navigation.current }
+								}}
+								empty={emptyStage}
 								draft={draft}
 								onOpenReference={openReference}
-								onDraftChange={(value) => changeDraft(draftOwner, value)}
+								onDraftChange={(value, edit) => changeDraft(draftOwner, value, edit)}
+								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}
 								onMaterialPaste={(paste) => {
 									pendingPaste.current = { owner: draftOwner, ...paste }
 								}}
 								providers={activeProviders}
 								modelSelectionReady={
-									project.status === 'ready' &&
+									place.status === 'ready' &&
 									providerReady &&
 									attached.loaded &&
-									project.trusted &&
+									place.trusted &&
 									!savedSettings.loading &&
 									!harnessBusy &&
 									!loading &&
 									!restoringTabs
 								}
-								connected={
-									project.status === 'ready' &&
-									// A reply that stopped on a provider failure does not hold the conversation: sending
-									// closes it and runs on the model selected now.
-									(thread.retryClosable ||
-										(!thread.retry && !thread.retryNotice && thread.reason !== 'paused')) &&
-									palCanChat &&
-									providerReady &&
-									attached.loaded &&
-									project.trusted &&
-									!savedSettings.loading &&
-									!harnessBusy &&
-									!loading &&
-									!restoringTabs
-								}
+								connected={composerConnected}
 								providersLoading={!providerReady}
 								onOpenModelSettings={() => openSettings('models', 'models')}
+								loadCatalogue={homeHosted ? api.homeModels : undefined}
 								catalogueReady={
-									project.status === 'ready' && providerReady && project.trusted && !harnessBusy
+									homeHosted
+										? Boolean(api.homeModels)
+										: Boolean(project) &&
+											place.status === 'ready' &&
+											providerReady &&
+											place.trusted &&
+											!harnessBusy
 								}
 								startingEngine={harnessBusy ? startingEngine : undefined}
 								startFailed={Boolean(error)}
 								modelPending={
-									project.status === 'ready' &&
-									project.trusted &&
+									place.status === 'ready' &&
+									place.trusted &&
 									(!providerReady ||
 										!attached.loaded ||
 										savedSettings.loading ||
@@ -11297,7 +14731,18 @@ export function App({
 								}
 								choice={choice}
 								allowRunningModelPick={!palConversation}
-								deferredModel={savedSettings.value.modelPending}
+								deferredModel={
+									savedSettings.value.modelPending &&
+									// Picking the running reply's model again takes the note away.
+									!(
+										thread.running &&
+										thread.replyModel &&
+										sameRoute(
+											thread.replyModel,
+											autoRouting.active ? { auto: true } : { ...choice },
+										)
+									)
+								}
 								choiceUnchosen={choiceUnchosen}
 								onChoiceChange={(value, source) => {
 									// A Pal has one model, the Pal's own: choosing here changes the Pal (the same
@@ -11353,10 +14798,23 @@ export function App({
 											}
 										: undefined
 								}
+								noticeSlot={toolServersNotice || undefined}
 								topSlot={
-									subagentChip || recording.review || decisionOfferCard ? (
+									modelNotice ||
+									homeNotice ||
+									(emptyStage && offlineLine) ||
+									subagentChip ||
+									recording.review ||
+									computerSetup ||
+									scheduledDock ||
+									editBar ? (
 										<>
-											{decisionOfferCard}
+											{modelNotice}
+											{homeNotice}
+											{emptyStage && offlineLine}
+											{editBar}
+											{scheduledDock}
+											{computerSetup}
 											{subagentChip}
 											{recording.review ? (
 												<RecordingReview
@@ -11377,10 +14835,20 @@ export function App({
 										</>
 									) : undefined
 								}
-								attachments={attached.files}
+								attachments={filesInBox(attached.files, outgoing, draftOwner)}
 								attachmentsBusy={attached.busy}
-								onAttach={() => void act(attached.pick)}
-								onAddFiles={(files) => void act(() => attached.add(files))}
+								onAttach={() => {
+									readyChat()
+									void act(() => takeFound(draftOwner, attached.pick()))
+								}}
+								onAddFiles={(files) => {
+									readyChat()
+									void act(() => takeFound(draftOwner, attached.add(files)))
+								}}
+								onAttachCopy={(path) => {
+									readyChat()
+									void act(() => attachCopy(draftOwner, path))
+								}}
 								onRemoveAttachment={(id) => void act(() => attached.remove(id))}
 								settings={settings}
 								capabilities={capabilities}
@@ -11390,6 +14858,13 @@ export function App({
 									void act(() =>
 										savedSettings.save(draftOwner, keepAuto({ choice, options: value })),
 									)
+								}}
+								onPermissionModePicked={(mode) => {
+									// Full access is chosen and confirmed for one conversation, never remembered.
+									if (pal || !project || mode === 'bypass') return
+									void act(async () => {
+										await api.updateProjectSettings?.(project.id, { permissionMode: mode })
+									})
 								}}
 								plugins={pluginStates[pluginsKey]?.value}
 								pluginsLoading={pluginStates[pluginsKey]?.loading ?? false}
@@ -11411,13 +14886,44 @@ export function App({
 								sending={sending[draftOwner] ?? false}
 								usage={palConversation ? undefined : thread.usage}
 								limits={usageLimits}
-								contextPanel={contextPanelSource}
+								contextPanel={contextPanelOfComposer}
 								pullRequest={
 									pullRequest
 										? {
-												pr: pullRequest,
-												onOpen: () =>
-													void act(() => api.openExternal?.(pullRequest.url) ?? Promise.resolve()),
+												...pullRequest,
+												branches:
+													branchProject && api.projectBranches && api.projectSwitchBranch
+														? {
+																list: () =>
+																	api.projectBranches?.(branchProject) ?? Promise.resolve(null),
+																switchTo: async (request) => {
+																	const outcome = await api.projectSwitchBranch?.(
+																		branchProject,
+																		request,
+																	)
+																	if (!outcome)
+																		throw new Error('Namzu cannot switch branches here.')
+																	if (outcome.ok) noteProjectSwitch(branchProject, outcome.branch)
+																	return outcome
+																},
+																onReview: () => openPane('changes'),
+															}
+														: undefined,
+												review:
+													branchProject && api.projectPrReview
+														? {
+																read: () =>
+																	api.projectPrReview?.(branchProject) ??
+																	Promise.reject(new Error('Namzu cannot read it here.')),
+																openLink: (url) =>
+																	void act(() => api.openExternal?.(url) ?? Promise.resolve()),
+																stale: () => noteProjectCommit(branchProject),
+															}
+														: undefined,
+												onOpen: () => {
+													const url = pullRequest.pr?.url
+													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())
+												},
 											}
 										: undefined
 								}
@@ -11426,18 +14932,19 @@ export function App({
 								editingPending={pendingEditing?.sessionId === sessionId}
 								onSend={() => void act(send)}
 								onQueue={() => void act(() => send('queue'))}
-								onStop={() => {
-									const target = sessionId
-									setStopRequests((all) => requestStop(all, target, thread))
-									void act(async () => {
-										try {
-											await api.cancel(target)
-										} catch (failure) {
-											setStopRequests((all) => clearStop(all, target))
-											throw failure
-										}
-									})
-								}}
+								onStop={() => stopReply(draftOwner)}
+								stoppable={sendingHere}
+							/>
+							{/* After the composer: a first message takes the drawing with the heading first. */}
+							<StartScene
+								pane={paneRoot}
+								// Before main answers, what it handed this page at the launch says which.
+								scene={
+									desktopSettings.settings?.homeScene ?? seed?.settings.homeScene ?? bootHomeScene()
+								}
+								shown={emptyStage && !pageOpen && !palsPage && !computerPage && !newProjectOpen}
+								held={!focused || frozen}
+								covered={settingsOpen || paneHidesChat}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">
@@ -11447,56 +14954,82 @@ export function App({
 						</div>
 					</div>
 				)}
-				{threadInMain && openedAgent && (
-					<section className="project-thread-main" aria-label="Thread" data-project-thread-main>
-						<SubagentPane
-							key={openedAgent.child}
-							title={openedAgent.label}
-							read={readDelegation}
-							send={sendToAgent}
-							close={() => setAgentPane(undefined)}
-							back={() => setAgentPane(undefined)}
-							backLabel="Back to the project chat"
-							choices={agentChoices}
-							activeChild={openedAgent.child}
-							onChoose={(child) => {
-								const row = agentChoices.find((choice) => choice.child === child)
-								setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
-							}}
-						/>
-					</section>
+				{awaitedThread?.owner === sessionId && threadCards && (
+					<AwaitStartedThread
+						api={api}
+						owner={sessionId}
+						projectId={threadCards.projectId}
+						thread={thread}
+						messageId={awaitedThread.messageId}
+						onSettled={openStartedThread}
+					/>
 				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
+						staged={commitFor.staged}
 						load={() =>
 							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
 						}
-						run={(request) => {
-							const owner = commitFor.sessionId
-							return (
-								api.commit?.(owner, request) ??
-								Promise.reject(new Error('This engine cannot commit from here.'))
-							)
-						}}
+						run={(request) =>
+							api.commit?.(commitFor.sessionId, request) ??
+							Promise.reject(new Error('This engine cannot commit from here.'))
+						}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
+					/>
+				)}
+				{reviewAsk && reviewAsk.owner === sessionId && canReview && (
+					<ReviewDialog
+						initial={reviewAsk.target}
+						compare={workingTree?.compare}
+						onStart={startReview}
+						onClose={() => setReviewAsk(undefined)}
+						returnFocus={() => reviewAsk.from}
 					/>
 				)}
 				{headerActionsVisible && (
 					<PaneGrid
 						layout={shownPaneLayout}
-						update={updatePaneLayout}
+						update={updatePanesByHand}
 						host={paneRoot}
 						render={renderPane}
 						shown={overlayPane}
 						onShow={setOverlayPane}
-						onHide={closeDetails}
+						onHide={() => {
+							closedPaneInTurn.current = true
+							closeDetails()
+						}}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
-							openedAgent && !threadInMain ? setAgentPane(undefined) : setSessionPanelOpen(false)
+							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)
 						}
+						// In a narrow window a thread of the project chat takes the whole width.
+						sessionFills={Boolean(openedAgent) && overviewHere}
+						onHidesChat={setPaneHidesChat}
 						session={
-							openedAgent && !threadInMain ? (
+							openedAgent && overviewHere && project && sessionId ? (
+								<ThreadPane
+									key={openedAgent.thread ?? openedAgent.child}
+									api={api}
+									owner={sessionId}
+									projectId={project.id}
+									child={openedAgent.child}
+									name={openedAgent.thread}
+									canSend={agentMessaging === sessionId}
+									onShowRequest={answerThread}
+									title={openedAgent.label}
+									close={() => setAgentPane(undefined)}
+									back={() => setAgentPane(undefined)}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
+									choices={agentChoices}
+									activeChild={openedAgent.child}
+									onChoose={(child) => {
+										const row = agentChoices.find((choice) => choice.child === child)
+										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
+									}}
+								/>
+							) : openedAgent ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11510,29 +15043,31 @@ export function App({
 									activeChild={openedAgent.child}
 									onChoose={(child) => {
 										const row = agentChoices.find((choice) => choice.child === child)
-										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Subagent' })
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label: row?.title ?? 'Subagent',
+										})
 									}}
 								/>
 							) : overviewHere && project && sessionId ? (
 								<ProjectThreadsPanel
-									key={`${sessionId}:${overviewTab.nonce}`}
+									key={sessionId}
 									api={api}
 									project={project}
 									overviewId={sessionId}
-									initialTab={overviewTab.tab}
 									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
 									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
-									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
-									onAnswerThread={() => {
-										setAgentPane(undefined)
-										// The card is in the chat; bring it into view once the chat is back on screen.
-										requestAnimationFrame(() =>
-											document
-												.querySelector('[data-chat-composer-body][data-approval="true"]')
-												?.scrollIntoView?.({ block: 'center' }),
-										)
-									}}
+									onOpenThread={(child, label, thread) =>
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label,
+											...(thread ? { thread } : {}),
+										})
+									}
+									onAnswerThread={answerThread}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel
@@ -11547,7 +15082,7 @@ export function App({
 											? () => void act(() => copyToClipboard(project.path, 'Path copied.'))
 											: undefined
 									}
-									contextPanel={contextPanelSource}
+									contextPanel={contextPanelOfComposer}
 									usage={thread.usage}
 									outputs={outputs}
 									onOpenOutput={openOutput}
@@ -11555,6 +15090,7 @@ export function App({
 										api.saveSessionOutput ? (file) => saveFileCopy(file.path) : undefined
 									}
 									onOpenChanges={() => {
+										if (totals.files > 0) showConversationChanges()
 										openPane('changes')
 									}}
 									onOpenWork={() => {
@@ -11569,7 +15105,7 @@ export function App({
 												? 'Wait for the conversation to finish loading.'
 												: undefined
 									}
-									onAttach={() => void act(attached.pick)}
+									onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
 									sessionId={sessionId}
 									onShowSource={(key) => {
 										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(
@@ -11595,6 +15131,16 @@ export function App({
 											: undefined
 									}
 									apps={thread.computerApps}
+									allows={thread.conversationAllows}
+									onRemoveAllow={
+										api.removeConversationAllow && sessionId
+											? (key) =>
+													void act(
+														() =>
+															api.removeConversationAllow?.(sessionId, key) ?? Promise.resolve(),
+													)
+											: undefined
+									}
 									computerBackend={thread.computerBackend}
 									computerSteps={thread.computerSteps}
 									onRevokeApp={
@@ -11656,6 +15202,7 @@ export function App({
 	return (
 		<CommandShortcutsContext.Provider value={commandShortcuts}>
 			{content}
+			<BackgroundRunsQuestion api={api} />
 			<WindowDropOverlay />
 		</CommandShortcutsContext.Provider>
 	)

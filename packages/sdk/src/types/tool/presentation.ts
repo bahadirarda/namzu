@@ -141,6 +141,8 @@ export type ToolFacts =
 			readonly description?: string
 			readonly childSessionId?: string
 			readonly childStatus?: import('../agent/task.js').AgentTaskState
+			/** With `failed`: the child only paused, and what it did is kept. */
+			readonly paused?: true
 	  }
 	| {
 			readonly kind: 'command'
@@ -257,12 +259,18 @@ export type ToolFacts =
 			 * reads the person's words back out of the model's receipt.
 			 */
 			readonly kind: 'questions'
-			/** `discussed`: the person set the questions aside to talk them over; nothing was answered. */
-			readonly outcome: 'answered' | 'discussed'
+			/**
+			 * `discussed`: the person set the questions aside to talk them over.
+			 * `unanswered`: they were put to the person and closed without an answer (skipped,
+			 * declined, or withdrawn). Only `answered` carries answers.
+			 */
+			readonly outcome: 'answered' | 'discussed' | 'unanswered'
 			readonly questions: readonly {
 				readonly question: string
 				/** The short label a batch answer is keyed by. */
 				readonly header?: string
+				/** What a number answer is counted in, when the question named it. */
+				readonly unit?: string
 				/** The options offered, in order (what a talk-it-over lists). */
 				readonly options?: readonly string[]
 				/** The labels the person picked. */
@@ -271,6 +279,25 @@ export type ToolFacts =
 				readonly freeText?: string
 				readonly answered: boolean
 			}[]
+	  }
+	| {
+			/**
+			 * What the person decided about a plan they were shown, kept so a host can show it again
+			 * later. A record only: nothing may read a permission mode back from it.
+			 */
+			readonly kind: 'plan'
+			/** `handed-over`: approved, to be carried out in a separate conversation. */
+			readonly decision: 'approved' | 'kept-planning' | 'handed-over'
+			/** The text they decided on, as it stood then, never the plan file as it is now. */
+			readonly plan: string
+			/** `plan` was too long to keep whole. */
+			readonly clipped?: true
+			/** SHA-256, in hex, of the whole text they decided on. */
+			readonly revision: string
+			/** The permission mode they picked with an approval. */
+			readonly mode?: string
+			/** Words they typed with the decision. */
+			readonly feedback?: string
 	  }
 	| {
 			readonly kind: 'failure'
@@ -283,6 +310,29 @@ export type ToolFacts =
 			 * recorded; a host shows nothing for it rather than a guess.
 			 */
 			readonly note?: string
+	  }
+	| {
+			/**
+			 * A thread of a project that this call started, so a host can draw it as what it is and
+			 * find it again in its own list of threads.
+			 */
+			readonly kind: 'thread'
+			/** What the thread tools and the host's thread list call it. */
+			readonly name: string
+			/** The words the person sees for it. */
+			readonly title: string
+	  }
+	| {
+			/**
+			 * Threads a call offered to the person without starting any: a host draws each with a way
+			 * to start it, and the press comes back as the person's own message.
+			 */
+			readonly kind: 'thread_suggestions'
+			readonly items: readonly {
+				readonly title: string
+				/** A line about the work, when there is more to say than the title. */
+				readonly summary?: string
+			}[]
 	  }
 
 /** The same shapes, for what a call produced. */

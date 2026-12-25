@@ -151,6 +151,12 @@ export interface EvidenceQuery {
 	readonly matchMode?: 'literal' | 'token'
 	/** Defaults to true. */
 	readonly caseSensitive?: boolean
+	/**
+	 * Ignore accents, the difference between the dotted and dotless i, and how long a run of white
+	 * space is, in the query and the text alike. Every part is then checked, without narrowing.
+	 * Defaults to false.
+	 */
+	readonly foldText?: boolean
 }
 
 /** Where the first match in a text is, and the excerpt around it (UTF-16 positions). */
@@ -182,13 +188,34 @@ function queryTerms(query: EvidenceQuery): readonly string[] {
 	return [query.query ?? '']
 }
 
+const foldLetters = (text: string): string =>
+	text.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i')
+
+const foldEvidence = (text: string): string => foldLetters(text).replace(/\s+/g, ' ')
+
+/** The place in `text` whose folding begins at `at` of the folded text. */
+function unfoldedPosition(text: string, at: number): number {
+	let length = 0
+	let position = 0
+	let spaced = false
+	for (const letter of text) {
+		const space = /\s/.test(letter)
+		const size = space ? (spaced ? 0 : 1) : foldLetters(letter).length
+		if (length + size > at) break
+		length += size
+		position += letter.length
+		spaced = space
+	}
+	return position
+}
+
 /**
  * The matcher for a query: the first hit in a text and the excerpt a result
  * shows for it (up to 120 characters before the hit, 512 in all, never
  * splitting a surrogate pair), or `undefined` when the text does not match.
  */
 export function evidenceMatcher(query: EvidenceQuery): (text: string) => EvidenceMatch | undefined {
-	const terms = queryTerms(query)
+	const terms = query.foldText ? queryTerms(query).map(foldEvidence) : queryTerms(query)
 	const caseSensitive = query.caseSensitive ?? true
 	const single = query.terms === undefined
 	let find: (text: string) => number
@@ -211,6 +238,13 @@ export function evidenceMatcher(query: EvidenceQuery): (text: string) => Evidenc
 		find = (text) => {
 			expression.lastIndex = 0
 			return expression.exec(text)?.index ?? -1
+		}
+	}
+	if (query.foldText) {
+		const findFolded = find
+		find = (text) => {
+			const at = findFolded(foldEvidence(text))
+			return at <= 0 ? at : unfoldedPosition(text, at)
 		}
 	}
 	return (text) => {
@@ -250,6 +284,8 @@ const MAX_TRIGRAMS_PER_TERM = 24
  * for a case-sensitive and a case-insensitive query.
  */
 export function ftsMatchExpression(query: EvidenceQuery): string | undefined {
+	// The index holds the text as it was written, so a folded query cannot be narrowed by it.
+	if (query.foldText) return undefined
 	const terms = queryTerms(query)
 	const caseSensitive = query.caseSensitive ?? true
 	for (const term of terms) {

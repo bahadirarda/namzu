@@ -23,7 +23,8 @@ it('accepts only known keys with valid values in a change', () => {
 		{ keepEngineUpToDate: 'yes' },
 		{ terminalShell: 'zsh' },
 		{ restoreTerminals: 'yes' },
-		{ voiceInputAccepted: 'yes' },
+		{ screenTaskContinuousVoice: 'false' },
+		{ screenTaskNotch: 1 },
 		{ unknown: 1 },
 		{ __proto__: { startup: 'home' }, constructor: 1 },
 	])
@@ -51,10 +52,22 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceScreens: 'ask',
+		voiceHistoryRecall: false,
+		microphone: '',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -68,6 +81,7 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -94,6 +108,30 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 	})
 })
 
+it('keeps what was remembered about live voice, and drops a value it cannot read', () => {
+	const kept = {
+		microphone: 'Desk microphone',
+		screenTaskVoiceSource: 'plan',
+		screenTaskVoiceShares: true,
+		screenTaskVoiceScreens: 'one',
+		screenTaskVoiceSounds: false,
+		voiceHistoryRecall: true,
+	} as const
+	expect(storedDesktopSettings(kept)).toMatchObject(kept)
+	expect(desktopSettingsPatch(kept)).toEqual(kept)
+	for (const bad of [
+		{ microphone: 3 },
+		{ screenTaskVoiceSource: 'cloud' },
+		{ screenTaskVoiceShares: 'yes' },
+		{ screenTaskVoiceScreens: 'two' },
+		{ voiceHistoryRecall: 1 },
+		{ controlStopShortcut: true },
+	]) {
+		expect(() => desktopSettingsPatch(bad), JSON.stringify(bad)).toThrow()
+		expect(storedDesktopSettings(bad), JSON.stringify(bad)).toEqual(DEFAULT_DESKTOP_SETTINGS)
+	}
+})
+
 it('documents the defaults the spec names', () => {
 	expect(DEFAULT_DESKTOP_SETTINGS).toEqual({
 		newConversationModel: null,
@@ -104,10 +142,22 @@ it('documents the defaults the spec names', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceScreens: 'ask',
+		voiceHistoryRecall: false,
+		microphone: '',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -121,6 +171,7 @@ it('documents the defaults the spec names', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -168,11 +219,22 @@ it('knows the sections, the Desktop app one among them', () => {
 	expect(isSettingsSection(undefined)).toBe(false)
 })
 
-it('voice input is not agreed to until the person says so, and only a boolean says it', () => {
-	expect(DEFAULT_DESKTOP_SETTINGS.voiceInputAccepted).toBe(false)
-	expect(desktopSettingsPatch({ voiceInputAccepted: true })).toEqual({ voiceInputAccepted: true })
-	expect(storedDesktopSettings({ voiceInputAccepted: true }).voiceInputAccepted).toBe(true)
-	expect(storedDesktopSettings({ voiceInputAccepted: 'true' }).voiceInputAccepted).toBe(false)
+it('reads past the voice agreement an older build saved, and refuses to write it', () => {
+	// Full access is on until the person turns it off, and turning it off is kept.
+	expect(DEFAULT_DESKTOP_SETTINGS.screenTaskFullAccess).toBe(true)
+	expect(storedDesktopSettings({ screenTaskFullAccess: false }).screenTaskFullAccess).toBe(false)
+	expect(storedDesktopSettings({ screenTaskFullAccess: 'false' }).screenTaskFullAccess).toBe(true)
+	const old = storedDesktopSettings({
+		voiceInputAccepted: false,
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
+	})
+	expect(old).toEqual({
+		...DEFAULT_DESKTOP_SETTINGS,
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
+	})
+	expect(() => desktopSettingsPatch({ voiceInputAccepted: true })).toThrow('Unknown setting.')
 })
 
 it('turns the attention signals on by default and round trips the choice', () => {

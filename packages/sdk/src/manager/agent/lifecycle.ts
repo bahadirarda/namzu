@@ -4,6 +4,7 @@ import { AGENT_MANAGER_DEFAULTS } from '../../constants/agent/index.js'
 import { EMPTY_TOKEN_USAGE } from '../../constants/limits.js'
 import { GENAI } from '../../constants/telemetry/index.js'
 import type { AgentRegistry } from '../../registry/agent/definitions.js'
+import { abandonTurn } from '../../runtime/query/abandon-turn.js'
 import {
 	type CapacityValidator,
 	DelegationCapacityExceeded,
@@ -46,7 +47,7 @@ import type { SubSessionId } from '../../types/session/ids.js'
 import type { Lineage } from '../../types/session/lineage.js'
 import type { ChildSessionMeta } from '../../types/session/records.js'
 import type { SessionStore } from '../../types/session/store.js'
-import type { TurnExecutionStatus } from '../../types/session/turn.js'
+import { type TurnExecutionStatus, TurnInProgressError } from '../../types/session/turn.js'
 import type { SessionSummaryOutcome } from '../../types/summary/ref.js'
 import type { WorkspaceRef } from '../../types/workspace/ref.js'
 import { createChildAbortController } from '../../utils/abort.js'
@@ -64,6 +65,24 @@ import {
 	registerChildSessionLog,
 	writeChildSessionMeta,
 } from './child-session.js'
+
+/**
+ * A child turn that paused on a failure keeps its log's one turn open, so the
+ * message that would continue the child is refused. It is closed here and its
+ * messages stay. A turn parked on a decision, or paused by a handoff or a
+ * policy, records no failure and is left for its answer.
+ */
+async function closeTurnPausedOnFailure(log: SessionLog, sessionId: SessionId): Promise<void> {
+	const open = await log.activeTurn()
+	if (open?.state !== 'paused') return
+	let onFailure = false
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (record.type === 'turn_paused' && record.turnId === open.turnId)
+			onFailure = record.failure !== undefined
+	}
+	if (!onFailure) return
+	await abandonTurn(sessionId, open.turnId, 'Paused on a failure, then continued.', { log })
+}
 
 /**
  * Dependencies threaded into {@link AgentManager}. Phase 6 promoted the
@@ -899,6 +918,7 @@ export class AgentManager {
 					tokenBudget: allocatedTokens,
 					timeoutMs: options.budgetAllocation?.timeoutMs ?? this.config.childTimeoutMs,
 					streamIdleTimeoutMs: options.configOverrides?.streamIdleTimeoutMs,
+					streamIdleCountsServiceEvents: options.configOverrides?.streamIdleCountsServiceEvents,
 					maxRequestRichContentBytes: options.configOverrides?.maxRequestRichContentBytes,
 					attachmentResolveTimeoutMs: options.configOverrides?.attachmentResolveTimeoutMs,
 					temperature: options.configOverrides?.temperature,
@@ -1903,11 +1923,6 @@ export class AgentManager {
 		const agentId = options.agentFor(continuation.profile)
 		if (agentId === undefined || !this.registry.has(agentId)) return refuse('not-resumable')
 		const log = retained?.log ?? DiskSessionLog.at(paths, { sessionId: id, ancestors: ancestry })
-		// The child's own log wins over its meta document: a child that never
-		// recorded the end of a turn died mid-turn, and what it did is unknown.
-		const ended = await childSessionEnded(log)
-		if (!ended) return refuse('unsettled')
-		if (ended.status === 'cancelled' || meta.status === 'cancelled') return refuse('stopped')
 		// A log written under another project or topic cannot be continued here:
 		// the child's turn would refuse to open it.
 		const started = await log.head()
@@ -1918,6 +1933,26 @@ export class AgentManager {
 				return refuse('foreign')
 			break
 		}
+		await closeTurnPausedOnFailure(log, id)
+		// A turn the dead or interrupting host left open would refuse the next one.
+		// The host vouches that nothing stopped this child, so it is closed here.
+		if (options.interrupted || options.closeUnfinished) {
+			const open = await log.activeTurn()
+			if (open && (options.interrupted || open.state !== 'paused')) {
+				try {
+					await abandonTurn(id, open.turnId, 'The turn was interrupted before it ended.', { log })
+				} catch (error) {
+					if (error instanceof TurnInProgressError) return refuse('running')
+					throw error
+				}
+			}
+		}
+		// The child's own log wins over its meta document: a child that never
+		// recorded the end of a turn died mid-turn, and what it did is unknown.
+		const ended = await childSessionEnded(log)
+		if (!ended) return refuse('unsettled')
+		if (!options.interrupted && (ended.status === 'cancelled' || meta.status === 'cancelled'))
+			return refuse('stopped')
 		const placement = {
 			paths,
 			metaPath: paths.subagentMeta(parentLocator, id),
@@ -2072,6 +2107,7 @@ export class AgentManager {
 		const edges = await store.getChildren(options.parentSessionId, context.tenantId)
 		if (!edges.some((edge) => edge.id === origin.subSessionId && edge.childSessionId === id))
 			throw new Error('Child conversation origin is no longer attached to this parent')
+		await closeTurnPausedOnFailure(conversation.log, id)
 		const edge = await store.createSubSession(
 			{
 				parentSessionId: options.parentSessionId,

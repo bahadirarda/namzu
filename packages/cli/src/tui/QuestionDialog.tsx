@@ -17,8 +17,23 @@
 import { Box, Text, useInput, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
 
+import {
+	CROSS_PROVIDER_QUESTION_ID,
+	FAST_MODEL_QUESTION_ID,
+} from '../integrations/computer-use/operator.js'
+import { PROJECT_MCP_QUESTION_ID } from '../integrations/mcp/live-project-approval.js'
 import { SELECTED_DESCRIPTION_LINES } from './ChoicePicker.js'
 import type { QuestionAnswer, UserQuestion } from './agent.js'
+import { COMPUTER_USE_ENABLE_QUESTION_ID } from './computer-use-enable-offer.js'
+import {
+	BROWSER_WINDOW_QUESTION_PREFIX,
+	SCREEN_QUESTION_PREFIX,
+} from './computer-use-screen-approval.js'
+import {
+	SCHEDULE_LATER_QUESTION_PREFIX,
+	SCHEDULE_RUN_QUESTION_PREFIX,
+	consentPress,
+} from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import {
 	type DialogQuestion,
@@ -90,6 +105,27 @@ interface State {
 
 const PREVIEW_LINES = 6
 
+/**
+ * The cards that arrive by themselves, over whatever the person was typing: a project's approval,
+ * what computer use asks, a run of a scheduled task the model wants now, and whether an approval
+ * also holds for later runs. Each names its option that grants nothing; every other question was
+ * asked for, and has none.
+ */
+function safeOptionOf(questionId: string): string | undefined {
+	if (questionId === PROJECT_MCP_QUESTION_ID || questionId === FAST_MODEL_QUESTION_ID)
+		return 'later'
+	if (questionId === COMPUTER_USE_ENABLE_QUESTION_ID) return 'decline'
+	if (questionId.startsWith(SCHEDULE_RUN_QUESTION_PREFIX)) return 'no'
+	if (questionId.startsWith(SCHEDULE_LATER_QUESTION_PREFIX)) return 'once'
+	if (
+		questionId.startsWith(SCREEN_QUESTION_PREFIX) ||
+		questionId.startsWith(BROWSER_WINDOW_QUESTION_PREFIX)
+	)
+		return 'deny'
+	if (questionId === CROSS_PROVIDER_QUESTION_ID) return 'keep'
+	return undefined
+}
+
 export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogProps) {
 	const terminal = useWindowSize()
 	const items = dialogQuestions(question)
@@ -97,9 +133,19 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	const lone = count === 1
 	const terminalColumns = terminal.columns || columns || 80
 	const width = Math.max(1, Math.min(columns ?? terminalColumns, terminalColumns) - 4)
+	const safe = safeOptionOf(question.questionId)
+	const consent = safe !== undefined
 	const state = useRef<State>({
 		tab: 0,
-		cursors: items.map(() => 0),
+		// Such a card starts on the option that grants nothing, wherever that row stands.
+		cursors: items.map((item) =>
+			consent
+				? Math.max(
+						0,
+						item.options.findIndex((option) => option.id === safe),
+					)
+				: 0,
+		),
 		picked: items.map(() => []),
 		text: items.map(() => ''),
 		typing: null,
@@ -107,6 +153,11 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	})
 	const [, redraw] = useState(0)
 	const done = useRef(false)
+	/**
+	 * On such a card an answer that is saved waits out the settle window every consent screen waits
+	 * out. Leaving does not.
+	 */
+	const shownAt = useRef<number | null>(consent ? Date.now() : null)
 	const s = state.current
 
 	const picks = (): QuestionPicks => ({ picked: s.picked, text: s.text })
@@ -248,6 +299,7 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			finish({ kind: 'skip' })
 			return
 		}
+		const deliberate = !consent || consentPress(shownAt, Date.now())
 		if (s.tab === count) {
 			const choose = (index: number) => {
 				if (index === 0) submit()
@@ -262,6 +314,8 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			redraw((n) => n + 1)
 			return
 		}
+		const mayChoose = (on: DialogQuestion, row: Row): boolean =>
+			deliberate || (row.kind === 'option' && on.options[row.index]?.id === safe)
 		const item = items[s.tab] as DialogQuestion
 		const rows = rowsOf(item, discussable)
 		const at = s.tab
@@ -276,11 +330,15 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			s.cursors[at] = Math.min(rows.length - 1, cursor + 1)
 		} else if (key.return || (input === ' ' && item.multiSelect)) {
 			const row = rows[cursor]
-			if (row) activate(item, row)
+			if (row && mayChoose(item, row)) activate(item, row)
 		} else if (/^[1-9]$/.test(input) && Number(input) <= rows.length) {
-			s.cursors[at] = Number(input) - 1
 			const row = rows[Number(input) - 1]
-			if (row) activate(item, row)
+			if (row && mayChoose(item, row)) {
+				s.cursors[at] = Number(input) - 1
+				// On a card that arrived by itself a number only moves there: what the row
+				// would do is shown and Enter confirms it, so no remembered number answers it.
+				if (!consent) activate(item, row)
+			}
 		}
 		settle()
 		redraw((n) => n + 1)

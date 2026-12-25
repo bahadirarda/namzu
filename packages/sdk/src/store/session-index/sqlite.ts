@@ -1024,6 +1024,10 @@ export class SqliteSessionIndex extends SessionIndexBase {
 			where.push('session_id = ?')
 			values.push(options.sessionId)
 		}
+		if (options.sources !== undefined) {
+			where.push(`source IN (${options.sources.map(() => '?').join(', ')})`)
+			values.push(...options.sources)
+		}
 		const clause = where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`
 		this.#reopenIfReplaced()
 		const statement = this.#db.prepare(

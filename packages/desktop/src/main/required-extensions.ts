@@ -47,6 +47,13 @@ export const DESKTOP_SCHEDULE_CARD_CAPABILITY = 'namzu/schedule-card'
 export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
 
 /**
+ * Named at `initialize` by every app that counts a project's working threads itself and takes their
+ * results as they come, so a thread runs apart from the reply of the project chat. An engine that
+ * does not see it holds that reply while threads work.
+ */
+export const DESKTOP_PROJECT_THREADS_CAPABILITY = 'namzu/project-threads'
+
+/**
  * Named at `initialize` by every app that owns the Microsoft sign-in window, which reads the address
  * Microsoft's sign-in ends on. An engine that does not see it never offers the Microsoft 365 Copilot
  * sign-in, so an older app is never sent to a browser page it cannot finish.
@@ -54,10 +61,30 @@ export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
 export const DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
 
 /**
+ * Named at `initialize` by every app that shows a sign-in which returns from the browser by itself,
+ * with the code as a second way. An engine that does not see it offers the code flows only.
+ */
+export const DESKTOP_BROWSER_SIGN_IN_CAPABILITY = 'namzu/browser-sign-in'
+
+/**
  * Named at `initialize` by every app that can show a JPEG computer frame. An engine that does not
  * see it sends PNG frames only, so an older app is never handed a picture it cannot draw.
  */
 export const DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY = 'namzu/computer-frame-jpeg'
+
+/**
+ * Named at `initialize` by every app that shows which tool servers a conversation is working
+ * without. An engine that does not see it refuses the conversation instead, so an older app never
+ * runs short of tools unseen.
+ */
+export const DESKTOP_TOOL_SERVERS_CAPABILITY = 'namzu/tool-servers'
+
+/**
+ * Named at `initialize` by every app that accounts for a message written during a retried reply:
+ * one the reply never read waits to be sent. An engine that does not see it takes no message into a
+ * retry, so an older app queues it instead of losing it.
+ */
+export const DESKTOP_RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
 
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {

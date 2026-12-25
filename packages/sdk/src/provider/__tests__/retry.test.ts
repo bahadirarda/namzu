@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ProviderError, classifyProviderError, isAbortError } from '../../types/provider/errors.js'
 import type { ChatCompletionParams, LLMProvider, StreamChunk } from '../../types/provider/index.js'
+import { collectChatCompletion } from '../collect-chat-completion.js'
 import { withProviderRetry } from '../retry.js'
 
 const PARAMS = { model: 'm', messages: [] } as unknown as ChatCompletionParams
@@ -358,5 +359,38 @@ describe('withProviderRetry', () => {
 		})
 		expect(typeof wrapped.listModels).toBe('function')
 		expect(wrapped.healthCheck).toBeUndefined()
+	})
+})
+
+describe('a reply collected across a request that was started over', () => {
+	const usage = (tokens: number) => ({
+		promptTokens: tokens,
+		completionTokens: 0,
+		totalTokens: tokens,
+		cachedTokens: 0,
+		cacheWriteTokens: 0,
+	})
+
+	it('holds the last attempt, and the tokens of both', async () => {
+		const notice = {
+			attempt: 1,
+			maxRetries: 1,
+			delayMs: 0,
+			code: 'network' as const,
+			serverDirected: false,
+			restart: true,
+		}
+		async function* stream(): AsyncIterable<StreamChunk> {
+			yield { id: 'a', delta: { reasoning: { index: 0, text: 'first thought' } } }
+			yield { id: 'a', delta: { content: 'half an ans' }, usage: usage(40) }
+			yield { id: '', delta: {}, retry: notice }
+			yield { id: 'b', delta: { content: 'The answer.' }, usage: usage(50) }
+			yield { id: 'b', delta: {}, finishReason: 'stop' }
+		}
+		const response = await collectChatCompletion(stream())
+		expect(response.id).toBe('b')
+		expect(response.message.content).toBe('The answer.')
+		expect(response.message.reasoning).toBeUndefined()
+		expect(response.usage.totalTokens).toBe(90)
 	})
 })

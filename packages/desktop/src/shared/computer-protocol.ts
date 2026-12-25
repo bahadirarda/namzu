@@ -8,6 +8,9 @@
  */
 export const COMPUTER_FRAME_NOTIFICATION = 'namzu/session/computer-frame'
 
+/** The request lives in the editable draft, including when queued or restored after a failed send. */
+export const COMPUTER_USE_REQUEST = 'Use my computer for this task.\n'
+
 /** Pictures kept per conversation; the oldest are let go first. */
 export const MAX_COMPUTER_FRAMES = 8
 /** The most base64 characters of one picture taken at face value (about 600 KB of PNG). */
@@ -41,6 +44,25 @@ export interface ComputerAppsView {
 	granted: string[]
 	/** Used in this conversation, allowed or not (Full access lists them without a card). */
 	used: string[]
+	/** Those of `granted` allowed in every conversation: taking one back does so everywhere. */
+	always?: string[]
+}
+
+/** What "Always allow" gives, said beside it on every card that offers it: it reaches further than
+ * the card's own yes. */
+export function alwaysAllowNote(apps: readonly string[], browser = false): string {
+	const them = apps.join(' and ')
+	const gives = browser ? `see, click and type in every ${them} window` : `see and use ${them}`
+	return `Always allow lets Namzu ${gives} in every conversation, until you remove it in Settings, Computer use.`
+}
+
+/** An application the person chose "Always allow" for, and what that lets happen in it. */
+export interface ComputerAllowedApp {
+	name: string
+	/** Clicking and typing in it as a browser. */
+	browser?: true
+	/** Looking at its window as well as using it. */
+	look?: true
 }
 
 /** Browsers whose process name is not how a person says it: the name they know, by lower case process name. */
@@ -81,6 +103,12 @@ export function appLabel(name: string): string {
 
 /** What the grants and pictures stand for when the host cannot name an application (a bare screen). */
 export const WHOLE_SCREEN = 'the screen'
+
+/** Said on every card whose yes lets the screen be looked at. */
+export const SCREEN_GOES_TO_PROVIDER =
+	'Pictures and text of what it sees are sent to your model provider.'
+/** Said on an ordinary card whose yes is also the conversation's yes to seeing the screen. */
+export const SCREEN_CONSENT_NOTE = `Allowing this also lets Namzu look at your screen and list your windows for the rest of this conversation without asking again. ${SCREEN_GOES_TO_PROVIDER}`
 
 function plain(value: unknown, max: number): string | undefined {
 	if (typeof value !== 'string') return undefined
@@ -157,6 +185,27 @@ export function keepFrames(
 
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
 export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
+
+/** A virtual move previews a target. A click or control reports delivery in global desktop points. */
+export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
+export const COMPUTER_ICON_PREVIEW = 'namzu/session/preview-app-icon'
+const POINTER_KINDS = ['move', 'click', 'drag', 'scroll', 'control'] as const
+export interface ComputerPointer {
+	kind: (typeof POINTER_KINDS)[number]
+	x: number
+	y: number
+}
+
+export function readComputerPointer(value: unknown) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	const raw = value as Record<string, unknown>
+	const sessionId = plain(raw.sessionId, MAX_ID)
+	const kind = POINTER_KINDS.find((key) => key === raw.kind)
+	const { x, y } = raw
+	if (!sessionId || !kind || typeof x !== 'number' || typeof y !== 'number') return
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return
+	return { sessionId, point: { kind, x, y } }
+}
 
 /** Steps kept per conversation for the "What I did" list; the oldest are let go first. */
 export const MAX_COMPUTER_STEPS = 200

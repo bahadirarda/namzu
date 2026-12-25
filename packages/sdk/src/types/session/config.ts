@@ -10,6 +10,14 @@ import type { ProjectId, TopicId } from './ids.js'
 /** The configuration one turn runs with. */
 export interface TurnConfig {
 	model: string
+	/**
+	 * Opt in to the foreground computer bar's single-line command protocol.
+	 * Use a fresh @cu- prefix with 8–32 lowercase hex digits for this turn.
+	 * Applies only to steps offering computer_use alone. A completed line or
+	 * a closed native call ends generation and submits the tool for review.
+	 * The step requests one call and estimates usage missing at the cutoff.
+	 */
+	computerCommandPrefix?: string
 	/** Total turn duration in milliseconds; 0 disables the turn deadline. */
 	timeoutMs: number
 	/**
@@ -22,6 +30,14 @@ export interface TurnConfig {
 	 * milliseconds accepted by the platform timer.
 	 */
 	streamIdleTimeoutMs?: number
+	/**
+	 * Count every data event of the service as life for
+	 * {@link TurnConfig.streamIdleTimeoutMs}, not only the chunks a driver
+	 * yields, so a model that is still working while the service sends pings or
+	 * events with no output is not cut and asked again. Off by default, which
+	 * keeps the limit as silence between chunks.
+	 */
+	streamIdleCountsServiceEvents?: boolean
 	/**
 	 * Maximum accumulated inline image/document payload on one provider request.
 	 *

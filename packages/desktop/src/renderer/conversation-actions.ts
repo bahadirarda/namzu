@@ -80,6 +80,8 @@ export interface ConversationActionCapabilities {
 	moveWindow: boolean
 	/** The host can open a project folder in an editor, the file manager or a terminal. */
 	openIn?: boolean
+	/** An outside terminal opens on this computer. */
+	openTerminal?: boolean
 	/** The host keeps unread markers, so the menu can set or clear one. */
 	unread?: boolean
 }
@@ -112,11 +114,10 @@ export interface ConversationActionInput {
 }
 
 export function archiveBlockedReason(
-	input: Pick<ConversationActionInput, 'running' | 'queued' | 'permissions' | 'backgroundRunning'>,
+	input: Pick<ConversationActionInput, 'running' | 'permissions' | 'backgroundRunning'>,
 ): string | undefined {
-	if (input.running) return 'Stop the reply before archiving.'
-	if (input.permissions > 0) return 'Answer the pending approval first.'
-	if (input.queued > 0) return 'Clear the queued messages first.'
+	// A reply in progress is not a reason: the person is asked once, then it is stopped first.
+	if (!input.running && input.permissions > 0) return 'Answer the pending approval first.'
 	if (input.backgroundRunning > 0) return 'Stop the background work first.'
 	return undefined
 }
@@ -126,10 +127,9 @@ export function archiveBlockedReason(
  * stops it first.
  */
 export function deleteBlockedReason(
-	input: Pick<ConversationActionInput, 'permissions' | 'queued' | 'backgroundRunning'>,
+	input: Pick<ConversationActionInput, 'running' | 'permissions' | 'backgroundRunning'>,
 ): string | undefined {
-	if (input.permissions > 0) return 'Answer the pending approval first.'
-	if (input.queued > 0) return 'Clear the queued messages first.'
+	if (!input.running && input.permissions > 0) return 'Answer the pending approval first.'
 	if (input.backgroundRunning > 0) return 'Stop the background work first.'
 	return undefined
 }
@@ -182,7 +182,7 @@ export function conversationActionGroups(
 		if (namzu && input.can.sideChat)
 			sideActions.push({
 				id: 'side-chat',
-				label: 'New side chat',
+				label: 'New side conversation',
 				icon: 'side-chat',
 				...(input.loaded === false ? { reason: OPEN_FIRST } : {}),
 			})
@@ -246,10 +246,9 @@ export function conversationActionGroups(
 		const children: ConversationActionEntry[] = []
 		if (input.editorLabel)
 			children.push({ id: 'open-editor', label: input.editorLabel, icon: 'editor' })
-		children.push(
-			{ id: 'open-file-manager', label: 'Show in folder', icon: 'folder-open' },
-			{ id: 'open-terminal', label: 'Open terminal here', icon: 'terminal' },
-		)
+		children.push({ id: 'open-file-manager', label: 'Show in folder', icon: 'folder-open' })
+		if (input.can.openTerminal)
+			children.push({ id: 'open-terminal', label: 'Open terminal here', icon: 'terminal' })
 		groups.push([{ id: 'open-in', label: 'Open in', icon: 'open-in', children }])
 	}
 	const move: ConversationActionEntry[] = []

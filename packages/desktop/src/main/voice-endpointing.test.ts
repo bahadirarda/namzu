@@ -4,6 +4,8 @@ import {
 	endpointDelayMs,
 	endsWithConnective,
 	foldSpoken,
+	isControlCorrection,
+	isControlStop,
 	isInventedTranscript,
 	isStopCommand,
 } from './voice-endpointing.js'
@@ -20,6 +22,33 @@ describe('invented transcripts', () => {
 		'%s is kept',
 		(text) => expect(isInventedTranscript(text)).toBe(false),
 	)
+})
+
+describe('computer bar interruptions', () => {
+	it('recognizes explicit corrections without treating ordinary requests as corrections', () => {
+		expect(isControlCorrection('No, not that window')).toBe(true)
+		expect(isControlCorrection('Hayır, yanlış pencere')).toBe(true)
+		expect(isControlCorrection('Teams’i aç')).toBe(false)
+	})
+	it.each([
+		'Dur, dur!',
+		'Lütfen dur.',
+		'Görevi iptal et',
+		'Hayır, onu değil.',
+		'Yanlış pencere',
+		'please stop',
+		'cancel this task',
+	])('interrupts on %s', (text) => expect(isControlStop(text)).toBe(true))
+	it.each([
+		'Dur yaz',
+		'type stop here',
+		'sadece dur demiştim',
+		'Önce dur sonra gönder',
+		'evet',
+		'hayır',
+		'do not stop',
+		'Stop and type hello',
+	])('ignores %s', (text) => expect(isControlStop(text)).toBe(false))
 })
 
 describe('stop words', () => {

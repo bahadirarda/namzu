@@ -78,6 +78,11 @@ export interface UsageFeedOptions {
 
 export interface UsageFeed {
 	observe(sessionId: string, event: SessionEvent, logPath?: string): void
+	/**
+	 * The window of a conversation changed outside a reply. Whoever changed it says so; the feed
+	 * only drops the old one from what it has still to send.
+	 */
+	window(sessionId: string, contextWindowTokens: number): void
 	/** Drop everything pending; nothing is sent afterwards. */
 	close(): void
 }
@@ -272,6 +277,10 @@ export function createUsageFeed(options: UsageFeedOptions): UsageFeed {
 			} else if (event.type === 'compaction_failed') {
 				send(sessionId, entry(sessionId), { compaction: 'failed' })
 			}
+		},
+		window(sessionId, contextWindowTokens) {
+			const pending = sessions.get(sessionId)
+			if (pending) pending.snapshot = { ...pending.snapshot, contextWindowTokens }
 		},
 		close() {
 			closed = true

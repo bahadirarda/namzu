@@ -92,6 +92,8 @@ test("a command that starts by moving into a folder names the folder beside it a
 		await w.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 		await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 		await send(w, "klasorler");
+		// The turn's steps are folded into its status line; the reader opens them there.
+		await w.page.locator(".turn-activity .activity-trigger").first().click();
 		await expect(row(w, "later-cd")).toBeVisible({ timeout: T });
 		for (const [width, height] of [[1280, 833], [760, 720]]) {
 			await size(w, width, height);
@@ -116,7 +118,7 @@ test("a command that starts by moving into a folder names the folder beside it a
 		await audit(w, "opened");
 		await shot(w, "command-folder-rows-opened");
 		w.model.release("slow");
-		await expect(w.page.getByText("Bitti.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Bitti.", { exact: true })).toBeVisible({ timeout: T });
 		failed = false;
 	} finally {
 		await dispose(world, { failed });

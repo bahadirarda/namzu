@@ -1,6 +1,7 @@
 import type { InstalledSkillView } from '../shared/config-lists-protocol.js'
 import type { SkillCatalogEntryView, SkillCatalogState } from '../shared/customize-protocol.js'
 import type { McpServerView, McpServersView } from '../shared/protocol.js'
+import { serverSourceLabel } from './mcp-servers-model.js'
 import { foldedIncludes } from './text-fold.js'
 
 /**
@@ -222,7 +223,7 @@ export const NO_PLUGINS_NOTE =
 	'Plugins placed by hand live in .namzu/plugins/ or ~/.namzu/plugins/.'
 export const NO_CONNECTORS = 'No connectors yet.'
 export const USE_SKILLS_NOTE =
-	'Use them by typing / in chat, or let Namzu use them when a task fits.'
+	'Use them by typing / in a conversation, or let Namzu use them when a task fits.'
 
 /** A file's place in the tree of a skill's folder. */
 export interface FileTreeNode {
@@ -276,6 +277,9 @@ export type ConnectorStatus =
 	| { kind: 'failed'; reason?: string }
 	| { kind: 'setup'; reason?: string }
 	| { kind: 'idle' }
+	| { kind: 'off' }
+	/** One of the person's own that is not in this project's list. */
+	| { kind: 'unused' }
 
 export interface ConnectorRowModel {
 	name: string
@@ -300,8 +304,10 @@ const isAddress = (detail: string | undefined): boolean =>
 
 /** A server of the project's list as a table row. */
 export function connectorRow(server: McpServerView): ConnectorRowModel {
-	const status: ConnectorStatus =
-		server.state === 'connected'
+	// The person's switch says more than where the server stood.
+	const status: ConnectorStatus = server.off
+		? { kind: 'off' }
+		: server.state === 'connected'
 			? { kind: 'connected' }
 			: server.state === 'waiting' && server.fingerprint
 				? { kind: 'approve' }
@@ -313,10 +319,7 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	return {
 		name: server.name,
 		type: isAddress(server.detail) ? 'Remote' : 'Local',
-		source:
-			server.origin === 'plugin' && server.plugin
-				? `Plugin ${server.plugin}`
-				: SOURCE[server.origin],
+		source: serverSourceLabel(server),
 		status,
 		title:
 			(status.kind === 'failed' || status.kind === 'setup') && status.reason
@@ -326,19 +329,64 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	}
 }
 
-/** The table's rows: the open project's servers (which hold the person's own), else the person's own alone. */
+/** What is said once a connector of the person's own is saved: whether this project uses it. */
+export function addedConnectorNotice(name: string, view: McpServersView | undefined): string {
+	const used = `Added ${name}. Conversations use it from their next message.`
+	if (!view || view.error) return used
+	const listed = view.servers.find((server) => server.name === name)
+	// The row of this name has to be the one just saved, not another definition of the same name.
+	if (listed?.origin === 'your-config' && !listed.profile) return used
+	const profile = view.servers.find((server) => server.profile)?.profile
+	if (profile)
+		return `Added ${name}. Your ${profile} profile’s connectors replace yours, so it isn’t used.`
+	return listed
+		? `Added ${name}. This project has its own connector of that name, so yours isn’t used here.`
+		: `Added ${name}. It isn’t used in this project.`
+}
+
+/**
+ * The definition each name's row stands for, which its switch and menu act on. A project's server
+ * may wait beside the person's own of that name, which is used meanwhile; the row then asks for the
+ * approval.
+ */
+export function shownServers(view: McpServersView | undefined): ReadonlyMap<string, McpServerView> {
+	const shown = new Map<string, McpServerView>()
+	for (const server of view?.servers ?? [])
+		if (!shown.has(server.name) || (server.state === 'waiting' && !server.off))
+			shown.set(server.name, server)
+	return shown
+}
+
+/**
+ * The table's rows: the open project's servers, then those of the person's own it does not use
+ * (a profile's or the organization's list leaves theirs out), so each can still be changed or removed.
+ */
 export function connectorRows(
 	view: McpServersView | undefined,
-	own: readonly { name: string; kind: string }[] | undefined,
+	own: readonly { name: string; kind: string; off?: boolean }[] | undefined,
 ): ConnectorRowModel[] {
-	if (view) return view.servers.map(connectorRow)
-	return (own ?? []).map((server) => ({
-		name: server.name,
-		type: server.kind === 'address' ? ('Remote' as const) : ('Local' as const),
-		source: SOURCE['your-config'],
-		status: { kind: 'idle' as const },
-		title: server.name,
-	}))
+	const mine = (own ?? []).map((server): ConnectorRowModel => {
+		const status: ConnectorStatus = { kind: server.off ? 'off' : 'idle' }
+		return {
+			name: server.name,
+			type: server.kind === 'address' ? 'Remote' : 'Local',
+			source: SOURCE['your-config'],
+			status,
+			title: server.name,
+		}
+	})
+	// A project whose settings could not be read says nothing about what it uses.
+	if (!view || (view.error && view.servers.length === 0)) return mine
+	const listed = shownServers(view)
+	return [
+		...[...listed.values()].map(connectorRow),
+		...mine
+			.filter((row) => !listed.has(row.name))
+			.map(
+				(row): ConnectorRowModel =>
+					row.status.kind === 'off' ? row : { ...row, status: { kind: 'unused' } },
+			),
+	]
 }
 
 export const CONNECTOR_COLUMNS = ['Connector', 'Type', 'Source', 'Status'] as const

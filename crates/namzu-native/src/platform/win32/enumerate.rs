@@ -148,14 +148,14 @@ fn cloaked(h: HWND) -> bool {
     }
 }
 
-/// Visible, un-cloaked, not a tool window; without an owner unless `include_owned`.
-pub fn listable(h: HWND, include_owned: bool) -> bool {
+/// Visible, un-cloaked, not a tool window unless `surfaces`; without an owner unless `include_owned`.
+pub fn listable(h: HWND, include_owned: bool, surfaces: bool) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
             return false;
         }
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+        if !surfaces && ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
             return false;
         }
         if !include_owned && GetWindow(h, GW_OWNER).is_ok_and(|owner| !owner.0.is_null()) {
@@ -207,7 +207,7 @@ fn root_of(h: HWND) -> HWND {
 }
 
 /// The top-level windows, front to back.
-pub fn windows(include_owned: bool) -> Vec<Window> {
+pub fn windows(include_owned: bool, surfaces: bool) -> Vec<Window> {
     unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
         let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
         found.push(h);
@@ -226,7 +226,7 @@ pub fn windows(include_owned: bool) -> Vec<Window> {
         }
     };
     all.into_iter()
-        .filter(|h| listable(*h, include_owned))
+        .filter(|h| listable(*h, include_owned, surfaces))
         .enumerate()
         .map(|(z, h)| {
             let pid = pid_of(h);
@@ -247,7 +247,7 @@ pub fn windows(include_owned: bool) -> Vec<Window> {
 
 /// True when the window is a top-level one the listing would show (owned ones too).
 pub fn is_listed(h: HWND) -> bool {
-    is_window(h) && listable(h, true)
+    is_window(h) && listable(h, true, false)
 }
 
 /// The monitors with their handles, in the order the system lists them.

@@ -46,6 +46,19 @@ export interface ChatCompletionParams {
 	webSearch?: { mode: 'cached' | 'live' }
 	tools?: LLMToolSchema[]
 	/**
+	 * Every tool of this request that loads on request, loaded or not, in an
+	 * order a load does not change. `tools` still holds what is loaded and may
+	 * be called.
+	 *
+	 * A driver whose service can declare a tool without putting it in front of
+	 * the model may declare all of these that way and, where a tool message
+	 * carries `toolReferences`, point at them there, so loading one leaves the
+	 * declarations as they were. A tool in `tools` that no message references
+	 * must still be declared in full. This is not a wire field, and a driver
+	 * that cannot do this ignores it.
+	 */
+	deferredTools?: LLMToolSchema[]
+	/**
 	 * Provider hint naming tools whose model-facing JSON Schema should be
 	 * enforced through constrained generation when the selected transport and
 	 * model support it.
@@ -68,6 +81,15 @@ export interface ChatCompletionParams {
 	 * it, so existing callers are unaffected.
 	 */
 	signal?: AbortSignal
+
+	/**
+	 * Called by a driver once for every data event the service sends on this
+	 * response, whether or not it yields a chunk for it: a ping, a part that
+	 * opens or closes, a fragment held back. Never for a transport keep-alive
+	 * comment. The stream idle limit uses it when it is asked to count service
+	 * events; unset, a driver has nothing to do.
+	 */
+	onStreamActivity?: () => void
 
 	toolChoice?: ToolChoice
 	parallelToolCalls?: boolean

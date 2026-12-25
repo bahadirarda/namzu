@@ -67,7 +67,9 @@ process.stdin.on('data', (chunk) => {
 				kernel: { engine: ${JSON.stringify(engine)}, dataEpoch: 1, commandLine: VERSION, desktopContract: 1 },
 			} }) + '\\n')
 		} else if (message.id !== undefined) {
-			process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: /\\/list$/.test(message.method) ? [] : {} }) + '\\n')
+			// The first screen asks the background host which models there are: none, in the engine's own shape.
+			const result = message.method === 'namzu/providers/status' ? { available: [], selected: null } : /\\/list$/.test(message.method) ? [] : {}
+			process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
 		}
 	}
 })
@@ -188,6 +190,16 @@ function holdUntilFirstHost(feed, world) {
 
 const kernelDir = (w) => join(w.userData, "kernel");
 
+/**
+ * A build that is downloaded and checked while an older one still runs: one line says so and when it
+ * starts, with the button that asks for it now. The "Update ready" line is not said beside it.
+ */
+async function installedAndWaiting(page) {
+	await expect(page.getByText("Version 52.0.0 is installed. It starts when nothing is running.")).toBeVisible({ timeout: T });
+	await expect(page.getByRole("button", { name: "Use it now" })).toBeVisible();
+	await expect(page.getByText(/Update ready/)).toHaveCount(0);
+}
+
 test("the app finds a newer engine by itself, checks it, and says it is ready", { timeout: 240000 }, async () => {
 	const feed = await startFeed(new Map());
 	const world = await engineWorld(feed);
@@ -198,7 +210,7 @@ test("the app finds a newer engine by itself, checks it, and says it is ready", 
 		await launch(world);
 		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
-		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
+		await installedAndWaiting(page);
 		await expect(page.getByRole("switch", { name: "Keep the engine up to date" })).toBeChecked();
 		await shot(world, "updates-ready");
 		await page.getByText("Keep the engine up to date", { exact: true }).first().scrollIntoViewIfNeeded();
@@ -319,7 +331,7 @@ test("with the setting off nothing is asked, and turning it on asks", { timeout:
 		await shot(world, "updates-off");
 		assert.equal(feed.requests.length, 0, "the feed was asked nothing with the setting off");
 		await toggle.click();
-		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
+		await installedAndWaiting(page);
 		assert.ok(feed.requests.length >= 3, "turning the setting on made the check");
 		// Off again: the screen says so, and no further request follows.
 		const seen = feed.requests.length;
@@ -345,7 +357,7 @@ test("a feed that redirects its answers is followed and ends ready, without a co
 		await launch(world);
 		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
-		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
+		await installedAndWaiting(page);
 		assert.ok(feed.requests.some((request) => request.url?.startsWith("/moved/")));
 		for (const request of feed.requests) assert.equal(request.headers.cookie, undefined);
 		failed = false;

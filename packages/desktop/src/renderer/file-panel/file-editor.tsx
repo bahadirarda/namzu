@@ -3,6 +3,7 @@ import type { DesktopApi, ProjectFileContent } from '../../shared/protocol.js'
 import { ConfirmRemovalDialog } from '../confirm-removal-dialog.js'
 import { plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
+import { useUnsavedWork } from '../unsaved-work.js'
 import { type FileDraft, fileDraftKey, updateFileDraft } from './file-tabs.js'
 import { baseNameOf } from './project-refs.js'
 
@@ -44,6 +45,13 @@ export function useFileEdits(api: DesktopApi) {
 		},
 		[api, reload, update],
 	)
+	const edited = [...drafts.keys()].map((key) => baseNameOf((JSON.parse(key) as string[])[1] ?? ''))
+	useUnsavedWork(drafts.size > 0, `Unsaved edits to ${edited.join(', ')}`, async () => {
+		for (const [key, draft] of drafts) {
+			const [projectId = '', path = ''] = JSON.parse(key) as string[]
+			await save(projectId, path, draft)
+		}
+	})
 	const guard = useCallback(
 		(projectId: string | undefined, path: string | undefined, proceed: () => void) => {
 			const draft = projectId && path ? drafts.get(fileDraftKey(projectId, path)) : undefined
@@ -202,6 +210,8 @@ export function FileEditor({
 			<textarea
 				ref={input}
 				aria-label={`Edit ${baseNameOf(path)}`}
+				// Code is read left to right, whatever language its comments are in.
+				dir="ltr"
 				spellCheck={false}
 				value={draft?.text ?? baseline ?? ''}
 				disabled={edits.saving === key || (!draft && !revision)}

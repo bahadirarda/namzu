@@ -6,6 +6,10 @@ export interface RetryableReply {
 	reply: ChatMessage
 	/** What the person asked, sent again as it was typed. */
 	prompt: string
+	/** Set when that message ran a command of the person's. */
+	command?: true
+	/** What of `prompt` was pasted, so a target in it is still not read as typed. */
+	pasted?: { start: number; end: number }[]
 }
 
 function lastIndexOf(messages: ChatMessage[], role: ChatMessage['role'], before: number): number {
@@ -14,9 +18,23 @@ function lastIndexOf(messages: ChatMessage[], role: ChatMessage['role'], before:
 	return -1
 }
 
-/** A question that can be sent again: text only, since a file is not kept to send twice. */
+/**
+ * The pasted stretches that fall within `text`. A saved message also marks what the app attached
+ * after the words, which is not sent with them again.
+ */
+export function pastedWithin({ text, pasted }: ChatMessage): { start: number; end: number }[] {
+	return (pasted ?? []).flatMap(({ start, end }) =>
+		start < text.length ? [{ start, end: Math.min(end, text.length) }] : [],
+	)
+}
+
+/**
+ * A question that can be sent again: text only, since a file is not kept to send twice, and all of
+ * it, since sending the start of a long one again would ask something else.
+ */
 function askedText(message: ChatMessage | undefined): string | undefined {
-	if (!message || !message.text.trim() || message.attachments?.length) return undefined
+	if (!message || !message.text.trim() || message.attachments?.length || message.clipped)
+		return undefined
 	return message.text
 }
 
@@ -30,8 +48,16 @@ export function retryableReply(thread: ThreadState): RetryableReply | undefined 
 	const replyAt = lastIndexOf(messages, 'assistant', messages.length)
 	const reply = messages[replyAt]
 	if (!reply || reply.phase === 'commentary' || !reply.text.trim()) return undefined
-	const prompt = askedText(messages[lastIndexOf(messages, 'user', replyAt)])
-	return prompt === undefined ? undefined : { reply, prompt }
+	const asked = messages[lastIndexOf(messages, 'user', replyAt)]
+	const prompt = askedText(asked)
+	if (!asked || prompt === undefined) return undefined
+	const pasted = pastedWithin(asked)
+	return {
+		reply,
+		prompt,
+		...(asked.command ? { command: true as const } : {}),
+		...(pasted.length ? { pasted } : {}),
+	}
 }
 
 /** What the person last asked, when no reply arrived because the turn failed. */

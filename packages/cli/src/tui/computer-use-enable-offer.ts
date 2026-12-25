@@ -18,6 +18,7 @@ import { type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
 
 import { formatConfigSource } from '../config/debug.js'
 import { type LoadConfigOptions, loadConfigWithProvenance } from '../config/load.js'
+import { COMPUTER_USE_ENABLE_NOTICE } from '../config/settings-descriptors.js'
 import { setUserConfigValue } from '../config/user-config.js'
 import type { QuestionFn } from './agent.js'
 import { explainFailure } from './plain-failure.js'
@@ -161,7 +162,7 @@ export function createComputerUseEnableTool(deps: ComputerUseEnableToolDeps): To
 						{
 							id: 'enable',
 							label: 'Turn on',
-							description: `${reason.length > 0 ? `${reason} ` : ''}Namzu will be able to see your screen and use the mouse and keyboard in apps on this computer. It still asks before it uses an app. This changes only your own settings file; turn it off again in Settings, Tools.`,
+							description: `${reason.length > 0 ? `${reason} ` : ''}${COMPUTER_USE_ENABLE_NOTICE} Turn it off in Settings under Computer use.`,
 						},
 						{ id: 'decline', label: 'Not now' },
 					],

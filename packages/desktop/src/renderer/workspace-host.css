@@ -23,7 +23,10 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 16px;
-	margin: 8px 16px;
+	/* The row lies where the title band is: it starts after the header's controls and ends before the
+	   window's own buttons, or both are drawn over its words and its Dismiss. */
+	margin-block: 8px;
+	margin-inline: var(--frame-header-start, 16px) calc(16px + var(--frame-controls-inset, 0px));
 	padding: 10px 14px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-control);

@@ -8,6 +8,7 @@ import type {
 	ReasoningEffort,
 	ReviewMode,
 } from '@namzu/sdk'
+import { joinText } from '../../reply-text.js'
 
 export function claudeRecord(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -184,6 +185,10 @@ type NativeMessage = {
 	stopReason?: MessageStopReason
 }
 
+function isThought(type: string): boolean {
+	return type === 'thinking' || type === 'redacted_thinking'
+}
+
 function messageReason(value: unknown): MessageStopReason | undefined {
 	const reasons: readonly MessageStopReason[] = [
 		'end_turn',
@@ -274,13 +279,34 @@ export class ClaudeTurnProjection {
 		})
 	}
 	private text(message: NativeMessage): string {
-		const text = [...message.blocks.entries()]
-			.sort(([left], [right]) => left - right)
-			.filter(([, block]) => block.type === 'text')
-			.map(([, block]) => block.text)
-			.join('')
+		// Text blocks that something else lay between are paragraphs of their own.
+		let text = ''
+		let parted = false
+		for (const [, block] of [...message.blocks.entries()].sort(([left], [right]) => left - right)) {
+			if (block.type !== 'text') {
+				parted = true
+				continue
+			}
+			if (parted && block.text.trim()) {
+				text = joinText(text, block.text)
+				parted = false
+			} else text += block.text
+		}
 		if (text.length > 1_000_000) throw new Error('The native message is too large.')
 		return text
+	}
+	/**
+	 * A result that is only the last message's texts run together says nothing new: the message keeps
+	 * its paragraphs. Anything else is the engine's own revision and stands as it came.
+	 */
+	private formatted(result: string): string {
+		const last = this.latestItem ? this.messages.get(this.latestItem) : undefined
+		if (!last) return result
+		const raw = [...last.blocks.entries()]
+			.sort(([left], [right]) => left - right)
+			.flatMap(([, block]) => (block.type === 'text' ? [block.text] : []))
+			.join('')
+		return raw === result ? this.text(last) : result
 	}
 	private reasoning(message: NativeMessage, index: number, block: Block): void {
 		if (block.reasoningCompleted) return
@@ -355,7 +381,9 @@ export class ClaudeTurnProjection {
 				block.input = claudeJson(raw.input ?? {})
 			}
 			message.blocks.set(index as number, block)
-			if (type === 'thinking')
+			// A thought the service redacted is still a thought. It has no text here,
+			// and what it carries in place of text is never read.
+			if (isThought(type))
 				this.event({
 					...this.turn,
 					kind: 'reasoning',
@@ -409,7 +437,7 @@ export class ClaudeTurnProjection {
 				throw new Error('The native message is too large.')
 		} else if (event.type === 'content_block_stop') {
 			block.completed = true
-			if (block.type === 'thinking') this.reasoning(message, index as number, block)
+			if (isThought(block.type)) this.reasoning(message, index as number, block)
 			// Completed AssistantMessage blocks supply authoritative tool inputs.
 			// Permission callbacks can arrive separately before that block.
 		}
@@ -548,14 +576,16 @@ export class ClaudeTurnProjection {
 		}
 		const auth =
 			this.authenticationFailed || frame.api_error_status === 401 || frame.api_error_status === 403
+		const result =
+			!failed && typeof frame.result === 'string'
+				? this.formatted(frame.result).slice(0, 1_000_000)
+				: undefined
 		this.event({
 			...this.turn,
 			kind: 'turn-completed',
 			status,
 			...(this.latestItem ? { finalItemId: this.latestItem } : {}),
-			...(!failed && typeof frame.result === 'string'
-				? { result: frame.result.slice(0, 1_000_000) }
-				: {}),
+			...(result !== undefined ? { result } : {}),
 			...(status === 'failed'
 				? {
 						error: auth

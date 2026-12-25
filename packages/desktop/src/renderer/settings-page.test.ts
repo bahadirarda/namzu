@@ -23,6 +23,7 @@ import {
 	SETTINGS_SECTION_TITLES,
 	aboutDetailsText,
 	entryIsDrawn,
+	supportsCameraNotch,
 } from './settings-model.js'
 import {
 	AgentSleepRows,
@@ -30,6 +31,7 @@ import {
 	GlobalShortcutRows,
 	KeepAwakeRows,
 	MeteredRow,
+	ScreenTaskRows,
 	SettingsPage,
 	type SettingsPageProps,
 	SettingsSidebar,
@@ -228,8 +230,13 @@ describe('the settings page', () => {
 
 	it('General offers both startup choices, with the default selected', () => {
 		const markup = page('general')
-		expect(markup).toContain('Continue where I left off')
-		expect(markup).toContain('Start on the home screen')
+		expect(markup).toContain('aria-label="Resume, Continue where I left off"')
+		expect(markup).toContain('aria-label="Home screen, Start on the home screen"')
+		expect(markup).toContain('<span>Resume</span>')
+		expect(markup).toContain('<span>Home screen</span>')
+		expect(markup).toContain('Your windows, tabs and drafts come back.')
+		expect(markup).toContain('aria-label="About When Namzu starts"')
+		expect(markup).toContain('aria-expanded="false"')
 		expect(isChecked(markup, 'continue')).toBe(true)
 		expect(isChecked(markup, 'home')).toBe(false)
 		const home = page('general', {
@@ -244,6 +251,17 @@ describe('the settings page', () => {
 		})
 		expect(isChecked(home, 'home')).toBe(true)
 		expect(isChecked(home, 'continue')).toBe(false)
+		expect(home).toContain('Your tabs are kept but not opened.')
+	})
+
+	it('shows the recording switch and consent notice before optional recording details', () => {
+		const markup = page('privacy')
+		expect(markup).toContain('Each recording requires your permission.')
+		const details = markup.indexOf(
+			'<details class="settings-advanced"><summary>What gets recorded and shared?',
+		)
+		expect(details).toBeGreaterThan(markup.indexOf('id="setting-screen-recording"'))
+		expect(markup.indexOf('Password fields are never recorded.')).toBeGreaterThan(details)
 	})
 
 	it('Projects lists name, path, trust state and a Remove button per project, plus the switch', () => {
@@ -582,23 +600,18 @@ describe('settings words and paths', () => {
 		expect(markup).toContain('Safe to delete')
 	})
 
+	// .changeset/desktop-check-for-updates-by-hand.md: About lists versions only.
 	describe('About, when the registry knows a newer kernel than the one bundled', () => {
-		it('is quiet without a kernel fact', () => {
-			expect(page('about')).not.toContain('A newer version is available')
-		})
-		it('says it once under each version', () => {
+		it('says nothing of it on the page', () => {
 			const markup = page('about', {}, { cli: '51.0.1', engine: '62.12.0' })
-			expect(markup).toContain(
-				'<dd>25.3.0</dd><dd class="settings-fact-note">A newer one exists (51.0.1). It arrives with an update of this app.</dd>',
-			)
-			expect(markup).toContain(
-				'<dd>25.2.1</dd><dd class="settings-fact-note">A newer one exists (62.12.0). It arrives with an update of this app.</dd>',
-			)
+			expect(markup).toContain('<dd>25.3.0</dd>')
+			expect(markup).toContain('<dd>25.2.1</dd>')
+			for (const words of ['A newer', '51.0.1', '62.12.0']) expect(markup).not.toContain(words)
 		})
-		it('says it only where there is one', () => {
-			const markup = page('about', {}, { engine: '62.12.0' })
-			expect(markup.match(/A newer one exists/g)).toHaveLength(1)
-			expect(markup).not.toContain('(51.0.1)')
+		it('still puts it in the copied details, for a support request', () => {
+			const text = aboutDetailsText(info, { cli: '51.0.1' })
+			expect(text).toContain('51.0.1')
+			expect(text).not.toContain('62.12.0')
 		})
 	})
 
@@ -759,21 +772,21 @@ describe('the engine the app keeps current', () => {
 		expect(override).toContain('<dt>Namzu command line</dt><dd>99.0.0</dd>')
 	})
 
-	it('About shows what runs, and the installed engine with "Use it now" when it differs', () => {
-		const behind = page(
-			'about',
-			{ now: NOW },
-			undefined,
-			view({
-				runs: { source: 'bundled', commandLine: '25.3.0', engine: '25.0.0' },
-				installed: { commandLine: '26.0.0', engine: '25.9.0' },
-			}),
-		)
-		expect(behind).toContain('<dd>25.3.0</dd>')
-		expect(behind).toContain('Version 26.0.0 is installed. It starts when nothing is running.')
-		expect(behind).toContain('Use it now')
+	// .changeset/desktop-programs-are-not-updates.md: the line and its button are the engine settings'.
+	it('offers an installed engine that is not running in the engine settings, not in About', () => {
+		const differs = view({
+			runs: { source: 'bundled', commandLine: '25.3.0', engine: '25.0.0' },
+			installed: { commandLine: '26.0.0', engine: '25.9.0' },
+		})
+		const about = page('about', { now: NOW }, undefined, differs)
+		expect(about).toContain('<dd>25.3.0</dd>')
+		expect(about).not.toContain('Use it now')
+		expect(about).not.toContain('is installed.')
+		const settings = page('desktop', { now: NOW }, undefined, differs)
+		expect(settings).toContain('Version 26.0.0 is installed. It starts when nothing is running.')
+		expect(settings).toContain('Use it now')
 		// The same engine running and installed: no offer.
-		const same = page('about', { now: NOW }, undefined, fetched)
+		const same = page('desktop', { now: NOW }, undefined, fetched)
 		expect(same).not.toContain('Use it now')
 		expect(same).not.toContain('is installed.')
 	})
@@ -815,7 +828,7 @@ describe('the code rows', () => {
 		expect(markup).not.toContain('Applies at once.')
 	})
 
-	it('groups Appearance under Conversation, Code, Accessibility and Popups, and Notifications under Where Namzu works', () => {
+	it('groups Appearance under Conversation, Code, Accessibility and Popups, and Notifications under Conversations', () => {
 		const appearance = page('appearance')
 		const headings = [
 			...appearance.matchAll(/<h2 class="settings-section-title">([^<]+)<\/h2>/g),
@@ -823,11 +836,9 @@ describe('the code rows', () => {
 		expect(headings).toEqual(['Conversation', 'Code', 'Accessibility', 'Popups'])
 		expect(appearance.indexOf('>Code</h2>')).toBeLessThan(appearance.indexOf('Light code theme'))
 		expect(page('general')).not.toContain('>Notifications</h2>')
-		expect(page('notifications')).toContain(
-			'<h2 class="settings-section-title">Where Namzu works</h2>',
-		)
+		expect(page('notifications')).toContain('<h2 class="settings-section-title">Conversations</h2>')
 	})
-	it('draws the notification rows in the reference order, each level marking its default', () => {
+	it('draws the notification rows in their order, each level marking its default', () => {
 		const markup = page('notifications')
 		const order = [
 			'Draw attention when a conversation needs you',
@@ -865,11 +876,20 @@ describe('the code rows', () => {
 		expect(tag).toContain('disabled')
 	})
 
-	it('shows After restart only on the rows that wait for one', () => {
-		const general = page('general')
-		expect(general).toContain('settings-row-status')
-		expect(general).toContain('Applies the next time the app opens.')
+	it('keeps the restart warning, without repeating the startup label', () => {
+		const desktop = page('desktop')
+		expect(desktop).toContain('settings-row-status')
+		expect(desktop).toContain('Applies the next time the app opens.')
+		expect(page('general')).not.toContain('Applies the next time the app opens.')
 		expect(page('appearance')).not.toContain('settings-row-status')
+	})
+
+	it('offers optional explanations next to familiar controls without changing their names', () => {
+		const appearance = page('appearance')
+		expect(appearance).toContain('aria-label="About Show conversation tabs"')
+		expect(appearance).toMatch(/hidden="">A strip of tabs above the conversation/)
+		expect(appearance).toMatch(/role="switch"[^>]*aria-label="Show conversation tabs"/)
+		expect(page('notifications')).toContain('<p>When Namzu finishes a response that took longer')
 	})
 
 	it('Appearance draws its rows in the order the catalogue lists them', () => {
@@ -880,6 +900,7 @@ describe('the code rows', () => {
 		const rows = [...new Set(drawn)]
 		expect(rows).toEqual([
 			'theme',
+			'home-scene',
 			'interface-font',
 			'response-font',
 			'transcript-text-size',
@@ -1238,4 +1259,50 @@ describe('the storage and data rows', () => {
 		expect(DATA_FOLDER_NOTES.app.text).toContain('trusted-folders.json')
 		expect(page('about')).not.toContain('conversations and trust list')
 	})
+})
+
+it('groups bar controls under a visible heading and keeps access and voice notices in view', () => {
+	const html = page('computer-use')
+	expect(html).toContain('<h2 class="settings-section-title">Computer Use bar</h2>')
+	expect(html).not.toContain('<h2 class="settings-section-title">Computer use</h2>')
+	expect(html.indexOf('>Computer Use bar</h2>')).toBeLessThan(
+		html.indexOf('id="setting-screen-task-replies"'),
+	)
+	expect(html).not.toContain('id="setting-screen-task-notch"')
+	expect(html).toContain('id="setting-screen-task-full-access"')
+	expect(html).not.toContain('aria-label="About Full access"')
+	expect(html).toContain('<p>Skip action prompts in the bar.')
+	expect(html).toContain('Screenshots may go to the current provider.')
+	expect(html).toContain('Changing this ends the current session.')
+	expect(html).toContain('id="setting-screen-task-continuous-voice"')
+	expect(html).toContain('Pausing sends your request.')
+	expect(html).toContain('mute it, press Stop or close the bar')
+	expect(page('capabilities')).not.toContain('id="setting-screen-task-full-access"')
+})
+
+it('offers the camera notch only when the host reports macOS', () => {
+	const settings = {
+		settings: { ...DEFAULT_DESKTOP_SETTINGS },
+		error: '',
+		change: vi.fn(),
+		confirmation: undefined,
+		confirm: vi.fn(),
+		dismiss: vi.fn(),
+	}
+	const mac: OsState = { platform: 'darwin', tray: { shown: true } }
+	const windows: OsState = { platform: 'win32', tray: { shown: true } }
+	const facts = { shells: null, hasAppUpdater: true, canFetchEngines: false }
+	const draw = (os?: OsState) =>
+		renderToStaticMarkup(createElement(ScreenTaskRows, { settings, os }))
+	expect(draw(mac)).toContain('id="setting-screen-task-notch"')
+	expect(draw(mac)).toContain('Use the camera notch')
+	expect(draw(mac)).toContain('Place status and controls on either side of the camera')
+	for (const os of [windows, undefined]) {
+		expect(draw(os)).not.toContain('id="setting-screen-task-notch"')
+		expect(draw(os)).toContain('id="setting-screen-task-continuous-voice"')
+		expect(supportsCameraNotch(os)).toBe(false)
+		expect(entryIsDrawn('screen-task-notch', { ...facts, os })).toBe(false)
+	}
+	expect(supportsCameraNotch(mac)).toBe(true)
+	expect(entryIsDrawn('screen-task-notch', { ...facts, os: mac })).toBe(true)
 })

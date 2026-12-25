@@ -453,6 +453,7 @@ export {
 	formatMonitorEnd,
 	formatMonitorEvent,
 	formatSteeringNote,
+	readSteeringNote,
 } from './runtime/query/steering.js'
 export type { SteeringChannel } from './runtime/query/steering.js'
 // Hidden mid-conversation reminders a host feeds per model request (opt-in).
@@ -1061,6 +1062,8 @@ export {
 } from './provider/index.js'
 export type {
 	ProviderChainMember,
+	ServingMember,
+	ProviderConnectionWait,
 	ProviderRetryConfig,
 	WithProviderFallbackOptions,
 	WithProviderRetryOptions,
@@ -1111,7 +1114,10 @@ export {
 	isProviderRequestError,
 	providerHttpError,
 	providerVendorError,
+	redactSecrets,
 } from './provider/errors.js'
+
+export { subscriptionAccountScope } from './utils/account-scope.js'
 
 export { InMemoryCredentialVault } from './vault/index.js'
 
@@ -1291,6 +1297,8 @@ export {
 	clientBackedSandbox,
 	toAcpSessionUpdate,
 	toAcpStopReason,
+	toAcpTurnFailure,
+	toolInputForDisplay,
 	toResumeDecision,
 } from './bridge/acp/index.js'
 export type {
@@ -1308,6 +1316,7 @@ export type {
 	AcpFsReadParams,
 	AcpFsReadResult,
 	AcpFsWriteParams,
+	AcpPermissionTeammate,
 	AcpRequestPermissionParams,
 	AcpRequestPermissionResult,
 	AcpSessionLoadParams,
@@ -1324,6 +1333,8 @@ export type {
 	AcpSessionUpdate,
 	AcpSessionUpdateNotification,
 	AcpStopReason,
+	AcpStopDetail,
+	AcpTurnFailure,
 } from './types/acp/index.js'
 
 // ─── bus, verification ───────────────────────────────────────────────────
@@ -1976,12 +1987,14 @@ export { isReviewRefusalResult } from './runtime/query/iteration/phases/per-call
 // The system prompt is open: a contribution registry the assembler
 // consumes, with skills as its first contributor. See `prompt/contributions.ts`.
 export {
+	CODING_AGENT_DEDICATED_TOOLS_RULE,
 	CODING_AGENT_DELEGATION_DOCTRINE,
 	CODING_AGENT_DOCTRINE_CONTRIBUTION_ID,
 	CODING_AGENT_HYPERMODE_DOCTRINE,
 	CODING_AGENT_ORCHESTRATE_DOCTRINE,
 	CODING_AGENT_TALKING_DOCTRINE,
 	CODING_AGENT_WORKING_DOCTRINE,
+	CODING_AGENT_WORKING_SECTIONS,
 	PLAN_MODE_DOCTRINE,
 	PromptContributionCollisionError,
 	PromptContributionRegistry,
@@ -2247,7 +2260,9 @@ export {
 	SessionStartedRecordSchema,
 	SkillHooksAttachedRecordSchema,
 	TurnCompletedRecordSchema,
+	TurnApprovalPolicyRecordedRecordSchema,
 	TurnFailedRecordSchema,
+	TurnHookContextRecordedRecordSchema,
 	TurnOutcomeRecordedRecordSchema,
 	TurnSettlementSchema,
 	TurnStartedRecordSchema,

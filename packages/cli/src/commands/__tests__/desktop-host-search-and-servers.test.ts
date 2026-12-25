@@ -184,9 +184,9 @@ it('lists tool servers with where they are defined and what state each is in, an
 				.map((row) => ({ name: row.name, fingerprint: row.fingerprint })),
 		})
 		const after = await read()
-		// The engine takes a project's servers instead of the user's whole table once the project
-		// has any approved, so the list shows what would start, not what the user's file also holds.
+		// A project's approved servers are added to the person's own, so both are listed.
 		expect(after.map((row) => [row.name, row.state])).toEqual([
+			['notes', 'idle'],
 			['tickets', 'idle'],
 			['docs', 'idle'],
 		])

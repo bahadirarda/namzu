@@ -13,6 +13,7 @@ import type {
 	ShellHookHandler,
 	ShellHooksConfig,
 } from '@namzu/sdk'
+import type { AutoCompactByModel } from '../integrations/compaction/auto-compact-choice.js'
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
 import type { PolicyEntry } from '../integrations/plugins/fetch/policy.js'
 import type { FormatName } from '../output/index.js'
@@ -181,9 +182,8 @@ export interface TuiConfig {
 	readonly showTurnDuration?: boolean
 	/**
 	 * Start a reply by itself when a `!` command ends, so the model answers the
-	 * output the way it answers a message. Default `true`; only an explicit
-	 * `false` records the command and its output without a reply (the model
-	 * still reads it with your next message).
+	 * output the way it answers a message. Default `false`: the command and its
+	 * output wait, and the model reads them with your next message.
 	 */
 	readonly respondToShellCommands?: boolean
 	/**
@@ -610,12 +610,17 @@ export interface ComputerUseConfig {
 	 */
 	readonly smallScreenshots?: boolean
 	/**
-	 * Which model looks at the screen and clicks while the conversation model plans. `same` (the
-	 * default) is the conversation's own model, `auto` the provider's fast model, anything else
-	 * `provider/model` or a model of the active provider. Only the user's file and the managed file
-	 * can set it: it chooses where screen content is sent.
+	 * Which model handles a computer task. By default, `decision` chooses between the fast and
+	 * reasoning models when a decision service or eligible plan is available. Otherwise the
+	 * conversation model handles the task. `same` keeps the conversation model, `auto` requests the
+	 * provider's fast model and a model ID pins that model. Only user and managed settings can
+	 * choose where screenshots go, including the two overrides below.
 	 */
 	readonly model?: string
+	/** In decision mode, the model for routine tasks. Defaults to the provider's fast model. */
+	readonly fastModel?: string
+	/** In decision mode, the model for complex or uncertain tasks. Defaults to the conversation model. */
+	readonly reasoningModel?: string
 	/**
 	 * Once per conversation, offer the fast model when computer use is set to run on the
 	 * conversation's own model or on a large one. Default `true`.
@@ -865,6 +870,12 @@ export interface PluginConfig {
 }
 
 export interface NamzuCliConfig {
+	/**
+	 * The size a person picked for a model in a conversation, by
+	 * `provider/model`: tokens, or `auto` for the model's own window. Your own
+	 * config file only.
+	 */
+	readonly autoCompactByModel?: AutoCompactByModel
 	/** Named endpoints from operator-owned or managed settings. */
 	readonly customEndpoints?: readonly import('./custom-endpoints.js').CustomEndpoint[]
 	/**
@@ -934,6 +945,10 @@ export interface NamzuCliConfig {
 	 *
 	 * Each entry names either a `command` to run or a `url` to reach. Absent
 	 * means no external servers, which is what it meant before this existed.
+	 *
+	 * The user's, `.mcp.json`'s, the project's and the local files' servers are
+	 * joined by name, the later file winning. A profile's table, a launch
+	 * layer's (`--settings`) and the managed file's replace the whole list.
 	 */
 	readonly mcpServers?: McpServersConfig
 	/** Executable extension bundles. Absent keeps discovery and imports off. */
@@ -1414,6 +1429,12 @@ export interface NamzuCliConfig {
 	 */
 	readonly schedule?: ScheduleConfig
 	/**
+	 * Keeping the computer from idle sleep while a scheduled run works. Read from
+	 * the user and managed files only. A key of its own, not one under
+	 * `schedule`: an older Namzu refuses a `schedule` key it does not know.
+	 */
+	readonly keepAwake?: KeepAwakeConfig
+	/**
 	 * Which `SKILL.md` skills a session offers. Absent means every tier,
 	 * built-ins included, with nothing disabled.
 	 */
@@ -1519,6 +1540,14 @@ export interface SkillsConfig {
 	 * Default 6.
 	 */
 	readonly suggestMinToolCalls?: number
+}
+
+/** See `NamzuCliConfig.keepAwake`. */
+export interface KeepAwakeConfig {
+	/** Hold off idle sleep while a scheduled run is working. Default true. */
+	readonly scheduledRuns?: boolean
+	/** Do that on battery power too. Default true. */
+	readonly onBattery?: boolean
 }
 
 /** See `NamzuCliConfig.schedule`. */

@@ -230,7 +230,7 @@ describe('a press or an input on a Mac waits for the person', () => {
 })
 
 describe('the helper source', () => {
-	it('answers presence from the system counters without an event tap', () => {
+	it('answers presence from the system counters and taps keys only to listen, for live voice', () => {
 		const source = readFileSync(
 			join(dirname(fileURLToPath(import.meta.url)), '../../helper-macos/main.swift'),
 			'utf8',
@@ -238,6 +238,26 @@ describe('the helper source', () => {
 		expect(source).toContain('case "presence": return presenceReply()')
 		expect(source).toContain('secondsSinceLastEventType(.hidSystemState')
 		expect(source).toContain('CGEventSource.keyState(.combinedSessionState')
-		expect(source).not.toContain('CGEvent.tapCreate')
+		// One tap, which cannot change or hold back what it sees, and only a live voice command starts it.
+		expect(source.match(/CGEvent\.tapCreate\([^)]*\)?/g)).toHaveLength(1)
+		expect(source).toMatch(/CGEvent\.tapCreate\([^\n]*options: \.listenOnly,/)
+		expect(source.match(/keyListener\.live\(\)/g)).toHaveLength(1)
+		// The whole condition: a session that only counts Escapes starts nothing.
+		expect(source).toMatch(
+			/^ +if liveVoiceCommands\.contains\(cmd\), req\["escapesOnly"\] as\? Bool != true \{ keyListener\.live\(\) \}$/m,
+		)
+		// Every one is asked by a voice session alone: no look, and nothing a task sends.
+		const commands = source.match(/let liveVoiceCommands: Set<String> = \[([^\]]*)\]/)?.[1]
+		expect(commands?.match(/\w+/g)).toEqual([
+			'live_escapes',
+			'live_key',
+			'live_hotkey',
+			'live_text',
+			'live_click',
+			'live_drag',
+			'live_scroll',
+			'live_hold',
+			'live_move',
+		])
 	})
 })

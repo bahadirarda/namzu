@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { readPermissionCalls } from '../shared/permission-protocol.js'
 import type { PermissionView } from '../shared/protocol.js'
 import { ComputerGrants } from './computer-grants.js'
 
@@ -14,6 +15,37 @@ const act = (app: string | undefined, extra: Partial<Call> = {}): Call => ({
 const grants = () => new ComputerGrants(() => ['Namzu', 'Electron'])
 
 describe('computer grants', () => {
+	it('scopes full access to screen actions, browser controls and foreground input', () => {
+		const held = grants()
+		expect(
+			held.coversFullAccess([
+				act('TextEdit', { alwaysAsk: true }),
+				act('TextEdit', {
+					computer: { app: 'TextEdit', consequence: 'sends' },
+				}),
+				act('TextEdit', { name: 'screen_moment', input: { app: 'TextEdit' } }),
+				act('Safari', {
+					name: 'browser_window',
+					input: { app: 'Safari', windowId: '123' },
+				}),
+				act(undefined, {
+					name: 'computer_task',
+					input: { goal: 'Open TextEdit' },
+				}),
+			]),
+		).toBe(true)
+		expect(held.view().granted).toEqual([])
+		expect(held.coversFullAccess([])).toBe(false)
+		for (const refused of [
+			act('Namzu'),
+			act('TextEdit', { personOnly: true }),
+			act('TextEdit', { name: 'bash' }),
+			act('TextEdit', { input: undefined }),
+			act(undefined, { name: 'browser_window', input: { app: 'Electron' } }),
+		])
+			expect(held.coversFullAccess([act('TextEdit'), refused])).toBe(false)
+	})
+
 	it('asks once about an application nobody allowed', () => {
 		expect(grants().decide([act('Notepad')])).toEqual({ kind: 'ask-app', apps: ['Notepad'] })
 	})
@@ -45,6 +77,28 @@ describe('computer grants', () => {
 		expect(held.decide([batch])).toEqual({ kind: 'ask-app', apps: ['Edge'] })
 		held.grant(['Edge'])
 		expect(held.decide([batch])).toEqual({ kind: 'allow' })
+	})
+
+	it.each([
+		['a name that cannot be read', ['Notepad', 'Edge', 7]],
+		['more names than one yes covers', Array.from({ length: 9 }, (_, index) => `App ${index}`)],
+	])('asks about a list that is not all of it, though each name is allowed: %s', (_, apps) => {
+		const names = apps.filter((app) => typeof app === 'string')
+		const listed = (list: readonly unknown[]) =>
+			readPermissionCalls([
+				{
+					id: 'c1',
+					name: 'computer_use',
+					input: { type: 'mouse_click', at: { x: 1, y: 1 } },
+					isDestructive: true,
+					computer: { app: names[0], apps: list },
+				},
+			])
+		const held = grants()
+		held.grant(names)
+		expect(held.decide(listed(apps))).toEqual({ kind: 'ask' })
+		// The same applications, all of them read, are covered.
+		expect(held.decide(listed(names.slice(0, 2)))).toEqual({ kind: 'allow' })
 	})
 
 	it('keeps the ordinary card for what the agent asks about every time', () => {

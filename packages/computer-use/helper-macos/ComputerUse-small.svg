@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Namzu Computer Use">
+  <!-- ComputerUse.icns is drawn from this file at 32 px and smaller, and from ComputerUse.svg above that. -->
+  <defs>
+    <linearGradient id="cuMinTileLight" x1=".38" y1="0" x2=".6" y2="1">
+      <stop stop-color="#f2fdf4"/>
+      <stop offset=".48" stop-color="#e8f7ee"/>
+      <stop offset="1" stop-color="#d6e8e5"/>
+    </linearGradient>
+    <linearGradient id="cuMinGlass" x1=".25" y1=".2" x2=".52" y2=".96">
+      <stop stop-color="#ceffd0"/>
+      <stop offset=".33" stop-color="#9bffa1"/>
+      <stop offset=".66" stop-color="#67e89c"/>
+      <stop offset="1" stop-color="#4dcb9c"/>
+    </linearGradient>
+    <linearGradient id="cuMinInk" x1=".91" y1=".18" x2=".16" y2=".87">
+      <stop stop-color="#176b29"/>
+      <stop offset=".48" stop-color="#044f32"/>
+      <stop offset="1" stop-color="#01241e"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#cuMinTileLight)" d="M397 100H627C728 100 792 109 845 154C905 205 924 268 924 397V627C924 756 905 819 845 870C792 915 728 924 627 924H397C296 924 232 915 179 870C119 819 100 756 100 627V397C100 268 119 205 179 154C232 109 296 100 397 100Z"/>
+  <path fill="#60b491" d="M512 192C802 192 864 227 864 448C864 646 818 695 585 702C558 703 545 710 545 727C545 746 557 752 593 756C631 760 631 811 593 814Q512 818 431 814C393 811 393 760 431 756C467 752 479 746 479 727C479 710 466 703 439 702C206 695 160 646 160 448C160 227 222 192 512 192Z"/>
+  <path fill="url(#cuMinGlass)" stroke="#eafff2" stroke-width="25" d="M512 234C781 234 820 256 820 448S781 662 512 662S204 640 204 448S243 234 512 234Z"/>
+  <path fill="url(#cuMinInk)" d="M-32 -22C-16 -45 16 -45 32 -22L146 137C168 168 150 200 114 196L79 192C51 189 37 201 37 228V302A37 37 0 0 1 -37 302V228C-37 201 -51 189 -79 192L-114 196C-150 200 -168 168 -146 137Z" transform="translate(419 337) rotate(-41) scale(1.04)"/>
+</svg>

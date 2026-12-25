@@ -5,7 +5,8 @@
  * is slow and dear for that, and the planning (what the task is, when it is done) is the part
  * that needs it. `computerUse.model` names the model the screen steps run on:
  *
- * - `same` (the default): the conversation's own model;
+ * - `decision` (default with a decision service): size each screen task before it starts;
+ * - `same` (default without a decision service): the conversation's own model;
  * - `auto`: the fast model of the provider the conversation runs on, from the one table below
  *   (offered once per conversation while `same` stands, never switched on silently);
  * - a model id (`provider/model`, or a model of the active provider).
@@ -75,6 +76,20 @@ export function fastModelFor(
 	const usable = (id: string): boolean =>
 		!refused.some((target) => target.providerId === providerId && sameModelId(target.model, id))
 	const ids = fastModelIds(providerId).filter(usable)
+	// A plan lists only the models the account can use. It often omits prices and
+	// modalities, so look for a listed compact chat model before ranking by price.
+	if (providerId === 'codex' && listing) {
+		const compact = listing.find(
+			(item) =>
+				/(?:^|[-.])(?:mini|nano|luna|terra|spark)(?:[-.]|$)/iu.test(item.id) &&
+				!/(?:realtime|image|audio|decision|classif|embed|transcrib)/iu.test(item.id) &&
+				item.supportsToolUse !== false &&
+				(item.inputModalities === undefined || item.inputModalities.includes('image')) &&
+				usable(item.id) &&
+				offerable(item),
+		)
+		if (compact) return compact.id
+	}
 	if (listing === undefined || listing.length === 0) return ids[0]
 	for (const id of ids) {
 		const found = listing.find((model) => sameModelId(model.id, id) && offerable(model))
@@ -101,6 +116,11 @@ export function isFastModel(
 
 /** Which model runs the screen steps. */
 export type ComputerModelChoice =
+	| {
+			readonly kind: 'decision'
+			readonly fast: SideModelTarget
+			readonly reasoning: SideModelTarget
+	  }
 	| { readonly kind: 'same' }
 	| {
 			readonly kind: 'other'
@@ -110,7 +130,12 @@ export type ComputerModelChoice =
 	  }
 
 export interface ComputerModelInput {
-	/** `computerUse.model` as saved; absent means `same`. */
+	readonly decisionAvailable?: boolean
+	readonly fastModel?: string
+	readonly reasoningModel?: string
+	/** Exclude a model the session already learned cannot take pictures. */
+	readonly readsImages?: (target: SideModelTarget) => boolean
+	/** `computerUse.model` as saved. */
 	readonly setting?: string | undefined
 	/** The provider and model the conversation runs on this turn. */
 	readonly active: SideModelTarget
@@ -125,22 +150,43 @@ export interface ComputerModelInput {
 	readonly refused?: readonly SideModelTarget[]
 }
 
-/** What `computerUse.model` means right now. `same` whenever nothing different is asked for or known. */
+function available(input: ComputerModelInput, target: SideModelTarget): boolean {
+	return !wasRefused(input, target) && input.readsImages?.(target) !== false
+}
+
+/** Resolve the candidate models once per turn. Only the task itself can choose between them. */
 export function resolveComputerModel(input: ComputerModelInput): ComputerModelChoice {
-	const word = input.setting?.trim()
-	if (word === undefined || word === '' || word === 'same') return { kind: 'same' }
-	if (word !== 'auto') {
-		const target = parseSmallModel(word, input.active.providerId, input.isKnownProvider)
-		return sameTarget(target, input.active) || wasRefused(input, target)
+	const word = input.setting?.trim() || (input.decisionAvailable ? 'decision' : 'same')
+	if (word === 'same') return { kind: 'same' }
+	// A local operator may have been installed since the conversation started.
+	// Never treat an offline Ollama tag as a model on the conversation's provider.
+	const named = (id: string) =>
+		parseSmallModel(
+			id.trim(),
+			input.active.providerId,
+			(provider) => provider === 'ollama' || input.isKnownProvider(provider),
+		)
+	const fixed = (target: SideModelTarget, source: 'auto' | 'named'): ComputerModelChoice =>
+		sameTarget(target, input.active) || !available(input, target)
 			? { kind: 'same' }
-			: { kind: 'other', target, source: 'named' }
+			: { kind: 'other', target, source }
+	if (word !== 'decision' && word !== 'auto') return fixed(named(word), 'named')
+	const auto = () => {
+		const model = fastModelFor(
+			input.active.providerId,
+			input.listing,
+			input.offerable,
+			input.refused,
+		)
+		return model ? { providerId: input.active.providerId, model } : undefined
 	}
-	const model = fastModelFor(input.active.providerId, input.listing, input.offerable, input.refused)
-	if (model === undefined) return { kind: 'same' }
-	const target = { providerId: input.active.providerId, model }
-	return sameTarget(target, input.active)
-		? { kind: 'same' }
-		: { kind: 'other', target, source: 'auto' }
+	if (word === 'auto') return fixed(auto() ?? input.active, 'auto')
+	const large = input.reasoningModel ? named(input.reasoningModel) : input.active
+	const reasoning = available(input, large) ? large : input.active
+	const fast = input.fastModel ? named(input.fastModel) : auto()
+	if (!input.decisionAvailable || !fast || !available(input, fast) || sameTarget(fast, reasoning))
+		return fixed(reasoning, 'named')
+	return { kind: 'decision', fast, reasoning }
 }
 
 function wasRefused(input: ComputerModelInput, target: SideModelTarget): boolean {
@@ -152,11 +198,13 @@ function sameTarget(a: SideModelTarget, b: SideModelTarget): boolean {
 }
 
 /**
- * The model to suggest, when the setting is `same` (the default) or a large model by name and the provider has a
+ * The model to suggest, when the setting is `same` or a large model by name and the provider has a
  * faster one: the fast model, never the one already in use. `undefined` means nothing to say.
  */
 export function suggestedFastModel(input: ComputerModelInput): SideModelTarget | undefined {
-	if (input.setting?.trim() === 'auto') return undefined
+	const setting = input.setting?.trim()
+	if (setting === 'auto' || setting === 'decision' || (!setting && input.decisionAvailable))
+		return undefined
 	const model = fastModelFor(input.active.providerId, input.listing, input.offerable, input.refused)
 	if (model === undefined) return undefined
 	const fast = { providerId: input.active.providerId, model }

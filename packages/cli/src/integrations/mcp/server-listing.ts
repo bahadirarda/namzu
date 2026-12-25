@@ -1,14 +1,18 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import { customisationLocked } from '../../config/customisation-lock.js'
 import {
+	type ConfigToolServers,
 	type LoadConfigOptions,
 	loadConfigWithProvenance,
 	pendingProjectMcpServers,
+	waitsForApproval,
 } from '../../config/load.js'
-import { userConfigPath } from '../../config/user-config.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { approveShownMcpServers, fingerprintMcpServer } from './project-approval.js'
 import type { FailedMcpServer, McpServerSpec } from './servers.js'
-import { readUserMcpServers, summarizeUserMcpServer } from './user-config.js'
+import { readMcpSwitches } from './switch.js'
+import { summarizeUserMcpServer } from './user-config.js'
 
 /** Where a tool server is defined, as the person would name it. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -23,6 +27,11 @@ export interface McpServerRow {
 	readonly name: string
 	readonly origin: McpServerOrigin
 	readonly state: McpServerState
+	/**
+	 * Only on origin `your-config`: the profile of the person's file that defines it. Such a server
+	 * is not the file's own entry of the same name, which editing or removing would change.
+	 */
+	readonly profile?: string
 	/** The plugin a server comes from, for the source "Plugin <name>". Only on origin `plugin`. */
 	readonly plugin?: string
 	/** Why a server failed or needs setup, phrased for one line. Only on `failed` and `needs-setup`. */
@@ -37,16 +46,30 @@ export interface McpServerRow {
 	readonly variables?: readonly string[]
 	/** Only on a plugin's `waiting` server: the environment variables its headers will send. */
 	readonly sends?: readonly string[]
+	/** The person turned it off: nothing starts it until they turn it on. */
+	readonly off?: true
+	/** Set outside the person's settings (the organisation, this launch): it has no switch. */
+	readonly fixed?: true
+	/** Its switch is not one folder's: turning it off turns it off in every project. */
+	readonly everywhere?: true
 }
 
 export interface McpServerListing {
 	readonly servers: readonly McpServerRow[]
-	/** Set when the configuration could not be read; the list is then empty. */
+	/**
+	 * Set when the configuration could not be read, and the list is then empty; or when the list of
+	 * switches could not be read, and every server is then off.
+	 */
 	readonly error?: string
 }
 
 export interface LiveMcpStatus {
 	readonly connected: readonly string[]
+	/**
+	 * The definition each connected server was started from. A server every conversation holds
+	 * under other settings than the ones now is not shown connected: that says nothing of these.
+	 */
+	readonly connectedAs?: readonly { readonly name: string; readonly spec: McpServerSpec }[]
 	/**
 	 * `config` is the server's settings as they were when it failed. A failure whose settings have
 	 * since changed is not shown: it says nothing about the new settings.
@@ -85,26 +108,17 @@ export function listMcpServers(options: {
 	let effective: Record<string, unknown>
 	let declared: Record<string, unknown>
 	let pending: readonly string[]
-	let userNames: Set<string>
-	let localNames: Set<string>
+	let servers: ConfigToolServers | undefined
 	try {
-		const { config, provenance } = loadConfigWithProvenance({ ...options.configOptions, cwd })
-		effective = config.mcpServers ?? {}
+		const loaded = loadConfigWithProvenance({ ...options.configOptions, cwd })
+		servers = loaded.toolServers
+		effective = servers?.declared ?? {}
 		// Under the managed customisation lock the person's and the project's servers are not used,
 		// so none is listed as waiting to start.
 		const locked = customisationLocked('servers')
 		const split = locked ? { declared: {}, pending: [] } : pendingProjectMcpServers({ cwd })
 		declared = split.declared as Record<string, unknown>
 		pending = split.pending
-		const source = provenance.mcpServers
-		userNames = locked
-			? new Set()
-			: source?.kind === 'profile' && source.path === userConfigPath()
-				? new Set(Object.keys(effective))
-				: new Set(readUserMcpServers().map((entry) => entry.name))
-		localNames = locked
-			? new Set()
-			: new Set(readUserMcpServers({ project: cwd }).map((entry) => entry.name))
 	} catch (error) {
 		return {
 			servers: [],
@@ -118,31 +132,40 @@ export function listMcpServers(options: {
 		failures.set(item.name, item.reason)
 	}
 	const connected = new Set(live.connected)
+	for (const [name, spec] of Object.entries(effective)) {
+		const held = live.connectedAs?.filter((entry) => entry.name === name) ?? []
+		if (held.length > 0 && !held.some((entry) => isDeepStrictEqual(entry.spec, spec)))
+			connected.delete(name)
+	}
+	const turnedOff = new Set(servers?.off)
 	const rows: McpServerRow[] = []
-	const origin = (name: string): McpServerOrigin =>
-		localNames.has(name)
-			? 'this-project'
-			: Object.hasOwn(declared, name) && !userNames.has(name)
-				? 'project-file'
-				: userNames.has(name)
-					? 'your-config'
-					: 'this-project'
 	for (const [name, spec] of Object.entries(effective)) {
 		const detail = detailOf(name, spec)
 		const variables = variableNamesOf(name, spec)
-		const failure = failures.get(name)
+		const origin = servers?.origins[name] ?? 'this-project'
+		const off = turnedOff.has(name)
+		// What an open conversation still holds says nothing about a server that is off.
+		const failure = off ? undefined : failures.get(name)
+		const scope = servers?.scopes[name]
 		const row: McpServerRow = {
 			name,
-			origin: origin(name),
-			state: failure !== undefined ? 'failed' : connected.has(name) ? 'connected' : 'idle',
+			origin: origin === 'fixed' ? 'this-project' : origin,
+			state: failure !== undefined ? 'failed' : !off && connected.has(name) ? 'connected' : 'idle',
 			...(failure !== undefined ? { reason: clip(failure, 300) } : {}),
 			...(detail ? { detail } : {}),
 			...(variables.length > 0 ? { variables } : {}),
+			...(off ? { off } : {}),
+			...(origin === 'fixed' ? { fixed: true } : {}),
+			...(scope?.origin === 'your-config' ? { everywhere: true } : {}),
+			...(scope?.origin === 'your-config' && scope.profile !== undefined
+				? { profile: scope.profile }
+				: {}),
 		}
 		rows.push(options.decorate?.(row, spec as McpServerSpec) ?? row)
 	}
+	const switches = readMcpSwitches(resolveNamzuHome())
 	for (const name of pending) {
-		if (rows.some((row) => row.name === name)) continue
+		if (!waitsForApproval(servers, name)) continue
 		const detail = detailOf(name, declared[name])
 		rows.push({
 			name,
@@ -150,9 +173,13 @@ export function listMcpServers(options: {
 			state: 'waiting',
 			fingerprint: fingerprintMcpServer(declared[name]),
 			...(detail ? { detail } : {}),
+			...(switches.isOff({ origin: 'project-file', folder: cwd }, name)
+				? { off: true as const }
+				: {}),
 		})
 	}
-	return { servers: rows }
+	const problem = servers?.problem
+	return { servers: rows, ...(problem ? { error: clip(problem, 300) } : {}) }
 }
 
 /**

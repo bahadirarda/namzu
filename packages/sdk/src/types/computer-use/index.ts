@@ -57,15 +57,31 @@ export interface ComputerUseCapabilities {
 	 */
 	readonly windows?: boolean
 	/**
+	 * {@link ComputerUseHost.listWindows} says which window is in front, though windows cannot be
+	 * switched: what is typed is checked against it, and nothing is typed where it cannot be said.
+	 */
+	readonly frontWindow?: boolean
+	/**
 	 * The host can capture and act on one named window without sharing the
 	 * whole desktop. Requires `captureWindow` and `executeWindow`.
 	 */
 	readonly windowCapture?: boolean
 	/**
+	 * The host can tell its displays apart: it implements
+	 * {@link ComputerUseHost.listDisplays} and honours `display` on actions and
+	 * on {@link ComputerUseHost.captureRegion}. Absent or false, the tool does
+	 * not offer a choice of display.
+	 */
+	readonly displays?: boolean
+	/**
 	 * Whether scoped pixel scrolling can be delivered safely. Explicit false
 	 * refuses it before a batch starts; absent retains host-defined behavior.
 	 */
 	readonly windowScroll?: boolean
+	/** Additional single-key commands the window input backend can deliver by name. */
+	readonly windowNamedKeys?: readonly string[]
+	/** Shortcuts deliverable as one modified keystroke to a window. No persistent holds. */
+	readonly windowKeyChords?: readonly string[]
 	/**
 	 * The host implements {@link ComputerUseHost.captureRegion}. Absent or
 	 * false, `zoom` still works: the tool crops a full capture instead, which
@@ -96,9 +112,12 @@ export interface ComputerUseCapabilities {
 //
 // Display actions use PHYSICAL pixels, not logical points or DPI-scaled
 // units. A 3440x1440 monitor at 150 % scaling is 3440x1440 here. A point a
-// host is asked to act on is relative to the top-left of the display it last
-// captured (the primary display until a host offers display selection); the
-// host adds that display's origin itself. Window actions are the explicit
+// host is asked to act on is relative to the top-left of one display: the one
+// the action names, else the one the host last captured (the primary display
+// for a host that cannot tell displays apart); the host adds that display's
+// origin itself. A desktop whose displays have different pixel densities and
+// one coordinate space in points (macOS) uses the primary display's pixels for
+// every display's place and size. Window actions are the explicit
 // exception: their coordinates are pixels of captureWindow's returned PNG,
 // which the window driver may have downscaled.
 // Window and UI-element bounds are the exception and say so: they are in
@@ -131,6 +150,8 @@ export interface DisplayInfo {
 	readonly scaleFactor: number
 	/** True for the display the operating system calls primary. */
 	readonly primary?: boolean
+	/** What the system calls this display, such as a monitor's model name. */
+	readonly name?: string
 }
 
 export interface ScreenshotResult {
@@ -156,6 +177,16 @@ export interface Rect {
 	readonly height: number
 }
 
+/** A part of the screen that one application's window takes up now. */
+export interface ScreenArea {
+	/** Application or process name, as {@link WindowInfo.app}. */
+	readonly app: string
+	/** As {@link WindowInfo.bundleName}: a rule about an application may name either. */
+	readonly bundleName?: string
+	/** Virtual-desktop physical pixels, as {@link WindowInfo.bounds}. */
+	readonly bounds: Rect
+}
+
 /** One top-level window, as {@link ComputerUseHost.listWindows} reports it. */
 export interface WindowInfo {
 	/** Opaque and host-defined (an HWND in hex, a CGWindowID, an X11 window id); valid for {@link ComputerUseHost.focusWindow}. */
@@ -163,6 +194,11 @@ export interface WindowInfo {
 	readonly title: string
 	/** Application or process name, e.g. `msedge`, `Teams`, `Code`. */
 	readonly app: string
+	/**
+	 * The application's file name, where a system shows a translated name in {@link app}. What
+	 * computer use does in a window is decided by either.
+	 */
+	readonly bundleName?: string
 	readonly pid: number
 	/** Virtual-desktop physical pixels — not display-relative. */
 	readonly bounds: Rect
@@ -199,10 +235,18 @@ export interface WindowMark {
 export interface WindowCaptureOptions {
 	/** Number the text in the picture ({@link WindowScreenshotResult.marks}). */
 	readonly marks?: boolean
+	/** `false`: a record of screen control the host keeps gets the look but no picture. */
+	readonly record?: false
 }
 
 /** A PNG of one window. Its pixels are window-local, not display-relative. */
 export interface WindowScreenshotResult {
+	/** Physical pixels per desktop point in window.bounds. Omit if unknown. */
+	readonly desktopScale?: number
+	/** Monotonic host uptime in milliseconds just after capture. Compare only within one boot. */
+	readonly capturedAtMs?: number
+	/** Modifiers held at capture. An empty list means none were held. Omit when unknown. */
+	readonly modifiers?: readonly ('shift' | 'command' | 'option' | 'control' | 'fn')[]
 	readonly data: Buffer
 	readonly mimeType: 'image/png'
 	/** Pixel size of the exact PNG returned by the host. */
@@ -228,6 +272,17 @@ export interface WindowScreenshotResult {
 	/** Why `marks` was asked for and not given (no engine, the engine failed). */
 	readonly marksNote?: string
 }
+
+/**
+ * One window named for a single click at a point the host already knows. It has no picture.
+ * Coordinates are pixels of `window.bounds`.
+ *
+ * @experimental
+ */
+export type WindowBinding = Pick<
+	WindowScreenshotResult,
+	'desktopScale' | 'width' | 'height' | 'window' | 'captureId'
+>
 
 /** How input is delivered to a captured window. Foreground may briefly activate it. */
 export type WindowDeliveryMode = 'background' | 'foreground'
@@ -335,6 +390,8 @@ export interface UiSnapshot {
 	readonly title?: string
 	/** The owning application or process name, as in {@link WindowInfo.app}. */
 	readonly app?: string
+	/** macOS: the application's file name, where {@link app} is a translation of it. */
+	readonly bundleName?: string
 	readonly root: UiElement
 	/** True when the host stopped walking the tree before it ended (a size or time bound). */
 	readonly truncated?: boolean
@@ -440,6 +497,11 @@ export interface WindowInputResult {
 	readonly delivery: ActionDelivery
 	readonly retrySafety: ActionRetrySafety
 	readonly detail?: string
+	/**
+	 * Only part of the input went out, as typing that was stopped partway. The rest of the batch does
+	 * not run: it was planned on the whole of it having gone out.
+	 */
+	readonly interrupted?: true
 	/** What the window read afterwards, when the host verified the input by reading it. */
 	readonly readBack?: {
 		readonly expected?: string
@@ -461,9 +523,33 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
 // ---------------------------------------------------------------------------
 
 export type ComputerUseAction =
-	| { readonly type: 'screenshot' }
-	| { readonly type: 'cursor_position' }
-	| { readonly type: 'mouse_move'; readonly to: Point }
+	| {
+			readonly type: 'screenshot'
+			/**
+			 * `false`: the screen shows an application the person put off limits, so a host that keeps
+			 * a record of what it did keeps no picture of this capture.
+			 */
+			readonly record?: false
+			/**
+			 * {@link DisplayInfo.id} of the display to capture; absent means the primary one. Sent
+			 * only to a host with {@link ComputerUseCapabilities.displays}.
+			 */
+			readonly display?: string
+	  }
+	| {
+			readonly type: 'cursor_position'
+			/** The display the answer is to be relative to, as for the pointer actions below. */
+			readonly display?: string
+	  }
+	| {
+			readonly type: 'mouse_move'
+			readonly to: Point
+			/**
+			 * {@link DisplayInfo.id} of the display the points are relative to, on this and the other
+			 * pointer actions. Sent only to a host with {@link ComputerUseCapabilities.displays}.
+			 */
+			readonly display?: string
+	  }
 	| {
 			readonly type: 'mouse_click'
 			readonly at: Point
@@ -474,18 +560,21 @@ export type ComputerUseAction =
 			 * host whose {@link ComputerUseCapabilities.maxClickCount} allows it.
 			 */
 			readonly count?: 1 | 2 | 3
+			readonly display?: string
 	  }
 	| {
 			readonly type: 'mouse_drag'
 			readonly from: Point
 			readonly to: Point
 			readonly button: MouseButton
+			readonly display?: string
 	  }
 	| {
 			readonly type: 'scroll'
 			readonly at: Point
 			readonly direction: ScrollDirection
 			readonly amount: number
+			readonly display?: string
 	  }
 	| { readonly type: 'type_text'; readonly text: string }
 	| { readonly type: 'key'; readonly keys: string }
@@ -521,6 +610,8 @@ export type ComputerUseResult =
 			readonly delivery?: ActionDelivery
 			readonly retrySafety?: ActionRetrySafety
 			readonly detail?: string
+			/** As {@link WindowInputResult.interrupted}. */
+			readonly interrupted?: true
 	  }
 
 /**
@@ -571,9 +662,14 @@ export interface ComputerUseHost {
 
 	getDisplayGeometry(): Promise<DisplayGeometry>
 	/**
-	 * Points in `action` are physical pixels relative to the display of the
-	 * most recent capture; a `screenshot` result carries that display in
-	 * {@link ScreenshotResult.display}.
+	 * Every display attached now, in a stable order. Offered to the model only
+	 * with {@link ComputerUseCapabilities.displays}.
+	 */
+	listDisplays?(signal?: AbortSignal): Promise<readonly DisplayInfo[]>
+	/**
+	 * Points in `action` are physical pixels relative to the display it names,
+	 * else to the display of the most recent capture; a `screenshot` result
+	 * carries the captured display in {@link ScreenshotResult.display}.
 	 *
 	 * Every method that reaches the desktop takes a trailing `signal`: the
 	 * tool call's cancellation (the user interrupted the turn). On abort a host
@@ -591,6 +687,12 @@ export interface ComputerUseHost {
 	 */
 	listWindows?(signal?: AbortSignal): Promise<readonly WindowInfo[]>
 	/**
+	 * Runs a read made only for a check of the caller's own. Nobody is shown what it returns, so a
+	 * host that holds input back once the person has acted since the last look does not count it as a
+	 * look.
+	 */
+	readForCheck?<T>(read: () => Promise<T>): Promise<T>
+	/**
 	 * Bring a window to the front, restoring it when minimized. Offered only
 	 * with {@link ComputerUseCapabilities.windows}.
 	 */
@@ -607,11 +709,24 @@ export interface ComputerUseHost {
 	 * moved forward.
 	 */
 	endTurn?(): void | Promise<void>
+	/** Monotonic revision advanced when the person intervenes during a computer-use turn. */
+	readonly interventionRevision?: number
+	/** Recheck physical intervention before using a frame to continue. */
+	checkIntervention?(): Promise<void>
+	/** Exclude interaction with a Namzu permission prompt from intervention detection. */
+	duringInterventionPrompt?<T>(work: () => Promise<T>): Promise<T>
 	/** Capture a named window. Never silently replace a failed capture with the desktop. */
 	captureWindow?(
 		id: string,
 		signal?: AbortSignal,
 		options?: WindowCaptureOptions,
+	): Promise<WindowScreenshotResult>
+	/** Return a named window frame started after the given Date.now() timestamp, or capture immediately. */
+	freshWindowFrame?(
+		id: string,
+		after: number,
+		signal?: AbortSignal,
+		options?: Pick<WindowCaptureOptions, 'record'>,
 	): Promise<WindowScreenshotResult>
 	/**
 	 * Act in the PNG pixel space of `captureId`. The host must verify the
@@ -626,12 +741,19 @@ export interface ComputerUseHost {
 		// biome-ignore lint/suspicious/noConfusingVoidType: widening an existing `Promise<void>` return
 	): Promise<void | WindowInputResult>
 	/**
-	 * Capture one region of the current display at full physical resolution.
-	 * `rect` is display-relative physical pixels; the result's `width` and
-	 * `height` are the region's. Used by `zoom` when
-	 * {@link ComputerUseCapabilities.regionCapture} is set.
+	 * Capture one region of a display at full physical resolution: `display`
+	 * ({@link DisplayInfo.id}), else the current one. `rect` is display-relative
+	 * physical pixels; the result's `width` and `height` are the region's. Used
+	 * by `zoom` when {@link ComputerUseCapabilities.regionCapture} is set.
 	 */
-	captureRegion?(rect: Rect, signal?: AbortSignal): Promise<ScreenshotResult>
+	captureRegion?(rect: Rect, signal?: AbortSignal, display?: string): Promise<ScreenshotResult>
+	/**
+	 * Every area of the screen a window takes up now, so that the applications the person put off
+	 * limits can be left out of pictures: dialogs, menus and floating panels too, covered windows
+	 * included, minimised ones not. A host without it is asked {@link ComputerUseHost.listWindows}.
+	 * Rejects where the places of windows cannot be read.
+	 */
+	listScreenAreas?(signal?: AbortSignal): Promise<readonly ScreenArea[]>
 	/**
 	 * The accessibility tree of one window, or of the focused window when
 	 * `windowId` is omitted. With `options.root` only that element's subtree is
@@ -656,6 +778,24 @@ export interface ComputerUseHost {
 		value?: string,
 		signal?: AbortSignal,
 	): Promise<UiActResult>
+
+	/**
+	 * Invoke a visible control without changing window focus. Immediately before dispatch,
+	 * the host must freshly hit-test the control's position and verify the exact referenced
+	 * control and its window. If it cannot establish that match it must refuse the action.
+	 *
+	 * @experimental
+	 */
+	invokeVisible?(ref: string, signal?: AbortSignal): Promise<UiActResult>
+
+	/**
+	 * Name one window for a single click without capturing it. `captureId` follows the same rules as
+	 * the one of a window capture. The host must refuse any other input that names it, and must check
+	 * the window and the point itself right before it sends the click.
+	 *
+	 * @experimental
+	 */
+	bindWindow?(windowId: string, signal?: AbortSignal): Promise<WindowBinding>
 
 	/**
 	 * Wait until the window the last action went to has stopped changing,

@@ -1,5 +1,5 @@
 import type { ThreadState } from '../shared/projection.js'
-import type { AgentTranscriptPage, LiveAgentActivity } from '../shared/protocol.js'
+import type { AgentTranscriptPage, ChatMessage, LiveAgentActivity } from '../shared/protocol.js'
 
 /** 41200 reads as "41.2K"; below a thousand the number stands as it is. */
 export function formatTokens(count: number): string {
@@ -67,6 +67,99 @@ export function stoppedLabel(
 export const linesHolding = (lines: readonly string[], text: string) =>
 	lines.filter((line) => line.includes(text)).length
 
+/** The engine cuts the rows of an agent's transcript to this many characters. */
+const ROW_TEXT_MAX = 4_000
+
+/** A message the person wrote in the panel, until the agent's transcript holds its row. */
+export interface PaneSend {
+	id: number
+	/** Cut as the row will be. */
+	text: string
+	sentAt: number
+	/** The rows already read at Enter: none of them can be this message. */
+	known: ReadonlySet<string>
+	/** The words the brief carried at Enter, `''` for none; absent while it had not been read. */
+	carried?: string | undefined
+	/** The whole transcript had been read at Enter, so a new row without a time is newer than it. */
+	whole: boolean
+	/** `queued` once the engine has taken it. */
+	state: 'sending' | 'queued'
+}
+
+/** What a message being sent now remembers of what has been read so far. */
+export function paneSend(
+	id: number,
+	text: string,
+	pages: ReadonlyMap<number, AgentTranscriptPage>,
+	sentAt: number,
+): PaneSend {
+	const known = new Set<string>()
+	for (const page of pages.values())
+		for (const message of page.messages) if (message.messageId) known.add(message.messageId)
+	const last = pages.size > 0 ? pages.get(Math.max(...pages.keys())) : undefined
+	return {
+		id,
+		// As the engine writes it in the row: trimmed, then cut.
+		text: text.trim().slice(0, ROW_TEXT_MAX),
+		sentAt,
+		known,
+		carried: pages.has(0) ? (pages.get(0)?.threadWords ?? '') : undefined,
+		whole: pages.has(0) && last !== undefined && last.nextCursor === undefined,
+		state: 'sending',
+	}
+}
+
+/**
+ * The messages whose row has not been read. Oldest first, each takes at most one row of the person's
+ * that is new since its Enter, is exactly its words and is not another's, so an older page or a
+ * longer line of someone else's clears nothing, and the same words sent twice need two rows. A
+ * closed thread carries the words on in its new brief, where they have no row: that stands for one
+ * message, and only when the brief is new since its Enter (other words than were read then, or a
+ * conversation that began later), never for one an earlier brief merely happens to repeat.
+ */
+export function unresolvedSends(
+	sends: readonly PaneSend[],
+	rows: readonly ChatMessage[],
+	brief?: Pick<AgentTranscriptPage, 'threadWords' | 'startedAt'>,
+): PaneSend[] {
+	// A conversation that carries on keeps its brief, so a later run of it says nothing new.
+	const began = brief?.startedAt
+	const inBrief = (send: PaneSend) =>
+		send.text === brief?.threadWords &&
+		((send.carried !== undefined && send.carried !== send.text) ||
+			(began !== undefined && began >= send.sentAt))
+	const taken = new Set<number>()
+	const resolved = new Set<PaneSend>()
+	let told = false
+	// Those the brief cannot stand for choose their rows first.
+	for (const send of [...sends].sort((a, b) => Number(inBrief(a)) - Number(inBrief(b)))) {
+		const found = rows.findIndex(
+			(row, index) =>
+				!taken.has(index) &&
+				row.role === 'user' &&
+				!(row.messageId && send.known.has(row.messageId)) &&
+				row.text === send.text &&
+				(row.time ? row.time.at >= send.sentAt : send.whole),
+		)
+		if (found >= 0) taken.add(found)
+		else if (!told && inBrief(send)) told = true
+		else continue
+		resolved.add(send)
+	}
+	return sends.filter((send) => !resolved.has(send))
+}
+
+/**
+ * When a working agent's clock began: its present run, less what its earlier runs worked. Undefined
+ * when the page does not say.
+ */
+export function workingSince(
+	page: Pick<AgentTranscriptPage, 'startedAt' | 'runStartedAt' | 'activeBeforeMs'>,
+): number | undefined {
+	const began = page.runStartedAt ?? page.startedAt
+	return began === undefined ? undefined : began - (page.activeBeforeMs ?? 0)
+}
+
 /** A page that reads the same as the one held keeps the held one's messages and work, so the transcript is not drawn again. */
 export function steady(
 	old: AgentTranscriptPage | undefined,
@@ -80,15 +173,26 @@ export function steady(
 	return { ...page, messages: old.messages, work: old.work }
 }
 
-/** A page that is still being written reads as a reply in progress: no failure, the working line on. */
-export function asWorking(thread: ThreadState): ThreadState {
+/**
+ * A page that is still being written reads as a reply in progress: no failure, the working line on,
+ * its clock from `startedAt` and none without it.
+ */
+export function asWorking(thread: ThreadState, startedAt?: number): ThreadState {
 	const current = thread.turns[thread.turn]
-	const turns = current
-		? {
-				...thread.turns,
-				[thread.turn]: { ...current, stopReason: undefined, reason: undefined, error: undefined },
-			}
-		: thread.turns
+	// A later page can hold no message that opened a turn: the clock still has its start.
+	const turns =
+		current || startedAt !== undefined
+			? {
+					...thread.turns,
+					[thread.turn]: {
+						...current,
+						stopReason: undefined,
+						reason: undefined,
+						error: undefined,
+						startedAt,
+					},
+				}
+			: thread.turns
 	return {
 		...thread,
 		running: true,

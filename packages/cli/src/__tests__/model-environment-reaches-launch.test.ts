@@ -9,12 +9,15 @@ const launchTui = vi.hoisted(() => vi.fn(async (_ctx: TuiContext) => {}))
 vi.mock('../tui/index.js', () => ({ launchTui }))
 const { runCli } = await import('../cli.js')
 const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 let root = ''
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), 'namzu-launch-profile-'))
 	mkdirSync(join(root, 'state'))
 	vi.spyOn(process, 'cwd').mockReturnValue(root)
 	vi.stubEnv('NAMZU_HOME', join(root, 'state'))
+	// A person at a terminal types as well as reads; a launch with piped input takes another path.
+	Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 	Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 })
 afterEach(() => {
@@ -23,6 +26,8 @@ afterEach(() => {
 	vi.unstubAllEnvs()
 	if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 	else Reflect.deleteProperty(process.stdout, 'isTTY')
+	if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+	else Reflect.deleteProperty(process.stdin, 'isTTY')
 	removeTempDir(root)
 })
 

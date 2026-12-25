@@ -183,6 +183,9 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		control: { kind: 'text', maxLength: 400, placeholder: 'Default · Documents/Namzu' },
 		default: '',
 		appliesWhen: 'now',
+		// New projects are no longer made there; the value is still read, to know the folders an
+		// earlier version made and renames with their project.
+		hidden: true,
 		keywords: [
 			'projects folder',
 			'new project',
@@ -200,7 +203,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Draw attention when a conversation needs you',
 		description:
-			'Show a count on the icon and flash the taskbar when a conversation is waiting for you.',
+			'Show a count on the app icon and draw attention to it when a conversation is waiting for you.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -210,6 +213,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'badge',
 			'flash',
 			'taskbar',
+			'dock',
+			'bounce',
 			'dock',
 			'attention',
 			'approval',
@@ -505,7 +510,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'export-data',
 		owner: 'view',
 		label: 'Export',
-		description: 'Save your Namzu chats and files from this computer as a zip file.',
+		description: 'Save your Namzu conversations and files from this computer as a zip file.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -646,19 +651,86 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
-		id: 'voice-consent',
-		key: 'voiceInputAccepted',
+		id: 'control-bar-shortcut',
+		key: 'controlBarShortcut',
 		owner: 'desktop',
-		label: 'Microphone access',
-		description: "You agreed once that Namzu's own windows may open the microphone.",
+		label: 'Computer Use shortcut',
+		description:
+			'On macOS, press it anywhere to open the Computer Use bar, or to hide it. During a live voice session it ends the session. Held only once Namzu Computer Use is set up and macOS does not use the keys itself.',
+		// Not Option+Space and not Ctrl+Alt+Space: other assistants and macOS itself hold those.
+		control: { kind: 'shortcut', placeholder: 'Ctrl+Alt+B' },
+		default: 'Ctrl+Alt+B',
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'screen', 'hotkey', 'global', 'shortcut', 'keys'],
+	},
+	{
+		id: 'control-stop-shortcut',
+		key: 'controlStopShortcut',
+		owner: 'desktop',
+		label: 'Stop Computer Use shortcut',
+		description:
+			'On macOS, press it anywhere to stop what Namzu is doing on this computer and end a voice session of the Computer Use bar. Held only while Namzu uses the computer or the bar runs something. Two presses of Escape still stop a live session.',
+		control: { kind: 'shortcut', placeholder: 'Cmd+Shift+.' },
+		default: 'Super+Shift+.',
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'stop', 'hotkey', 'global', 'shortcut', 'keys'],
+	},
+	{
+		id: 'control-voice-shortcut',
+		key: 'controlVoiceShortcut',
+		owner: 'desktop',
+		label: 'Start talking shortcut',
+		description:
+			'Press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing, on macOS, starts when you press Share screen. Off until you set it.',
+		control: { kind: 'shortcut', placeholder: 'Off' },
+		default: '',
+		appliesWhen: 'now',
+		keywords: [
+			'computer use',
+			'control bar',
+			'voice',
+			'microphone',
+			'talk',
+			'speak',
+			'hotkey',
+			'global',
+			'shortcut',
+			'keys',
+		],
+	},
+	{
+		id: 'microphone',
+		key: 'microphone',
+		owner: 'desktop',
+		label: 'Microphone',
+		description:
+			'The microphone live voice and voice input listen with. When it is not connected, the system default is used.',
+		control: { kind: 'text', maxLength: 256 },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['voice', 'mic', 'headset', 'input device', 'audio', 'dictation'],
+	},
+	{
+		id: 'voice-history-recall',
+		key: 'voiceHistoryRecall',
+		owner: 'desktop',
+		label: 'Remember recent voice sessions',
+		description:
+			'When subscription voice starts, send ChatGPT a short summary of your recent voice sessions under the same sign-in: what you typed or said, tasks, answers and steps. Off, nothing from earlier sessions is sent. The history itself stays on this computer.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
-		hidden: true,
-		keywords: [
-			'Voice input permission',
-			'You agreed once that Namzu’s own windows may open the microphone.',
-		],
+		keywords: ['voice', 'history', 'memory', 'remember', 'earlier sessions', 'computer use'],
+	},
+	{
+		id: 'computer-allowed-apps',
+		owner: 'view',
+		label: 'Always allowed apps',
+		description:
+			'Apps you chose Always allow for. Namzu uses them without asking first; it still asks before steps that close, delete, send or submit, and about your whole screen. Denied apps win.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'allowed apps', 'always allow', 'permissions', 'take back'],
 	},
 
 	{
@@ -680,7 +752,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Record your screen to make skills',
 		description:
-			'Shows Record your screen under Customize, Skills, Add. Off removes it. Each recording asks again before it starts.',
+			'Each recording requires your permission. Review it before sending it to the selected model.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -694,6 +766,125 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'demonstrate',
 			'watch me',
 		],
+	},
+	{
+		id: 'screen-task-replies',
+		key: 'screenTaskReplies',
+		owner: 'desktop',
+		label: 'Show short replies on screen',
+		description: 'Replies appear near the pointer and may be visible to others.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'bubble', 'overlay', 'answer'],
+	},
+	{
+		id: 'screen-task-notch',
+		key: 'screenTaskNotch',
+		owner: 'desktop',
+		label: 'Use the camera notch',
+		description:
+			'Place status and controls on either side of the camera on supported Mac displays.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'MacBook', 'notch', 'camera', 'position', 'control bar'],
+	},
+	{
+		id: 'screen-task-full-access',
+		key: 'screenTaskFullAccess',
+		owner: 'desktop',
+		label: 'Full access',
+		description:
+			'Skip action prompts in the bar. Screenshots may go to the current provider. Changing this ends the current session.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'permissions', 'full access'],
+	},
+	{
+		id: 'screen-task-continuous-voice',
+		key: 'screenTaskContinuousVoice',
+		owner: 'desktop',
+		label: 'Keep listening after each request',
+		description:
+			'Pausing sends your request. The microphone stays on until you mute it, press Stop or close the bar.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: [
+			'computer use',
+			'voice',
+			'microphone',
+			'dictation',
+			'continuous',
+			'hands-free',
+			'pause',
+		],
+	},
+	{
+		id: 'screen-task-voice-sounds',
+		key: 'screenTaskVoiceSounds',
+		owner: 'desktop',
+		label: 'Voice sounds',
+		description: 'A short sound tells when the bar starts and stops listening.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'voice', 'microphone', 'sound', 'listening', 'cue'],
+	},
+	{
+		id: 'screen-task-voice-source',
+		key: 'screenTaskVoiceSource',
+		owner: 'desktop',
+		label: 'Voice source',
+		description:
+			'The voice source the Computer Use bar used last. The next one starts the same way.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'ask', label: 'Ask' },
+				{ value: 'plan', label: 'Subscription' },
+				{ value: 'local', label: 'On this device' },
+			],
+		},
+		default: 'ask',
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'microphone'],
+	},
+	{
+		id: 'screen-task-voice-shares',
+		key: 'screenTaskVoiceShares',
+		owner: 'desktop',
+		label: 'Share the screen with voice',
+		description:
+			'Subscription voice was last chosen with screen sharing, so the next start shares it too.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'screen sharing'],
+	},
+	{
+		id: 'screen-task-voice-screens',
+		key: 'screenTaskVoiceScreens',
+		owner: 'desktop',
+		label: 'Other screens with voice',
+		description:
+			'With more than one screen, whether Subscription voice that shares the screen is sent the others too.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'ask', label: 'Ask' },
+				{ value: 'all', label: 'All screens' },
+				{ value: 'one', label: 'This screen only' },
+			],
+		},
+		default: 'ask',
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'screen sharing', 'monitor', 'display'],
 	},
 	{
 		id: 'screen-recording-voice',
@@ -742,7 +933,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Instructions',
 		description:
-			'Namzu keeps these in mind in every conversation, here and in the terminal app. Empty the text to remove them.',
+			'Namzu keeps these in mind in every conversation, here and in the terminal app. Live voice sends their first 4,000 characters to the voice service. Empty the text to remove them.',
 		control: panel,
 		appliesWhen: 'next-turn',
 		keywords: [
@@ -777,7 +968,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep computer awake while Namzu works',
 		description:
-			'Prevent your computer from going to sleep on its own while a conversation is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
+			'Prevent your computer from going to sleep on its own while a conversation or a scheduled task is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -799,7 +990,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep awake on battery power',
 		description:
-			"Keep the computer awake on battery power too, while a conversation is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
+			"Keep the computer awake on battery power too, while a conversation or a scheduled task is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -814,6 +1005,28 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	},
 
 	// Models
+	{
+		id: 'model-library',
+		owner: 'view',
+		label: 'Local model library',
+		description: 'Search, download and choose models for voice input, speech and computer use.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: [
+			'Hugging Face',
+			'Ollama',
+			'STT',
+			'TTS',
+			'SLM',
+			'Whisper',
+			'offline',
+			'Piper',
+			'language',
+			'speech recognition',
+			'download',
+			'Türkçe',
+		],
+	},
 	{
 		id: 'models',
 		owner: 'view',
@@ -846,13 +1059,13 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	{
 		id: 'mcpServers',
 		owner: 'view',
-		label: 'Tool servers',
+		label: 'Connectors',
 		description:
-			"The servers that give Namzu more tools: where each is set up and whether it is running. You can add, change and remove the ones in your own settings here; a project's own servers are changed in the project.",
+			'Connectors give Namzu more tools. They are added, switched off, tested and signed in on the Plugins page.',
 		control: panel,
 		appliesWhen: 'next-conversation',
 		keywords: [
-			'Add, change or remove the ones in your own settings here',
+			'tool servers',
 			'connected servers',
 			'connected',
 			'servers',
@@ -896,7 +1109,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Auto-open files Namzu writes',
 		description:
-			'Open a page or picture Namzu writes in the built-in browser as soon as it is written.',
+			'Open a page, picture or PDF beside the conversation when Namzu writes or hands you one.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -1008,7 +1221,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: "Use Namzu's own Node",
 		description:
-			"Tool servers, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
+			"Connectors, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
 		control: toggle,
 		default: false,
 		appliesWhen: 'next-conversation',
@@ -1082,6 +1295,41 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'color',
 			'colour',
 			'mode',
+		],
+	},
+	{
+		id: 'home-scene',
+		key: 'homeScene',
+		owner: 'desktop',
+		label: 'New conversation background',
+		description: 'The drawing behind a new conversation. Off leaves it empty.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'observatory', label: 'Open dome' },
+				{ value: 'snow', label: 'First snow' },
+				{ value: 'moon', label: 'Moon print' },
+				{ value: 'sprout', label: 'Sprout garden' },
+				{ value: 'frost', label: 'Frost' },
+				{ value: 'exposure', label: 'Long exposure' },
+				{ value: 'off', label: 'Off' },
+			],
+		},
+		default: 'observatory',
+		appliesWhen: 'now',
+		keywords: [
+			'background',
+			'scene',
+			'wallpaper',
+			'animation',
+			'observatory',
+			'winter',
+			'snow',
+			'moon',
+			'garden',
+			'frost',
+			'stars',
+			'empty',
 		],
 	},
 	{
@@ -1471,7 +1719,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Read replies aloud',
 		description:
-			'Namzu reads replies aloud in Turkish. The voice runs on this device, so nothing is sent away. Download, remove and options.',
+			'Namzu reads replies aloud in your selected voice. The voice runs on this device, so nothing is sent away. Download, remove and options.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1491,7 +1739,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Voice input',
 		description:
-			'Talk to Namzu instead of typing, in Turkish. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
+			'Talk to Namzu in the language you choose. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1597,6 +1845,8 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 				value === 'system' ||
 				storedFamily(value) !== undefined
 			)
+		// A device's own name, which may hold any mark; only control characters are refused.
+		if (entry.key === 'microphone') return !/\p{Cc}/u.test(value)
 		return value === '' || isSafeFontName(value)
 	}
 	return false

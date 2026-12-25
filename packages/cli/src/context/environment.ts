@@ -239,6 +239,8 @@ export interface EnvironmentFacts {
 	readonly wsl?: WslFacts
 	/** The application the session runs in, when it is the desktop one: it shows files in its Browser and Files panes. */
 	readonly host?: 'desktop'
+	/** A desktop chat that belongs to no project. */
+	readonly desktopChat?: boolean
 	/** The working directory is a chat's temporary folder made by the desktop application (it carries its marker). */
 	readonly temporaryFolder?: boolean
 	/**
@@ -422,10 +424,32 @@ export interface EnvironmentPromptOptions {
 	 * `reminders/environment.ts` and `reminders/mode.ts`).
 	 */
 	readonly stable?: boolean
+	/**
+	 * Leave out what the person can change while a session runs (added folders,
+	 * reply language, why computer use could not start): reminders say those (see
+	 * `reminders/settings.ts`).
+	 */
+	readonly settingsInReminders?: boolean
+}
+
+/** The added folders, in the words the model acts on. */
+export function additionalDirectoriesFact(
+	directories: readonly string[],
+	filesOffered: boolean,
+): string {
+	return `Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${directories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory; do not \`cd\` to reach them.`
+}
+
+export function replyLanguageFact(language: string): string {
+	return `Write your replies, explanations and questions to the person in ${language}. Code, commands, file names and quoted tool output stay as they are.`
+}
+
+export function computerUseFailureFact(failure: string, desktop: boolean): string {
+	return `Computer use is switched on, so it is not off, but it could not start: ${failure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktop ? 'Settings, Tools' : '/config'}.`
 }
 
 const FILE_WRITERS = ['edit', 'write']
-const FILE_TOOLS = ['read', 'grep', 'glob', ...FILE_WRITERS]
+export const FILE_TOOLS: readonly string[] = ['read', 'grep', 'glob', ...FILE_WRITERS]
 
 function hasFileWriter(tools: EnvironmentFacts['tools']): boolean {
 	return FILE_WRITERS.some((name) => toolOnOffer(tools, name))
@@ -488,11 +512,11 @@ export const DOCUMENT_RUNTIME_FACT =
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =
-	'Desktop shows the .html page you write in its Browser pane, and the .md and image files you write in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
+	'When your reply ends, Desktop may open an .html page or picture you wrote in its Browser pane, and a PDF in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
 
 /** Said once, the same every turn, to a chat that works in the temporary folder the desktop application made for it. */
 export const TEMPORARY_FOLDER_FACT =
-	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and give its full path. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
+	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and hand it over with present_file instead of writing its path; without that tool, name it as a link. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
 
 /** Leads the stable block, which holds the shell, sandbox and folder facts the model would otherwise retell. */
 const STABLE_FACTS_FRAMING =
@@ -506,7 +530,7 @@ const FACTS_FRAMING =
  * offered and while it is not, so a flip never changes the prompt.
  */
 export const COMPUTER_USE_OFFER_FACT =
-	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. It is on when a computer_use or computer_task tool is in your tool list or named under deferred_tools (computer_task hands a screen task to an operator in words, the goal and how to tell it is done, and returns what it did and one picture of the screen): a deferred one has no schema yet, so load it with search_tools by exact name, then call it, and never tell the person it is off or to turn it on. Look there before you say anything about it. It is off only when neither tool is in either place (when it is on but could not start, a reason is given to you). You never turn it on yourself. If it is off and you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and the computer tool appears from their next message. Without that tool, say in one line that you need it and that they turn it on in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal).'
+	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls; you never turn it on yourself. It is on when computer_use or computer_task is listed, also under deferred_tools (load it with search_tools), so never say it is off then. If it is off, not merely failed to start, and you need it, call request_computer_use (only their yes turns it on), or without that tool say they turn it on in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal).'
 
 /** The same line for the desktop application: its person has no /config, so the advice names Settings only. */
 export const COMPUTER_USE_OFFER_FACT_DESKTOP = COMPUTER_USE_OFFER_FACT.replace(
@@ -547,10 +571,9 @@ export function composeEnvironmentPrompt(
 	const fileWriter = hasFileWriter(facts.tools)
 	// The framing line leads the block, so the facts below are read as facts.
 	const lines = stable ? [] : [FACTS_FRAMING, ...environmentFactLines(facts)]
-	if ((filesOffered || shellOffered) && facts.additionalDirectories?.length) {
-		lines.push(
-			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory; do not \`cd\` to reach them.`,
-		)
+	const settingsHere = options.settingsInReminders !== true
+	if (settingsHere && (filesOffered || shellOffered) && facts.additionalDirectories?.length) {
+		lines.push(additionalDirectoriesFact(facts.additionalDirectories, filesOffered))
 	}
 	if (facts.scratchpadDirectory && !facts.boundary?.sandbox && (shellOffered || fileWriter)) {
 		lines.push(
@@ -558,11 +581,7 @@ export function composeEnvironmentPrompt(
 			`This session has a private scratch folder, named in the environment facts${shellOffered ? ' and available to shell commands as `$NAMZU_SCRATCH`' : ''}${fileWriter ? ', which the file tools can write to without asking' : ''}. Keep temporary files there rather than in the shared temporary folder.`,
 		)
 	}
-	if (facts.language) {
-		lines.push(
-			`Write your replies, explanations and questions to the person in ${facts.language}. Code, commands, file names and quoted tool output stay as they are.`,
-		)
-	}
+	if (settingsHere && facts.language) lines.push(replyLanguageFact(facts.language))
 	if (facts.osVersion && facts.tools?.length !== 0)
 		lines.push(`Host OS version: ${facts.osVersion}.`)
 	if (shellOffered && facts.executionShell) {
@@ -594,8 +613,20 @@ export function composeEnvironmentPrompt(
 	if (shellOffered && facts.documentRuntime && !facts.boundary?.sandbox)
 		lines.push(DOCUMENT_RUNTIME_FACT)
 	if (facts.boundary && (shellOffered || filesOffered))
-		lines.push(...boundaryLines(facts.boundary, stable, shellOffered, filesOffered))
-	if (facts.wsl && shellOffered) lines.push(...wslLines(facts.wsl, facts.boundary, filesOffered))
+		lines.push(
+			...boundaryLines(
+				facts.boundary,
+				stable,
+				shellOffered,
+				filesOffered,
+				facts.host,
+				facts.desktopChat === true,
+			),
+		)
+	if (facts.wsl && shellOffered)
+		lines.push(
+			...wslLines(facts.wsl, facts.boundary, filesOffered, facts.host, facts.desktopChat === true),
+		)
 	if (facts.host === 'desktop' && (shellOffered || fileWriter)) lines.push(DESKTOP_PREVIEW_FACT)
 	if (facts.temporaryFolder) lines.push(TEMPORARY_FOLDER_FACT)
 	if (facts.skills && facts.tools?.length !== 0) lines.push(...skillFactLines(facts.skills.save))
@@ -608,10 +639,8 @@ export function composeEnvironmentPrompt(
 	const desktopHost = facts.host === 'desktop'
 	if (computerUseOffer)
 		lines.push(desktopHost ? COMPUTER_USE_OFFER_FACT_DESKTOP : COMPUTER_USE_OFFER_FACT)
-	if (computerUseOffer && facts.computerUseFailure)
-		lines.push(
-			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktopHost ? 'Settings, Tools' : '/config'}.`,
-		)
+	if (settingsHere && computerUseOffer && facts.computerUseFailure)
+		lines.push(computerUseFailureFact(facts.computerUseFailure, desktopHost))
 	if (stable && lines.length > 0) lines.unshift(STABLE_FACTS_FRAMING)
 	return `## Environment\n\n${lines.join('\n')}`
 }
@@ -654,22 +683,34 @@ export function permissionSentence(boundary: ExecutionBoundary, stable = false):
 	}
 }
 
+/**
+ * How the person gives the session another directory. The desktop application
+ * has its own place for that, and no command line to type it in; a chat without
+ * a project has no such page.
+ */
+const DESKTOP_GIVE_ACCESS = "give the project access to it on the project's Environment page"
+const DESKTOP_CHAT_GIVE_ACCESS = 'attach the files to this chat or open that folder as a project'
+
 /** The boundary, and the way past it, in the words the model acts on. */
 function boundaryLines(
 	boundary: ExecutionBoundary,
 	stable: boolean,
 	shellOffered: boolean,
 	filesOffered: boolean,
+	host: EnvironmentFacts['host'],
+	desktopChat: boolean,
 ): string[] {
+	const desktop = host === 'desktop'
+	const giveAccess = desktopChat ? DESKTOP_CHAT_GIVE_ACCESS : DESKTOP_GIVE_ACCESS
 	if (!boundary.sandbox) {
 		const outside =
 			boundary.outsideRoot === 'refuse'
-				? 'A path anywhere else is refused without asking, in every mode, because the setting permissions.outsideRoot is refuse. If you need one, say which directory and why, so the user can add it (`--add-dir <path>` or `/add dir <path>`) or change the setting.'
+				? `A path anywhere else is refused without asking, in every mode, because the setting permissions.outsideRoot is refuse. If you need one, say which directory and why, so the user can ${desktop ? giveAccess : 'add it (`--add-dir <path>` or `/add dir <path>`)'} or change the setting.`
 				: boundary.delegated
 					? 'A path anywhere else is refused, or decided by the session that started you, and you cannot approve it yourself. If you needed a directory, name it in your summary.'
 					: boundary.interactive
-						? 'A path anywhere else is not refused outright: the user is asked to approve that call first, every time — in plan mode too, for a read; the strict permission mode refuses it. When you need a directory repeatedly, suggest the user add it with `/add dir <path>`.'
-						: 'A path anywhere else is refused in this session, because it needs a person to approve it and nobody is at the terminal. If you need one, say which directory and why, so the user can add it (`--add-dir <path>`) and run again.'
+						? `A path anywhere else is not refused outright: the user is asked to approve that call first, every time — in plan mode too, for a read; the strict permission mode refuses it. When you need a directory repeatedly, suggest the user ${desktop ? giveAccess : 'add it with `/add dir <path>`'}.`
+						: `A path anywhere else is refused in this session, because it needs a person to approve it and nobody is ${desktop ? `here to answer. If you need one, say which directory and why, so the user can ${giveAccess} and run it again.` : 'at the terminal. If you need one, say which directory and why, so the user can add it (`--add-dir <path>`) and run again.'}`
 		return [
 			`Tools run on this machine, not in a sandbox. ${shellOffered ? permissionSentence(boundary, stable) : 'File tool calls go through the permission settings.'}`,
 			`${filesOffered ? 'The file tools reach' : 'Shell commands can reach'} the working directory and any added directories directly. ${outside} A refusal that remains is a decision, not a missing file; say so rather than retrying another spelling.`,
@@ -678,7 +719,7 @@ function boundaryLines(
 	if (!shellOffered) {
 		return [
 			'The file tools reach only the working directory and the added directories.',
-			directoryAccessLine(boundary),
+			directoryAccessLine(boundary, desktop, giveAccess),
 		]
 	}
 	const { environment, enforced } = boundary.sandbox
@@ -700,14 +741,18 @@ function boundaryLines(
 		: ' It does not confine the file system here, so commands can still see files outside the working directory.'
 	return [
 		`Shell commands run in a sandbox (${environment}${enforced.length > 0 ? `, enforcing ${enforced.join(', ')}` : ', enforcing nothing on this platform'}).${files}${network}${filesOffered ? ' The file tools reach only the working directory and the added directories.' : ''}`,
-		`${directoryAccessLine(boundary)} ${escapeRoute}`,
+		`${directoryAccessLine(boundary, desktop, giveAccess)} ${escapeRoute}`,
 	]
 }
 
-function directoryAccessLine(boundary: ExecutionBoundary): string {
-	return boundary.delegated
-		? 'To reach another directory, name it in your summary; the session that started you decides whether to add it.'
-		: 'To reach another directory, ask the user to add it with `/add dir <path>` (the next turn binds it).'
+function directoryAccessLine(
+	boundary: ExecutionBoundary,
+	desktop: boolean,
+	giveAccess: string,
+): string {
+	if (boundary.delegated)
+		return 'To reach another directory, name it in your summary; the session that started you decides whether to add it.'
+	return `To reach another directory, ask the user to ${desktop ? `${giveAccess}.` : 'add it with `/add dir <path>` (the next turn binds it).'}`
 }
 
 /** WSL: where the Windows side is, and how to reach it from here. */
@@ -715,13 +760,16 @@ function wslLines(
 	wsl: WslFacts,
 	boundary: ExecutionBoundary | undefined,
 	filesOffered: boolean,
+	host: EnvironmentFacts['host'],
+	desktopChat: boolean,
 ): string[] {
+	const desktop = host === 'desktop'
 	// Only a sandbox that confines the file system hides the drives; one that
 	// does not leaves them visible to commands, like the host.
 	const sandboxed = boundary?.sandbox?.enforced.includes('filesystem') === true
 	const fileTools =
 		boundary?.sandbox !== undefined
-			? 'the file tools reach them only once added with `/add dir`'
+			? `the file tools reach them only once ${desktop ? (desktopChat ? 'the user has attached them or opened their folder as a project' : 'the user has given the project access to them') : 'added with `/add dir`'}`
 			: boundary?.outsideRoot === 'refuse'
 				? 'a file tool reaching them is refused, because the setting permissions.outsideRoot is refuse'
 				: boundary?.interactive === false
@@ -735,7 +783,7 @@ function wslLines(
 			? `Windows drives are mounted under ${wsl.drives.map((d) => `\`${d}\``).join(', ')} (\`C:\\Users\` is \`${root}c/Users\`; \`wslpath -w\` and \`wslpath -u\` convert).`
 			: `No Windows drive is mounted under \`${root === '/' ? '/' : root.slice(0, -1)}\` right now.`
 	const reach = sandboxed
-		? 'They are outside the sandbox, so a command there needs `/add dir` or the sandbox escape.'
+		? `They are outside the sandbox, so a command there needs ${desktop ? (desktopChat ? 'the user to open that folder as a project' : 'access the user gives the project') : '`/add dir`'} or the sandbox escape.`
 		: filesOffered
 			? `They are outside the working directory, so ${fileTools}.`
 			: 'They are outside the working directory.'

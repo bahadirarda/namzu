@@ -42,7 +42,7 @@ test("the drop overlay covers the conversation area and says what a drop does; t
 		await launch(world);
 		await openProject(world);
 		await send(world, "first question");
-		await expect(world.page.getByText("First answer.")).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await world.app.evaluate(() => {
 			globalThis.__gap = 0;
 			let last = Date.now();

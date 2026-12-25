@@ -1,5 +1,13 @@
-import type { SessionEvent } from '@namzu/sdk'
+import {
+	AUTO_COMPACT_WINDOW_MAX_TOKENS,
+	AUTO_COMPACT_WINDOW_MIN_TOKENS,
+	type SessionEvent,
+} from '@namzu/sdk'
 
+import {
+	type AutoCompactChoice,
+	summaryThreshold,
+} from '../integrations/compaction/auto-compact-choice.js'
 import type { ContextGathering } from '../integrations/sessions/context-gather.js'
 
 /**
@@ -12,6 +20,66 @@ import type { ContextGathering } from '../integrations/sessions/context-gather.j
  * label the terminal's `/context` already prints.
  */
 export const CONTEXT_REQUEST = 'namzu/session/context'
+
+/** Keeps the size a model's conversations are summarised at. */
+export const SET_AUTO_COMPACT_REQUEST = 'namzu/session/set-auto-compact'
+
+export interface SetAutoCompactRequest {
+	readonly sessionId: string
+	/** The provider and model the pick is for, as the report's `autoCompact.setting` named them. */
+	readonly provider: string
+	readonly model: string
+	/** Tokens, from 100,000 to 1,000,000, or `auto` for the model's own window. */
+	readonly value: AutoCompactChoice
+}
+
+export function readSetAutoCompactRequest(params: unknown): SetAutoCompactRequest {
+	const wrong = 'Invalid summary size request.'
+	if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error(wrong)
+	const row = params as Record<string, unknown>
+	if (Object.keys(row).some((key) => !['sessionId', 'provider', 'model', 'value'].includes(key)))
+		throw new Error(wrong)
+	const { sessionId, provider, model, value } = row
+	if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error(wrong)
+	if (typeof provider !== 'string' || provider.length === 0 || provider.length > 512)
+		throw new Error(wrong)
+	if (typeof model !== 'string' || model.length === 0 || model.length > 512) throw new Error(wrong)
+	const size =
+		typeof value === 'number' &&
+		Number.isSafeInteger(value) &&
+		value >= AUTO_COMPACT_WINDOW_MIN_TOKENS &&
+		value <= AUTO_COMPACT_WINDOW_MAX_TOKENS
+	if (value !== 'auto' && !size) throw new Error(wrong)
+	return { sessionId, provider, model, value: value as AutoCompactChoice }
+}
+
+/** What decides where a conversation is summarised, beside the model's window. */
+export interface ContextLimits {
+	/** Whether the conversation summarises on its own. */
+	readonly enabled: boolean
+	/** `compaction.autoCompactPercent`, when set. */
+	readonly percent?: number
+	/** The size in force; absent for the model's own window. */
+	readonly sizeTokens?: number
+	/** What the model may write in one reply, where an engine knows it. */
+	readonly maxOutputTokens?: number
+}
+
+/** The pick the panel offers for the conversation's model. */
+export interface ContextAutoCompactSetting {
+	readonly choice: AutoCompactChoice
+	/** What `auto` summarises against. */
+	readonly autoTokens: number
+	/** The sizes beside `auto`, largest first. */
+	readonly sizes: readonly number[]
+	readonly provider: string
+	readonly model: string
+}
+
+/** The window a conversation is measured against: the model's, or a smaller size in force. */
+export function limitedWindow(modelWindow: number, sizeTokens: number | undefined): number {
+	return sizeTokens === undefined ? modelWindow : Math.min(modelWindow, sizeTokens)
+}
 
 /** How many entries one list on the wire may hold. */
 export const CONTEXT_LIST_LIMIT = 500
@@ -43,6 +111,8 @@ export interface ContextFigures {
 	readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
 	/** A shortening rewrote the history after the last report from the AI service. */
 	readonly sizeOutOfDate?: boolean
+	/** What the provider's own limit holds the summary trigger to, when its service states one. */
+	readonly providerCompactTokens?: number
 	/** Moves each time a turn or a shortening ends: the lists are read again after that. */
 	readonly version: number
 }
@@ -55,6 +125,12 @@ const finite = (value: unknown): value is number =>
 export interface ContextTracker {
 	observe(sessionId: string, event: SessionEvent): void
 	figures(sessionId: string): ContextFigures | undefined
+	/**
+	 * A summary made between replies reports no usage: `tokens` leave the last count, which is
+	 * never taken under `atLeast`, and the size is out of date until the next one. The count stays
+	 * what measured it, so the parts it covers are not added to it a second time.
+	 */
+	shed(sessionId: string, tokens: number, atLeast: number): void
 	forget(sessionId: string): void
 }
 
@@ -78,6 +154,10 @@ export function createContextTracker(): ContextTracker {
 				if (finite(event.contextTokens)) figures.tokens = event.contextTokens
 				if (event.contextMeasuredBy) figures.measuredBy = event.contextMeasuredBy
 				if (event.windowSource) figures.windowSource = event.windowSource
+				// Said with every count of a model whose provider states a limit, so absent means none.
+				if (finite(event.providerCompactTokens))
+					figures.providerCompactTokens = event.providerCompactTokens
+				else delete figures.providerCompactTokens
 				if (event.contextMeasuredBy === 'provider') delete figures.sizeOutOfDate
 			} else if (event.type === 'compaction_completed') {
 				const figures = entry(sessionId)
@@ -100,6 +180,13 @@ export function createContextTracker(): ContextTracker {
 			}
 		},
 		figures: (sessionId) => sessions.get(sessionId),
+		shed(sessionId, tokens, atLeast) {
+			const figures = sessions.get(sessionId)
+			if (figures?.tokens === undefined || !(tokens > 0)) return
+			figures.tokens = Math.max(atLeast, figures.tokens - tokens)
+			figures.sizeOutOfDate = true
+			figures.version += 1
+		},
 		forget: (sessionId) => {
 			sessions.delete(sessionId)
 		},
@@ -133,6 +220,8 @@ export interface ContextReport {
 		readonly enabled: boolean
 		readonly bufferTokens: number
 		readonly thresholdTokens?: number
+		/** Present only where a size may be picked for the conversation's model. */
+		readonly setting?: ContextAutoCompactSetting
 	}
 	readonly categories: readonly ContextReportCategory[]
 	readonly lists?: ContextReportList
@@ -161,16 +250,40 @@ export function buildContextReport(input: {
 	readonly sessionId: string
 	readonly detail: ContextDetail
 	readonly figures: ContextFigures
-	readonly autoCompact: boolean
+	readonly limits: ContextLimits
+	readonly setting?: ContextAutoCompactSetting
+	/** The breakdown of the model's whole window; the limits are applied here. */
 	readonly gathering: ContextGathering
 	readonly stored?: 'record' | 'estimate'
 }): ContextReport {
 	const { breakdown, mcp, deferredBuiltIn, deferredMcp, memory, skillSizes, agentSizes } =
 		input.gathering
 	const { figures } = input
-	const threshold = input.autoCompact
-		? Math.max(0, breakdown.windowTokens - breakdown.bufferTokens)
+	const modelWindow = breakdown.windowTokens
+	const windowTokens = limitedWindow(modelWindow, input.limits.sizeTokens)
+	// What is sent whatever the conversation holds, which the trigger leaves room around.
+	const others = breakdown.categories.reduce(
+		(sum, row) => sum + (row.kind === 'used' && row.id !== 'messages' ? row.tokens : 0),
+		0,
+	)
+	const threshold = input.limits.enabled
+		? summaryThreshold(modelWindow, input.limits, figures.providerCompactTokens, others)
 		: undefined
+	// Off, the breakdown keeps its small reserve for a summary asked for by hand.
+	const bufferTokens =
+		threshold === undefined ? breakdown.bufferTokens : Math.max(0, windowTokens - threshold)
+	// The breakdown held the messages under its own reserve. Where less is in force, they get that
+	// room back, or what is left would read as free while it is full.
+	const clipped = breakdown.categories.find((row) => row.id === 'messages')?.tokens ?? 0
+	const messages = Math.max(
+		clipped,
+		Math.min(
+			breakdown.totalTokens - others,
+			modelWindow - others - Math.min(bufferTokens, breakdown.bufferTokens),
+		),
+	)
+	const free = Math.max(0, windowTokens - others - messages - bufferTokens)
+	const windowSource = windowTokens < modelWindow ? 'config' : figures.windowSource
 	const lists: ContextReportList | undefined =
 		input.detail === 'full'
 			? {
@@ -213,21 +326,32 @@ export function buildContextReport(input: {
 		sessionId: input.sessionId,
 		detail: input.detail,
 		...(figures.measuredBy ? { measuredBy: figures.measuredBy } : {}),
-		windowTokens: breakdown.windowTokens,
-		...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
+		windowTokens,
+		...(windowSource ? { windowSource } : {}),
 		totalTokens: breakdown.totalTokens,
-		percentage: breakdown.percentage,
+		percentage: windowTokens > 0 ? Math.round((breakdown.totalTokens / windowTokens) * 100) : 0,
 		autoCompact: {
-			enabled: input.autoCompact,
-			bufferTokens: breakdown.bufferTokens,
+			enabled: input.limits.enabled,
+			bufferTokens,
 			...(threshold !== undefined ? { thresholdTokens: threshold } : {}),
+			...(input.setting ? { setting: input.setting } : {}),
 		},
-		categories: breakdown.categories.map(({ id, name, tokens, kind }) => ({
-			id,
-			name,
-			tokens: Math.round(tokens),
-			kind,
-		})),
+		categories: breakdown.categories
+			.filter(({ kind }) => kind !== 'buffer' || bufferTokens > 0)
+			.map(({ id, name, tokens, kind }) => ({
+				id,
+				name,
+				tokens: Math.round(
+					kind === 'buffer'
+						? bufferTokens
+						: kind === 'free'
+							? free
+							: id === 'messages'
+								? messages
+								: tokens,
+				),
+				kind,
+			})),
 		...(lists ? { lists } : {}),
 		...(figures.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
 		approximate,

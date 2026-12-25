@@ -632,13 +632,16 @@ it('refreshes stored memory and tasks as user context on a real paused-turn resu
 	expect(system).not.toContain('NEW_STORED_DESCRIPTION')
 	expect(context).toContain('TASK_ON_RESUME')
 	expect(system).not.toContain('TASK_ON_RESUME')
-	expect(context).toContain('CURATED_RESUME_DIRECTIVE')
-	expect(context).toContain('HOME_MEMORY_AFTER_RESUME')
-	expect(context).toContain('PROJECT_MEMORY_AFTER_RESUME')
-	expect(context).not.toContain('HOME_MEMORY_BEFORE_RESUME')
-	expect(context).not.toContain('PROJECT_MEMORY_BEFORE_RESUME')
-	expect(context).toContain('NEW_STORED_DESCRIPTION')
-	expect(context).not.toContain('OLD_STORED_DESCRIPTION')
+	// A continued reply is told what changed as a new one is: in the conversation, after the first copy.
+	const told = memoryReminders(resumed).at(-1) ?? ''
+	expect(memoryReminders(resumed)).toHaveLength(2)
+	expect(told).toContain('CURATED_RESUME_DIRECTIVE')
+	expect(told).toContain('HOME_MEMORY_AFTER_RESUME')
+	expect(told).toContain('PROJECT_MEMORY_AFTER_RESUME')
+	expect(told).not.toContain('HOME_MEMORY_BEFORE_RESUME')
+	expect(told).not.toContain('PROJECT_MEMORY_BEFORE_RESUME')
+	expect(told).toContain('NEW_STORED_DESCRIPTION')
+	expect(told).not.toContain('OLD_STORED_DESCRIPTION')
 })
 
 it('keeps one stored-index snapshot across model steps and refreshes it on the next send', async () => {

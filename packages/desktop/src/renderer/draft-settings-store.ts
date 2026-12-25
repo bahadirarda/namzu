@@ -14,7 +14,8 @@ type OwnerState = {
 	revision: number
 	readEpoch: number
 	reading?: Promise<void>
-	refreshing?: { promise: Promise<void> }
+	/** `left`: its pane moved on, so nobody waits for its answer. */
+	refreshing?: { promise: Promise<void>; left?: boolean }
 	write?: Promise<void>
 	unconfirmed?: DraftSettings
 	error?: string
@@ -49,8 +50,14 @@ export class DraftSettingsStore {
 	private publish(owner: string): void {
 		this.changed(owner, this.snapshot(owner))
 	}
+	/** The owner left the screen: what is being read for it is no longer wanted. */
 	cancelRead(owner: string): void {
 		const state = this.state(owner)
+		if (state.refreshing) state.refreshing.left = true
+		this.supersede(state)
+	}
+	/** A newer choice or read takes over from whatever is on its way. */
+	private supersede(state: OwnerState): void {
 		state.refreshing = undefined
 		this.retireRead(state)
 	}
@@ -95,28 +102,30 @@ export class DraftSettingsStore {
 	reconnected(): void {
 		this.retries.reconnected()
 	}
-	/** Reacquiring a pane reloads main's choices, preserving any unconfirmed local write. */
+	/**
+	 * Reacquiring a pane reloads main's choices, preserving any unconfirmed local write. A reload
+	 * overtaken by a save or a retry follows the newer one; one whose pane moved on ends without a
+	 * word. It fails only when the choices could not be saved or read.
+	 */
 	reload(owner: string): Promise<void> {
 		const state = this.state(owner)
 		if (state.refreshing) return state.refreshing.promise
-		const refresh = { promise: Promise.resolve() }
+		const refresh: NonNullable<OwnerState['refreshing']> = { promise: Promise.resolve() }
 		state.refreshing = refresh
-		const assertCurrent = () => {
-			if (state.refreshing !== refresh)
-				throw new Error('This conversation’s message settings changed while loading. Try again.')
-		}
+		const overtaken = () => state.refreshing !== refresh
+		const follow = () => (refresh.left ? Promise.resolve() : this.reload(owner))
 		refresh.promise = Promise.resolve()
 			.then(async () => {
-				assertCurrent()
+				if (overtaken()) return follow()
 				let write = state.write
 				while (write) {
 					try {
 						await write
 					} catch (error) {
-						assertCurrent()
+						if (overtaken()) return follow()
 						if (state.write === write) throw error
 					}
-					assertCurrent()
+					if (overtaken()) return follow()
 					if (state.write === write) break
 					write = state.write
 				}
@@ -129,7 +138,7 @@ export class DraftSettingsStore {
 					state.known = false
 				}
 				await this.load(owner)
-				assertCurrent()
+				if (overtaken()) return follow()
 				if (!state.known || state.error)
 					throw new Error(state.error ?? 'Saved message settings could not be loaded. Try again.')
 			})
@@ -142,7 +151,7 @@ export class DraftSettingsStore {
 		const state = this.state(owner)
 		const snapshot = structuredClone(value)
 		const revision = ++state.revision
-		this.cancelRead(owner)
+		this.supersede(state)
 		const before = state.value
 		state.value = snapshot
 		state.unconfirmed = snapshot
@@ -203,7 +212,7 @@ export class DraftSettingsStore {
 		// Retry a failed write with the user's actual choice, without replacing it
 		// with older settings from main.
 		if (state.unconfirmed) return this.save(owner, state.unconfirmed)
-		this.cancelRead(owner)
+		this.supersede(state)
 		return this.load(owner)
 	}
 }

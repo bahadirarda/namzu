@@ -113,7 +113,7 @@ describe('an error in the terminal app', () => {
 			}),
 		)
 		expect(text).toBe(
-			'OpenAI did not accept your API key. Check it in /setup, or pick another provider with /model.',
+			'OpenAI did not accept your API key. Run /model, press p, then k to enter a new one.',
 		)
 		expectPlain(text)
 	})
@@ -426,7 +426,8 @@ describe('the quiet stretch while a request is retried', () => {
 		expect(notice.what).toBe('OpenAI is limiting requests.')
 		expect(describeProviderWaitClock(notice, 0)).toBe('Retrying in 20s · attempt 2/10')
 		expect(describeProviderWaitClock(notice, 15_500)).toBe('Retrying in 5s · attempt 2/10')
-		expect(describeProviderWaitClock(notice, 65_000)).toBe('Retrying in 1s · attempt 2/10')
+		// Once the wait is over the next try is under way.
+		expect(describeProviderWaitClock(notice, 65_000)).toBe('Trying again · attempt 2/10')
 	})
 	it('keeps a long wait readable', () => {
 		const notice = describeProviderWait(

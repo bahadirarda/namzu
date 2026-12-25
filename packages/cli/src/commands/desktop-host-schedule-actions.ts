@@ -5,8 +5,9 @@
  * permission floor mean what they mean there. This file only validates the request and answers in a
  * fixed shape.
  *
- * Narrow by construction: every method takes exactly `{ id }`, the id has to be a UUID and has to
- * name a job file that exists, a Pal host refuses, and nothing here starts a scheduler. A job that
+ * Narrow by construction: every method takes exactly `{ id }` (delete also `unconfirmed: true`, which
+ * removes only a task still as it was created), the id has to be a UUID and has to name a job file
+ * that exists, a Pal host refuses, and nothing here starts a scheduler. A job that
  * has not been confirmed (or changed since) cannot be resumed or run from here; the answer says to
  * confirm it on the page first (see `namzu/schedule/confirm`). Deleting a job with a run in progress, a
  * run waiting for an answer or a result still being delivered is refused until that has finished.
@@ -24,11 +25,20 @@ import { confirmJobFromDesktop, confirmationReview } from '../schedule/commands/
 import { pauseJob, performRemove, queueRunNow } from '../schedule/commands/lifecycle.js'
 import { installCommand, uninstallCommand } from '../schedule/commands/service.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
+import { computeProjectDigest } from '../schedule/store/digest.js'
 import { appendHistory } from '../schedule/store/history.js'
-import { confirmationHolds, createJob, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
-import { readState } from '../schedule/store/state.js'
+import {
+	confirmationHolds,
+	createJob,
+	discardNewJob,
+	jobSecurityDigest,
+	readJob,
+} from '../schedule/store/jobs.js'
+import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
+import { movedWatchPin } from '../schedule/watch/connector.js'
 import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
-import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
+import { withoutCommands } from './desktop-host-schedule-words.js'
+import { SCHEDULE_JOB_ID, settingsChanges } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
 
 export interface ScheduleActionAnswer {
@@ -103,33 +113,27 @@ interface ActionDeps {
 	defaultModel?: () => Promise<string | undefined>
 }
 
-/**
- * The lifecycle code words its refusals for a terminal, with the command to run. Desktop never shows a
- * terminal command, so those clauses become what the person does in the app.
- */
-export function withoutCommands(message: string): string {
-	return message
-		.replace(
-			/; confirm it with `namzu schedule confirm [^`]*`/g,
-			'; confirm it on the Scheduled tasks page first',
-		)
-		.replace(
-			/ Run it from a terminal: namzu schedule run .*$/s,
-			' Turn on “Run scheduled tasks in the background” in Settings, then try again.',
-		)
-		.replace(
-			/; pass --model <provider>\/<model> or pick one in namzu first/g,
-			'. Sign in to a model service in Namzu first, then try again',
-		)
-		.replace(/ follow it with `namzu schedule history [^`]*`\./g, ' its runs show on this page.')
-		.replace(/(^|\s)--when:/g, '$1The schedule:')
-		.replace(/(^|\s)--watch:/g, '$1The watch:')
-		.replace(/(^|\s)--model\b/g, '$1the model')
-}
+export { withoutCommands }
 
 /** The preview as a person in Desktop reads it: the one terminal command it names is dropped, its sentence stays. */
-function reviewText(shown: { sections: string[]; warning?: string }): string {
-	return [...shown.sections, ...(shown.warning ? [shown.warning] : [])]
+function reviewText(
+	shown: ReturnType<typeof confirmationReview>,
+	settings: readonly string[],
+): string {
+	return [
+		...(shown.watch
+			? [
+					`The tool server this task watches changed since it was confirmed. Confirming accepts it as it is now: ${shown.watch.serverSummary}.`,
+				]
+			: []),
+		...(settings.length > 0
+			? [
+					`The folder’s Namzu settings changed since you confirmed this task: ${settings.join(', ')}. Confirming accepts them as they are now.`,
+				]
+			: []),
+		...shown.sections,
+		...(shown.warning ? [shown.warning] : []),
+	]
 		.join('\n\n')
 		.replace(/ \(namzu send schedule:[^)]*\)/g, '')
 }
@@ -144,9 +148,24 @@ function jobIdOf(params: unknown): string {
 	return id
 }
 
-function confirmToken(job: NonNullable<ReturnType<typeof readJob>>, review: string): string {
+function confirmToken(
+	job: NonNullable<ReturnType<typeof readJob>>,
+	review: string,
+	watch?: { serverDigest: string },
+): string {
+	// The folder's settings are pinned by confirming, so the token covers them as they were shown.
+	const settings = job.workspace === 'none' ? null : computeProjectDigest(job.folder.canonical)
 	return createHash('sha256')
-		.update(JSON.stringify([job.id, job.revision, jobSecurityDigest(job), review]))
+		.update(
+			JSON.stringify([
+				job.id,
+				job.revision,
+				jobSecurityDigest(job),
+				review,
+				settings,
+				watch?.serverDigest ?? null,
+			]),
+		)
 		.digest('hex')
 }
 
@@ -352,18 +371,26 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				params?: Record<string, unknown>,
 			): Promise<ScheduleConfirmReviewAnswer> => {
 				const { paths, job } = target(params)
-				if (job.state !== 'pending-confirmation' && confirmationHolds(job))
+				const settings = settingsChanges(job)
+				const moved =
+					(job.state === 'active' || job.state === 'paused') && movedWatchPin(job) !== undefined
+				if (
+					job.state !== 'pending-confirmation' &&
+					confirmationHolds(job) &&
+					!settings.length &&
+					!moved
+				)
 					return { v: 1, ok: false, message: `${job.name} is already confirmed.` }
 				try {
 					const shown = confirmationReview(paths, job)
-					const review = reviewText(shown)
+					const review = reviewText(shown, settings)
 					return {
 						v: 1,
 						ok: true,
 						message: '',
 						name: job.name,
 						review,
-						token: confirmToken(job, review),
+						token: confirmToken(job, review, shown.watch),
 					}
 				} catch (error) {
 					if (error instanceof JobRequestError)
@@ -382,14 +409,23 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				)
 				try {
 					const shown = confirmationReview(paths, job)
-					const review = reviewText(shown)
-					if (confirmToken(job, review) !== token)
+					const review = reviewText(shown, settingsChanges(job))
+					if (confirmToken(job, review, shown.watch) !== token)
 						return answer({
 							ok: false,
 							message: `${job.name} changed since you looked at it. Review it again before confirming.`,
 						})
-					const next = confirmJobFromDesktop(paths, job)
-					return answer({ ok: true, message: `Confirmed ${next.name}.`, state: next.state })
+					const next = confirmJobFromDesktop(paths, job, shown.watch)
+					return answer({
+						ok: true,
+						message:
+							next.state === 'expired'
+								? `${next.name} is confirmed. ${TIME_OVER_NOTE}`
+								: next.state === 'paused'
+									? `${next.name} is confirmed. It is still switched off.`
+									: `${next.name} is confirmed.`,
+						state: next.state,
+					})
 				} catch (error) {
 					if (error instanceof JobRequestError) return answer({ ok: false, message: error.message })
 					return answer({
@@ -411,7 +447,26 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				return answer(await queueRunNow(paths, job))
 			},
 			'namzu/schedule/delete': async (params?: Record<string, unknown>) => {
-				const { paths, job } = target(params)
+				const { unconfirmed, ...named } = params ?? {}
+				if (unconfirmed !== undefined && unconfirmed !== true)
+					throw new Error('Invalid schedule request.')
+				const { paths, job } = target(named)
+				// The person cancelled a task they just made. What was confirmed meanwhile, anywhere, stays.
+				if (unconfirmed) {
+					if (!discardNewJob(paths, job.id))
+						return answer({
+							ok: false,
+							message: `${job.name} was confirmed or changed after you made it, so it was kept. Delete it on its page if you do not want it.`,
+						})
+					appendHistory(paths, job.id, {
+						v: 1,
+						kind: 'job',
+						at: new Date().toISOString(),
+						action: 'removed',
+						by: 'operator',
+					})
+					return answer({ ok: true, message: `Removed ${job.name}.` })
+				}
 				let state: ReturnType<typeof readState>
 				try {
 					state = readState(paths, job.id)
@@ -424,7 +479,12 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				if (state.activeRun || state.deliveryPending?.length) {
 					return answer({
 						ok: false,
-						message: `${job.name} has a run in progress, waiting for an answer, or a result still being delivered. Delete it once that has finished.`,
+						message:
+							state.activeRun?.status === 'awaiting-approval'
+								? `${job.name} has a run waiting for you. Answer or stop it on the task’s page, then delete the task.`
+								: state.activeRun
+									? `${job.name} is running. Delete it when the run has finished.`
+									: `${job.name} still has a result to hand to its conversation. Try again in a moment.`,
 					})
 				}
 				return answer(await performRemove(paths, job, state, false))

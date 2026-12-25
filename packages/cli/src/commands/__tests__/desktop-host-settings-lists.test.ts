@@ -126,7 +126,7 @@ it('refuses what the engine refuses, with its words, and odd requests', async ()
 		).rejects.toThrow('The address must start with http or https.')
 		await expect(
 			host['namzu/mcp/save-user-server']({ mode: 'add', name: 'a', command: 'x', env: {} }),
-		).rejects.toThrow('names only the server')
+		).rejects.toThrow('names only the connector')
 		await expect(
 			host['namzu/mcp/save-user-server']({ mode: 'replace', name: 'a', command: 'x' }),
 		).rejects.toThrow('add or to edit')
@@ -134,13 +134,13 @@ it('refuses what the engine refuses, with its words, and odd requests', async ()
 			host['namzu/mcp/save-user-server']({ mode: 'add', name: 'a', command: 'x', args: [1] }),
 		).rejects.toThrow('list of words')
 		await expect(host['namzu/mcp/remove-user-server']({ name: 'a', all: true })).rejects.toThrow(
-			'names only the server',
+			'names only the connector',
 		)
 		await expect(host['namzu/mcp/user-servers']({ name: 5 })).rejects.toThrow(
-			'Invalid tool servers request.',
+			'Invalid connectors request.',
 		)
 		await expect(host['namzu/mcp/user-servers']({ x: 1 })).rejects.toThrow(
-			'Invalid tool servers request.',
+			'Invalid connectors request.',
 		)
 	} finally {
 		await owner.close()

@@ -1,6 +1,6 @@
 /*
  * The Background tasks pane and its rows: flat, no accent fill, the sizes of desktop-ui-sizes.md.
- * Row text is 13/18, captions and counts 12/16, the section heading 13 at weight 500; a row is
+ * Row text is 14/20, captions and counts 12/16, the section heading 13 at weight 500; a row is
  * 28 px, its icon 16 and its Stop button 24.
  */
 .tasks-pane {
@@ -9,8 +9,8 @@
 	overflow-y: auto;
 	padding: 4px 8px 12px;
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .tasks-section {
 	padding-top: 8px;
@@ -41,7 +41,6 @@
 	border: 0;
 	border-radius: var(--control-radius);
 	background: transparent;
-	cursor: pointer;
 }
 .tasks-heading-button:hover {
 	background: var(--accent);

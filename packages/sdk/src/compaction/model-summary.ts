@@ -190,6 +190,9 @@ export function renderTranscript(
 					? quoteLabelLikeLines(framePastedContent(message))
 					: blockText(message, options.toolResultChars)
 			entry = `[${label}]: ${body}`
+			if (message.commandText) {
+				entry += `\n${quoteLabelLikeLines(clip(message.commandText, options.toolResultChars))}`
+			}
 			for (const attachment of message.attachments ?? []) {
 				entry += `\n${quoteLabelLikeLines([...attachmentExcerpt(attachment)].join(''))}`
 			}
@@ -412,6 +415,8 @@ export interface ModelSummaryInput {
 	readonly onUsage?: UsageSink
 	readonly signal?: AbortSignal
 	readonly streamIdleTimeoutMs?: number
+	/** See `TurnConfig.streamIdleCountsServiceEvents`. */
+	readonly streamIdleCountsServiceEvents?: boolean
 	/** What the person asked the summary to keep (`/compact keep the failing tests`). */
 	readonly instructions?: string
 	/**
@@ -465,6 +470,7 @@ export async function requestModelSummary(input: ModelSummaryInput): Promise<str
 	const { config, route } = input
 	const provider = withStreamIdleTimeout(route.provider, {
 		idleTimeoutMs: resolveStreamIdleTimeoutMs(input.streamIdleTimeoutMs),
+		countServiceEvents: input.streamIdleCountsServiceEvents,
 	})
 	const entries = renderTranscript(input.olderMessages, {
 		toolResultChars: config.modelSummaryToolResultChars ?? DEFAULT_MODEL_SUMMARY_TOOL_RESULT_CHARS,

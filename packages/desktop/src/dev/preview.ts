@@ -51,13 +51,23 @@ import {
 	createActivityLive,
 } from './preview-activity.js'
 import { createApprovalPreview } from './preview-approval.js'
-import { sampleWorkingDiff, sampleWorkingTree } from './preview-changes.js'
+import {
+	sampleBranches,
+	sampleIndexChanges,
+	sampleIndexDiff,
+	samplePrReview,
+	sampleProjectBranch,
+	sampleSwitchBranch,
+	sampleWorkingDiff,
+	sampleWorkingTree,
+} from './preview-changes.js'
 import {
 	listSampleDirectory,
 	readSampleFile,
 	resolveSampleLinks,
 	sampleFileIndex,
 } from './preview-files.js'
+import { applyPreviewHome } from './preview-home.js'
 import { planMessages, planSavedTasks, planSteps, planWork } from './preview-plan.js'
 import { createStressStream, stressConversationId, stressMessages } from './preview-stress.js'
 
@@ -276,6 +286,7 @@ if (sampleThread1)
 		},
 		{
 			role: 'user',
+			messageId: 'sample-footer',
 			text: '',
 			status: 'pending',
 			attachments: [
@@ -436,7 +447,7 @@ const drafts = new Map<string, string>()
 const settings = new Map<string, DraftSettings>()
 const selections = new Map<string, ProviderView['selected']>()
 const listeners = new Set<(event: DesktopEvent) => void>()
-// window.namzuPreviewApproval.raise('edit' | 'create' | 'command' | 'none' | 'other' | 'long') shows
+// window.namzuPreviewApproval.raise('edit' | 'create' | 'command' | 'none' | 'other' | 'long' | 'asks') shows
 // a scripted permission card; `answers` lists what the card sent back.
 const approvalPreview = createApprovalPreview((event) => {
 	for (const listener of listeners) listener(event)
@@ -595,6 +606,8 @@ function conversation(id: string): ConversationView {
 function owner(value: string): void {
 	// Pane drafts are keyed `project:<id>:workspace:<window>:<group>`.
 	const id = value.replace(/:workspace:.*$/, '')
+	// The box of a new conversation with no project.
+	if (id === 'project:none') return
 	if (id.startsWith('project:')) project(id.slice('project:'.length))
 	else conversation(id)
 }
@@ -814,18 +827,62 @@ function undoTurnSample(
 		...(copies.length ? { copies } : {}),
 	}
 }
-// /preview?update=ready|downloading|installing|waiting shows the app-update surfaces with no updater;
-// window.namzuPreviewUpdate.set(state) moves them. Restart now enters `installing` and stays there.
+// /preview?update=<name> shows the app-update surfaces with no updater; the names are the keys
+// below. window.namzuPreviewUpdate.set(state) moves them. Restart to update enters `installing` and
+// stays there; `?update=ready&install=slow` never answers, as while main is still preparing.
 const updateStart = new URLSearchParams(location.search).get('update')
-let updateStateValue: UpdateState = (
-	{
-		ready: { status: 'ready', version: '0.2.0' },
-		available: { status: 'available', version: '0.2.0' },
-		downloading: { status: 'downloading', percent: 42, bytesPerSecond: 3_100_000 },
-		installing: { status: 'installing', version: '0.2.0', phase: 'preparing' },
-		waiting: { status: 'ready', version: '0.2.0', waiting: ['turn-running'] },
-	} as Record<string, UpdateState>
-)[updateStart ?? ''] ?? { status: 'idle' }
+const previewVersion = '0.2.0'
+const previewUpdates: Record<string, UpdateState> = {
+	available: { status: 'available', version: previewVersion },
+	held: { status: 'available', version: previewVersion, held: 'metered' },
+	downloading: {
+		status: 'downloading',
+		percent: 42,
+		bytesPerSecond: 3_100_000,
+		version: previewVersion,
+		asked: true,
+	},
+	preparing: {
+		status: 'downloading',
+		percent: 100,
+		bytesPerSecond: 0,
+		version: previewVersion,
+		asked: true,
+	},
+	silent: { status: 'downloading', percent: 42, bytesPerSecond: 3_100_000 },
+	ready: { status: 'ready', version: previewVersion },
+	waiting: { status: 'ready', version: previewVersion, waiting: ['turn-running'] },
+	terminals: { status: 'ready', version: previewVersion, waiting: ['terminal-open'] },
+	unsaved: { status: 'ready', version: previewVersion, waiting: ['unsaved-edits'] },
+	dialog: { status: 'ready', version: previewVersion, waiting: ['dialog-open'] },
+	failed: {
+		status: 'ready',
+		version: previewVersion,
+		error: 'Your current version is unchanged. If it fails again, restart Windows first.',
+	},
+	closable: {
+		status: 'ready',
+		version: previewVersion,
+		error:
+			'Another copy of Namzu is open (process number 4312). Close it and update, or close it yourself and press Try again.',
+		closable: true,
+	},
+	'download-failed': {
+		status: 'error',
+		message: 'The download was damaged. Try again to download it afresh.',
+		step: 'download',
+		asked: true,
+	},
+	'check-failed': {
+		status: 'error',
+		message: 'Couldn’t reach the update server. Check your connection and try again.',
+		step: 'check',
+	},
+	installing: { status: 'installing', version: previewVersion, phase: 'restarting' },
+	'rolled-back': { status: 'idle', rolledBack: previewVersion },
+	disabled: { status: 'disabled' },
+}
+let updateStateValue: UpdateState = previewUpdates[updateStart ?? ''] ?? { status: 'idle' }
 const updateListeners = new Set<(state: UpdateState) => void>()
 const setPreviewUpdate = (state: UpdateState) => {
 	updateStateValue = state
@@ -863,7 +920,17 @@ const setSpeechState = (next: LocalSpeechState) => {
 	return clone(next)
 }
 
+let previewAllowedApps = [
+	{ name: 'Safari', browser: true as const },
+	{ name: 'Notes', look: true as const },
+]
+
 const api: DesktopApi = {
+	computerAllowedApps: async () => previewAllowedApps,
+	removeComputerAllowedApp: async (name) => {
+		previewAllowedApps = previewAllowedApps.filter((app) => app.name !== name)
+		return previewAllowedApps
+	},
 	settings: async () => ({ ...desktopSettingsValue }),
 	setSettings: async (patch, token) => {
 		const next = desktopSettingsPatch(patch)
@@ -1199,11 +1266,13 @@ const api: DesktopApi = {
 	},
 	newConversation: async (id) => {
 		project(id)
+		while (conversations.some((item) => item.id === `sample-thread-${nextConversation}`))
+			nextConversation++
 		const view: ConversationView = {
 			id: `sample-thread-${nextConversation++}`,
 			projectId: id,
 			palId: project(id).palId,
-			title: 'Sample draft',
+			title: 'New conversation',
 			updatedAt: sampleDate,
 		}
 		conversations.unshift(view)
@@ -1272,6 +1341,15 @@ const api: DesktopApi = {
 		if (pinned) view.pinned = true
 		else view.pinned = undefined
 		return announceUpdate(view)
+	},
+	turnRestoreSupport: async () => ({ redo: false, rewind: false, replace: true }),
+	reopenLastMessage: async (id) => {
+		const last = (messages.get(conversation(id).id) ?? [])
+			.filter((message) => message.role === 'user')
+			.at(-1)
+		if (!last) throw new Error('This conversation has no message to put back.')
+		drafts.set(id, last.text)
+		return { text: last.text, attachments: [], replaces: true }
 	},
 	forkConversation: async (id) => {
 		const source = conversation(id)
@@ -1357,6 +1435,38 @@ const api: DesktopApi = {
 		project(projectId)
 		return sampleWorkingDiff(path)
 	},
+	projectIndexChanges: async (projectId, scope) => {
+		project(projectId)
+		return sampleIndexChanges(scope)
+	},
+	projectIndexDiff: async (projectId, scope, path) => {
+		project(projectId)
+		return sampleIndexDiff(scope, path)
+	},
+	projectPr: async (projectId) => {
+		project(projectId)
+		return sampleProjectBranch()
+	},
+	projectPrReview: async (projectId) => {
+		project(projectId)
+		return samplePrReview()
+	},
+	projectReview: async (projectId) => {
+		project(projectId)
+		return { reason: 'This is a design preview. No review is started.' }
+	},
+	projectBranches: async (projectId) => {
+		project(projectId)
+		return sampleBranches()
+	},
+	projectSwitchBranch: async (projectId, request) => {
+		project(projectId)
+		return sampleSwitchBranch(request.branch, request.create)
+	},
+	projectChange: async (projectId) => {
+		project(projectId)
+		return { ok: false, reason: 'The preview changes no file.' }
+	},
 	resolveProjectLinks: async (projectId, refs) => {
 		project(projectId)
 		return resolveSampleLinks(projectId, refs)
@@ -1422,8 +1532,10 @@ const api: DesktopApi = {
 		selections.delete(id)
 		return { selected: engine, locked: started(id), engines: clone(engines) }
 	},
+	homeModels: async (provider) => api.models('', provider),
+	homeModelSettings: async (provider, model) => api.modelSettings('', provider, model),
 	models: async (projectId, provider) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		for (const engine of Object.values(engineProviders))
 			if (engine.provider.id === provider) return { models: clone(engine.models), notice: null }
 		if (!available.some((item) => item.id === provider))
@@ -1505,7 +1617,7 @@ const api: DesktopApi = {
 		}
 	},
 	modelSettings: async (projectId, _provider, model) => {
-		project(projectId)
+		if (projectId) project(projectId)
 		const engine = engineEffort[model]
 		if (engine) return clone(engine)
 		return {
@@ -1584,7 +1696,7 @@ const api: DesktopApi = {
 	removeAttachment: async () => nativeOnly('Changing device files'),
 	moveAttachments: async (from, to) => {
 		owner(from)
-		conversation(to)
+		owner(to)
 		return []
 	},
 	send: async () => {
@@ -1646,6 +1758,10 @@ const api: DesktopApi = {
 	cancel: async () => nativeOnly('Stopping model work'),
 	takeQueued: async () => nativeOnly('Editing real queued work'),
 	removeQueued: async () => nativeOnly('Removing real queued work'),
+	allowPermissionFolder: async (sessionId, requestId) => {
+		approvalPreview.answer(sessionId, requestId, { outcome: 'approve' })
+		return { computer: true, folders: [], start: { kind: 'files' }, limit: 16 }
+	},
 	respondPermission: async (sessionId, requestId, response) => {
 		approvalPreview.answer(sessionId, requestId, response)
 	},
@@ -1672,6 +1788,10 @@ const api: DesktopApi = {
 	skipWorkflowAgent: async () => ({ skipped: false }),
 	updateState: async () => updateStateValue,
 	updateInfo: async () => ({ currentVersion: '0.1.0', lastCheckedAt }),
+	// The real answer is a dialog of the system's own, which a browser has none of.
+	checkForUpdateByHand: async () => {
+		await api.checkForUpdate?.()
+	},
 	checkForUpdate: async () => {
 		setPreviewUpdate({ status: 'checking' })
 		lastCheckedAt = Date.now()
@@ -1686,6 +1806,7 @@ const api: DesktopApi = {
 	},
 	installUpdate: async () => {
 		if (updateStateValue.status !== 'ready') return { ok: false, error: 'No update is ready.' }
+		if (new URLSearchParams(location.search).get('install') === 'slow') await new Promise(() => {})
 		setPreviewUpdate({
 			status: 'installing',
 			version: updateStateValue.version,
@@ -1694,6 +1815,7 @@ const api: DesktopApi = {
 		return { ok: true }
 	},
 	cancelUpdateInstall: async () => {
+		if (updateStateValue.status === 'idle') setPreviewUpdate({ status: 'idle' })
 		if (updateStateValue.status === 'ready')
 			setPreviewUpdate({ status: 'ready', version: updateStateValue.version })
 	},
@@ -1708,6 +1830,17 @@ const api: DesktopApi = {
 	},
 }
 
+applyPreviewHome(api, {
+	projects,
+	pals,
+	conversations,
+	messages,
+	workspace,
+	available,
+	emit: (event) => {
+		for (const listener of listeners) listener(event)
+	},
+})
 window.namzu = api
 const banner = document.createElement('aside')
 banner.setAttribute('role', 'status')

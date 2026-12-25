@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { launchMcpServers } from '../commands/exec-flags.js'
 import { discoverAgentDefinitions } from '../integrations/subagents/definitions.js'
 import { discoverSkills } from '../skills/store.js'
@@ -34,6 +35,7 @@ function setup(files: Files = {}) {
 	if (files.local) writeFileSync(join(cwd, 'namzu.config.local.json'), JSON.stringify(files.local))
 	const managedPath = join(cwd, 'managed.json')
 	if (files.managed) writeFileSync(managedPath, JSON.stringify(files.managed))
+	approveFolder({ home, cwd, env: {}, managedPath })
 	return {
 		home,
 		cwd,

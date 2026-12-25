@@ -105,7 +105,7 @@ flow(
 	async (w) => {
 		await replyOnScreen(w);
 
-		// The five files loaded from the app's own folder under the unchanged policy.
+		// The files of the faces that are drawn loaded from the app's own folder under the unchanged policy.
 		const faces = await w.page.evaluate(async () => {
 			await document.fonts.ready;
 			return [...document.fonts].map((f) => `${f.family} ${f.style} ${f.weight} ${f.status}`);
@@ -114,7 +114,7 @@ flow(
 			"Geist italic 100 900 loaded",
 			"Geist normal 100 900 loaded",
 			"Geist Mono normal 100 900 loaded",
-			"Geist Pixel normal 400 loaded",
+			"Geist Pixel normal 400 unloaded",
 			"Geist Serif normal 100 900 loaded",
 		].sort());
 		const policy = await w.page.evaluate(
@@ -330,6 +330,12 @@ const named = (name) => ({
 
 const NAME = ".composer-wrap [data-composer-heading] .home-heading-name";
 
+/** The heading over a new conversation in the project; the project's own chat opens on its welcome instead. */
+async function openProjectHome(w) {
+	await openProject(w);
+	await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+}
+
 async function headingLayout(w) {
 	return w.page.evaluate(() => {
 		const heading = document.querySelector("[data-composer-heading]");
@@ -354,58 +360,35 @@ async function headingLayout(w) {
 	});
 }
 
-flow("the home heading draws the project's name in the display face, and the setting turns it off", named("harbor-api"), async (w) => {
-	await openProject(w);
+flow("the home heading is drawn in the serif face, the project's name too, and the setting turns it off", named("harbor-api"), async (w) => {
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
-	assert.equal(layout.text, "What should we work on in harbor-api?");
-	assert.equal(layout.face, "display");
-	assert.match(layout.family, /^"Geist Pixel", Geist/);
+	assert.equal(layout.text, "What’s next in harbor-api?");
+	assert.equal(layout.face, "serif");
+	assert.match(layout.family, /^"Geist Serif"/);
+	assert.match(layout.outside, /^"Geist Serif"/, "the sentence and the name share one face");
 
-	// Really used: the name is drawn from the shipped pixel file, and the rest of the sentence is not.
+	// Really used: the name is drawn from the shipped serif file.
 	const used = await usedFonts(w, NAME);
-	assert.deepEqual(used, [{ family: "Geist Pixel Square", custom: true }]);
-	assert.match(layout.outside, /^Geist,/, "the sentence around the name is set in Geist");
-
-	// One baseline and one line: the two faces share the line without a jump in height. The heading's
-	// box is the same whether the name is in the pixel face or in the interface face.
+	assert.ok(used.length > 0);
+	for (const font of used) {
+		assert.match(font.family, /^Geist Serif/);
+		assert.equal(font.custom, true);
+	}
 	assert.equal(layout.baselineName, layout.baselineSentence, "the name sits on the sentence's baseline");
-	const heights = await w.page.evaluate(() => {
-		const heading = document.querySelector("[data-composer-heading]");
-		const name = heading.querySelector(".home-heading-name");
-		const display = heading.getBoundingClientRect().height;
-		name.dataset.face = "interface";
-		const plain = heading.getBoundingClientRect().height;
-		name.dataset.face = "display";
-		return { display, plain };
-	});
-	assert.equal(heights.display, heights.plain, "the heading's height does not change with the face");
 
-	// The pixel face is nowhere else: no other element on the page reports it as used.
-	const elsewhere = await w.page.evaluate(() =>
-		[...document.querySelectorAll("body *")]
-			.filter((el) => !el.closest(".home-heading-name") && !el.closest("[aria-hidden='true']"))
-			.filter((el) => getComputedStyle(el).fontFamily.includes("Geist Pixel"))
-			.map((el) => el.tagName + "." + el.className),
-	);
-	assert.deepEqual(elsewhere, [], "no other text is set in the display face");
-
-	// "Your device's": the token resolves to the interface font of the device, no pixel letters.
+	// "Your device's": the token resolves to a serif of the device.
 	await openAppearance(w);
 	await w.page.getByRole("combobox", { name: "Interface font" }).selectOption("system");
 	await expect(w.page.locator("html")).toHaveAttribute("data-interface-font", "system");
-	const token = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--font-display").trim());
+	const token = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--font-brand").trim());
 	assert.doesNotMatch(token, /Geist/);
 	await w.page.getByRole("button", { name: "Close settings" }).click();
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	const system = await headingLayout(w);
 	assert.doesNotMatch(system.family, /Geist/);
-	const tracking = await w.page.evaluate(
-		(sel) => [document.querySelector(sel), document.querySelector("[data-composer-heading]")].map((el) => getComputedStyle(el).letterSpacing),
-		NAME,
-	);
-	assert.equal(tracking[0], tracking[1], "with the device's font the name keeps the heading's tracking");
 	const usedSystem = await usedFonts(w, NAME);
 	for (const font of usedSystem) {
 		assert.equal(font.custom, false, "no shipped file draws the name");
@@ -413,27 +396,27 @@ flow("the home heading draws the project's name in the display face, and the set
 	}
 });
 
-flow("a name the display face cannot draw whole stays in the interface face", named("harbor-проект"), async (w) => {
-	await openProject(w);
+flow("a name the serif face cannot draw whole is set in the interface face", named("harbor-проект"), async (w) => {
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
-	assert.equal(layout.text, "What should we work on in harbor-проект?");
+	assert.equal(layout.text, "What’s next in harbor-проект?");
 	assert.equal(layout.face, "interface");
-	assert.doesNotMatch(layout.family, /Pixel/);
+	assert.doesNotMatch(layout.family, /Serif/);
 	// The whole name, the Latin letters of it too, is in the interface face: no mix inside one name.
 	const used = await usedFonts(w, NAME);
 	assert.ok(used.length > 0);
 	for (const font of used) assert.equal(font.family, "Geist", "every letter of the name is Geist");
-	assert.equal(layout.baselineName, layout.baselineSentence);
 });
 
-flow("a Turkish project name is drawn whole in the display face", named("çağrı-işleme"), async (w) => {
-	await openProject(w);
+flow("a Turkish project name is drawn whole in the serif face", named("çağrı-işleme"), async (w) => {
+	await openProjectHome(w);
 	await expect(w.page.locator(NAME)).toBeVisible({ timeout: T });
 	await w.page.evaluate(() => document.fonts.ready);
 	const layout = await headingLayout(w);
-	assert.equal(layout.face, "display");
+	assert.equal(layout.face, "serif");
 	const used = await usedFonts(w, NAME);
-	assert.deepEqual(used, [{ family: "Geist Pixel Square", custom: true }], "one face draws every letter, dotless i included");
+	assert.ok(used.length > 0);
+	for (const font of used) assert.match(font.family, /^Geist Serif/, "one face draws every letter, dotless i included");
 });

@@ -37,6 +37,7 @@ const ROWS: {
 		bad: 'full',
 	},
 	{ key: 'motion', id: 'motion', fallback: 'system', other: 'reduce', bad: 'none' },
+	{ key: 'homeScene', id: 'home-scene', fallback: 'observatory', other: 'off', bad: 'aurora' },
 	{ key: 'autoDismissPopups', id: 'auto-dismiss-popups', fallback: true, other: false, bad: 'no' },
 	{
 		key: 'virtualizeConversations',
@@ -148,6 +149,7 @@ describe('the order of the Appearance rows', () => {
 		).map((entry) => entry.id)
 		expect(shown).toEqual([
 			'theme',
+			'home-scene',
 			'interface-font',
 			'response-font',
 			'transcript-text-size',

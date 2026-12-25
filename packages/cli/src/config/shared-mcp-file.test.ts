@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { approveProjectMcpServers } from '../integrations/mcp/project-approval.js'
 import {
 	McpServerFileError,
@@ -27,6 +28,8 @@ function approveAll(home: string, cwd: string): void {
 		}),
 	)
 	approveProjectMcpServers(resolveNamzuHome({ home, env: {} }), cwd, servers)
+	// The folder's own config files have their own yes.
+	approveFolder({ home, cwd, env: {} })
 }
 
 function folder(files: Record<string, string>): { home: string; cwd: string } {

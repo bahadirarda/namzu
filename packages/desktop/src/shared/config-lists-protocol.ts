@@ -69,11 +69,15 @@ export interface UserMcpServerView {
 	/** In the list, only how many arguments and the origin of an address; the entry is read whole to edit. */
 	argCount?: number
 	origin?: string
+	/** The person turned it off; only in the list. */
+	off?: boolean
 }
 
 export interface UserMcpServersView {
 	file: string
 	servers: UserMcpServerView[]
+	/** The engine can turn a server off and on again. */
+	switchSupported?: boolean
 }
 
 export function readUserMcpServersView(value: unknown): UserMcpServersView {
@@ -103,6 +107,7 @@ export function readUserMcpServersView(value: unknown): UserMcpServersView {
 				...(kind === 'address' && short(row.origin, 2000)
 					? { origin: short(row.origin, 2000) }
 					: {}),
+				...(row.off === true ? { off: true } : {}),
 			})
 		}
 	return { file: typeof answer?.file === 'string' ? answer.file : '', servers }
@@ -126,10 +131,10 @@ export type UserMcpServerResult =
 /** Reads a change from the window; main never trusts the shape it was sent. */
 export function readUserMcpServerChange(raw: unknown): UserMcpServerChange {
 	const row = record(raw)
-	const bad = new Error('Choose what the tool server runs or reaches.')
+	const bad = new Error('Choose what the connector runs or reaches.')
 	if (!row || (row.mode !== 'add' && row.mode !== 'edit')) throw bad
 	const name = short(row.name, 64)
-	if (!name) throw new Error('Name the tool server.')
+	if (!name) throw new Error('Name the connector.')
 	if (row.command !== undefined && typeof row.command !== 'string') throw bad
 	if (row.url !== undefined && typeof row.url !== 'string') throw bad
 	if (typeof row.command === 'string' && row.command.length > 2000) throw bad

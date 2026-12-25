@@ -588,8 +588,8 @@ export function protocolFor(
 }
 
 /**
- * Go's route table currently disagrees with the wires the service's own
- * client uses for these model ids. Keep the published pair validation above, then
+ * Go's route table currently disagrees with the wires the gateway
+ * takes for these model ids. Keep the published pair validation above, then
  * pin only the documented old wire to the gateway wire. If the page changes
  * its route again, stop so the exception can be reviewed instead of guessing.
  */
@@ -609,7 +609,7 @@ export function pinnedProtocolForGo(id: string): ZenProtocol | undefined {
 /**
  * The row's routed protocol, or its refusal — the Go pinning decides the same
  * way `routeFor` does, then names the gateway wire for the ids the
- * published page and the service's own client disagree on.
+ * published page and the gateway disagree on.
  */
 function pinnedRouteFor(
 	row: ZenRouteRow,
@@ -664,7 +664,7 @@ export interface DerivedZenModel {
 /**
  * What a model is carried with while models.dev states nothing about it: small
  * enough to be safe on any routed model, and flagged `limitsVerified: false` so
- * a host can say so. Tool use is true because the service's own client calls tools
+ * a host can say so. Tool use is true because the service takes tool calls
  * on every model the page routes.
  */
 const CONSERVATIVE_LIMITS = Object.freeze({

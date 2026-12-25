@@ -7,6 +7,7 @@ import type {
 	WindowMenuEntry,
 	WindowMenuModel,
 } from '../shared/protocol.js'
+import { type UpdateState, updateMenuEntry } from '../shared/update-protocol.js'
 import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
@@ -35,7 +36,7 @@ const GROUPS: readonly { id: MenuGroup; label: string }[] = [
 	{ id: 'window', label: 'Window' },
 ]
 const POPUP =
-	'window-titlebar-popup dropdown-glass min-w-52 rounded-lg p-1 text-sm text-popover-foreground shadow-[var(--shadow-popover)] outline-none'
+	'window-titlebar-popup dropdown-glass min-w-52 rounded-lg p-1 text-base text-popover-foreground shadow-[var(--shadow-popover)] outline-none'
 
 /**
  * The header's left cluster: the menu button (where the platform has no menu bar), the sidebar toggle,
@@ -49,10 +50,12 @@ export function WindowTitlebar({
 	canGoForward,
 	onToggleSidebar,
 	sidebarExpanded,
+	waitingUnseen = false,
 	onOpenProject,
 	onCreateProject,
 	onNewConversation,
 	newConversationDisabled = false,
+	update,
 	onError,
 }: {
 	appearance: 'light' | 'dark' | 'system'
@@ -62,18 +65,24 @@ export function WindowTitlebar({
 	canGoForward: boolean
 	onToggleSidebar: () => void
 	sidebarExpanded: boolean
+	/** A conversation in the hidden sidebar is waiting for the person. */
+	waitingUnseen?: boolean
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	newConversationDisabled?: boolean
+	/** The app's update, for the menu's one row about it. */
+	update?: MenuUpdate
 	onError: (message: string) => void
 }) {
 	const shortcuts = useCommandShortcuts()
-	const sidebarKeys = commandHint(
-		'toggle-sidebar',
-		typeof navigator !== 'undefined' && /Mac/.test(navigator.platform),
-		shortcuts,
-	)
+	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+	const sidebarKeys = commandHint('toggle-sidebar', mac, shortcuts)
+	const backKeys = commandHint('history-back', mac, shortcuts)
+	const forwardKeys = commandHint('history-forward', mac, shortcuts)
+	const sidebarLabel = waitingUnseen
+		? 'Toggle sidebar, a conversation is waiting for you'
+		: 'Toggle sidebar'
 	const [chrome, setChrome] = useState<WindowChrome>(() => ({
 		platform: guessChromePlatform(typeof navigator === 'undefined' ? '' : navigator.platform),
 		height: 36,
@@ -127,6 +136,7 @@ export function WindowTitlebar({
 						onCreateProject={onCreateProject}
 						onNewConversation={onNewConversation}
 						newConversationDisabled={newConversationDisabled}
+						update={update}
 						onError={onError}
 					/>
 				)}
@@ -134,20 +144,21 @@ export function WindowTitlebar({
 					variant="ghost-muted"
 					size="icon-sm"
 					className="window-titlebar-button"
-					aria-label="Toggle sidebar"
-					title={sidebarKeys ? `Toggle sidebar · ${sidebarKeys}` : 'Toggle sidebar'}
+					aria-label={sidebarLabel}
+					title={sidebarKeys ? `${sidebarLabel} · ${sidebarKeys}` : sidebarLabel}
 					aria-controls="namzu-sidebar"
 					aria-expanded={sidebarExpanded}
 					onClick={onToggleSidebar}
 				>
 					<PanelLeftIcon aria-hidden="true" />
+					{waitingUnseen && <span className="window-titlebar-waiting" aria-hidden="true" />}
 				</Button>
 				<Button
 					variant="ghost-muted"
 					size="icon-sm"
 					className="window-titlebar-button"
 					aria-label="Go back"
-					title="Go back"
+					title={backKeys ? `Go back (${backKeys})` : 'Go back'}
 					disabled={!canGoBack}
 					onClick={onBack}
 				>
@@ -158,7 +169,7 @@ export function WindowTitlebar({
 					size="icon-sm"
 					className="window-titlebar-button"
 					aria-label="Go forward"
-					title="Go forward"
+					title={forwardKeys ? `Go forward (${forwardKeys})` : 'Go forward'}
 					disabled={!canGoForward}
 					onClick={onForward}
 				>
@@ -212,6 +223,13 @@ function Row({
 	)
 }
 
+export interface MenuUpdate {
+	state: UpdateState
+	onCheckByHand?: () => void
+	onDownload?: () => void
+	onRestart?: () => void
+}
+
 /**
  * One menu with File, Edit, View and Window as rows, each opening its commands beside it. File is the
  * app's own; the other three are the application menu's items as the main process holds them, so a
@@ -223,6 +241,7 @@ function ApplicationMenu({
 	onCreateProject,
 	onNewConversation,
 	newConversationDisabled,
+	update,
 	onError,
 }: {
 	mac: boolean
@@ -230,8 +249,18 @@ function ApplicationMenu({
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	newConversationDisabled: boolean
+	update?: MenuUpdate
 	onError: (message: string) => void
 }) {
+	const updateRow = update ? updateMenuEntry(update.state) : undefined
+	const updateRun =
+		updateRow?.action === 'check'
+			? update?.onCheckByHand
+			: updateRow?.action === 'download'
+				? update?.onDownload
+				: updateRow?.action === 'restart'
+					? update?.onRestart
+					: undefined
 	const [open, setOpen] = useState(false)
 	const [model, setModel] = useState<WindowMenuModel>({ edit: [], view: [], window: [] })
 	const button = useRef<HTMLButtonElement>(null)
@@ -404,6 +433,19 @@ function ApplicationMenu({
 								</Menu.SubmenuRoot>
 							)
 						})}
+						{updateRow && (
+							<>
+								<Menu.Separator className="window-titlebar-separator" />
+								<Menu.Item
+									className="window-titlebar-item"
+									data-menu-update=""
+									disabled={!updateRun}
+									onClick={() => updateRun && run(updateRun)}
+								>
+									<span>{updateRow.label}</span>
+								</Menu.Item>
+							</>
+						)}
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>

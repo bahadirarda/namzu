@@ -73,7 +73,7 @@
 }
 .subagent-pane-dot[data-running],
 .subagent-chip-dot {
-	background: var(--primary, currentColor);
+	background: var(--running, currentColor);
 }
 .subagent-pane-body {
 	flex: 1;
@@ -100,10 +100,6 @@
 .subagent-pane-model span {
 	margin-inline-end: 0.5rem;
 	font-weight: 500;
-}
-.subagent-pane-queued-mark {
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
 }
 .subagent-pane-footer {
 	margin: 0.25rem 0 0.5rem;
@@ -151,42 +147,114 @@
 	border-radius: var(--radius-pill);
 	background: var(--background);
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 
-/* A thread open in the main area of a project fills the column the chat leaves; the chat stays mounted and hidden. */
-.chat-stage[data-thread-open] {
-	display: none;
-}
-.project-thread-main {
-	display: flex;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	flex-direction: column;
-}
-.project-thread-main .subagent-pane {
-	flex: 1;
-}
 .subagent-pane-back {
 	gap: 0.25rem;
 	padding-inline-start: 0.25rem;
 }
-.subagent-pane-task-label {
-	margin: 0 0 0.25rem;
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
+.subagent-pane-brief {
+	margin-block-end: 0.75rem;
 }
-.subagent-pane-brief-toggle {
-	margin: 0 0 0.75rem;
+.subagent-pane-brief-trigger {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	max-width: 100%;
 	padding: 0;
 	border: 0;
 	background: none;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	text-decoration: underline;
+	font-size: var(--text-small);
+	text-align: start;
+}
+.subagent-pane-brief-trigger:hover,
+.subagent-pane-brief-trigger[data-panel-open] {
+	color: var(--foreground);
+}
+.subagent-pane-brief-trigger:focus-visible {
+	background-color: var(--focus-tint);
+}
+/* The brief is someone else's words, quoted: an edge marks it off from the thread's own work. */
+.subagent-pane-brief-text {
+	margin-block-start: 0.5rem;
+	padding-inline-start: 0.75rem;
+	border-inline-start: 2px solid var(--border);
+	color: var(--muted-foreground);
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .subagent-pane-brief .disclosure-chevron {
+		transition: none;
+	}
+}
+/* What a thread's panel says about where it stands, above the box or in its place. */
+.subagent-pane-note {
+	margin: 0 0.75rem 0.75rem;
+}
+.subagent-pane-note p,
+.compact-composer .subagent-pane-status {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.subagent-pane-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+/* A thread that worked in a copy of the folder: the branch, the files and how to bring them in. */
+.thread-copies {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	margin: 0 0 0.75rem;
+}
+.thread-copy {
+	padding: 0.5rem 0.625rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	font-size: var(--text-small);
+}
+/* A row the person opens is drawn at the app's text size. */
+.thread-copy summary {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	cursor: pointer;
 }
-.subagent-pane-brief-toggle:hover {
-	color: var(--foreground);
+.thread-copy summary > * {
+	margin-inline-end: 0.5rem;
+}
+.thread-copy-title {
+	font-weight: 500;
+}
+.thread-copy-count,
+.thread-copy-path,
+.thread-copy-change {
+	color: var(--muted-foreground);
+}
+.thread-copy p {
+	margin: 0.375rem 0 0;
+}
+.thread-copy-files {
+	max-height: 14rem;
+	overflow-y: auto;
+	margin: 0.375rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+.thread-copy-files li {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
+}
+.thread-copy-files .thread-copy-change {
+	flex: none;
+	font-size: var(--text-caption);
+}
+.thread-copy-command {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
 }

@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, desktopRoot, dispose, expect, launch, openProject, picture, pictureDir } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, desktopRoot, dispose, expect, launch, openProject, picture, pictureDir } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_PROJECT_SCHEDULES_SHOTS, "e2e-pictures/project-schedules");
@@ -73,7 +73,7 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 		// A second project with nothing scheduled in it.
 		const empty = join(w.root, "quiet-project");
 		mkdirSync(join(empty, ".git"), { recursive: true });
-		await addExistingFolder(w, empty);
+		await addFolderFromSearch(w, empty);
 		await expect(page.locator("[data-project-group]").filter({ hasText: "quiet-project" })).toHaveCount(1, { timeout: T });
 		const ids = await page.evaluate(async () => Object.fromEntries((await window.namzu.projects()).map((p) => [p.name, p.id])));
 		const firstName = Object.keys(ids).find((n) => n !== "quiet-project");
@@ -81,10 +81,16 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 		const dialog = page.getByRole("dialog", { name: "Project settings" });
 		const nav = dialog.getByRole("navigation", { name: "Project settings sections" });
 		const openSchedules = async (project) => {
-			// Open the project, then its gear in the header row.
-			await page.getByRole("button", { name: `Open ${project}`, exact: true }).click();
-			await expect(page.locator("[data-project-settings-button]")).toBeVisible({ timeout: T });
-			await page.locator("[data-project-settings-button]").click();
+			// Open the project, then its settings from its menu in the sidebar.
+			const row = page.getByRole("button", { name: `Open ${project}`, exact: true });
+			// The card of the project pointed at or focused before would lie over the rows below it: move off
+			// and dismiss it.
+			await page.mouse.move(800, 400);
+			await page.keyboard.press("Escape");
+			await expect(page.locator('[data-slot="project-hover-card"]')).toHaveCount(0);
+			await row.click();
+			await row.click({ button: "right" });
+			await page.getByRole("menuitem", { name: "Project settings" }).click();
 			await expect(dialog).toBeVisible({ timeout: T });
 			await nav.getByRole("button", { name: "Schedules" }).click();
 		};

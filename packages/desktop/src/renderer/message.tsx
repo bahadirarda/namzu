@@ -1,14 +1,18 @@
+import { WrapText } from 'lucide-react'
 import {
 	type ComponentProps,
 	type ComponentPropsWithoutRef,
 	Fragment,
 	type HTMLAttributes,
 	type ReactNode,
+	type Ref,
 	createContext,
+	isValidElement,
 	memo,
 	useContext,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 } from 'react'
 import Markdown, { type Components, defaultUrlTransform } from 'react-markdown'
@@ -28,13 +32,18 @@ import { codeRef, keepsLocalLinkTarget, linkRef } from './file-panel/project-ref
 import { cn } from './lib/utils.js'
 import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
-import { markdownBlockSources } from './markdown-blocks.js'
+import { markdownBlocks } from './markdown-blocks.js'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
+import { MarkdownTable } from './markdown-table.js'
+import { blockFade, rehypeRunFade } from './reply-fade.js'
 import { isDataImage } from './reply-image.js'
+import type { Run } from './reply-pace.js'
 import { ReplyImage } from './reply-picture.js'
-import { useThrottledText } from './throttled-text.js'
+import { useReplyText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
+import { Button } from './ui/button.js'
 import './message-footer.css'
+import { TurnHeadingContext } from './turn-heading.js'
 import {
 	PreviewCard,
 	PreviewCardCreateHandle,
@@ -42,6 +51,7 @@ import {
 	PreviewCardTrigger,
 } from './ui/preview-card.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useStateKey } from './view-state.js'
 
 function externalWebUrl(value: string | undefined): string | undefined {
 	if (!value || value.length > 8192) return undefined
@@ -72,10 +82,12 @@ const LinkPreviewContext = createContext<LinkPreviewHandle | null>(null)
 function plainText(children: ReactNode): string {
 	if (typeof children === 'string' || typeof children === 'number') return String(children)
 	if (Array.isArray(children)) return children.map(plainText).join('')
+	// The words of a link may stand in the spans of a run that is still fading.
+	if (isValidElement<{ children?: ReactNode }>(children)) return plainText(children.props.children)
 	return ''
 }
 
-function MessageLink({ children, href }: { children?: ReactNode; href?: string }) {
+export function MessageLink({ children, href }: { children?: ReactNode; href?: string }) {
 	const [failed, setFailed] = useState(false)
 	const handle = useContext(LinkPreviewContext)
 	const refs = useContext(ResolvedRefsContext)
@@ -137,6 +149,10 @@ const CodeBlockContext = createContext(false)
 /** Whether the code blocks of this part of a reply are settled, so they may be coloured. */
 const SettledBlockContext = createContext(false)
 
+/** One choice for every code block, kept across restarts: long lines wrap unless the person turned that
+    off, and then they scroll sideways. */
+const CODE_WRAP_KEY = 'namzu.code-wrap'
+
 function MarkdownPre({
 	node,
 	children,
@@ -146,13 +162,45 @@ function MarkdownPre({
 	const settled = useContext(SettledBlockContext)
 	// Coloured spans spell the same text as the plain code, so copying and selecting are unchanged.
 	const coloured = useHighlightedCode(code?.text, code?.language ?? '', settled && !!code)
+	const [saved, setSaved] = useStateKey(CODE_WRAP_KEY)
+	const wrap = saved !== 'false'
+	const actions = code && (
+		<span className="chat-markdown-codeblock-actions">
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<Button
+							size="icon-xs"
+							variant="ghost-muted"
+							className="size-6"
+							aria-label="Wrap long lines"
+							aria-pressed={wrap}
+							onClick={() => setSaved(wrap ? 'false' : null)}
+						/>
+					}
+				>
+					<WrapText aria-hidden="true" />
+				</TooltipTrigger>
+				<TooltipPopup>{wrap ? 'Stop wrapping lines' : 'Wrap long lines'}</TooltipPopup>
+			</Tooltip>
+			<CopyButton text={code.text} label="Copy code" />
+		</span>
+	)
 	return (
-		<div className="chat-markdown-codeblock" data-highlighted={coloured ? 'true' : undefined}>
-			{code && (
+		<div
+			className="chat-markdown-codeblock"
+			data-highlighted={coloured ? 'true' : undefined}
+			data-wrap={wrap || undefined}
+		>
+			{/* A block that names its language has a row for the name; one that does not has its buttons over
+			    the top end of the code. */}
+			{code?.language ? (
 				<div className="chat-markdown-codeblock-header">
-					<span className="chat-markdown-codeblock-language">{code.language || 'Code'}</span>
-					<CopyButton text={code.text} label="Copy code" />
+					<span className="chat-markdown-codeblock-language">{code.language}</span>
+					{actions}
 				</div>
+			) : (
+				actions
 			)}
 			<CodeBlockContext.Provider value={true}>
 				<pre {...props}>
@@ -184,6 +232,31 @@ function MarkdownCode({
 		)
 	const url = !block && text && /^https?:\/\/\S+$/.test(text) ? externalWebUrl(text) : undefined
 	return <code {...props}>{url ? <MessageLink href={url}>{text}</MessageLink> : children}</code>
+}
+
+/** One run of new characters. Its place in the fade is fixed when it is first drawn. */
+function FadingRun({ at, children }: { at: number; children?: ReactNode }) {
+	// A run drawn again (its block re-made) goes on from where it was instead of starting over.
+	const [delay] = useState(() => Math.min(0, at - Date.now()))
+	return (
+		<span className="reply-run" data-run-at={at} style={{ animationDelay: `${delay}ms` }}>
+			{children}
+		</span>
+	)
+}
+
+function MarkdownSpan({
+	node: _node,
+	children,
+	'data-run-at': at,
+	...props
+}: ComponentPropsWithoutRef<'span'> & { node?: unknown; 'data-run-at'?: number }) {
+	if (at === undefined) return <span {...props}>{children}</span>
+	return (
+		<FadingRun key={at} at={Number(at)}>
+			{children}
+		</FadingRun>
+	)
 }
 
 /** A known clock only; source stays explicit in its full-date tooltip. */
@@ -306,11 +379,17 @@ export function MessageFooter({
 	focusable?: boolean
 	direction?: MessageTimeRole
 }) {
+	const heading = useContext(TurnHeadingContext)
 	if (!knownMessageTime(time) && !children) return null
 	// A reply's time closes its row, after the buttons; the person's own time leads, before them.
 	const clock = <MessageTime time={time} focusable={focusable} direction={direction} relative />
 	return (
-		<div className="message-footer" data-footer-side={direction === 'sent' ? 'end' : 'start'}>
+		<div
+			className="message-footer"
+			data-footer-side={direction === 'sent' ? 'end' : 'start'}
+			role={heading ? 'group' : undefined}
+			aria-labelledby={heading}
+		>
 			{direction === 'sent' && clock}
 			{children}
 			{direction !== 'sent' && clock}
@@ -350,22 +429,41 @@ export interface DocumentOptions {
 export const MarkdownContent = memo(function MarkdownContent({
 	text,
 	settled = false,
+	writing = false,
+	done = false,
 	document,
-	afterBlock,
+	literalHtml,
 }: {
 	text: string
 	settled?: boolean
+	/** The reply is being written here: it is drawn in paced runs that fade in. */
+	writing?: boolean
+	/** The model has finished the message being written. */
+	done?: boolean
 	document?: DocumentOptions
-	afterBlock?: ReadonlyMap<number, ReactNode>
+	/** Show markup written in the text instead of leaving it out. */
+	literalHtml?: boolean
 }) {
 	const [handle] = useState(() => PreviewCardCreateHandle<LinkPreviewPayload>())
-	// A reply that is still streaming is shown at most every 50 ms; a settled one at once.
-	const shown = useThrottledText(text, !settled && !document)
+	const body = useRef<HTMLDivElement>(null)
+	const { text: shown, runs } = useReplyText(text, {
+		live: !settled && !document,
+		writing: writing && !settled && !document,
+		done,
+		node: body,
+	})
 	const refs = useResolvedRefs(shown, settled && !document)
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
-				<MarkdownBody text={shown} document={document} settled={settled} afterBlock={afterBlock} />
+				<MarkdownBody
+					ref={body}
+					runs={runs}
+					text={shown}
+					document={document}
+					settled={settled}
+					literalHtml={literalHtml}
+				/>
 			</ResolvedRefsContext.Provider>
 			<LinkPreviews handle={handle} />
 		</LinkPreviewContext.Provider>
@@ -401,19 +499,11 @@ function LinkPreviews({ handle }: { handle: LinkPreviewHandle }) {
 const markdownComponents: Components = {
 	// Remote media stays inert; web links require the owned main bridge.
 	a: ({ node: _node, href, children }) => <MessageLink href={href}>{children}</MessageLink>,
+	span: MarkdownSpan,
 	pre: MarkdownPre,
 	code: MarkdownCode,
 	img: ({ alt, src }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
-	table: ({ children }) => (
-		<section
-			className="table-scroll"
-			aria-label="Table"
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: A horizontal table region needs keyboard focus for scrolling.
-			tabIndex={0}
-		>
-			<table>{children}</table>
-		</section>
-	),
+	table: ({ node, children }) => <MarkdownTable node={node}>{children}</MarkdownTable>,
 }
 
 function documentComponents(document: DocumentOptions): Components {
@@ -435,27 +525,120 @@ function localLinkTransform(url: string, key?: string, node?: { tagName?: string
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Markdown>['remarkPlugins']>
 
+interface MarkupNode {
+	type: string
+	value?: string
+	children?: MarkupNode[]
+}
+
+/** Markup written in a text stays as its characters, where a reply would leave it out. */
+function remarkLiteralHtml() {
+	return (tree: unknown): void => {
+		const remaining = [tree as MarkupNode]
+		for (let node = remaining.pop(); node; node = remaining.pop()) {
+			// Markup that is a block of its own keeps its lines as code; in a sentence it stays words.
+			const flow = ['root', 'blockquote', 'listItem'].includes(node.type)
+			for (const child of node.children ?? []) {
+				if (child.type === 'html') child.type = flow ? 'code' : 'text'
+				else remaining.push(child)
+			}
+		}
+	}
+}
+
+interface ElementNode {
+	type: string
+	tagName?: string
+	value?: string
+	properties?: Record<string, unknown>
+	children?: ElementNode[]
+}
+
+/** The blocks of the scripts written right to left, Hebrew to Arabic's presentation forms. */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+
+function holdsRightToLeft(node: ElementNode): boolean {
+	if (node.type === 'text') return RIGHT_TO_LEFT.test(node.value ?? '')
+	return !!node.children?.some(holdsRightToLeft)
+}
+
+/**
+ * A list, a quote or a later item of a list takes the direction of its own first letter, so its
+ * markers and its bar stand on the side it is read from. What begins a list or a quote is what
+ * gives that one its direction, so it takes none of its own. Code inside one stays left to right
+ * and does not decide a direction. Paragraphs, headings and cells are handled by the style sheet.
+ */
+function rehypeDirection() {
+	return (tree: unknown): void => {
+		const remaining = [{ node: tree as ElementNode, directed: false }]
+		for (let next = remaining.pop(); next; next = remaining.pop()) {
+			// Whether something stands before the child in what holds it.
+			let begun = false
+			for (const child of next.node.children ?? []) {
+				if (child.type !== 'element') {
+					begun ||= child.type === 'text' && child.value?.trim() !== ''
+					continue
+				}
+				const name = child.tagName ?? ''
+				const takes = ['ul', 'ol', 'blockquote'].includes(name)
+					? !next.directed || begun
+					: name === 'li' && next.directed && begun
+				begun = true
+				// A top-level paragraph or heading written with right-to-left letters takes its direction too, so
+				// the space a reply leaves before and after its prose stands on the sides it is read from.
+				const prose =
+					next.node.type === 'root' && /^(p|h[1-6])$/.test(name) && holdsRightToLeft(child)
+				if (takes || prose) child.properties = { ...child.properties, dir: 'auto' }
+				else if (next.directed && (name === 'pre' || name === 'code'))
+					child.properties = { ...child.properties, dir: 'ltr' }
+				// A table takes its direction where it is drawn.
+				remaining.push({ node: child, directed: next.directed || takes || name === 'table' })
+			}
+		}
+	}
+}
+
+type RehypePlugins = NonNullable<ComponentProps<typeof Markdown>['rehypePlugins']>
+
+const directionPlugins: RehypePlugins = [rehypeDirection]
+
 const MarkdownBlock = memo(function MarkdownBlock({
 	text,
 	document,
 	settled,
-}: { text: string; document?: DocumentOptions; settled: boolean }) {
+	literalHtml,
+	fade,
+}: {
+	text: string
+	document?: DocumentOptions
+	settled: boolean
+	literalHtml?: boolean
+	/** The runs of this block still fading (`blockFade`). */
+	fade?: string
+}) {
 	const plugins = useMemo(
 		(): RemarkPlugins => [
 			remarkGfm,
 			...(document ? [remarkFrontmatter] : []),
+			...(literalHtml ? [remarkLiteralHtml] : []),
 			[remarkCodeCopy, { source: text }],
 		],
-		[text, document],
+		[text, document, literalHtml],
 	)
 	const components = useMemo(
 		() => (document ? documentComponents(document) : markdownComponents),
 		[document],
 	)
+	const rehype = useMemo(
+		(): RehypePlugins =>
+			fade ? [...directionPlugins, [rehypeRunFade, { fade }]] : directionPlugins,
+		[fade],
+	)
 	return (
 		<SettledBlockContext.Provider value={settled}>
 			<Markdown
 				remarkPlugins={plugins}
+				rehypePlugins={rehype}
 				skipHtml
 				components={components}
 				urlTransform={localLinkTransform}
@@ -472,45 +655,51 @@ const MarkdownBlock = memo(function MarkdownBlock({
  * relative links belong to the file, not to a block.
  */
 export const MarkdownBody = memo(function MarkdownBody({
+	ref,
+	runs,
 	text,
 	document,
 	split = true,
 	settled = false,
-	afterBlock,
+	literalHtml,
 }: {
+	ref?: Ref<HTMLDivElement>
+	/** The runs of `text` still fading in. */
+	runs?: readonly Run[]
 	text: string
+	literalHtml?: boolean
 	document?: DocumentOptions
 	split?: boolean
 	settled?: boolean
-	/** Content that follows a block of the reply, by the block's position (a file chip after its paragraph). */
-	afterBlock?: ReadonlyMap<number, ReactNode>
 }) {
 	const blocks = useMemo(
-		() => (document || !split ? [text] : markdownBlockSources(text)),
+		() => (document || !split ? [{ source: text, start: 0 }] : markdownBlocks(text)),
 		[text, document, split],
 	)
 	return (
 		<div
+			ref={ref}
 			className={cn(
 				'message-text chat-markdown w-full min-w-0 type-reading text-foreground [overflow-wrap:anywhere] [word-break:break-word]',
 				document && 'document-markdown',
 			)}
 		>
-			{blocks.map((block, index) => (
+			{blocks.map(({ source: block, start }, index) => (
 				<Fragment
 					// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
 					key={index}
 				>
 					<MarkdownBlock
 						text={block}
+						fade={runs && blockFade(runs, start, block.length)}
 						document={document}
+						literalHtml={literalHtml}
 						// Only the tail of a streaming reply can still change; a finished reply, a document and every
 						// block before the tail are settled, so their code is coloured once.
 						// A block without a fence has nothing to colour, so its prop never changes and its parsed
 						// tree is kept when it stops being the tail.
 						settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
 					/>
-					{afterBlock?.get(index)}
 				</Fragment>
 			))}
 		</div>
@@ -523,11 +712,17 @@ export function MessageContent({
 	text,
 	markdown,
 	settled,
-	afterBlock,
+	writing,
+	done,
+	literalHtml,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
-	/** Content after a block of the reply's text, by the block's position. */
-	afterBlock?: ReadonlyMap<number, ReactNode>
+	/** The reply is being written here. */
+	writing?: boolean
+	/** The model has finished the message being written. */
+	done?: boolean
+	/** Show markup written in markdown text instead of leaving it out. */
+	literalHtml?: boolean
 	text?: string
 	markdown?: boolean
 	/** The reply has finished streaming, so its file references may be looked up. */
@@ -543,7 +738,13 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent text={text} settled={settled} afterBlock={afterBlock} />
+				<MarkdownContent
+					text={text}
+					settled={settled}
+					writing={writing}
+					done={done}
+					literalHtml={literalHtml}
+				/>
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}

@@ -1267,7 +1267,10 @@ impl Backend for WinBackend {
         match request {
             Request::Windows(r) => {
                 responder.ok(ReplyBody::Windows(WindowsReply {
-                    windows: enumerate::windows(r.include_owned.unwrap_or(false)),
+                    windows: enumerate::windows(
+                        r.include_owned.unwrap_or(false),
+                        r.surfaces.unwrap_or(false),
+                    ),
                 }));
             }
             Request::Displays => {

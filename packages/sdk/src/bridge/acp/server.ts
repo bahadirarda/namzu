@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute } from 'node:path'
 
 import {
@@ -27,6 +28,7 @@ import type {
 	AcpSessionPromptParams,
 	AcpSessionPromptResult,
 	AcpSessionUpdate,
+	AcpStopDetail,
 	AcpTaskUpdate,
 } from '../../types/acp/index.js'
 import type { MCPJsonRpcMessage, MCPTransport } from '../../types/connector/mcp.js'
@@ -41,6 +43,7 @@ import type {
 	AcpPermissionOutcome,
 	AcpPermissionRequest,
 } from './permission.js'
+import { stopDetailOfError, stopDetailOfEvent } from './stop-detail.js'
 import { toAcpTaskUpdate } from './tasks.js'
 import { toAcpSessionUpdate, toAcpStopReason } from './update.js'
 
@@ -91,6 +94,10 @@ export interface AcpAgentGateway {
 		readonly options?: AcpSessionPromptParams['options']
 		/** Pasted stretches of `prompt`, already checked: in range, in order, apart. */
 		readonly pasted?: AcpSessionPromptParams['pasted']
+		/** The typed command line `prompt` starts with, when the person ran one; already checked. */
+		readonly command?: string
+		/** The last message this prompt replaces, already checked for shape. */
+		readonly replaces?: AcpSessionPromptParams['replaces']
 		readonly cwd: string
 		readonly onEvent: (event: SessionEvent) => void
 		readonly signal: AbortSignal
@@ -113,6 +120,8 @@ export interface AcpAgentGateway {
 		readonly history: readonly unknown[]
 	}): Promise<{
 		readonly stopReason?: string
+		/** Stopped before the turn started, so nothing of the prompt was recorded. */
+		readonly notSent?: true
 		/**
 		 * The exact conversation to use for the next prompt, after the turn has
 		 * settled. Omit it when the gateway does not own durable history.
@@ -149,6 +158,15 @@ export interface AcpServerOptions {
 	readonly supportsPromptOptions?: boolean
 	/** The gateway frames `pasted` ranges of a prompt itself; announced as `promptPasted`. */
 	readonly supportsPromptPasted?: boolean
+	/** The gateway runs the command a prompt's `command` names; announced as `promptCommands`. */
+	readonly supportsPromptCommands?: boolean
+	/**
+	 * The agent cannot read the client's own files, so a client sends their contents instead of a
+	 * path; announced as `noHostFiles`.
+	 */
+	readonly noHostFiles?: boolean
+	/** The gateway replaces the message `replaces` names; announced as `promptReplaces`. */
+	readonly supportsPromptReplaces?: boolean
 	/**
 	 * Which of the newer review modes, `bypass` and `classify`, the gateway
 	 * applies when a prompt asks for one in its options. Omitted, a prompt that
@@ -199,6 +217,8 @@ interface Session {
 	controller: AbortController
 	/** One live prompt per protocol session. Other sessions remain independent. */
 	promptInFlight: boolean
+	/** Which `session/cancel` of this connection was the last to name this session. */
+	cancelledAt?: number
 	/**
 	 * Whether the human said "approve all" for THIS session.
 	 *
@@ -237,9 +257,10 @@ class AcpError extends Error {
  * A stable machine code a host may attach to a failure it throws (`data: { code }` on the error).
  * It goes out as the JSON-RPC error's `data`, so a client can pick its own wording by code and
  * keep the sentence as the fallback. `data.notSent` says the failed prompt never reached its
- * conversation. Anything else on the error is not sent.
+ * conversation. `data.stopDetail` is the bridge's own, the classification of a failed reply.
+ * Anything else on the error is not sent.
  */
-function stableErrorData(err: unknown): { code?: string; notSent?: true } | undefined {
+function stableErrorData(err: unknown): ErrorData | undefined {
 	if (!err || typeof err !== 'object') return undefined
 	const data = (err as { data?: unknown }).data
 	if (!data || typeof data !== 'object') return undefined
@@ -247,8 +268,19 @@ function stableErrorData(err: unknown): { code?: string; notSent?: true } | unde
 	const code = typeof raw === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(raw) ? raw : undefined
 	// `notSent`: the prompt failed before its turn started, so the session holds no record of it.
 	const notSent = (data as { notSent?: unknown }).notSent === true
-	if (code === undefined && !notSent) return undefined
-	return { ...(code === undefined ? {} : { code }), ...(notSent ? { notSent: true as const } : {}) }
+	const stopDetail = (data as ErrorData).stopDetail
+	if (code === undefined && !notSent && !stopDetail) return undefined
+	return {
+		...(code === undefined ? {} : { code }),
+		...(notSent ? { notSent: true as const } : {}),
+		...(stopDetail ? { stopDetail } : {}),
+	}
+}
+
+interface ErrorData {
+	code?: string
+	notSent?: true
+	stopDetail?: AcpStopDetail
 }
 
 export class ACPServer {
@@ -258,6 +290,10 @@ export class ACPServer {
 	private readonly reservedSessionIds = new Map<string, symbol>()
 	private initialized = false
 	private stopped = false
+	/** How many `session/cancel` requests have arrived. */
+	private cancels = 0
+	/** For a host extension request: how many had arrived when it did. */
+	private readonly askedAt = new AsyncLocalStorage<number>()
 	private clientCapabilities: readonly string[] = []
 
 	/**
@@ -363,6 +399,29 @@ export class ACPServer {
 		if (!/^namzu\/[a-z][a-z0-9_/-]*$/.test(method))
 			return Promise.reject(new Error(`Invalid ACP client request name: ${method}`))
 		return this.request<T>(method, params, signal)
+	}
+
+	/**
+	 * Put a tool batch in front of the person of an open session outside any prompt: work that
+	 * outlives the turn that started it, such as a background teammate, asks here. The end or the
+	 * cancellation of a prompt neither closes the question nor keeps it from being asked; it is
+	 * taken back only by `request.signal`, and rejects when the connection closes first.
+	 *
+	 * An "approve all" the session already holds answers it. An `approve_all` given to this question
+	 * is returned as it was said and is NOT kept for the session: what it covers is the caller's to
+	 * decide.
+	 */
+	async askSessionPermission(request: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
+		if (this.stopped) throw new Error('The ACP server is stopped.')
+		const session = this.requireSession(request.sessionId)
+		// No prompt's signal stands behind this question, so a withdrawal is always told to the client.
+		return this.askPermission(
+			request.sessionId,
+			session,
+			request,
+			new AbortController().signal,
+			false,
+		)
 	}
 
 	async start(): Promise<void> {
@@ -482,7 +541,7 @@ export class ACPServer {
 				? (params: Record<string, unknown>) => {
 						this.requireInitialized()
 						this.requirePermissionCapability()
-						return extension(params)
+						return this.askedAt.run(this.cancels, () => extension(params))
 					}
 				: undefined)
 		if (!handler) {
@@ -517,7 +576,7 @@ export class ACPServer {
 		id: MCPJsonRpcMessage['id'],
 		code: number,
 		message: string,
-		data?: { code?: string; notSent?: true },
+		data?: ErrorData,
 	): Promise<void> {
 		// A notification (no id) that failed has nowhere to send an error, so
 		// it is logged instead of dropped silently — on stderr, where it does
@@ -585,6 +644,9 @@ export class ACPServer {
 			...(this.options.supportsPromptAttachments ? { promptAttachments: true } : {}),
 			...(this.options.supportsPromptOptions ? { promptOptions: true } : {}),
 			...(this.options.supportsPromptPasted ? { promptPasted: true } : {}),
+			...(this.options.supportsPromptCommands ? { promptCommands: true } : {}),
+			...(this.options.noHostFiles ? { noHostFiles: true } : {}),
+			...(this.options.supportsPromptReplaces ? { promptReplaces: true } : {}),
 			...(this.options.supportsPromptOptions && this.options.promptPermissionModes !== undefined
 				? { promptPermissionModes: [...this.options.promptPermissionModes] }
 				: {}),
@@ -769,11 +831,18 @@ export class ACPServer {
 		const attachments = this.readPromptAttachments(params.attachments)
 		const options = this.readPromptOptions(params.options)
 		const pasted = this.readPromptPasted(params.pasted, params.prompt)
+		const command = this.readPromptCommand(params.command, params.prompt)
+		const replaces = this.readPromptReplaces(params.replaces)
 		if (attachments.length && this.options.supportsPromptAttachments !== true)
 			throw new AcpError(
 				ACP_ERROR_CODES.INVALID_REQUEST,
 				'This agent does not accept prompt attachments.',
 			)
+		// A host request may look things up before it starts its turn. A cancel that arrived meanwhile
+		// found no turn to stop, and stops this one.
+		const asked = this.askedAt.getStore()
+		if (asked !== undefined && (session.cancelledAt ?? 0) > asked)
+			return { stopReason: 'cancelled', reason: 'cancelled' }
 		if (session.promptInFlight) {
 			throw new AcpError(
 				ACP_ERROR_CODES.INVALID_REQUEST,
@@ -788,15 +857,20 @@ export class ACPServer {
 		session.controller = controller
 		let updates = Promise.resolve()
 		let terminalReason: string | undefined
+		let terminalDetail: ReturnType<typeof stopDetailOfEvent>
+		let retries = 0
 		let updateFailure: Error | undefined
 
 		try {
-			const outcome = await run({
+			// Outside the request's record: what the turn itself starts later is not held to it.
+			const outcome = await this.askedAt.exit(run, {
 				sessionId: params.sessionId,
 				prompt: params.prompt,
 				...(attachments.length ? { attachments } : {}),
 				...(options ? { options } : {}),
 				...(pasted ? { pasted } : {}),
+				...(command ? { command } : {}),
+				...(replaces ? { replaces } : {}),
 				cwd: session.cwd,
 				signal: controller.signal,
 				onEvent: (event) => {
@@ -807,7 +881,11 @@ export class ACPServer {
 							: null
 					const update = toAcpSessionUpdate(event, this.options.presenter)
 					if (!update && !taskUpdate) return
-					if (update?.kind === 'turn_ended') terminalReason = update.reason
+					if (event.type === 'provider_retry') retries += 1
+					if (update?.kind === 'turn_ended') {
+						terminalReason = update.reason
+						terminalDetail = stopDetailOfEvent(event)
+					}
 					// A transport can complete writes asynchronously. Preserve admission
 					// order and finish every update before the prompt response settles.
 					updates = updates
@@ -846,9 +924,17 @@ export class ACPServer {
 			const reason = controller.signal.aborted
 				? 'cancelled'
 				: (terminalReason ?? outcome.stopReason)
+			const stopReason = toAcpStopReason(reason)
+			// A gateway that reported an error with no terminal event has no classification.
+			const detail =
+				stopReason === 'error' || reason === 'paused'
+					? (terminalDetail ?? (stopReason === 'error' ? { code: 'unknown' } : undefined))
+					: undefined
 			return {
-				stopReason: toAcpStopReason(reason),
+				stopReason,
 				...(reason === undefined ? {} : { reason }),
+				...(detail ? { stopDetail: { ...detail, retries } } : {}),
+				...(outcome.notSent ? { notSent: true as const } : {}),
 			}
 		} catch (error) {
 			await updates
@@ -863,6 +949,16 @@ export class ACPServer {
 					`Session "${params.sessionId}" already has an active turn (${error.activeTurnId}, ${error.state}). Wait for it to settle, or resume or abandon it, before sending another prompt.`,
 				)
 			}
+			const detail = terminalDetail ?? stopDetailOfError(error)
+			if (detail && error instanceof Error) {
+				const data = (error as { data?: unknown }).data
+				Object.assign(error, {
+					data: {
+						...(data && typeof data === 'object' ? data : {}),
+						stopDetail: { ...detail, retries },
+					},
+				})
+			}
 			throw error
 		} finally {
 			try {
@@ -874,7 +970,17 @@ export class ACPServer {
 	}
 
 	private onSessionCancel(params: AcpSessionCancelParams): null {
-		this.requireSession(params.sessionId).controller.abort()
+		const session = this.requireSession(params.sessionId)
+		session.cancelledAt = ++this.cancels
+		session.controller.abort(
+			// The reason an abort carries by default, marked: everything that reads
+			// it sees the same cancellation, and only a running command differs.
+			params.keepCommands === true
+				? Object.assign(new DOMException('The reply was stopped.', 'AbortError'), {
+						keepCommands: true,
+					})
+				: undefined,
+		)
 		// `null` rather than `{}`: a JSON-RPC result has to be present, and an
 		// empty object invites a client to look for a field.
 		return null
@@ -889,6 +995,8 @@ export class ACPServer {
 		session: Session,
 		request: AcpPermissionRequest,
 		signal: AbortSignal,
+		/** Whether an `approve_all` answers every later question of the session. */
+		latches = true,
 	): Promise<AcpPermissionOutcome> {
 		signal.throwIfAborted()
 		// Closed by the turn stopping or by the question itself being withdrawn.
@@ -917,12 +1025,12 @@ export class ACPServer {
 
 		switch (answer?.outcome) {
 			case 'approve':
-				return { kind: 'approve' }
+				return { kind: 'approve', ...(answer.screenOnce === true ? { screenOnce: true } : {}) }
 			case 'approve_all':
 				// To a request that must be asked, an approve_all is one yes: the
 				// latch stays as it was, and the kernel is told a plain approve.
 				if (mustAsk) return { kind: 'approve' }
-				session.approveAll = true
+				if (latches) session.approveAll = true
 				return { kind: 'approve_all' }
 			case 'reject': {
 				// Only a client that says so is reporting a person's No: older clients
@@ -963,6 +1071,37 @@ export class ACPServer {
 			writeTextFile: async (path, content) => {
 				await this.request(ACP_CLIENT_REQUESTS.FS_WRITE, { path, content })
 			},
+		}
+	}
+
+	private readPromptCommand(value: unknown, prompt: string): string | undefined {
+		if (value === undefined) return undefined
+		if (this.options.supportsPromptCommands !== true)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent does not run commands.')
+		if (typeof value !== 'string' || !value.startsWith('/') || !prompt.startsWith(value))
+			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid command line.')
+		return value
+	}
+
+	private readPromptReplaces(value: unknown): AcpSessionPromptParams['replaces'] {
+		if (value === undefined) return undefined
+		if (this.options.supportsPromptReplaces !== true)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent cannot replace a message.')
+		const replaces = value as { ordinal?: unknown; messageId?: unknown; content?: unknown } | null
+		if (
+			!replaces ||
+			typeof replaces !== 'object' ||
+			!Number.isSafeInteger(replaces.ordinal) ||
+			(replaces.ordinal as number) < 0 ||
+			typeof replaces.content !== 'string' ||
+			(replaces.messageId !== undefined &&
+				(typeof replaces.messageId !== 'string' || !replaces.messageId))
+		)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid message to replace.')
+		return {
+			ordinal: replaces.ordinal as number,
+			content: replaces.content,
+			...(replaces.messageId === undefined ? {} : { messageId: replaces.messageId as string }),
 		}
 	}
 

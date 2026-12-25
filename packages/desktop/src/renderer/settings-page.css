@@ -14,6 +14,11 @@
 	box-sizing: border-box;
 	animation: plugins-arrive 180ms var(--motion-ease) both;
 }
+.settings-section {
+	--settings-group-before: 22px;
+	--settings-group-after: 6px;
+	--settings-row-padding: 9px;
+}
 .settings-page-header {
 	min-height: 58px;
 	display: flex;
@@ -37,8 +42,7 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-/* A group heading: 15/22 at weight 600, 32 above and 10 under. The first one has the title block's own
-   space above it, so it adds none. */
+/* The first group already has space above it from the title block. */
 .settings-section-title,
 .settings-subtitle {
 	margin: var(--settings-group-before) 0 var(--settings-group-after);
@@ -94,6 +98,14 @@
 	border-top: 1px solid var(--settings-card-divider);
 	box-shadow: none;
 }
+/* Sections use open rows; cards remain available to independent settings surfaces. */
+.settings-section .settings-card {
+	border-color: transparent;
+	background: transparent;
+}
+.settings-section .settings-card .settings-row {
+	padding-inline: 0;
+}
 .settings-card > :first-child,
 .settings-card > :first-child.settings-row {
 	border-top: 0;
@@ -141,10 +153,44 @@
 	padding-inline-start: 20px;
 }
 .settings-row-copy {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.settings-row-copy:has(> p:not([hidden])) {
+	padding-block: var(--settings-row-copy-pad);
+}
+.settings-row-title {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	min-width: 0;
 }
-.settings-row-copy:has(p) {
-	padding-block: var(--settings-row-copy-pad);
+.settings-row-help {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--muted-foreground);
+}
+.settings-row-help svg {
+	width: 14px;
+	height: 14px;
+}
+.settings-row-help:hover,
+.settings-row-help[aria-expanded="true"] {
+	background: var(--sidebar-row-hover);
+	color: var(--foreground);
+}
+.settings-row-help:focus-visible {
+	background-color: var(--focus-tint);
+	color: var(--foreground);
 }
 .settings-row-copy h3 {
 	margin: 0;
@@ -210,6 +256,9 @@
 	flex: none;
 	display: flex;
 	align-items: center;
+	justify-content: flex-end;
+	min-width: 0;
+	max-width: 100%;
 	min-height: var(--settings-control-height);
 }
 /* Buttons and selects in a row are one height with one corner. */
@@ -244,7 +293,6 @@
 	border-radius: var(--radius-pill);
 	background: transparent;
 	box-shadow: inset 0 0 0 1px var(--settings-off-edge);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), box-shadow 150ms var(--motion-ease);
 }
 .settings-switch::after {
@@ -292,7 +340,6 @@
 	padding: 8px 10px;
 	border: 1px solid transparent;
 	border-radius: var(--radius-control);
-	cursor: pointer;
 }
 .settings-choice:hover {
 	background: var(--sidebar-row-hover);
@@ -311,7 +358,6 @@
 	border-radius: 50%;
 	background: transparent;
 	box-shadow: inset 0 0 0 1px var(--settings-off-edge);
-	cursor: pointer;
 }
 .settings-choice input[type="checkbox"] {
 	border-radius: var(--radius-code);
@@ -338,8 +384,8 @@
 }
 .settings-choice-label {
 	display: block;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .settings-choice-hint {
 	display: block;
@@ -388,8 +434,8 @@
 	min-width: 0;
 }
 .settings-project-name {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -473,6 +519,9 @@
 /* The two voice cards on the Speech page follow the page's group and row rules. A card is a two-column
    grid: the heading, the help text and every row span both columns, except that a download row's copy sits
    at the left and the button that follows it at the right, on one line. */
+.settings-speech-microphone {
+	margin-bottom: var(--settings-group-before);
+}
 .settings-speech .local-speech-settings {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
@@ -597,7 +646,6 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .settings-results li button:hover {
 	background: var(--sidebar-row-hover);
@@ -691,6 +739,7 @@
 .settings-dialog-body {
 	flex: 1;
 	min-height: 0;
+	min-width: 0;
 	display: flex;
 }
 .settings-dialog-nav {
@@ -701,6 +750,20 @@
 	overflow: hidden;
 	background: var(--sidebar);
 	box-shadow: inset -1px 0 0 var(--sidebar-border);
+	display: flex;
+	flex-direction: column;
+}
+.settings-dialog-nav > .settings-sidebar-content {
+	flex: 1;
+	min-height: 0;
+}
+/* A waiting restart, under the sections. */
+.settings-update-foot {
+	flex: none;
+	padding-top: 8px;
+}
+.settings-update-foot-button {
+	display: none;
 }
 .settings-dialog .settings-page {
 	margin-top: 0;
@@ -708,8 +771,7 @@
 .settings-dialog .settings-page-content {
 	width: calc(100% - 2 * var(--settings-nav-pad));
 	max-width: var(--settings-column-width);
-	margin-inline: auto 0;
-	margin-inline-start: var(--settings-nav-pad);
+	margin-inline: auto;
 	padding-top: var(--settings-nav-pad);
 }
 /* The left column: search on top, then the groups of sections, the current one filled. It scrolls
@@ -722,8 +784,6 @@
 	box-sizing: border-box;
 	overflow-x: hidden;
 	overflow-y: auto;
-	/* A thin thumb shows, like the content column's, that the list goes on. */
-	scrollbar-width: thin;
 }
 /* The search sits in the middle of the title bar, centred on the dialog (not between the title and the
    X): up to 400 px, shrinking to 180 px as the dialog narrows, always clear of the title and the X. */
@@ -816,10 +876,9 @@
 	border-radius: var(--settings-nav-row-radius);
 	background: transparent;
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: start;
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .settings-sidebar-navigation button:hover,
@@ -835,8 +894,22 @@
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
-/* A narrower dialog gives the label the wider share, and a very narrow column stacks the control
-   under it, start-aligned. */
+/* Fit all 15 destinations on a short laptop display. The sidebar still scrolls
+   independently when larger text or a shorter window requires it. */
+@media (max-height: 740px) {
+	.settings-sidebar-navigation {
+		padding-top: 0;
+		padding-bottom: 8px;
+	}
+	.settings-sidebar-navigation button {
+		height: 30px;
+	}
+	.settings-nav-group + .settings-nav-group {
+		margin-top: 7px;
+		padding-top: 7px;
+	}
+}
+/* The right column can wrap in very narrow dialogs. */
 @container settings-dialog (max-width: 760px) {
 	/* The control keeps the width it needs (a three-way choice, a font menu and its button); the label
 	   takes the rest and never less than 180 px. */
@@ -859,6 +932,17 @@
 		flex: 0 1 220px;
 		min-width: 80px;
 	}
+	/* Font labels are short enough to keep the menu and its button on the right. */
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice) {
+		gap: 12px;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice) > .settings-row-copy {
+		min-width: 126px;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice)
+		> .settings-row-control {
+		max-width: calc(100% - 138px);
+	}
 }
 @container settings-dialog (max-width: 560px) {
 	.settings-card .settings-row {
@@ -867,6 +951,9 @@
 	}
 }
 @container settings-dialog (max-width: 640px) {
+	.settings-row:not([data-stacked]) > .settings-row-copy {
+		min-width: 0;
+	}
 	/* A lone switch or button stays beside its label: stacking it only adds a line. One :not() list,
 	   so the conditions are not read as descendants of each other. */
 	.settings-row:not(
@@ -883,6 +970,11 @@
 			:has(> .settings-row-control > :is(.settings-switch, button):only-child),
 			:has(> .settings-row-control > .settings-config-control .settings-switch)
 		)
+		> .settings-row-control {
+		max-width: 100%;
+		justify-content: flex-end;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice)
 		> .settings-row-control {
 		max-width: 100%;
 	}
@@ -918,6 +1010,17 @@
 @container settings-dialog (max-width: 520px) {
 	.settings-dialog-nav {
 		width: var(--settings-nav-icon-width);
+	}
+	.settings-update-foot {
+		display: flex;
+		justify-content: center;
+		padding-bottom: 8px;
+	}
+	.settings-update-foot > .update-notice {
+		display: none;
+	}
+	.settings-update-foot-button {
+		display: inline-flex;
 	}
 	.settings-sidebar-content {
 		padding-inline: 6px;
@@ -1042,6 +1145,11 @@ input.settings-config-number {
 }
 .settings-config-wide {
 	width: min(320px, 100%);
+}
+/* Reserve the reset slot and gap so a wide field stays on the same line. */
+.settings-config-control[data-inline] .settings-config-wide {
+	width: min(320px, calc(100% - 28px));
+	min-width: 0;
 }
 .settings-config-area {
 	padding: 6px 8px;
@@ -1238,11 +1346,6 @@ input.settings-config-number {
 	min-width: 0;
 	gap: 2px;
 }
-/* The state sits beside the actions at the line's end, so it lines up from one server to the next. */
-.mcp-server > .settings-badge {
-	flex: none;
-	align-self: center;
-}
 .mcp-server-name {
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
@@ -1284,6 +1387,25 @@ input.settings-config-number {
 	gap: 12px;
 	width: 100%;
 	min-width: 0;
+}
+.mcp-connector,
+.mcp-connector-actions {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+	min-width: 0;
+}
+.mcp-connector > .customize-info {
+	width: 100%;
+}
+.mcp-connector dd .mcp-server-reason {
+	display: block;
+}
+.mcp-connector-actions output {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
 }
 .hooks-view {
 	display: flex;
@@ -1367,6 +1489,13 @@ input.settings-config-number {
 .hook-why {
 	color: var(--foreground);
 }
+.hook-answer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	margin-top: 4px;
+}
 .hook-problem {
 	margin: 0;
 	font-size: var(--text-caption);
@@ -1405,6 +1534,12 @@ input.settings-config-number {
 	gap: 4px;
 	font-size: var(--text-small);
 }
+.mcp-form-header {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
 
 /* Two to four short choices as one control: a faint track with the chosen item lifted onto its own
    surface (a fill and a faint shadow, never a border). The radio is the choice; it covers its item,
@@ -1437,7 +1572,6 @@ input.settings-config-number {
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-	cursor: pointer;
 	white-space: nowrap;
 }
 .settings-segment span,
@@ -1471,7 +1605,6 @@ input.settings-config-number {
 	height: 100%;
 	margin: 0;
 	opacity: 0;
-	cursor: pointer;
 }
 .settings-segment svg {
 	width: 14px;
@@ -1508,7 +1641,6 @@ select.settings-config-input {
 	color: var(--foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .settings-font-note {
 	font-size: var(--text-small);
@@ -1525,7 +1657,16 @@ select.settings-config-input {
 .settings-row[data-below] {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
 	gap: 12px 24px;
+}
+@container settings-dialog (max-width: 640px) {
+	.settings-row[data-below] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.settings-row[data-below] > .settings-row-control {
+		justify-content: flex-start;
+	}
 }
 .settings-row-below {
 	grid-column: 1 / -1;
@@ -1576,7 +1717,6 @@ select.settings-config-input {
 	min-width: 150px;
 	height: var(--settings-control-height);
 	text-align: left;
-	cursor: pointer;
 	font-variant-numeric: tabular-nums;
 }
 .settings-shortcut-box[data-recording] {
@@ -1665,7 +1805,6 @@ select.settings-config-input {
 	font: inherit;
 	text-align: left;
 	overflow-wrap: anywhere;
-	cursor: pointer;
 }
 .memory-find-hit:hover,
 .memory-find-hit:focus-visible {
@@ -1704,14 +1843,13 @@ select.settings-config-input {
 	border: 0;
 	color: inherit;
 	font: inherit;
-	cursor: pointer;
 }
 .memory-item:hover,
 .memory-item:focus-visible {
 	background: var(--accent);
 }
 .memory-item-title {
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	font-weight: var(--weight-strong);
 }
 .memory-item-meta,
@@ -1736,7 +1874,7 @@ select.settings-config-input {
 	margin-bottom: 0;
 }
 .settings-privacy-list {
-	margin: 0;
+	margin: 10px 0 0;
 	padding-left: 20px;
 	list-style: disc;
 	color: var(--foreground);
@@ -1780,16 +1918,6 @@ select.settings-config-input {
 	display: block;
 }
 
-/* An update is waiting: a dot at the end of the section's name in the left column. */
-.settings-nav-dot {
-	margin-inline-start: auto;
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	background: var(--primary, #d97757);
-	flex: none;
-}
-
 .settings-advanced {
 	padding: 0 0 16px;
 }
@@ -1797,7 +1925,11 @@ select.settings-config-input {
 	cursor: pointer;
 	font-size: 13px;
 }
-.settings-advanced p {
+.settings-advanced summary > h2 {
+	display: inline-block;
+	margin-inline-end: 8px;
+}
+.settings-advanced > p {
 	margin: 8px 0;
 	font-size: 13px;
 	opacity: 0.8;

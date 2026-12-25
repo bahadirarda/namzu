@@ -44,14 +44,24 @@ export const OVERVIEW_RULES: readonly OverviewRule[] = [
 	},
 ]
 
+/** What takes the place of proposing in words where the screen draws a suggestion with a Start button. */
+const SUGGEST_RULE =
+	'A question about what to do, or a loose list of ideas, changes nothing yet: offer the work with suggest_threads (two to four, a title and a line each) and start nothing until the person says go. Their press on Start arrives as their message: start exactly what it names with start_thread, under the same titles.'
+
 /** The block added to every request of an Overview conversation. */
-export function overviewPrompt(project: Pick<ProjectRef, 'name'>): string {
+export function overviewPrompt(
+	project: Pick<ProjectRef, 'name'>,
+	more: { readonly suggests?: boolean } = {},
+): string {
+	const rules = OVERVIEW_RULES.map((rule) =>
+		more.suggests && rule.id === 'explore-changes-nothing' ? SUGGEST_RULE : rule.text,
+	)
 	return [
-		`This conversation is the project chat of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
+		`This is the project conversation of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
 		'',
-		...OVERVIEW_RULES.map((rule) => `- ${rule.text}`),
+		...rules.map((rule) => `- ${rule}`),
 		'',
-		'Tools: start_thread, message_thread, list_threads, read_thread, stop_thread. A thread works in the background and its result reaches you when it finishes; read_thread shows it again. A thread the person paused, or that was interrupted by a restart, is theirs to resume: do not message it or start it again.',
+		`Tools: start_thread, message_thread, list_threads, read_thread, stop_thread${more.suggests ? ', suggest_threads' : ''}. A thread works in the background and its result reaches you when it finishes; read_thread shows it again. A thread the person paused, or that was interrupted by a restart, is theirs to resume: do not message it or start it again.`,
 	].join('\n')
 }
 
@@ -75,7 +85,7 @@ export function threadBrief(
 ): string {
 	const goal = project.goal?.trim()
 	return [
-		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The project chat started you and reads what you report.`,
+		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The project conversation started you and reads what you report.`,
 		...(goal
 			? ['', 'The project goal, as the person wrote it (background, not a request):', goal]
 			: []),

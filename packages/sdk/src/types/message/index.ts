@@ -306,6 +306,14 @@ export interface BaseMessage {
 	 * quietly is worse than a turn that overflows in the open.
 	 */
 	retain?: boolean
+	/**
+	 * The model no longer holds everything this message carried or followed:
+	 * its text was cleared, cut to a preview or shortened, a picture was taken
+	 * out of it, or earlier messages were dropped ahead of it with no summary in
+	 * their place. Set by the kernel where it happens, stored with the message,
+	 * never sent to a model. `historyContentShed` reads it.
+	 */
+	readonly contentShed?: true
 }
 
 export interface SystemMessage extends BaseMessage {
@@ -360,6 +368,13 @@ export interface UserMessage extends BaseMessage {
 	 * with the message, so a resume sends the same bytes.
 	 */
 	timeNote?: string
+	/**
+	 * The instructions of the command `content` names, written by the host when the
+	 * person ran one of their own commands. `content` stays the line they sent; the
+	 * model request puts these after it, so every view of the conversation shows the
+	 * line and not the command file. Written once, with the message.
+	 */
+	commandText?: string
 	/** Optional image or document attachments. */
 	attachments?: readonly MessageAttachment[]
 	/** Host provenance for user-role input that was not authored by the operator. */
@@ -730,6 +745,16 @@ export interface ToolMessage extends BaseMessage {
 	 * carries this too, with nothing extra to serialize.
 	 */
 	revealedTools?: readonly ToolRevealReceipt[]
+	/** The result's {@link ToolResult.revealNote}, stored with its receipts. */
+	revealNote?: string
+	/**
+	 * For one request only, set by the kernel and never stored: the tools this
+	 * result loaded that the request also declares in
+	 * `ChatCompletionParams.deferredTools`. A driver that declares those sends
+	 * a reference to each in place of `content`, then `revealNote`; any other
+	 * driver sends `content` as usual.
+	 */
+	toolReferences?: readonly string[]
 	/**
 	 * Why the call did not simply run, written by the kernel where it made the
 	 * result (see {@link ToolResultOutcome}). Never read from the result's text,
@@ -865,10 +890,20 @@ export function turnContextEntries(messages: readonly Message[], key: string): r
 	return bodies
 }
 
+/** A reminder the runtime wrote for the model: never something somebody asked. */
+export function isRuntimeReminder(message: Message): boolean {
+	return (
+		message.role === 'user' &&
+		message.source?.type === 'runtime-context' &&
+		message.source.kind === 'reminder'
+	)
+}
+
 /**
  * The text of the newest user-role message with plain text, skipping recorded
- * context entries: a history that ends in one (a resumed session) must not
- * take the host's own recalled text for the question.
+ * context entries, the project's instructions and the runtime's own reminders:
+ * a history that ends in one (a resumed session, a cut reply going on) must not
+ * take the host's text for the question.
  */
 export function lastPromptText(messages: readonly Message[]): string {
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -876,7 +911,9 @@ export function lastPromptText(messages: readonly Message[]): string {
 		if (
 			message?.role === 'user' &&
 			typeof message.content === 'string' &&
-			!isTurnContextEntry(message)
+			!isTurnContextEntry(message) &&
+			!isRuntimeReminder(message) &&
+			message.source?.type !== 'project-instructions'
 		)
 			return message.content
 	}

@@ -20,13 +20,14 @@ import {
 import { migrateLegacyScheduleTask } from '../../commands/desktop-host-schedule-service.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
-import { settleAnsweredPark } from '../../schedule/commands/lifecycle.js'
+import type { CallEnd } from '../../schedule/fire/calls.js'
 import { schedulePaths } from '../../schedule/paths.js'
+import { scheduleHomes } from '../../schedule/service/homes.js'
 import { listJobs } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn, ScreenPermissionFn } from '../agent.js'
-import { runLoopCommand, runScheduleCommand } from './host-commands.js'
+import { type ScheduleCommandContext, runLoopCommand, runScheduleCommand } from './host-commands.js'
 import { SessionLoopScheduler, pacedLoopWasQuiet, pacedTickPrompt } from './loop-host.js'
 import {
 	type ResumeEnvironment,
@@ -86,14 +87,22 @@ export interface ScheduleIntegration {
 	/** The tools a person-attended session offers. */
 	tools(): ToolDefinition[]
 	/** `/schedule` and `/loop`; false for any other name. */
-	handleSlash(name: string, args: readonly string[]): Promise<void> | false
+	/** `text` is what followed the command as written, when `args` no longer says that. */
+	handleSlash(name: string, args: readonly string[], text?: string): Promise<void> | false
+	/**
+	 * What a `/schedule` command is given, for the task screen; undefined, with the reason said,
+	 * while scheduled jobs are unavailable.
+	 */
+	commandContext(): ScheduleCommandContext | undefined
+	/** The names of the scheduled jobs here and in each service, for completion. */
+	jobNames(): string[]
 	startupLine(): string | undefined
 	/**
 	 * After a parked scheduled turn answered here has run: record the run's
 	 * end in its job, as a scheduler would, so `schedule list` and `status`
 	 * stop showing it waiting. A turn that parked again stays waiting.
 	 */
-	settleAnswered(): Promise<void>
+	settleAnswered(ended?: readonly CallEnd[]): Promise<void>
 	/** Whether the conversation on screen is a scheduled run parked on a decision or a handoff. */
 	isParked(): Promise<boolean>
 	/**
@@ -156,6 +165,27 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 		} catch {}
 	}, LOOP_TICK_MS)
 	timer.unref?.()
+	const commandContext = (): ScheduleCommandContext | undefined => {
+		let ctxHome: string
+		try {
+			ctxHome = home()
+		} catch (error) {
+			deps.say(explainFailure(error, 'Scheduling is not available right now.'))
+			return undefined
+		}
+		const model = deps.model()
+		return {
+			home: ctxHome,
+			cwd: deps.cwd(),
+			config: deps.config(),
+			...(model ? { model } : {}),
+			say: deps.say,
+			ask: deps.ask,
+			...(deps.review ? { review: deps.review } : {}),
+			extraRoots: deps.extraRoots(),
+			sourceConversation: deps.sourceConversation(),
+		}
+	}
 	return {
 		loops,
 		timers,
@@ -180,7 +210,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			...buildSessionTimerTools(timers),
 			buildWakeUpTool(loops),
 		],
-		handleSlash(name, args) {
+		handleSlash(name, args, text) {
 			if (name === 'loop') {
 				return runLoopCommand(args, loops, deps.say)
 					.then(() => {
@@ -193,30 +223,28 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 					})
 			}
 			if (name !== 'schedule') return false
-			let ctxHome: string
-			try {
-				ctxHome = home()
-			} catch (error) {
-				deps.say(explainFailure(error, 'Scheduling is not available right now.'))
-				return Promise.resolve()
-			}
-			const model = deps.model()
-			return runScheduleCommand(args, {
-				home: ctxHome,
-				cwd: deps.cwd(),
-				config: deps.config(),
-				...(model ? { model } : {}),
-				say: deps.say,
-				ask: deps.ask,
-				...(deps.review ? { review: deps.review } : {}),
-				extraRoots: deps.extraRoots(),
-				sourceConversation: deps.sourceConversation(),
-			}).then(
+			const context = commandContext()
+			if (!context) return Promise.resolve()
+			return runScheduleCommand(args, context, text).then(
 				() => undefined,
 				(error) => {
 					deps.say(explainFailure(error, 'The schedule command failed.'))
 				},
 			)
+		},
+		commandContext,
+		jobNames() {
+			const value = deps.home()
+			if (!value) return []
+			try {
+				const names = scheduleHomes(value).homes.flatMap((at) =>
+					at.unreadable ? [] : listJobs(at.paths).jobs.map((job) => job.name),
+				)
+				return [...new Set(names)].sort()
+			} catch {
+				// Completion offers nothing; the command itself says what is wrong.
+				return []
+			}
 		},
 		startupLine() {
 			const value = deps.home()
@@ -229,7 +257,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				return undefined
 			}
 		},
-		async settleAnswered() {
+		async settleAnswered(ended) {
 			const value = deps.home()
 			const sessionId = deps.sessionId()
 			if (!value || !sessionId) return
@@ -237,8 +265,11 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			try {
 				for (const job of listJobs(paths).jobs) {
 					const run = readState(paths, job.id).activeRun
-					if (run?.status === 'awaiting-approval' && run.sessionId === sessionId)
-						await settleAnsweredPark(paths, job.id)
+					if (run?.status === 'awaiting-approval' && run.sessionId === sessionId) {
+						// The scheduler's run code is large and no first screen needs it: load it here.
+						const { settleAnsweredPark } = await import('../../schedule/commands/lifecycle.js')
+						await settleAnsweredPark(paths, job.id, ended)
+					}
 				}
 			} catch {
 				// A scheduler settles it on its next tick; the screen is not the place to fail.
@@ -266,6 +297,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				ask: deps.askPermission,
 				choose: deps.ask,
 				say: deps.say,
+				config: deps.config(),
 			})
 		},
 		dispose() {

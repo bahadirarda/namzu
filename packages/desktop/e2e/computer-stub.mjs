@@ -1,6 +1,8 @@
-// A stand-in for the two programs the engine drives an X11 screen with, so a flow can run the real
-// `computer_use` tool on a machine with no real desktop to control. `maim` prints a fixed picture and
-// `xdotool` answers the questions the engine asks and does nothing else. Nothing reaches a display.
+// A stand-in for the programs the engine drives a screen with, so a flow can run the real `computer_use`
+// tool without touching a real desktop. On X11, `maim` prints a fixed picture and `xdotool` answers the
+// questions the engine asks and does nothing else. On macOS, `screencapture` writes the same picture,
+// `system_profiler` reports a screen of its size, and `cliclick`, `osascript` and `pbcopy` do nothing;
+// without them the flow would reach the person's own screen and pointer. Nothing reaches a display.
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +52,23 @@ export function screenPng(width = 320, height = 200) {
 	]);
 }
 
-/** A folder to put first on PATH: `maim` and `xdotool` that touch nothing. */
+/**
+ * What the app is started with beside the stand-ins: on macOS the engine's own helper program, which
+ * reads and drives real windows, and its text reader stay off.
+ */
+export const COMPUTER_STUB_ENV =
+	process.platform === "darwin" ? { NAMZU_COMPUTER_USE_A11Y: "off", NAMZU_COMPUTER_USE_OCR: "off" } : {};
+
+const DARWIN = {
+	screencapture: (picture) => `#!/bin/sh\nfor out; do :; done\ncp '${picture}' "$out"\n`,
+	system_profiler: () =>
+		`#!/bin/sh\necho '{"SPDisplaysDataType":[{"spdisplays_ndrvs":[{"_spdisplays_resolution":"320 x 200","_spdisplays_pixels":"320 x 200","spdisplays_main":"spdisplays_yes"}]}]}'\n`,
+	cliclick: () => "#!/bin/sh\n[ \"$1\" = p ] && echo '1,1'\nexit 0\n",
+	osascript: () => "#!/bin/sh\nexit 0\n",
+	pbcopy: () => "#!/bin/sh\ncat >/dev/null\n",
+};
+
+/** A folder to put first on PATH: screen programs that touch nothing. */
 export function computerStub() {
 	const dir = mkdtempSync(join(tmpdir(), "namzu-e2e-computer-"));
 	const picture = join(dir, "screen.png");
@@ -68,5 +86,10 @@ exit 0
 	);
 	chmodSync(join(dir, "maim"), 0o755);
 	chmodSync(join(dir, "xdotool"), 0o755);
+	if (process.platform === "darwin")
+		for (const [name, script] of Object.entries(DARWIN)) {
+			writeFileSync(join(dir, name), script(picture));
+			chmodSync(join(dir, name), 0o755);
+		}
 	return dir;
 }

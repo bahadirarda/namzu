@@ -5,14 +5,19 @@
  * it can be tested without a window.
  */
 
-import { NAMED_FAILURE_SENTENCES } from '../shared/named-failures.js'
+import { type FailedAccount, signInFailure } from '../shared/named-failures.js'
 import { ENGINE_CODE_SENTENCES, engineCodeFromText, isPlainMessage } from '../shared/plain-error.js'
+import type { TurnFailure } from '../shared/turn-failure.js'
 
 export type FailureAction =
 	| 'try-again'
 	| 'settings'
 	/** Close the stopped turn, keep working here, and put the message back in the box. */
 	| 'continue'
+	/** Open the model picker in the message box. */
+	| 'model'
+	/** Sign in to the account that failed. */
+	| 'sign-in'
 
 export interface FriendlyFailure {
 	kind:
@@ -32,8 +37,14 @@ export interface FriendlyFailure {
 		| 'lost-connection'
 		| 'cannot-repeat'
 		| 'busy'
+		| 'signed-out'
+		| 'usage-limit'
+		| 'declined'
+		| 'unserved'
 		| 'other'
 	text: string
+	/** Whose sign-in the failure is about, for the sign-in action. */
+	account?: FailedAccount
 	/** In the order the buttons are drawn; the first is the one that usually fixes it. */
 	actions: FailureAction[]
 	/** The original message with markup, long tokens and key-shaped text removed. */
@@ -296,11 +307,181 @@ function describeEngineCode(message: string): FriendlyFailure | undefined {
 	}
 }
 
-/** One failed reply, as the runtime worded it. */
-export function describeFailure(raw: string, providerLabel?: string): FriendlyFailure {
+/** What the app knows about a failed reply beyond its sentence. */
+export interface FailureCause {
+	/** The engine's typed cause; absent from an older engine, and then the sentence is read. */
+	failure?: TurnFailure
+	/** When the reply stopped, so a wait the provider asked for reads as a time of day. */
+	at?: number
+	/** When the account's allowance starts again, as the provider's usage feed reports it. */
+	resetsAt?: number
+	/** How Namzu signs in to the provider that failed. */
+	via?: 'sign-in' | 'key' | 'local' | 'free'
+	/** The model chosen now is not the one that failed, so sending again can end differently. */
+	switched?: boolean
+	now?: number
+}
+
+/** "at 14:05" today, "on Mon, Dec 28 at 14:05" otherwise. */
+function atTime(at: number, now: number): string {
+	const date = new Date(at)
+	const time = date.toLocaleTimeString('en-US', {
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23',
+	})
+	if (date.toDateString() === new Date(now).toDateString()) return `at ${time}`
+	const day = date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+	return `on ${day} at ${time}`
+}
+
+function signedOut(
+	text: string,
+	account: FailedAccount | undefined,
+): Omit<FriendlyFailure, 'details'> {
+	return {
+		kind: 'signed-out',
+		text,
+		actions: account ? ['sign-in', 'model', 'try-again'] : ['settings', 'model', 'try-again'],
+		...(account ? { account } : {}),
+	}
+}
+
+function accountOf(providerId: string | undefined): FailedAccount | undefined {
+	if (providerId === 'anthropic') return { provider: 'anthropic', label: 'Claude' }
+	if (providerId === 'codex') return { provider: 'codex', label: 'ChatGPT' }
+	return undefined
+}
+
+/**
+ * The card for a cause the engine classified. `undefined` leaves the sentence to be read: a
+ * connection or server failure says enough by itself.
+ */
+function describeCause(message: string, cause: FailureCause, providerLabel: string | undefined) {
+	const failure = cause.failure
+	if (!failure) return undefined
+	const now = cause.now ?? Date.now()
+	const name = providerName(failure.providerId, providerLabel)
+	const retryAt = failure.retryAfterMs ? (cause.at ?? now) + failure.retryAfterMs : undefined
+	const card = (
+		kind: FriendlyFailure['kind'],
+		text: string,
+		actions: FailureAction[],
+	): FriendlyFailure => withDetails({ kind, text, actions }, message)
+	/** Sending the same thing again cannot work until another model is chosen. */
+	const afterSwitching: FailureAction[] = cause.switched ? ['try-again'] : []
+	if (failure.kind === 'moderation' || failure.code === 'content_filter')
+		return card(
+			'declined',
+			`${name} declined this request on safety grounds. Change your message, or switch model.`,
+			['model', ...afterSwitching],
+		)
+	if (failure.kind === 'no_endpoints')
+		return card(
+			'unserved',
+			`${name} has no server that can run this model right now. Switch model, or try again later.`,
+			['model', 'try-again'],
+		)
+	if (failure.kind === 'credits' || failure.code === 'usage_limit') {
+		if (CREDITS_REQUIRED.test(message))
+			return card(
+				'out-of-credit',
+				'This model requires usage credits. Add credits or switch model.',
+				['model', 'try-again'],
+			)
+		if (failure.kind === 'credits' || OUT_OF_CREDIT.test(message))
+			return card(
+				'out-of-credit',
+				`Your ${name} account is out of credit. Add credit in your ${name} billing page, then send again, or switch model.`,
+				['model', 'try-again'],
+			)
+		const resets = retryAt ?? cause.resetsAt
+		const waiting = resets !== undefined && resets > now
+		const when = waiting
+			? ` It resets ${atTime(resets, now)}.`
+			: resets === undefined
+				? ''
+				: ' It should be available again now.'
+		return card(
+			'usage-limit',
+			`You’ve used up your ${name} allowance.${when} Switch model to keep going.`,
+			waiting ? ['model', ...afterSwitching] : ['model', 'try-again'],
+		)
+	}
+	if (failure.code === 'rate_limit')
+		return card(
+			'rate-limit',
+			retryAt !== undefined && retryAt - now > 90_000
+				? `${name} asked Namzu to slow down. Try again ${atTime(retryAt, now)}.`
+				: `${name} asked Namzu to slow down. Give it a minute.`,
+			['try-again'],
+		)
+	if (failure.code === 'auth') {
+		const model = MODEL_ACCESS.exec(message)
+		if (
+			model ||
+			(failure.status === 403 && /\bmodel\b/i.test(message) && !KEY_PROBLEM.test(message))
+		)
+			return card(
+				'model-access',
+				`Your ${name} account can’t use ${model?.[1] ?? 'this model'}. Switch model.`,
+				['model', ...afterSwitching],
+			)
+		if (failure.providerId === 'codex' || cause.via === 'sign-in')
+			return withDetails(
+				signedOut(
+					`${name} didn’t accept your sign-in. Sign in again, then try again.`,
+					accountOf(failure.providerId),
+				),
+				message,
+			)
+		// Not knowing how the request signed in, neither a key nor a sign-in is named.
+		return card(
+			'rejected-key',
+			`${name} didn’t accept your ${cause.via === undefined ? 'sign-in or key' : 'key'}. Check it in Settings, then send again.`,
+			['settings', 'try-again'],
+		)
+	}
+	if (failure.code === 'not_found')
+		return card(
+			'model-missing',
+			`${name} doesn’t offer that model to your account. Switch model.`,
+			['model', ...afterSwitching],
+		)
+	if (failure.code === 'context_length_exceeded')
+		return card(
+			'too-long',
+			'This conversation is too long for the model. Try again, or choose a model with more room.',
+			['try-again', 'model'],
+		)
+	return undefined
+}
+
+/** The engine's own sentence, added after a provider's failure when it will not ask again. */
+const NOT_ASKED_AGAIN = 'A web search may already have started, so Namzu did not ask again.'
+
+/** One failed reply: from the engine's typed cause where there is one, else from its sentence. */
+export function describeFailure(
+	raw: string,
+	providerLabel?: string,
+	cause: FailureCause = {},
+): FriendlyFailure {
 	const message = raw.trim()
+	// Kept beside the retry button, not filed under what the provider said.
+	if (message.endsWith(NOT_ASKED_AGAIN)) {
+		const failure = describeFailure(
+			message.slice(0, -NOT_ASKED_AGAIN.length).trim(),
+			providerLabel,
+			cause,
+		)
+		return { ...failure, text: `${failure.text} ${NOT_ASKED_AGAIN}` }
+	}
 	const engine = describeEngineCode(message)
 	if (engine) return engine
+	const signIn = signInFailure(message)
+	if (signIn) return withDetails(signedOut(signIn.text, signIn.account), message)
+	const typed = describeCause(message, cause, providerLabel)
+	if (typed) return typed
 	const matched = PROVIDER_FAILURE.exec(message)
 	if (matched) {
 		const name = providerName(matched[1]?.toLowerCase(), providerLabel)
@@ -308,11 +489,30 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 		const status = matched[2] ? Number(matched[2]) : undefined
 		const body = matched[4] ?? ''
 		if (sentence.includes('could not reach')) {
-			if (
-				status === 408 ||
-				/time[ds]? ?out/i.test(body) ||
-				/^stream idle for \d+(?:ms|s)\b/.test(body)
-			)
+			// Connected, then silent for the whole limit: nothing was unreachable or merely slow.
+			if (/^(?:(?:the )?stream (?:was )?idle for \d+(?:ms|s)\b|the stream went silent)/i.test(body))
+				return withDetails(
+					{
+						kind: 'timeout',
+						text: cause.failure?.cutOff
+							? `No data arrived from ${name} in time. Try again.`
+							: `No data arrived from ${name} in time, so the reply did not finish. Try again.`,
+						actions: ['try-again'],
+					},
+					message,
+				)
+			// Part of the reply arrived, so the service was reached: the line broke under it.
+			if (cause.failure?.cutOff)
+				return withDetails(
+					{
+						kind: 'connection',
+						// That the reply stopped short is said under the reply itself.
+						text: `The connection to ${name} was lost. Try again.`,
+						actions: ['try-again'],
+					},
+					message,
+				)
+			if (status === 408 || /time[ds]? ?out/i.test(body))
 				return withDetails(
 					{
 						kind: 'timeout',
@@ -336,8 +536,8 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 				return withDetails(
 					{
 						kind: 'model-access',
-						text: `Your ${name} account can’t use ${model?.[1] ?? 'this model'}. Choose another model.`,
-						actions: ['settings'],
+						text: `Your ${name} account can’t use ${model?.[1] ?? 'this model'}. Switch model.`,
+						actions: ['model', ...(cause.switched ? (['try-again'] as const) : [])],
 					},
 					message,
 				)
@@ -359,7 +559,7 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 						text: creditsRequired
 							? 'This model requires usage credits. Add credits or choose another model.'
 							: `Your ${name} account is out of credit. Add credit in your ${name} billing page, then send again.`,
-						actions: ['settings'],
+						actions: ['model', 'try-again'],
 					},
 					message,
 				)
@@ -386,7 +586,7 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 				{
 					kind: 'too-long',
 					text: 'This conversation is too long for the model. Try again, or choose a model with more room.',
-					actions: ['try-again', 'settings'],
+					actions: ['try-again', 'model'],
 				},
 				message,
 			)
@@ -395,8 +595,8 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 				return withDetails(
 					{
 						kind: 'model-missing',
-						text: `${name} doesn’t offer that model to your account. Choose another model.`,
-						actions: ['settings'],
+						text: `${name} doesn’t offer that model to your account. Switch model.`,
+						actions: ['model', ...(cause.switched ? (['try-again'] as const) : [])],
 					},
 					message,
 				)
@@ -413,7 +613,7 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 				{
 					kind: 'rejected-request',
 					text: `${name} couldn’t handle this request. Try a different model.`,
-					actions: ['settings', 'try-again'],
+					actions: ['model', 'try-again'],
 				},
 				message,
 			)
@@ -426,15 +626,6 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			actions: ['try-again'],
 			details: UNKNOWN_USAGE_DETAIL,
 		}
-	if (/sign-in on this computer has expired/i.test(message))
-		return withDetails(
-			{
-				kind: 'missing-key',
-				text: NAMED_FAILURE_SENTENCES['provider-sign-in-expired'],
-				actions: ['settings'],
-			},
-			message,
-		)
 	if (
 		/no (?:api )?(?:key|credential)|requires a credential|not configured|set it up in namzu/i.test(
 			message,
@@ -510,6 +701,12 @@ export function describeBlockedRetry(notice: string): FriendlyFailure {
 			text: 'Namzu is still finishing the last reply. Give it a moment.',
 			actions: [],
 		}
+	if (/scheduled run is waiting for you/i.test(notice))
+		return {
+			kind: 'busy',
+			text: 'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.',
+			actions: [],
+		}
 	if (/recorded human decision|recorded decision/i.test(notice))
 		return {
 			kind: 'busy',
@@ -581,6 +778,7 @@ export function combineStopped(
 					? `${what} ${blocked.text}`
 					: `${what} Namzu can’t repeat this reply, so continue without it to put your message back in the message box.`,
 			actions,
+			...(cause.account ? { account: cause.account } : {}),
 			...(cause.details ? { details: cause.details } : {}),
 		},
 	]

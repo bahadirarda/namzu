@@ -1103,7 +1103,13 @@ export class OpenRouterProvider implements LLMProvider {
 		const reader = streamed.body.getReader()
 		const decoder = new TextDecoder()
 		const events: string[] = []
-		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		const parser = createParser({
+			onEvent: ({ data }) => {
+				// Every data event is a sign of life; comment keep-alives never get here.
+				params.onStreamActivity?.()
+				events.push(data)
+			},
+		})
 		let skipLeadingLF = false
 		// Reasoning blocks this stream has opened and not yet closed, in the
 		// order the wire reported them.

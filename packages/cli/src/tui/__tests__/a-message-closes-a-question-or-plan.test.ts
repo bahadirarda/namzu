@@ -104,7 +104,12 @@ describe('a message written while a plan waits for approval', () => {
 		await Promise.resolve()
 		await Promise.resolve()
 		inbox.arrive()
-		expect(await answered).toEqual({ kind: 'keep-planning', feedback: PLAN_CLOSED_BY_MESSAGE })
+		expect(await answered).toEqual({
+			kind: 'keep-planning',
+			feedback: PLAN_CLOSED_BY_MESSAGE,
+			// Kept with the call as nobody's decision, not as a plan turned down.
+			undecided: true,
+		})
 		expect(PLAN_CLOSED_BY_MESSAGE).toMatch(/neither approved nor turned down/)
 	})
 })

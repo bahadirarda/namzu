@@ -15,7 +15,8 @@
  * `beginTurn({ abandonInterrupted })`. Nothing is appended on the way out,
  * because the dying process cannot know how far its turn got.
  *
- * A process killed with SIGKILL runs no code; its lease is freed by expiry.
+ * A process killed with SIGKILL runs no code; a reader in the same place sees
+ * that the process is gone (`isLeaseLive`), and any other waits for the expiry.
  */
 
 /** One log instance's current holding, released under that log's own write order. */

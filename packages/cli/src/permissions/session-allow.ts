@@ -170,7 +170,7 @@ const ASSIGNMENT = /^[A-Za-z_]\w*=/
 /** A program name that is safe to write into a rule as it stands. */
 const PLAIN_PROGRAM = /^[\w./+@:-]+$/
 /** What would widen or reshape a rule written as an exact command. */
-const NOT_EXACT = /[\n\r;&|<>`$()*?{}\\]/
+export const NOT_EXACT = /[\n\r;&|<>`$()*?{}\\]/
 
 function programName(word: string): string {
 	return word.slice(word.lastIndexOf('/') + 1)
@@ -228,7 +228,7 @@ function allowForCommand(tool: string, command: string): SessionAllow | undefine
  * is left out when something else is run with it, because it needs no rule:
  * `npm test 2>&1 | tail -20` is the one command `npm test`.
  */
-function plainCommands(line: string): readonly string[] | undefined {
+export function plainCommands(line: string): readonly string[] | undefined {
 	const lexed = lexShellCommandLine(line, { dialect: 'bash' })
 	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return undefined
 	if (lexed.compoundWords.length > 0) return undefined
@@ -335,6 +335,45 @@ export function allowsForBatch(
 	return out.length <= MAX_RULES_PER_ANSWER ? out : undefined
 }
 
+const MAX_HELD = 200
+const MAX_HELD_TEXT = 4_000
+
+/**
+ * Allows another application kept for a conversation, read back from the wire. Only a shape
+ * {@link allowsFor} could have offered is taken, so none of them can be widened into a glob, a
+ * shell, or every command.
+ */
+export function readHeldAllows(value: unknown, commands: CommandArguments): SessionAllow[] {
+	const invalid = () => new Error('Invalid allowances.')
+	if (!Array.isArray(value) || value.length > MAX_HELD) throw invalid()
+	return value.map((item): SessionAllow => {
+		if (!isRecord(item) || typeof item.tool !== 'string') throw invalid()
+		const { kind, tool } = item
+		const text = (field: unknown): string => {
+			if (typeof field !== 'string' || field.trim() === '' || field.length > MAX_HELD_TEXT)
+				throw invalid()
+			return field
+		}
+		if (kind === 'command' && commands.has(tool)) {
+			const command = text(item.command)
+			if (NOT_EXACT.test(command)) throw invalid()
+			return { kind, tool, command }
+		}
+		if (kind === 'prefix' && commands.has(tool)) {
+			const prefix = text(item.prefix)
+			if (twoWordPrefix(prefix) !== prefix) throw invalid()
+			return { kind, tool, prefix }
+		}
+		if (kind === 'host' && tool === WEB_FETCH_TOOL) {
+			const host = text(item.host)
+			if (/[\s/*?#]/.test(host)) throw invalid()
+			return { kind, tool, host }
+		}
+		if (kind === 'tool' && tool.startsWith('mcp__') && !tool.includes('*')) return { kind, tool }
+		throw invalid()
+	})
+}
+
 export function sameAllow(a: SessionAllow, b: SessionAllow): boolean {
 	if (a.kind !== b.kind || a.tool !== b.tool) return false
 	if (a.kind === 'command' && b.kind === 'command') return a.command === b.command
@@ -423,6 +462,11 @@ export interface SessionAllows {
 	 */
 	add(allows: readonly SessionAllow[]): string | undefined
 	list(): readonly SessionAllow[]
+	/**
+	 * Replace the answers held for this conversation only with these, writing nothing. For a host
+	 * that keeps the list itself: what it no longer names is taken back.
+	 */
+	hold(allows: readonly SessionAllow[]): void
 	/**
 	 * Withdraw the answers a settings file now carries, after the operator
 	 * replaced the saved local rules: the file decides those now. An answer held
@@ -537,6 +581,14 @@ export function createSessionAllows(
 			return notes.length > 0 ? notes.join(' ') : undefined
 		},
 		list: () => [...entries],
+		hold(allows) {
+			const kept = entries.filter(isSaved)
+			entries.length = 0
+			entries.push(...kept)
+			for (const allow of allows)
+				if (!entries.some((existing) => sameAllow(existing, allow))) entries.push(allow)
+			rebuild()
+		},
 		clear() {
 			const held = entries.filter((allow) => !isSaved(allow))
 			entries.length = 0

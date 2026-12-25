@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, McpServersView } from '../shared/protocol.js'
 import { waitingServers } from './mcp-servers-model.js'
 import { plainErrorText } from './plain-error.js'
+import { PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 
 type Bridge = Pick<
 	DesktopApi,
@@ -30,9 +31,10 @@ export interface McpServersControls {
 	error?: string
 	approving: boolean
 	supported: boolean
-	approve: () => Promise<void>
-	/** Reads the list again, for after the person's own servers change. */
-	reload?: () => void
+	/** Approves every waiting server as listed, or only the named one. */
+	approve: (only?: string) => Promise<void>
+	/** Reads the list again, for after the person's own servers change; resolves with what it read. */
+	reload?: () => unknown
 	/** Opens one server's log; rejects with a sentence for the person when there is none. */
 	viewLogs?: (name: string) => Promise<void>
 	/** Shows the settings file in the file manager. */
@@ -67,7 +69,7 @@ export class McpServersReader {
 		private readonly read: (projectId: string) => Promise<McpServersView | null>,
 		private readonly publish: (read: McpServersRead) => void,
 	) {}
-	load(projectId: string): void {
+	load(projectId: string): Promise<McpServersView | undefined> {
 		const mine = ++this.latest
 		const same = this.current?.projectId === projectId
 		this.set({
@@ -75,20 +77,22 @@ export class McpServersReader {
 			loading: true,
 			...(same && this.current?.view ? { view: this.current.view } : {}),
 		})
-		this.read(projectId).then(
+		return this.read(projectId).then(
 			(next) => {
 				if (this.latest === mine)
 					this.set({ projectId, loading: false, ...(next ? { view: next } : {}) })
+				return next ?? undefined
 			},
 			(failure) => {
-				if (this.latest !== mine) return
+				if (this.latest !== mine) return undefined
 				const keep = same && this.current?.view ? { view: this.current.view } : {}
 				this.set({
 					projectId,
 					loading: false,
-					error: plainErrorText(failure, 'read the tool servers'),
+					error: plainErrorText(failure, 'read the connectors'),
 					...keep,
 				})
+				return undefined
 			},
 		)
 	}
@@ -133,28 +137,34 @@ export function useMcpServers(
 		reader.load(projectId)
 		const refresh = () => reader.load(projectId)
 		window.addEventListener('focus', refresh)
+		// A plugin turned on, off or removed brings or takes its connectors.
+		window.addEventListener(PLUGINS_CHANGED_EVENT, refresh)
 		return () => {
 			window.removeEventListener('focus', refresh)
+			window.removeEventListener(PLUGINS_CHANGED_EVENT, refresh)
 			reader.stop()
 		}
 	}, [reader, projectId])
 	const shownRead = readFor(stored, projectId)
 	const view = shownRead?.view
-	const approve = useCallback(async () => {
-		const shown = waitingServers(view)
-		if (!api?.approveMcpServers || !projectId || !reader || shown.length === 0) return
-		setApproving(true)
-		setApproveError(undefined)
-		try {
-			const next = await api.approveMcpServers(projectId, shown)
-			if (!live.current) return
-			reader.replace(projectId, next ?? null)
-		} catch (failure) {
-			if (live.current) setApproveError(plainErrorText(failure, 'approve the tool servers'))
-		} finally {
-			if (live.current) setApproving(false)
-		}
-	}, [api, projectId, reader, view])
+	const approve = useCallback(
+		async (only?: string) => {
+			const shown = waitingServers(view).filter((server) => !only || server.name === only)
+			if (!api?.approveMcpServers || !projectId || !reader || shown.length === 0) return
+			setApproving(true)
+			setApproveError(undefined)
+			try {
+				const next = await api.approveMcpServers(projectId, shown)
+				if (!live.current) return
+				reader.replace(projectId, next ?? null)
+			} catch (failure) {
+				if (live.current) setApproveError(plainErrorText(failure, 'approve the connector'))
+			} finally {
+				if (live.current) setApproving(false)
+			}
+		},
+		[api, projectId, reader, view],
+	)
 	const { startMcpSignIn, mcpSignInStatus, cancelMcpSignIn, mcpServerAction } = api ?? {}
 	const rowActions =
 		view?.actionsSupported &&
@@ -180,9 +190,7 @@ export function useMcpServers(
 		approving,
 		supported,
 		approve,
-		reload: () => {
-			if (reader && projectId) reader.load(projectId)
-		},
+		reload: () => (reader && projectId ? reader.load(projectId) : undefined),
 		...(api?.revealToolServerLog ? { viewLogs: api.revealToolServerLog } : {}),
 		...(api?.revealToolServerConfig ? { editConfig: api.revealToolServerConfig } : {}),
 	}

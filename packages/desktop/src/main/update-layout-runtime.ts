@@ -112,6 +112,11 @@ export class LayoutRuntime {
 		return text ? parseCurrentFile(text) : undefined
 	}
 
+	/** The versions that were switched to and did not start, so the one before them runs. */
+	failedVersions(): string[] {
+		return this.current()?.failed.map((entry) => entry.version) ?? []
+	}
+
 	/** `Restart to update`: the launcher waits for this process, then starts the staged version. */
 	async swap(version: string): Promise<HandoverResult> {
 		const { root } = this.deps.layout

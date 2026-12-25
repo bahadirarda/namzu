@@ -90,6 +90,56 @@ it('offers a model on this computer only when the engine declares it can downloa
 	expect(view?.local?.models[0]?.recommended).toBe(true)
 	expect(view?.local?.machine).toBe('GeForce RTX 3060, 12 GB · 32 GB memory')
 	expect(view?.local?.noLocal).toBe(false)
+	expect(view?.local?.computerModels).toBeUndefined()
+})
+
+it('admits computer models separately and drops untrusted download hosts or invalid entries', async () => {
+	const example = {
+		id: 'computer-qwen3-vl-4b',
+		model: 'qwen3-vl:4b',
+		label: 'Qwen3-VL 4B',
+		provider: 'ollama',
+		installed: false,
+		sizeNote: '3.3 GB',
+		downloadOn: 'http://127.0.0.1:11434',
+	}
+	const installed = {
+		id: 'computer-installed:my:small',
+		model: 'my:small',
+		label: 'my:small',
+		provider: 'ollama',
+		installed: true,
+		sizeBytes: 345,
+	}
+	const { owner } = await setup({
+		FIXTURE_DECISION: JSON.stringify({
+			...ANSWER,
+			local: {
+				...ANSWER.local,
+				computerModels: [
+					example,
+					{ ...installed, downloadOn: 'https://wrong.invalid', extra: 42 },
+					{
+						...example,
+						id: 'computer-demo',
+						downloadOn: 'https://wrong.invalid',
+					},
+					{ ...example, model: 'a\nmodel' },
+					{ ...example, model: 'big:cloud' },
+					{ ...example, provider: 'other' },
+					{ ...example, installed: 'true' },
+				],
+			},
+		}),
+		FIXTURE_DECISION_LOCAL: '1',
+	})
+	const local = (await owner.decisionModel())?.local
+	expect(local?.models.map((model) => model.id)).toEqual(['kev-4b'])
+	expect(local?.computerModels).toEqual([
+		example,
+		installed,
+		{ ...example, id: 'computer-demo', downloadOn: undefined },
+	])
 })
 
 it('refuses to download without the person’s yes and sends only what it was given', async () => {

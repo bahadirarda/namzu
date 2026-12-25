@@ -141,6 +141,12 @@ function respondWithFreshToken(): void {
 describe('a refreshed credential is written back to its own store', () => {
 	it("to namzu's own store when that is where it came from", async () => {
 		respondWithFreshToken()
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+			scopes: ['account:read'],
+		} as never)
 		await ensureFreshAnthropicToken('cc-stale', {
 			refreshToken: 'rt',
 			expiresAt: Date.now() - 1000,
@@ -263,6 +269,11 @@ describe('a refreshed credential is written back to its own store', () => {
 			},
 		})
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		const token = await ensureFreshAnthropicToken('cc-stale', {
 			refreshToken: 'rt',
 			expiresAt: 0,
@@ -280,6 +291,11 @@ describe('a refreshed credential is written back to its own store', () => {
 			current: null,
 		} as never)
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken('cc-stale', {
 				refreshToken: 'rt',
@@ -309,6 +325,11 @@ describe('a refreshed credential is written back to its own store', () => {
 		writeStored.mockImplementationOnce(() => {
 			throw new Error('could not prove the file private')
 		})
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken('cc-stale', {
 				refreshToken: 'rt',
@@ -405,7 +426,7 @@ describe('refreshAgentOAuthToken', () => {
 
 		expect(error).toBeInstanceOf(CredentialRefreshRejectedError)
 		expect(error).toMatchObject({ code: 'invalid_grant' })
-		expect(String(error)).toContain('Sign in again with /login')
+		expect(String(error)).toContain('Run /login to sign in again')
 		expect(String(error)).not.toContain(secret)
 		expect(String(error)).not.toContain('rt-secret')
 	})
@@ -776,7 +797,7 @@ describe('ensureFreshAnthropicToken', () => {
 		expect(result?.oauth?.expiresAt).toBe(winner.expiresAt)
 	})
 
-	it('rechecks ownership after exchange resolution and before durable publication', async () => {
+	it('saves the new token when the caller leaves after the request was sent', async () => {
 		const controller = new AbortController()
 		const cause = new Error('turn stopped before credential publication')
 		mockFetch(
@@ -784,11 +805,10 @@ describe('ensureFreshAnthropicToken', () => {
 				({
 					ok: true,
 					json: async () => ({
-						access_token: 'cc-too-late',
-						refresh_token: 'rt-too-late',
-						// Read while the inner exchange constructs its result, after its
-						// own post-body fence. The queued abort runs before the outer await
-						// continuation reaches the durable store.
+						access_token: 'cc-after-cancel',
+						refresh_token: 'rt-after-cancel',
+						// Read while the inner exchange constructs its result: the queued abort
+						// runs before the answer reaches the durable store.
 						get expires_in() {
 							queueMicrotask(() => controller.abort(cause))
 							return 3600
@@ -797,14 +817,28 @@ describe('ensureFreshAnthropicToken', () => {
 				}) as unknown as Response) as typeof fetch,
 		)
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt-cancelled',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken(
 				'cc-stale',
-				{ refreshToken: 'rt', expiresAt: 0, origin: 'stored' },
+				{ refreshToken: 'rt-cancelled', expiresAt: 0, origin: 'stored' },
 				controller.signal,
 			),
 		).rejects.toBe(cause)
-		expect(writeStored).not.toHaveBeenCalled()
+		// The request has spent the old refresh token. Dropping its successor would sign the
+		// person out, so the caller's cancel ends only the caller's waiting.
+		await vi.waitFor(() =>
+			expect(writeStored).toHaveBeenCalledWith(
+				expect.objectContaining({
+					accessToken: 'cc-after-cancel',
+					refreshToken: 'rt-after-cancel',
+				}),
+			),
+		)
 		expect(writeKeychain).not.toHaveBeenCalled()
 	})
 })

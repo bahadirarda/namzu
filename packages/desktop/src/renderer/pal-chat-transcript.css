@@ -1,10 +1,3 @@
-.workspace[data-pal-workspace="true"] .transcript {
-	scrollbar-width: none;
-	scrollbar-gutter: auto;
-}
-.workspace[data-pal-workspace="true"] .transcript::-webkit-scrollbar {
-	display: none;
-}
 .pal-chat-transcript {
 	display: flex;
 	flex-direction: column;
@@ -14,7 +7,10 @@
 .pal-chat-message {
 	min-width: 0;
 	padding: 0;
-	animation: content-arrive 180ms var(--motion-ease) both;
+}
+/* Nothing here replays when the chat is opened: a waiting message moves only when it arrives. */
+.pal-chat-transcript .message {
+	animation: none;
 }
 .pal-chat-message.assistant {
 	display: flex;
@@ -37,6 +33,15 @@
 }
 .pal-chat-message .message-time {
 	padding-inline: 14px;
+}
+.pal-chat-message.user.sending .pal-chat-bubble {
+	color: var(--muted-foreground);
+	animation: pal-chat-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes pal-chat-sending {
+	50% {
+		opacity: 0.5;
+	}
 }
 .pal-chat-message a.message-link {
 	text-decoration: underline;
@@ -82,6 +87,12 @@
 .pal-chat-typing > span:nth-child(3) {
 	animation-delay: 200ms;
 }
+.pal-chat-typing[data-still] > span {
+	animation: none;
+}
+.pal-chat-elapsed {
+	font-variant-numeric: tabular-nums;
+}
 .pal-chat-notice {
 	margin: 0;
 	padding: 6px 14px;
@@ -100,7 +111,7 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .pal-chat-message,
+	:root:not([data-motion="full"]) .pal-chat-message.user.sending .pal-chat-bubble,
 	:root:not([data-motion="full"]) .pal-chat-typing > span {
 		animation: none;
 	}

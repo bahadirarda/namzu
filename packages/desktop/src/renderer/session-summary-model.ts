@@ -29,6 +29,10 @@ export interface SessionSummaryInput {
 	usage?: ThreadUsage | undefined
 	servers: SessionServers
 	totals: ChangeTotals
+	/** Older messages are not loaded, so their edits are not counted. */
+	changesPartial?: boolean
+	/** Edits were made and Undo has taken back every one. */
+	changesUndone?: boolean
 	work: SessionWork
 }
 
@@ -64,6 +68,8 @@ export interface SessionSummary {
 		cut: boolean
 		/** What is said where there are no changes. */
 		empty: string
+		/** What the totals were counted over. */
+		scope: string
 		/** Why the totals can differ from what git sees. */
 		note: string
 	}
@@ -75,10 +81,11 @@ export interface SessionSummary {
 	}
 }
 
-export const TOOL_SERVERS_LABEL = 'Tool servers'
-/** What a chat's own folder is called, in plain words. */
-export const CHAT_FOLDER_LABEL = 'Chat folder'
+export const TOOL_SERVERS_LABEL = 'Connectors'
+/** What the own folder of a conversation without a project is called. */
+export const CHAT_FOLDER_LABEL = 'Conversation folder'
 const CHANGES_NOTE = 'Counted from this conversation’s edits.'
+const PARTIAL_CHANGES_NOTE = 'Counted from the edits in the latest messages.'
 
 function backgroundText(work: SessionWork): string {
 	if (work.state === 'checking') return 'Checking…'
@@ -98,9 +105,11 @@ function serverSummary(servers: SessionServers): SessionSummary['toolServers'] {
 			rows: [],
 		}
 	const rows = servers.view.servers.map(mcpServerRowView)
-	const connected = rows.filter((row) => row.state === 'connected').length
-	const waiting = rows.filter((row) => row.state === 'waiting').length
-	const failed = rows.filter((row) => row.state === 'failed').length
+	// A server that is switched off is listed as Off and counts as none of these.
+	const on = rows.filter((row) => !row.off)
+	const connected = on.filter((row) => row.state === 'connected').length
+	const waiting = on.filter((row) => row.state === 'waiting').length
+	const failed = on.filter((row) => row.state === 'failed').length
 	const parts: string[] = []
 	if (waiting > 0) parts.push(`${waiting} ${waiting === 1 ? 'needs' : 'need'} approval`)
 	if (failed > 0) parts.push(`${failed} failed`)
@@ -153,8 +162,17 @@ export function sessionSummary(input: SessionSummaryInput): SessionSummary {
 			added: formatLineCount(input.totals.added),
 			removed: formatLineCount(input.totals.removed),
 			cut: input.totals.cut,
-			empty: 'No file changes yet',
-			note: input.totals.cut ? `${CHANGES_NOTE} ${CUT_NOTE}` : CHANGES_NOTE,
+			empty:
+				input.changesUndone && input.totals.files === 0
+					? 'Changes undone'
+					: input.changesPartial
+						? 'No file changes in the latest messages'
+						: 'No file changes yet',
+			scope: input.changesPartial ? 'in the latest messages' : 'in this conversation',
+			note: [
+				input.changesPartial ? PARTIAL_CHANGES_NOTE : CHANGES_NOTE,
+				...(input.totals.cut ? [CUT_NOTE] : []),
+			].join(' '),
 		},
 		background: {
 			text: backgroundText(input.work),

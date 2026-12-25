@@ -6,6 +6,7 @@ import {
 	type ComputerStepView,
 	stepVerdictWords,
 } from '../shared/computer-protocol.js'
+import { type ConversationAllow, allowKey, allowWords } from '../shared/conversation-allows.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import type { JobView } from '../shared/protocol.js'
 import { finishedLinkText, runningText } from './background-tasks-model.js'
@@ -77,6 +78,10 @@ export interface SessionPanelProps {
 	computerSteps?: readonly ComputerStepView[] | undefined
 	/** Takes an application back; absent when the host cannot. */
 	onRevokeApp?: (app: string) => void
+	/** What this conversation was told not to ask again. */
+	allows?: readonly ConversationAllow[] | undefined
+	/** Takes one of those back, named by its key; absent when the host cannot. */
+	onRemoveAllow?: (key: string) => void
 	/** A detached head has no branch name; the row then shows a commit mark. */
 	detached?: boolean
 	/** Lets Context read the full breakdown; without it only the bar and the figure are drawn. */
@@ -138,8 +143,15 @@ function FolderActions({
 function AppRow({
 	app,
 	allowed,
+	everywhere,
 	onRevoke,
-}: { app: string; allowed: boolean; onRevoke?: ((app: string) => void) | undefined }) {
+}: {
+	app: string
+	allowed: boolean
+	/** Allowed in every conversation, so that taking it back here does so for all of them. */
+	everywhere: boolean
+	onRevoke?: ((app: string) => void) | undefined
+}) {
 	return (
 		<li data-testid="computer-app-row">
 			<span className="session-label">{app}</span>
@@ -148,10 +160,10 @@ function AppRow({
 				<button
 					type="button"
 					className="session-link"
-					aria-label={`Take back access to ${app}`}
+					aria-label={`Take back access to ${app}${everywhere ? ' everywhere' : ''}`}
 					onClick={() => onRevoke(app)}
 				>
-					Take back
+					{everywhere ? 'Take back everywhere' : 'Take back'}
 				</button>
 			)}
 		</li>
@@ -182,7 +194,7 @@ function ContextBreakdown({
 	const read = useContextPanel(source, usage, true)
 	return (
 		<section className="session-section session-context-section" aria-label="Context">
-			<ContextInline read={read} usage={usage} compacting={source.compacting} />
+			<ContextInline read={read} usage={usage} source={source} />
 		</section>
 	)
 }
@@ -235,6 +247,8 @@ export function SessionPanel({
 	computerBackend,
 	computerSteps,
 	onRevokeApp,
+	allows,
+	onRemoveAllow,
 	contextPanel,
 	usage,
 	outputs,
@@ -251,12 +265,12 @@ export function SessionPanel({
 	return (
 		<div className="session-panel" data-testid="session-panel">
 			<div className="session-panel-head">
-				<h2>Session</h2>
+				<h2>Details</h2>
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
 					className="pane-control"
-					aria-label="Close the session panel"
+					aria-label="Close the details panel"
 					title="Close"
 					onClick={onClose}
 				>
@@ -304,7 +318,7 @@ export function SessionPanel({
 					{environment.branchNote && <p className="session-note">{environment.branchNote}</p>}
 				</Section>
 				{contextPanel ? (
-					<ContextBreakdown source={contextPanel} usage={usage} />
+					<ContextBreakdown key={sessionId} source={contextPanel} usage={usage} />
 				) : (
 					<Section title="Context">
 						<div className="session-row" data-testid="session-context">
@@ -347,7 +361,11 @@ export function SessionPanel({
 						{serversOpen && (
 							<ul className="session-list">
 								{toolServers.rows.map((row) => (
-									<li key={row.name} data-state={row.state} title={row.detail ?? row.where}>
+									<li
+										key={`${row.origin}:${row.name}`}
+										data-state={row.state}
+										title={row.detail ?? row.where}
+									>
 										<span className="session-label">{row.name}</span>
 										<span className="session-value">{row.stateLabel}</span>
 									</li>
@@ -427,6 +445,32 @@ export function SessionPanel({
 						</ul>
 					</Section>
 				)}
+				{allows && allows.length > 0 && (
+					<Section title="Allowed without asking">
+						<ul className="session-list">
+							{allows.map((allow) => {
+								const words = allowWords(allow)
+								return (
+									<li key={allowKey(allow)} data-testid="conversation-allow-row">
+										<span className="session-label" title={words}>
+											{words.charAt(0).toUpperCase() + words.slice(1)}
+										</span>
+										{onRemoveAllow && (
+											<button
+												type="button"
+												className="session-link"
+												aria-label={`Ask again about ${words}`}
+												onClick={() => onRemoveAllow(allowKey(allow))}
+											>
+												Remove
+											</button>
+										)}
+									</li>
+								)
+							})}
+						</ul>
+					</Section>
+				)}
 				{apps && (apps.granted.length > 0 || apps.used.length > 0) && (
 					<Section title="Applications">
 						<ul className="session-list">
@@ -435,13 +479,20 @@ export function SessionPanel({
 									key={app}
 									app={app}
 									allowed={apps.granted.includes(app)}
+									everywhere={apps.always?.includes(app) === true}
 									onRevoke={onRevokeApp}
 								/>
 							))}
 							{apps.granted
 								.filter((app) => !apps.used.includes(app))
 								.map((app) => (
-									<AppRow key={app} app={app} allowed onRevoke={onRevokeApp} />
+									<AppRow
+										key={app}
+										app={app}
+										allowed
+										everywhere={apps.always?.includes(app) === true}
+										onRevoke={onRevokeApp}
+									/>
 								))}
 						</ul>
 					</Section>
@@ -509,6 +560,7 @@ export function SessionPanel({
 											<span className="sr-only">Removed </span>
 											{changes.removed}
 										</span>
+										<span className="session-totals-scope">{changes.scope}</span>
 									</span>
 								) : (
 									<span className="session-value">{changes.empty}</span>

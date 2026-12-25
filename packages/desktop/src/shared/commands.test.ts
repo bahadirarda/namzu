@@ -68,6 +68,9 @@ describe('command shortcut registry', () => {
 			'terminal-right',
 			'open-settings',
 			'open-support-logs',
+			// Moving between conversations works with the terminal in front too (52a1c29b).
+			'next-conversation',
+			'previous-conversation',
 			'toggle-terminal',
 			'toggle-browser',
 			'toggle-files',
@@ -92,6 +95,8 @@ describe('command shortcut registry', () => {
 			const b = COMMANDS[right].scope
 			const conflict =
 				a === b ||
+				(a === 'Browser' && b === 'Window') ||
+				(a === 'Window' && b === 'Browser') ||
 				(a === 'Terminal' && forwarded.has(right)) ||
 				(b === 'Terminal' && forwarded.has(left))
 			const overrides = { [left]: 'Ctrl+F24', [right]: 'Ctrl+F24' }

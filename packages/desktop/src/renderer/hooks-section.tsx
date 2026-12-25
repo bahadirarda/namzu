@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { HooksReport } from '../shared/hooks-report.js'
+import type { EntryApproval, HooksReport } from '../shared/hooks-report.js'
 import {
 	EMPTY_HOOKS,
 	OLD_ENGINE_HOOKS,
@@ -9,13 +9,65 @@ import {
 	hooksNote,
 	runHooksState,
 	savedHooksNote,
+	serverEntryViews,
 	untrustedLine,
 } from './hooks-view-model.js'
 import { plainErrorText } from './plain-error.js'
 import { SHOWN_WHEN_READABLE, isSettingsFileError } from './settings-file-error.js'
 import { Row, Switch } from './settings-row.js'
+import { Button } from './ui/button.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 import type { HooksControls } from './use-hooks-view.js'
+
+/** Approve, turn off or turn on one entry of the folder's own files. */
+function EntryAnswer({
+	approval,
+	what,
+	answer,
+}: {
+	approval: EntryApproval
+	/** Read out with the button, so each one says what it answers for. */
+	what: string
+	answer: NonNullable<HooksControls['answer']>
+}) {
+	const [busy, setBusy] = useState(false)
+	const [failure, setFailure] = useState<string>()
+	const send = async (choice: 'run' | 'off') => {
+		setBusy(true)
+		setFailure(undefined)
+		try {
+			await answer(choice, approval)
+		} catch (error) {
+			setFailure(plainErrorText(error, 'save your answer'))
+		} finally {
+			setBusy(false)
+		}
+	}
+	const button = (label: string, choice: 'run' | 'off', variant: 'outline' | 'ghost-muted') => (
+		<Button
+			variant={variant}
+			size="xs"
+			disabled={busy}
+			aria-label={`${label}: ${what}`}
+			onClick={() => void send(choice)}
+		>
+			{label}
+		</Button>
+	)
+	return (
+		<span className="hook-answer">
+			{approval.state === 'waiting' && button('Approve', 'run', 'outline')}
+			{approval.state === 'off'
+				? button('Turn on', 'run', 'outline')
+				: button('Turn off', 'off', 'ghost-muted')}
+			{failure && (
+				<span role="alert" className="settings-error">
+					{failure}
+				</span>
+			)}
+		</span>
+	)
+}
 
 /** Where the hooks are written, so the one Hooks row also says which file to edit. */
 function hooksFileLine(file: string | undefined): string | undefined {
@@ -86,6 +138,8 @@ export function HooksRows({
 	const fileBroken = isSettingsFileError(hooks.read?.error) || isSettingsFileError(report?.error)
 	const list = report ? hooksListView(report) : undefined
 	const trust = report && !view?.own ? untrustedLine(report) : undefined
+	const answer = hooks.answer
+	const servers = report ? serverEntryViews(report) : []
 	return (
 		<>
 			{canShowSwitch && (
@@ -123,7 +177,7 @@ export function HooksRows({
 				<Row
 					id="hooks"
 					label="Hooks"
-					description={hooksNote(view?.own ?? true, projectName)}
+					description={hooksNote(view?.own ?? true, projectName, Boolean(answer))}
 					meta={hooksFileLine(config.view?.file)}
 					stacked
 				>
@@ -172,6 +226,13 @@ export function HooksRows({
 															{note}
 														</span>
 													))}
+													{answer && hook.approval && (
+														<EntryAnswer
+															approval={hook.approval}
+															what={hook.runs}
+															answer={answer}
+														/>
+													)}
 												</div>
 												<span className="settings-badge" data-tone={hook.state}>
 													{hook.stateLabel}
@@ -185,6 +246,33 @@ export function HooksRows({
 								))}
 							</section>
 						))}
+						{servers.length > 0 && (
+							<section className="hook-group" aria-label="Connectors">
+								<h4 className="hook-when">Connectors from this folder’s settings</h4>
+								<ul className="hook-list">
+									{servers.map((server) => (
+										<li key={server.name} className="hook" data-state={server.state}>
+											<div className="hook-main">
+												<span className="hook-runs">{server.runs}</span>
+												<span className="hook-source">
+													{server.name}. Change it in {server.file}.
+												</span>
+												{answer && (
+													<EntryAnswer
+														approval={server.approval}
+														what={server.name}
+														answer={answer}
+													/>
+												)}
+											</div>
+											<span className="settings-badge" data-tone={server.state}>
+												{server.stateLabel}
+											</span>
+										</li>
+									))}
+								</ul>
+							</section>
+						)}
 						{list && list.modules.length > 0 && (
 							<section className="hook-group" aria-label="Plugin code">
 								<h4 className="hook-when">Code a plugin runs</h4>

@@ -143,12 +143,13 @@ it('shows no history-search pointer before compaction, and frames its own messag
 	expect(shown).not.toContain('conversation-history tools')
 	expect(shown).not.toContain('use search_conversation')
 
-	// The one rule is stated, in the system prompt and in whatever evidence block was added.
+	// The one rule is stated, in the system prompt and in whatever evidence block was added. The
+	// rules of the history tools are not: nothing has left the context.
 	const system = followUp.messages
 		.filter((message) => message.role === 'system')
 		.map((message) => textOf(message.content))
 		.join('\n')
-	expect(system).toContain(CONVERSATION_EVIDENCE_GUIDANCE)
+	expect(system).not.toContain(CONVERSATION_EVIDENCE_GUIDANCE)
 	expect(system).toContain(
 		'A question about your own earlier answer is answered from that answer; do not open files to find a reason you did not have.',
 	)

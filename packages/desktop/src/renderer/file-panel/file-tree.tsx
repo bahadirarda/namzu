@@ -3,6 +3,7 @@ import { useTree } from '@headless-tree/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ProjectFileEntry } from '../../shared/protocol.js'
+import { heldListing, readListing } from '../file-listing.js'
 import { ChevronRightIcon, SearchIcon } from '../icons.js'
 import { plainErrorText } from '../plain-error.js'
 import { FileTypeIcon } from './file-icons.js'
@@ -340,7 +341,10 @@ export function FileTree({
 			setIndex('failed')
 			return
 		}
-		list(projectId)
+		// What was last read here is searched at once, and gives way to what is read now.
+		const held = heldListing(projectId)
+		if (held) setIndex(held)
+		readListing(projectId, list(projectId))
 			.then((value) => current && setIndex(value))
 			.catch(() => current && setIndex('failed'))
 		return () => {

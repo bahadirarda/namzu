@@ -295,10 +295,11 @@ describe.runIf(process.platform !== 'win32')(
 				expect(ran).toContain('Nothing was sent')
 
 				// A hook the session runs: no command line from the model at all.
+				// The person's own settings file (JSON is YAML): a hook in the folder's files would wait
+				// for their approval instead of running.
 				writeFileSync(
-					join(w.work, 'namzu.config.json'),
+					join(w.home, 'config.yaml'),
 					JSON.stringify({
-						sandbox: { enabled: false },
 						hooks: {
 							user_prompt_submit: [{ command: `${send} > hook-out.txt 2>&1` }],
 						},

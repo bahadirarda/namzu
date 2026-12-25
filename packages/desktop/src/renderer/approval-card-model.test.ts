@@ -569,9 +569,12 @@ it('turns a request that asks about applications into one question, not one abou
 	expect(model.appAccess).toEqual({ apps: ['Notepad', 'Edge'] })
 	// A stray Enter says no, and the note names what a yes covers and what it does not.
 	expect(rejectsFirst(model, asked)).toBe(true)
+	// It promises only what happens: it asks where it recognises such a step, which is no guarantee.
 	expect(appAccessNote(['Notepad'])).toContain(
-		'still asks before it closes, deletes, sends or submits',
+		'still asks before steps it recognises as closing, deleting, sending or submitting',
 	)
+	expect(appAccessNote(['Notepad'])).toContain('is told to ask before it sends or deletes')
+	expect(appAccessNote(['Notepad'])).toContain('no guarantee')
 	// A plain computer action keeps its ordinary card, titled in words a person uses.
 	const plainCard = buildApprovalCard(request([call('computer_use', { type: 'key', keys: 'A' })]))
 	expect(plainCard.appAccess).toBeUndefined()

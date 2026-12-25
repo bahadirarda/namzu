@@ -977,7 +977,16 @@ export interface ToolReviewRequest {
 }
 
 export type ToolReviewAnswer = (
-	| { readonly kind: 'approve' }
+	| {
+			readonly kind: 'approve'
+			/**
+			 * On a {@link ToolReviewRequest.screenConsent} request: the yes was for this
+			 * batch only, so the session is asked again before the next screen capture.
+			 * A host sets it where its own card named less than the whole screen, such
+			 * as one application.
+			 */
+			readonly screenOnce?: true
+	  }
 	/** Approve, and stop asking for the rest of the turn. */
 	| { readonly kind: 'approve-all' }
 	| {
@@ -1549,7 +1558,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					...(answer.endTurn ? { endTurn: true as const } : {}),
 				}
 			}
-			consent.sessions.add(sessionKey)
+			if (!(answer.kind === 'approve' && answer.screenOnce)) consent.sessions.add(sessionKey)
 			if (answer.kind === 'approve-all') remembered.all = true
 			answered = answer
 		}
@@ -1713,7 +1722,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 						outageRun += 1
 						options.onClassifierCheckFailed?.({ reason: decision.reason, asking: Boolean(prompt) })
 						if (prompt) {
-							// Fail closed first, as the reference does: one answer with no verdict holds
+							// Fail closed first: one answer with no verdict holds
 							// the call back with words that tell the model to try again, and the person
 							// is asked only when the check keeps failing, about the calls it left open.
 							if (outageRun >= AUTO_OUTAGE_ASKS_AFTER) {

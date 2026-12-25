@@ -140,7 +140,8 @@ describe('a foreground run-now', () => {
 	it('a park is recorded, found by /resume, and holds the next occurrence', async () => {
 		const job = confirmedJob(
 			sb,
-			{ permissions: { preset: 'edit-in-folder' }, when: 'every 1m' },
+			// A wait the person set is waited in full: the job's next time does not end it.
+			{ permissions: { preset: 'edit-in-folder' }, when: 'every 1m', approvalTtlMs: 60 * 60_000 },
 			new Date(Date.now() - 120_000),
 		)
 		responses.push(() =>

@@ -1,5 +1,6 @@
 /** A paused GPT turn must continue on the provider chosen in the live TUI. */
 
+import { SessionPaths } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import {
@@ -107,7 +108,14 @@ vi.mock('../../user-commands/store.js', () => ({ discoverUserCommands: () => [] 
 vi.mock('../../integrations/sessions/store.js', () => ({
 	activeConversationTurn: async () =>
 		world.parked ? { turnId: TURN_ID, paused: true } : undefined,
-	openSessions: async () => ({ tenantId: '29b3a0cc-469e-4536-8e4d-ac3301a586a6' }),
+	// A state folder that holds nothing: no scheduled run owns the paused turn.
+	openSessions: async () => ({
+		tenantId: '29b3a0cc-469e-4536-8e4d-ac3301a586a6',
+		root: '/nonexistent/namzu-state',
+		paths: new SessionPaths({ home: '/nonexistent/namzu-state', slug: '-workspace' }),
+	}),
+	// Read before a continue: nothing was said to the paused turn after its saved step.
+	readConversationRecords: async () => ({ records: [] }),
 	startConversation: async () => CONVERSATION_ID,
 	requireWritableConversation: async () => {},
 	appendMessages: async () => {},

@@ -55,6 +55,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// know is read as no sign-in.
 	'integrations/credentials/dpapi-file-backend.ts#DPAPI_FILE_VERSION': { version: 1, onDisk: true },
 	'integrations/mcp/project-approval.ts#FILE_VERSION': { version: 1, onDisk: true },
+	// <home>/mcp-switches.json: the tool servers the person turned off. An older command line does not know
+	// the file and never reads or rewrites it, so it still starts those servers; its settings files are as
+	// before. A version this one does not know starts no server.
+	'integrations/mcp/switch.ts#FILE_VERSION': { version: 1, onDisk: true },
 	// <home>/plugins/.install-manifests/<id>.json: new with plugin installs. An older command line
 	// does not know the file and never reads it; a version it does not know stops only that plugin.
 	'integrations/plugins/install-manifest.ts#INSTALL_MANIFEST_VERSION': { version: 1, onDisk: true },
@@ -85,6 +89,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	'rounds/goal-gate-approval.ts#FILE_VERSION': { version: 1, onDisk: true },
 	'schedule/types.ts#SCHEDULE_FORMAT_VERSION': { version: 3, onDisk: true },
 	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_LEGACY': { version: 1, onDisk: true },
+	// A task that runs only when asked, and no other. An older command line refuses that one job
+	// file, names it, never writes it back and runs the other tasks, so DATA_EPOCH stays; the
+	// release notes say the task cannot be read until the person updates again.
+	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_MANUAL': { version: 4, onDisk: true },
 	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_SCRIPT': { version: 2, onDisk: true },
 }
 

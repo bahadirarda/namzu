@@ -49,7 +49,7 @@ async function search(page, query) {
 		installedClocks.add(page);
 	}
 	await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1_000));
-	await page.keyboard.press("Control+k");
+	await page.keyboard.press("ControlOrMeta+k");
 	await page.getByRole("combobox", { name: "Search conversations and actions" }).fill(query);
 	await page.clock.runFor(250);
 	await page.clock.resume();
@@ -83,7 +83,8 @@ test("finds an old reply and restores, cancels, and deletes an archived search h
 		await expect(hit.locator("xpath=ancestor::*[contains(@class,'command-palette-group')][1]")).toContainText("Archived");
 		await hit.click();
 		const preview = page.getByRole("dialog", { name: "Saved conversation" });
-		await expect(preview.getByText("The archive word is ochre.")).toBeVisible();
+		// Exact: the turn's hidden heading repeats the reply.
+		await expect(preview.getByText("The archive word is ochre.", { exact: true })).toBeVisible();
 		await expect(preview.getByRole("textbox", { name: "Message" })).toBeDisabled();
 		await preview.getByRole("button", { name: "Restore", exact: true }).click();
 		await expect(preview).toHaveCount(0);

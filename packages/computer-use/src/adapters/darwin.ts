@@ -10,11 +10,13 @@ import type {
 	DisplayInfo,
 	FocusWindowResult,
 	Point,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -23,8 +25,18 @@ import type {
 import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
+import type { LiveModifier } from '../live-input.js'
+import { CallAbortedError, currentCallSignal, markSent } from '../util/call-scope.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
-import { MacAxSurface, type PickFileResult } from './darwin-ax.js'
+import {
+	type LiveDraftTarget,
+	type LiveVisualTarget,
+	MacAxSurface,
+	type MacPointer,
+	type MacPointerPreview,
+	type PickFileResult,
+	reportPointer,
+} from './darwin-ax.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
 
 // ---------------------------------------------------------------------------
@@ -63,6 +75,86 @@ const KEY_CODES: Readonly<Record<string, number>> = {
 	f10: 109,
 	f11: 103,
 	f12: 111,
+	f13: 105,
+	f14: 107,
+	f15: 113,
+	f16: 106,
+	f17: 64,
+	f18: 79,
+	f19: 80,
+	f20: 90,
+	help: 114,
+}
+
+/** The virtual key codes of the left-hand modifier keys, for a modifier pressed on its own. */
+const MODIFIER_KEY_CODES: Readonly<Record<LiveModifier, number>> = {
+	command: 55,
+	shift: 56,
+	option: 58,
+	control: 59,
+	fn: 63,
+}
+
+/** The right-hand modifier keys of a live key, for one that has to be told from its left-hand twin. */
+const RIGHT_MODIFIERS: Readonly<Record<string, { code: number; modifier: LiveModifier }>> = {
+	right_command: { code: 54, modifier: 'command' },
+	right_cmd: { code: 54, modifier: 'command' },
+	right_shift: { code: 60, modifier: 'shift' },
+	right_option: { code: 61, modifier: 'option' },
+	right_alt: { code: 61, modifier: 'option' },
+	right_control: { code: 62, modifier: 'control' },
+	right_ctrl: { code: 62, modifier: 'control' },
+}
+
+let graphemes: Intl.Segmenter | undefined
+
+/** One user-perceived character, without control characters or line and paragraph separators. */
+function oneCharacter(text: string): boolean {
+	if (!text || text.length > 16 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) return false
+	graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+	return [...graphemes.segment(text)].length === 1
+}
+
+/** The fixed code of a named key, never a name inherited from `Object.prototype`. */
+function namedKeyCode(name: string): number | undefined {
+	return Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined
+}
+
+/**
+ * What a live key names, for the macOS helper. A named key and a modifier on its own have fixed key
+ * codes; `modifier` says which modifier the code is. One character is left to the helper, which finds
+ * it on the keyboard layout selected at the moment of the press. A combination such as `cmd+t` names
+ * its last key, as it always has here: the modifiers of a live key come from the input itself.
+ * Undefined for a name no key has.
+ */
+export function liveKeyOf(
+	key: string,
+):
+	| { readonly code: number; readonly modifier?: LiveModifier }
+	| { readonly character: string }
+	| undefined {
+	const name = key.toLowerCase()
+	const named = namedKeyCode(name)
+	if (named !== undefined) return { code: named }
+	if (Object.hasOwn(MODIFIER_KEY_CODES, name)) {
+		const modifier = name as LiveModifier
+		return { code: MODIFIER_KEY_CODES[modifier], modifier }
+	}
+	const right = Object.hasOwn(RIGHT_MODIFIERS, name) ? RIGHT_MODIFIERS[name] : undefined
+	if (right) return { ...right }
+	const character = key.normalize('NFC')
+	if (oneCharacter(character)) return { character }
+	if (!key.includes('+')) return undefined
+	let mainKey: string
+	try {
+		mainKey = parseKeyCombo(key).mainKey
+	} catch {
+		return undefined
+	}
+	const code = namedKeyCode(mainKey.toLowerCase())
+	if (code !== undefined) return { code }
+	const last = mainKey.normalize('NFC')
+	return oneCharacter(last) ? { character: last } : undefined
 }
 
 const MODIFIER_ALIASES: Readonly<Record<string, 'command' | 'control' | 'option' | 'shift'>> = {
@@ -161,6 +253,25 @@ export function keyEventOf(input: string): { code: number; flags: readonly strin
 	return { code, flags: modifiers }
 }
 
+function unknownKey(mainKey: string): Error {
+	return new Error(
+		`DarwinAdapter: unknown key "${mainKey}" — use a named key (see KEY_CODES) or a single character`,
+	)
+}
+
+/** A program the adapter waits for, ended when its call is stopped. */
+function run(command: string, args: readonly string[]) {
+	const signal = currentCallSignal()
+	return signal ? runCommandOrThrow(command, args, { signal }) : runCommandOrThrow(command, args)
+}
+
+/** One that acts on the screen: counted as sent from when it starts, never started once stopped. */
+function act(command: string, args: readonly string[]) {
+	if (currentCallSignal()?.aborted) throw new CallAbortedError(command, false)
+	markSent()
+	return run(command, args)
+}
+
 function modifiersClause(mods: readonly ('command' | 'control' | 'option' | 'shift')[]): string {
 	if (mods.length === 0) return ''
 	const items = mods.map((m) => `${m} down`)
@@ -183,14 +294,88 @@ interface ProbeResult {
 	readonly hasCliclick: boolean
 }
 
-async function probe(): Promise<ProbeResult> {
+async function probe(has = hasExecutable): Promise<ProbeResult> {
 	const [hasScreencapture, hasOsascript, hasPbcopy, hasCliclick] = await Promise.all([
-		hasExecutable('screencapture'),
-		hasExecutable('osascript'),
-		hasExecutable('pbcopy'),
-		hasExecutable('cliclick'),
+		has('screencapture'),
+		has('osascript'),
+		has('pbcopy'),
+		has('cliclick'),
 	])
 	return { hasScreencapture, hasOsascript, hasPbcopy, hasCliclick }
+}
+
+/** What the adapter offers with these programs on PATH and, or not, the accessibility helper. */
+function darwinCapabilities(probeResult: ProbeResult, hasAx: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		...(hasAx
+			? {
+					displays: true,
+					windows: true,
+					windowCapture: true,
+					windowScroll: true,
+					// The helper sends down and up to one window with the same flags.
+					windowKeyChords: Object.freeze([
+						'ctrl+a',
+						'ctrl+e',
+						'ctrl+u',
+						'cmd+left',
+						'cmd+right',
+						'cmd+f',
+					]),
+					windowNamedKeys: Object.freeze([
+						'pageup',
+						'pagedown',
+						'tab',
+						'escape',
+						'backspace',
+						'space',
+						'enter',
+						'f1',
+						'f2',
+						'f3',
+						'f4',
+						'f5',
+						'f6',
+						'f7',
+						'f8',
+						'f9',
+						'f10',
+						'f11',
+						'f12',
+					]),
+					uiTree: true,
+					maxClickCount: 3 as const,
+				}
+			: {}),
+		displayServer: 'darwin',
+		screenshot: probeResult.hasScreencapture,
+		mouse: probeResult.hasOsascript,
+		keyboard: probeResult.hasOsascript,
+		cursorPosition: probeResult.hasCliclick,
+		clipboard: probeResult.hasPbcopy,
+		supportedActions: Object.freeze([
+			...(probeResult.hasScreencapture ? ['screenshot' as const] : []),
+			...(probeResult.hasOsascript
+				? ['mouse_click' as const, 'type_text' as const, 'key' as const]
+				: []),
+			...(probeResult.hasCliclick
+				? ['cursor_position' as const, 'mouse_move' as const, 'mouse_drag' as const]
+				: []),
+			...(hasAx ? ['scroll' as const] : []),
+		]),
+		mouseClickButtons: Object.freeze(
+			probeResult.hasCliclick ? ['left' as const, 'right' as const] : ['left' as const],
+		),
+		mouseDragButtons: Object.freeze(probeResult.hasCliclick ? ['left' as const] : []),
+	})
+}
+
+/** {@link DarwinAdapter.create}'s capabilities as far as they are known with no helper started. */
+export async function plannedDarwinCapabilities(
+	hasAx: boolean,
+	has: (name: string) => Promise<boolean>,
+): Promise<ComputerUseCapabilities> {
+	return darwinCapabilities(await probe(has), hasAx)
 }
 
 // ---------------------------------------------------------------------------
@@ -198,10 +383,20 @@ async function probe(): Promise<ProbeResult> {
 // ---------------------------------------------------------------------------
 
 export interface DarwinAdapterOptions {
+	readonly verifyPointerOwner?: boolean
+	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
+	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
+	readonly onPointer?: (point: MacPointer) => void
+	readonly previewPointer?: MacPointerPreview
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
 	/** The ladder that watches the person: a window action or a control press waits while they work in that window. */
 	readonly foreground?: ForegroundLadder
+	/** True where the host holds input up for the person's keys, buttons and scrolling: moving the mouse
+	 * then puts nothing off, and the ladder is not asked to wait, only for its stop. */
+	readonly personHolds?: boolean
+	/** The person's actions as of the last look, where text must stop once they act again. */
+	readonly personRevision?: () => number | undefined
 	/** For tests: pixels per point instead of the display's. */
 	readonly scale?: () => Promise<number>
 }
@@ -216,56 +411,39 @@ export interface DarwinAdapterOptions {
  * Pixels-per-point is learned from a capture (its width over the display's
  * width in points), so it is the backing store's own ratio whatever "Looks
  * like" resolution is chosen; `system_profiler`'s panel pixels are not the
- * backing store in a scaled mode. Before the first capture the adapter uses
- * `system_profiler`'s ratio, read once.
+ * backing store in a scaled mode. Before the first capture the live panel
+ * reads the primary backing scale from its helper. Other callers and older
+ * helpers use `system_profiler`'s ratio, read once.
  */
 export class DarwinAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
+	/** Every route stops with its call: the helper is told to stop, and a program is ended. */
+	readonly cancelsInFlight = true
 	private readonly hasCliclick: boolean
 	private geometry: Promise<MainDisplay> | undefined
 	/** Captured pixels per point on the main display, from the latest capture. */
 	private pixelsPerPoint: number | undefined
+	/** The pixel size of the latest picture of the main display. */
+	private pictured: Size | undefined
 
 	private readonly ax: MacAxSurface | undefined
+	/** The helper, which alone knows where each display is. */
+	private displayHost: MacA11yHandle['host'] | undefined
 	readonly backend: string
 	readonly fallbackReason: string | undefined
 
-	private constructor(probeResult: ProbeResult, ax?: MacAxSurface, note?: string) {
+	private constructor(
+		probeResult: ProbeResult,
+		ax?: MacAxSurface,
+		note?: string,
+		private readonly onPointer?: (point: MacPointer) => void,
+		private readonly verifyPointerOwner = false,
+	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
 		this.backend = ax ? 'osascript + namzu-helper' : 'osascript'
 		this.fallbackReason = note
-		this.capabilities = Object.freeze({
-			...(ax
-				? {
-						windows: true,
-						windowCapture: true,
-						windowScroll: true,
-						uiTree: true,
-						maxClickCount: 3 as const,
-					}
-				: {}),
-			displayServer: 'darwin',
-			screenshot: probeResult.hasScreencapture,
-			mouse: probeResult.hasOsascript,
-			keyboard: probeResult.hasOsascript,
-			cursorPosition: probeResult.hasCliclick,
-			clipboard: probeResult.hasPbcopy,
-			supportedActions: Object.freeze([
-				...(probeResult.hasScreencapture ? ['screenshot' as const] : []),
-				...(probeResult.hasOsascript
-					? ['mouse_click' as const, 'type_text' as const, 'key' as const]
-					: []),
-				...(probeResult.hasCliclick
-					? ['cursor_position' as const, 'mouse_move' as const, 'mouse_drag' as const]
-					: []),
-				...(ax ? ['scroll' as const] : []),
-			]),
-			mouseClickButtons: Object.freeze(
-				probeResult.hasCliclick ? ['left' as const, 'right' as const] : ['left' as const],
-			),
-			mouseDragButtons: Object.freeze(probeResult.hasCliclick ? ['left' as const] : []),
-		})
+		this.capabilities = darwinCapabilities(probeResult, ax !== undefined)
 	}
 
 	/**
@@ -291,12 +469,34 @@ export class DarwinAdapter implements Adapter {
 				const adapterScale = options.scale
 				surface = new MacAxSurface({
 					host: options.ax.host,
+					...(options.verifyPointerOwner
+						? {
+								verifyPointerOwner: true,
+								liveVisualTarget: options.liveVisualTarget,
+								liveDraftTarget: options.liveDraftTarget,
+							}
+						: {}),
+					onPointer: options.onPointer,
+					previewPointer: options.previewPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
+					...(options.personHolds ? { personHolds: true } : {}),
+					...(options.personRevision ? { personRevision: options.personRevision } : {}),
 					keyEvent: keyEventOf,
 					...(options.foreground
 						? {
-								quiet: (windowId: string, app: string) =>
-									holdForPerson(options.foreground, { hwnd: windowId, app }),
+								quiet: (windowId: string, app: string, requested?: true, takesFront?: true) =>
+									holdForPerson(options.foreground, {
+										hwnd: windowId,
+										app,
+										// Taking the front waits for stillness in every case. Otherwise, the
+										// ladder's wait also counts pointer movement: where the host holds for
+										// the person itself, only its stop is asked of the ladder.
+										...(takesFront
+											? { takesFront: true }
+											: requested || options.personHolds
+												? { requested: true }
+												: {}),
+									}),
 							}
 						: {}),
 				})
@@ -307,7 +507,14 @@ export class DarwinAdapter implements Adapter {
 				note = `the macOS accessibility helper is not in use: ${prepared.reason}`
 			}
 		}
-		const adapter = new DarwinAdapter(probeResult, surface, note)
+		const adapter = new DarwinAdapter(
+			probeResult,
+			surface,
+			note,
+			options.onPointer,
+			options.verifyPointerOwner,
+		)
+		if (surface) adapter.displayHost = options.ax?.host
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
 		return adapter
 	}
@@ -324,12 +531,28 @@ export class DarwinAdapter implements Adapter {
 		return this.requireAx().listWindows()
 	}
 
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.requireAx().listScreenAreas()
+	}
+
 	async focusWindow(id: string): Promise<FocusWindowResult> {
 		return this.requireAx().focusWindow(id)
 	}
 
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		return this.requireAx().captureWindow(id)
+	}
+
+	async bindWindow(id: string): Promise<WindowBinding> {
+		return this.requireAx().bindWindow(id)
+	}
+
+	isFocusedWindow(window: WindowInfo): Promise<boolean> {
+		return this.requireAx().isFocusedWindow(window)
+	}
+
+	sampleFocusedWindow(window: WindowInfo): Promise<(() => WindowScreenshotResult) | undefined> {
+		return this.requireAx().sampleFocusedWindow(window)
 	}
 
 	async executeWindow(
@@ -354,6 +577,10 @@ export class DarwinAdapter implements Adapter {
 		return this.requireAx().uiAct(ref, action, value)
 	}
 
+	async invokeVisible(ref: string): Promise<UiActResult> {
+		return this.requireAx().invokeVisible(ref)
+	}
+
 	/** Picks a file in the open or save panel in front, through its accessibility tree. macOS only. */
 	async uiPickFile(
 		path: string,
@@ -372,8 +599,10 @@ export class DarwinAdapter implements Adapter {
 
 	/** The main display in physical pixels (the capture's), with pixels per point. */
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const { logical } = await this.readGeometry()
-		const scaleFactor = await this.scale()
+		const now = await this.mainNow()
+		const main = now ?? (await this.readGeometry())
+		const { logical } = main
+		const scaleFactor = now?.scaleFactor ?? this.pixelsPerPoint ?? main.scaleFactor
 		return {
 			width: Math.round(logical.width * scaleFactor),
 			height: Math.round(logical.height * scaleFactor),
@@ -381,7 +610,50 @@ export class DarwinAdapter implements Adapter {
 		}
 	}
 
-	/** The main display in pixels and in points, read once; a failed read is retried next time. */
+	/**
+	 * Every display on the primary one's pixel grid, which is the grid window bounds are on: the
+	 * global space is in points, and displays of different densities only share it at one scale.
+	 */
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		const listed = (await this.displayHost?.listDisplays()) ?? []
+		const scale = listed.find((display) => display.primary)?.scale
+		if (!scale) throw new Error('DarwinAdapter: the helper lists no primary display')
+		this.pixelsPerPoint = scale
+		return listed.map((display) => ({
+			id: display.primary ? MAIN_DISPLAY : display.id,
+			...display.bounds,
+			scaleFactor: scale,
+			primary: display.primary,
+			...(display.name ? { name: display.name } : {}),
+		}))
+	}
+
+	private async displayNamed(id: string): Promise<DisplayInfo> {
+		const found = (await this.listDisplays()).find((display) => display.id === id)
+		if (!found)
+			throw new Error('That display is not connected any more. Take a new screenshot first.')
+		return found
+	}
+
+	/** Where the display an action names starts on the grid; the primary one starts at (0, 0). */
+	private async originOf(id: string | undefined): Promise<Point> {
+		return id === undefined || id === MAIN_DISPLAY ? { x: 0, y: 0 } : this.displayNamed(id)
+	}
+
+	/**
+	 * The main display as the helper has it, or undefined without one. The helper is told of every
+	 * change, so nothing is asked and nothing is kept here.
+	 */
+	private async mainNow(): Promise<MainDisplay | undefined> {
+		return this.displayHost
+			? primaryBackingDisplay(this.displayHost).catch(() => undefined)
+			: undefined
+	}
+
+	/**
+	 * The main display as the system reports it, for where the helper does not answer. The report is
+	 * slow, so it is kept until a picture does not fit it; a failed read is retried next time.
+	 */
 	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
 			this.geometry = readMainDisplay().catch((error: unknown) => {
@@ -393,8 +665,8 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	private async scale(): Promise<number> {
-		if (this.pixelsPerPoint !== undefined) return this.pixelsPerPoint
-		return (await this.readGeometry()).scaleFactor
+		const now = await this.mainNow()
+		return now?.scaleFactor ?? this.pixelsPerPoint ?? (await this.readGeometry()).scaleFactor
 	}
 
 	private async toPoints(pixels: Point): Promise<Point> {
@@ -408,16 +680,33 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		if (
+			this.verifyPointerOwner &&
+			(action.type === 'mouse_move' ||
+				action.type === 'mouse_click' ||
+				action.type === 'mouse_drag')
+		) {
+			throw new ActionCapabilityError(
+				action.type,
+				'mouse',
+				'display pointer actions require a verified window target',
+			)
+		}
+		if (action.type === 'screenshot')
+			return { type: 'screenshot', result: await this.screenshot(action.display) }
+		// Points arrive on one display and leave on the desktop.
+		const origin = await this.originOf('display' in action ? action.display : undefined)
+		const placed = (point: Point): Point => ({ x: point.x + origin.x, y: point.y + origin.y })
 		switch (action.type) {
-			case 'screenshot':
-				return { type: 'screenshot', result: await this.screenshot() }
-			case 'cursor_position':
-				return { type: 'cursor_position', point: await this.toPixels(await this.cursorPosition()) }
+			case 'cursor_position': {
+				const at = await this.toPixels(await this.cursorPosition())
+				return { type: 'cursor_position', point: { x: at.x - origin.x, y: at.y - origin.y } }
+			}
 			case 'mouse_move':
-				await this.mouseMove(action.to)
+				await this.mouseMove(placed(action.to))
 				return { type: 'ok' }
 			case 'mouse_click':
-				await this.mouseClick(action.at, action.button)
+				await this.mouseClick(placed(action.at), action.button)
 				return { type: 'ok' }
 			case 'mouse_drag':
 				if (action.button !== 'left')
@@ -426,11 +715,20 @@ export class DarwinAdapter implements Adapter {
 						'mouse',
 						'macOS drag supports only the left button',
 					)
-				await this.mouseDrag(action.from, action.to)
+				await this.mouseDrag(placed(action.from), placed(action.to))
 				return { type: 'ok' }
 			case 'scroll':
+				// A wheel step for no window goes out system-wide, at the person's pointer's expense.
+				// Where input must leave that pointer alone, only a captured window is scrolled.
+				if (this.ax && this.verifyPointerOwner)
+					return {
+						type: 'ok',
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'Capture the window first and scroll inside it. Nothing was scrolled.',
+					}
 				if (this.ax) {
-					await this.ax.scrollAt(action.at, action.direction, action.amount)
+					await this.ax.scrollAt(placed(action.at), action.direction, action.amount)
 					return { type: 'ok' }
 				}
 				throw new ActionCapabilityError(
@@ -439,9 +737,11 @@ export class DarwinAdapter implements Adapter {
 					'scroll is not supported on macOS without the Namzu helper (it builds with the Xcode Command Line Tools); use keyboard page navigation instead',
 				)
 			case 'type_text':
+				if (this.ax) return { type: 'ok', ...(await this.ax.typeDisplay(action.text)) }
 				await this.typeText(action.text)
 				return { type: 'ok' }
 			case 'key':
+				if (this.ax) return { type: 'ok', ...(await this.pressKeyByHelper(this.ax, action.keys)) }
 				await this.pressKey(action.keys)
 				return { type: 'ok' }
 		}
@@ -449,23 +749,44 @@ export class DarwinAdapter implements Adapter {
 
 	// --- screenshot ---------------------------------------------------------
 
-	private async screenshot(): Promise<ScreenshotResult> {
+	private async screenshot(id?: string): Promise<ScreenshotResult> {
+		const other = id === undefined || id === MAIN_DISPLAY ? undefined : await this.displayNamed(id)
 		const tmpPath = join(tmpdir(), `namzu-cu-${randomUUID()}.png`)
 		let data: Buffer
 		try {
-			// `-m`: the main display only, the one every input tool here addresses.
-			await runCommandOrThrow('screencapture', ['-t', 'png', '-x', '-m', tmpPath])
+			// `-m` is the main display; another one is named by its rectangle, in points.
+			const which = other
+				? [
+						'-R',
+						[other.x, other.y, other.width, other.height]
+							.map((value) => Math.round(value / other.scaleFactor))
+							.join(','),
+					]
+				: ['-m']
+			await run('screencapture', ['-t', 'png', '-x', ...which, tmpPath])
 			data = await readFile(tmpPath)
 		} finally {
 			await unlink(tmpPath).catch(() => undefined)
 		}
 		const dims = decodePngDims(data)
-		const main = await this.readGeometry().catch(() => undefined)
+		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
+		const helper = await this.mainNow()
+		let main = helper ?? (await this.readGeometry().catch(() => undefined))
+		// A picture of another size than the last one, or than the helper's display: macOS changed it
+		// without a word to us, so it is read again and the picture and the input after it agree. The
+		// report's own size is not compared: a scaled resolution is pictured at another one.
+		const expected = this.pictured ?? helper?.physical
+		this.pictured = dims
+		if (expected && (dims.width !== expected.width || dims.height !== expected.height)) {
+			this.geometry = undefined
+			this.displayHost?.forgetDisplays?.()
+			main = (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
+		}
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
-		if (main) this.pixelsPerPoint = scaleFactor
+		this.pixelsPerPoint = main ? scaleFactor : undefined
 		const display: DisplayInfo = {
-			id: 'main',
+			id: MAIN_DISPLAY,
 			x: 0,
 			y: 0,
 			width: dims.width,
@@ -487,9 +808,9 @@ export class DarwinAdapter implements Adapter {
 				'install `cliclick` (brew install cliclick) to enable cursor position on macOS',
 			)
 		}
-		const result = await runCommandOrThrow('cliclick', ['p'])
+		const result = await run('cliclick', ['p'])
 		// cliclick p emits "x,y"
-		const [xStr, yStr] = result.stdout.toString('utf8').trim().split(',')
+		const [xStr, yStr] = result.stdout.toString('utf8').trim().replaceAll('=', '').split(',')
 		const x = Number(xStr)
 		const y = Number(yStr)
 		if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -508,7 +829,8 @@ export class DarwinAdapter implements Adapter {
 	private async mouseMove(pixels: Point) {
 		if (this.hasCliclick) {
 			const to = await this.toPoints(pixels)
-			await runCommandOrThrow('cliclick', [`m:${to.x},${to.y}`])
+			await act('cliclick', [`m:${cliclickPoint(to)}`])
+			reportPointer(this.onPointer, 'move', to)
 			return
 		}
 		throw new ActionCapabilityError(
@@ -535,11 +857,12 @@ export class DarwinAdapter implements Adapter {
 		const at = await this.toPoints(pixels)
 		if (this.hasCliclick) {
 			const prefix = button === 'right' ? 'rc' : 'c'
-			await runCommandOrThrow('cliclick', [`${prefix}:${at.x},${at.y}`])
-			return
+			await act('cliclick', [`${prefix}:${cliclickPoint(at)}`])
+		} else {
+			const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
+			await act('osascript', ['-e', script])
 		}
-		const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
-		await runCommandOrThrow('osascript', ['-e', script])
+		reportPointer(this.onPointer, 'click', at)
 	}
 
 	private async mouseDrag(fromPixels: Point, toPixels: Point) {
@@ -552,15 +875,26 @@ export class DarwinAdapter implements Adapter {
 		}
 		const from = await this.toPoints(fromPixels)
 		const to = await this.toPoints(toPixels)
-		await runCommandOrThrow('cliclick', [`dd:${from.x},${from.y}`, `du:${to.x},${to.y}`])
+		await act('cliclick', [`dd:${cliclickPoint(from)}`, `du:${cliclickPoint(to)}`])
+		reportPointer(this.onPointer, 'drag', to)
 	}
 
 	// --- keyboard -----------------------------------------------------------
 
+	// With the helper, text and keys are its own commands; System Events only where there is none.
+
+	private async pressKeyByHelper(ax: MacAxSurface, combo: string) {
+		const { modifiers, mainKey } = parseKeyCombo(combo)
+		const code = KEY_CODES[mainKey.toLowerCase()]
+		if (code !== undefined) return ax.keyDisplay({ code, flags: modifiers })
+		if (mainKey.length !== 1) throw unknownKey(mainKey)
+		return ax.keyDisplay({ character: mainKey, flags: modifiers })
+	}
+
 	private async typeText(text: string) {
 		const escaped = escapeAppleScriptString(text)
 		const script = `tell application "System Events" to keystroke "${escaped}"`
-		await runCommandOrThrow('osascript', ['-e', script])
+		await act('osascript', ['-e', script])
 	}
 
 	private async pressKey(combo: string) {
@@ -569,17 +903,13 @@ export class DarwinAdapter implements Adapter {
 		const code = KEY_CODES[mainKey.toLowerCase()]
 		if (code !== undefined) {
 			const script = `tell application "System Events" to key code ${code}${modifierClause}`
-			await runCommandOrThrow('osascript', ['-e', script])
+			await act('osascript', ['-e', script])
 			return
 		}
-		if (mainKey.length !== 1) {
-			throw new Error(
-				`DarwinAdapter: unknown key "${mainKey}" — use a named key (see KEY_CODES) or a single character`,
-			)
-		}
+		if (mainKey.length !== 1) throw unknownKey(mainKey)
 		const escaped = escapeAppleScriptString(mainKey)
 		const script = `tell application "System Events" to keystroke "${escaped}"${modifierClause}`
-		await runCommandOrThrow('osascript', ['-e', script])
+		await act('osascript', ['-e', script])
 	}
 }
 
@@ -592,14 +922,45 @@ interface Size {
 	readonly height: number
 }
 
-/** The main display as `system_profiler` describes it: panel pixels, points, and their ratio. */
+/** The id of the main display here, in captures and in the list. */
+const MAIN_DISPLAY = 'main'
+
+/** A point as `cliclick` reads it: a bare minus would mean "that far from where the pointer is". */
+function cliclickPoint({ x, y }: Point): string {
+	return [x, y].map((value) => (value < 0 ? `=${value}` : `${value}`)).join(',')
+}
+
+/** The main display in pixels and points, with the corresponding scale. */
 interface MainDisplay {
 	readonly physical: Size
 	readonly logical: Size
 	readonly scaleFactor: number
 }
 
-/** The main display from `system_profiler`: its pixels, its points, and their ratio. */
+/** The helper uses primary backing pixels for all AX bounds. A second
+ * display's own scale must never enter that conversion. */
+async function primaryBackingDisplay(
+	host: MacA11yHandle['host'],
+): Promise<MainDisplay | undefined> {
+	const primary = (await host.listDisplays()).filter((d) => d.primary)
+	if (primary.length !== 1 || !primary[0]) return
+	const { scale, bounds } = primary[0]
+	const { width, height } = bounds
+	if (
+		bounds.x !== 0 ||
+		bounds.y !== 0 ||
+		!Number.isFinite(scale) ||
+		scale <= 0 ||
+		![width, height, width / scale, height / scale].every((n) => Number.isSafeInteger(n) && n > 0)
+	)
+		return
+	return {
+		physical: { width, height },
+		logical: { width: width / scale, height: height / scale },
+		scaleFactor: scale,
+	}
+}
+
 async function readMainDisplay(): Promise<MainDisplay> {
 	const result = await runCommandOrThrow('system_profiler', ['-json', 'SPDisplaysDataType'])
 	const parsed = JSON.parse(result.stdout.toString('utf8')) as {
@@ -607,10 +968,14 @@ async function readMainDisplay(): Promise<MainDisplay> {
 			spdisplays_ndrvs?: readonly {
 				_spdisplays_resolution?: string
 				_spdisplays_pixels?: string
+				spdisplays_main?: string
 			}[]
 		}[]
 	}
-	const primary = parsed.SPDisplaysDataType?.[0]?.spdisplays_ndrvs?.[0]
+	// The main display need not be the first one, nor on the first graphics processor.
+	const displays = parsed.SPDisplaysDataType?.flatMap((card) => card.spdisplays_ndrvs ?? []) ?? []
+	const primary =
+		displays.find((display) => display.spdisplays_main === 'spdisplays_yes') ?? displays[0]
 	if (!primary) {
 		throw new Error('DarwinAdapter: could not parse display geometry from system_profiler')
 	}

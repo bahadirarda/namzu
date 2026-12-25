@@ -8,8 +8,9 @@
  * as it does for the skill-save box.
  *
  * Keys: ↑/↓ or a digit picks a row, Enter takes it, PgUp/PgDn page the plan, Esc
- * keeps planning without a word, Ctrl+C stops the reply. The keep-planning row is a text
- * row: type what to change and press Enter, and the words go back to the model.
+ * keeps planning without a word, Ctrl+C stops the reply. The key that opens the
+ * composer's draft in the person's editor opens the plan file there. The keep-planning
+ * row is a text row: type what to change and press Enter, and the words go back to the model.
  * Shift+Tab approves the first row with whatever is typed. Approving waits out the settle window
  * every consent screen waits out,
  * so a key already in flight cannot approve a plan its owner has not read;
@@ -26,10 +27,11 @@ import {
 	type PlanApprovalRequest,
 	planApprovalRows,
 } from '../plan/approval.js'
-import { approvalIsDeliberate } from './consent-timing.js'
+import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { isSessionPlanPath } from './display-path.js'
 import { markdownRows } from './fullscreen/markdown-rows.js'
 import { boxedHintWidth, fitHints } from './key-hints.js'
+import { isAction, isChordAction, isChordLead, pressedKeyLabel, primaryKeyLabel } from './keymap.js'
 import { displayWidth } from './markdown-wrap.js'
 import { scriptText, terminalDisplayText } from './terminal-display.js'
 import { theme } from './theme.js'
@@ -41,6 +43,14 @@ export interface PlanApprovalOverlayProps {
 	readonly onAnswer: (answer: PlanApprovalAnswer) => void
 	/** Ctrl+C: stop the reply this plan belongs to. */
 	readonly onInterrupt?: () => void
+	/** Open the plan file in the person's editor; `pressed` is the key as they read it. */
+	readonly onEdit?: (pressed: string) => void
+	/** The editor has the terminal, so no key is the box's. */
+	readonly editing?: boolean
+	/** One line about the text on screen: it was edited, or it changed. */
+	readonly notice?: string
+	/** Counts up each time the text is shown again, and approving waits anew. */
+	readonly revision?: number
 	/** The clock the settle window reads; tests pass their own. */
 	readonly now?: () => number
 }
@@ -54,8 +64,8 @@ const PATH_ROWS = 1
 /** Terminal rows reserved outside the card for the conversation and cursor. */
 const ABOVE_ROWS = 4
 
-function planApprovalLayout(terminalRows: number, showsPath: boolean, answers: number) {
-	const contentRows = terminalRows - ABOVE_ROWS - FIXED_ROWS - (showsPath ? PATH_ROWS : 0)
+function planApprovalLayout(terminalRows: number, extraRows: number, answers: number) {
+	const contentRows = terminalRows - ABOVE_ROWS - FIXED_ROWS - extraRows
 	const spacious = contentRows >= answers + SPACING_ROWS + 1
 	const remaining = contentRows - (spacious ? SPACING_ROWS : 0)
 	const pageRows = Math.max(1, Math.min(30, remaining - answers))
@@ -69,6 +79,10 @@ export function PlanApprovalOverlay({
 	rows: terminalRows = 24,
 	onAnswer,
 	onInterrupt,
+	onEdit,
+	editing = false,
+	notice,
+	revision = 0,
 	now = Date.now,
 }: PlanApprovalOverlayProps) {
 	const [choosingMode, setChoosingMode] = useState(false)
@@ -86,28 +100,36 @@ export function PlanApprovalOverlay({
 	const [text, setText] = useState('')
 	const [offset, setOffset] = useState(0)
 	const shownAt = useRef(now())
+	const shownRevision = useRef(revision)
+	const chord = useRef(false)
+	if (shownRevision.current !== revision) {
+		shownRevision.current = revision
+		shownAt.current = now()
+	}
 
 	const showsPath = !isSessionPlanPath(request.planPath)
 	const { spacious, pageRows, choiceCount } = planApprovalLayout(
 		terminalRows,
-		showsPath,
+		(showsPath ? PATH_ROWS : 0) + (notice ? 1 : 0),
 		choices.length,
 	)
 	const firstChoice = Math.max(0, cursor - choiceCount + 1)
 	const choicesScroll = choiceCount < choices.length
 	const question = choicesScroll
 		? choosingMode
-			? 'New session permissions'
+			? 'New conversation permissions'
 			: 'Start this plan?'
 		: choosingMode
-			? 'Permissions for the new session'
+			? 'Permissions for the new conversation'
 			: 'Do you want to start on this plan?'
 	// The plan as the transcript draws it, laid out to the width the box has
 	// (border 2, padding 2, indent 2); the pager counts these rows, not the lines
 	// of the source, so a table or a wrapped bullet is paged by what is on screen.
 	const textWidth = Math.max(1, (columns ?? 80) - 6)
 	const planRows = useMemo(
-		() => markdownRows(request.plan.trimEnd(), textWidth, theme.text.primary),
+		// An editor may save with CRLF line ends, which a terminal row cannot hold.
+		() =>
+			markdownRows(request.plan.replace(/\r\n?/g, '\n').trimEnd(), textWidth, theme.text.primary),
 		[request.plan, textWidth],
 	)
 	const maxOffset = Math.max(0, planRows.length - pageRows)
@@ -120,6 +142,8 @@ export function PlanApprovalOverlay({
 		if (!approvalIsDeliberate(shownAt.current, now())) return
 		const row = choices[index]
 		if (row?.id === 'new-session') {
+			// A second question takes the first one's place: it waits its own window.
+			shownAt.current = now()
 			setChoosingMode(true)
 			setCursor(0)
 			return
@@ -136,77 +160,101 @@ export function PlanApprovalOverlay({
 		})
 	}
 
-	useInput((input, key) => {
-		if (key.ctrl && input === 'c') {
-			onInterrupt?.()
-			return
-		}
-		if (key.escape) {
-			if (choosingMode) {
-				setChoosingMode(false)
-				setCursor(0)
+	const editKey = onEdit && !choosingMode ? primaryKeyLabel('chat:externalEditor') : ''
+
+	useInput(
+		(input, key) => {
+			if (key.ctrl && input === 'c') {
+				onInterrupt?.()
 				return
 			}
-			onAnswer({ kind: 'keep-planning' })
-			return
-		}
-		if (key.shift && key.tab) {
-			if (!choosingMode) approve(0, true)
-			return
-		}
-		if (key.pageUp) {
-			setOffset(Math.max(0, top - pageRows))
-			return
-		}
-		if (key.pageDown) {
-			setOffset(Math.min(maxOffset, top + pageRows))
-			return
-		}
-		if (key.upArrow) {
-			setCursor((value) => Math.max(0, value - 1))
-			return
-		}
-		if (key.downArrow || key.tab) {
-			setCursor((value) => Math.min(choices.length - 1, value + 1))
-			return
-		}
-		if (key.return) {
+			if (key.escape) {
+				if (choosingMode) {
+					setChoosingMode(false)
+					setCursor(0)
+					return
+				}
+				onAnswer({ kind: 'keep-planning' })
+				return
+			}
+			// The editor key, single or two-stroke, as the composer takes it.
+			const chordArmed = chord.current
+			chord.current = false
+			if (onEdit && !choosingMode) {
+				if (chordArmed && isChordAction('chat:externalEditor', input, key)) {
+					onEdit(pressedKeyLabel('chat:externalEditor', input, key, true))
+					return
+				}
+				if (isAction('chat:externalEditor', input, key)) {
+					onEdit(pressedKeyLabel('chat:externalEditor', input, key))
+					return
+				}
+				if (isChordLead(input, key)) {
+					chord.current = true
+					return
+				}
+			}
+			// Typing that goes on starts the settle window again; `approve` reads it.
+			consentPress(shownAt, now())
+			if (key.shift && key.tab) {
+				if (!choosingMode) approve(0, true)
+				return
+			}
+			if (key.pageUp) {
+				setOffset(Math.max(0, top - pageRows))
+				return
+			}
+			if (key.pageDown) {
+				setOffset(Math.min(maxOffset, top + pageRows))
+				return
+			}
+			if (key.upArrow) {
+				setCursor((value) => Math.max(0, value - 1))
+				return
+			}
+			if (key.downArrow || key.tab) {
+				setCursor((value) => Math.min(choices.length - 1, value + 1))
+				return
+			}
+			if (key.return) {
+				if (cursor === textRow) {
+					// An empty row is not an answer: "keep planning" says what to change.
+					if (feedback) onAnswer({ kind: 'keep-planning', feedback })
+					return
+				}
+				approve(cursor, false)
+				return
+			}
 			if (cursor === textRow) {
-				// An empty row is not an answer: "keep planning" says what to change.
-				if (feedback) onAnswer({ kind: 'keep-planning', feedback })
+				if (key.backspace || key.delete) {
+					setText((value) => [...value].slice(0, -1).join(''))
+					return
+				}
+				if (key.ctrl && input === 'u') {
+					setText('')
+					return
+				}
+				if (key.ctrl && input === 'w') {
+					setText((value) => value.replace(/\s*\S*$/u, ''))
+					return
+				}
+			}
+			if (key.ctrl || key.meta || input.length === 0) return
+			// A digit on a row is a pick; on the text row it is text.
+			if ((cursor !== textRow || choosingMode) && /^[1-9]$/.test(input)) {
+				const index = Number(input) - 1
+				if (index >= choices.length) return
+				if (index === textRow) setCursor(textRow)
+				else approve(index, false)
 				return
 			}
-			approve(cursor, false)
-			return
-		}
-		if (cursor === textRow) {
-			if (key.backspace || key.delete) {
-				setText((value) => [...value].slice(0, -1).join(''))
-				return
-			}
-			if (key.ctrl && input === 'u') {
-				setText('')
-				return
-			}
-			if (key.ctrl && input === 'w') {
-				setText((value) => value.replace(/\s*\S*$/u, ''))
-				return
-			}
-		}
-		if (key.ctrl || key.meta || input.length === 0) return
-		// A digit on a row is a pick; on the text row it is text.
-		if ((cursor !== textRow || choosingMode) && /^[1-9]$/.test(input)) {
-			const index = Number(input) - 1
-			if (index >= choices.length) return
-			if (index === textRow) setCursor(textRow)
-			else approve(index, false)
-			return
-		}
-		if (choosingMode) return
-		// Typing starts the feedback, wherever the cursor was.
-		setCursor(textRow)
-		setText((value) => value + input.replace(/[\r\n]+/g, ' '))
-	})
+			if (choosingMode) return
+			// Typing starts the feedback, wherever the cursor was.
+			setCursor(textRow)
+			setText((value) => value + input.replace(/[\r\n]+/g, ' '))
+		},
+		{ isActive: !editing },
+	)
 
 	const hintWidth = boxedHintWidth(columns)
 	return (
@@ -258,6 +306,11 @@ export function PlanApprovalOverlay({
 					page
 				</Text>
 			) : null}
+			{notice ? (
+				<Text color={theme.accent.plan} wrap="truncate-end">
+					{notice}
+				</Text>
+			) : null}
 			<Box flexDirection="column" paddingTop={spacious ? 1 : 0}>
 				<Text color={theme.text.primary} bold wrap="truncate-end">
 					{question}
@@ -305,6 +358,7 @@ export function PlanApprovalOverlay({
 						{ text: '↑↓ select', rank: 5 },
 						{ text: 'enter confirm', rank: 5 },
 						{ text: 'esc cancel', rank: 5 },
+						...(editKey ? [{ text: `${editKey.toLowerCase()} edit plan`, rank: 4 }] : []),
 						...(!choosingMode
 							? [
 									{

@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
-import { Operator } from './operator.js'
+import { Operator, readLiveInputReply } from './operator.js'
 
 const operators: Operator[] = []
 const directories: string[] = []
@@ -244,7 +245,7 @@ it('send now stops the reply and starts the waiting message at once when the eng
 	expect(after?.queued).toEqual(['Wait for the reply'])
 })
 
-it('send now takes a waiting message and the ones queued ahead into the running reply without stopping it', async () => {
+it('send now takes only the message pressed into the running reply without stopping it', async () => {
 	const { owner, recorded, wait, permission, directory } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -258,22 +259,21 @@ it('send now takes a waiting message and the ones queued ahead into the running 
 	expect(queued).toHaveLength(3)
 	await owner.sendNow(session.id, queued[1]?.id)
 	let thread = (await owner.openConversation(project.id, session.id)).thread
-	// The first two are in the reply, in order and under their own ids; the third still waits.
+	// The one pressed is in the reply under its own id; the ones ahead of and behind it still wait.
 	expect(thread?.liveInputs.map((item) => [item.id, item.prompt, item.status])).toEqual([
-		[queued[0]?.id, 'First waiting', 'pending'],
 		[queued[1]?.id, 'Second waiting', 'pending'],
 	])
-	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['Third waiting'])
+	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['First waiting', 'Third waiting'])
 	expect(thread?.running).toBe(true)
 	// Nothing was stopped and nothing started.
 	expect(
 		recorded.filter((event) => event.kind === 'prompt' && event.sessionId === session.id),
 	).toHaveLength(1)
-	// The same press again, or on a message already in the reply, does nothing.
-	await owner.sendNow(session.id, queued[0]?.id)
+	// The same press again, on a message already in the reply, does nothing.
 	await owner.sendNow(session.id, queued[1]?.id)
 	thread = (await owner.openConversation(project.id, session.id)).thread
-	expect(thread?.liveInputs).toHaveLength(2)
+	expect(thread?.liveInputs).toHaveLength(1)
+	expect(thread?.queuedItems).toHaveLength(2)
 	expect(thread?.running).toBe(true)
 	// Once the model reads them they are ordinary messages in the transcript.
 	writeFileSync(join(directory, 'delivery'), 'deliver')
@@ -285,10 +285,10 @@ it('send now takes a waiting message and the ones queued ahead into the running 
 	thread = (await owner.openConversation(project.id, session.id)).thread
 	expect(
 		thread?.messages.filter((message) => message.role === 'user').map((message) => message.text),
-	).toEqual(expect.arrayContaining(['Original request', 'First waiting', 'Second waiting']))
+	).toEqual(expect.arrayContaining(['Original request', 'Second waiting']))
 })
 
-it('send now with no id takes every waiting message into the running reply', async () => {
+it('send now with no id takes the oldest waiting message into the running reply', async () => {
 	const { owner, permission } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -299,8 +299,8 @@ it('send now with no id takes every waiting message into the running reply', asy
 	owner.send(session.id, 'Two')
 	await owner.sendNow(session.id)
 	const thread = (await owner.openConversation(project.id, session.id)).thread
-	expect(thread?.liveInputs.map((item) => item.prompt)).toEqual(['One', 'Two'])
-	expect(thread?.queuedItems).toEqual([])
+	expect(thread?.liveInputs.map((item) => item.prompt)).toEqual(['One'])
+	expect(thread?.queuedItems.map((item) => item.prompt)).toEqual(['Two'])
 })
 
 it('send now stops the reply and runs the message when the live input scope is closed', async () => {
@@ -439,4 +439,106 @@ it('rewrites a waiting message in place, and refuses one that already started', 
 	expect(() => owner.updateQueued(session.id, 'gone', 'x')).toThrow(
 		'already started or was removed',
 	)
+})
+
+it('refuses a live key for a conversation with no computer session as one that sent nothing', async () => {
+	const { owner } = harness()
+	await expect(
+		owner.computerLiveInput('missing', 'screen', {
+			kind: 'key',
+			key: 'a',
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+		}),
+	).rejects.toBeInstanceOf(LiveInputNotSent)
+})
+
+it('refuses a live input the engine marks as refused before it sent anything as one that sent nothing, and nothing else', async () => {
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env },
+		},
+		() => {},
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ screenTaskFullAccess: () => true },
+	)
+	operators.push(owner)
+	let failure: unknown
+	const conversations = (owner as unknown as { conversations: Map<string, unknown> }).conversations
+	conversations.set('live', {
+		computerSession: true,
+		computerFullAccess: true,
+		computerClosing: false,
+		needsLoad: false,
+		runtimeSessionId: 'runtime',
+		client: {
+			request: async () => {
+				throw failure
+			},
+		},
+	})
+	const key = { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000 } as const
+	try {
+		// The engine's refusal before its send carries its mark through the connection.
+		failure = Object.assign(new Error('Invalid or expired live input.'), { notSent: true })
+		await expect(owner.computerLiveInput('live', 'screen', key)).rejects.toBeInstanceOf(
+			LiveInputNotSent,
+		)
+		// A lost connection, or a failure without that mark, may come after the input went out.
+		for (const error of [
+			new Error('The engine connection was lost.'),
+			Object.assign(new Error('Invalid live input.'), { engineCode: 'other' }),
+		]) {
+			failure = error
+			const outcome = await owner.computerLiveInput('live', 'screen', key).catch((e) => e)
+			expect(outcome).toBe(error)
+			expect(outcome).not.toBeInstanceOf(LiveInputNotSent)
+		}
+	} finally {
+		conversations.delete('live')
+	}
+})
+
+it("keeps a live click's window and process from the engine's answer only when both are well formed", () => {
+	expect(readLiveInputReply({ status: 'sent', hwnd: 9, pid: 501 }, 'click')).toEqual({
+		status: 'sent',
+		hwnd: 9,
+		pid: 501,
+	})
+	for (const reply of [
+		{ status: 'sent', hwnd: 9 },
+		{ status: 'sent', hwnd: 0, pid: 501 },
+		{ status: 'sent', hwnd: 2 ** 32, pid: 501 },
+		{ status: 'sent', hwnd: 9, pid: 2 ** 31 },
+		{ status: 'sent', hwnd: '9', pid: 501 },
+		{ status: 'sent', hwnd: 9.5, pid: 501 },
+	])
+		expect(readLiveInputReply(reply, 'click')).toEqual({ status: 'sent' })
+	// Only a click names the window it went to.
+	expect(readLiveInputReply({ status: 'sent', hwnd: 9, pid: 501 }, 'text')).toEqual({
+		status: 'sent',
+	})
+	expect(readLiveInputReply({ status: 'refused', cause: 'visual_owner' }, 'text')).toEqual({
+		status: 'refused',
+		cause: 'visual_owner',
+	})
+	// A refusal without a plain cause word may have come after the input went out.
+	expect(readLiveInputReply({ status: 'refused', cause: 'Private words' }, 'text')).toEqual({
+		status: 'uncertain',
+	})
+	expect(readLiveInputReply({ status: 'uncertain', cause: 'drag_cut' }, 'drag')).toEqual({
+		status: 'uncertain',
+		cause: 'drag_cut',
+	})
+	expect(readLiveInputReply(undefined, 'key')).toEqual({ status: 'uncertain' })
+	// A text that stopped partway says both how far it got and what stopped it.
+	const part = { status: 'uncertain', cause: 'visual_owner', typed: 3 }
+	expect(readLiveInputReply(part, 'text')).toEqual(part)
+	expect(readLiveInputReply(part, 'key')).toEqual({ status: 'uncertain', cause: 'visual_owner' })
 })

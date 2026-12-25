@@ -1,5 +1,5 @@
 import { encode } from 'fast-png'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
@@ -176,9 +176,705 @@ function context(): ToolContext {
 async function run(
 	tool: ReturnType<typeof createComputerUseTool>,
 	input: unknown,
+	toolUseId?: string,
 ): Promise<ToolResult> {
-	return tool.execute(tool.inputSchema.parse(input), context())
+	return tool.execute(tool.inputSchema.parse(input), {
+		...context(),
+		...(toolUseId ? { toolUseId } : {}),
+	})
 }
+
+describe('visible control presses', () => {
+	const invoke = { type: 'ui_act', ref: 'e2', action: 'invoke' }
+
+	async function fixture(
+		focused: boolean,
+		allowVisibleControlPress = true,
+		requireVisibleInvoke?: () => boolean,
+		requireFocusedWindow = true,
+	) {
+		const { host, acts } = makeUiHost()
+		const target = vi.fn(async (): Promise<UiActResult> => ({ ok: true }))
+		host.invokeVisible = target
+		const window: WindowInfo = {
+			id: '0x261206',
+			pid: 42,
+			app: 'ApplicationFrameHost',
+			title: 'Hesap Makinesi',
+			focused,
+			minimized: false,
+			bounds: { x: 0, y: 0, width: 500, height: 600 },
+		}
+		const listed = vi.fn(async () => [window])
+		host.listWindows = listed
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow,
+			allowVisibleControlPress,
+			...(requireVisibleInvoke && { requireVisibleInvoke }),
+			screenshotAfterActions: false,
+		})
+		await run(tool, { type: 'list_windows' })
+		await run(tool, { type: 'ui_snapshot', window_id: window.id })
+		return { tool, acts, target, listed, window, host }
+	}
+
+	it.each([true, false])(
+		'keeps the required press on the visible route (focused=%s)',
+		async (focused) => {
+			const { tool, acts, target } = await fixture(focused, true, () => true)
+			expect((await run(tool, invoke)).success).toBe(true)
+			expect(target).toHaveBeenCalledExactlyOnceWith('h1:Beş', expect.any(AbortSignal))
+			expect(acts).toEqual([])
+		},
+	)
+
+	it.each(['refused', 'interrupted'])(
+		'never retries a %s focused visible press through uiAct',
+		async (mode) => {
+			const { tool, acts, target } = await fixture(true, true, () => true)
+			if (mode === 'refused') target.mockResolvedValueOnce({ ok: false, detail: 'covered' })
+			else target.mockRejectedValueOnce(new Error('interrupted'))
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(target).toHaveBeenCalledTimes(1)
+			expect(acts).toEqual([])
+		},
+	)
+
+	it.each([
+		'missing route',
+		'visible disabled',
+		'focus policy disabled',
+		'lost focus',
+		'moved',
+		'renamed',
+		'duplicate',
+	])('fails closed on a required focused press with %s', async (mode) => {
+		const { tool, acts, target, host, listed, window } = await fixture(
+			true,
+			mode !== 'visible disabled',
+			() => true,
+			mode !== 'focus policy disabled',
+		)
+		if (mode === 'missing route') host.invokeVisible = undefined
+		if (mode === 'lost focus') listed.mockResolvedValue([{ ...window, focused: false }])
+		if (mode === 'moved')
+			listed.mockResolvedValue([{ ...window, bounds: { ...window.bounds, x: 10 } }])
+		if (mode === 'renamed') listed.mockResolvedValue([{ ...window, title: 'Changed' }])
+		if (mode === 'duplicate') listed.mockResolvedValue([window, window])
+		expect((await run(tool, invoke)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('rejects unreviewable invokes and batches even in the focused window', async () => {
+		const { tool, acts, target } = await fixture(true, true, () => true)
+		for (const input of [
+			{ ...invoke, ref: 'e1' },
+			{ ...invoke, ref: 'e3' },
+			{ ...invoke, value: 'hello' },
+			{ type: 'batch', actions: [invoke] },
+		])
+			expect((await run(tool, input)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it.each(['unnamed', 'offscreen', 'toggle only', 'invalid bounds'])(
+		'refuses a required press on a control that is %s',
+		async (mode) => {
+			const { tool, acts, target, host, window } = await fixture(true, true, () => true)
+			host.uiSnapshot = async (): Promise<UiSnapshot> => ({
+				windowId: window.id,
+				title: window.title,
+				app: window.app,
+				root: {
+					ref: 'h1:Beş',
+					role: 'Button',
+					name: mode === 'unnamed' ? ' ' : 'Beş',
+					states: mode === 'offscreen' ? ['offscreen'] : [],
+					actions: mode === 'toggle only' ? ['toggle'] : ['invoke'],
+					bounds: { x: 101, y: 360, width: mode === 'invalid bounds' ? 0 : 76, height: 45 },
+				},
+			})
+			expect((await run(tool, { type: 'ui_snapshot', window_id: window.id })).success).toBe(true)
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(target).not.toHaveBeenCalled()
+			expect(acts).toEqual([])
+		},
+	)
+
+	it('does not downgrade the press if the turn ends during the last focus check', async () => {
+		let active = true
+		const { tool, acts, target, listed, window } = await fixture(true, true, () => active)
+		listed.mockImplementationOnce(async () => {
+			active = false
+			return [window]
+		})
+		expect((await run(tool, invoke)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('keeps ordinary invokes and non-invoke requests on their normal routes', async () => {
+		let active = false
+		const { tool, acts, target } = await fixture(true, true, () => active)
+		expect((await run(tool, invoke)).success).toBe(true)
+		active = true
+		expect(
+			(await run(tool, { ...invoke, ref: 'e4', action: 'set_value', value: 'draft' })).success,
+		).toBe(true)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([
+			{ ref: 'h1:Beş', action: 'invoke' },
+			{ ref: 'h1:field', action: 'set_value', value: 'draft' },
+		])
+	})
+
+	it('uses the guarded host method once even when the host refuses the press', async () => {
+		const { tool, acts, target } = await fixture(false)
+		target.mockResolvedValueOnce({ ok: false, detail: 'control is covered' })
+		const result = await run(tool, invoke)
+		expect(result.error).toContain('control is covered')
+		expect(target).toHaveBeenCalledExactlyOnceWith('h1:Beş', expect.any(AbortSignal))
+		expect(acts).toEqual([])
+	})
+
+	it('requires focus to be retained after it was observed', async () => {
+		const { tool, acts, target, listed, window } = await fixture(true)
+		expect((await run(tool, invoke)).success).toBe(true)
+		listed.mockResolvedValue([{ ...window, focused: false }])
+		expect((await run(tool, invoke)).error).toContain('unfocused')
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([{ ref: 'h1:Beş', action: 'invoke' }])
+	})
+
+	it.each(['focused', 'moved', 'resized', 'renamed', 'different process', 'duplicate'])(
+		'stops before either delivery route when the last list changes the target (%s)',
+		async (change) => {
+			const { tool, acts, target, listed, window } = await fixture(false)
+			const changed = {
+				...window,
+				focused: change === 'focused',
+				pid: change === 'different process' ? 43 : window.pid,
+				title: change === 'renamed' ? 'Elsewhere' : window.title,
+				bounds: {
+					...window.bounds,
+					x: change === 'moved' ? 1 : window.bounds.x,
+					width: change === 'resized' ? 501 : window.bounds.width,
+				},
+			}
+			listed.mockResolvedValue(change === 'duplicate' ? [window, changed] : [changed])
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(target).not.toHaveBeenCalled()
+			expect(acts).toEqual([])
+		},
+	)
+
+	it('does not change the route if focus changes during review and changes back before dispatch', async () => {
+		const { tool, acts, target, listed, window } = await fixture(false)
+		listed.mockResolvedValueOnce([{ ...window, focused: true }])
+		await run(tool, { type: 'list_windows' })
+		expect((await run(tool, invoke)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it.each(['title', 'app', 'missing list', 'duplicate list'])(
+		'does not borrow the pre-dispatch identity for an unbound control (%s)',
+		async (issue) => {
+			const { host, acts } = makeUiHost()
+			const window = {
+				id: '0x261206',
+				title: issue === 'title' ? 'Elsewhere' : 'Hesap Makinesi',
+				app: issue === 'app' ? 'Other' : 'ApplicationFrameHost',
+				pid: 42,
+				bounds: { x: 0, y: 0, width: 500, height: 600 },
+				focused: false,
+				minimized: false,
+			}
+			host.invokeVisible = vi.fn(async (): Promise<UiActResult> => ({ ok: true }))
+			const listed = vi.fn(async () => [window])
+			host.listWindows = listed
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				allowVisibleControlPress: true,
+				screenshotAfterActions: false,
+			})
+			if (issue === 'duplicate list') listed.mockResolvedValueOnce([window, window])
+			if (issue !== 'missing list') await run(tool, { type: 'list_windows' })
+			await run(tool, { type: 'ui_snapshot', window_id: window.id })
+			await run(tool, { type: 'list_windows' })
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(host.invokeVisible).not.toHaveBeenCalled()
+			expect(acts).toEqual([])
+		},
+	)
+
+	it.each([
+		['allowed', {}, 'left', true],
+		['allowed', { title: 'Renamed' }, 'left', true],
+		['allowed', { minimized: true }, 'left', false],
+		['allowed', { pid: 9 }, 'left', false],
+		['allowed', { bounds: { x: 4, y: 0, width: 1280, height: 800 } }, 'left', false],
+		['allowed', {}, 'right', false],
+		['another window', {}, 'left', false],
+		['not allowed', {}, 'left', false],
+	] as const)(
+		'lets only a click the host delivers itself reach an unfocused window (%s, %j, %s)',
+		async (grant, change, button, sent) => {
+			const window: WindowInfo = {
+				id: '42',
+				pid: 123,
+				app: 'Editor',
+				title: 'Draft',
+				bounds: { x: 0, y: 0, width: 1280, height: 800 },
+				focused: true,
+				minimized: false,
+			}
+			const { host } = makeUiHost({ capabilities: { windowCapture: true } })
+			const executeWindow = vi.fn(async () => {})
+			host.executeWindow = executeWindow
+			host.captureWindow = async () => ({
+				data: png,
+				mimeType: 'image/png',
+				width: 1280,
+				height: 800,
+				window,
+				captureId: 'c1',
+			})
+			host.listWindows = vi.fn(async () => [{ ...window, focused: false, ...change }])
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				screenshotAfterActions: false,
+				...(grant === 'not allowed'
+					? {}
+					: { allowUnfocusedClick: (id) => id === (grant === 'allowed' ? '42' : '43') }),
+			})
+			const shot = await run(tool, { type: 'screenshot', window_id: window.id })
+			expect(shot.success).toBe(true)
+			const id = /\bs\d+\b/u.exec(JSON.stringify(shot))?.[0]
+			const result = await run(tool, {
+				type: 'mouse_click',
+				button,
+				screenshot_id: id,
+				at: { x: 20, y: 20 },
+			})
+			expect(result.success).toBe(sent)
+			expect(executeWindow).toHaveBeenCalledTimes(sent ? 1 : 0)
+		},
+	)
+
+	describe('a window named for one click without a picture', () => {
+		const window: WindowInfo = {
+			id: '42',
+			pid: 123,
+			app: 'Editor',
+			title: 'Draft',
+			bounds: { x: 10, y: 20, width: 2560, height: 1600 },
+			focused: false,
+			minimized: false,
+		}
+		function setup(options: Parameters<typeof createComputerUseTool>[1] = {}) {
+			const { host } = makeUiHost({ capabilities: { windowCapture: true } })
+			const executeWindow = vi.fn(async () => {})
+			const captureWindow = vi.fn(async () => ({
+				data: png,
+				mimeType: 'image/png' as const,
+				width: 1280,
+				height: 800,
+				window,
+				captureId: 'picture',
+			}))
+			const bindWindow = vi.fn(async () => ({
+				desktopScale: 2,
+				width: 2560,
+				height: 1600,
+				window,
+				captureId: 'bound',
+			}))
+			host.executeWindow = executeWindow
+			host.captureWindow = captureWindow
+			host.bindWindow = bindWindow
+			host.listWindows = vi.fn(async () => [window])
+			const frames: { id: string; width: number }[] = []
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+				screenshotAfterActions: false,
+				allowUnfocusedClick: () => true,
+				bindWithoutPicture: (id) => id === '42',
+				onWindowFrame: (frame) => frames.push(frame),
+				...options,
+			})
+			return { host, tool, executeWindow, captureWindow, bindWindow, frames }
+		}
+
+		it('clicks the exact window pixel and never captures', async () => {
+			const f = setup()
+			const named = await run(f.tool, { type: 'screenshot', window_id: '42' }, 'call')
+			expect(named.success).toBe(true)
+			expect(JSON.stringify(named)).not.toMatch(/image\/|base64/)
+			expect(f.frames).toMatchObject([{ id: 's1', width: 2560, height: 1600 }])
+			const click = await run(f.tool, {
+				type: 'mouse_click',
+				button: 'left',
+				screenshot_id: 's1',
+				at: { x: 2001, y: 1503 },
+			})
+			expect(click.success).toBe(true)
+			expect(f.executeWindow).toHaveBeenCalledExactlyOnceWith(
+				'bound',
+				expect.objectContaining({ type: 'mouse_click', at: { x: 2001, y: 1503 } }),
+				expect.anything(),
+			)
+			expect(f.captureWindow).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			['not asked for', { bindWithoutPicture: () => false }],
+			['the default', { bindWithoutPicture: undefined }],
+		])('still takes the picture when that is %s', async (_, options) => {
+			const f = setup(options)
+			expect((await run(f.tool, { type: 'screenshot', window_id: '42' })).success).toBe(true)
+			expect(f.bindWindow).not.toHaveBeenCalled()
+			expect(f.captureWindow).toHaveBeenCalledOnce()
+		})
+
+		it('still takes the picture on a host that cannot name a window', async () => {
+			const f = setup()
+			f.host.bindWindow = undefined
+			expect((await run(f.tool, { type: 'screenshot', window_id: '42' })).success).toBe(true)
+			expect(f.captureWindow).toHaveBeenCalledOnce()
+		})
+
+		it('keeps the denied apps and never accepts another window', async () => {
+			const denied = setup({ deniedApps: ['Editor'] })
+			expect((await run(denied.tool, { type: 'screenshot', window_id: '42' })).success).toBe(false)
+			expect(denied.bindWindow).not.toHaveBeenCalled()
+			const other = setup()
+			other.bindWindow.mockResolvedValueOnce({
+				desktopScale: 2,
+				width: 2560,
+				height: 1600,
+				window: { ...window, id: '43' },
+				captureId: 'other',
+			})
+			expect((await run(other.tool, { type: 'screenshot', window_id: '42' })).success).toBe(false)
+			expect(other.frames).toEqual([])
+		})
+	})
+
+	it.each(['Vento', 'Suggestion'])(
+		'uses a new control read for %s instead of an old focused image',
+		async (name) => {
+			const window: WindowInfo = {
+				id: '42',
+				pid: 123,
+				app: 'Editor',
+				title: 'Draft',
+				bounds: { x: 0, y: 0, width: 1280, height: 800 },
+				focused: false,
+				minimized: false,
+			}
+			const { host, acts, actions } = makeUiHost({
+				capabilities: { windowCapture: true },
+				snapshot: () => ({
+					windowId: window.id,
+					app: window.app,
+					title: window.title,
+					root: {
+						ref: 'host-control',
+						role: 'AXButton',
+						name,
+						actions: ['invoke'],
+						bounds: { x: 60, y: 80, width: 120, height: 40 },
+					},
+				}),
+			})
+			const old = { ...window, focused: true }
+			const visible = vi.fn(async (): Promise<UiActResult> => ({ ok: true }))
+			host.invokeVisible = visible
+			host.executeWindow = vi.fn(async () => {})
+			host.captureWindow = async () => ({
+				data: png,
+				mimeType: 'image/png',
+				width: 1280,
+				height: 800,
+				window: old,
+				captureId: 'previous',
+			})
+			host.listWindows = vi.fn(async () => [window])
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				allowVisibleControlPress: true,
+				visualWindowObservations: true,
+				screenshotAfterActions: false,
+			})
+			expect((await run(tool, { type: 'screenshot', window_id: window.id })).success).toBe(true)
+			for (let i = 0; i < 2; i++) {
+				expect((await run(tool, { type: 'list_windows' })).success).toBe(true)
+				expect(
+					(
+						await run(tool, {
+							type: 'ui_snapshot',
+							window_id: window.id,
+							query: name.toLowerCase(),
+							full: true,
+						})
+					).success,
+				).toBe(true)
+			}
+			expect((await run(tool, { ...invoke, ref: 'e1' })).success).toBe(true)
+			expect(visible).toHaveBeenCalledExactlyOnceWith('host-control', expect.any(AbortSignal))
+			expect(host.executeWindow).not.toHaveBeenCalled()
+			expect(acts).toEqual([])
+			expect(actions).toEqual([])
+		},
+	)
+
+	it('keeps ineligible actions and single-step batches behind the focus check', async () => {
+		const { tool, acts, target } = await fixture(false)
+		for (const input of [
+			{ ...invoke, ref: 'e1' },
+			{ ...invoke, ref: 'e3' },
+			{ ...invoke, action: 'toggle' },
+			{ ...invoke, value: 'hello' },
+			{ type: 'batch', actions: [invoke] },
+		]) {
+			expect((await run(tool, input)).error).toContain('unfocused')
+		}
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('requires the explicit opt-in', async () => {
+		const { tool, acts, target } = await fixture(false, false)
+		expect((await run(tool, invoke)).error).toContain('unfocused')
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+})
+
+it('pairs explicit reads with the originating call, exposing scoped refs and omitting protected subtrees', async () => {
+	const { host, actions } = makeUiHost({
+		snapshot: () => ({
+			windowId: '42',
+			app: 'Calculator',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Calculator',
+				children: [
+					{
+						role: 'Button',
+						ref: 'host-ref',
+						name: '9',
+						actions: ['invoke'],
+						bounds: { x: 32, y: 120, width: 44, height: 30 },
+					},
+					{
+						role: 'Edit',
+						ref: 'sensitive',
+						name: 'Password',
+						value: 'hidden',
+						children: [{ role: 'Text', ref: '', name: 'secret' }],
+					},
+				],
+			},
+		}),
+	})
+	const onWindowList = vi.fn()
+	const onControlTree = vi.fn()
+	const tool = createComputerUseTool(host, {
+		onWindowList,
+		onControlTree,
+		screenshotAfterActions: () => false,
+	})
+	const call = (input: unknown, toolUseId: string) =>
+		tool.execute(tool.inputSchema.parse(input), { ...context(), toolUseId })
+	await call({ type: 'list_windows' }, 'w')
+	expect(onWindowList).toHaveBeenCalledWith('w', [])
+	await call({ type: 'ui_snapshot', window_id: '42' }, 't')
+	expect(onControlTree).toHaveBeenCalledWith({
+		callId: 't',
+		windowId: '42',
+		app: 'Calculator',
+		truncated: true,
+		rows: [
+			{ role: 'Window', name: 'Calculator', depth: 0 },
+			{
+				role: 'Button',
+				ref: 'e1',
+				name: '9',
+				actions: ['invoke'],
+				depth: 1,
+				visible: true,
+				bounds: { x: 32, y: 120, width: 44, height: 30 },
+			},
+		],
+	})
+	await call({ type: 'focus_window', window_id: '42' }, 'f')
+	expect(onWindowList).toHaveBeenCalledTimes(1)
+	expect(onControlTree).toHaveBeenCalledTimes(1)
+	expect(actions).toEqual([])
+})
+
+it.each([true, false])(
+	'exposes an explicit unchecked row only in the live control tree (live=%s)',
+	async (live) => {
+		const onControlTree = vi.fn()
+		const { host } = makeUiHost({
+			snapshot: () => ({
+				windowId: '42',
+				app: 'Editor',
+				root: {
+					ref: '',
+					role: 'AXWindow',
+					name: 'Draft',
+					children: [['checked'], ['unchecked'], ['mixed'], undefined, ['unchecked', 'mixed']].map(
+						(states, index) => ({
+							ref: `h${index}`,
+							role: 'AXCheckBox',
+							name: `Setting ${index}`,
+							states,
+						}),
+					),
+				},
+			}),
+		})
+		const tool = createComputerUseTool(host, {
+			onControlTree,
+			requireFocusedWindow: live,
+			allowVisibleControlPress: live,
+		})
+		await tool.execute(
+			tool.inputSchema.parse({
+				type: 'ui_snapshot',
+				window_id: '42',
+				full: true,
+			}),
+			{ ...context(), toolUseId: 'toggle' },
+		)
+		const rows = onControlTree.mock.calls[0]?.[0].rows as { checked?: boolean }[] | undefined
+		expect(rows?.slice(1).map((row) => row.checked)).toEqual([
+			true,
+			live ? false : undefined,
+			undefined,
+			undefined,
+			undefined,
+		])
+	},
+)
+
+it.each([
+	[true, true],
+	[true, false],
+	[false, true],
+	[false, false],
+])(
+	'reports explicit disclosure states only in live rows (focused=%s, visible press=%s)',
+	async (requireFocusedWindow, allowVisibleControlPress) => {
+		const onControlTree = vi.fn()
+		const { host } = makeUiHost({
+			snapshot: () => ({
+				windowId: '42',
+				app: 'Editor',
+				root: {
+					ref: '',
+					role: 'AXWindow',
+					name: 'Draft',
+					children: [
+						['collapsed'],
+						['expanded'],
+						undefined,
+						['mixed'],
+						['expanded', 'mixed'],
+						['collapsed', 'mixed'],
+						['collapsed', 'expanded'],
+					].map((states, index) => ({
+						ref: `h${index}`,
+						role: 'AXDisclosureTriangle',
+						name: `Section ${index}`,
+						states,
+					})),
+				},
+			}),
+		})
+		const tool = createComputerUseTool(host, {
+			onControlTree,
+			requireFocusedWindow,
+			allowVisibleControlPress,
+		})
+		await tool.execute(
+			tool.inputSchema.parse({ type: 'ui_snapshot', window_id: '42', full: true }),
+			{ ...context(), toolUseId: 'disclosure' },
+		)
+		const rows = onControlTree.mock.calls[0]?.[0].rows as { expanded?: boolean }[]
+		expect(rows.filter((row) => 'expanded' in row).map((row) => row.expanded)).toEqual(
+			requireFocusedWindow && allowVisibleControlPress ? [false, true] : [],
+		)
+	},
+)
+
+it('reports query completeness only for an untruncated text search without other filters', async () => {
+	const onControlTree = vi.fn()
+	const { host } = makeUiHost({
+		snapshot: (generation) => ({
+			windowId: '42',
+			app: 'Editor',
+			truncated: generation === 2,
+			root: { ref: '', role: 'Window', name: 'Editor' },
+		}),
+	})
+	const tool = createComputerUseTool(host, { onControlTree })
+	for (const extra of [{}, {}, { role: 'Button' }]) {
+		await tool.execute(
+			tool.inputSchema.parse({
+				type: 'ui_snapshot',
+				window_id: '42',
+				query: 'New conversation',
+				...extra,
+			}),
+			{ ...context(), toolUseId: 'query' },
+		)
+	}
+	expect(onControlTree.mock.calls.map(([tree]) => [tree.query, tree.truncated])).toEqual([
+		['New conversation', false],
+		['New conversation', true],
+		[undefined, true],
+	])
+})
+
+it('distinguishes closed menu subtrees from missing window controls', async () => {
+	const onControlTree = vi.fn()
+	const { host } = makeUiHost({
+		snapshot: (generation) => ({
+			windowId: '42',
+			app: 'Calculator',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Calculator',
+				children: [
+					{
+						ref: 'file',
+						role: generation === 1 ? 'AXMenuBarItem' : 'AXGroup',
+						name: 'File',
+						hiddenChildren: 1,
+					},
+				],
+			},
+		}),
+	})
+	const tool = createComputerUseTool(host, { onControlTree })
+	for (const expected of [false, true]) {
+		await tool.execute(
+			tool.inputSchema.parse({ type: 'ui_snapshot', window_id: '42', full: true }),
+			{ ...context(), toolUseId: 'r' },
+		)
+		expect(onControlTree).toHaveBeenLastCalledWith(expect.objectContaining({ truncated: expected }))
+	}
+})
 
 function text(result: ToolResult): string {
 	const content = Array.isArray(result.content) ? result.content : []
@@ -553,6 +1249,7 @@ describe('computer_use UI tree', () => {
 	it('gives a control the same number in every snapshot', async () => {
 		const stable = (): UiSnapshot => ({
 			windowId: '0x1',
+			app: 'notepad',
 			root: {
 				ref: '',
 				role: 'Window',
@@ -578,6 +1275,7 @@ describe('computer_use UI tree', () => {
 		const reads: { windowId: string | undefined; options: unknown }[] = []
 		const outline: UiSnapshot = {
 			windowId: '0x1',
+			app: 'notepad',
 			outline: true,
 			total: 2400,
 			root: {
@@ -597,6 +1295,7 @@ describe('computer_use UI tree', () => {
 		}
 		const region: UiSnapshot = {
 			windowId: '0x1',
+			app: 'notepad',
 			region: true,
 			total: 2400,
 			root: {
@@ -826,21 +1525,28 @@ describe('computer_use UI tree', () => {
 		expect(result.data).toMatchObject({ uiSnapshot: { truncated: true } })
 	})
 
-	it('says which calls send the screen to the provider', () => {
-		const tool = createComputerUseTool(makeUiHost().host)
+	it('says which calls send the screen to the provider', async () => {
+		const tool = createComputerUseTool(makeUiHost().host, { settleMs: 0 })
 		const captures = (input: unknown) => tool.capturesScreen?.(tool.inputSchema.parse(input))
 		expect(captures({ type: 'screenshot' })).toBe(true)
 		expect(captures({ type: 'ui_snapshot' })).toBe(true)
 		expect(captures({ type: 'list_windows' })).toBe(true)
 		expect(captures({ type: 'zoom', region: { x: 0, y: 0, width: 5, height: 5 } })).toBe(true)
-		// An action returns a screenshot after it; the cursor position does not.
+		// An action returns a screenshot after it; the cursor position does not, except that before
+		// any screenshot it is read off one taken for it.
 		expect(captures({ type: 'ui_act', ref: 'e1', action: 'invoke' })).toBe(true)
+		expect(captures({ type: 'cursor_position' })).toBe(true)
+		await run(tool, { type: 'screenshot' })
 		expect(captures({ type: 'cursor_position' })).toBe(false)
 		const blind = createComputerUseTool(makeUiHost().host, {
 			screenshotAfterActions: false,
+			settleMs: 0,
 		})
-		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(false)
+		// With no picture yet, a key is answered with one; after that it shares nothing.
+		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(true)
 		expect(blind.capturesScreen?.({ type: 'screenshot' })).toBe(true)
+		await run(blind, { type: 'screenshot' })
+		expect(blind.capturesScreen?.({ type: 'key', keys: 'ENTER' })).toBe(false)
 		const unavailable = createComputerUseTool(makeUiHost().host, {
 			unavailableReason: 'no images',
 		})
@@ -1232,6 +1938,20 @@ describe('computer_use advisor', () => {
 			value: 'merhaba',
 		})
 		expect(set.success).toBe(true)
+	})
+
+	it('ui_do acts where the snapshot named its application and no window', async () => {
+		const { host, acts } = makeUiHost({
+			snapshot: (generation) => ({ ...calculator(generation), windowId: undefined }),
+		})
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			advisor: advisor(async () => ranked(['e2', 0.9]), true),
+		})
+		await run(tool, { type: 'ui_snapshot' })
+		const result = await run(tool, { type: 'ui_do', target: 'five', action: 'invoke' })
+		expect(result.success).toBe(true)
+		expect(acts).toHaveLength(1)
 	})
 
 	it('ui_do rides in a batch', async () => {

@@ -341,9 +341,96 @@ export interface UnseenMark {
 /** The id the rule's own entry in the row index carries; no message has it. */
 export const MARK_ID = '\u0000new-replies'
 
+/** What every message of one layout is laid out against. */
+interface LayoutPass {
+	readonly width: number
+	/** Colours are baked into rows: a new theme, or a code grammar that has just arrived, lays them out again. */
+	readonly theme: string
+	readonly view: ClickView
+	readonly cache: LayoutCache
+}
+
+function layoutPass(columns: number, cache: LayoutCache, view: ClickView): LayoutPass {
+	return {
+		width: scrollTextWidth(columns),
+		theme: `${shownTheme()}:${grammarVersion()}`,
+		view,
+		cache,
+	}
+}
+
+/** One message's rows: the ones kept for it, or laid out now and kept. */
+function keptBlock(
+	pass: LayoutPass,
+	message: TranscriptMessage,
+	hasPrev: boolean,
+	later: boolean,
+): FsMessageRows {
+	const { width, theme, view, cache } = pass
+	const detailed = view.detailed === true
+	// Detailed, `open` lists the rows a click folded; otherwise the rows a click opened.
+	const mode: RowMode = {
+		click: view.click,
+		open: view.click && (detailed ? !view.open.has(message.id) : view.open.has(message.id)),
+		detailed,
+	}
+	let hit = cache.kept.get(message)
+	if (
+		!hit ||
+		hit.width !== width ||
+		hit.hasPrev !== hasPrev ||
+		hit.later !== later ||
+		hit.theme !== theme ||
+		hit.click !== mode.click ||
+		hit.open !== mode.open ||
+		hit.detailed !== detailed
+	) {
+		hit = {
+			width,
+			hasPrev,
+			later,
+			theme,
+			click: mode.click,
+			open: mode.open,
+			detailed,
+			block: fullscreenMessageRows(message, hasPrev, width, mode, cache.streams, later),
+		}
+		cache.kept.set(message, hit)
+		cache.laid += 1
+	}
+	return hit.block
+}
+
+/**
+ * Lay out, into the cache, the messages that have no rows yet, newest first,
+ * until `stop` says so. True when none is left: a later `layoutTranscript` of
+ * the whole conversation then only gathers what is kept.
+ */
+export function warmTranscript(
+	messages: readonly TranscriptMessage[],
+	columns: number,
+	cache: LayoutCache,
+	view: ClickView,
+	stop: () => boolean,
+): boolean {
+	const pass = layoutPass(columns, cache, view)
+	const later = laterReplyBlocks(messages)
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const laid = cache.laid
+		keptBlock(pass, messages[i] as TranscriptMessage, i > 0, later[i] ?? false)
+		if (cache.laid !== laid && i > 0 && stop()) return false
+	}
+	return true
+}
+
 /**
  * Lay the conversation out at `columns`. The streaming reply stands at
  * `pendingAt`, as in the live transcript, so no row moves when it finishes.
+ *
+ * `tail` asks for the end only: the newest messages whose rows number at least
+ * that many, each drawn as it is in the whole. A window that follows the end
+ * shows nothing else, and a long conversation is on screen without laying out
+ * what is above it.
  */
 export function layoutTranscript(
 	messages: readonly TranscriptMessage[],
@@ -353,19 +440,27 @@ export function layoutTranscript(
 	cache: LayoutCache,
 	view: ClickView = { click: false, open: new Set() },
 	unseen: UnseenMark | null = null,
+	tail = Number.POSITIVE_INFINITY,
 ): FullscreenLayout {
 	const at = Math.min(Math.max(pendingAt ?? messages.length, 0), messages.length)
 	const ordered = pending ? [...messages.slice(0, at), pending, ...messages.slice(at)] : messages
-	const width = scrollTextWidth(columns)
-	// Colours are baked into rows: a new theme, or a code grammar that has just arrived, lays them out again.
-	const theme = `${shownTheme()}:${grammarVersion()}`
+	const pass = layoutPass(columns, cache, view)
+	const laterBlocks = laterReplyBlocks(ordered)
+	const blockAt = (i: number): FsMessageRows =>
+		keptBlock(pass, ordered[i] as TranscriptMessage, i > 0, laterBlocks[i] ?? false)
+	let from = 0
+	if (tail !== Number.POSITIVE_INFINITY) {
+		from = ordered.length
+		for (let count = 0; from > 0 && count < tail; ) {
+			const { gap, rows: own } = blockAt(--from)
+			count += own.length + (gap ? 1 : 0)
+		}
+	}
 	const rows: FsRow[] = []
 	const blocks: { id: string; rows: number; tail: string }[] = []
-	const laterBlocks = laterReplyBlocks(ordered)
-	ordered.forEach((message, i) => {
-		const hasPrev = i > 0
-		const later = laterBlocks[i] ?? false
-		if (unseen && message.id === unseen.before && hasPrev) {
+	for (let i = from; i < ordered.length; i++) {
+		const message = ordered[i] as TranscriptMessage
+		if (unseen && message.id === unseen.before && i > 0) {
 			// One quiet row above the message's own gap. It is an entry of its own in
 			// the index, so no message's anchor or rows move because of it.
 			rows.push({
@@ -375,42 +470,11 @@ export function layoutTranscript(
 				color: palette.text.muted,
 				joins: null,
 				lead: 0,
-				mark: newRepliesRule(unseen.count, width),
+				mark: newRepliesRule(unseen.count, pass.width),
 			})
 			blocks.push({ id: MARK_ID, rows: 1, tail: '' })
 		}
-		const detailed = view.detailed === true
-		// Detailed, `open` lists the rows a click folded; otherwise the rows a click opened.
-		const mode: RowMode = {
-			click: view.click,
-			open: view.click && (detailed ? !view.open.has(message.id) : view.open.has(message.id)),
-			detailed,
-		}
-		let hit = cache.kept.get(message)
-		if (
-			!hit ||
-			hit.width !== width ||
-			hit.hasPrev !== hasPrev ||
-			hit.later !== later ||
-			hit.theme !== theme ||
-			hit.click !== mode.click ||
-			hit.open !== mode.open ||
-			hit.detailed !== detailed
-		) {
-			hit = {
-				width,
-				hasPrev,
-				later,
-				theme,
-				click: mode.click,
-				open: mode.open,
-				detailed,
-				block: fullscreenMessageRows(message, hasPrev, width, mode, cache.streams, later),
-			}
-			cache.kept.set(message, hit)
-			cache.laid += 1
-		}
-		const { gap, rows: own } = hit.block
+		const { gap, rows: own } = blockAt(i)
 		if (gap) rows.push(gap)
 		for (const row of own) rows.push(row)
 		blocks.push({
@@ -418,7 +482,7 @@ export function layoutTranscript(
 			rows: own.length + (gap ? 1 : 0),
 			tail: `${message.content.length}:${message.pending ? 1 : 0}`,
 		})
-	})
+	}
 	// Only the reply being written keeps its rows: a finished one has them in its message.
 	for (const id of cache.streams.keys()) if (id !== pending?.id) cache.streams.delete(id)
 	return { rows, index: buildRowIndex(blocks) }

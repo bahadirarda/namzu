@@ -15,6 +15,9 @@
  * before, and must not be read as agreement to what replaced it. So granting
  * is deferred for a beat after the screen appears.
  *
+ * Keys that keep coming restart the beat (`consentPress`): typing that goes on
+ * past it was still aimed at the composer.
+ *
  * **Refusing is never deferred**, at either screen. The asymmetry is the whole
  * design: a refusal the operator did not mean costs them a retry, while a grant
  * they did not mean cannot be taken back — the permission prompt runs the tool,
@@ -46,3 +49,22 @@ export function approvalIsDeliberate(shownAt: number | null, now: number): boole
 	if (shownAt === null) return false
 	return now - shownAt >= APPROVAL_SETTLE_MS
 }
+
+/**
+ * One key pressed at a consent screen that is not a refusal: whether it may grant. A press inside
+ * the window starts the window again, so someone still typing when the screen appeared cannot
+ * approve it until they have stopped.
+ */
+export function consentPress(shownAt: { current: number | null }, now: number): boolean {
+	if (approvalIsDeliberate(shownAt.current, now)) return true
+	shownAt.current = now
+	return false
+}
+
+/**
+ * The two questions of scheduled tasks that arrive by themselves and grant something: a run the
+ * model wants now, and whether an approval also holds for later runs. Their ids start with these,
+ * so the question card waits out the same window before it takes a yes.
+ */
+export const SCHEDULE_RUN_QUESTION_PREFIX = 'schedule-run:'
+export const SCHEDULE_LATER_QUESTION_PREFIX = 'schedule-later:'

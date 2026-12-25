@@ -1,4 +1,5 @@
 import type {
+	EntryApproval,
 	HookModuleRow,
 	HookProblem,
 	HookRow,
@@ -37,8 +38,8 @@ const WHEN: readonly [event: string, when: string][] = [
 	['worktree_remove', 'When a worktree is removed'],
 	['pre_model_switch', 'Before the model changes'],
 	['post_model_switch', 'After the model changes'],
-	['elicitation', 'When a tool server asks you a question'],
-	['elicitation_result', 'After you answer a tool server'],
+	['elicitation', 'When a connector asks you a question'],
+	['elicitation_result', 'After you answer a connector'],
 	['directory_added', 'When a folder is added to the conversation'],
 	['instructions_loaded', 'When an instruction file is read'],
 	['user_prompt_expansion', 'When a command you typed expands'],
@@ -110,6 +111,46 @@ const STATE_WORDS: Record<HookState, string> = {
 	'not-loaded': 'Not loaded',
 }
 
+const WAITING_WORDS = 'Waiting for you'
+
+/** A tool server the folder's settings files declare, with the person's answer. */
+export interface ServerEntryView {
+	name: string
+	runs: string
+	file: string
+	/** `not-loaded` while it waits, `off` when turned off, `runs` once approved. */
+	state: HookState
+	stateLabel: string
+	approval: EntryApproval
+}
+
+export function serverEntryViews(report: HooksReport): ServerEntryView[] {
+	return (report.servers ?? []).map((server) => {
+		const held = !report.folder.trusted
+		const state: HookState = held
+			? 'not-loaded'
+			: server.approval.state === 'approved'
+				? 'runs'
+				: server.approval.state === 'off'
+					? 'off'
+					: 'not-loaded'
+		return {
+			name: server.name,
+			runs: server.runs,
+			file: server.file,
+			state,
+			stateLabel: held
+				? STATE_WORDS['not-loaded']
+				: server.approval.state === 'approved'
+					? 'Starts'
+					: server.approval.state === 'off'
+						? STATE_WORDS.off
+						: WAITING_WORDS,
+			approval: server.approval,
+		}
+	})
+}
+
 export interface HookRowView {
 	id: string
 	/** What it starts, as the engine wrote it. */
@@ -127,6 +168,8 @@ export interface HookRowView {
 	source: string
 	/** Where to change it. */
 	change: string
+	/** The answer so far, for an entry of the folder's own files. */
+	approval?: EntryApproval
 }
 
 export interface ProblemView {
@@ -206,7 +249,8 @@ export function hookRowView(row: HookRow): HookRowView {
 		runs: row.runs,
 		...(row.type === 'prompt' ? { kind: 'Asks the model:' } : {}),
 		state: row.state,
-		stateLabel: STATE_WORDS[row.state],
+		stateLabel: row.why?.code === 'needs-approval' ? WAITING_WORDS : STATE_WORDS[row.state],
+		...(row.approval ? { approval: row.approval } : {}),
 		...(showsOwnWhy(row) ? { why: row.why?.text } : {}),
 		facts,
 		notes: row.notes ?? [],
@@ -320,6 +364,7 @@ export function hooksListView(report: HooksReport): HooksListView {
 		...(held?.why ? { heldBack: held.why.text } : {}),
 		empty:
 			report.hooks.length === 0 &&
+			(report.servers ?? []).length === 0 &&
 			modules.length === 0 &&
 			report.problems.length === 0 &&
 			(report.unreadable ?? 0) === 0 &&
@@ -333,14 +378,16 @@ export const EMPTY_HOOKS =
 export const OLD_ENGINE_HOOKS =
 	'This version of Namzu cannot list hooks. Update Namzu to see what runs by itself here.'
 
-/** What the group says under its title: whose hooks these are and that the list does not edit. */
-export function hooksNote(own: boolean, projectName: string | undefined): string {
+/** What the group says under its title: whose hooks these are and what the list can change. */
+export function hooksNote(own: boolean, projectName: string | undefined, answers = false): string {
 	const whose = own
 		? 'The hooks of your own settings, which apply in every folder. Open a project to see what it adds.'
 		: projectName
 			? `What runs by itself in “${projectName}”.`
 			: 'What runs by itself in the open project.'
-	return `${whose} This list is read-only: each entry says where to change it.`
+	return answers
+		? `${whose} A hook or connector this folder’s files add or change runs only once you approve it, and a yes covers the line shown, not the contents of a script it calls. A change here applies from your next message.`
+		: `${whose} This list is read-only: each entry says where to change it.`
 }
 
 export function untrustedLine(report: HooksReport): string | undefined {

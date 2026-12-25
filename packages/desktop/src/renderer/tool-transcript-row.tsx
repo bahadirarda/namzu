@@ -13,10 +13,12 @@ import {
 import { backgroundNote } from './background-tasks-model.js'
 import { ComputerFrameThumb, ToolImageAttachment } from './computer-frame-thumb.js'
 import { CopyButton } from './copy-button.js'
+import { DecisionRow } from './decision-row.js'
 import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
 	FileTextIcon,
+	GlobeIcon,
 	ImageIcon,
 	LoaderCircleIcon,
 	PencilIcon,
@@ -32,6 +34,7 @@ import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ShellCell } from './shell-cell-view.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { SkillSavedCard } from './skill-saved-card.js'
+import { ConnectorStep } from './tool-input-view.js'
 import { ToolBodyView } from './tool-output-view.js'
 import { plainTerminalText } from './tool-output.js'
 import {
@@ -56,9 +59,11 @@ export function actionIcon(kind: ActionKind) {
 					? FileTextIcon
 					: kind === 'search' || kind === 'web' || kind === 'lookup'
 						? SearchIcon
-						: kind === 'memory'
-							? FileTextIcon
-							: WrenchIcon
+						: kind === 'browser' || kind === 'page' || kind === 'fetch'
+							? GlobeIcon
+							: kind === 'memory'
+								? FileTextIcon
+								: WrenchIcon
 }
 
 /** Hover or keyboard focus on a row shows the text; the row itself is the focus stop. */
@@ -93,6 +98,19 @@ function focusVisible(target: HTMLElement): boolean {
 }
 
 /** The verb of a row's words stands apart so the open block can mute it: "Read" in "Read notes.txt". */
+/**
+ * How the headlines the app writes open when they already say how a row ended: "Couldn’t edit x",
+ * "Cancelled read of x", "Command interrupted". The status word beside one would say it twice, so it
+ * stays for screen readers only. "Waiting" keeps its word: it also says what the row waits for.
+ */
+const OUTCOME_SAID: Partial<Record<string, RegExp>> = {
+	failed: /^(?:Couldn’t |Failed to |Command failed)/,
+	cancelled: /^(?:Cancelled |Command cancelled)/,
+	interrupted: /^(?:Interrupted |Command interrupted)/,
+	skipped: /^(?:Skipped |Command skipped)/,
+	declined: /^(?:Declined |Command declined)/,
+}
+
 function VerbAndObject({
 	text,
 	verb,
@@ -142,16 +160,30 @@ function withTook(text: string, took: string | undefined): string {
 	return took ? `${text} · ${took}` : text
 }
 
+/** An edit's counts in words, for the accessible name of the line or row that shows them. */
+export function countedLines(added = 0, removed = 0): string[] {
+	return [
+		...(added ? [`${added} ${added === 1 ? 'line' : 'lines'} added`] : []),
+		...(removed ? [`${removed} ${removed === 1 ? 'line' : 'lines'} removed`] : []),
+	]
+}
+
 /** One admitted action: a one-line row, with a disclosure only when there is output to inspect. */
 export function ToolTranscriptRow({
 	thread,
 	id,
 	onOpenChange,
 	quiet = false,
+	open,
+	lineTitle,
 }: {
 	thread: ThreadState
 	id: string
 	onOpenChange?: (open: boolean) => void
+	/** Set when the row's open state is kept outside it. */
+	open?: boolean
+	/** The row stands as the line of its work: the tooltip that line would have had. */
+	lineTitle?: string
 	/** Inside a Worked block: no visible clock; the time stays in the row's tooltip. */
 	quiet?: boolean
 }) {
@@ -171,6 +203,15 @@ export function ToolTranscriptRow({
 	// A task the person confirmed reads as a card with a link to its page.
 	const created = scheduleCreatedOfTool(tool)
 	if (created) return <ScheduleCreatedCard name={created.name} paused={created.paused} />
+	if (presentation.decision)
+		return (
+			<DecisionRow
+				toolCallId={tool.toolCallId}
+				state={presentation.state}
+				label={presentation.label}
+				decision={presentation.decision}
+			/>
+		)
 	// What the model saw after this call, when the host sent it and it is among the newest few.
 	const frame = thread.computerFrames?.find((item) => item.toolCallId === tool.toolCallId)
 	const sessionId = actions?.sessionId
@@ -207,6 +248,7 @@ export function ToolTranscriptRow({
 		reason,
 		reasonDetail,
 		blockedCommand,
+		connector,
 	} = presentation
 	const Icon = actionIcon(kind)
 	const openMemory = useContext(OpenMemoryContext) ?? undefined
@@ -224,7 +266,12 @@ export function ToolTranscriptRow({
 		state === 'failed'
 			? (reasonDetail ?? reason ?? (detailView?.kind === 'generic' ? detailView.label : undefined))
 			: undefined
-	const expandable = !shell && Boolean(callDetail || detailView || body || tool.progress)
+	// That a delegated agent is writing is not news about this call: the row already runs.
+	const progress =
+		tool.progress?.message === 'Writing a reply' && tool.progress.fraction === undefined
+			? undefined
+			: tool.progress
+	const expandable = !shell && Boolean(callDetail || detailView || body || progress || connector)
 	// A declined change never happened, so there is no file to open; its note is what the row opens to.
 	// A call that failed for want of the file has nothing to open.
 	const opens =
@@ -308,15 +355,37 @@ export function ToolTranscriptRow({
 	// separate badge would say it twice, so it stays for screen readers only.
 	// A finished command opens as input and output, and its row says "Failed" itself.
 	const step = Boolean(shell && !shell.background && !shell.notice && !liveOutput)
+	// The same goes for a headline the app wrote that opens with how the row ended. A step named in the
+	// model's own words (`verb` is set for those) says what it was for, not how it went.
+	const outcomeSaid = verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label))
 	const quietStatus =
 		quietCompleted ||
+		outcomeSaid ||
 		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
+	const delegate = tool.facts?.kind === 'delegate' ? tool.facts : undefined
+	const recordedChild = tool.childSessionId ?? delegate?.childSessionId
+	const liveAgent = recordedChild
+		? delegation?.live?.get(`session:${recordedChild}`)
+		: delegation?.live?.get(`tool:${tool.toolCallId}`)
+	const child = recordedChild ?? liveAgent?.sessionId
+	// The agent as it is now, where the engine says; else what the call itself saved.
+	const paused =
+		kind === 'delegate' &&
+		(liveAgent ? liveAgent.pausedCause !== undefined : delegate?.paused === true)
+	// A paused delegation is headlined so: the call's own "failed" would contradict it.
+	// How it ended follows the words; the clock stands at the far edge, past the chevron.
+	const status = (paused || statusLabel) && (
+		<span
+			className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+		>
+			{paused ? 'Paused' : statusLabel}
+		</span>
+	)
+	const clock = !quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />
 	const trailing = (
 		<>
-			<span className={quietStatus ? 'tool-status transcript-visually-hidden' : 'tool-status'}>
-				{statusLabel}
-			</span>
-			{!quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />}
+			{status}
+			{clock}
 		</>
 	)
 	const props = {
@@ -326,15 +395,9 @@ export function ToolTranscriptRow({
 		// A row with its own hover tooltip carries the time for screen readers only.
 		title:
 			!file && !presentation.tooltip
-				? [quietTime, took].filter(Boolean).join('. ') || undefined
+				? (lineTitle ?? ([quietTime, took].filter(Boolean).join('. ') || undefined))
 				: undefined,
 	}
-	const delegate = tool.facts?.kind === 'delegate' ? tool.facts : undefined
-	const recordedChild = tool.childSessionId ?? delegate?.childSessionId
-	const liveAgent = recordedChild
-		? delegation?.live?.get(`session:${recordedChild}`)
-		: delegation?.live?.get(`tool:${tool.toolCallId}`)
-	const child = recordedChild ?? liveAgent?.sessionId
 	const childStatus = tool.childStatus ?? delegate?.childStatus
 	const canStop =
 		liveAgent?.running ??
@@ -363,6 +426,9 @@ export function ToolTranscriptRow({
 			<>
 				{liveAgent?.status === 'cancelled' ? (
 					<span className="tool-label">Stopped</span>
+				) : paused && presentation.subagent ? (
+					// Its work is kept: neither a failure nor a finished run.
+					<SubagentWords {...presentation.subagent} verb="Paused subagent" />
 				) : presentation.subagent ? (
 					<SubagentWords
 						{...(liveAgent &&
@@ -432,7 +498,7 @@ export function ToolTranscriptRow({
 				<button
 					type="button"
 					className="tool-trigger tool-open"
-					aria-label={label}
+					aria-label={[label, ...countedLines(stats?.added, stats?.removed)].join('. ')}
 					onClick={() => openAction(actions, file.path)}
 					{...focusProps}
 				>
@@ -445,15 +511,16 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} defaultOpen={shell.failed} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}
+					{status}
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-					{trailing}
+					{clock}
 				</CollapsibleTrigger>
 				{thumb}
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<ShellCell
 						structured
 						cell={{ ...shell, clipped: shell.clipped || clipped }}
@@ -517,17 +584,18 @@ export function ToolTranscriptRow({
 	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
 	if (blockedCommand)
 		return (
-			<Collapsible {...props} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<div className="tool-blocked-line">
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</CollapsibleTrigger>
 					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
 				</div>
-				<CollapsiblePanel>
+				<CollapsiblePanel instant>
 					<div className="command-input" data-command-input data-blocked-command>
 						<pre
 							className="command-input-text"
@@ -566,8 +634,9 @@ export function ToolTranscriptRow({
 					>
 						<Icon className="tool-icon" aria-hidden="true" />
 						{text}
+						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{trailing}
+						{clock}
 					</button>
 				) : (
 					<div
@@ -612,31 +681,36 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props} onOpenChange={onOpenChange}>
+		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 				<Icon className="tool-icon" aria-hidden="true" />
 				{text}
+				{status}
 				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-				{trailing}
+				{clock}
 			</CollapsibleTrigger>
 			{thumb}
-			<CollapsiblePanel>
+			<CollapsiblePanel instant>
 				{callDetail && <ToolView view={callDetail} state={state} />}
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
-				{failure && (
+				{connector && <ConnectorStep detail={connector} state={state} />}
+				{connector && reason && (
+					<p className="tool-reason" title={reasonDetail}>
+						{reason}
+					</p>
+				)}
+				{failure && !connector && (
 					<CopyButton
 						className="tool-copy-action"
 						label="Copy error"
 						text={plainTerminalText(failure)}
 					/>
 				)}
-				{tool.progress && (
+				{progress && (
 					<output className="tool-progress">
-						{plainTerminalText(tool.progress.message)}
-						{tool.progress.fraction !== undefined && (
-							<progress value={tool.progress.fraction} max={1} />
-						)}
+						{plainTerminalText(progress.message)}
+						{progress.fraction !== undefined && <progress value={progress.fraction} max={1} />}
 					</output>
 				)}
 			</CollapsiblePanel>

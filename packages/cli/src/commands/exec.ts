@@ -41,20 +41,36 @@ import {
 	TurnCancelled,
 	asSessionId,
 	createAssistantMessage,
+	createUserMessage,
 	generateSessionId,
 } from '@namzu/sdk'
 import type { Message, StopReason, StructuredOutputConfig, TurnId } from '@namzu/sdk'
 import type { AgentEvent } from '../tui/agent.js'
 import { execResultSubtype } from './exec-result-subtype.js'
 
-import { pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
-import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig, pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
+import {
+	refreshTrustedProjectContext,
+	resolveTrustedProjectContext,
+} from '../config/trusted-project-context.js'
+import { OPERATOR_SHELL_SOURCE } from '../context/runtime-message.js'
 import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
+import { closeToolServersTurnedOff } from '../integrations/mcp/switch.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { PreferencesError } from '../integrations/providers/preferences.js'
 import {
+	claimShellRecord,
+	settleShellRecord,
+	sortShellRecords,
+	writeShellRecord,
+} from '../integrations/sessions/pending-shell.js'
+import {
 	closeSessions,
+	conversationDir,
 	forkConversation,
 	openSessions,
 	setTitle,
@@ -78,7 +94,9 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { joinText, replyPiece } from '../reply-text.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
 import {
@@ -96,7 +114,11 @@ import {
 import { REFUSED_HEADLESS_NOTICE, describeModelRefusal } from '../tui/model-refusal.js'
 import { handedBackLines } from '../tui/outcome-line.js'
 import { hostCommandNames } from '../tui/slashCommands.js'
-import { describeTurnInterruption, retryAfterMs } from '../tui/turn-interruption.js'
+import {
+	NOT_ASKED_AGAIN,
+	describeTurnInterruption,
+	retryAfterMs,
+} from '../tui/turn-interruption.js'
 import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
 import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
@@ -325,6 +347,9 @@ async function execPrint(
 	} catch {
 		// A broken .mcp.json is reported by the load itself.
 	}
+	// The same for the hooks and tool servers of the folder's own files that are new or changed.
+	const left = waitingEntriesMessage(readFolderEntries({ ...commandConfigOptions(ctx), cwd }))
+	if (left) ctx.formatter.info(left)
 
 	// Project commands are code-like launch authority: discover and expand
 	// them only after the target folder has crossed the same trust boundary
@@ -543,9 +568,24 @@ async function execPrint(
 			? headlessBrowser(ctx.config, permissions.rules, sessions?.root)
 			: undefined
 	for (const message of browserRun?.diagnostics ?? []) ctx.formatter.error({ message })
+	// `--wait-for-provider` is one budget for the whole run: the waits for a
+	// connection, of its turns and of its agents, and the waits between a paused
+	// turn and its resume all take from it.
+	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
+	const allowance = { remainingMs: waitBudgetMs }
+	const networkWait = waitBudgetMs > 0 ? { ...TERMINAL_CONNECTION_WAIT, allowance } : undefined
+	const connectionWait = networkWait ? { connectionWait: networkWait } : {}
+	let waitingForNetwork = false
+	// Once per outage, on stderr: a caller reading the answer is not disturbed.
+	const sayWaiting = (): void => {
+		if (!waitingForNetwork)
+			ctx.formatter.info('Cannot reach the provider: waiting for the network.')
+		waitingForNetwork = true
+	}
 	const buildStartedAt = startupNow()
 	const session = await createAgentSession(prefs, probe.detected, {
 		cwd,
+		delegatedConnectionWait: () => networkWait,
 		...(structuredOutput ? { structuredOutput } : {}),
 		...(sessions
 			? {
@@ -602,7 +642,12 @@ async function execPrint(
 		// What the person's settings turn on that a host decides: computer use when they turned
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
-		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.exec)),
+		// Switched off, or an application put off limits, while this runs: that still applies.
+		...(ctx.bare
+			? {}
+			: followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.exec), () =>
+					loadConfig({ ...commandConfigOptions(ctx), cwd }),
+				)),
 		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
 		...plainRunLines(
 			(line) => ctx.formatter.info(line),
@@ -711,11 +756,18 @@ async function execPrint(
 					? ' · as a copy that is not kept'
 					: ` · carrying on in a copy, ${sessionId}`
 		ctx.formatter.info(`resuming ${resume.sessionId} · ${prior.length} messages${copied}`)
+		if (resume.shellNote) ctx.formatter.info(resume.shellNote)
 	} else if (ephemeral) {
 		ctx.formatter.info('this run is not kept')
 	}
 
 	let text = ''
+	// Where the newest reply began in `text`, and where a cut one that is being written
+	// again began: its text stands until the new one starts.
+	let openReply: { readonly id: string | undefined; readonly start: number } | undefined
+	let shownPiece: string | undefined
+	let parted = false
+	let cutFrom: number | undefined
 	const measured: {
 		usage?: Extract<AgentEvent, { kind: 'usage' }>
 		budget?: Extract<AgentEvent, { kind: 'done' }>['budget']
@@ -799,6 +851,8 @@ async function execPrint(
 	// slow `session_end` hook) it is recorded, and there is nothing to close.
 	const turnAbort = new AbortController()
 	let stopped = false
+	/** Puts back `!` output this run took and no turn recorded. Set once it has taken any. */
+	let keepUnsentShell = (): void => {}
 	let phase: 'running' | 'paused' | 'ended' | 'not-started' = 'running'
 	const afterPhase = (): void => {
 		phase = stop.busy ? 'not-started' : stop.paused ? 'paused' : 'ended'
@@ -811,6 +865,7 @@ async function execPrint(
 				: stoppedBy(signal, sessionId, phase, stop.paused, sessions?.root),
 		})
 		turnAbort.abort(new TurnCancelled('user'))
+		keepUnsentShell()
 		await session.close()
 		await release()
 		await sessionExport?.shutdown()
@@ -821,14 +876,35 @@ async function execPrint(
 		stop.paused = null
 		let refusalExplanation: string | undefined
 		for await (const event of stream) {
+			if (event.kind === 'provider-wait' && event.waiting) {
+				sayWaiting()
+				continue
+			}
+			waitingForNetwork = false
 			const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 			if (treeCost) openTurnUsd = treeCost.totalCost
-			if (event.kind === 'delta') text += event.text
-			else if (event.kind === 'tool-start')
+			if (event.kind === 'delta') {
+				if (cutFrom !== undefined) {
+					text = text.slice(0, cutFrom)
+					cutFrom = undefined
+					openReply = undefined
+				}
+				if (!openReply || openReply.id !== event.messageId)
+					openReply = { id: event.messageId, start: text.length }
+				const piece = replyPiece(event)
+				if (piece !== shownPiece) parted = true
+				shownPiece = piece
+				if (parted && event.text.trim()) {
+					text = joinText(text, event.text)
+					parted = false
+				} else text += event.text
+			} else if (event.kind === 'tool-start')
 				ctx.formatter.info(`Tool: ${event.toolName} ${event.summary}`)
 			// stderr, like every other status line, so it reaches a person
 			// watching without contaminating the answer a caller piped.
 			else if (event.kind === 'context') ctx.formatter.info(event.text)
+			// What the computer helper says of itself when a call of this run started it.
+			else if (event.kind === 'computer-backend-notice') ctx.formatter.info(event.text)
 			// Which model took over, on stderr with the other status lines.
 			else if (event.kind === 'provider-fallback') ctx.formatter.info(event.text)
 			// A model that declined, and the model that answered in its place. The
@@ -907,9 +983,41 @@ async function execPrint(
 	}
 	const finalPrompt = pipedAfterStartup ? composePrompt(fromArgs, await pipedRead) : loadedPrompt
 	const firstMessage: Message = { role: 'user', content: finalPrompt, timestamp: Date.now() }
+	// `!` output the conversation still holds goes ahead of this message, as in the terminal. A run
+	// on the conversation itself takes it, so it is sent once; a copy only reads it.
+	const shellDir =
+		sessions && resume.kind === 'resumed' && sessionId === resume.sessionId
+			? conversationDir(sessions, sessionId)
+			: undefined
+	// Only the run that goes on with the conversation itself moves what it has gone on without.
+	const waitingShell =
+		resume.kind !== 'resumed'
+			? []
+			: shellDir && (resume.shell !== undefined || resume.shellNote !== undefined)
+				? sortShellRecords(shellDir, resume.messages, { move: true }).waiting
+				: (resume.shell ?? [])
+	const carriedShell = shellDir
+		? waitingShell.filter((record) => claimShellRecord(shellDir, record.id))
+		: waitingShell
+	const shellMessages = carriedShell.map((record) =>
+		createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
+	)
+	let turnRecorded: boolean | undefined
+	keepUnsentShell = () => {
+		if (!shellDir) return
+		for (const record of carriedShell)
+			if (turnRecorded === true) settleShellRecord(shellDir, record.id)
+			else writeShellRecord(shellDir, record)
+	}
 	// The settled conversation, for the turns that follow the first: a workflow
 	// the model started is reported on in a turn of its own.
 	let history: readonly Message[] | undefined
+	// A run blocked on an agent says that the agent waits, as it says it of itself.
+	if (waitBudgetMs > 0)
+		session.subagents?.subscribe(() => {
+			if (waitingForNetwork) return
+			if (session.subagents?.getSnapshot().some((agent) => agent.waiting)) sayWaiting()
+		})
 	const watch = watchWorkflows(session.workflows)
 	const monitorWatch = watchMonitors(session.monitors, {
 		ceilingMs: backgroundWaitCeilingMs(),
@@ -947,34 +1055,62 @@ async function execPrint(
 			}
 		},
 	}
+	// A server turned off or removed while this run waited is not used by what it goes on with.
+	// What `--mcp-config` named stays.
+	const holdToToolServers = (): void => {
+		try {
+			const { config } = refreshTrustedProjectContext(bootstrapCtx, cwd)
+			const now = launchMcpServers(
+				config.mcpServers,
+				flags.mcpConfigs,
+				flags.strictMcpConfig,
+				config.plugins?.disableLaunchSources === true,
+				flags.strictConfig,
+				bootstrapCtx.launchCwd,
+			)
+			if (!('error' in now)) closeToolServersTurnedOff(session, now.servers)
+		} catch {
+			// Settings that cannot be read just now leave the run as it is.
+		}
+	}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
+	const typedInput = expansion.kind === 'expanded' ? prompt : finalPrompt
 	const startFirstTurn = () =>
 		consume(
-			session.send([...prior, firstMessage], {
+			session.send([...prior, ...shellMessages, firstMessage], {
 				...turnOptions,
-				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
+				...connectionWait,
+				onTurnRecord: (recorded: boolean) => {
+					turnRecorded = recorded
+					if (recorded) keepUnsentShell()
+				},
+				typedInput,
 			}),
 		)
 	onTurnStart()
-	await startFirstTurn()
-	// The conversation's last turn was interrupted before its first checkpoint
-	// (a Ctrl+C in the first seconds, a crash): nothing can continue it and nobody
-	// else will close it, so it is closed here, as the terminal's next prompt does,
-	// and this turn starts in its place. A turn that has a checkpoint is not touched.
-	const dead = stop.busyTurn
-	if (
-		!stopped &&
-		dead?.state === 'interrupted' &&
-		(await session.closeUncheckpointedTurn?.(dead.activeTurnId as TurnId))
-	) {
-		ctx.formatter.info(
-			`closed turn ${dead.activeTurnId} of conversation ${dead.sessionId}: it was interrupted before its first checkpoint and could not be continued`,
-		)
-		stop.failed = null
-		stop.busy = false
-		stop.busyTurn = null
+	try {
 		await startFirstTurn()
+		// The conversation's last turn was interrupted before its first checkpoint
+		// (a Ctrl+C in the first seconds, a crash): nothing can continue it and nobody
+		// else will close it, so it is closed here, as the terminal's next prompt does,
+		// and this turn starts in its place. A turn that has a checkpoint is not touched.
+		const dead = stop.busyTurn
+		if (
+			!stopped &&
+			dead?.state === 'interrupted' &&
+			(await session.closeUncheckpointedTurn?.(dead.activeTurnId as TurnId))
+		) {
+			ctx.formatter.info(
+				`closed turn ${dead.activeTurnId} of conversation ${dead.sessionId}: it was interrupted before its first checkpoint and could not be continued`,
+			)
+			stop.failed = null
+			stop.busy = false
+			stop.busyTurn = null
+			await startFirstTurn()
+		}
+	} finally {
+		keepUnsentShell()
 	}
 	afterPhase()
 
@@ -983,9 +1119,7 @@ async function execPrint(
 	// this process, with its own context, rather than being re-prompted from
 	// notes by a wrapper that saw exit 75. A pause with no provider behind
 	// it is not waited on: that is a turn parked on something else.
-	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
 	let waits = 0
-	let waitedMs = 0
 	while (
 		!stopped &&
 		stop.paused &&
@@ -993,7 +1127,12 @@ async function execPrint(
 		(stop.paused.providerError || stop.paused.failure)
 	) {
 		const paused = stop.paused
+		if (paused.providerError?.replayRisk === 'hosted_tool') {
+			stop.failed = `${stop.failed}\n${NOT_ASKED_AGAIN}`
+			break
+		}
 		const asked = retryAfterMs(paused)
+		const waitedMs = waitBudgetMs - allowance.remainingMs
 		const decision = pauseWait({
 			waited: waits,
 			...(asked !== undefined ? { retryAfterMs: asked } : {}),
@@ -1005,6 +1144,8 @@ async function execPrint(
 			break
 		}
 		waits += 1
+		// Taken before the wait, so that an agent still at work cannot take it too.
+		allowance.remainingMs -= decision.delayMs
 		ctx.formatter.info(
 			`provider paused the turn: waiting ${duration(decision.delayMs)}, then resuming from ${paused.checkpointId} (wait ${waits}, ${duration(waitedMs)} of ${duration(waitBudgetMs)} spent)`,
 		)
@@ -1012,13 +1153,17 @@ async function execPrint(
 		// A signal during the wait: the process is on its way out, and the
 		// turn keeps its checkpoint for whoever resumes it next.
 		if (stopped) break
-		waitedMs += decision.delayMs
 		phase = 'running'
+		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
+		holdToToolServers()
+		// What the first segment was given, the continued one is given.
 		await consume(
 			session.resumePaused({
+				...turnOptions,
+				...connectionWait,
+				typedInput,
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
-				signal: turnAbort.signal,
 			}),
 		)
 		afterPhase()
@@ -1064,18 +1209,28 @@ async function execPrint(
 		text = ''
 		if (measured.budget) earlierBudgets.push(measured.budget)
 		measured.budget = undefined
+		holdToToolServers()
 		await consume(
 			session.send(
 				[
-					...(history ?? [...prior, firstMessage, createAssistantMessage(before)]),
+					...(history ?? [
+						...prior,
+						...shellMessages,
+						firstMessage,
+						createAssistantMessage(before),
+					]),
 					...(workflowReport !== undefined ? [reportMessage(workflowReport)] : []),
 					...(monitorReport !== undefined
 						? [monitorReportMessage(monitorReport, monitorWatch?.lastOrigins)]
 						: []),
 				],
-				spendLimitUsd > 0
-					? { ...turnOptions, limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
-					: turnOptions,
+				{
+					...turnOptions,
+					...connectionWait,
+					...(spendLimitUsd > 0
+						? { limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
+						: {}),
+				},
 			),
 		)
 		if (text.trim().length === 0) text = before

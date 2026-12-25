@@ -12,6 +12,7 @@ import {
 import { discoverProviders, findDetected, signedInSubscriptionProviders } from './discover.js'
 import { claudeCredentialsPath, codexCredentialsPath } from './harness-credentials.js'
 import * as keychain from './keychain.js'
+import { noteDeadGrant } from './sign-in-renewal.js'
 
 function tmpHome(): string {
 	const home = makeTempDir('namzu-discover-')
@@ -280,7 +281,7 @@ describe('discoverProviders — installed harness sessions', () => {
 		).toEqual(['anthropic'])
 	})
 
-	it('prefers usable device sessions over Namzu-owned fallback credentials', async () => {
+	it('prefers a sign-in stored by Namzu over usable device sessions', async () => {
 		const home = tmpHome()
 		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
 		writeFileSync(
@@ -299,14 +300,62 @@ describe('discoverProviders — installed harness sessions', () => {
 
 		const list = await discoverProviders({ ...HERMETIC, env: {}, home })
 		expect(findDetected(list, 'anthropic')).toMatchObject({
+			apiKey: 'namzu-claude',
+			source: { kind: 'stored' },
+		})
+		expect(findDetected(list, 'codex')).toMatchObject({
+			apiKey: 'namzu-codex',
+			source: { kind: 'stored' },
+			codex: { accountId: 'namzu-account' },
+		})
+	})
+
+	it('passes over its own sign-in only once it has ended and its grant was refused', async () => {
+		const home = tmpHome()
+		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
+		writeFileSync(
+			claudeCredentialsPath(home, {}),
+			JSON.stringify({ claudeAiOauth: { accessToken: 'device-claude' } }),
+		)
+		writeStoredSubscriptionCredential(
+			{ accessToken: 'ended', refreshToken: 'its-grant', expiresAt: Date.now() - 1_000 },
+			home,
+		)
+		const chosen = async () =>
+			findDetected(await discoverProviders({ ...HERMETIC, env: {}, home }), 'anthropic')
+
+		// It can still be renewed, so it stays ahead of the device session.
+		expect(await chosen()).toMatchObject({ source: { kind: 'stored' } })
+		noteDeadGrant('claude', 'its-grant', home)
+		expect(await chosen()).toMatchObject({
 			apiKey: 'device-claude',
 			source: { kind: 'claude-file' },
 		})
-		expect(findDetected(list, 'codex')).toMatchObject({
-			apiKey: 'device-codex',
-			source: { kind: 'codex-file' },
-			codex: { accountId: 'device-account' },
-		})
+	})
+
+	it('keeps a refused sign-in ahead for as long as its access token lasts', async () => {
+		const home = tmpHome()
+		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
+		writeFileSync(
+			claudeCredentialsPath(home, {}),
+			JSON.stringify({ claudeAiOauth: { accessToken: 'device-claude' } }),
+		)
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			writeStoredSubscriptionCredential(
+				{ accessToken: 'still-good', refreshToken: 'its-grant', expiresAt: Date.now() + 3_600_000 },
+				home,
+			)
+			noteDeadGrant('claude', 'its-grant', home)
+			const chosen = async () =>
+				findDetected(await discoverProviders({ ...HERMETIC, env: {}, home }), 'anthropic')
+
+			expect(await chosen()).toMatchObject({ apiKey: 'still-good', source: { kind: 'stored' } })
+			vi.setSystemTime(Date.now() + 3_600_000)
+			expect(await chosen()).toMatchObject({ apiKey: 'device-claude' })
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it('admits an expired Claude file only when its rotating grant can refresh it', async () => {

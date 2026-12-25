@@ -61,7 +61,6 @@
 .pal-communication-tabs {
 	min-height: 0;
 	overflow-y: auto;
-	scrollbar-width: thin;
 }
 .pal-communication-tab-list {
 	display: flex;
@@ -78,7 +77,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
-	cursor: pointer;
 }
 .pal-communication-tab-list button[data-active] {
 	color: var(--foreground);

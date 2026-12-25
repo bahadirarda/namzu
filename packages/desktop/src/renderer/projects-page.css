@@ -64,7 +64,6 @@
 	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .projects-icon-button svg,
@@ -122,7 +121,9 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+}
+.projects-card-main:disabled {
+	cursor: default;
 }
 .projects-card-tile {
 	display: grid;
@@ -142,8 +143,8 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
 }
 .projects-card-when {

@@ -2,7 +2,7 @@ import {
 	type BackgroundWorkStatus,
 	freshBackgroundWorkStatus,
 } from '../shared/background-work-protocol.js'
-import type { ThreadState } from '../shared/projection.js'
+import { type ThreadState, outlivesTurn } from '../shared/projection.js'
 import type { ConversationView } from '../shared/protocol.js'
 
 /** True when a conversation has a running or attention-needing background job worth showing. */
@@ -29,6 +29,15 @@ export function palsAttention(
 	return count === 1 ? '1 Pal has a new message' : `${count} Pals have new messages`
 }
 
+/** True when a conversation is stopped on a question or an approval only the person can give. */
+export function conversationWaits(thread: ThreadState | undefined): boolean {
+	return (
+		thread !== undefined &&
+		thread.permissions.length > 0 &&
+		(thread.running || thread.permissions.some(outlivesTurn))
+	)
+}
+
 /**
  * What a collapsed Projects or Recents heading says is inside: conversations waiting for an
  * answer come first, then ones still working, then ones with a reply nobody has read. Nothing to say gives `undefined`.
@@ -45,7 +54,7 @@ export function conversationsAttention(
 	for (const view of rows) {
 		if (unread?.has(view.id)) fresh += 1
 		const thread = threads[view.id]
-		if (thread?.running && thread.permissions.length > 0) waiting += 1
+		if (conversationWaits(thread)) waiting += 1
 		else if (thread?.running || hasVisibleBackgroundWork(view, backgroundWork?.[view.id]))
 			running += 1
 	}

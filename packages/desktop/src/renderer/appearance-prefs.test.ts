@@ -116,6 +116,7 @@ describe('the first paint (public/theme-boot.js)', () => {
 		transcriptTextSize: 'small',
 		transcriptWidth: 'medium',
 		motion: 'full',
+		homeScene: 'moon',
 		virtualizeConversations: false,
 		responseFont: 'family:IBM Plex Sans',
 	}
@@ -137,6 +138,17 @@ describe('the first paint (public/theme-boot.js)', () => {
 			})
 			expect(first.properties).toEqual(expected.properties)
 		}
+	})
+
+	it('keeps the chosen background for the first paint, and draws the default for one it does not know', () => {
+		for (const homeScene of ['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'] as const) {
+			const first = boot({
+				[APPEARANCE_PREFS_KEY]: JSON.stringify(mirrorOf({ ...defaults, homeScene })),
+			})
+			expect(first.attributes.get(PREF_ATTRIBUTES.homeScene)).toBe(homeScene)
+		}
+		const unknown = boot({ [APPEARANCE_PREFS_KEY]: JSON.stringify({ homeScene: 'aurora' }) })
+		expect(unknown.attributes.has(PREF_ATTRIBUTES.homeScene)).toBe(false)
 	})
 
 	it('changes nothing with no mirror, a broken one or a hostile font name', () => {
@@ -274,10 +286,10 @@ describe('the stylesheet', () => {
 		expect(base).toMatch(/--frame-column-width: 768px;/)
 		expect(base).toMatch(/--turn-column-width: 736px;/)
 		expect(block(':root[data-transcript-width="medium"]')).toMatch(
-			/--frame-column-width: 896px;\s*--turn-column-width: 864px/,
+			/--frame-column-width: 960px;\s*--turn-column-width: 928px/,
 		)
 		expect(block(':root[data-transcript-width="wide"]')).toMatch(
-			/--frame-column-width: 1024px;\s*--turn-column-width: 992px/,
+			/--frame-column-width: 1280px;\s*--turn-column-width: 1248px/,
 		)
 		expect(block(':root[data-transcript-width="wide"]')).toContain('--settings-column-width: 768px')
 	})

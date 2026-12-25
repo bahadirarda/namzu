@@ -69,6 +69,7 @@ function throwingFs(real: KernelFs, plan: { operation: Operation; code: string }
 			trip('appendFile')
 			await real.appendFile(path, data)
 		},
+		allowExecute: (path) => real.allowExecute(path),
 		openWrite: async (path) => {
 			trip('openWrite')
 			return real.openWrite(path)

@@ -13,6 +13,7 @@ export const SHORTCUT_GROUPS = [
 	'Composer',
 	'Navigation',
 	'Panels',
+	'Browser',
 ] as const
 export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number]
 
@@ -33,6 +34,13 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'archive-conversation': 'Conversation',
 	'side-chat': 'Conversation',
 	'edit-queued': 'Conversation',
+	'find-in-conversation': 'Conversation',
+	'find-next': 'Conversation',
+	'find-previous': 'Conversation',
+	'next-conversation': 'Navigation',
+	'previous-conversation': 'Navigation',
+	'history-back': 'Navigation',
+	'history-forward': 'Navigation',
 	'attach-files': 'Composer',
 	'composer-older': 'Composer',
 	'composer-newer': 'Composer',
@@ -60,6 +68,10 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'select-tab-7': 'Navigation',
 	'select-tab-8': 'Navigation',
 	'select-tab-9': 'Navigation',
+	'browser-address': 'Browser',
+	'browser-new-tab': 'Browser',
+	'browser-reload': 'Browser',
+	'browser-hard-reload': 'Browser',
 	'toggle-terminal': 'Panels',
 	'toggle-browser': 'Panels',
 	'toggle-files': 'Panels',

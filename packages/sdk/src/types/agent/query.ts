@@ -74,10 +74,18 @@ export interface QueryAgentConfig extends BaseAgentConfig {
 	sandboxProvider?: SandboxProvider
 	/** See {@link QueryParams.sandboxTeardownTimeoutMs}. */
 	sandboxTeardownTimeoutMs?: number
+	/**
+	 * Directories besides the working directory the file tools may reach, absolute; a sandboxed
+	 * turn binds each read-write. A list the host changes is read again where the run reads it.
+	 * See {@link QueryParams.additionalDirectories}.
+	 */
+	additionalDirectories?: readonly string[]
 	/** See {@link QueryParams.outsideRootAccess}. Default `'refuse'`. */
 	outsideRootAccess?: 'refuse' | 'review'
 	/** See {@link QueryParams.outsideRootRefusal}. */
 	outsideRootRefusal?: string
+	/** See {@link QueryParams.outsideRootRefused}. */
+	outsideRootRefused?: () => boolean
 	/** See {@link QueryParams.sandboxEscape}. Default `'refuse'`. */
 	sandboxEscape?: 'refuse' | 'review'
 	/** See {@link QueryParams.sandboxExcludedCommands}. */

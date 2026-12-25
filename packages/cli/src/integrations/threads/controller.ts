@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { IN_ANOTHER_RUN, ownedElsewhere } from './owner.js'
 import type { ThreadEntry, ThreadStatus } from './scheduler.js'
 
 /**
@@ -26,6 +28,8 @@ export interface ThreadView {
 	readonly startedAt: number
 	readonly paths: readonly string[]
 	readonly after: readonly string[]
+	/** The threads it waits for because they hold the files it will change. */
+	readonly waitingOn?: readonly string[]
 	/** The thread works in a Git worktree of its own. */
 	readonly worktree: boolean
 	/** When a thread waiting for a limit continues by itself. */
@@ -103,6 +107,9 @@ export function viewOf(
 		startedAt: entry.startedAt,
 		paths: entry.paths,
 		after: entry.after,
+		...(state === 'queued' && entry.waitReason === 'files' && entry.waitingOn.length > 0
+			? { waitingOn: entry.waitingOn }
+			: {}),
 		worktree: entry.worktree,
 		...(entry.resumeAt !== undefined ? { continuesAt: entry.resumeAt } : {}),
 		...(entry.result !== undefined ? { result: entry.result } : {}),
@@ -123,19 +130,26 @@ export function savedThreadViews(
 ): readonly ThreadView[] {
 	return entries
 		.filter((entry) => entry.projectId === projectId)
-		.map((entry) =>
-			viewOf(
+		.map((entry) => {
+			const inHand =
+				entry.status === 'running' || entry.status === 'waiting-limit' || entry.status === 'queued'
+			// Another run that is still alive has it: it reads as it stands, not as cut off.
+			if (inHand && entry.owner !== undefined && ownedElsewhere(entry.owner))
+				return viewOf(
+					entry,
+					entry.status === 'running' ? 'working' : (entry.status as ThreadView['state']),
+					IN_ANOTHER_RUN,
+				)
+			return viewOf(
 				entry,
 				entry.status === 'running' ||
 					entry.status === 'waiting-limit' ||
 					(entry.status === 'queued' && entry.waitReason === 'overview')
 					? 'interrupted'
-					: entry.status === 'queued'
-						? 'queued'
-						: entry.status,
+					: entry.status,
 				undefined,
-			),
-		)
+			)
+		})
 }
 
 /**
@@ -143,7 +157,12 @@ export function savedThreadViews(
  * app's own and every one is optional on its side: a row that is not a thread carries none of them.
  */
 export interface ThreadRowFields {
-	readonly thread: true
+	/** False on an earlier conversation of a thread that went on in another. */
+	readonly thread: boolean
+	/** What the thread tools call it: how a host finds the row of a thread a call started. */
+	readonly threadName: string
+	/** The person's message would reach it: it works, or it finished or was held and can carry on. */
+	readonly takesMessages: boolean
 	readonly needsYou?: boolean
 	/** The question or wait, in words. */
 	readonly ask?: string
@@ -156,6 +175,8 @@ export interface ThreadRowFields {
 	readonly resumesAt?: number
 	/** Present when the thread works in a Git worktree of its own. */
 	readonly worktree?: string
+	/** The branch of its newest worktree. */
+	readonly branch?: string
 	readonly paths: readonly string[]
 	readonly effort?: string
 	readonly costUsd: number
@@ -209,10 +230,20 @@ export function threadOnlyRow(entry: ThreadEntry, view: ThreadView): ThreadOnlyR
 }
 
 export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRowFields {
+	const newest = entry.copies?.at(-1)
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
+	// A thread whose checkout of its own is closed takes a message too: it starts afresh in a new one.
+	const takesMessages =
+		view.state === 'working' ||
+		view.state === 'needs-you' ||
+		view.state === 'done' ||
+		view.state === 'interrupted' ||
+		(view.state === 'paused' && entry.launched === true)
 	return {
 		thread: true,
+		threadName: entry.name,
+		takesMessages,
 		...(view.state === 'needs-you' ? { needsYou: true } : {}),
 		...(view.note !== undefined ? { ask: view.note } : {}),
 		// An interrupted thread waits for the same Resume a held one does.
@@ -221,6 +252,8 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 		...(view.state === 'interrupted' ? { interrupted: true } : {}),
 		...(limited && entry.resumeAt !== undefined ? { resumesAt: entry.resumeAt } : {}),
 		...(entry.worktree ? { worktree: 'its own worktree' } : {}),
+		// A copy that changed nothing is removed with its branch: only one still there is named.
+		...(newest && existsSync(newest.path) ? { branch: newest.branch } : {}),
 		paths: entry.paths.filter((path) => path !== ''),
 		...(entry.effort !== undefined ? { effort: entry.effort } : {}),
 		costUsd: entry.usage.costUsd,

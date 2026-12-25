@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { orderedFolders } from '../shared/project-folders-protocol.js'
@@ -148,7 +148,7 @@ export interface ProjectAccessDeps {
 	canonical?: (path: string) => string
 	env?: BroadFolderEnv
 	isFolder?: (path: string) => boolean
-	/** Folder names compare without regard to case (Windows, macOS). */
+	/** Folder names compare without regard to case. */
 	caseInsensitive?: boolean
 	/** The older files, written in step with the record after every change. */
 	mirror?: (record: ProjectRecord) => void
@@ -157,8 +157,7 @@ export interface ProjectAccessDeps {
 /**
  * What one project may do without asking, set on the Environment page and by "Give access to a
  * folder": whether its conversations may drive the computer, which folders Namzu may read, edit
- * and run commands in, which of them new conversations start in, and which folders are switched
- * off. All of it lives in the project record; the older `project-folders.json` and
+ * and run commands in, which of them is the Default, and which folders are switched off. All of it lives in the project record; the older `project-folders.json` and
  * `project-access.json` are written in step through `deps.mirror`. A folder reaches the engine as
  * `--add-dir` when the project's engine starts, and only ever after the person said yes to the
  * exact path main had them pick.
@@ -172,8 +171,8 @@ export class ProjectAccess {
 	private readonly started = new Set<string>()
 	constructor(private readonly deps: ProjectAccessDeps) {
 		this.canonical = deps.canonical ?? canonicalFolder
-		this.insensitive =
-			deps.caseInsensitive ?? (process.platform === 'win32' || process.platform === 'darwin')
+		// Canonical paths carry the letter case the disk has: two that differ are two folders.
+		this.insensitive = deps.caseInsensitive ?? false
 		this.isFolder =
 			deps.isFolder ??
 			((path) => {
@@ -208,23 +207,14 @@ export class ProjectAccess {
 			folders.push({
 				path: item.path,
 				state: item.state,
-				...(item.path === startPath && record?.startIn !== undefined
-					? { default: true as const }
-					: item.path === startPath && own === undefined
-						? { default: true as const }
-						: {}),
+				...(item.path === startPath ? { default: true as const } : {}),
 				...(existsSync(item.path) ? {} : { missing: true as const }),
 			})
 		return {
 			...(record ? { name: record.name } : {}),
 			computer: record?.computer !== false,
 			folders,
-			start:
-				start.kind === 'ask'
-					? { kind: 'ask' }
-					: start.kind === 'folder'
-						? { kind: 'folder', path: start.path }
-						: { kind: 'files' },
+			start,
 			limit: MAX_ACCESS_FOLDERS,
 			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
 			...(record && isFolderless(record) ? { folderless: true as const } : {}),
@@ -267,8 +257,52 @@ export class ProjectAccess {
 		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		if (record.computer === false)
 			throw new ExpectedHostAnswer('Turn on “Your computer” first, then give access to a folder.')
-		this.deps.records.checkFolder(id, path, this.insensitive)
+		this.deps.records.checkFolder(id, path, this.insensitive, this.canonical)
 		return path
+	}
+
+	/**
+	 * The folder to offer for paths a request reaches outside the project: the repository holding
+	 * them, else the folder they are in, when one folder holds them all and can be given. Undefined
+	 * when none can. A folder that does not exist yet is never replaced by one above it, and a
+	 * hidden folder of the home folder (where keys and settings live) is never offered.
+	 */
+	offer(projectId: string, paths: readonly string[]): string | undefined {
+		const folders: string[] = []
+		for (const path of paths) {
+			if (!isAbsolute(path)) return undefined
+			const at = this.isFolder(path) ? path : dirname(path)
+			if (!this.isFolder(at)) return undefined
+			folders.push(this.canonical(at))
+		}
+		const [first] = folders
+		if (first === undefined) return undefined
+		let repository: string | undefined
+		for (let at = first; ; at = dirname(at)) {
+			if (existsSync(join(at, '.git'))) {
+				repository = at
+				break
+			}
+			if (dirname(at) === at) break
+		}
+		const home = this.deps.env?.home ?? process.env.HOME ?? process.env.USERPROFILE ?? ''
+		for (const candidate of repository ? [repository, first] : [first]) {
+			const fromHome = home ? relative(this.canonical(home), candidate) : ''
+			if (fromHome.startsWith('.') && !fromHome.startsWith('..')) continue
+			if (
+				!folders.every((folder) => {
+					const rest = relative(candidate, folder)
+					return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)
+				})
+			)
+				continue
+			try {
+				return this.check(projectId, candidate)
+			} catch {
+				// Too broad, already covered, or the list is full: try the smaller one.
+			}
+		}
+		return undefined
 	}
 
 	/**
@@ -282,7 +316,7 @@ export class ProjectAccess {
 		// The consent named this exact path; a folder that became a link since leads somewhere else.
 		if (options?.exact && path !== picked)
 			throw new ExpectedHostAnswer('That folder changed since you chose it. Choose it again.')
-		const next = this.deps.records.addFolder(id, path, this.insensitive)
+		const next = this.deps.records.addFolder(id, path, this.insensitive, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)
@@ -302,13 +336,13 @@ export class ProjectAccess {
 	remove(projectId: unknown, path: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (typeof path !== 'string') throw new Error('Invalid folder.')
-		const next = this.deps.records.removeFolder(id, path)
+		const next = this.deps.records.removeFolder(id, path, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)
 	}
 
-	/** Where new conversations start: `ask`, a folder, or `natural` for the project's own choice. */
+	/** Marks a folder as Default, or `natural` for the project's own choice. */
 	setStart(projectId: unknown, value: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (value !== 'ask' && value !== 'natural' && typeof value !== 'string')

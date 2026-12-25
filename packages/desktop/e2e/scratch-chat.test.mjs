@@ -37,10 +37,12 @@ test("a chat without a project works in its own temporary folder", { timeout: 28
 		await openProject(w);
 		const page = w.page;
 
+		// A project's own chat has no project picker; a new conversation does.
+		await page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await page.locator(".composer-project-text").first().click();
 		await page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, "Where are you working?");
-		await expect(page.getByText(/I am working in my temporary folder/)).toBeVisible({ timeout: T });
+		await expect(page.getByRole("paragraph").filter({ hasText: /I am working in my temporary folder/ })).toBeVisible({ timeout: T });
 
 		const root = join(w.userData, "scratch");
 		const folders = readdirSync(root);
@@ -64,7 +66,7 @@ test("a chat without a project works in its own temporary folder", { timeout: 28
 		// A second chat without a project gets a second folder.
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "This is the second chat");
-		await expect(page.getByText("Second chat answered.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Second chat answered.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(async () => assert.equal(readdirSync(root).length, 2)).toPass({ timeout: T });
 		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 		failed = false;

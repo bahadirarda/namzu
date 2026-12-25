@@ -2,7 +2,7 @@ import { type ChildProcess, fork } from 'node:child_process'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { HostReply, HostRequest } from './indexer-host.js'
@@ -100,8 +100,9 @@ function withoutCoreDump(pid: number | undefined): void {
 
 /**
  * Node's permission model for the child: it may read the files it loads (its
- * own script and the directories above and beside it, and `node_modules`, where
- * the parser and its native binding live), and nothing else. It may not write,
+ * own script and the directories above and beside it, the `node_modules` that
+ * holds the parser, and the parser's native binding, which a store that links
+ * packages keeps somewhere else), and nothing else. It may not write,
  * spawn processes or start workers. The source text it parses arrives over IPC,
  * so it needs no access to the project.
  *
@@ -117,7 +118,8 @@ function withoutCoreDump(pid: number | undefined): void {
 export function permissionArguments(script: string, parserModule: string | undefined): string[] {
 	if (parserModule !== undefined) return []
 	try {
-		const real = realpathSync(createRequire(script).resolve('oxc-parser'))
+		const fromScript = createRequire(realpathSync(script))
+		const real = realpathSync(fromScript.resolve('oxc-parser'))
 		const marker = `${sep}node_modules${sep}`
 		const at = real.indexOf(marker)
 		if (at < 0) return []
@@ -129,10 +131,48 @@ export function permissionArguments(script: string, parserModule: string | undef
 			`--allow-fs-read=${scriptDir}`,
 			`--allow-fs-read=${dirname(scriptDir)}`,
 			`--allow-fs-read=${modules}`,
+			...linkedDirectories(fromScript, real).map((dir) => `--allow-fs-read=${dir}`),
 		]
 	} catch {
 		return []
 	}
+}
+
+/**
+ * What a store that links packages keeps outside the parser's `node_modules`.
+ * pnpm's global virtual store gives each package its own directory: the link
+ * the script finds the parser by can sit beside the script's package, and the
+ * native binding the parser loads is in a directory of its own.
+ *
+ * Best effort: a parser whose manifest cannot be read adds nothing here, and
+ * the child keeps the permission model with the grants above.
+ */
+function linkedDirectories(fromScript: NodeJS.Require, entry: string): string[] {
+	try {
+		return storeDirectories(fromScript, entry)
+	} catch {
+		return []
+	}
+}
+
+function storeDirectories(fromScript: NodeJS.Require, entry: string): string[] {
+	const link = fromScript.resolve
+		.paths('oxc-parser')
+		?.map((dir) => join(dir, 'oxc-parser'))
+		.find((path) => existsSync(path))
+	const fromParser = createRequire(entry)
+	const { optionalDependencies } = fromParser('oxc-parser/package.json') as {
+		optionalDependencies?: Record<string, string>
+	}
+	const bindings = Object.keys(optionalDependencies ?? {}).flatMap((name) => {
+		try {
+			return [dirname(realpathSync(fromParser.resolve(name)))]
+		} catch {
+			// The binding of another platform: not installed.
+			return []
+		}
+	})
+	return link === undefined ? bindings : [link, ...bindings]
 }
 
 export class ParserHost {

@@ -1,8 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { BrowserWindow, Input, Session, WebContentsView } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
 import { browserTabsKey } from '../shared/state-registry.js'
-import { type BrowserPaneDeps, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import {
+	type BrowserPaneDeps,
+	BrowserPaneHost,
+	pageUserAgent,
+	pageViewPreferences,
+	partitionOf,
+} from './browser-pane.js'
 
 type Before = (
 	details: { url: string; webContentsId?: number },
@@ -12,24 +20,44 @@ type Before = (
 /** A page whose only job is to be a view with an id and a partition. */
 type OpenHandler = (details: { url: string }) => {
 	action: string
-	createWindow?: () => unknown
+	createWindow?: (options: object) => unknown
 }
 const openHandlers = new Map<number, OpenHandler>()
 const destroyedListeners = new Map<number, () => void>()
 
 type BeforeInput = (event: { preventDefault(): void }, input: Input) => void
 
+/** What each fake page listens for, by view id, so a test can say what the page did. */
+const pageListeners = new Map<number, Map<string, ((...args: never[]) => void)[]>>()
+function pageDoes(id: number, event: string, ...args: unknown[]): void {
+	for (const listener of pageListeners.get(id)?.get(event) ?? []) listener(...(args as never[]))
+}
+
 function fakeView(
 	id: number,
 	partition: string,
 	onInput?: (listener: BeforeInput) => void,
 ): WebContentsView {
+	const listeners = new Map<string, ((...args: never[]) => void)[]>()
+	pageListeners.set(id, listeners)
+	let url = ''
 	const contents = {
 		id,
 		partition,
-		getURL: () => '',
-		on: (event: string, listener: BeforeInput) => {
-			if (event === 'before-input-event') onInput?.(listener)
+		session: { spellCheckerEnabled: true },
+		getURL: () => url,
+		getTitle: () => '',
+		isAudioMuted: () => false,
+		setAudioMuted: vi.fn(),
+		reload: vi.fn(),
+		reloadIgnoringCache: vi.fn(),
+		stop: vi.fn(),
+		print: vi.fn(),
+		focus: vi.fn(),
+		downloadURL: vi.fn(),
+		on: (event: string, listener: (...args: never[]) => void) => {
+			listeners.set(event, [...(listeners.get(event) ?? []), listener])
+			if (event === 'before-input-event') onInput?.(listener as unknown as BeforeInput)
 		},
 		setWindowOpenHandler: (handler: OpenHandler) => openHandlers.set(id, handler),
 		once: (event: string, listener: () => void) => {
@@ -37,7 +65,10 @@ function fakeView(
 		},
 		isDestroyed: () => false,
 		setBackgroundThrottling: () => undefined,
-		loadURL: vi.fn().mockResolvedValue(undefined),
+		loadURL: vi.fn((address: string) => {
+			url = address
+			return Promise.resolve()
+		}),
 		close: () => undefined,
 		navigationHistory: { canGoBack: () => false, canGoForward: () => false },
 	}
@@ -48,11 +79,26 @@ function fakeView(
 	} as unknown as WebContentsView
 }
 
-function setup(workFolders: Record<string, string>, tabState?: BrowserPaneDeps['tabState']) {
+function setup(
+	workFolders: Record<string, string>,
+	tabState?: BrowserPaneDeps['tabState'],
+	askToLeave?: BrowserPaneDeps['askToLeave'],
+	deps?: Partial<BrowserPaneDeps>,
+) {
 	let scope: BrowserCookieScope = 'quit'
 	let next = 1
 	const requests = new Map<string, Before>()
 	const views: WebContentsView[] = []
+	const downloads = new Map<string, (event: unknown, item: unknown, contents: unknown) => void>()
+	const permissions = new Map<
+		string,
+		(
+			contents: unknown,
+			permission: string,
+			answer: (yes: boolean) => void,
+			details: unknown,
+		) => void
+	>()
 	const keyListeners: BeforeInput[] = []
 	const forward = vi.fn().mockResolvedValue(undefined)
 	const host = new BrowserPaneHost({
@@ -68,10 +114,10 @@ function setup(workFolders: Record<string, string>, tabState?: BrowserPaneDeps['
 		},
 		sessionOf: (partition) =>
 			({
-				setPermissionRequestHandler: () => undefined,
+				setPermissionRequestHandler: (handler: never) => permissions.set(partition, handler),
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
-				on: () => undefined,
+				on: (_event: string, handler: never) => downloads.set(partition, handler),
 				webRequest: { onBeforeRequest: (handler: Before) => requests.set(partition, handler) },
 			}) as unknown as Session,
 		workFolder: (sessionId) => workFolders[sessionId],
@@ -79,9 +125,13 @@ function setup(workFolders: Record<string, string>, tabState?: BrowserPaneDeps['
 		send: () => undefined,
 		cookieScope: () => scope,
 		tabState,
+		askToLeave,
+		...deps,
 	})
 	return {
 		host,
+		downloads,
+		permissions,
 		keyListeners,
 		forward,
 		requests,
@@ -313,7 +363,7 @@ describe('a page that opens a window', () => {
 		for (const url of ['', 'about:blank', 'https://accounts.example.com/signin']) {
 			const answer = opener({ url })
 			expect(answer.action).toBe('allow')
-			expect(answer.createWindow?.()).toBe(pane.views[pane.views.length - 1]?.webContents)
+			expect(answer.createWindow?.({})).toBe(pane.views[pane.views.length - 1]?.webContents)
 		}
 		expect(pane.views).toHaveLength(4)
 	})
@@ -325,9 +375,26 @@ describe('a page that opens a window', () => {
 		expect(pane.views).toHaveLength(1)
 	})
 
+	it('puts the page Electron made for the popup in the tab’s view', () => {
+		const given: unknown[] = []
+		const views: WebContentsView[] = []
+		const pane = setup({}, undefined, undefined, {
+			createView: (partition, popup) => {
+				given.push(popup)
+				const view = fakeView(views.length + 1, partition)
+				views.push(view)
+				return view
+			},
+		})
+		pane.host.handle('a', { kind: 'new' })
+		const made = {}
+		openHandlers.get(1)?.({ url: 'http://localhost:3000/' }).createWindow?.({ webContents: made })
+		expect(given).toEqual([undefined, made])
+	})
+
 	it('takes its tab away when the page closes its own window', () => {
 		const { pane, opener } = opened()
-		opener({ url: '' })
+		opener({ url: '' }).createWindow?.({})
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(2)
 		destroyedListeners.get(2)?.()
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
@@ -366,7 +433,8 @@ it('forwards only pane focus chords from the attached guest', () => {
 	for (const over of [
 		{ code: 'KeyB' },
 		{ code: 'KeyF' },
-		{ code: 'Tab' },
+		// Elsewhere this chord goes to the previous tab.
+		...(mac ? [{ code: 'Tab' }] : []),
 		{ shift: false },
 		{ alt: true },
 		{ modifiers: ['altGr'] },
@@ -386,4 +454,621 @@ it('forwards only pane focus chords from the attached guest', () => {
 		expect(pane.forward).toHaveBeenLastCalledWith(expect.stringContaining(action))
 	}
 	expect(pane.forward).toHaveBeenCalledTimes(3)
+})
+
+it('gives a page the engine’s identity without the app’s name or the shell’s', () => {
+	const agent =
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Some Brand/1.2.3 Chrome/152.0.1.2 Electron/44.9.1 Safari/537.36'
+	const expected =
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.1.2 Safari/537.36'
+	expect(pageUserAgent(agent)).toBe(expected)
+	expect(pageUserAgent(expected)).toBe(expected)
+})
+
+it('gives every page the engine’s PDF viewer, with the page still shut away from the app', () => {
+	expect(pageViewPreferences('p')).toMatchObject({
+		partition: 'p',
+		plugins: true,
+		sandbox: true,
+		contextIsolation: true,
+		nodeIntegration: false,
+	})
+})
+
+it('wires the identity and the PDF viewer into the pages the app makes', () => {
+	// The host takes its views from the app, which no test starts: the two lines are held by reading.
+	const app = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+	expect(app).toContain('app.userAgentFallback = pageUserAgent(app.userAgentFallback)')
+	expect(app).toContain('webPreferences: pageViewPreferences(partition)')
+})
+
+describe('a page that did not load or has crashed', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	function open() {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:3000/' })
+		pane.host.handle('a', { kind: 'place', bounds })
+		const tab = () => pane.host.handle('a', { kind: 'state' }).tabs[0]
+		return { pane, tab }
+	}
+
+	it('says why, and says nothing once a page loads', () => {
+		const { tab } = open()
+		for (const [code, name, url, kind, host] of [
+			[-102, 'ERR_CONNECTION_REFUSED', 'http://localhost:3000/', 'no-server', 'localhost:3000'],
+			[-102, 'ERR_CONNECTION_REFUSED', 'https://example.test/', 'unreachable', 'example.test'],
+			[-105, 'ERR_NAME_NOT_RESOLVED', 'https://nothing.invalid/', 'not-found', 'nothing.invalid'],
+			[-106, 'ERR_INTERNET_DISCONNECTED', 'https://example.test/', 'offline', 'example.test'],
+			[-202, 'ERR_CERT_AUTHORITY_INVALID', 'https://example.test/', 'unreachable', 'example.test'],
+		] as const) {
+			pageDoes(1, 'did-fail-load', {}, code, name, url, true)
+			expect(tab()?.error).toEqual({ kind, host, code: name })
+			pageDoes(1, 'did-navigate', {}, url, 200)
+			expect(tab()?.error).toBeUndefined()
+		}
+	})
+
+	it('keeps quiet about a load that was called off, or one inside the page', () => {
+		const { tab } = open()
+		pageDoes(1, 'did-fail-load', {}, -3, 'ERR_ABORTED', 'http://localhost:3000/', true)
+		pageDoes(1, 'did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://a.test/', false)
+		expect(tab()?.error).toBeUndefined()
+	})
+
+	it('says a page crashed, and not one that ended cleanly', () => {
+		const { tab } = open()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'clean-exit' })
+		expect(tab()?.error).toBeUndefined()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'crashed' })
+		expect(tab()?.error?.kind).toBe('crash')
+	})
+})
+
+describe('a page with unsaved changes', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	/** Whether the page was let go, when it asked to stay. */
+	function leaving(id: number): boolean {
+		const event = { preventDefault: vi.fn() }
+		pageDoes(id, 'will-prevent-unload', event)
+		return event.preventDefault.mock.calls.length > 0
+	}
+
+	it('asks the person about the page in the pane, and keeps one nobody can see', () => {
+		let answer = false
+		const askToLeave = vi.fn(() => answer)
+		const pane = setup({}, undefined, askToLeave)
+		pane.host.handle('a', { kind: 'new' })
+		expect(leaving(1)).toBe(false)
+		expect(askToLeave).not.toHaveBeenCalled()
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(leaving(1)).toBe(false)
+		answer = true
+		expect(leaving(1)).toBe(true)
+		expect(askToLeave).toHaveBeenCalledTimes(2)
+	})
+
+	it('never asks about a tab Namzu drives, and asks once the person has taken it', () => {
+		const askToLeave = vi.fn(() => false)
+		const pane = setup({}, undefined, askToLeave)
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		expect(leaving(1)).toBe(true)
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(leaving(1)).toBe(true)
+		expect(askToLeave).not.toHaveBeenCalled()
+		pane.host.setControl('a', opened.tab.id, 'person')
+		expect(leaving(1)).toBe(false)
+		expect(askToLeave).toHaveBeenCalledOnce()
+	})
+})
+
+/** A file a page offers, as Electron hands it to the session. */
+function fakeDownload(name: string) {
+	const listeners = new Map<string, (event: unknown, state: string) => void>()
+	let path = ''
+	const item = {
+		getFilename: () => name,
+		getTotalBytes: () => 2048,
+		getReceivedBytes: () => 1024,
+		getSavePath: () => path,
+		on: (event: string, listener: (event: unknown, state: string) => void) =>
+			listeners.set(event, listener),
+		once: (event: string, listener: (event: unknown, state: string) => void) =>
+			listeners.set(event, listener),
+		cancel: vi.fn(),
+	}
+	return {
+		item,
+		/** The person named the place in the dialog. */
+		savedTo: (to: string) => {
+			path = to
+		},
+		says: (event: string, state = '') => listeners.get(event)?.({}, state),
+	}
+}
+
+function fakeSaving() {
+	return {
+		folder: () => '/home/downloads',
+		ask: vi.fn(),
+		show: vi.fn(),
+		finished: vi.fn(),
+		picture: vi.fn().mockResolvedValue(undefined),
+	}
+}
+
+describe('a file a page offers', () => {
+	it('is saved from the person’s tab, where they say, with its progress and result', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, file.item, pane.views[0]?.webContents)
+		expect(event.preventDefault).not.toHaveBeenCalled()
+		// The host joins the folder and the name in the computer's own way.
+		expect(saving.ask).toHaveBeenCalledWith(file.item, join('/home/downloads', 'report.pdf'))
+		const shown = () => pane.host.handle('a', { kind: 'state' }).downloads?.[0]
+		expect(shown()).toMatchObject({ name: 'report.pdf', state: 'progressing', total: 2048 })
+		file.savedTo('/home/downloads/report (1).pdf')
+		file.says('updated')
+		expect(shown()).toMatchObject({ name: 'report (1).pdf', received: 1024 })
+		file.says('done', 'completed')
+		expect(shown()).toMatchObject({ state: 'done', inDownloads: true })
+		const id = shown()?.id ?? ''
+		pane.host.handle('a', { kind: 'download', id, action: 'show' })
+		expect(saving.show).toHaveBeenCalledWith('/home/downloads/report (1).pdf')
+		pane.host.handle('a', { kind: 'download', id, action: 'remove' })
+		expect(shown()).toBeUndefined()
+	})
+
+	it('says a transfer that broke has failed, and calls it off', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		pane.downloads.get(partition)?.(
+			{ preventDefault: vi.fn() },
+			file.item,
+			pane.views[0]?.webContents,
+		)
+		file.says('updated', 'interrupted')
+		expect(file.item.cancel).toHaveBeenCalledTimes(1)
+		file.says('done', 'cancelled')
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toMatchObject([
+			{ name: 'report.pdf', state: 'failed' },
+		])
+	})
+
+	it('keeps five lines once more files than that have finished', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const files = [1, 2, 3, 4, 5, 6, 7].map((number) => fakeDownload(`${number}.zip`))
+		for (const file of files)
+			pane.downloads.get(partition)?.(
+				{ preventDefault: vi.fn() },
+				file.item,
+				pane.views[0]?.webContents,
+			)
+		const names = () =>
+			pane.host.handle('a', { kind: 'state' }).downloads?.map((download) => download.name)
+		expect(names()).toHaveLength(7)
+		for (const file of files) file.says('done', 'completed')
+		expect(names()).toEqual(['3.zip', '4.zip', '5.zip', '6.zip', '7.zip'])
+	})
+
+	it('leaves no line when the person calls the save off', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const file = fakeDownload('report.pdf')
+		pane.downloads.get(partition)?.(
+			{ preventDefault: vi.fn() },
+			file.item,
+			pane.views[0]?.webContents,
+		)
+		file.says('done', 'cancelled')
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toBeUndefined()
+	})
+
+	it('is refused to a tab Namzu drives, and the driver is told its name', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		const told: unknown[] = []
+		pane.host.subscribeAgent((event) => {
+			told.push(event)
+		})
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		const file = fakeDownload('secret.zip')
+		pane.downloads.get(partition)?.(event, file.item, pane.views[0]?.webContents)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(saving.ask).not.toHaveBeenCalled()
+		expect(told).toContainEqual(
+			expect.objectContaining({ kind: 'download-refused', name: 'secret.zip' }),
+		)
+		expect(pane.host.handle('a', { kind: 'state' }).downloads).toBeUndefined()
+	})
+
+	it('is refused to a tab of Namzu’s space the person has taken, and says so to them only', () => {
+		const pane = setup({}, undefined, undefined, { saving: fakeSaving() })
+		const told: { kind: string }[] = []
+		pane.host.subscribeAgent((event) => {
+			told.push(event)
+		})
+		const opened = pane.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		pane.host.handle('a', { kind: 'takeover', tabId: opened.tab.id })
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, fakeDownload('a.zip').item, pane.views[0]?.webContents)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(pane.host.handle('a', { kind: 'state' }).notice).toBe('This tab can’t download files.')
+		expect(told.map((entry) => entry.kind)).not.toContain('download-refused')
+	})
+
+	it('is refused when no tab of this window offered it', () => {
+		const saving = fakeSaving()
+		const pane = setup({}, undefined, undefined, { saving })
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const event = { preventDefault: vi.fn() }
+		pane.downloads.get(partition)?.(event, fakeDownload('a.zip').item, undefined)
+		expect(event.preventDefault).toHaveBeenCalled()
+		expect(saving.ask).not.toHaveBeenCalled()
+	})
+})
+
+it('closes the tab a menu link opened once its file is saved', () => {
+	const popupMenu = vi.fn()
+	const pane = setup({}, undefined, undefined, { popupMenu, saving: fakeSaving() })
+	pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+	pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+	pageDoes(
+		1,
+		'context-menu',
+		{},
+		{
+			isEditable: false,
+			selectionText: '',
+			linkURL: 'http://localhost:1/file.zip',
+			srcURL: '',
+			mediaType: 'none',
+			editFlags: {},
+		},
+	)
+	const items = popupMenu.mock.calls[0]?.[0] as { label?: string; click?: () => void }[]
+	items.find((item) => item.label === 'Open link in new tab')?.click?.()
+	expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(2)
+	const [partition = ''] = pane.partitions()
+	const file = fakeDownload('file.zip')
+	pane.downloads.get(partition)?.(
+		{ preventDefault: vi.fn() },
+		file.item,
+		pane.views[1]?.webContents,
+	)
+	file.says('done', 'completed')
+	expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
+})
+
+describe('what a tab says about its page', () => {
+	it('keeps the title on a reload and drops it, with the picture, on a page that failed', async () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:1/' })
+		const tab = () => pane.host.handle('a', { kind: 'state' }).tabs[0]
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:1/', 200)
+		pageDoes(1, 'page-title-updated', {}, 'Page one')
+		pageDoes(1, 'page-favicon-updated', {}, ['data:image/png;base64,AA=='])
+		await Promise.resolve()
+		await Promise.resolve()
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:1/', 200)
+		expect(tab()).toMatchObject({ title: 'Page one', favicon: 'data:image/png;base64,AA==' })
+		pageDoes(1, 'did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'http://nowhere.test/', true)
+		expect(tab()?.title).not.toBe('Page one')
+		expect(tab()?.favicon).toBeUndefined()
+	})
+
+	it('gives no page a picture that arrived after it was left', async () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'http://localhost:1/' })
+		pageDoes(1, 'page-favicon-updated', {}, ['data:image/png;base64,AA=='])
+		// Gone to another site before the picture arrives.
+		void pane.views[0]?.webContents.loadURL('http://localhost:2/')
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(pane.host.handle('a', { kind: 'state' }).tabs[0]?.favicon).toBeUndefined()
+	})
+
+	it('opens a closed tab again at the whole address, without a name or password', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		Object.assign(pane.views[0]?.webContents ?? {}, {
+			getURL: () => 'http://name:word@localhost:1/find?q=red+flowers#two',
+		})
+		const id = pane.host.handle('a', { kind: 'state' }).active ?? ''
+		pane.host.handle('a', { kind: 'close', tabId: id })
+		pane.host.handle('a', { kind: 'reopen' })
+		expect(pane.views[1]?.webContents.loadURL).toHaveBeenCalledWith(
+			'http://localhost:1/find?q=red+flowers#two',
+		)
+	})
+})
+
+describe('a page that asks for the camera or microphone', () => {
+	it('is refused, and the tab says which it asked for until its next page', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const ask = (mediaTypes: string[]) => {
+			const answer = vi.fn()
+			pane.permissions.get(partition)?.(pane.views[0]?.webContents, 'media', answer, { mediaTypes })
+			expect(answer).toHaveBeenCalledWith(false)
+		}
+		const refused = () => pane.host.handle('a', { kind: 'state' }).tabs[0]?.refused
+		ask(['video'])
+		expect(refused()).toBe('camera')
+		ask(['audio'])
+		expect(refused()).toBe('camera and microphone')
+		pageDoes(1, 'did-navigate', {}, 'http://localhost:3000/')
+		expect(refused()).toBeUndefined()
+	})
+
+	it('says nothing of any other permission, which is refused too', () => {
+		const pane = setup({})
+		pane.host.handle('a', { kind: 'new' })
+		const [partition = ''] = pane.partitions()
+		const answer = vi.fn()
+		pane.permissions.get(partition)?.(pane.views[0]?.webContents, 'geolocation', answer, {})
+		expect(answer).toHaveBeenCalledWith(false)
+		expect(pane.host.handle('a', { kind: 'state' }).tabs[0]?.refused).toBeUndefined()
+	})
+})
+
+describe('the tabs of the pane, as the person works them', () => {
+	const addresses = (pane: ReturnType<typeof setup>) =>
+		pane.host.handle('a', { kind: 'state' }).tabs.map((tab) => tab.address)
+	const active = (pane: ReturnType<typeof setup>) => {
+		const state = pane.host.handle('a', { kind: 'state' })
+		return state.tabs.findIndex((tab) => tab.id === state.active)
+	}
+	function three() {
+		const pane = setup({})
+		for (const port of [1, 2, 3])
+			pane.host.handle('a', { kind: 'new', address: `localhost:${port}` })
+		return pane
+	}
+
+	it('steps, chooses, moves, closes the others and opens a closed one again', () => {
+		const pane = three()
+		const key = (chord: Parameters<typeof pane.host.handle>[1] & { kind: 'key' }) =>
+			pane.host.handle('a', chord)
+		key({ kind: 'key', chord: { do: 'next' } })
+		expect(active(pane)).toBe(0)
+		key({ kind: 'key', chord: { do: 'previous' } })
+		expect(active(pane)).toBe(2)
+		key({ kind: 'key', chord: { do: 'select', number: 2 } })
+		expect(active(pane)).toBe(1)
+		pane.host.handle('a', {
+			kind: 'move',
+			tabId: pane.host.handle('a', { kind: 'state' }).active ?? '',
+			to: 0,
+		})
+		expect(active(pane)).toBe(0)
+		expect(addresses(pane)[0]).toContain('localhost:2')
+		const first = pane.host.handle('a', { kind: 'state' }).tabs[0]?.id ?? ''
+		pane.host.handle('a', { kind: 'move', tabId: first, to: 2 })
+		expect(addresses(pane)[2]).toContain('localhost:2')
+		pane.host.handle('a', { kind: 'close-others', tabId: first })
+		expect(addresses(pane)).toHaveLength(1)
+		key({ kind: 'key', chord: { do: 'reopen' } })
+		key({ kind: 'key', chord: { do: 'reopen' } })
+		expect(addresses(pane)).toHaveLength(3)
+		key({ kind: 'key', chord: { do: 'close' } })
+		expect(addresses(pane)).toHaveLength(2)
+	})
+
+	it('takes the browser keys from the person’s page and leaves every key to a tab Namzu holds', () => {
+		const pane = three()
+		pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+		const press = (index: number, key: string, code: string) => {
+			const event = { preventDefault: vi.fn() }
+			const mac = process.platform === 'darwin'
+			pane.keyListeners[index]?.(event, {
+				type: 'keyDown',
+				key,
+				code,
+				meta: mac,
+				control: !mac,
+				shift: false,
+				alt: false,
+				modifiers: [] as string[],
+			} as Input)
+			return event.preventDefault.mock.calls.length > 0
+		}
+		expect(press(2, 'w', 'KeyW')).toBe(true)
+		expect(addresses(pane)).toHaveLength(2)
+
+		const agent = setup({})
+		const opened = agent.host.openAgentTab('a')
+		if (!opened.ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+		const event = { preventDefault: vi.fn() }
+		const mac = process.platform === 'darwin'
+		agent.keyListeners[0]?.(event, {
+			type: 'keyDown',
+			key: 'w',
+			code: 'KeyW',
+			meta: mac,
+			control: !mac,
+			shift: false,
+			alt: false,
+			modifiers: [] as string[],
+		} as Input)
+		expect(event.preventDefault).not.toHaveBeenCalled()
+		expect(addresses(agent)).toHaveLength(1)
+	})
+
+	it('keeps find and pane keys from a tab Namzu holds, and typed letters from any command', () => {
+		const mac = process.platform === 'darwin'
+		const press = (pane: ReturnType<typeof setup>, over: Partial<Input>) => {
+			const event = { preventDefault: vi.fn() }
+			pane.keyListeners[0]?.(event, {
+				type: 'keyDown',
+				key: 'f',
+				code: 'KeyF',
+				meta: mac,
+				control: !mac,
+				shift: false,
+				alt: false,
+				modifiers: [] as string[],
+				...over,
+			} as Input)
+			return event.preventDefault.mock.calls.length > 0
+		}
+		const bounds = { x: 0, y: 0, width: 400, height: 300 }
+		const agent = setup({})
+		if (!agent.host.openAgentTab('a').ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds })
+		for (const over of [{}, { key: 'g', code: 'KeyG' }, { key: 'J', code: 'KeyJ', shift: true }])
+			expect(press(agent, over)).toBe(false)
+		expect(agent.forward).not.toHaveBeenCalled()
+
+		const person = setup({}, undefined, undefined, {
+			shortcuts: () => ({ 'close-tab': 'A', 'find-next': '', 'browser-address': 'Ctrl+G' }),
+		})
+		person.host.handle('a', { kind: 'new' })
+		person.host.handle('a', { kind: 'place', bounds })
+		expect(press(person, { key: 'a', code: 'KeyA', meta: false, control: false })).toBe(false)
+		expect(person.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
+		// The key taken from Find next does what it was given to, not what it used to do.
+		expect(press(person, { key: 'g', code: 'KeyG', meta: false, control: true })).toBe(true)
+		expect(person.forward).toHaveBeenCalledWith(expect.stringContaining('browser-pane-address'))
+		expect(person.forward).not.toHaveBeenCalledWith(expect.stringContaining('browser-pane-find'))
+	})
+
+	it('shows the page menu on the person’s page and never for a click of Namzu’s', () => {
+		const popupMenu = vi.fn()
+		const params = {
+			isEditable: false,
+			selectionText: '',
+			linkURL: '',
+			srcURL: '',
+			mediaType: 'none',
+			x: 0,
+			y: 0,
+			misspelledWord: '',
+			dictionarySuggestions: [],
+			editFlags: {
+				canUndo: false,
+				canRedo: false,
+				canCut: false,
+				canCopy: false,
+				canPaste: false,
+				canSelectAll: true,
+			},
+		}
+		const bounds = { x: 0, y: 0, width: 400, height: 300 }
+		const person = setup({}, undefined, undefined, { popupMenu })
+		person.host.handle('a', { kind: 'new' })
+		person.host.handle('a', { kind: 'place', bounds })
+		pageDoes(1, 'context-menu', {}, params)
+		expect(popupMenu).toHaveBeenCalledTimes(1)
+
+		popupMenu.mockClear()
+		const agent = setup({}, undefined, undefined, { popupMenu })
+		if (!agent.host.openAgentTab('a').ok) throw new Error('no tab')
+		agent.host.handle('a', { kind: 'place', bounds })
+		pageDoes(1, 'context-menu', {}, params)
+		expect(popupMenu).not.toHaveBeenCalled()
+	})
+})
+
+describe('a tab a page opens or closes by itself', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	it('is on screen at once, and closing it goes back to the page that opened it', () => {
+		const shown = new Set<unknown>()
+		const pane = setup({}, undefined, undefined, {
+			window: {
+				webContents: { focus: () => undefined, executeJavaScript: () => Promise.resolve() },
+				isDestroyed: () => false,
+				contentView: {
+					addChildView: (view: unknown) => shown.add(view),
+					removeChildView: (view: unknown) => shown.delete(view),
+				},
+			} as unknown as BrowserWindow,
+		})
+		for (const port of [1, 2, 3])
+			pane.host.handle('a', { kind: 'new', address: `localhost:${port}` })
+		const first = pane.host.handle('a', { kind: 'state' }).tabs[0]?.id ?? ''
+		pane.host.handle('a', { kind: 'select', tabId: first })
+		pane.host.handle('a', { kind: 'place', bounds })
+		openHandlers.get(1)?.({ url: 'http://localhost:4/' }).createWindow?.({})
+		expect([...shown]).toEqual([pane.views[3]])
+		destroyedListeners.get(4)?.()
+		expect([...shown]).toEqual([pane.views[0]])
+		expect(pane.host.handle('a', { kind: 'state' }).active).toBe(first)
+	})
+})
+
+describe('the picture that stands in for a page under a menu', () => {
+	const bounds = { x: 0, y: 0, width: 400, height: 300 }
+	const picture = { isEmpty: () => false, toJPEG: () => Buffer.from('jpeg') }
+	function watched() {
+		const sent: { still?: string; active?: string }[] = []
+		const pane = setup({}, undefined, undefined, { send: (state) => sent.push(state) })
+		return { pane, sent }
+	}
+	function capturing(view: WebContentsView | undefined, capture: () => Promise<unknown>) {
+		Object.assign(view?.webContents ?? {}, { capturePage: capture })
+	}
+
+	it('goes when the tab it is of is closed, and never covers a page that failed', async () => {
+		const { pane, sent } = watched()
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		pane.host.handle('a', { kind: 'new', address: 'localhost:2' })
+		capturing(pane.views[1], () => Promise.resolve(picture))
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		await Promise.resolve()
+		expect(sent.at(-1)?.still).toBeDefined()
+		const second = sent.at(-1)?.active ?? ''
+		expect(pane.host.handle('a', { kind: 'close', tabId: second }).still).toBeUndefined()
+
+		capturing(pane.views[0], () => Promise.resolve(picture))
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		await Promise.resolve()
+		pageDoes(1, 'render-process-gone', {}, { reason: 'crashed' })
+		expect(sent.at(-1)?.still).toBeUndefined()
+		sent.length = 0
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(sent.at(-1)).toBeDefined()
+		expect(sent.at(-1)?.still).toBeUndefined()
+	})
+
+	it('that arrives after its conversation was deleted brings nothing back', async () => {
+		const { pane, sent } = watched()
+		pane.host.handle('a', { kind: 'new', address: 'localhost:1' })
+		let arrive: (value: unknown) => void = () => undefined
+		capturing(
+			pane.views[0],
+			() =>
+				new Promise((resolve) => {
+					arrive = resolve
+				}),
+		)
+		pane.host.handle('a', { kind: 'place', bounds })
+		pane.host.handle('a', { kind: 'freeze' })
+		pane.host.forgetConversation('a')
+		sent.length = 0
+		arrive(picture)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(sent).toEqual([])
+		expect(pane.host.knows('a')).toBe(false)
+	})
 })

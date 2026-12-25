@@ -53,6 +53,14 @@ Ask Namzu to count guests every afternoon. Review the schedule before saving it.
   <img src=".github/assets/scheduled.webp" alt="Four active tasks with their next run times, Run now buttons and switches for pausing each task." width="100%">
 </picture>
 
+#### When a task runs, and when it does not
+
+- **Namzu closed.** The desktop app runs your tasks while it is open. To run them while it is closed, say yes when the app asks about the background service, turn it on under Settings, or run `namzu schedule service install`. The terminal app runs no tasks without that service.
+- **Computer asleep or off.** Nothing runs, and nothing wakes it. When it is back, a task that missed its time runs once if that was within the last seven days; older times are recorded as missed. While a run is working, Namzu keeps the computer from idle sleep, but closing a laptop lid still puts it to sleep.
+- **Sign-ins.** A run needs a working sign-in for its model: sign in in the app or with `namzu auth login`. The service does not see a key that is set only in your shell; put it in `schedule/daemon.env` in the Namzu folder. A scheduled run that cannot sign in says so and is tried again after 5, 15 and 30 minutes.
+- **Held back.** A task does not run while it is paused, while it waits for you to confirm it (also when its folder's settings changed, or its file was changed outside Namzu), or while its last run is still going. Five failures in a row switch it off.
+- **Approvals.** A step that needs your approval waits for you. Unanswered for two hours, or at the task's next time if that comes first, it is declined and the run goes on without it.
+
 ### The same engine in your terminal and your code
 
 Run `namzu` in a folder for an interactive agent in a full-screen terminal UI, and use `namzu exec "..."` for a one-shot run in scripts and CI. Or call `runAgent` from your app.

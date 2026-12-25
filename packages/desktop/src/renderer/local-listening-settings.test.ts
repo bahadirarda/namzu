@@ -31,15 +31,8 @@ function controls(over: Partial<LocalListeningControls> = {}): LocalListeningCon
 		...over,
 	}
 }
-const render = (listening: LocalListeningControls, accepted: boolean | undefined = true) =>
-	renderToStaticMarkup(
-		createElement(LocalListeningSettingsContent, {
-			listening,
-			accepted,
-			onAcceptedChange: () => {},
-			embedded: true,
-		}),
-	)
+const render = (listening: LocalListeningControls) =>
+	renderToStaticMarkup(createElement(LocalListeningSettingsContent, { listening, embedded: true }))
 
 describe('the Voice input card', () => {
 	it('humanises the download size', () => {
@@ -53,12 +46,11 @@ describe('the Voice input card', () => {
 		const markup = render(controls())
 		expect(markup).toContain('<h3>Voice input</h3>')
 		expect(markup).toContain('On this device')
-		expect(markup).toContain('Available in Turkish for now.')
+		expect(markup).toContain('Choose a model and language')
 		expect(markup).toContain('about 1 GB to download, once.')
 		expect(markup).toContain('Download voice input')
 		expect(markup).not.toContain('Remove voice input')
 		expect(markup).not.toContain('Cancel download')
-		expect(markup).not.toContain('Microphone access')
 	})
 
 	it('downloading: shows progress and a Cancel', () => {
@@ -110,21 +102,16 @@ describe('the Voice input card', () => {
 		)
 	})
 
-	it('ready: Remove (asks first), the microphone switch, and where it lives', () => {
+	it('ready: Remove (asks first) and where it lives, with no switch of its own for the microphone', () => {
 		const markup = render(
 			controls({ state: state({ installation: 'ready', diskBytes: 1_037_257_645 }) }),
 		)
 		expect(markup).toContain('Remove voice input…')
-		expect(markup).toContain('Microphone access')
-		expect(markup).toContain('aria-checked="true"')
+		expect(markup).not.toContain('Microphone access')
+		expect(markup).not.toContain('role="switch"')
 		expect(markup).toContain('Stored on this device')
 		expect(markup).not.toContain('Download voice input')
 		expect(markup).not.toMatch(/AppData|Roaming|\.onnx/)
-	})
-
-	it('the microphone switch reads off until the person agrees', () => {
-		const markup = render(controls({ state: state({ installation: 'ready' }) }), false)
-		expect(markup).toContain('aria-checked="false"')
 	})
 
 	it('loading and unsupported are said plainly', () => {

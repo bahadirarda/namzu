@@ -71,7 +71,9 @@ export function SideChatPanel({
 		<Box width={columns} flexDirection="column">
 			{active && (
 				<>
-					<Text bold>{truncateChoiceText('Temporary side chat · Esc to close', columns)}</Text>
+					<Text bold>
+						{truncateChoiceText('Temporary side conversation · Esc to close', columns)}
+					</Text>
 					<SideChatTranscript lines={lines} rows={rows} offset={offset} />
 					{state.pending && (
 						<Text dimColor>{truncateChoiceText('Waiting for reply…', columns)}</Text>
@@ -88,7 +90,7 @@ export function SideChatPanel({
 				hidden={!active}
 				disabled={state.pending}
 				history={state.messages.filter(({ role }) => role === 'user').map(({ text }) => text)}
-				placeholder="Message the side chat"
+				placeholder="Message the side conversation"
 				onSubmit={(text) => {
 					setOffset(0)
 					onSend(text)

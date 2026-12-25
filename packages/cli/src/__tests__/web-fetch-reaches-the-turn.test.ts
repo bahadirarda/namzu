@@ -126,11 +126,13 @@ async function drive(
 				backend?: 'exa' | 'native'
 		  }
 		| undefined,
+	onlyTools?: readonly string[],
 ) {
 	const { createAgentSession } = await import('../tui/agent.js')
 	const session = await createAgentSession(prefs, detectedAnthropic(), {
 		cwd: root,
 		...(web ? { web } : {}),
+		...(onlyTools ? { onlyTools } : {}),
 	})
 	const messages: Message[] = [{ role: 'user', content: 'hi', timestamp: 0 }]
 	for await (const _ of session.send(messages)) {
@@ -208,6 +210,13 @@ it('passes explicit hosted search to the turn without mounting a local search fu
 	expect(turn.turnConfig.webSearch).toEqual({ mode: 'live' })
 	expect(turn.toolNames).not.toContain('web_search')
 	expect(turn.web).toBeUndefined()
+	await turn.session.close()
+})
+
+it('leaves hosted search out of a turn whose tool list does not name web_search', async () => {
+	// The service's own search is that tool under another name: a list without it has neither.
+	const turn = await drive(undefined, ['read'])
+	expect(turn.turnConfig.webSearch).toBeUndefined()
 	await turn.session.close()
 })
 

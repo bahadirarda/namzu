@@ -7,6 +7,7 @@ import {
 	type PillView,
 	RECORDING_LIMITS,
 } from '../../shared/recording-protocol.js'
+import { showOnEveryDesktop } from '../window-on-every-desktop.js'
 import {
 	CHOOSER_HEIGHT,
 	CHOOSER_MAX_HEIGHT,
@@ -250,6 +251,7 @@ export class PillWindow implements PillOutput {
 	private ensure(): BrowserWindow {
 		if (this.window && !this.window.isDestroyed()) return this.window
 		const window = new BrowserWindow({
+			...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 			show: false,
 			width: PILL_WIDTH,
 			height: PILL_HEIGHT,
@@ -268,8 +270,7 @@ export class PillWindow implements PillOutput {
 			webPreferences: webPreferences(),
 		})
 		window.setAlwaysOnTop(true, 'screen-saver')
-		if (process.platform !== 'linux')
-			window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+		if (process.platform !== 'linux') showOnEveryDesktop(window)
 		this.protection.add(window, true)
 		window.setContentProtection(true)
 		lock(window)

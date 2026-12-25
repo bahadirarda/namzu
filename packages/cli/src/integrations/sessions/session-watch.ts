@@ -355,10 +355,7 @@ export class SessionFollower {
 	async #status(): Promise<WatchStatus> {
 		const lease = await readSessionLease(this.#sessionDir).catch(() => null)
 		const holderPid = holderPidOf(lease)
-		// The lease runs for minutes after a killed host; on this machine the
-		// holder's pid says sooner whether anybody is still there.
-		const live =
-			isLeaseLive(lease, this.#now()) && (holderPid === undefined || this.#alive(holderPid))
+		const live = isLeaseLive(lease, this.#now(), this.#alive)
 		const pid = holderPid !== undefined ? { holderPid } : {}
 		const facts = this.#fold.facts(this.#target.sessionId)
 		const active = facts?.activeTurn
@@ -553,9 +550,7 @@ export async function listRunningSessions(
 			const lease = await readSessionLease(project.paths.sessionDir({ sessionId: id })).catch(
 				() => null,
 			)
-			if (!isLeaseLive(lease, now)) continue
-			const holder = holderPidOf(lease)
-			if (holder !== undefined && !(options.isProcessAlive ?? processIsAlive)(holder)) continue
+			if (!isLeaseLive(lease, now, options.isProcessAlive ?? processIsAlive)) continue
 			try {
 				const fold = new ConversationFactsFold()
 				const records: SessionRecord[] = []

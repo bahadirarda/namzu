@@ -30,7 +30,7 @@ export interface RoundGateFacts {
 	readonly conversationMutation: boolean
 	readonly exporting: boolean
 	readonly compacting: boolean
-	/** A prompt for text, a choice or a copy is open on the screen. */
+	/** A prompt for text, a choice (a question card is one) or a copy is open on the screen. */
 	readonly textPrompt: boolean
 	readonly choicePicker: boolean
 	readonly copyPicker: boolean

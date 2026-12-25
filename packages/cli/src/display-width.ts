@@ -11,7 +11,8 @@ import stringWidth from 'string-width'
  *
  * The set below is checked code point by code point against `string-width` in
  * `display-width.test.ts`: every member is one column wide and never joins its neighbours.
- * It is written as ranges, inclusive, so the test and the pattern read the same list.
+ * It is written as ranges, inclusive, so the test and the pattern read the same list. The bundle
+ * reads it too (`scripts/bundle.mjs`), so there `string-width` itself takes the short way for them.
  */
 export const ONE_COLUMN_RANGES: ReadonlyArray<readonly [number, number]> = [
 	[0x20, 0x7e], // printable ASCII
@@ -21,6 +22,7 @@ export const ONE_COLUMN_RANGES: ReadonlyArray<readonly [number, number]> = [
 	[0x2030, 0x205e], // per mille, primes, and the rest of general punctuation that is not a space or a mark
 	[0x2190, 0x21ff], // arrows
 	[0x2500, 0x25fc], // box drawing, block elements, geometric shapes up to the first wide one
+	[0x276f, 0x276f], // the mark of the message box
 ]
 
 const hex = (point: number): string => `\\u{${point.toString(16)}}`

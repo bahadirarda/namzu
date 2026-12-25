@@ -5,10 +5,10 @@
 //   wide (never under 168, 56 once the dialog is under 520 wide and the names are left to the screen reader),
 //   with a 28 high search box centred in the title band (radius 8), rows 32 high 2 apart in groups 24 apart, the
 //   open one marked and filled. The section on the right starts at the list's edge; its column is 768 wide (less
-//   in a narrow dialog), 16 from the list and 16 under the title band, with the section title block first.
-//   In the column: a group heading is 15/22 at weight 600 with 32 above and 10 under; a row is padded 12 above and
-//   below its taller side, so a row with only a label and a control is 52 high and one with a single line of
-//   description 68; every control ends on the column's right edge and is centred on its row; buttons and
+//   in a narrow dialog), centred horizontally and 16 under the title band, with the section title block first.
+//   In the column: a group heading is 15/22 at weight 600 with 22 above and 6 under. A row is padded 9 above and
+//   below its taller side, so a row with only a label and a control is 46 high and one with a single line of
+//   description 62. every control ends on the column's right edge and is centred on its row; buttons and
 //   selects are 28 high with radius 8; the switch is 36 by 20 with a 16 px knob 2 from its edge.
 //   Selection controls are not lime: a switch that is on, a chosen radio and a checked box use the text
 //   colour, the control stands at least 3 to 1 against its ground in both themes, and on and off differ by the
@@ -20,13 +20,15 @@
 //   glyph at the right; rows 36 high with radius 8, a 16 px icon 12 in and the title 40 in; only the
 //   highlighted row shows its right-hand hints; a group's caption 12/16 with 8 above the first row; a footer
 //   42 high under a full-width hairline with key boxes 18 high; the same 50 percent scrim as a dialog.
-//   Models, Speech and Updates follow the same group and row rules: their rows are padded 12, a download row is
-//   68 high, buttons are 28 and centred on their row, and no row button is lime.
+//   Models, Speech and Updates follow the same group and row rules: their rows are padded 9, a download row is
+//   62 high, buttons are 28 and centred on their row, and no row button is lime.
 // Every vertical position is measured against the element it sits next to or the window's centre, never as an
 // absolute window y. Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-settings-measures.test.mjs
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
 const T = 60000;
@@ -87,6 +89,8 @@ const PAINT = (css) => {
 	return [...c.getImageData(0, 0, 1, 1).data];
 };
 
+/** Keeps the programs installed in the usual folders of this computer out of the app's sight. */
+const HIDE_INSTALLED = join(dirname(fileURLToPath(import.meta.url)), "hide-installed-engines.cjs");
 const world = (options = {}) =>
 	createWorld({ tabs: "hidden", models: [{ id: "gpt-e2e-1", context_window: 128000 }, "gpt-e2e-0"], rules: [{ match: /hello/, steps: [{ text: "Hello there." }] }], ...options });
 
@@ -198,7 +202,7 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			near(m.page.y, m.nav.y, label("the section starts at the list's top"));
 			near(m.page.right, m.dialog.right - 1, label("and runs to the dialog's right edge"));
 			near(m.content.w, Math.min(768, m.pageClient - 32), label("the content column"));
-			near(m.content.x - m.page.x, 16, label("the column is 16 from the list"));
+			near(m.content.x - m.page.x, (m.page.right - m.page.x - m.content.w) / 2, label("the column is centred in the usable width"), 1);
 			near(m.header.y - m.page.y, 16, label("the title block is 16 under the band"));
 			await w.page.keyboard.press("Escape");
 			await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toHaveCount(0, { timeout: T });
@@ -270,7 +274,7 @@ for (const [width, height, nav, rule] of [
 	});
 }
 
-test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, controls on one right edge, in every section", { timeout: 280000 }, async () => {
+test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, controls on one right edge, in every section", { timeout: 280000 }, async () => {
 	const w = await world();
 	let failed = true;
 	try {
@@ -282,7 +286,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 		let plain = 0;
 		let switches = 0;
 		let headingsSeen = 0;
-		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Plugins", "Privacy"]) {
+		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Computer use", "Appearance", "Notifications", "Plugins", "Privacy"]) {
 			await openSection(w, section);
 			const m = await w.page.evaluate(() => {
 				const rect = (el) => {
@@ -299,6 +303,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 				const headings = [...document.querySelectorAll(".settings-section-title, .settings-subtitle")].filter((el) => !el.classList.contains("sr-only")).map((el) => ({
 					...rect(el),
 					...style(el, "fontSize", "lineHeight", "fontWeight"),
+					text: el.textContent,
 					prev: el.previousElementSibling ? rect(el.previousElementSibling).bottom : null,
 					next: el.nextElementSibling ? rect(el.nextElementSibling).y : null,
 					// Providers has its buttons on its own line, and Choosing a model is followed by a group with a heading of its own.
@@ -306,6 +311,8 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 					gap12: el.parentElement?.classList.contains("settings-privacy") ?? false,
 					actionsBeside: el.nextElementSibling?.classList.contains("settings-section-actions") || el.nextElementSibling?.tagName === "SECTION" || false,
 					first: sectionEl.firstElementChild === el || sectionEl.firstElementChild?.firstElementChild === el,
+					// A group folded under "Advanced" says so on the heading's own line.
+					folded: el.parentElement?.tagName === "SUMMARY",
 				}));
 				const rows = [...document.querySelectorAll(".settings-row")].map((el) => {
 					const control = el.querySelector(".settings-row-control");
@@ -345,7 +352,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 			});
 			const label = (what) => `${section}: ${what}`;
 			near(m.content.w, 768, label("the content column"));
-			near(m.content.x - m.page.x, 16, label("the column is 16 from the list"));
+			near(m.content.x - m.page.x, (m.page.right - m.page.x - m.content.w) / 2, label("the column is centred in the usable width"), 1);
 			near(m.header.y - m.page.y, 16, label("the title block is 16 under the band"));
 			for (const heading of m.headings) {
 				headingsSeen += 1;
@@ -353,13 +360,14 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 				assert.equal(heading.lineHeight, "22px");
 				assert.equal(heading.fontWeight, "600");
 				if (heading.first && m.above?.isHeader) near(heading.y - m.header.bottom, 16, label("the first heading is 16 under the title block"));
-				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 32, label("a heading is 32 under what came before"));
+				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 22, label("a heading is 22 under what came before"));
 				// A heading with its buttons beside it (Providers and Add provider) has them on its own line, not below it.
-				if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 10, label(`a heading is ${heading.gap12 ? 12 : 10} above what follows`));
+				if (heading.folded) assert.ok(heading.next !== null && heading.next < heading.bottom, label(`"Advanced" is on the line of the folded heading "${heading.text}"`));
+				else if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 6, label(`heading "${heading.text}" is ${heading.gap12 ? 12 : 6} above what follows`));
 			}
 			for (const row of m.rows) {
-				assert.equal(row.pad.paddingTop, "12px", label(`${row.id} padding above`));
-				assert.equal(row.pad.paddingBottom, "12px", label(`${row.id} padding below`));
+				assert.equal(row.pad.paddingTop, "9px", label(`${row.id} padding above`));
+				assert.equal(row.pad.paddingBottom, "9px", label(`${row.id} padding below`));
 				if (row.stacked || !row.control) continue;
 				// The control ends on the column's right edge and is centred on the row.
 				nearCard(row.control.right, m.content.right, label(`${row.id}: the control ends on the column's right edge`));
@@ -370,14 +378,14 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 					continue;
 				}
 				near(row.control.y + row.control.h / 2, row.y + row.h / 2, label(`${row.id}: the control is centred on its row`), 1.5);
-				// A row is its taller side with 12 above and below.
-				near(row.h, 24 + Math.max(row.control.h, row.copy.h), label(`${row.id}: the row is padded 12 around its taller side`), 1.5);
+				// A row is its taller side with 9 above and below.
+				near(row.h, 18 + Math.max(row.control.h, row.copy.h), label(`${row.id}: the row is padded 9 around its taller side`), 1.5);
 				if (row.plainCopy && row.descLines === 0 && row.control.h <= 28.5) {
-					near(row.h, 52.5, label(`${row.id}: a row with only a label and a control`), 0.6);
+					near(row.h, 46.5, label(`${row.id}: a row with only a label and a control`), 0.6);
 					plain += 1;
 				}
 				if (row.plainCopy && row.descLines === 1 && row.control.h <= 28.5) {
-					near(row.h, 68.5, label(`${row.id}: a row with one line of description`), 1.6);
+					near(row.h, 62.5, label(`${row.id}: a row with one line of description`), 1.6);
 					described += 1;
 				}
 			}
@@ -405,8 +413,9 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 	}
 });
 
-test("Models, Speech and Updates keep the page's group and row rules: headings 15/22 and 40 apart, rows 68, controls 28 and centred, no column of lime", { timeout: 280000 }, async () => {
-	const w = await world();
+test("Models, Speech and Updates keep the page's group and row rules: headings 15/22 and 22 apart, rows 62, controls 28 and centred, no column of lime", { timeout: 280000 }, async () => {
+	// The update check needs an uninstalled CLI even on a developer Mac with every CLI on PATH.
+	const w = await world({ mainPreload: HIDE_INSTALLED, ...(process.platform === "darwin" ? { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin` } } : {}) });
 	let failed = true;
 	try {
 		await launch(w);
@@ -436,19 +445,21 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 					button: button ? { ...rect(button), radius: getComputedStyle(button).borderTopLeftRadius } : null,
 				};
 			});
-			const voiceTitle = document.querySelector(".settings-speech")?.previousElementSibling;
-			return { content, header, cards, voiceTitle: voiceTitle ? rect(voiceTitle) : null };
+			const microphone = document.querySelector(".settings-speech-microphone");
+			const voiceTitle = microphone?.previousElementSibling;
+			return { content, header, cards, microphone: microphone ? rect(microphone) : null, voiceTitle: voiceTitle ? rect(voiceTitle) : null };
 		});
 		assert.equal(speech.cards.length, 2, "Speech shows its two cards");
 		const [voice, input] = speech.cards;
-		// Voice sits under Keep awake in Desktop app, so its first heading is 16 under the section heading before it.
-		assert.ok(speech.voiceTitle, "Speech: the Voice section heading sits above the cards");
-		near(voice.heading.y - speech.voiceTitle.bottom, 10, "Speech: the first heading is 10 under the Voice section heading");
-		near(input.heading.y - voice.card.bottom, 32, "Speech: the second heading is 32 under the card before");
+		// Voice sits under Keep awake in Desktop app, so its first heading is 6 under the section heading before it.
+		assert.ok(speech.voiceTitle && speech.microphone, "Speech: the Voice section heading sits above the microphone and the cards");
+		near(speech.microphone.y - speech.voiceTitle.bottom, 6, "Speech: the microphone row is 6 under the Voice section heading");
+		near(voice.heading.y - speech.microphone.bottom, 22, "Speech: the first heading is 22 under the microphone row");
+		near(input.heading.y - voice.card.bottom, 22, "Speech: the second heading is 22 under the card before");
 		for (const card of speech.cards) {
 			assert.deepEqual([card.title.size, card.title.line, card.title.weight], ["15px", "22px", "600"], "Speech: the group heading is 15/22 at 600");
 			assert.ok(card.engine && card.button, "Speech: a download row with its button");
-			near(card.engine.h, 68, "Speech: a download row with one line of description");
+			near(card.engine.h, 62, "Speech: a download row with one line of description");
 			near(card.button.h, 28, "Speech: the download button height");
 			assert.equal(card.button.radius, "8px");
 			near(card.button.right, speech.content.right, "Speech: the button ends on the column's right edge", 1);
@@ -457,6 +468,8 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 
 		// Models: rows with a name and a line of status, a hairline between rows, buttons centred and one look.
 		await openSection(w, "Models");
+		// The providers are asked for when the page opens; they are measured once they are listed.
+		await expect(w.page.locator(".models-row").nth(2)).toBeVisible({ timeout: T });
 		const models = await w.page.evaluate(() => {
 			const rect = (el) => {
 				const b = el.getBoundingClientRect();
@@ -476,13 +489,13 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		assert.ok(models.rows.length >= 3, "Models lists its providers");
 		const backgrounds = new Set();
 		for (const row of models.rows) {
-			assert.deepEqual(row.pad, ["12px", "12px"], "Models: a row is padded 12 above and below");
+			assert.deepEqual(row.pad, ["9px", "9px"], "Models: a row is padded 9 above and below");
 			assert.equal(row.border, "0px", "Models: the hairline is drawn inside the row, not as a border");
 			near(row.status.y - row.name.bottom, 4, "Models: 4 between the name and its status");
 			for (const b of row.buttons) {
 				near(b.h, 28, "Models: a button in a row");
 				assert.equal(b.radius, "8px");
-				// The row's own buttons, centred on its own line: a provider that can sign in carries a second block (the sign-in control, with its own actions) below it.
+				// The row's own buttons, centred on its own line: the sign-in control sits beside the key controls.
 				near(b.y + b.h / 2, row.main.y + row.main.h / 2, "Models: a button is centred on its row", 1.5);
 				backgrounds.add(b.bg);
 			}
@@ -707,11 +720,11 @@ for (const [width, height] of [
 					near(row.icon.w, 16, label("icon width"));
 					near(row.icon.x - row.x, 12, label("icon 12 in"));
 					near(row.label.x - row.x, 40, label("title 40 in"));
-					if (!row.highlighted) assert.equal(row.shown, false, label("only the highlighted row shows its hints"));
+					assert.equal(row.shown, row.hinted, label("every row keeps its project and keys in sight, not only the highlighted one"));
 				}
 				assert.ok(m.caption, label("a group caption"));
-				assert.equal(m.caption.fontSize, "12px");
-				assert.equal(m.caption.lineHeight, "16px");
+				assert.equal(m.caption.fontSize, "13px");
+				assert.equal(m.caption.lineHeight, "18px");
 				near(m.caption.firstRowY - m.caption.bottom, 8, label("the caption stands 8 above the first row"));
 				near(m.footer.h, 42, label("footer height"));
 				assert.equal(m.footer.border, "1px", label("footer hairline"));
@@ -734,7 +747,7 @@ for (const [width, height] of [
 	});
 }
 
-test("the search overlay shows hints for the highlighted row only, and its close glyph closes it", { timeout: 280000 }, async () => {
+test("the search overlay keeps every row's hints in sight, and its close glyph closes it", { timeout: 280000 }, async () => {
 	const w = await world();
 	let failed = true;
 	try {
@@ -744,8 +757,12 @@ test("the search overlay shows hints for the highlighted row only, and its close
 		await w.page.keyboard.press("ControlOrMeta+k");
 		await w.page.locator(".command-palette-popup").waitFor({ state: "visible", timeout: T });
 		await w.page.keyboard.type("conversation");
-		const count = () => w.page.evaluate(() => [...document.querySelectorAll(".command-palette-item")].filter((r) => [".command-palette-shortcut", ".command-palette-meta"].some((s) => r.querySelector(s) && getComputedStyle(r.querySelector(s)).display !== "none")).length);
-		assert.ok((await count()) <= 1, "at most the highlighted row shows hints");
+		const hints = await w.page.evaluate(() => {
+			const drawn = [...document.querySelectorAll(".command-palette-item")].flatMap((r) => [...r.querySelectorAll(".command-palette-shortcut, .command-palette-meta")]);
+			return { all: drawn.length, shown: drawn.filter((el) => getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).opacity !== "0" && el.getBoundingClientRect().width > 0).length };
+		});
+		assert.ok(hints.all > 1, "more than one row has a hint to show");
+		assert.equal(hints.shown, hints.all, "every row keeps its hints in sight");
 		await w.page.getByRole("button", { name: "Close search" }).click();
 		await expect(w.page.locator(".command-palette-popup")).toHaveCount(0, { timeout: T });
 		failed = false;

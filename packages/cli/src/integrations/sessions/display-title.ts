@@ -11,7 +11,7 @@ export function displayConversationTitle(title: string): string {
  * The wrapper the desktop app appends to a message for each attached file. It is
  * for the model, not for a person, so a title never carries it.
  */
-const ATTACHMENT_BLOCK = /(?:^|\n\n)Attached (?:text file|image): ("(?:[^"\\\n]|\\.)*")/u
+const ATTACHMENT_BLOCK = /(?:^|\n\n)Attached (?:text file|image|file): ("(?:[^"\\\n]|\\.)*")/u
 
 /**
  * The part of a message a person typed, and the first attached file's name for a
@@ -28,6 +28,21 @@ export function typedTextOf(content: string): { text: string; firstFile?: string
 		// A name that does not parse is simply not offered as a title.
 	}
 	return { text: content.slice(0, match.index), ...(firstFile ? { firstFile } : {}) }
+}
+
+/**
+ * A message with its pasted stretches as chips, for a title. The attachment wrapper is left as it
+ * is, though the app sends it as pasted material: a title leaves it out, it does not chip it.
+ */
+export function chipTypedPastes(
+	content: string,
+	pasted: Parameters<typeof chipPastedRanges>[1],
+): string {
+	const end = typedTextOf(content).text.length
+	const typed = pasted?.flatMap((range) =>
+		range.start < end ? [{ ...range, end: Math.min(range.end, end) }] : [],
+	)
+	return chipPastedRanges(content, typed)
 }
 
 /**
@@ -53,7 +68,7 @@ export function ownWordsOfConversation(messages: readonly Message[]): string {
 	const words: string[] = []
 	for (const message of messages) {
 		if (message.role !== 'user' || message.source !== undefined) continue
-		const own = ownWordsOf(chipPastedRanges(message.content, message.pasted))
+		const own = ownWordsOf(chipTypedPastes(message.content, message.pasted))
 		if (own !== '') words.push(own)
 		if (words.length === NAMING_MESSAGES) break
 	}
@@ -79,7 +94,7 @@ export function titleFromMessages(messages: readonly Message[], chip: boolean): 
 	const raw =
 		firstHuman?.role === 'user'
 			? chip
-				? chipPastedRanges(firstHuman.content, firstHuman.pasted)
+				? chipTypedPastes(firstHuman.content, firstHuman.pasted)
 				: firstHuman.content
 			: firstGoal?.role === 'user' && firstGoal.source?.type === 'goal-round'
 				? firstGoal.source.objective

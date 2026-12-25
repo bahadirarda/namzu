@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { ClockIcon } from './icons.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { refreshSchedule } from './schedule-store.js'
@@ -12,6 +13,10 @@ export function ScheduleCreatedCard({
 	name,
 	paused,
 }: { name: string; paused?: boolean | undefined }) {
+	// A task confirmed in the conversation is read at once, so what it needs is asked now.
+	useEffect(() => {
+		void refreshSchedule(window.namzu)
+	}, [])
 	return (
 		<section
 			className="skill-saved-card"
@@ -23,10 +28,10 @@ export function ScheduleCreatedCard({
 				<span className="skill-saved-title">Scheduled task "{name}"</span>
 				<span className="skill-saved-note">
 					{paused === undefined
-						? 'Created. Its page shows when it runs next.'
+						? 'Created. Its page shows when it runs.'
 						: paused
 							? 'Created paused. Resume it from the Scheduled page when you want it to run.'
-							: 'Created. It runs on its schedule with the permissions you confirmed.'}
+							: 'Created. It runs with the permissions you confirmed.'}
 				</span>
 			</span>
 			<button

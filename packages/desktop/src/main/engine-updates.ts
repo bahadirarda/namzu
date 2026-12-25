@@ -96,6 +96,7 @@ const METHOD_NOTES: Record<EngineInstallMethod, string> = {
 		'Namzu can’t tell how this was installed, so it won’t run the update. Update it the way you installed it.',
 }
 
+const restartingReason = 'Namzu is restarting. Try again once it has opened.'
 const SELF_UPDATING_NOTE =
 	'Comes with Namzu Desktop and keeps itself up to date in the background. A copy you install yourself is listed here instead.'
 
@@ -259,8 +260,12 @@ export interface EngineUpdatesDeps {
 	bundledVersion(): string | undefined
 	/** The engine the bundled command line carries, when it can be read. */
 	bundledEngineVersion?(): string | undefined
+	/** The newest version of that part already on this computer, when one was fetched. */
+	downloadedVersion?(id: 'namzu-cli' | 'namzu-engine'): string | undefined
 	/** The app keeps its engine current by itself (a signing key is built in and the setting is on). */
 	engineUpdatesItself?(): boolean
+	/** True once the app is on its way out: nothing new is started then. */
+	closing?(): boolean
 	/**
 	 * This copy of the app can update itself. A newer kernel is said to arrive with an app update
 	 * only then; where updates are off, nothing is said.
@@ -502,7 +507,10 @@ export class EngineUpdates {
 	private newerThan(id: CheckedId, bundled: string | undefined): string | undefined {
 		if (!bundled || this.deps.appCanUpdate?.() === false) return undefined
 		const latest = this.latestFor(id)
-		return latest && compareVersions(bundled, latest.version) < 0 ? latest.version : undefined
+		const fetched =
+			id === 'namzu-cli' || id === 'namzu-engine' ? this.deps.downloadedVersion?.(id) : undefined
+		const held = fetched && compareVersions(bundled, fetched) < 0 ? fetched : bundled
+		return latest && compareVersions(held, latest.version) < 0 ? latest.version : undefined
 	}
 
 	private kernelNewer(): KernelNewer {
@@ -525,6 +533,10 @@ export class EngineUpdates {
 				: inspection.installed
 		const selfUpdates = Boolean(inspection.bundled && this.deps.engineUpdatesItself?.())
 		const newer = inspection.bundled ? this.newerThan(id, installed) : undefined
+		const fetched =
+			inspection.bundled && id === 'namzu-cli' ? this.deps.downloadedVersion?.(id) : undefined
+		const downloaded =
+			fetched && installed && compareVersions(installed, fetched) < 0 ? fetched : undefined
 		const runnable =
 			method === 'npm-global'
 				? this.deps.find('npm') !== undefined &&
@@ -558,6 +570,7 @@ export class EngineUpdates {
 			...(inspection.path ? { path: inspection.path } : {}),
 			...(inspection.bundled ? { bundled: true } : {}),
 			...(inspection.bundled && newer ? { newerThanBundled: newer } : {}),
+			...(downloaded ? { downloaded } : {}),
 			runnable,
 			...(inspection.missing
 				? {}
@@ -593,6 +606,11 @@ export class EngineUpdates {
 		return found
 	}
 
+	/** An update or an install is being started or is running: a restart would cut it off. */
+	get busy(): boolean {
+		return this.starting.size > 0 || this.operations.size > 0
+	}
+
 	/** Runs an update in a visible terminal tab. Only ever called for a click. */
 	async update(id: EngineUpdateId, context: EngineUpdateContext): Promise<EngineUpdateResult> {
 		if (!ENGINE_UPDATE_IDS.includes(id)) return { ok: false, reason: 'Unknown program to update.' }
@@ -607,8 +625,9 @@ export class EngineUpdates {
 				reason: `Namzu does not run this update for ${name}. Update it the way you installed it.`,
 			}
 		// One update at a time: two `npm install -g` runs would race on the same prefix.
-		if (this.starting.size > 0 || this.operations.size > 0)
+		if (this.busy)
 			return { ok: false, reason: 'Another program is being updated. Wait for it to finish.' }
+		if (this.deps.closing?.()) return { ok: false, reason: restartingReason }
 		const blocked = this.deps.blocker(id)
 		if (blocked) return { ok: false, reason: blocked }
 		this.starting.add(id)
@@ -630,8 +649,23 @@ export class EngineUpdates {
 		const quiet = this.deps.runQuietly
 		if (!quiet) return { ok: false, reason: 'Installing here is not available.' }
 		if (this.operations.has(id)) return { ok: false, reason: `${name} is already being installed.` }
-		if (this.starting.size > 0 || this.operations.size > 0)
+		if (this.busy)
 			return { ok: false, reason: 'Another program is being installed. Wait for it to finish.' }
+		if (this.deps.closing?.()) return { ok: false, reason: restartingReason }
+		this.starting.add(id)
+		try {
+			return await this.launchInstall(id, name, quiet, context)
+		} finally {
+			this.starting.delete(id)
+		}
+	}
+
+	private async launchInstall(
+		id: 'codex-cli' | 'claude-code',
+		name: string,
+		quiet: NonNullable<EngineUpdatesDeps['runQuietly']>,
+		context: { windowId?: string },
+	): Promise<EngineUpdateResult> {
 		// A copy may have appeared since the last look (installed by hand): never install over it.
 		await this.inspect(id)
 		if (!this.inspections.get(id)?.missing) {
@@ -652,6 +686,8 @@ export class EngineUpdates {
 				reason: `${name} needs Node.js and npm to install from here, and neither was found on this computer.`,
 			}
 		const env = this.deps.installEnv?.(npm)
+		// The app may have begun to restart during the look above.
+		if (this.deps.closing?.()) return { ok: false, reason: restartingReason }
 		this.failures.delete(id)
 		this.justUpdated.delete(id)
 		this.operations.set(id, {
@@ -700,7 +736,7 @@ export class EngineUpdates {
 			this.deps.record('engine_update_stop_failed', { id, error })
 		}
 		// A turn or an engine tab may have started while the servers were stopping.
-		const later = this.deps.blocker(id)
+		const later = this.deps.closing?.() ? restartingReason : this.deps.blocker(id)
 		if (later) return { ok: false, reason: later }
 		const quiet = this.deps.runQuietly
 		if (

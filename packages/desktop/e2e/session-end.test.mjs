@@ -10,7 +10,7 @@ test("session end saves soft view state before the process exits", { timeout: 18
 	let failed = true;
 	try {
 		const { app, page } = await launch(world);
-		const home = "What would you like to work on?";
+		const home = /^(Good (morning|afternoon|evening)|Working late\?)$/;
 		await expect(page.getByRole("heading", { name: home })).toBeVisible();
 		const key = "namzu.workspace.presentation:session-end-test";
 		const value = JSON.stringify({ scrollTop: 42 });

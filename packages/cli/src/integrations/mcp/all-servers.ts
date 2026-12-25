@@ -1,4 +1,4 @@
-import { type LoadConfigOptions, loadConfig } from '../../config/load.js'
+import { type LoadConfigOptions, loadConfig, loadConfigWithProvenance } from '../../config/load.js'
 import type { PluginConfig } from '../../config/schema.js'
 import { resolveNamzuHome } from '../state/home.js'
 import {
@@ -10,9 +10,12 @@ import { approveShownPluginMcpServers } from './project-approval.js'
 import {
 	type LiveMcpStatus,
 	type McpServerListing,
+	type McpServerRow,
 	approveListedMcpServers,
 	listMcpServers,
 } from './server-listing.js'
+import { pluginSwitchOf, readMcpSwitches, setMcpServerSwitch } from './switch.js'
+import { readUserMcpServers } from './user-config.js'
 
 /**
  * Every tool server this folder knows: the user's own, the project's, and the
@@ -32,22 +35,89 @@ export async function listAllMcpServers(options: {
 		connected: options.live.connected,
 		failed: options.live.failed.map(({ name, reason }) => ({ name, reason })),
 	}
-	// A name the person's own settings use is theirs; the plugin's server of that name is not listed.
-	const taken = new Set(base.servers.map((row) => row.name))
-	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live).filter(
-		(row) => !taken.has(row.name),
-	)
-	const specs = new Map(remote.servers.map((server) => [server.runtimeName, server.spec]))
+	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live)
+	const byName = new Map(remote.servers.map((server) => [server.runtimeName, server]))
+	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
 		...base,
+		...(switches.problem ? { error: switches.problem.slice(0, 300) } : {}),
 		servers: [
 			...base.servers,
-			...rows.map((row) => {
-				const spec = specs.get(row.name)
-				return spec ? (options.decorate?.(row, spec) ?? row) : row
+			...rows.map((listed) => {
+				const server = byName.get(listed.name)
+				const off = server !== undefined && switches.isOff(...pluginSwitchOf(server))
+				const reach: McpServerRow =
+					server && !server.folder ? { ...listed, everywhere: true } : listed
+				const row: McpServerRow = off
+					? { ...reach, off: true, state: listed.state === 'waiting' ? listed.state : 'idle' }
+					: reach
+				return server?.spec ? (options.decorate?.(row, server.spec) ?? row) : row
 			}),
 		],
 	}
+}
+
+/**
+ * Turns a listed server on or off. The switch is written for where this folder defines the server,
+ * found again here, so a name alone never decides it. Nothing is started or contacted.
+ */
+export async function switchListedMcpServer(options: {
+	/** The project's folder, and only a trusted one: without it just the person's own servers. */
+	readonly cwd: string | undefined
+	readonly name: string
+	readonly origin: McpServerRow['origin']
+	readonly on: boolean
+	/** The row shown was the person's own entry, not what this folder uses under the name. */
+	readonly own?: boolean
+	/** How this launch reads the settings: its profile's servers are found by it. */
+	readonly configOptions?: LoadConfigOptions
+}): Promise<void> {
+	const { cwd, name, origin, on } = options
+	const gone = () => new Error('That connector is no longer set up there. Look at the list again.')
+	const home = resolveNamzuHome()
+	/** An entry of the person's own file is theirs in every folder, also where a project's hides it. */
+	const switchOwn = (): boolean => {
+		if (origin !== 'your-config' || !readUserMcpServers().some((server) => server.name === name))
+			return false
+		setMcpServerSwitch(home, { origin }, name, on)
+		return true
+	}
+	if (options.own) {
+		if (switchOwn()) return
+		throw gone()
+	}
+	if (cwd === undefined) {
+		if (switchOwn()) return
+		throw origin === 'your-config' ? gone() : new Error('Trust this folder first.')
+	}
+	const listing = await listAllMcpServers({
+		cwd,
+		...(options.configOptions ? { configOptions: options.configOptions } : {}),
+		live: { connected: [], failed: [] },
+		plugins: pluginConfigFor(cwd),
+	})
+	const row = listing.servers.find((entry) => entry.name === name && entry.origin === origin)
+	if (!row) {
+		if (switchOwn()) return
+		throw gone()
+	}
+	if (row.fixed)
+		throw new Error('This connector is set outside your settings, so it can’t be turned off here.')
+	if (origin === 'plugin') {
+		const remote = await readFolderRemoteServers({ cwd, plugins: pluginConfigFor(cwd) })
+		const server = remote.servers.find((entry) => entry.runtimeName === name)
+		if (!server) throw gone()
+		const [scope, declared] = pluginSwitchOf(server)
+		setMcpServerSwitch(home, scope, declared, on)
+		return
+	}
+	// Where the loader found this definition; a `.mcp.json` server still waiting is not in it, and
+	// a definition of the person's own under the same name is another entry.
+	const scope =
+		row.state === 'waiting'
+			? undefined
+			: loadConfigWithProvenance({ ...options.configOptions, cwd }).toolServers?.scopes[name]
+	setMcpServerSwitch(home, scope ?? { origin: 'project-file', folder: cwd }, name, on)
 }
 
 /**
@@ -61,15 +131,7 @@ export async function approveListedAnyMcpServers(options: {
 	readonly shown: readonly { readonly name: string; readonly fingerprint: string }[]
 }): Promise<readonly string[]> {
 	const read = await readFolderRemoteServers({ cwd: options.cwd, plugins: options.plugins })
-	// A name the person's own settings or the project use is theirs, as in the list: a row of that
-	// name is a project row, never the plugin's.
-	const owned = new Set(
-		listMcpServers({ cwd: options.cwd, live: { connected: [], failed: [] } }).servers.map(
-			(row) => row.name,
-		),
-	)
-	const servers = read.servers.filter((server) => !owned.has(server.runtimeName))
-	const byName = new Map(servers.map((server) => [server.runtimeName, server]))
+	const byName = new Map(read.servers.map((server) => [server.runtimeName, server]))
 	const projectRows = options.shown.filter((row) => !byName.has(row.name))
 	const pluginRows = options.shown.flatMap((row) => {
 		const server = byName.get(row.name)

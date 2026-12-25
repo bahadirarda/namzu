@@ -43,6 +43,7 @@ import {
 import { readSwitch } from '../integrations/auto-update/policy.js'
 import { parseAutoCompactPercent } from '../integrations/compaction/auto-compact-switch.js'
 import { resolveDecisionShorthand } from '../integrations/decision/connection.js'
+import { type McpSwitchScope, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { LOCAL_MCP_KEY } from '../integrations/mcp/user-config.js'
 import { type PolicyEntry, policyEntryProblem } from '../integrations/plugins/fetch/policy.js'
 import { ALL_PROVIDER_IDS } from '../integrations/providers/registry.js'
@@ -61,7 +62,7 @@ import {
 	CREDENTIAL_STORE_ENV,
 	parseCredentialStoreChoice,
 } from '../integrations/credentials/mode.js'
-import { splitProjectMcpServers } from '../integrations/mcp/project-approval.js'
+import { settingsBaseline, splitProjectMcpServers } from '../integrations/mcp/project-approval.js'
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
 import {
 	McpServerFileError,
@@ -70,6 +71,14 @@ import {
 	strictServerProblem,
 } from '../integrations/mcp/shared-file.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import {
+	type JudgedProjectEntry,
+	type ProjectEntry,
+	judgeProjectEntries,
+	projectHookEntry,
+	projectServerEntry,
+} from '../integrations/trust/project-entries.js'
+import { readTrustedDirsAtStateRoot } from '../integrations/trust/store.js'
 import { isWorkflowSizeGuideline } from '../integrations/workflows/size.js'
 import { isFormatName } from '../output/index.js'
 import {
@@ -171,6 +180,10 @@ import {
 	type WebConfig,
 } from './schema.js'
 import { envEntryProblem, mergeEnvLayer } from './settings-env.js'
+import {
+	STORED_COMPUTER_MODELS_KEY,
+	STORED_COMPUTER_MODEL_NAMES,
+} from './stored-computer-models.js'
 import {
 	TOOL_RESULT_SCREEN_NAMES,
 	TOOL_RESULT_SCREEN_OPTION_KEYS,
@@ -347,10 +360,7 @@ export type ConfigProvenance = {
  * to reason about, not two copies of the same precedence logic kept in sync
  * by hand.
  */
-export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): LoadedConfig {
 	return resolveConfigWithProvenance(opts, {
 		includeProject: true,
 		deferUnknownProfile: false,
@@ -364,14 +374,44 @@ export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): {
  * selected profile may be declared by the project layer, so an otherwise
  * unknown profile is deferred until the trusted, full resolution pass.
  */
-export function loadBootstrapConfigWithProvenance(opts: LoadConfigOptions = {}): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+export function loadBootstrapConfigWithProvenance(opts: LoadConfigOptions = {}): LoadedConfig {
 	return resolveConfigWithProvenance(opts, {
 		includeProject: false,
 		deferUnknownProfile: true,
 	})
+}
+
+/** Where a configured tool server is defined; `fixed` is one the person cannot switch. */
+export type ToolServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'fixed'
+
+export interface ConfigToolServers {
+	/** Every server the files define for this folder, the switched-off ones included. */
+	readonly declared: McpServersConfig
+	/** The names the person turned off; `config.mcpServers` leaves them out. */
+	readonly off: readonly string[]
+	readonly origins: Readonly<Record<string, ToolServerOrigin>>
+	/** Where each one's switch is kept; absent for a `fixed` one. */
+	readonly scopes: Readonly<Record<string, McpSwitchScope>>
+	/** Set when the list of switches cannot be read; every server is then off. */
+	readonly problem?: string
+}
+
+/**
+ * Whether the project's `.mcp.json` entry of this name would be used once approved, so it is still
+ * asked about and listed as waiting. It would not where something above that file holds the name.
+ * The person's own entry is below it and goes on being used while the project's one waits.
+ */
+export function waitsForApproval(servers: ConfigToolServers | undefined, name: string): boolean {
+	if (!servers || !Object.hasOwn(servers.declared, name)) return true
+	const scope = servers.scopes[name]
+	return scope?.origin === 'your-config' && scope.profile === undefined
+}
+
+export interface LoadedConfig {
+	config: NamzuCliConfig
+	provenance: ConfigProvenance
+	/** Present when any tool server is configured. */
+	toolServers?: ConfigToolServers
 }
 
 function resolveConfigWithProvenance(
@@ -380,10 +420,7 @@ function resolveConfigWithProvenance(
 		readonly includeProject: boolean
 		readonly deferUnknownProfile: boolean
 	},
-): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+): LoadedConfig {
 	const cwd = opts.cwd ?? process.cwd()
 	const env = opts.env ?? process.env
 
@@ -397,6 +434,10 @@ function resolveConfigWithProvenance(
 	const sharedMcpPath = resolve(cwd, PROJECT_MCP_FILE)
 
 	const managedPath = opts.managedPath ?? MANAGED_CONFIG_PATH
+	const namzuHome = resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env })
+	// Noted at the first run that knows of it, so that what a trusted folder already held then
+	// is not asked about, and what arrives later is.
+	settingsBaseline(namzuHome, () => readTrustedDirsAtStateRoot(namzuHome))
 
 	// `decision: true` is the shorthand for the decision model the person connected from the
 	// terminal: it becomes that connection's block, or nothing when none is connected (the
@@ -455,27 +496,6 @@ function resolveConfigWithProvenance(
 			? readJsonIfExists(file.path, folderFileLabel(file), PROJECT_DROPPED_KEYS, strict)
 			: {},
 	}))
-	// `.mcp.json`: the project's shared tool servers. Read under the same trust
-	// as the project files, so a folder nobody has trusted starts none of
-	// them. A server a project file also names keeps that file's entry; the
-	// rest are added, to each project file that declares servers, so the
-	// later one does not drop them.
-	// A server in it starts only once the person approved that server for this
-	// folder (and the entry still reads as it did then).
-	const sharedServers = mode.includeProject
-		? approvedSharedServers(
-				readSharedMcpServers(sharedMcpPath, strict),
-				resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env }),
-				cwd,
-			)
-		: undefined
-	const projectDeclaresServers = projectCfgs.some(({ config }) => config.mcpServers !== undefined)
-	if (sharedServers) {
-		for (const { config } of projectCfgs) {
-			if (config.mcpServers !== undefined)
-				config.mcpServers = { ...sharedServers, ...config.mcpServers }
-		}
-	}
 	// The project's own files that git ignores: a person's answers for this
 	// folder. Read under the same trust as the project files and held to the
 	// same limits, since a folder that arrives as an archive can carry one.
@@ -504,10 +524,58 @@ function resolveConfigWithProvenance(
 		new Set(folderCfgs.map(({ file }) => file.path)),
 	)
 
+	// A hook or a tool server a folder's own settings declare starts only once the person
+	// approved it as it reads now (`../integrations/trust/project-entries.ts`); the rest are
+	// left out here, so no session and no run can start them.
+	const settings = judgeFolderSettings(
+		namzuHome,
+		cwd,
+		mode.includeProject
+			? [
+					...folderCfgs.map(({ config, file }) => ({ config, path: file.path })),
+					...profiles.flatMap((layer) => {
+						const source = layer.sourceFor('hooks')
+						return source.kind === 'profile' && source.repository
+							? [{ config: layer.config as MutableConfig, path: source.path }]
+							: []
+					}),
+				]
+			: [],
+		mode.includeProject
+			? folderCfgs.flatMap(({ config, file }) =>
+					Object.values(config.profiles ?? {}).map((profile) => ({
+						config: profile as MutableConfig,
+						path: file.path,
+					})),
+				)
+			: [],
+	)
+	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
+	const approvedProfiles = profiles.map((layer): ConfigLayer => {
+		const source = layer.sourceFor('mcpServers')
+		if (source.kind !== 'profile' || !source.repository) return layer
+		const config = { ...(layer.config as MutableConfig) }
+		keepApprovedServers(config, settings.servers)
+		return { config, sourceFor: layer.sourceFor }
+	})
+
+	// `.mcp.json`: the project's shared tool servers. Read under the same trust
+	// as the project files, so a folder nobody has trusted starts none of
+	// them. It sits under the project's own files, so the entry one of those
+	// files gives a name is the one used.
+	// A server in it starts only once the person approved that server for this
+	// folder (and the entry still reads as it did then).
+	const sharedServers = mode.includeProject
+		? approvedSharedServers(
+				readSharedMcpServers(sharedMcpPath, strict),
+				resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env }),
+				cwd,
+			)
+		: undefined
 	const folderLayers: readonly ConfigLayer[] = [
 		constantLayer(DEFAULT_CONFIG, { kind: 'default' }),
 		constantLayer(userCfg, { kind: 'user-file', path: userPath }),
-		...(sharedServers && !projectDeclaresServers
+		...(sharedServers
 			? [
 					constantLayer(
 						asConfigObject(sharedMcpPath, { mcpServers: sharedServers }, SHARED_MCP_LABEL),
@@ -522,24 +590,18 @@ function resolveConfigWithProvenance(
 			}),
 		),
 	]
-	const inheritedServers = [...folderLayers]
-		.reverse()
-		.find((layer) => layer.config.mcpServers !== undefined)
+	const localLayer =
+		localServers && Object.keys(localServers).length > 0
+			? constantLayer({ mcpServers: localServers }, { kind: 'user-file', path: userPath })
+			: undefined
 	const layers: readonly ConfigLayer[] = [
 		...folderLayers,
-		...(localServers && Object.keys(localServers).length > 0
-			? [
-					constantLayer(
-						{ mcpServers: { ...inheritedServers?.config.mcpServers, ...localServers } },
-						{ kind: 'user-file', path: userPath },
-					),
-				]
-			: []),
+		...(localLayer ? [localLayer] : []),
 		// After both files and before the environment. A profile is a
 		// deliberate choice about a set of settings, so it beats the ambient
 		// values in the file it came from; a variable is a statement about this
 		// one shell, so it beats the profile.
-		...profiles,
+		...approvedProfiles,
 		{
 			config: envCfg,
 			sourceFor: (key) => {
@@ -574,12 +636,14 @@ function resolveConfigWithProvenance(
 	const effective = locked.includes('servers')
 		? layers.map((layer) => withoutOwnServers(layer, managedPath))
 		: layers
+	const cascade = mergeConfigs(strict, ...effective)
 	const merged = withAssembledHooks(
-		mergeConfigs(strict, ...effective),
+		cascade,
 		layers,
 		managedCfg,
 		managedPath,
 		locked.includes('hooks'),
+		settings.entries,
 	)
 	assertAutoModelHasDefault(merged.config, merged.provenance)
 	// Plugins are on unless a layer says `enabled: false`. A plugin a project
@@ -590,7 +654,76 @@ function resolveConfigWithProvenance(
 		merged.config = { ...merged.config, plugins: { ...merged.config.plugins, enabled: true } }
 		if (provenance.plugins === undefined) provenance.plugins = { kind: 'default' }
 	}
-	return withGateOrigin(merged)
+	// The folder file a definition is in, as its switch names it: the local file has had two names.
+	const settingsFileOf = (path: string): string | undefined => {
+		const file = folderCfgs.find((entry) => entry.file.path === path)?.file
+		return file?.layer === 'local' ? 'local' : file?.name
+	}
+	// The layer each server came from: what its switch belongs to.
+	const scopeIn = (layer: ConfigLayer): McpSwitchScope | undefined => {
+		if (layer === localLayer) return { origin: 'private', folder: cwd }
+		const source = layer.sourceFor('mcpServers')
+		if (source.kind === 'user-file') return { origin: 'your-config' }
+		if (source.kind === 'profile') {
+			if (source.path === managedPath) return undefined
+			return source.path === userPath
+				? { origin: 'your-config', profile: source.name }
+				: {
+						origin: 'this-project',
+						folder: cwd,
+						file: settingsFileOf(source.path),
+						profile: source.name,
+					}
+		}
+		if (source.kind !== 'project-file' && source.kind !== 'local-file') return undefined
+		return source.path === sharedMcpPath
+			? { origin: 'project-file', folder: cwd }
+			: { origin: 'this-project', folder: cwd, file: settingsFileOf(source.path) }
+	}
+	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) => {
+		const layer = cascade.serverLayers.get(name)
+		return layer ? scopeIn(layer) : undefined
+	})
+}
+
+/** Leaves the switched-off tool servers out of the configuration, and says which they were. */
+function withToolServerSwitches(
+	loaded: { config: NamzuCliConfig; provenance: ConfigProvenance },
+	namzuHome: string,
+	scopeOf: (name: string) => McpSwitchScope | undefined,
+): LoadedConfig {
+	const declared = loaded.config.mcpServers
+	if (!declared || Object.keys(declared).length === 0) return loaded
+	const switches = readMcpSwitches(namzuHome)
+	if (switches.problem) configWarnings.add(switches.problem)
+	const origins: Record<string, ToolServerOrigin> = Object.create(null)
+	const scopes: Record<string, McpSwitchScope> = Object.create(null)
+	const off: string[] = []
+	for (const name of Object.keys(declared)) {
+		const scope = scopeOf(name)
+		// What the organisation sets is not the person's to switch.
+		if (!scope || scope.origin === 'plugin') {
+			origins[name] = 'fixed'
+			continue
+		}
+		origins[name] = scope.origin === 'private' ? 'this-project' : scope.origin
+		scopes[name] = scope
+		if (switches.isOff(scope, name)) off.push(name)
+	}
+	const toolServers: ConfigToolServers = {
+		declared,
+		off,
+		origins,
+		scopes,
+		...(switches.problem ? { problem: switches.problem } : {}),
+	}
+	if (off.length === 0) return { ...loaded, toolServers }
+	const on = Object.fromEntries(Object.entries(declared).filter(([name]) => !off.includes(name)))
+	return {
+		...loaded,
+		config: { ...loaded.config, mcpServers: on as McpServersConfig },
+		toolServers,
+	}
 }
 
 /**
@@ -878,6 +1011,9 @@ const MANAGED_ONLY_PLUGIN_KEYS = [
 /** Keys a project file cannot carry; see the note where the project files are read. */
 const PROJECT_DROPPED_KEYS = [
 	LOCAL_MCP_KEY,
+	// A repository does not decide when the person's computer may sleep.
+	'keepAwake',
+	'profiles.*.keepAwake',
 	'plugins.blockedMarketplaces',
 	...MANAGED_ONLY_PLUGIN_KEYS,
 	'decision',
@@ -889,6 +1025,9 @@ const PROJECT_DROPPED_KEYS = [
 	'routing',
 	'smallModel',
 	'effort',
+	// A size picked for a model is the person's own, never a repository's.
+	'autoCompactByModel',
+	'profiles.*.autoCompactByModel',
 	'fast',
 	'respectGitignore',
 	'outputStyle',
@@ -913,6 +1052,8 @@ const PROJECT_DROPPED_KEYS = [
 
 /** Keys a local file cannot carry: the same limits, less the person's own taste. */
 const LOCAL_DROPPED_KEYS = [
+	'autoCompactByModel',
+	'profiles.*.autoCompactByModel',
 	'semanticSearch',
 	'profiles.*.semanticSearch',
 	LOCAL_MCP_KEY,
@@ -1729,6 +1870,39 @@ const CONFIG_READERS: ConfigReaders = {
 				? {}
 				: { identifierGrounding: v.identifierGrounding as boolean }),
 		}
+	},
+	autoCompactByModel: (v, context) => {
+		// A bad pick is said and left out: it is not worth refusing to start.
+		if (!isConfigMapping(v)) {
+			if (isStrictFile(context.source)) return invalidConfigValue(context, [], 'must be a mapping')
+			configWarnings.add('autoCompactByModel is not a mapping, so Namzu ignores it.')
+			return {}
+		}
+		const picks: [string, number | 'auto'][] = []
+		for (const [model, value] of Object.entries(v)) {
+			const size =
+				typeof value === 'number' || typeof value === 'string'
+					? value === 'auto'
+						? undefined
+						: resolveAutoCompactWindowSetting(value, 'autoCompactByModel')
+					: undefined
+			if (value === 'auto') picks.push([model, value])
+			else if (size?.tokens !== undefined && !(size.warning && isStrictFile(context.source))) {
+				if (size.warning) configWarnings.add(size.warning)
+				picks.push([model, size.tokens])
+			} else if (isStrictFile(context.source)) {
+				return invalidConfigValue(
+					context,
+					[model],
+					'must be `auto` or a token count between 100k and 1m',
+				)
+			} else {
+				configWarnings.add(
+					`autoCompactByModel: the entry for "${model.slice(0, 64).replace(/[^\w./:-]+/g, '?')}" is not a size or \`auto\`, so Namzu ignores it.`,
+				)
+			}
+		}
+		return Object.fromEntries(picks)
 	},
 	compaction: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
@@ -3379,6 +3553,24 @@ const CONFIG_READERS: ConfigReaders = {
 			'must be a model id, or "provider/model" (for example "anthropic/claude-haiku-4-5")',
 		)
 	},
+	keepAwake: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		const out: { scheduledRuns?: boolean; onBattery?: boolean } = {}
+		for (const [key, value] of Object.entries(v)) {
+			if (key !== 'scheduledRuns' && key !== 'onBattery') {
+				return invalidConfigValue(
+					context,
+					[key],
+					'is not a keepAwake setting (scheduledRuns, onBattery)',
+				)
+			}
+			if (value === undefined) continue
+			if (typeof value !== 'boolean')
+				return invalidConfigValue(context, [key], 'must be true or false')
+			out[key] = value
+		}
+		return out
+	},
 	schedule: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 		for (const key of Object.keys(v)) {
@@ -3821,6 +4013,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	tools: undefined,
 	// A strategy is a property of a project's runs, declared where they are reviewed.
 	compaction: 'NAMZU_AUTO_COMPACT_WINDOW',
+	// Picked in a conversation and written to the person's own file.
+	autoCompactByModel: undefined,
 	memory: undefined,
 	// Deliberately not env-settable. A `NAMZU_TELEMETRY_SESSION_EXPORT=/tmp/x`
 	// in a shell profile would start exporting conversation content with
@@ -3830,6 +4024,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	// Terminal notifications are an interactive UI choice. An environment
 	// variable in a shell profile must not start producing them invisibly.
 	tui: undefined,
+	// Whether the machine is kept awake is its owner's to say, in a file.
+	keepAwake: undefined,
 	// How many unattended runs a machine starts is the machine owner's to say,
 	// in a file; never a variable a profile could carry invisibly.
 	schedule: undefined,
@@ -4183,7 +4379,11 @@ export const CONFIG_KEYS: readonly string[] = Object.keys(CONFIG_READERS)
 export const PLUGIN_RECORD_KEYS: readonly string[] = ['enabledPlugins', 'extraKnownMarketplaces']
 
 /** Every top-level key a settings file may carry: the settings, and the plugin records. */
-export const KNOWN_FILE_KEYS: readonly string[] = [...CONFIG_KEYS, ...PLUGIN_RECORD_KEYS]
+export const KNOWN_FILE_KEYS: readonly string[] = [
+	...CONFIG_KEYS,
+	...PLUGIN_RECORD_KEYS,
+	STORED_COMPUTER_MODELS_KEY,
+]
 
 /**
  * Run the loader's own reader for one top-level key. Throws `ConfigValueError`
@@ -4237,6 +4437,11 @@ function sanitize(
 		// result: the key/reader pairing is what `ConfigReaders` proves.
 		;(out as Record<string, unknown>)[key] = parsed
 	}
+	const stored = readStoredComputerModels(v[STORED_COMPUTER_MODELS_KEY], {
+		source,
+		path: [...prefix, STORED_COMPUTER_MODELS_KEY],
+	})
+	if (stored) out.computerUse = { ...out.computerUse, ...stored }
 	return out
 }
 
@@ -4358,6 +4563,11 @@ export interface DeclaredHooks {
 	}
 	/** Project or local files that set `disableHooks: true`, which is ignored there. Present only when there are some. */
 	readonly ignoredDisableHooks?: readonly ConfigSource[]
+	/**
+	 * Every hook and tool server the folder's own settings declare, with the person's answer for
+	 * each. Only an approved one is attached; `layers` still holds them all.
+	 */
+	readonly projectEntries?: readonly JudgedProjectEntry[]
 }
 
 let hookLayerSink: ((declared: DeclaredHooks) => void) | undefined
@@ -4383,6 +4593,7 @@ function withAssembledHooks(
 	managedCfg: MutableConfig,
 	managedPath: string,
 	pluginOnly = false,
+	projectEntries: readonly JudgedProjectEntry[] = [],
 ): { config: NamzuCliConfig; provenance: ConfigProvenance } {
 	const hookLayers: DeclaredHookLayer[] = []
 	let lastSource: ConfigSource | undefined
@@ -4419,8 +4630,17 @@ function withAssembledHooks(
 		layers: hookLayers,
 		switches,
 		...(ignoredDisableHooks.length > 0 ? { ignoredDisableHooks } : {}),
+		...(projectEntries.length > 0 ? { projectEntries } : {}),
 	})
-	const assembled = assembleHooks(hookLayers, switches)
+	const approved = new Set(
+		projectEntries.filter((entry) => entry.state === 'approved').map((entry) => entry.key),
+	)
+	const assembled = assembleHooks(
+		hookLayers.map((layer) =>
+			isProjectSource(layer.source) ? approvedHookLayer(layer, approved) : layer,
+		),
+		switches,
+	)
 	const { hooks: _replaced, ...rest } = merged.config
 	return {
 		config: assembled.hooks !== undefined ? { ...rest, hooks: assembled.hooks } : rest,
@@ -4429,6 +4649,92 @@ function withAssembledHooks(
 				? { ...merged.provenance, hooks: lastSource }
 				: merged.provenance,
 	}
+}
+
+/** A folder's layer with only the hooks the person approved. */
+function approvedHookLayer(
+	layer: DeclaredHookLayer,
+	approved: ReadonlySet<string>,
+): DeclaredHookLayer {
+	const hooks: Record<string, HookEntry[]> = {}
+	for (const [event, entries] of Object.entries(layer.hooks ?? {})) {
+		const kept = (entries ?? []).filter((entry) =>
+			approved.has(projectHookEntry('settings', '', event, entry).key),
+		)
+		if (kept.length > 0) hooks[event] = kept
+	}
+	return { ...layer, hooks: hooks as HooksConfig }
+}
+
+/** Every hook and tool server the layers declare. */
+function declaredEntries(
+	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
+): ProjectEntry[] {
+	const declared: ProjectEntry[] = []
+	for (const { config, path } of layers) {
+		for (const [event, entries] of Object.entries(config.hooks ?? {})) {
+			for (const entry of entries ?? [])
+				declared.push(projectHookEntry('settings', path, event, entry))
+		}
+		for (const [name, spec] of Object.entries(config.mcpServers ?? {}))
+			declared.push(projectServerEntry(path, name, spec))
+	}
+	return declared
+}
+
+/** One tool server declaration: its name and what it says, so one is never taken for another. */
+function serverDeclaration(entry: { readonly key: string; readonly fingerprint: string }): string {
+	return `${entry.key}\0${entry.fingerprint}`
+}
+
+/**
+ * Every hook and tool server the folder's layers declare, judged; `servers` are the approved
+ * declarations. `profiles` are those of every profile the folder's files declare, selected or not.
+ */
+function judgeFolderSettings(
+	namzuHome: string,
+	cwd: string,
+	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
+	profiles: readonly { readonly config: MutableConfig; readonly path: string }[],
+): { entries: readonly JudgedProjectEntry[]; servers: ReadonlySet<string> } {
+	const judged = judgeProjectEntries(
+		namzuHome,
+		cwd,
+		'settings',
+		declaredEntries(layers),
+		declaredEntries(profiles),
+	)
+	// A later declaration of a server's name replaces an earlier one, so once the later one is
+	// approved there is nothing to ask about the earlier one.
+	const last = new Map(
+		judged.filter((entry) => entry.kind === 'server').map((entry) => [entry.key, entry]),
+	)
+	const entries = judged.filter((entry) => {
+		const winner = entry.kind === 'server' ? last.get(entry.key) : undefined
+		return winner === undefined || winner === entry || winner.state !== 'approved'
+	})
+	return {
+		entries,
+		servers: new Set(
+			entries
+				.filter((entry) => entry.kind === 'server' && entry.state === 'approved')
+				.map(serverDeclaration),
+		),
+	}
+}
+
+/**
+ * Leave a folder layer with its approved tool servers only. A table that held servers and has
+ * none left says nothing, so the layers below it show through.
+ */
+function keepApprovedServers(config: MutableConfig, approved: ReadonlySet<string>): void {
+	const declared = Object.entries(config.mcpServers ?? {})
+	const kept = declared.filter(([name, spec]) =>
+		approved.has(serverDeclaration(projectServerEntry('', name, spec))),
+	)
+	if (kept.length === declared.length) return
+	if (kept.length === 0) delete config.mcpServers
+	else config.mcpServers = Object.fromEntries(kept) as McpServersConfig
 }
 
 /**
@@ -4463,8 +4769,11 @@ function mergeConfigs(
 ): {
 	config: NamzuCliConfig
 	provenance: ConfigProvenance
+	/** For each tool server's name, the layer whose entry is used. */
+	serverLayers: ReadonlyMap<string, ConfigLayer>
 } {
 	const out: MutableConfig = {}
+	const serverLayers = new Map<string, ConfigLayer>()
 	const provenance: { -readonly [K in keyof NamzuCliConfig]?: ConfigSource } = {}
 	const permissionTables: PermissionsConfig[] = []
 	const warn = (source: ConfigSource, key: string, message: string) => {
@@ -4535,6 +4844,14 @@ function mergeConfigs(
 					key,
 					`${key} in ${describeSource(layer.sourceFor(key))} is ignored: only your own config file or the managed file can set it.`,
 				)
+				continue
+			}
+			if (key === 'autoCompactByModel') {
+				// Read from the person's own file alone: the app and the terminal write it there.
+				const source = layer.sourceFor(key)
+				if (source.kind !== 'user-file') continue
+				out.autoCompactByModel = layer.config.autoCompactByModel
+				provenance[key] = source
 				continue
 			}
 			if (key === 'semanticSearch') {
@@ -4645,6 +4962,21 @@ function mergeConfigs(
 				}
 				out.worktrees = { ...out.worktrees, ...layer.config.worktrees }
 				provenance[key] = layer.sourceFor(key)
+				continue
+			}
+			if (key === 'mcpServers') {
+				// A file adds its servers by name, the later file winning, so a project never
+				// hides the person's own. A profile, a launch layer and the managed file state
+				// the whole list.
+				const source = layer.sourceFor(key)
+				const adds =
+					source.kind === 'user-file' ||
+					source.kind === 'project-file' ||
+					source.kind === 'local-file'
+				if (!adds) serverLayers.clear()
+				for (const name of Object.keys(layer.config.mcpServers ?? {})) serverLayers.set(name, layer)
+				out.mcpServers = { ...(adds ? out.mcpServers : {}), ...layer.config.mcpServers }
+				provenance[key] = source
 				continue
 			}
 			if (key === 'permissions' && layer.config.permissions) {
@@ -4823,7 +5155,7 @@ function mergeConfigs(
 			provenance[key] = layer.sourceFor(key)
 		}
 	}
-	return { config: out, provenance }
+	return { config: out, provenance, serverLayers }
 }
 
 // ---------------------------------------------------------------------------
@@ -5303,12 +5635,37 @@ const COMPUTER_USE_KEYS = new Set([
 	'offerLocalDecision',
 	'trail',
 	'model',
+	'fastModel',
+	'reasoningModel',
 	'suggestFastModel',
 ])
 const TRAIL_RANK = { off: 0, text: 1, pictures: 2 } as const
 const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
 /** Tightest last: a project file may only move toward `never`. */
 const FOREGROUND_RANK = { allow: 0, ask: 1, never: 2 } as const
+
+function readScreenModel(value: unknown, context: ConfigReaderContext, key: string): string {
+	const id = typeof value === 'string' ? value.trim() : ''
+	if (!/^[^\s/]+(?:\/[^\s/]+)*$/u.test(id) || ['decision', 'auto', 'same'].includes(id))
+		return invalidConfigValue(context, [key], 'must be a model ID or provider/model')
+	return id
+}
+
+/** The screen models a file keeps under `computerUseModels`, as the `computerUse` keys they are. */
+function readStoredComputerModels(
+	value: unknown,
+	context: ConfigReaderContext,
+): Pick<ComputerUseConfig, 'fastModel' | 'reasoningModel'> | undefined {
+	if (value === undefined || value === null) return undefined
+	if (!isConfigMapping(value)) return invalidConfigValue(context, [], 'must be a mapping')
+	rejectUnknownKeys(value, context, Object.values(STORED_COMPUTER_MODEL_NAMES))
+	const models: { fastModel?: string; reasoningModel?: string } = {}
+	for (const key of ['fastModel', 'reasoningModel'] as const) {
+		const name = STORED_COMPUTER_MODEL_NAMES[key]
+		if (value[name] !== undefined) models[key] = readScreenModel(value[name], context, name)
+	}
+	return models
+}
 
 function readComputerUseConfig(v: unknown, context: ConfigReaderContext): ComputerUseConfig {
 	if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
@@ -5317,7 +5674,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, smallScreenshots, trail, model, suggestFastModel, offerLocalDecision)',
+				`is not a computer use setting (${[...COMPUTER_USE_KEYS].join(', ')})`,
 			)
 		}
 	}
@@ -5331,7 +5688,11 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 	if (raw.suggestFastModel !== undefined && typeof raw.suggestFastModel !== 'boolean')
 		return invalidConfigValue(context, ['suggestFastModel'], 'must be true or false')
 	if (raw.model !== undefined && (typeof raw.model !== 'string' || raw.model.trim() === ''))
-		return invalidConfigValue(context, ['model'], 'must be auto, same, or a model (provider/model)')
+		return invalidConfigValue(context, ['model'], 'must be decision, auto, same, or a model ID')
+	const models: { fastModel?: string; reasoningModel?: string } = {}
+	for (const key of ['fastModel', 'reasoningModel'] as const) {
+		if (raw[key] !== undefined) models[key] = readScreenModel(raw[key], context, key)
+	}
 	if (raw.offerLocalDecision !== undefined && typeof raw.offerLocalDecision !== 'boolean')
 		return invalidConfigValue(context, ['offerLocalDecision'], 'must be true or false')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
@@ -5373,6 +5734,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			? { smallScreenshots: raw.smallScreenshots as boolean }
 			: {}),
 		...(raw.model !== undefined ? { model: (raw.model as string).trim() } : {}),
+		...models,
 		...(raw.suggestFastModel !== undefined
 			? { suggestFastModel: raw.suggestFastModel as boolean }
 			: {}),
@@ -5409,8 +5771,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  *   repository cannot hide the sign that Namzu is driving the screen.
  * - `offerLocalDecision`: the user's file and the managed file set it; a project file can only turn it off.
  * - `trail`: set like `browserWindows`; a project file can only keep less (`pictures` to `text` to `off`).
- * - `model`, `suggestFastModel`: the user's file and the managed file set them, the later one winning; a
- *   project file's value is dropped, since they choose where screen content goes.
+ * - Only user and managed settings choose the models and whether to suggest a faster one.
  */
 export function mergeComputerUseConfig(
 	below: ComputerUseConfig | undefined,
@@ -5427,10 +5788,11 @@ export function mergeComputerUseConfig(
 	const timings = layer.timings ?? below?.timings
 	const smallScreenshots = layer.smallScreenshots ?? below?.smallScreenshots
 	// Where screen content is sent is the person's choice: a project file cannot move it.
-	const model = isProjectSource(source) ? below?.model : (layer.model ?? below?.model)
-	const suggestFastModel = isProjectSource(source)
-		? below?.suggestFastModel
-		: (layer.suggestFastModel ?? below?.suggestFastModel)
+	const trusted = isProjectSource(source) ? undefined : layer
+	const model = trusted?.model ?? below?.model
+	const fastModel = trusted?.fastModel ?? below?.fastModel
+	const reasoningModel = trusted?.reasoningModel ?? below?.reasoningModel
+	const suggestFastModel = trusted?.suggestFastModel ?? below?.suggestFastModel
 	// A project file can only switch the offer off: a repository does not get to start a question.
 	const offerLocalDecision =
 		layer.offerLocalDecision === true && isProjectSource(source)
@@ -5475,6 +5837,8 @@ export function mergeComputerUseConfig(
 		...(screenSignal !== undefined ? { screenSignal } : {}),
 		...(smallScreenshots !== undefined ? { smallScreenshots } : {}),
 		...(model !== undefined ? { model } : {}),
+		...(fastModel !== undefined ? { fastModel } : {}),
+		...(reasoningModel !== undefined ? { reasoningModel } : {}),
 		...(suggestFastModel !== undefined ? { suggestFastModel } : {}),
 		...(offerLocalDecision !== undefined ? { offerLocalDecision } : {}),
 	}

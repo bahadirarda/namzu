@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 90000;
@@ -17,11 +17,11 @@ mkdirSync(SHOTS, { recursive: true });
 const SHEET = new URL("../src/viewer/__fixtures__/sheets/f3-styled.xlsx", import.meta.url).pathname;
 const SUGGESTION = "Tamam, dosyayı inceledim; KDV ekleyip yeniden hesaplayarak toplam satış, kâr ve zarar tablosunu güncelleyebilir misin?";
 
-// Accepts each command the scripted model asks to run, until the reply is done.
+// Allows each command the scripted model asks to run, until the reply is done.
 async function answerCommands(w, doneText = "The sheet is ready") {
 	const done = w.page.getByText(doneText).first();
 	for (let i = 0; i < 40 && !(await done.isVisible().catch(() => false)); i++) {
-		const accept = w.page.getByRole("button", { name: "Accept", exact: true });
+		const accept = w.page.getByRole("button", { name: "Allow once", exact: true });
 		if (await accept.isVisible().catch(() => false)) await accept.click({ timeout: 2000 }).catch(() => undefined);
 		else await w.page.waitForTimeout(500);
 	}
@@ -64,7 +64,7 @@ test("a chat's own files open in the Files pane and a follow-up can change them"
 			localStorage.setItem("namzu.appearance", value);
 			window.dispatchEvent(new StorageEvent("storage", { key: "namzu.appearance", newValue: value }));
 		}, theme);
-		await addExistingFolder(w, chats);
+		await addFolderFromSearch(w, chats);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: 60000 });
 		await send(w, "Make the sheet");
 		await answerCommands(w);
@@ -84,7 +84,7 @@ test("a chat's own files open in the Files pane and a follow-up can change them"
 		const refused = await w.page.getByText("Files are shown for a project folder.").count();
 		await send(w, "Change the sheet");
 		await answerCommands(w, "Changed the sheet's script.");
-		await expect(w.page.getByText("Changed the sheet's script.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Changed the sheet's script.", { exact: true })).toBeVisible({ timeout: T });
 		await shot("4-follow-up");
 		await w.page.getByRole("button", { name: /Ran \d+ commands?/ }).first().click().catch(() => undefined);
 		await w.page.waitForTimeout(600);

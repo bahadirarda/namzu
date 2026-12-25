@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DiskSessionLog, asSessionId, createUserMessage, generateMessageId, generateTurnId } from "@namzu/sdk";
-import { answerDialogs, createWorld, dialogsSeen, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { answerDialogs, closeNamzu, createWorld, dialogsSeen, dispose, expect, launch, openProject, openProjectHome, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_E2E_SHOTS, join(tmpdir(), "namzu-dead-ends"));
@@ -57,7 +57,13 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	assert.equal(await w.page.locator(".navigation-rail").count(), 0, "no rail while the sidebar is open");
 	// Added programs are listed in Plugins; there is no Extensions button (navigation-rail.tsx).
 	assert.equal(await nav.getByRole("button", { name: "Extensions" }).count(), 0, "Extensions is a list inside Plugins, not a button");
-	assert.equal(await nav.getByRole("button").count(), 1, "Settings only: Home is the New conversation row, Plugins is a row under Scheduled");
+	const names = () => nav.getByRole("button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
+	await expect(nav.getByRole("button", { name: "Computer Use", exact: true })).toBeVisible({ timeout: T });
+	assert.deepEqual(
+		(await names()).sort(),
+		["Computer Use", "Settings"],
+		"Settings and Computer Use only: Home is the New conversation row, Plugins is a row under Scheduled",
+	);
 	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true })).toBeVisible();
 	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "New conversation" }).first()).toBeVisible();
 	await shot(w, "foot");
@@ -70,11 +76,10 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 		assert.equal(await nav.getByRole("button", { name: gone }).count(), 0, `${gone} is not offered`);
 	// Scheduled is a page of its own now (Scheduled page, run now, pause, resume, delete), so the rail offers it.
 	// Everything the rail offers is a place that exists: search, Projects (the Projects page), Scheduled, Plugins and Settings.
-	const offered = await nav.getByRole("button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
 	assert.deepEqual(
-		offered.sort(),
-		["Plugins", "New conversation", "Projects", "Scheduled", "Search", "Settings"].sort(),
-		"the rail offers New conversation, search, Projects, Scheduled, Plugins and Settings only",
+		(await names()).sort(),
+		["Plugins", "New conversation", "Projects", "Scheduled", "Search", "Settings", "Computer Use"].sort(),
+		"the rail offers New conversation, search, Projects, Scheduled, Plugins, Computer Use and Settings only",
 	);
 	await shot(w, "rail");
 });
@@ -90,9 +95,9 @@ flow(
 		files: { "package.json": '{"name":"shop"}\n' },
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello first");
-		await expect(w.page.getByText("Hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello back.", { exact: true })).toBeVisible({ timeout: T });
 		await send(w, "look around the project");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		// Close only once the reply is parked at the model: the first message, the tool call and the
@@ -100,7 +105,7 @@ flow(
 		// turn, before the host has written anything to stop it with, is not the case under test.
 		await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(3);
 		await answerDialogs(w, 1);
-		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+		await closeNamzu(w);
 		// The next start reads what the old one left, so wait for the old one to be gone.
 		const old = w.app.process();
 		if (old.exitCode === null && old.signalCode === null) await once(old, "exit");
@@ -112,7 +117,7 @@ flow(
 		await expect(w.page.getByText("This sends a new message. The stopped reply cannot be resumed.")).toBeVisible();
 		await shot(w, "stopped-with-continue");
 		await carryOn.click();
-		await expect(w.page.getByText("Carrying on from the stop.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on from the stop.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText("Stopped because Namzu was closed.").count(), 0, "the old stop is settled");
 		assert.equal(await carryOn.count(), 0, "nothing left to press");
 		await shot(w, "continued");
@@ -129,15 +134,15 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello first");
-		await expect(w.page.getByText("Hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello back.", { exact: true })).toBeVisible({ timeout: T });
 		await send(w, "ask the model once");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		// The scripted model has the request and holds it: the turn is begun and nothing else has happened.
 		await expect.poll(() => w.model.requests.filter((r) => JSON.stringify(r).includes("ask the model once")).length, { timeout: T }).toBeGreaterThanOrEqual(1);
 		await answerDialogs(w, 1);
-		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+		await closeNamzu(w);
 		const old = w.app.process();
 		if (old.exitCode === null && old.signalCode === null) await once(old, "exit");
 		await relaunch(w);
@@ -146,7 +151,7 @@ flow(
 		const carryOn = w.page.getByRole("button", { name: "Ask Namzu to continue" });
 		await expect(carryOn).toBeVisible();
 		await carryOn.click();
-		await expect(w.page.getByText("Carrying on from the stop.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on from the stop.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal to carry on");
 		assert.equal(await w.page.getByText("Stopped because Namzu was closed.").count(), 0, "the old stop is settled");
 	},
@@ -177,27 +182,31 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello first");
-		await expect(w.page.getByText("Hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello back.", { exact: true })).toBeVisible({ timeout: T });
 		await send(w, "ask the model once");
 		await expect.poll(() => w.model.requests.filter((r) => JSON.stringify(r).includes("ask the model once")).length, { timeout: T }).toBeGreaterThanOrEqual(1);
 		// The host is killed, not asked to stop: it gives nothing back, and its writer lease stays
-		// unexpired in the journal. Every process of the app is ended by its own pid.
+		// unexpired in the journal. A lease whose process is gone reads as free at once. Every process of the
+		// app is ended by its own pid.
 		const app = w.app.process();
 		const [log] = journals(w);
 		assert.equal((await log.activeTurn())?.state, "running", "the lease is still held when the app is stopped");
-		for (const pid of [...descendantsOf(app.pid), app.pid]) {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {}
-		}
+		// All are frozen first, so that none sees another die and settles the reply before its own turn comes.
+		const pids = [app.pid, ...descendantsOf(app.pid)];
+		for (const signal of ["SIGSTOP", "SIGKILL"])
+			for (const pid of pids) {
+				try {
+					process.kill(pid, signal);
+				} catch {}
+			}
 		if (app.exitCode === null && app.signalCode === null) await once(app, "exit");
-		assert.equal((await log.activeTurn())?.state, "running", "nothing settled the turn: its lease has minutes left");
+		assert.equal((await log.activeTurn())?.state, "interrupted", "nothing settled the turn, and no process holds it any more");
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /hello first/ }).first().click();
 		await send(w, "carry on please");
-		await expect(w.page.getByText("Carrying on.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal");
 		assert.equal(await log.activeTurn().then((a) => a?.state), undefined, "nothing is left unsettled");
 	},
@@ -231,11 +240,11 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello first");
-		await expect(w.page.getByText("Hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello back.", { exact: true })).toBeVisible({ timeout: T });
 		await answerDialogs(w, 1);
-		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+		await closeNamzu(w);
 		const old = w.app.process();
 		if (old.exitCode === null && old.signalCode === null) await once(old, "exit");
 		// What a host leaves when it goes away right after writing a reply's start and the message:
@@ -267,14 +276,14 @@ flow(
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /hello first/ }).first().click();
 		await send(w, "carry on please");
-		await expect(w.page.getByText("Carrying on.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Carrying on.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal");
 		assert.equal(await log.activeTurn().then((a) => a?.state), undefined, "nothing is left unsettled");
 	},
 );
 
 flow(
-	"Settings lists the project's tool servers, shows the ones waiting for approval, and approves them",
+	"a connector's page shows the project's tool server, shows the ones waiting for approval, and approves them",
 	{
 		seed: (w) => {
 			writeFileSync(join(w.project, "tickets-mcp.mjs"), TICKETS);
@@ -288,29 +297,28 @@ flow(
 	async (w) => {
 		await openProject(w);
 		const open = async () => {
-			// The Plugins page lists the connectors; a connector's row opens the tool servers in Settings, Plugins
-			//.
+			// The Plugins page lists the connectors; a connector's row opens that connector's page.
 			await w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
 			await w.page.getByRole("button", { name: "Open tickets", exact: true }).click();
 		};
 		await open();
-		const list = w.page.getByRole("list", { name: "Tool server list" });
-		await expect(list.getByText("tickets")).toBeVisible({ timeout: T });
-		await expect(list.getByText("Waiting for your approval")).toBeVisible();
-		await expect(list.getByText(".mcp.json in this project")).toBeVisible();
-		assert.equal(await w.page.locator("#setting-mcpServers").getByText("Not set").count(), 0, "no false 'Not set'");
+		const detail = w.page.getByRole("region", { name: "tickets details", exact: true });
+		const status = detail.getByRole("region", { name: "tickets", exact: true });
+		await expect(status).toBeVisible({ timeout: T });
+		await expect(status.getByText("Waiting for your approval", { exact: true })).toBeVisible();
+		// Where it is defined is said under the connector's name.
+		await expect(detail.locator(".customize-detail-copy p")).toContainText(".mcp.json in this project");
+		assert.equal(await detail.getByText("Not set").count(), 0, "no false 'Not set'");
 		await shot(w, "servers-waiting");
-		await w.page.getByRole("button", { name: "Approve this server" }).click();
-		await expect(list.getByText("Not connected right now")).toBeVisible({ timeout: T });
-		assert.equal(await w.page.getByRole("button", { name: "Approve this server" }).count(), 0);
+		await detail.getByRole("button", { name: "Approve this connector", exact: true }).click();
+		await expect(status.getByText("Not connected right now", { exact: true })).toBeVisible({ timeout: T });
+		assert.equal(await detail.getByRole("button", { name: "Approve this connector" }).count(), 0);
 		await shot(w, "servers-approved");
-		await w.page.getByRole("button", { name: "Close settings" }).click();
-		// Closing Settings returns to the Plugins page it was opened from; the conversation is one click away.
 		await w.page.locator("aside.sidebar").getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(w, "say hi");
-		await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
 		await open();
-		await expect(w.page.getByRole("list", { name: "Tool server list" }).getByText("Connected")).toBeVisible({ timeout: T });
+		await expect(status.getByText("Connected", { exact: true })).toBeVisible({ timeout: T });
 		await shot(w, "servers-connected");
 	},
 );
@@ -324,12 +332,12 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "Please fix the total");
-		await expect(w.page.getByText("it ignored qty")).toBeVisible({ timeout: T });
-		await w.page.keyboard.press("Control+n");
+		await expect(w.page.getByText("I fixed total() in src/cart.js: it ignored qty, so three items at 2 gave 2.", { exact: true })).toBeVisible({ timeout: T });
+		await w.page.keyboard.press("ControlOrMeta+n");
 		await send(w, "Check the header wraps");
-		await expect(w.page.getByText("The header now wraps")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The header now wraps on narrow screens.", { exact: true })).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: "Search", exact: true }).click();
 		await w.page.keyboard.type("qty");
 		const hit = w.page.locator("[data-command-id^='conversation:']");

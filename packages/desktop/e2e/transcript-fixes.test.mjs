@@ -43,8 +43,8 @@ function flow(name, options, body) {
 }
 
 const card = (w) => w.page.getByRole('region', { name: 'Permission to act' })
-const accept = (w) => card(w).getByRole('button', { name: 'Accept', exact: true })
-const reject = (w) => card(w).getByRole('button', { name: 'Reject', exact: true })
+const accept = (w) => card(w).getByRole('button', { name: 'Allow once', exact: true })
+const reject = (w) => card(w).getByRole('button', { name: 'Deny', exact: true })
 
 /** No element's box runs past the window's right edge or is wider than the window. */
 async function noOverflow(w, selector) {
@@ -164,8 +164,9 @@ flow(
 	async (w) => {
 		await send(w, 'Please install it')
 		await expect(w.page.getByText('It was refused.').first()).toBeVisible({ timeout: T })
-		await w.page.locator('.activity-trigger').first().click()
-		const row = w.page.locator('.tool-blocked-line').first()
+		// The reply did one thing, so the refused command's row is its line: there is no line to open first.
+		await expect(w.page.locator('.activity-trigger')).toHaveCount(0)
+		const row = w.page.locator('.turn-activity-lone .tool-blocked-line')
 		await expect(row).toBeAttached({ timeout: T })
 		// The copy button sits in the row's own line, level with the row's text.
 		const copy = row.getByRole('button', { name: 'Copy command' })
@@ -205,8 +206,9 @@ flow(
 	async (w) => {
 		await send(w, 'Please remember the limit')
 		await expect(w.page.getByText('Noted.').first()).toBeVisible({ timeout: T })
-		await w.page.locator('.activity-trigger').first().click()
-		const note = w.page.locator('.tool-kind-memory').first()
+		// Looking for the tool is not an action of its own, so the note's row is the reply's line.
+		await expect(w.page.locator('.activity-trigger')).toHaveCount(0)
+		const note = w.page.locator('.turn-activity-lone .tool-kind-memory')
 		await expect(note).toContainText('Saved a note', { timeout: T })
 		await expect(note.getByRole('button', { name: 'Open' })).toBeVisible()
 		await expect(w.page.locator('.tool-kind-command')).toHaveCount(0)

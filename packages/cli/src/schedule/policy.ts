@@ -309,7 +309,13 @@ export function compileJobPolicy(
 		for (const [tool, permission] of Object.entries(denied))
 			for (const line of lineFor(tool, permission)) denyLines.push(`${line} (from ${layer.path})`)
 	}
-	const own = compilePermissions(set.rules)
+	// A relative path in the job's rules is read from the job's folder, whichever process compiles them.
+	const own = compilePermissions(
+		set.rules,
+		undefined,
+		options.folder ? { cwd: options.folder.canonical } : undefined,
+		set.exactPaths,
+	)
 	for (const d of own.diagnostics) diagnostics.push(`job: ${describeDiagnostic(d)}`)
 	const siteDenies = options.layers.flatMap((layer) =>
 		(layer.browserDenies ?? []).map((site) => ({ site, path: layer.path })),
@@ -340,6 +346,7 @@ export function compileJobPolicy(
 		`the scheduler’s commands (but ${READ_ONLY_VERBS.join(', ')}), and anything naming NAMZU_HOME or the browser’s profiles: deny`,
 		...denyLines,
 		...Object.entries(set.rules).flatMap(([tool, permission]) => lineFor(tool, permission)),
+		...(set.exactPaths ?? []).map((e) => `${e.calls.join(', ')} "${e.pattern}": allow`),
 		...(set.browser ? browserGrantLines(set.browser, siteDenies) : []),
 		`anything else: ${set.unmatched === 'park' ? 'wait for the operator' : set.unmatched === 'deny' ? 'deny' : 'run without asking'}`,
 	]

@@ -1,8 +1,12 @@
 import { expect, it } from 'vitest'
 import {
+	arriveWithBox,
+	boxMoveQueue,
+	boxToTakeAlong,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
+	startFolderTry,
 } from './project-draft-reuse.js'
 
 const base = {
@@ -118,4 +122,71 @@ it('leaves the hold to a newer navigation that took over', async () => {
 	draft.resolve('draft-1')
 	await landing
 	expect(events).toEqual(['hold:true'])
+})
+
+it.each([true, false])(
+	'hands on what was typed while the project connected, when what arrives is its chat: %s',
+	(isChat) => {
+		const events: string[] = []
+		arriveWithBox({
+			target: 'first',
+			from: 'project-box',
+			box: 'first',
+			carry: (from, to) => events.push(`carry:${from}:${to}`),
+			opened: () => {
+				if (isChat) events.push('opened')
+				return isChat
+			},
+			show: () => events.push('shown'),
+		})
+		// Owed before the conversation is shown: the box that takes it over is the one in front next.
+		expect(events).toEqual(['carry:project-box:first', isChat ? 'opened' : 'shown'])
+	},
+)
+
+it('keeps the box with an open form through a refused try, until the person goes elsewhere', () => {
+	const navigation = { current: 4 }
+	const box = { owner: 'no-project', generation: 4 }
+	expect(startFolderTry(box, navigation)).toEqual({ source: 'no-project', generation: 5 })
+	expect(startFolderTry(box, navigation)).toEqual({ source: 'no-project', generation: 6 })
+	navigation.current += 1
+	expect(startFolderTry(box, navigation)).toEqual({ source: undefined, generation: 8 })
+	expect(startFolderTry(box, navigation)).toEqual({ source: undefined, generation: 9 })
+	expect(startFolderTry(undefined, navigation)).toEqual({ source: undefined, generation: 10 })
+})
+
+it('leaves a box alone whose message is on its way when the chat opens', () => {
+	expect(boxToTakeAlong('project-box', new Set())).toBe('project-box')
+	expect(boxToTakeAlong('project-box', new Set(['other']))).toBe('project-box')
+	expect(boxToTakeAlong('project-box', new Set(['project-box']))).toBeUndefined()
+	expect(boxToTakeAlong(undefined, new Set())).toBeUndefined()
+})
+
+it('starts the second box move only when the first has finished', async () => {
+	const moves = boxMoveQueue()
+	const events: string[] = []
+	let finish = () => {}
+	const first = moves(
+		() =>
+			new Promise<void>((resolve) => {
+				events.push('first')
+				finish = resolve
+			}),
+	)
+	const second = moves(async () => {
+		events.push('second')
+	})
+	// The first of a quiet queue has started by now; the second waits for it.
+	expect(events).toEqual(['first'])
+	finish()
+	await Promise.all([first, second])
+	expect(events).toEqual(['first', 'second'])
+})
+
+it('goes on to the next box move after one that was refused', async () => {
+	const moves = boxMoveQueue()
+	const refused = moves(() => Promise.reject(new Error('refused')))
+	const next = moves(async () => {})
+	await expect(refused).rejects.toThrow('refused')
+	await expect(next).resolves.toBeUndefined()
 })

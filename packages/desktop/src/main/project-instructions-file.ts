@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { lstat, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -30,10 +31,34 @@ export async function readProjectInstructions(folder: string): Promise<ProjectIn
 
 /**
  * Replaces the file's text when it is still the version the person read. Over the limit is an
- * error, not a cut: the section cuts a paste before it gets here. An empty text leaves an empty
- * file (the file is never deleted from here).
+ * error, not a cut: the editor keeps the whole text and does not offer to save it. An empty text
+ * leaves an empty file (the file is never deleted from here).
  */
-export async function saveProjectInstructions(
+export function saveProjectInstructions(
+	folder: string,
+	text: string,
+	revision: string,
+): Promise<ProjectInstructionsOutcome> {
+	// One file at a time: two windows saving from the same revision would otherwise both read it
+	// before either wrote, and the first text would be gone without a word.
+	let key = join(folder, PROJECT_INSTRUCTIONS_FILE)
+	try {
+		key = join(realpathSync.native(folder), PROJECT_INSTRUCTIONS_FILE)
+	} catch {
+		// A folder that is gone fails in the save itself.
+	}
+	const save = (saving.get(key) ?? Promise.resolve())
+		.catch(() => undefined)
+		.then(() => replace(folder, text, revision))
+	saving.set(key, save)
+	const done = () => {
+		if (saving.get(key) === save) saving.delete(key)
+	}
+	void save.then(done, done)
+	return save
+}
+const saving = new Map<string, Promise<ProjectInstructionsOutcome>>()
+async function replace(
 	folder: string,
 	text: string,
 	revision: string,

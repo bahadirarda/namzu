@@ -187,6 +187,26 @@ export function removeNote(
 }
 
 /**
+ * Put back notes a run took and did nothing with, so the next one reads them: ahead of what was left
+ * since, under their own ids. Past the shelf's limit the newest of them give way.
+ */
+export function restoreNotes(
+	paths: SchedulePaths,
+	jobId: string,
+	taken: readonly ScheduleNote[],
+): void {
+	const once = taken.filter((note) => !note.sticky)
+	if (once.length === 0) return
+	locked(paths, jobId, () => {
+		const current = readNotes(paths, jobId)
+		const back = once
+			.filter((note) => !current.some((n) => n.id === note.id))
+			.slice(0, Math.max(0, MAX_NOTES - current.length))
+		if (back.length > 0) write(paths, jobId, [...back, ...current])
+	})
+}
+
+/**
  * What a run that starts now reads: every waiting note. The ones that are not
  * sticky are consumed in the same locked step, so two runs never read the
  * same note.

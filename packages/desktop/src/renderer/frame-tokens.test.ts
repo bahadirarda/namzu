@@ -126,11 +126,9 @@ describe('the frame tokens', () => {
 				`${name} is defined once`,
 			).toHaveLength(1)
 		}
-		// The one override: a pane narrower than 560 closes the column's side space to the narrow token.
+		// The column's own rule narrows its sides in a narrow pane; nothing overrides the token.
 		const overrides = all.filter((d) => d.prop === '--frame-column-side' && d.file !== 'theme.css')
-		expect(overrides.map((d) => [d.file, d.value])).toEqual([
-			['style.css', 'var(--frame-column-side-narrow)'],
-		])
+		expect(overrides).toEqual([])
 		// Every frame token the file defines is pinned here, and every one is read by some rule.
 		const defined = rootTokens.map((d) => d.prop).filter((n) => n.startsWith('--frame-'))
 		expect(defined.sort()).toEqual([...Object.keys(expected), ...DERIVED].sort())
@@ -200,7 +198,7 @@ describe('the frame tokens', () => {
 })
 
 /** Frame tokens that are computed from the pinned ones. */
-const DERIVED = ['--frame-label-start', '--frame-foot-start', '--frame-dock-rest']
+const DERIVED = ['--frame-label-start', '--frame-foot-start']
 
 /** [file, selector, property, the token the value must read]. */
 const READS: ReadonlyArray<readonly [string, string, string, string]> = [
@@ -229,12 +227,6 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 		'.sidebar-project-list .sidebar-conversation-button, .sidebar-recent-list .sidebar-conversation-button',
 		'border-radius',
 		'--frame-row-radius',
-	],
-	[
-		'sidebar-navigation.css',
-		'.sidebar-navigation .sidebar-add-project-row, .sidebar-project-navigation .sidebar-add-project-row',
-		'height',
-		'--frame-row-height',
 	],
 	// The space between rows: every list of rows is a column with the frame's row space.
 	['sidebar-navigation.css', '.sidebar-project-navigation', 'gap', '--frame-row-space'],
@@ -373,10 +365,11 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 		'height',
 		'--frame-below-height',
 	],
-	['composer.css', '.composer-home', 'padding-inline', '--frame-column-side'],
-	['composer.css', '.composer-home', '--home-growth', '--frame-dock-rest'],
-	['composer.css', '.composer-home', 'margin-bottom', '--home-growth'],
-	['composer.css', '.composer-home-block', 'top', '--home-growth'],
+	// The new conversation screen: the words above the box, and how they give way as it grows.
+	['home-screen.css', '.home-above', '--home-offset', '--frame-header-height'],
+	['home-screen.css', '.home-above', '--home-target', '--frame-input-height'],
+	['home-screen.css', '.home-above', '--home-gap', '--start-heading-gap'],
+	['home-screen.css', '.home-above', 'flex', '--home-target'],
 ]
 
 describe('the rules that place the frame', () => {

@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
 	ActionDelivery,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	UiActFailureCode,
 	UiActResult,
 	UiElement,
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -19,7 +22,23 @@ import type {
 import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
 import { cgWindowId } from '../a11y/macos.js'
-import type { MacA11yHost, MacControlAction, MacNode, MacTree } from '../a11y/macos.js'
+import type {
+	MacA11yHost,
+	MacControlAction,
+	MacFrontTaken,
+	MacNode,
+	MacTree,
+	MacTypingStop,
+} from '../a11y/macos.js'
+import {
+	PERSON_CUT_TEXT,
+	PERSON_USED_TEXT,
+	TARGET_CHANGED_TEXT,
+	TARGET_CUT_TEXT,
+	TYPING_CUT_TEXT,
+	TYPING_STOPPED_TEXT,
+} from '../presence/notice.js'
+import { currentCallSignal } from '../util/call-scope.js'
 import { decodePngSize } from './png.js'
 
 /** A window with more shown controls than this is returned as an outline. */
@@ -32,8 +51,14 @@ const OUTLINE_PER_PARENT = 20
 const OUTLINE_PAGE = 60
 /** The most nodes one read asks the helper for. */
 const READ_MAX_NODES = 3_000
-const READ_MAX_DEPTH = 24
+// Native and Chromium chat composers can sit 33 levels deep in small trees.
+// Keep the total node limit and read deadline independent of depth.
+const READ_MAX_DEPTH = 40
 const READ_TIMEOUT_MS = 8_000
+// A valid write near picture expiry may still be publishing its AX value.
+const DRAFT_READBACK_MS = 1_000
+// A slow tree read or a pause for review must not leave a pointer over a stale field.
+const FIELD_HINT_MS = 1_000
 /** Refs the model holds; the oldest are forgotten past this. */
 const MAX_REFS = 6_000
 
@@ -64,10 +89,116 @@ interface CaptureFrame {
 	readonly window: WindowInfo
 	readonly width: number
 	readonly height: number
+	readonly desktopScale: number
+	readonly pointPressRevision?: number
+	readonly pointPressToken?: string
+	readonly modifiersClear: boolean
+	/** Named without a picture. Only the live point it was named for may use it. */
+	readonly bound?: true
+}
+
+/** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
+export interface MacPointer {
+	readonly kind: 'move' | 'click' | 'drag' | 'scroll' | 'control'
+	readonly x: number
+	readonly y: number
+}
+
+export type MacPointerPreview = (
+	point: { x: number; y: number },
+	foregroundTyping?: boolean,
+) => Promise<boolean>
+
+/** A move previews a target. Press feedback is reserved for actual delivery. */
+export function reportPointer(
+	listener: ((point: MacPointer) => void) | undefined,
+	kind: MacPointer['kind'],
+	{ x, y }: { readonly x: number; readonly y: number },
+): void {
+	if (!listener || currentCallSignal()?.aborted || !Number.isFinite(x) || !Number.isFinite(y))
+		return
+	try {
+		void Promise.resolve(listener({ kind, x, y })).catch(() => undefined)
+	} catch {
+		// A display failure must never change an input's outcome.
+	}
+}
+
+export interface LiveVisualTarget {
+	readonly windowId: string
+	readonly pid: number
+	/** Dimensions of the SDK tool image, which may be smaller than the captured PNG. */
+	readonly imageWidth: number
+	readonly imageHeight: number
+	/** Global backing pixels, in the same coordinate system as window bounds. */
+	readonly x: number
+	readonly y: number
+	readonly label: string
+	readonly expiresAt: number
+	/** Set only by the trusted host, for a single bound click under Full Access. It needs no picture. */
+	readonly pointMode?: true
+	/** The approval is newer than the picture, so a name at the point has to fit `label`. */
+	readonly named?: true
+	/** Host-only evidence that the visual press was refused before dispatch. */
+	readonly onRefused?: (cause?: string) => void
+	/** `sent` means that the click went out and its effect was not looked at. */
+	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown' | 'sent') => void
+	/** Called once, right before a `pointMode` click is sent. False means it may no longer go out. */
+	readonly claim?: () => boolean
+}
+
+type VisualRefusalCause = 'frame' | 'owner' | 'input' | 'surface' | 'label' | 'patch' | 'event'
+
+/** Helper codes that prove a visual press was refused before any input. */
+const VISUAL_REFUSALS: ReadonlyMap<string, VisualRefusalCause> = new Map([
+	['visual_frame', 'frame'],
+	['visual_owner', 'owner'],
+	['visual_input', 'input'],
+	['visual_surface', 'surface'],
+	['visual_label', 'label'],
+	['visual_patch', 'patch'],
+	['visual_event', 'event'],
+])
+
+/** Other answers the helper gives only before it sends anything. */
+const PRE_DISPATCH_CODES: ReadonlySet<string> = new Set([
+	'unknown_command',
+	'bad_request',
+	'pointer_target_unverified',
+	'window_gone',
+	'accessibility_denied',
+])
+
+const UNCERTAIN_PRESS: WindowInputResult = {
+	delivery: 'delivered_unverified',
+	retrySafety: 'unsafe',
+	detail: 'Pointer delivery is uncertain. Check the result before any further action.',
+}
+
+/** A single panel request. Coordinates are global backing pixels, like window bounds. */
+export interface LiveDraftTarget {
+	/** Required for a draft formatted using a local insertion point. */
+	readonly stamp?: string
+	readonly windowId: string
+	readonly pid: number
+	readonly x: number
+	readonly y: number
+	readonly expiresAt: number
+	readonly app: string
+	readonly text: string
+	/** One-use host grant. Only the final socket guard may claim a draft. */
+	readonly claimDraftWrite?: () => boolean
+	readonly onPosted?: (verified: boolean) => void
 }
 
 export interface MacAxSurfaceOptions {
 	readonly host: MacA11yHost
+	/** Panel window pointer actions must verify the visible point's process before delivery. */
+	readonly verifyPointerOwner?: boolean
+	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
+	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
+	readonly onPointer?: (point: MacPointer) => void
+	readonly previewPointer?: MacPointerPreview
 	/** Captured pixels per point of the main display; the adapter binds its own after construction. */
 	readonly scale: () => Promise<number>
 	/** A key combination as a virtual key code and modifier names; throws on one it cannot press. */
@@ -75,9 +206,18 @@ export interface MacAxSurfaceOptions {
 	/**
 	 * Asks whether the person is working in that window: a sentence when the
 	 * action must wait (nothing was sent), undefined when it may go. Absent,
-	 * actions go at once.
+	 * actions go at once. `requested` marks a click the person asked for at this point.
 	 */
-	readonly quiet?: (windowId: string, app: string) => Promise<string | undefined>
+	readonly quiet?: (
+		windowId: string,
+		app: string,
+		requested?: true,
+		takesFront?: true,
+	) => Promise<string | undefined>
+	/** True where the person's own input holds input up: moving the mouse then puts none of it off. */
+	readonly personHolds?: boolean
+	/** The person's actions as of the last look, where text must stop once they act again. */
+	readonly personRevision?: () => number | undefined
 	/** For tests. */
 	readonly now?: () => number
 	/** Waits between looks at a panel that is still listing a folder; for tests. */
@@ -91,6 +231,7 @@ function windowInfo(w: A11yWindow): WindowInfo {
 		id: String(cgWindowId(w.windowId)),
 		title: w.title,
 		app: w.processName,
+		...(w.bundleName ? { bundleName: w.bundleName } : {}),
 		pid: w.processId,
 		bounds: w.bounds,
 		focused: w.focused,
@@ -102,12 +243,242 @@ function failure(code: UiActFailureCode, detail: string): UiActResult {
 	return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', code, detail }
 }
 
-function statesOf(node: MacNode): string[] {
+function contains(b: Rect, x: number, y: number): boolean {
+	return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+}
+
+function sameForegroundWindow(expected: WindowInfo, current: WindowInfo): boolean {
+	const a = expected.bounds
+	const b = current.bounds
+	return (
+		expected.focused &&
+		!expected.minimized &&
+		current.focused &&
+		!current.minimized &&
+		current.id === expected.id &&
+		current.pid === expected.pid &&
+		current.app === expected.app &&
+		current.title === expected.title &&
+		a.x === b.x &&
+		a.y === b.y &&
+		a.width === b.width &&
+		a.height === b.height
+	)
+}
+
+function focusedField(frame: CaptureFrame, tree: MacTree): MacNode | undefined {
+	const { window, desktopScale } = frame
+	if (
+		tree.truncated ||
+		tree.windowId !== window.id ||
+		tree.pid !== window.pid ||
+		tree.app !== window.app ||
+		tree.title !== window.title ||
+		!Number.isFinite(desktopScale) ||
+		desktopScale <= 0
+	)
+		return
+	const fields = tree.nodes.filter((n) => n.focused && TEXT_INPUT_ROLES.has(n.role))
+	const field = fields[0]
+	if (fields.length !== 1 || !field?.enabled || field.offscreen || secureField(field)) return
+	const b = field.bounds
+	const x = b.x + b.width / 2
+	const y = b.y + b.height / 2
+	if (!(b.width > 0 && b.height > 0 && contains(window.bounds, x, y))) return
+	return field
+}
+
+function fieldCenter(frame: CaptureFrame, { bounds: b }: MacNode) {
+	return {
+		x: (b.x + b.width / 2) / frame.desktopScale,
+		y: (b.y + b.height / 2) / frame.desktopScale,
+	}
+}
+
+/** Text the helper could not send, all of it or the rest of it, in its own words. */
+function unsentText(error: unknown): WindowInputResult | undefined {
+	if (!(error instanceof A11yError)) return
+	if (error.code === 'input_not_sent')
+		return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
+	if (error.code === 'input_partial')
+		return {
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail: error.message,
+			interrupted: true,
+		}
+	return
+}
+
+/** Text that did not all go out, in the words of its cause. */
+function typingCut({ stopped, cause, typed, total }: MacTypingStop): WindowInputResult {
+	const [before, partway] = {
+		person: [PERSON_USED_TEXT, PERSON_CUT_TEXT],
+		target: [TARGET_CHANGED_TEXT, TARGET_CUT_TEXT],
+		stop: [TYPING_STOPPED_TEXT, TYPING_CUT_TEXT],
+	}[cause]
+	if (stopped === 'before')
+		return { delivery: 'not_delivered', retrySafety: 'safe', detail: before }
+	const count = total === undefined ? '' : ` ${typed} of ${total} characters went out.`
+	return {
+		delivery: 'delivered_unverified',
+		retrySafety: 'unsafe',
+		detail: `${partway}${count}`,
+		interrupted: true,
+	}
+}
+
+/** A key or a wheel step that the person's own input kept from going out. */
+function personCut(): WindowInputResult {
+	return { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
+}
+
+function typingRefusal(): WindowInputResult {
+	return {
+		delivery: 'not_delivered',
+		retrySafety: 'safe',
+		detail:
+			'The focused text field or request changed or could not be verified. Nothing was typed.',
+	}
+}
+
+function validDraft(frame: CaptureFrame, draft: LiveDraftTarget, text: string) {
+	const { window } = frame
+	const remaining = draft.expiresAt - Date.now()
+	if (
+		!Number.isSafeInteger(draft.expiresAt) ||
+		remaining <= 0 ||
+		remaining > 5000 ||
+		draft.windowId !== window.id ||
+		(draft.stamp !== undefined &&
+			(typeof draft.stamp !== 'string' || !/^[0-9a-f]{64}$/u.test(draft.stamp))) ||
+		!draft.app ||
+		draft.app !== window.app ||
+		!Number.isSafeInteger(draft.pid) ||
+		draft.pid <= 0 ||
+		draft.pid !== window.pid ||
+		!Number.isFinite(draft.x) ||
+		!Number.isFinite(draft.y) ||
+		!contains(window.bounds, draft.x, draft.y) ||
+		typeof text !== 'string' ||
+		!text.trim() ||
+		text !== draft.text ||
+		text.length > 240 ||
+		/[\p{C}\p{Default_Ignorable_Code_Point}]|[^\S ]/u.test(text)
+	)
+		return false
+	// The existing helper posts chunks of 16 UTF-16 units. Never split a surrogate pair.
+	for (let i = 15; i < text.length; i += 16) {
+		if (text.charCodeAt(i) >= 0xd800 && text.charCodeAt(i) <= 0xdbff) return false
+	}
+	return true
+}
+
+/** An AX focus flag alone can also identify a read-only terminal or custom canvas. */
+function editableAt(tree: MacTree, field: MacNode, draft: LiveDraftTarget): boolean {
+	const { runtimeId, processStart, role } = field.fingerprint
+	if (
+		!runtimeId ||
+		!Number.isFinite(processStart) ||
+		processStart <= 0 ||
+		role !== field.role ||
+		!['AXTextArea', 'AXTextField', 'AXSearchField'].includes(role) ||
+		!field.actions.includes('value') ||
+		field.value === undefined ||
+		field.value.length >= 2000 ||
+		tree.selectedText ||
+		field.selected ||
+		!contains(field.bounds, draft.x, draft.y) ||
+		tree.nodes.some(
+			(other) =>
+				other !== field &&
+				(other.fingerprint.runtimeId === runtimeId ||
+					(!other.offscreen &&
+						contains(other.bounds, draft.x, draft.y) &&
+						(TEXT_INPUT_ROLES.has(other.role) || other.actions.includes('invoke')))),
+		)
+	)
+		return false
+	let node: MacNode | undefined = field
+	while (node) {
+		if (
+			tree.nodes[node.index] !== node ||
+			!node.enabled ||
+			secureField(node) ||
+			/password|passcode|passwort|parola|şifre|sifre/iu.test(
+				[node.role, node.name, node.className].join(' '),
+			)
+		)
+			return false
+		if (node.parent === -1) return node.index === 0
+		if (node.parent >= node.index) return false
+		node = tree.nodes[node.parent]
+	}
+	return false
+}
+
+function sameInput(a: MacNode, b: MacNode) {
+	return (
+		isDeepStrictEqual(a.fingerprint, b.fingerprint) &&
+		a.name === b.name &&
+		a.role === b.role &&
+		a.className === b.className &&
+		isDeepStrictEqual(a.bounds, b.bounds)
+	)
+}
+
+/** Only an exact insertion counts. Finding the requested text somewhere isn't sufficient. */
+function inserted(before: string | undefined, after: string | undefined, text: string) {
+	if (before === undefined || after === undefined || after.length !== before.length + text.length)
+		return false
+	for (let i = after.indexOf(text); i >= 0; i = after.indexOf(text, i + 1)) {
+		if (after.slice(0, i) + after.slice(i + text.length) === before) return true
+	}
+	return false
+}
+
+/** Older helpers return a depth-first tree. Overlapping candidates are safe
+ * only when all of them lie on one ancestor chain. Never choose by area. */
+function pressableAt(nodes: readonly MacNode[], x: number, y: number): MacNode | undefined {
+	const matches = nodes.filter(
+		(n) =>
+			!n.offscreen &&
+			contains(n.bounds, x, y) &&
+			(n.actions.some((action) => action !== 'scroll') ||
+				TEXT_INPUT_ROLES.has(n.role) ||
+				/^AX(Button|Link|CheckBox|RadioButton|Tab|MenuItem|PopUpButton)$/u.test(n.role)),
+	)
+	const hit = matches.at(-1)
+	if (!hit?.actions.includes('invoke') || !hit.fingerprint.runtimeId) return
+	// The old helper indexes controls by runtime ID. A duplicate anywhere in
+	// the tree could redirect the press to the last registered control.
+	if (nodes.some((n) => n !== hit && n.fingerprint.runtimeId === hit.fingerprint.runtimeId)) return
+	let remaining = matches.length
+	let node: MacNode | undefined = hit
+	while (node) {
+		if (nodes[node.index] !== node || !node.enabled) return
+		if (node.offscreen && !TRANSPARENT_ROLES.has(node.role)) return
+		if (node === matches[remaining - 1]) remaining--
+		if (node.parent === -1) return remaining === 0 && node.index === 0 ? hit : undefined
+		if (node.parent >= node.index) return
+		node = nodes[node.parent]
+	}
+	return undefined
+}
+
+/** macOS usually exposes a secure field as AXTextField with an AXSubrole. */
+function secureField(node: MacNode): boolean {
+	return node.role === 'AXSecureTextField' || node.className === 'AXSecureTextField'
+}
+
+function statesOf(node: MacNode, live: boolean): string[] {
 	const states: string[] = []
+	if (secureField(node)) states.push('secure')
 	if (!node.enabled) states.push('disabled')
 	if (node.focused) states.push('focused')
 	if (node.selected) states.push('selected')
 	if (node.toggle === 'on') states.push('checked')
+	else if (live && node.toggle === 'off') states.push('unchecked')
 	else if (node.toggle === 'mixed') states.push('mixed')
 	if (node.expand === 'expanded' || node.expand === 'collapsed') states.push(node.expand)
 	return states
@@ -117,7 +488,7 @@ function actionsOf(node: MacNode): UiElementAction[] {
 	const out: UiElementAction[] = []
 	for (const a of node.actions) {
 		if (a === 'invoke') out.push('invoke')
-		else if (a === 'value') out.push('set_value')
+		else if (a === 'value' && !secureField(node)) out.push('set_value')
 		else if (a === 'toggle') out.push('toggle')
 		else if (a === 'selectionItem') out.push('select')
 		else if (a === 'expandCollapse') out.push('expand', 'collapse')
@@ -142,6 +513,10 @@ function refFor(windowId: string, node: MacNode): string {
 export class MacAxSurface {
 	private readonly refs = new Map<string, RefEntry>()
 	private readonly frames = new Map<string, CaptureFrame>()
+	private readonly consumedDrafts = new WeakSet<LiveDraftTarget | CaptureFrame>()
+	private checkingInput = false
+	/** One-use geometry from the keyboard safety check. Never retain field text or use this to target input. */
+	private fieldHint?: { captureId: string; x: number; y: number; expires: number }
 	/** The application of each window seen, for the words said when a press waits for the person. */
 	private readonly apps = new Map<string, string>()
 	private readonly marks = new Map<string, A11ySeq>()
@@ -170,13 +545,37 @@ export class MacAxSurface {
 		return this.options.host
 	}
 
+	private async previewPoint(
+		{ x, y }: { x: number; y: number },
+		foregroundTyping = false,
+	): Promise<boolean> {
+		const signal = currentCallSignal()
+		if (signal?.aborted || !Number.isFinite(x) || !Number.isFinite(y)) return false
+		const preview = this.options.previewPointer
+		if (!preview) {
+			reportPointer(this.options.onPointer, 'move', { x, y })
+			return !signal?.aborted
+		}
+		try {
+			return (await preview({ x, y }, foregroundTyping)) === true && !signal?.aborted
+		} catch {
+			return false
+		}
+	}
+
 	async listWindows(): Promise<readonly WindowInfo[]> {
 		const windows = (await this.host.listWindows({ includeOwned: true })).map(windowInfo)
 		for (const w of windows) this.apps.set(w.id, w.app)
 		return windows
 	}
 
+	/** Every window on screen, whatever its layer. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.host.listScreenAreas()
+	}
+
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {
+		this.fieldHint = undefined
 		const result = await this.host.focus(String(cgWindowId(id)))
 		return {
 			ok: result.ok,
@@ -199,11 +598,88 @@ export class MacAxSurface {
 
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		const window = await this.windowById(id)
-		const shot = await this.host.captureWindow(window.id)
-		const size = decodePngSize(shot.data) ?? { width: shot.width, height: shot.height }
+		const shot = this.options.verifyPointerOwner
+			? await this.host.captureWindow(window.id, currentCallSignal(), this.pointPressMode())
+			: await this.host.captureWindow(window.id)
+		return this.publishCapture(window, shot, await this.scaleOf())
+	}
+
+	/** Window pixels map one to one, so the live point needs no conversion through a picture. */
+	async bindWindow(id: string): Promise<WindowBinding> {
+		const window = await this.windowById(id)
+		const desktopScale = await this.scaleOf()
 		const captureId = `mac-${window.id}-${++this.captureCounter}`
-		this.frames.set(window.id, { captureId, window, width: size.width, height: size.height })
+		const { width, height } = window.bounds
+		this.frames.set(window.id, {
+			captureId,
+			window,
+			desktopScale,
+			modifiersClear: false,
+			bound: true,
+			width,
+			height,
+		})
+		return { desktopScale, width, height, window, captureId }
+	}
+
+	async isFocusedWindow(expected: WindowInfo): Promise<boolean> {
+		const current = await this.windowById(expected.id)
+		const a = expected.bounds
+		const b = current.bounds
+		return (
+			current.focused &&
+			!current.minimized &&
+			current.pid === expected.pid &&
+			current.title === expected.title &&
+			a.x === b.x &&
+			a.y === b.y &&
+			a.width === b.width &&
+			a.height === b.height &&
+			(await this.host.focus(expected.id, undefined, true)).ok
+		)
+	}
+
+	async sampleFocusedWindow(
+		window: WindowInfo,
+	): Promise<(() => WindowScreenshotResult) | undefined> {
+		if (!(await this.isFocusedWindow(window)) || currentCallSignal()?.aborted) return undefined
+		const shot = this.options.verifyPointerOwner
+			? await this.host.sampleFocusedWindow(
+					window.id,
+					window.pid,
+					window.title,
+					this.pointPressMode(),
+				)
+			: await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
+		if (!shot) return
+		const scale = await this.scaleOf()
+		return () => this.publishCapture(window, shot, scale)
+	}
+
+	private publishCapture(
+		window: WindowInfo,
+		shot: Awaited<ReturnType<MacA11yHost['captureWindow']>>,
+		desktopScale: number,
+	): WindowScreenshotResult {
+		const size = decodePngSize(shot.data) ?? {
+			width: shot.width,
+			height: shot.height,
+		}
+		const captureId = `mac-${window.id}-${++this.captureCounter}`
+		this.frames.set(window.id, {
+			captureId,
+			window,
+			desktopScale,
+			pointPressRevision: shot.pointPressRevision,
+			pointPressToken: shot.pointPressToken,
+			modifiersClear: shot.modifiers?.length === 0,
+			width: size.width,
+			height: size.height,
+		})
 		return {
+			desktopScale,
+			...(shot.capturedAtMs !== undefined ? { capturedAtMs: shot.capturedAtMs } : {}),
+			...(shot.modifiers !== undefined ? { modifiers: shot.modifiers } : {}),
 			data: shot.data,
 			mimeType: 'image/png',
 			width: size.width,
@@ -213,6 +689,20 @@ export class MacAxSurface {
 			captureCoverage:
 				shot.via === 'screencapturekit' ? 'window only' : 'window only (screencapture)',
 		}
+	}
+
+	/** How a capture counts the person's input until the press planned on it. */
+	private pointPressMode(): true | 'actions' {
+		return this.options.personHolds ? 'actions' : true
+	}
+
+	private actionsOnly(): { actionsOnly?: 1 } {
+		return this.pointPressMode() === 'actions' ? { actionsOnly: 1 } : {}
+	}
+
+	private plannedActions(): { actionRevision?: number } {
+		const revision = this.options.personRevision?.()
+		return revision === undefined ? {} : { actionRevision: revision }
 	}
 
 	/** Global screen points for a pixel of the capture. */
@@ -228,23 +718,687 @@ export class MacAxSurface {
 		return { x: (b.x + x * ratioX) / scale, y: (b.y + y * ratioY) / scale }
 	}
 
+	/** Consume the frame before yielding to the overlay. A new capture or a
+	 * different window under the cursor invalidates a pending preview. */
+	private async previewPress(
+		frame: CaptureFrame,
+		point: { x: number; y: number },
+		onCause?: (cause: VisualRefusalCause) => void,
+		direct = false,
+	): Promise<boolean> {
+		const { window, desktopScale } = frame
+		if (this.frames.get(window.id) !== frame) {
+			onCause?.('frame')
+			return false
+		}
+		this.frames.delete(window.id)
+		const capture = this.captureCounter
+		if (!(await this.previewPoint(point))) return false
+		if (!this.options.previewPointer) return true
+		// For a live point the helper reads the window itself, right before it posts.
+		const covers =
+			direct ||
+			// A failed window listing is not evidence of another owner.
+			(await this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale).catch(
+				() => undefined,
+			))
+		if (covers !== true) {
+			if (covers === false) onCause?.('owner')
+			return false
+		}
+		if (capture !== this.captureCounter) {
+			onCause?.('frame')
+			return false
+		}
+		return !currentCallSignal()?.aborted
+	}
+
+	private refusal(visual?: LiveVisualTarget) {
+		const signal = currentCallSignal()
+		const onRefused = visual?.onRefused
+		return (detail: string, cause?: VisualRefusalCause): WindowInputResult => {
+			if (onRefused && !signal?.aborted) {
+				try {
+					void Promise.resolve(cause ? onRefused(cause) : onRefused()).catch(() => undefined)
+				} catch {
+					/* Observation reporting cannot change delivery. */
+				}
+			}
+			return { delivery: 'not_delivered', retrySafety: 'safe', detail }
+		}
+	}
+
+	/**
+	 * One click at the point a live session chose. The helper reads the window and the control
+	 * right before it posts, so nothing here captures, compares or waits for an effect.
+	 */
+	private async pressLivePoint(
+		frame: CaptureFrame,
+		visual: LiveVisualTarget,
+	): Promise<WindowInputResult> {
+		const { window: target, desktopScale: scale } = frame
+		const signal = currentCallSignal()
+		const refuse = this.refusal(visual)
+		const changed = 'The target changed or is covered. Check the window again.'
+		const now = Date.now()
+		if (
+			this.frames.get(target.id) !== frame ||
+			visual.windowId !== target.id ||
+			!target.pid ||
+			visual.pid !== target.pid ||
+			!Number.isFinite(scale) ||
+			scale <= 0 ||
+			!Number.isFinite(visual.x) ||
+			!Number.isFinite(visual.y) ||
+			!contains(target.bounds, visual.x, visual.y) ||
+			!Number.isSafeInteger(visual.expiresAt) ||
+			visual.expiresAt <= now ||
+			visual.expiresAt > now + 5000 ||
+			typeof visual.label !== 'string' ||
+			!visual.label.trim() ||
+			visual.label.length > 160 ||
+			/[\p{C}\p{Zl}\p{Zp}]/u.test(visual.label)
+		)
+			return refuse(changed)
+		const point = { x: visual.x / scale, y: visual.y / scale }
+		const proposal = { ...visual }
+		let cause: VisualRefusalCause | undefined
+		const previewed = await this.previewPress(
+			frame,
+			point,
+			(value) => {
+				cause = value
+			},
+			true,
+		)
+		if (!previewed) return refuse(changed, cause)
+		try {
+			if (
+				proposal.expiresAt <= Date.now() ||
+				!isDeepStrictEqual(this.options.liveVisualTarget?.(), proposal) ||
+				// From here on the click may be on its way, so the picture's age no longer ends the turn.
+				proposal.claim?.() === false
+			)
+				return refuse(changed, 'frame')
+		} catch {
+			return refuse(changed)
+		}
+		const { pid } = target
+		const press = () =>
+			this.host.pressPoint(
+				{
+					windowId: target.id,
+					pid,
+					app: target.app,
+					bounds: target.bounds,
+					scale,
+					...point,
+					label: proposal.label,
+					expiresAt: proposal.expiresAt,
+					...(proposal.named === true ? { named: true as const } : {}),
+				},
+				signal,
+			)
+		try {
+			// A refusal for the person's own input is not sent again: it was aimed on an older picture.
+			await press()
+		} catch (error) {
+			if (signal?.aborted) throw error
+			// The helper can only answer with these before it posts. A malformed reply or a lost
+			// connection leaves delivery uncertain.
+			const refusal = error instanceof A11yError ? VISUAL_REFUSALS.get(error.code) : undefined
+			if (error instanceof A11yError && (refusal || PRE_DISPATCH_CODES.has(error.code)))
+				return refuse(error.message, refusal)
+			return UNCERTAIN_PRESS
+		}
+		try {
+			proposal.onPosted?.('sent')
+		} catch {
+			/* Observation reporting cannot change delivery. */
+		}
+		reportPointer(this.options.onPointer, 'control', point)
+		return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+	}
+
+	/**
+	 * A single left click in older helpers posts a system-wide mouse move.
+	 * Resolve the requested pixel to one pressable control in the same window
+	 * instead. Never fall through to a global click or retry a press.
+	 */
+	private async virtualPress(
+		frame: CaptureFrame,
+		x: number,
+		y: number,
+		visual?: LiveVisualTarget,
+	): Promise<WindowInputResult> {
+		const target = frame.window
+		const signal = currentCallSignal()
+		const refuse = this.refusal(visual)
+		const changed = 'The target changed or is covered. Check the foreground window again.'
+		if (
+			!target.focused ||
+			target.minimized ||
+			!target.pid ||
+			!contains({ x: 0, y: 0, width: frame.width, height: frame.height }, x, y)
+		)
+			return refuse(changed)
+		const b = target.bounds
+		const px = b.x + (x * b.width) / frame.width
+		const py = b.y + (y * b.height) / frame.height
+		const revision = frame.pointPressRevision
+		if (visual) {
+			// Replay both center-based projections: backing -> tool image -> PNG.
+			// A downscaled tool pixel can cover two adjacent backing pixels.
+			const matchesAxis = (
+				position: number,
+				origin: number,
+				size: number,
+				image: number,
+				png: number,
+				pixel: number,
+			) => {
+				if (
+					![position, origin, size].every(Number.isFinite) ||
+					size <= 0 ||
+					!Number.isSafeInteger(image) ||
+					image < 1 ||
+					image > 16384 ||
+					!Number.isSafeInteger(png) ||
+					png < 1 ||
+					!Number.isSafeInteger(pixel) ||
+					pixel < 0 ||
+					pixel >= png
+				)
+					return false
+				const offset = position - origin
+				if (offset < 0 || offset >= size) return false
+				const projected = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
+				const mapped = Math.min(size - 1, Math.floor(((projected + 0.5) * size) / image))
+				const expected = Math.min(png - 1, Math.floor(((projected + 0.5) * png) / image))
+				return pixel === expected && Math.abs(offset - mapped) <= 1
+			}
+			const scale = frame.desktopScale
+			const now = Date.now()
+			if (
+				revision === undefined ||
+				!Number.isSafeInteger(revision) ||
+				revision < 0 ||
+				!frame.pointPressToken ||
+				!Number.isFinite(scale) ||
+				scale <= 0 ||
+				this.frames.get(target.id) !== frame ||
+				visual.windowId !== target.id ||
+				visual.pid !== target.pid ||
+				!Number.isFinite(visual.x) ||
+				!Number.isFinite(visual.y) ||
+				!matchesAxis(visual.x, b.x, b.width, visual.imageWidth, frame.width, x) ||
+				!matchesAxis(visual.y, b.y, b.height, visual.imageHeight, frame.height, y) ||
+				!Number.isSafeInteger(visual.expiresAt) ||
+				visual.expiresAt <= now ||
+				visual.expiresAt > now + 5000 ||
+				typeof visual.label !== 'string' ||
+				!visual.label.trim() ||
+				visual.label.length > 160 ||
+				/[\p{C}\p{Zl}\p{Zp}]/u.test(visual.label)
+			)
+				return refuse(changed)
+			const point = { x: visual.x / scale, y: visual.y / scale }
+			signal?.throwIfAborted()
+			const proposal = { ...visual }
+			let cause: VisualRefusalCause | undefined
+			const previewed = await this.previewPress(frame, point, (value) => {
+				cause = value
+			})
+			if (!previewed) return refuse(changed, cause)
+			if (this.options.previewPointer) {
+				try {
+					if (
+						proposal.expiresAt <= Date.now() ||
+						!isDeepStrictEqual(this.options.liveVisualTarget?.(), proposal)
+					)
+						return refuse(changed, 'frame')
+				} catch {
+					return refuse(changed)
+				}
+			}
+			let observation: 'changed' | 'unchanged' | 'unknown'
+			try {
+				observation = await this.host.pressVisualPoint(
+					{
+						windowId: target.id,
+						pid: target.pid,
+						app: target.app,
+						title: target.title,
+						bounds: b,
+						scale,
+						revision,
+						...this.actionsOnly(),
+						token: frame.pointPressToken,
+						...point,
+						label: proposal.label,
+						expiresAt: proposal.expiresAt,
+					},
+					signal,
+				)
+			} catch (error) {
+				if (signal?.aborted) throw error
+				// pressVisualPointReply can only throw these before posting to the PID.
+				// A malformed reply or a lost connection leaves delivery uncertain.
+				const refusal = error instanceof A11yError ? VISUAL_REFUSALS.get(error.code) : undefined
+				if (error instanceof A11yError && refusal) return refuse(error.message, refusal)
+				if (error instanceof A11yError && PRE_DISPATCH_CODES.has(error.code))
+					return refuse(error.message)
+				return UNCERTAIN_PRESS
+			}
+			signal?.throwIfAborted()
+			try {
+				proposal.onPosted?.(observation)
+			} catch {
+				/* Observation reporting cannot change delivery. */
+			}
+			reportPointer(this.options.onPointer, 'control', point)
+			return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		}
+		if (revision !== undefined) {
+			const scale = frame.desktopScale
+			if (!Number.isFinite(scale) || scale <= 0 || this.frames.get(target.id) !== frame)
+				return refuse(changed)
+			const point = { x: px / scale, y: py / scale }
+			signal?.throwIfAborted()
+			if (!(await this.previewPress(frame, point))) return refuse(changed)
+			try {
+				await this.host.pressAtPoint(
+					{
+						windowId: target.id,
+						pid: target.pid,
+						app: target.app,
+						title: target.title,
+						bounds: b,
+						scale,
+						revision,
+						...this.actionsOnly(),
+						...point,
+					},
+					signal,
+				)
+			} catch (error) {
+				if (error instanceof A11yError && PRE_DISPATCH_CODES.has(error.code))
+					return refuse(error.message)
+				return UNCERTAIN_PRESS
+			}
+			reportPointer(this.options.onPointer, 'control', point)
+			return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		}
+		const tree = await this.host.readTree(
+			{
+				windowId: target.id,
+				maxNodes: READ_MAX_NODES,
+				maxDepth: READ_MAX_DEPTH,
+				allowChromium: true,
+			},
+			signal,
+		)
+		if (
+			tree.truncated ||
+			tree.pid !== target.pid ||
+			tree.title !== target.title ||
+			tree.windowId !== target.id ||
+			tree.app !== target.app
+		)
+			return refuse(changed)
+		const hit = pressableAt(tree.nodes, px, py)
+		if (!hit)
+			return refuse('No unique pressable control at this point. The virtual pointer did not click.')
+		if (this.frames.get(target.id) !== frame) return refuse(changed)
+		signal?.throwIfAborted()
+		const result = await this.actOnControl(
+			this.remember(target.id, hit, false),
+			'invoke',
+			undefined,
+			false,
+			{ frame, px, py },
+		)
+		return {
+			delivery: result.delivery ?? 'delivered_unverified',
+			retrySafety: result.retrySafety ?? 'unsafe',
+			...(result.detail ? { detail: result.detail } : {}),
+			...(result.readBack ? { readBack: result.readBack } : {}),
+		}
+	}
+
+	/** The window in the picture is still open where it was, whatever is in front of it now. */
+	private async stillCoversPoint(
+		frame: CaptureFrame,
+		px: number,
+		py: number,
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		const windows = await this.host.listWindows({ includeOwned: true }, signal)
+		const top = windows
+			.filter((w) => !w.minimized && contains(w.bounds, px, py))
+			.sort((a, b) => a.z - b.z)[0]
+		const target = frame.window
+		const b = target.bounds
+		return (
+			!!top?.focused &&
+			String(cgWindowId(top.windowId)) === target.id &&
+			top.processId === target.pid &&
+			top.processName === target.app &&
+			top.title === target.title &&
+			top.bounds.x === b.x &&
+			top.bounds.y === b.y &&
+			top.bounds.width === b.width &&
+			top.bounds.height === b.height
+		)
+	}
+
+	private async clickWindow(
+		request: Parameters<MacA11yHost['click']>[0],
+	): Promise<WindowInputResult | undefined> {
+		if (!this.options.verifyPointerOwner) {
+			await this.host.click(request)
+			return undefined
+		}
+		try {
+			await this.host.click({ ...request, verifyPointOwner: true })
+		} catch (error) {
+			if (!(error instanceof A11yError)) throw error
+			if (
+				error.code === 'pointer_target_obscured' ||
+				error.code === 'pointer_target_unverified' ||
+				error.code === 'unknown_command'
+			) {
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail:
+						error.code === 'unknown_command'
+							? 'The macOS helper cannot verify the pointer target for foreground window input.'
+							: error.message,
+				}
+			}
+			throw error
+		}
+		return undefined
+	}
+
+	/** A preview yields to the panel. Require a second observation of the same
+	 * field, and check the live request again at the socket write. No activation,
+	 * alternate delivery or retry is allowed on this path. */
+	private async typeAtField(
+		frame: CaptureFrame,
+		text: string,
+		target?: LiveDraftTarget,
+	): Promise<WindowInputResult> {
+		const { window, pointPressRevision: revision, desktopScale } = frame
+		const signal = currentCallSignal()
+		const draft = target && { ...target }
+		if (
+			!window.focused ||
+			window.minimized ||
+			!frame.modifiersClear ||
+			revision === undefined ||
+			(draft && !validDraft(frame, draft, text))
+		)
+			return typingRefusal()
+		const dispatch = {
+			signal,
+			expiresAt: draft?.expiresAt ?? Number.POSITIVE_INFINITY,
+			deadline: draft
+				? performance.now() + (draft.expiresAt - Date.now())
+				: Number.POSITIVE_INFINITY,
+		}
+		const current = (scope = dispatch) =>
+			!scope.signal?.aborted &&
+			this.frames.get(window.id) === frame &&
+			this.options.liveDraftTarget?.() === target &&
+			(!draft ||
+				(isDeepStrictEqual(draft, target) &&
+					Date.now() < scope.expiresAt &&
+					performance.now() < scope.deadline))
+		const readField = async (scope = dispatch): Promise<MacNode | undefined> => {
+			if (!current(scope)) return
+			const tree = await this.host.readTree(
+				{
+					windowId: window.id,
+					maxNodes: READ_MAX_NODES,
+					maxDepth: READ_MAX_DEPTH,
+					allowChromium: true,
+					timeoutMs: READ_TIMEOUT_MS,
+				},
+				scope.signal,
+			)
+			const field = focusedField(frame, tree)
+			if (!field || (draft && !editableAt(tree, field, draft)) || !current(scope)) return
+			const b = field.bounds
+			const x = draft?.x ?? b.x + b.width / 2
+			const y = draft?.y ?? b.y + b.height / 2
+			if (
+				!(await this.stillCoversPoint(frame, x, y, scope.signal)) ||
+				!(await this.host.focus(window.id, scope.signal, true)).ok
+			)
+				return
+			const presence = await this.host.presence(scope.signal)
+			if (
+				(this.options.personHolds ? presence.actionRevision : presence.inputRevision) !==
+					revision ||
+				presence.front?.pid !== window.pid ||
+				String(presence.front?.windowId) !== window.id ||
+				!current(scope)
+			)
+				return
+			return field
+		}
+		let posted = false
+		let cut: MacTypingStop | undefined
+		let readback: typeof dispatch | undefined
+		let verified = false
+		try {
+			const held = await this.options.quiet?.(window.id, window.app)
+			if (held) return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
+			this.marks.set(window.id, await this.host.seq(window.id, signal).catch(() => 0))
+			const before = await readField()
+			if (!before) return typingRefusal()
+			const point = draft
+				? { x: draft.x / desktopScale, y: draft.y / desktopScale }
+				: fieldCenter(frame, before)
+			if (!(await this.previewPoint(point, true))) return typingRefusal()
+			const refreshed = await readField()
+			if (!refreshed || !sameInput(before, refreshed) || before.value !== refreshed.value)
+				return typingRefusal()
+			if (draft?.stamp !== undefined) {
+				const boundary = await this.host.draftBoundary(draft, signal)
+				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
+			}
+			const typed = { windowId: window.id, text, ...this.plannedActions() }
+			cut = await this.host.typeText(typed, undefined, () => {
+				if (posted || !current()) return false
+				if (draft) {
+					if (draft.claimDraftWrite !== undefined && draft.claimDraftWrite() !== true) return false
+					// Start the observation budget at the socket write. A late helper
+					// reply cannot restart it or authorize another input.
+					const timeout = AbortSignal.timeout(DRAFT_READBACK_MS)
+					readback = {
+						signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+						expiresAt: Date.now() + DRAFT_READBACK_MS,
+						deadline: performance.now() + DRAFT_READBACK_MS,
+					}
+					if (!current()) return false
+				}
+				posted = true
+				return true
+			})
+			if (draft && readback) {
+				// Most fields publish the new value immediately. Re-read only an
+				// unchanged field. A different edit or a lost target ends verification.
+				const wait =
+					this.options.wait ??
+					((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+				for (const delay of [0, 32, 64, 100]) {
+					if (delay) await wait(delay)
+					const after = await readField(readback)
+					if (!after || !sameInput(before, after)) break
+					if (after.value === before.value) continue
+					verified =
+						draft.stamp !== undefined
+							? before.value !== undefined && after.value === before.value + text
+							: inserted(before.value, after.value, text)
+					break
+				}
+			}
+		} catch (error) {
+			if (signal?.aborted) throw error
+			if (!posted) return typingRefusal()
+			// The helper says which of the text could not go out.
+			const unsent = unsentText(error)
+			if (unsent) return unsent
+			// A lost socket reply can still mean the text was inserted.
+		}
+		// How far it got is said even when the call was stopped meanwhile.
+		if (cut) return typingCut(cut)
+		signal?.throwIfAborted()
+		try {
+			draft?.onPosted?.(verified)
+		} catch {
+			// The UI cannot change the outcome.
+		}
+		return {
+			delivery: verified ? 'delivered_verified' : 'delivered_unverified',
+			retrySafety: 'unsafe',
+		}
+	}
+
+	/** One click at the point the person just named. The helper refuses it after a key, a button or a scroll. */
+	private requestedPoint(action: WindowInputAction): LiveVisualTarget | undefined {
+		if (action.type !== 'mouse_click' || !this.options.verifyPointerOwner) return
+		try {
+			const target = this.options.liveVisualTarget?.()
+			return target?.pointMode === true ? target : undefined
+		} catch {
+			return
+		}
+	}
+
 	async executeWindow(
 		captureId: string,
 		action: WindowInputAction,
 	): Promise<WindowInputResult | undefined> {
+		// Input that had to take the front gives it back once it is out, however it ended.
+		const front: { taken?: MacFrontTaken } = {}
+		try {
+			return await this.deliverToWindow(captureId, action, front)
+		} finally {
+			if (front.taken) await this.host.restoreFront(front.taken).catch(() => undefined)
+		}
+	}
+
+	private async deliverToWindow(
+		captureId: string,
+		action: WindowInputAction,
+		front: { taken?: MacFrontTaken },
+	): Promise<WindowInputResult | undefined> {
+		const hint = this.fieldHint
+		this.fieldHint = undefined
 		const frame = [...this.frames.values()].find((f) => f.captureId === captureId)
 		if (!frame || this.frames.get(frame.window.id)?.captureId !== captureId)
 			throw new Error('that capture is out of date; capture the window again before acting on it')
-		const current = await this.windowById(frame.window.id)
+		const requested = this.requestedPoint(action)
+		if (frame.bound && !requested)
+			return {
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+				detail: 'This window was named for one live click and has no picture. Capture it first.',
+			}
+		if (
+			this.options.verifyPointerOwner &&
+			(this.options.liveDraftTarget || this.options.previewPointer)
+		) {
+			// Claim before the first await. A preview or a callback may re-enter this
+			// surface or revoke the turn; neither may downgrade a draft to plain input.
+			if (this.checkingInput || this.consumedDrafts.has(frame)) return typingRefusal()
+			this.checkingInput = true
+			try {
+				let target: LiveDraftTarget | undefined
+				try {
+					target = this.options.liveDraftTarget?.()
+				} catch {
+					this.consumedDrafts.add(frame)
+					return typingRefusal()
+				}
+				if (target !== undefined) {
+					this.consumedDrafts.add(frame)
+					if (!target || typeof target !== 'object' || this.consumedDrafts.has(target))
+						return typingRefusal()
+					this.consumedDrafts.add(target)
+					if (action.type !== 'type_text' || action.delivery_mode !== 'foreground')
+						return typingRefusal()
+				}
+				if (
+					(target || this.options.previewPointer) &&
+					action.type === 'type_text' &&
+					action.delivery_mode === 'foreground'
+				)
+					return await this.typeAtField(frame, action.text, target)
+			} finally {
+				this.checkingInput = false
+			}
+		}
+		/** Nothing was sent yet, so the person hears why instead of an uncertain result. */
+		const reportRefusal = (cause: VisualRefusalCause) => {
+			try {
+				if (!currentCallSignal()?.aborted) requested?.onRefused?.(cause)
+			} catch {
+				/* Observation reporting cannot change delivery. */
+			}
+		}
+		const current = await this.windowById(frame.window.id).catch((error: unknown) => {
+			reportRefusal('owner')
+			throw error
+		})
 		const a = frame.window.bounds
 		const b = current.bounds
-		if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)
+		if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) {
+			reportRefusal('owner')
 			throw new Error('the window moved or changed size since the capture; capture it again')
+		}
 		const windowId = frame.window.id
-		const held = await this.options.quiet?.(windowId, frame.window.app)
+		// Input that will take the front waits until the person is still anywhere, not only in this app.
+		const takesFront =
+			(action.type === 'type_text' || action.type === 'key') &&
+			action.delivery_mode === 'foreground' &&
+			!frame.window.focused &&
+			!current.focused
+		const held = await (takesFront
+			? this.options.quiet?.(windowId, frame.window.app, undefined, true)
+			: requested
+				? this.options.quiet?.(windowId, frame.window.app, true)
+				: this.options.quiet?.(windowId, frame.window.app))
+		if (held) reportRefusal('input')
 		if (held)
 			return { delivery: 'not_delivered' as ActionDelivery, retrySafety: 'safe', detail: held }
 		this.marks.set(windowId, await this.host.seq(windowId).catch(() => 0))
+		if (
+			(action.type === 'type_text' || action.type === 'key') &&
+			action.delivery_mode === 'foreground'
+		) {
+			if (frame.window.focused && !current.focused)
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: 'The target lost focus. Check the active window before continuing.',
+				}
+			const signal = currentCallSignal()
+			signal?.throwIfAborted()
+			const focus = await this.host.focus(windowId, signal, current.focused === true)
+			front.taken = focus.took
+			signal?.throwIfAborted()
+			if (!focus.ok || focus.focusedId !== windowId)
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: 'macOS did not confirm focus on the requested window.',
+				}
+		}
 		const unverified = (detail?: string): WindowInputResult => ({
 			delivery: 'delivered_unverified' as ActionDelivery,
 			retrySafety: 'unsafe',
@@ -252,41 +1406,130 @@ export class MacAxSurface {
 		})
 		switch (action.type) {
 			case 'mouse_click': {
+				if (this.options.verifyPointerOwner) {
+					let visual: LiveVisualTarget | undefined
+					try {
+						visual = this.options.liveVisualTarget?.()
+					} catch {
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'The visual target could not be verified.',
+						}
+					}
+					if (
+						visual &&
+						(action.button === 'right' || action.button === 'middle' || (action.count ?? 1) !== 1)
+					)
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'The visual target requires one left click.',
+						}
+					if (action.button === 'middle' || ![1, 2, 3].includes(action.count ?? 1))
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'Unsupported virtual click.',
+						}
+					if (action.button !== 'right' && (action.count ?? 1) === 1) {
+						if (
+							current.minimized ||
+							current.pid !== frame.window.pid ||
+							current.app !== frame.window.app ||
+							(!requested && (!current.focused || current.title !== frame.window.title))
+						) {
+							reportRefusal('owner')
+							return {
+								delivery: 'not_delivered',
+								retrySafety: 'safe',
+								detail: 'The focused window changed. Check the target before continuing.',
+							}
+						}
+						return requested
+							? this.pressLivePoint(frame, requested)
+							: this.virtualPress(frame, action.at.x, action.at.y, visual)
+					}
+				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				await this.host.click({
+				if (
+					this.options.verifyPointerOwner &&
+					this.options.previewPointer &&
+					(!sameForegroundWindow(frame.window, current) || !(await this.previewPress(frame, at)))
+				)
+					return {
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'The foreground click target could not be confirmed.',
+					}
+				const refused = await this.clickWindow({
 					windowId,
 					...at,
 					...(action.button === 'right' ? { button: 'right' as const } : {}),
 					...(action.count ? { count: action.count } : {}),
 				})
+				if (refused) return refused
+				reportPointer(this.options.onPointer, 'click', at)
 				return unverified()
 			}
 			case 'mouse_drag': {
 				const from = await this.pointOf(frame, action.from.x, action.from.y)
 				const to = await this.pointOf(frame, action.to.x, action.to.y)
-				await this.host.click({ windowId, ...from, to })
+				const refused = await this.clickWindow({ windowId, ...from, to })
+				if (refused) return refused
+				reportPointer(this.options.onPointer, 'drag', to)
 				return unverified()
 			}
 			case 'scroll': {
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				await this.host.scroll({
+				const stopped = await this.host.scroll({
 					windowId,
 					direction: action.direction,
 					amount: action.amount,
 					at,
+					...this.plannedActions(),
 				})
+				if (stopped) return personCut()
+				reportPointer(this.options.onPointer, 'scroll', at)
 				return unverified()
 			}
 			case 'type_text': {
-				if (action.delivery_mode === 'foreground') await this.host.focus(windowId)
-				await this.host.typeText({ windowId, text: action.text })
+				let cut: MacTypingStop | undefined
+				try {
+					cut = await this.host.typeText({ windowId, text: action.text, ...this.plannedActions() })
+				} catch (error) {
+					const unsent = unsentText(error)
+					if (unsent) return unsent
+					throw error
+				}
+				if (cut) return typingCut(cut)
+				// The arrow marks the focused field, not the caret or a click. Delivery remains unverified.
+				if (
+					action.delivery_mode === 'foreground' &&
+					action.text.length > 0 &&
+					hint?.captureId === captureId &&
+					performance.now() <= hint.expires &&
+					this.frames.get(windowId) === frame &&
+					sameForegroundWindow(frame.window, current)
+				)
+					reportPointer(this.options.onPointer, 'move', hint)
 				return unverified()
 			}
 			case 'key': {
-				if (action.delivery_mode === 'foreground') await this.host.focus(windowId)
 				const key = this.options.keyEvent(action.keys)
-				await this.host.pressKey({ windowId, code: key.code, flags: key.flags })
-				return unverified()
+				try {
+					const stopped = await this.host.pressKey({
+						windowId,
+						code: key.code,
+						flags: key.flags,
+						...this.plannedActions(),
+					})
+					return stopped ? personCut() : unverified()
+				} catch (error) {
+					const unsent = unsentText(error)
+					if (unsent) return unsent
+					throw error
+				}
 			}
 		}
 	}
@@ -322,7 +1565,39 @@ export class MacAxSurface {
 		amount: number,
 	): Promise<void> {
 		const scale = await this.scaleOf()
-		await this.host.scroll({ direction, amount, at: { x: at.x / scale, y: at.y / scale } })
+		const point = { x: at.x / scale, y: at.y / scale }
+		await this.host.scroll({ direction, amount, at: point })
+		reportPointer(this.options.onPointer, 'scroll', point)
+	}
+
+	/** Text for whatever has the keyboard: the same helper command as for a window, without one. */
+	async typeDisplay(text: string): Promise<WindowInputResult> {
+		try {
+			const cut = await this.host.typeText({ text })
+			return cut ? typingCut(cut) : { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		} catch (error) {
+			const unsent = unsentText(error)
+			if (unsent) return unsent
+			throw error
+		}
+	}
+
+	/** A key for whatever has the keyboard, or a shortcut of macOS or of another app. */
+	async keyDisplay(
+		key: ({ readonly code: number } | { readonly character: string }) & {
+			readonly flags: readonly string[]
+		},
+	): Promise<WindowInputResult> {
+		try {
+			const stopped = await this.host.pressKey(key)
+			return stopped ? personCut() : { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		} catch (error) {
+			if (error instanceof A11yError && error.code === 'key_unavailable')
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
+			const unsent = unsentText(error)
+			if (unsent) return unsent
+			throw error
+		}
 	}
 
 	// --- accessibility tree -------------------------------------------------
@@ -350,6 +1625,7 @@ export class MacAxSurface {
 		requested?: string | number,
 		options: UiSnapshotOptions = {},
 	): Promise<UiSnapshot> {
+		this.fieldHint = undefined
 		let windowId = requested === undefined ? undefined : String(cgWindowId(requested))
 		let rootEntry: RefEntry | undefined
 		if (options.root !== undefined) {
@@ -365,6 +1641,8 @@ export class MacAxSurface {
 			windowId = rootEntry.windowId
 		}
 		const window = await this.pickWindow(windowId)
+		const frame = this.frames.get(window.id)
+		const started = performance.now()
 		const tree = await this.host.readTree({
 			windowId: window.id,
 			maxNodes: READ_MAX_NODES,
@@ -403,17 +1681,43 @@ export class MacAxSurface {
 		}
 		root = this.bindRefs(window.id, root, built.nodes)
 		this.apps.set(window.id, tree.app || window.app)
+		if (
+			this.options.verifyPointerOwner &&
+			this.options.onPointer &&
+			frame &&
+			!rootEntry &&
+			!query &&
+			!roles.size &&
+			!currentCallSignal()?.aborted &&
+			sameForegroundWindow(frame.window, window)
+		) {
+			const field = focusedField(frame, tree)
+			if (field)
+				this.fieldHint = {
+					captureId: frame.captureId,
+					...fieldCenter(frame, field),
+					expires: started + FIELD_HINT_MS,
+				}
+		}
+		// The helper reports selection separately from the tree. If the field's
+		// focus flag was absent, don't expose a selection from a possible secret.
+		const secureSelection =
+			tree.selectedText &&
+			tree.nodes.some(secureField) &&
+			(tree.nodes.some((node) => node.focused && secureField(node)) ||
+				!tree.nodes.some((node) => node.focused && TEXT_INPUT_ROLES.has(node.role)))
 		return {
 			windowId: window.id,
 			...(window.title ? { title: tree.title || window.title } : {}),
 			app: tree.app || window.app,
+			...(tree.bundleName ? { bundleName: tree.bundleName } : {}),
 			root,
 			...(tree.truncated ? { truncated: true } : {}),
 			...(regions ? { outline: true } : {}),
 			total: tree.total,
 			...(rootEntry ? { region: true } : {}),
 			...(next !== undefined ? { next } : {}),
-			...(tree.selectedText ? { selectedText: tree.selectedText } : {}),
+			...(tree.selectedText && !secureSelection ? { selectedText: tree.selectedText } : {}),
 		}
 	}
 
@@ -427,10 +1731,12 @@ export class MacAxSurface {
 		}
 		const nodes = new Map<UiElement, MacNode>()
 		const make = (node: MacNode): UiElement[] => {
-			const kids = (byIndex.get(node.index) ?? []).flatMap(make)
-			const hidden = kids.length === 0 && (node.childCount ?? 0) > 0 ? (node.childCount ?? 0) : 0
+			const secure = secureField(node)
+			// Some controls repeat the value as a static text child.
+			const kids = secure ? [] : (byIndex.get(node.index) ?? []).flatMap(make)
+			const hidden = !secure && kids.length === 0 ? (node.childCount ?? 0) : 0
 			const actions = actionsOf(node)
-			const name = node.name ?? ''
+			const name = secure && node.name === node.value ? '' : (node.name ?? '')
 			if (
 				TRANSPARENT_ROLES.has(node.role) &&
 				name === '' &&
@@ -440,7 +1746,7 @@ export class MacAxSurface {
 				node.index !== 0
 			)
 				return kids
-			const states = statesOf(node)
+			const states = statesOf(node, this.options.verifyPointerOwner === true)
 			const r = node.bounds
 			const bounds: Rect | undefined =
 				r.width > 0 && r.height > 0 && !node.offscreen
@@ -450,7 +1756,7 @@ export class MacAxSurface {
 				ref: '',
 				role: node.role,
 				name,
-				...(node.value !== undefined ? { value: node.value } : {}),
+				...(!secure && node.value !== undefined ? { value: node.value } : {}),
 				...(node.automationId ? { automationId: node.automationId } : {}),
 				...(bounds ? { bounds } : {}),
 				...(states.length > 0 ? { states } : {}),
@@ -485,7 +1791,54 @@ export class MacAxSurface {
 		return walk(root)
 	}
 
+	invokeVisible(ref: string): Promise<UiActResult> {
+		return this.actOnControl(ref, 'invoke', undefined, true)
+	}
+
 	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
+		return this.actOnControl(ref, action, value, false)
+	}
+
+	private async controlStillCurrent(
+		win: WindowInfo,
+		node: MacNode,
+		visibleOnly: boolean,
+	): Promise<boolean> {
+		const signal = currentCallSignal()
+		if (!isDeepStrictEqual(await this.windowById(win.id), win)) return false
+		// invoke_visible rechecks the exact point in the helper. Ordinary AX
+		// actions follow their fingerprint even if the control has moved.
+		if (visibleOnly) return true
+		const tree = await this.host.readTree(
+			{ windowId: win.id, root: node.fingerprint, maxNodes: 1, maxDepth: 1, allowChromium: true },
+			signal,
+		)
+		const [current] = tree.nodes
+		return (
+			tree.app === win.app &&
+			tree.pid === win.pid &&
+			tree.title === win.title &&
+			!!current?.enabled &&
+			!current.offscreen &&
+			current.role === node.role &&
+			!!node.fingerprint.runtimeId &&
+			current.fingerprint.runtimeId === node.fingerprint.runtimeId &&
+			current.fingerprint.nameHash === node.fingerprint.nameHash &&
+			current.fingerprint.automationId === node.fingerprint.automationId &&
+			current.fingerprint.processStart === node.fingerprint.processStart &&
+			isDeepStrictEqual(current.bounds, node.bounds) &&
+			(await this.host.focus(win.id, signal, true)).ok
+		)
+	}
+
+	private async actOnControl(
+		ref: string,
+		action: UiElementAction,
+		value: string | undefined,
+		visibleOnly: boolean,
+		livePoint?: { frame: CaptureFrame; px: number; py: number },
+	): Promise<UiActResult> {
+		this.fieldHint = undefined
 		const entry = this.refs.get(ref)
 		if (!entry)
 			return failure(
@@ -497,6 +1850,17 @@ export class MacAxSurface {
 				'STALE_REF',
 				`${ref} names a region, not a control. Open it with ui_snapshot root.`,
 			)
+		if (
+			visibleOnly &&
+			(!this.options.verifyPointerOwner ||
+				action !== 'invoke' ||
+				!entry.node.enabled ||
+				entry.node.offscreen ||
+				!entry.node.fingerprint.runtimeId ||
+				!entry.node.actions.includes('invoke'))
+		) {
+			return failure('STALE_REF', 'A visible press needs an enabled, identifiable control.')
+		}
 		const mapped: Record<UiElementAction, MacControlAction> = {
 			invoke: 'invoke',
 			focus: 'focus',
@@ -509,19 +1873,121 @@ export class MacAxSurface {
 		}
 		if (action === 'set_value' && value === undefined)
 			return failure('STALE_REF', 'set_value needs a value')
+		if (action === 'set_value' && secureField(entry.node))
+			return failure('STALE_REF', 'The person must enter a secure field themselves.')
 		const held = await this.options.quiet?.(
 			entry.windowId,
 			this.apps.get(entry.windowId) ?? 'that window',
 		)
 		if (held) return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: held }
 		this.marks.set(entry.windowId, await this.host.seq(entry.windowId).catch(() => 0))
+		const onPointer = this.options.verifyPointerOwner ? this.options.onPointer : undefined
+		let expectedPoint: { x: number; y: number } | undefined
+		let issued = false
 		try {
-			const result = await this.host.act({
-				windowId: entry.windowId,
-				fingerprint: entry.node.fingerprint,
-				action: mapped[action],
-				...(value !== undefined ? { value } : {}),
-			})
+			const signal = currentCallSignal()
+			if (action === 'set_value' && TEXT_INPUT_ROLES.has(entry.node.role)) {
+				// Subrole isn't in the fingerprint. A field can become secure while
+				// retaining its ref, including across a snapshot with a different filter.
+				const { fingerprint } = entry.node
+				const fresh = await this.host.readTree(
+					{
+						windowId: entry.windowId,
+						root: fingerprint,
+						maxNodes: 1,
+						maxDepth: 1,
+						allowChromium: true,
+					},
+					signal,
+				)
+				const matches = fresh.nodes.filter((n) => n.fingerprint.runtimeId === fingerprint.runtimeId)
+				const field = matches[0]
+				if (
+					!fingerprint.runtimeId ||
+					matches.length !== 1 ||
+					!field ||
+					field.role !== entry.node.role ||
+					field.fingerprint.processStart !== fingerprint.processStart ||
+					secureField(field) ||
+					this.refs.get(ref) !== entry
+				)
+					return failure('STALE_REF', 'The field changed or is secure. Nothing was entered.')
+			}
+			if (
+				this.options.verifyPointerOwner &&
+				['invoke', 'toggle', 'select', 'expand', 'collapse'].includes(action)
+			) {
+				const win = livePoint?.frame.window ?? (await this.windowById(entry.windowId))
+				const rect = entry.node.bounds
+				const x = rect.x + rect.width / 2
+				const y = rect.y + rect.height / 2
+				const preview = this.options.previewPointer
+				const scale = onPointer || preview || visibleOnly ? await this.scaleOf() : 1
+				if (visibleOnly) {
+					if (
+						win.minimized ||
+						!win.pid ||
+						this.apps.get(win.id) !== win.app ||
+						!(rect.width > 0 && rect.height > 0 && contains(win.bounds, x, y)) ||
+						!Number.isFinite(scale) ||
+						scale <= 0
+					)
+						return failure('STALE_REF', 'The control is outside its visible window.')
+					expectedPoint = { x: x / scale, y: y / scale }
+				} else if (
+					!win.focused ||
+					win.minimized ||
+					!(await this.host.focus(entry.windowId, signal, true)).ok
+				)
+					return failure('STALE_REF', 'The control is no longer in the focused window.')
+				if (
+					livePoint &&
+					!(await this.stillCoversPoint(livePoint.frame, livePoint.px, livePoint.py))
+				)
+					return failure(
+						'STALE_REF',
+						'The target changed or is covered. Check the foreground window again.',
+					)
+				const canPreview =
+					entry.node.enabled &&
+					!entry.node.offscreen &&
+					rect.width > 0 &&
+					rect.height > 0 &&
+					contains(win.bounds, x, y) &&
+					scale > 0 &&
+					Number.isFinite(scale)
+				if (preview) {
+					if (
+						!canPreview ||
+						!(await this.previewPoint({ x: x / scale, y: y / scale })) ||
+						!(await this.controlStillCurrent(win, entry.node, visibleOnly).catch(() => false)) ||
+						(livePoint &&
+							!(await this.stillCoversPoint(livePoint.frame, livePoint.px, livePoint.py))) ||
+						this.refs.get(ref) !== entry
+					)
+						return failure('STALE_REF', 'The previewed control could not be confirmed.')
+				} else if (onPointer && canPreview)
+					reportPointer(onPointer, 'move', { x: x / scale, y: y / scale })
+			}
+			signal?.throwIfAborted()
+			if (livePoint) {
+				if (this.frames.get(entry.windowId) !== livePoint.frame)
+					return failure('STALE_REF', 'The frame changed during the virtual click.')
+				this.frames.delete(entry.windowId)
+			}
+			issued = true
+			const result = await this.host.act(
+				{
+					windowId: entry.windowId,
+					fingerprint: entry.node.fingerprint,
+					action: mapped[action],
+					...(expectedPoint ? { expectedPoint } : {}),
+					...(expectedPoint && this.options.personHolds ? { actionsOnly: true } : {}),
+					...(value !== undefined ? { value } : {}),
+					...(onPointer ? { reportControlPoint: true } : {}),
+				},
+				signal,
+			)
 			if (!result.done)
 				return {
 					ok: false,
@@ -530,7 +1996,7 @@ export class MacAxSurface {
 					detail: result.detail ?? 'the control did not accept that action',
 				}
 			const readBack =
-				result.expected !== undefined || result.after !== undefined
+				!secureField(entry.node) && (result.expected !== undefined || result.after !== undefined)
 					? {
 							...(result.expected !== undefined ? { expected: result.expected } : {}),
 							...(result.after !== undefined ? { observed: result.after } : {}),
@@ -544,6 +2010,7 @@ export class MacAxSurface {
 					detail: 'the control took the action but its state did not read back as asked',
 					...(readBack ? { readBack } : {}),
 				}
+			if (result.controlPoint) reportPointer(onPointer, 'control', result.controlPoint)
 			return {
 				ok: true,
 				delivery: result.verified === true ? 'delivered_verified' : 'delivered_unverified',
@@ -552,8 +2019,26 @@ export class MacAxSurface {
 			}
 		} catch (error) {
 			if (error instanceof A11yError) {
+				if (issued && expectedPoint && error.code === 'unknown_command')
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'Update Namzu Computer Use to press a visible control in another window.',
+					}
 				if (error.code === 'STALE_REF' || error.code === 'AMBIGUOUS_TARGET')
 					return failure(error.code, error.message)
+				if (
+					issued &&
+					this.options.verifyPointerOwner &&
+					['timeout', 'op_timeout', 'bad_reply', 'helper_exited', 'aborted'].includes(error.code)
+				)
+					return {
+						ok: false,
+						delivery: 'delivered_unverified',
+						retrySafety: 'unsafe',
+						detail: 'The control may have changed. Check its state before continuing.',
+					}
 				return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
 			}
 			throw error

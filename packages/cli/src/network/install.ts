@@ -84,14 +84,19 @@ function clientTls(
 /**
  * The HTTP client library, whichever way the module system hands it over: its
  * exports are named when it is loaded as a package and sit under `default` once
- * the CLI is bundled into one file.
+ * the CLI is bundled into one file. `named` is the export the caller is after.
  */
-export async function loadUndici(): Promise<DispatcherLibrary> {
+export async function importUndici<Library>(named: keyof Library & string): Promise<Library> {
 	const loaded = (await import('undici')) as unknown as Record<string, unknown>
-	if ('EnvHttpProxyAgent' in loaded) return loaded as unknown as DispatcherLibrary
+	// Asked with `in`: a test double of the module throws on reading a name it does not carry.
+	if (named in loaded) return loaded as unknown as Library
 	const nested = loaded.default
-	if (nested && typeof nested === 'object') return nested as DispatcherLibrary
+	if (nested && typeof nested === 'object') return nested as Library
 	throw new Error('The HTTP client library did not load.')
+}
+
+export function loadUndici(): Promise<DispatcherLibrary> {
+	return importUndici<DispatcherLibrary>('EnvHttpProxyAgent')
 }
 
 export async function installNetwork(options: InstallOptions = {}): Promise<NetworkInstall> {

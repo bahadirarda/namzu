@@ -8,7 +8,7 @@
  * retried (`chat-errors.ts`): a retry can spend a counted message from a small allowance.
  */
 
-import { ProviderRequestError } from '@namzu/sdk'
+import { ProviderRequestError, isProviderRequestError } from '@namzu/sdk'
 import type {
 	ChatCompletionParams,
 	LLMProvider,
@@ -163,6 +163,8 @@ export class M365Provider implements LLMProvider {
 		supportsTools: true,
 		supportsStreaming: true,
 		supportsFunctionCalling: true,
+		// Every message takes from the account's allowance, answered or not.
+		requestsAreCounted: true,
 		supportsVision: false,
 		maxOutputTokens: M365_NATIVE_MAX_OUTPUT_TOKENS,
 		reportsRequestCost: false,
@@ -277,6 +279,7 @@ export class M365Provider implements LLMProvider {
 			...(this.options.socketFactory ? { socketFactory: this.options.socketFactory } : {}),
 			...(this.options.idleMs ? { idleMs: this.options.idleMs } : {}),
 			...(this.options.client ? { client: this.options.client } : {}),
+			...(params.onStreamActivity ? { onFrame: params.onStreamActivity } : {}),
 		}
 		const turnBase = {
 			oid,
@@ -289,9 +292,14 @@ export class M365Provider implements LLMProvider {
 
 		let counted = 0
 		let first = plan.isStartOfSession
+		// The thought block being written, and whether it is still open.
+		let thought = 0
+		let thinking = false
 		const emit = (text: string, reasoning: boolean): StreamChunk => ({
 			id: `m365-${randomUUID()}`,
-			delta: reasoning ? { reasoning: { index: 0, type: 'thinking', text } } : { content: text },
+			delta: reasoning
+				? { reasoning: { index: thought, type: 'thinking', text } }
+				: { content: text },
 		})
 
 		/** One counted turn. Streams answer text live when asked, and returns the finished turn. */
@@ -308,10 +316,29 @@ export class M365Provider implements LLMProvider {
 			first = false
 			counted += 1
 			let end: TurnEnd | undefined
-			for await (const event of runHubTurn(turn, hubOptions, params.signal)) {
-				if (event.type === 'reasoning') yield emit(event.text, true)
-				else if (event.type === 'delta' && streamLive) yield emit(event.text, false)
-				else if (event.type === 'end') end = event.end
+			try {
+				for await (const event of runHubTurn(turn, hubOptions, params.signal)) {
+					if (event.type === 'reasoning') {
+						thinking = true
+						yield emit(event.text, true)
+					} else if (event.type === 'delta' && streamLive) yield emit(event.text, false)
+					else if (event.type === 'delta' && thinking) {
+						// The answer is being written and held back: the thought is over,
+						// and whatever is thought after it is a block of its own.
+						thinking = false
+						yield {
+							id: `m365-${randomUUID()}`,
+							delta: { reasoning: { index: thought, type: 'thinking', done: true } },
+						}
+						thought++
+					} else if (event.type === 'end') end = event.end
+				}
+			} catch (error) {
+				// An earlier message of this reply is already out. That this one never
+				// left does not let the whole reply be asked for again.
+				if (counted > 1 && isProviderRequestError(error) && error.kind === 'network')
+					throw networkError(false)
+				throw error
 			}
 			if (!end) throw networkError(false)
 			return end

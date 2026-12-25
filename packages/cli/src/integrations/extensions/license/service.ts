@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { createRequire } from 'node:module'
 import type { Manifest } from '../types.js'
 import {
 	ANSWER_MAX_BYTES,
@@ -27,6 +27,8 @@ import type { LicenseVerifierKey } from './key.js'
  * bodies, no cookies, no credentials header. The extension process never sees the key.
  */
 
+const requireBuiltin = createRequire(import.meta.url)
+
 export const REQUEST_TIMEOUT_MS = 10_000
 export const REQUEST_MAX_BYTES = 2048
 export const RETRY_AFTER_MAX_S = 3600
@@ -48,7 +50,12 @@ export function nodeTransport(hostVersion: string): Transport {
 	return (req) =>
 		new Promise<TransportResponse>((resolve, reject) => {
 			const u = new URL(req.url)
-			const send = u.protocol === 'http:' ? httpRequest : httpsRequest
+			// Not imported at the top: an import of `node:http` reads every property of the module,
+			// which loads Node's HTTP client on every start.
+			const send =
+				u.protocol === 'http:'
+					? (requireBuiltin('node:http') as typeof import('node:http')).request
+					: httpsRequest
 			const r = send(
 				{
 					method: 'POST',

@@ -1,4 +1,4 @@
-import { TRAY_ICON_PNG } from './tray-icon-data.js'
+import { MAC_TRAY_TEMPLATE, TRAY_ICON_PNG } from './tray-icon-data.js'
 
 export type TrayTheme = 'dark' | 'light'
 
@@ -12,11 +12,17 @@ export interface TrayRepresentation {
 
 /**
  * The pictures Namzu's own tray mark is drawn from, one per screen scale the platform uses: Windows
- * draws the mark at 16 points (16, 20, 24 and 32 pixels at 100, 125, 150 and 200 percent), the other
- * systems at 24 points. The theme picks the tile that reads against the system's bar. Namzu's mark
+ * draws the mark at 16 points, macOS tints an 18-point template and Linux uses a 24-point tile.
+ * The theme picks the tile that reads against the system's bar. Namzu's mark
  * carries nothing an extension adds: no dot and no extension rows.
  */
 export function trayRepresentations(platform: string, theme: TrayTheme): TrayRepresentation[] {
+	if (platform === 'darwin')
+		return MAC_TRAY_TEMPLATE.map((data, i) => ({
+			scaleFactor: i + 1,
+			size: 18 * (i + 1),
+			png: Buffer.from(data, 'base64'),
+		}))
 	const sizes: [number, number][] =
 		platform === 'win32'
 			? [

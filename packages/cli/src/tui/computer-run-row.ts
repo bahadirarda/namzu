@@ -4,7 +4,9 @@
  * run scope (`onComputerRunState`): `active` and `waiting` both show it, `idle` takes it away.
  */
 
-import { RESUMED_LINE } from '@namzu/computer-use'
+// The computer use package is loaded on first use, not to read one sentence at the start. The type
+// is the package's own text, so a change there stops the type check here.
+const RESUMED_LINE: typeof import('@namzu/computer-use').RESUMED_LINE = 'Going on.'
 
 /** The row's words. Escape ends the turn here, and the physical Escape key stops a run on Windows. */
 export const COMPUTER_RUN_LABEL = 'Using your computer · Esc to stop'
@@ -38,6 +40,10 @@ export function plainRunLines(
 } {
 	let running = false
 	let paused = false
+	// With no screen of ours, Escape works only where the computer itself is watched for it for the
+	// whole run. That is Windows alone: on a Mac it is read only while a step is using the screen.
+	const started =
+		process.platform === 'win32' ? COMPUTER_RUN_LABEL : 'Using your computer · Ctrl+C to stop'
 	return {
 		onComputerRunState: (_sessionId, state) => {
 			if (state === 'idle') {
@@ -47,7 +53,7 @@ export function plainRunLines(
 			}
 			if (running || !enabled()) return
 			running = true
-			say(COMPUTER_RUN_LABEL)
+			say(started)
 		},
 		onComputerPause: (_sessionId, line) => {
 			if (!enabled()) return

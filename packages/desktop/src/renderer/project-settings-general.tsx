@@ -13,6 +13,7 @@ import {
 } from './project-settings-model.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import { useProjectSettings } from './use-project-settings.js'
 
 const EFFORTS = ['low', 'medium', 'high'] as const
@@ -108,6 +109,10 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 		}
 	}, [api, projectId])
 	const shownBrief = brief ?? settings.brief ?? ''
+	useUnsavedWork(
+		name.trim() !== savedName || (brief !== undefined && brief !== (settings.brief ?? '')),
+		'An unsaved project name or description',
+	)
 	const saveName = async () => {
 		const next = name.trim()
 		if (!api?.renameProject || !next || next === savedName) return setName(savedName || next)

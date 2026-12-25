@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DESKTOP_SETTINGS } from '../shared/settings-protocol.js'
 import { DefaultButton } from './default-button.js'
 import { ProjectGroup } from './project-settings-group.js'
-import { type LandingHost, type LandingRow, landOnSetting } from './settings-landing.js'
+import { type LandingHost, type LandingRow, domLanding, landOnSetting } from './settings-landing.js'
 import { GeneralSection, POWERSHELL_NOTE, TerminalSettings } from './settings-page.js'
 import {
 	type PulseTarget,
@@ -195,6 +195,33 @@ describe('the startup choice before the settings are known', () => {
 })
 
 describe('a search landing', () => {
+	it('skips the optional help button when locating the control', () => {
+		const querySelector = vi.fn()
+		vi.stubGlobal('document', { getElementById: () => ({ querySelector, closest: () => null }) })
+		try {
+			domLanding().rowFor('theme')?.firstControl()
+			expect(querySelector).toHaveBeenCalledWith(
+				expect.stringContaining('button:not(:disabled, .settings-row-help)'),
+			)
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
+	// .changeset/desktop-settings-show-what-acts.md: search still opens a row folded under Advanced.
+	it('opens the Advanced fold a row is under before landing on it', () => {
+		const fold = { open: false }
+		const closest = vi.fn(() => fold)
+		vi.stubGlobal('document', { getElementById: () => ({ closest, querySelector: vi.fn() }) })
+		try {
+			domLanding().rowFor('cfg-compaction-strategy')
+			expect(closest).toHaveBeenCalledWith('details.settings-advanced')
+			expect(fold.open).toBe(true)
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
 	function host() {
 		const attrs: string[] = []
 		let lost = true
@@ -247,6 +274,27 @@ describe('a search landing', () => {
 		expect(attrs.at(-1)).toBe('-data-pulse')
 		landOnSetting('x', column, h)
 		expect(attrs.filter((a) => a === '+data-pulse')).toHaveLength(2)
+	})
+})
+
+describe('optional row help', () => {
+	it('connects the button to the hidden explanation and leaves status and managed reasons visible', () => {
+		const out = html(
+			createElement(Row, {
+				id: 'colour',
+				label: 'Colour',
+				helpOnDemand: true,
+				description: 'About this colour.',
+				managed: 'Set by your administrator.',
+				badge: { text: 'After restart', sentence: 'Applies after restart.' },
+			}),
+		)
+		const helpId = out.match(/aria-controls="([^"]+)"/)?.[1]
+		expect(out).toContain('aria-label="About Colour"')
+		expect(out).toContain('aria-expanded="false"')
+		expect(out).toContain(`<p id="${helpId}" hidden="">About this colour.</p>`)
+		expect(out).toContain('data-settings-managed="true">Set by your administrator.</p>')
+		expect(out).toContain('data-settings-status="true">Applies after restart.</p>')
 	})
 })
 

@@ -1,5 +1,5 @@
 import { GENAI } from '../constants/telemetry/index.js'
-import { classifyProviderError, isAbortError } from '../types/provider/errors.js'
+import { classifyProviderError, isAbortError, neverSent } from '../types/provider/errors.js'
 import type { ChatCompletionParams, LLMProvider, StreamChunk } from '../types/provider/index.js'
 import {
 	type BackoffPolicy,
@@ -9,6 +9,38 @@ import {
 } from '../utils/backoff.js'
 import type { Logger } from '../utils/logger.js'
 import { isProviderRequestError } from './errors.js'
+
+/**
+ * How to wait while there is no connection: see
+ * {@link ProviderRetryConfig.connectionWait}.
+ */
+export interface ProviderConnectionWait {
+	/** The longest wait between two tries: how late a returned connection is noticed. */
+	readonly maxDelayMs: number
+	/**
+	 * The time that may still be spent waiting. Each wait is taken from it before
+	 * it begins, so every turn and agent handed the same object shares it. With
+	 * nothing left the failure is retried and counted like any other. Absent: no
+	 * limit, and only the caller's abort signal ends the wait.
+	 */
+	readonly allowance?: { remainingMs: number }
+}
+
+/**
+ * Marks a request of the turn itself, whose retry notices reach the host. A side
+ * request (a summary, a classifier) is read without them, so it would wait in
+ * silence: it keeps its counted tries.
+ */
+const SHOWS_WAIT = Symbol('namzu.providerRequestShowsWait')
+
+/** `params` marked as a request whose wait for a connection can be shown. */
+export function showingWait<T extends object>(params: T): T {
+	return { ...params, [SHOWS_WAIT]: true }
+}
+
+export function showsWait(params: object): boolean {
+	return (params as { [SHOWS_WAIT]?: true })[SHOWS_WAIT] === true
+}
 
 /**
  * `BackoffPolicy` plus the provider-specific parts: how many attempts, and
@@ -88,6 +120,23 @@ export interface ProviderRetryConfig extends BackoffPolicy {
 	 * status that carried it (529, a 503, or a provider message that says so).
 	 */
 	readonly overloadedFallOverAfter?: number
+	/**
+	 * Wait for a connection instead of spending the counted retries. A request
+	 * that never left the computer, with nothing produced, is tried again for as
+	 * long as this allows, with a backoff capped at `maxDelayMs`, and its notice
+	 * says `waiting: 'connection'`. A request that reached the provider is retried
+	 * and counted as always.
+	 *
+	 * Absent: a lost connection is counted like any failure. `query()` applies it
+	 * only to the turn's own model requests and only without fallback providers,
+	 * where there is nowhere else to go. Leave it out for a model server on this
+	 * computer: a refused connection there is not a lost network.
+	 *
+	 * Where it is set, `query()` also ends a quiet request early once the
+	 * computer has slept or its network has changed: see
+	 * {@link import('./idle-timeout.js').WithStreamIdleTimeoutOptions.watchLink}.
+	 */
+	readonly connectionWait?: ProviderConnectionWait
 }
 
 /** Errors this decorator let go early, with the number of overloaded answers behind each. */
@@ -114,6 +163,11 @@ export interface WithProviderRetryOptions {
 	readonly canRetry?: () => boolean
 	readonly config?: Partial<ProviderRetryConfig>
 	readonly log?: Logger
+	/**
+	 * Which requests `config.connectionWait` applies to. Absent: all of them.
+	 * A wait is only worth making where someone is told of it.
+	 */
+	readonly waitsFor?: (params: ChatCompletionParams) => boolean
 	/** Seam for deterministic tests. */
 	readonly random?: () => number
 	readonly sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>
@@ -192,6 +246,9 @@ export function withProviderRetry(
 
 	async function* chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
 		let overloadedInARow = 0
+		const connectionWait = options.waitsFor?.(params) === false ? undefined : config.connectionWait
+		// Tries made while waiting for a connection, in a row: the backoff's step.
+		let waits = 0
 		for (let attempt = 0; ; attempt++) {
 			let produced = false
 			// Reasoning has streamed and nothing else has. The consumer holds
@@ -253,6 +310,56 @@ export function withProviderRetry(
 				// to retry is now decided the same way for both, by the
 				// classification's own `retryable`.
 				const classified = classifyProviderError(err, provider.id)
+				const allowance = connectionWait?.allowance
+				const left = allowance?.remainingMs ?? Number.POSITIVE_INFINITY
+
+				// Nothing left this computer, so nothing can be done twice and
+				// nothing is wrong with the request: wait for the connection.
+				if (
+					connectionWait &&
+					left > 0 &&
+					!produced &&
+					!reasoned &&
+					classified.retryable &&
+					neverSent(err)
+				) {
+					const delay = Math.min(
+						backoffProportional(
+							waits,
+							{ initialDelayMs: config.initialDelayMs, maxDelayMs: connectionWait.maxDelayMs },
+							random,
+						),
+						connectionWait.maxDelayMs,
+						left,
+					)
+					// Said once: a long wait must not fill the log with the same line.
+					if (waits === 0) {
+						log?.warn('Provider cannot be reached — waiting for the connection', {
+							[GENAI.SYSTEM]: provider.id,
+							'namzu.provider.code': classified.code,
+						})
+					}
+					waits++
+					if (allowance) allowance.remainingMs -= delay
+					yield {
+						id: '',
+						delta: {},
+						retry: {
+							attempt: attempt + 1,
+							maxRetries: config.maxRetries,
+							delayMs: delay,
+							code: classified.code,
+							serverDirected: false,
+							waiting: 'connection',
+						},
+					}
+					await doSleep(delay, params.signal)
+					// Not one of the counted tries: the loop's step is undone.
+					attempt--
+					continue
+				}
+				waits = 0
+
 				const exhausted = attempt >= config.maxRetries
 
 				const restartable =
@@ -385,6 +492,9 @@ export function withProviderRetry(
 						...(classified.status !== undefined ? { status: classified.status } : {}),
 						serverDirected: serverDirected !== undefined,
 						...(restartable ? { restart: true } : {}),
+						...(isProviderRequestError(err) && err.providerCode === 'stream_stalled'
+							? { stalled: true }
+							: {}),
 					},
 				}
 

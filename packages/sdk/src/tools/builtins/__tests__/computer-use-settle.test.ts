@@ -111,6 +111,66 @@ afterEach(() => {
 })
 
 describe('settling after an action', () => {
+	it.each([
+		['darwin', true, 0],
+		['darwin', false, 1],
+		['win32', true, 1],
+	] as const)(
+		'checks a confirmed focus on the next picture (%s, live %s)',
+		async (displayServer, live, expected) => {
+			const settle = vi.fn(async () => ({ waitedMs: 0, changed: false }))
+			const { host, order } = makeHost(settle)
+			const tool = createComputerUseTool(
+				{
+					...host,
+					capabilities: { ...host.capabilities, displayServer },
+				},
+				{ requireFocusedWindow: true, visualWindowObservations: live },
+			)
+			const result = await focus(tool)
+			expect(result.success).toBe(true)
+			expect(settle).toHaveBeenCalledTimes(expected)
+			expect(order).toEqual(['focus', 'capture'])
+			expect(result.data).toHaveProperty('screenshot.window.id', WINDOW.id)
+		},
+	)
+
+	it.each(['unfocused', 'moved focus', 'changed document', 'closed'])(
+		'withholds a stale picture after activation (%s)',
+		async (reason) => {
+			const { host, order } = makeHost()
+			const tool = createComputerUseTool(
+				{
+					...host,
+					capabilities: { ...host.capabilities, displayServer: 'darwin' },
+					captureWindow: async (id) => ({
+						...(await host.captureWindow!(id)),
+						window: { ...WINDOW, focused: reason !== 'unfocused' },
+					}),
+					listWindows: async () =>
+						reason === 'closed'
+							? []
+							: [
+									{
+										...WINDOW,
+										focused: reason !== 'moved focus',
+										title: reason === 'changed document' ? 'Other' : WINDOW.title,
+									},
+								],
+				},
+				{ requireFocusedWindow: true, visualWindowObservations: true },
+			)
+			const result = await focus(tool)
+			expect(result.success).toBe(false)
+			expect(result.output).toContain('the new picture could not confirm it')
+			expect(result.output).not.toContain('confirmed window')
+			expect(result.output).not.toContain('not a failure')
+			expect(result.data).toHaveProperty('steps.0.retrySafety', 'unsafe')
+			expect(result.data).not.toHaveProperty('screenshot')
+			expect(order).toEqual(['focus', 'capture'])
+		},
+	)
+
 	it('asks the host, naming the window and the budget, and takes the screenshot as soon as it answers', async () => {
 		vi.useFakeTimers()
 		const asked: ComputerUseSettleRequest[] = []

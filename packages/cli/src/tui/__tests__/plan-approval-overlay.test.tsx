@@ -109,7 +109,7 @@ describe('the plan approval box', () => {
 				expectVisible(choice)
 				if (choice < 5) await send(KEY.down)
 			}
-			if (columns >= 80) expect(h.lastFrame()).toContain('Start a new session with this plan')
+			if (columns >= 80) expect(h.lastFrame()).toContain('Start a new conversation with this plan')
 			await send(KEY.up)
 			expectVisible(4)
 			await send('İş 👋 計 '.repeat(20))
@@ -118,8 +118,14 @@ describe('the plan approval box', () => {
 			await send(KEY.down)
 			settle()
 			await send(KEY.enter)
-			expect(h.lastFrame()).toMatch(/Permissions for the new session|New session permissions/u)
+			expect(h.lastFrame()).toMatch(
+				/Permissions for the new conversation|New conversation permissions/u,
+			)
 			expectVisible(1)
+			// A second question took the first one's place: it waits out its own window.
+			await send(KEY.enter)
+			expect(answers).toEqual([])
+			settle()
 			await send(KEY.enter)
 			expect(answers).toEqual([{ kind: 'new-session', mode: 'classify' }])
 		} finally {

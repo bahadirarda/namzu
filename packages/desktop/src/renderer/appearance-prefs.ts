@@ -18,6 +18,7 @@ export type AppearancePrefs = Pick<
 	| 'transcriptTextSize'
 	| 'transcriptWidth'
 	| 'motion'
+	| 'homeScene'
 	| 'virtualizeConversations'
 	| 'autoDismissPopups'
 	| 'lightCodeTheme'
@@ -31,9 +32,13 @@ export const PREF_ATTRIBUTES = {
 	textSize: 'data-transcript-size',
 	width: 'data-transcript-width',
 	motion: 'data-motion',
+	homeScene: 'data-home-scene',
 	virtualize: 'data-virtualize',
 	responseFont: 'data-response-font',
 } as const
+
+/** The one attribute script reads: the drawing to stand before main has answered. */
+export const HOME_SCENE_ATTRIBUTE = PREF_ATTRIBUTES.homeScene
 
 export const RESPONSE_FONT_PROPERTY = '--font-response'
 
@@ -86,6 +91,11 @@ export function applyAppearancePrefs(root: PrefsRoot, prefs: AppearancePrefs): v
 	)
 	toggleAttribute(
 		root,
+		PREF_ATTRIBUTES.homeScene,
+		prefs.homeScene === 'observatory' ? undefined : prefs.homeScene,
+	)
+	toggleAttribute(
+		root,
 		PREF_ATTRIBUTES.virtualize,
 		prefs.virtualizeConversations ? undefined : 'off',
 	)
@@ -119,6 +129,7 @@ export function mirrorOf(prefs: AppearancePrefs): Omit<AppearancePrefs, 'autoDis
 		transcriptTextSize: prefs.transcriptTextSize,
 		transcriptWidth: prefs.transcriptWidth,
 		motion: prefs.motion,
+		homeScene: prefs.homeScene,
 		virtualizeConversations: prefs.virtualizeConversations,
 	}
 }

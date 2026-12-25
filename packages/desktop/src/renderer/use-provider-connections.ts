@@ -25,7 +25,8 @@ type Bridge = Pick<
 	| 'removeProviderKey'
 	| 'testProvider'
 	| 'signOutProvider'
->
+> &
+	Partial<Pick<DesktopApi, 'onEvent'>>
 
 /** The sentence a failure carries, without Electron's wrapper around it. */
 export function plainFailure(failure: unknown): string {
@@ -41,6 +42,8 @@ export function useProviderConnections(
 	const [error, setError] = useState<string>()
 	const [busy, setBusy] = useState<string>()
 	const live = useRef(true)
+	// Two reads can answer out of order: only the one asked last says what the rows are.
+	const asked = useRef(0)
 	const supported = Boolean(api?.providerConnections && api.saveProviderKey)
 	useEffect(() => {
 		live.current = true
@@ -51,15 +54,16 @@ export function useProviderConnections(
 	const load = useCallback(() => {
 		if (!api?.providerConnections) return
 		setLoading(true)
+		const read = ++asked.current
 		api.providerConnections().then(
 			(list) => {
-				if (!live.current) return
+				if (!live.current || read !== asked.current) return
 				setRows(list)
 				setError(undefined)
 				setLoading(false)
 			},
 			(failure) => {
-				if (!live.current) return
+				if (!live.current || read !== asked.current) return
 				setError(plainFailure(failure))
 				setLoading(false)
 			},
@@ -68,6 +72,14 @@ export function useProviderConnections(
 	useEffect(() => {
 		if (enabled) load()
 	}, [enabled, load])
+	// Keys and sign-ins also change where this list did not ask for it: a sign-in whose controls
+	// were folded away, another window, the computer waking.
+	useEffect(() => {
+		if (!enabled) return
+		return api?.onEvent?.((event) => {
+			if (event.kind === 'providers-changed') load()
+		})
+	}, [api, enabled, load])
 	const run = useCallback(
 		async <T>(provider: string, action: () => Promise<T>): Promise<T | undefined> => {
 			setBusy(provider)

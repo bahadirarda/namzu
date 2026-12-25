@@ -225,7 +225,9 @@ export type {
 export {
 	WEB_FETCH_TOOL_NAME,
 	WEB_SEARCH_TOOL_NAME,
+	createWebFetchTool,
 	WebFetchTool,
+	type WebFetchToolOptions,
 	WebSearchTool,
 } from './tools/builtins/web.js'
 // The paragraph neither tool owns: how to use the two together, and what a
@@ -278,9 +280,15 @@ export {
 	STANDARD_SCREENSHOT_LIMITS,
 	computerUseUnavailableReason,
 	createComputerUseTool,
+	deniedScreenAreas,
+	liveEditorMayHoldTerminal,
+	liveKeyAllowed,
+	liveShortcutAllowed,
+	liveWheelAllowed,
 	screenshotLimitsForModel,
 	screenshotTargetSize,
 } from './tools/builtins/computer-use.js'
+export { panelActionWarning, panelTools } from './tools/builtins/panel-intent.js'
 // The browser contract: the two tools over a host a separate package
 // provides, and the canonicalisers a host and a site-rule compiler must share
 // with the tools so every party reads one spelling of an address.

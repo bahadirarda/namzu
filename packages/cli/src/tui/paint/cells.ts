@@ -235,8 +235,25 @@ export function writeRowChange(before: string, after: string): string {
 	return change.length < whole.length ? change : whole
 }
 
+/** The colour sequences and link marks `parseRow` reads; none of them takes a cell. */
+const UNSEEN = new RegExp(
+	`${ESC}\\[[0-9;:]*m|${ESC}\\]8;[^\\u0007${ESC}]*;[^\\u0007${ESC}]*(?:\\u0007|${ESC}\\\\)`,
+	'g',
+)
+/**
+ * Text in which every character is one cell of its own: printable ASCII, Latin
+ * letters and marks, the punctuation, arrows, rules and signs the transcript
+ * is drawn with. Nothing here joins the character before it.
+ */
+const ONE_CELL_EACH =
+	/^[\x20-\x7e\u00a1-\u00ac\u00ae-\u017f\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u2190-\u2193\u23bf\u2500-\u259f\u25cf\u276f]*$/
+
 /** The display width of a row as the terminal draws it: what reflow at another width needs. */
 export function rowWidth(row: string): number {
+	// Most rows are counted by their length. A long conversation printed again is
+	// tens of thousands of rows, and reading each into cells cost about a second.
+	const text = row.includes(ESC) ? row.replace(UNSEEN, '') : row
+	if (ONE_CELL_EACH.test(text)) return text.length
 	const cells = parseRow(row)
 	return cells === null ? stringWidth(row) : widthOf(cells, 0, cells.length)
 }

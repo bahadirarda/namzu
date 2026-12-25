@@ -629,7 +629,7 @@ export function PalSidebarSection({
 					onClick={() => onOpen(pal)}
 				>
 					<PalAvatar name={pal.name} appearance={pal.appearance} compact paused={pal.paused} />
-					<span>{pal.name}</span>
+					<span dir="auto">{pal.name}</span>
 					{pal.paused && <small>Paused</small>}
 					{openingId === pal.id && <small>Opening…</small>}
 					{unreadIds?.has(pal.id) && selectedId !== pal.id && (

@@ -31,6 +31,70 @@ export function baseName(path: string): string {
 	return trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1) || trimmed
 }
 
+type Work = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'messages'>
+
+/**
+ * Whether an edit made its file. A write says what it did; anything else is read from its sides,
+ * where nothing before and something after means a new file.
+ */
+function createdBy(tool: ThreadState['tools'][string], receipt: DiffReceipt): boolean {
+	const operation = tool.facts?.kind === 'write' ? tool.facts.operation : undefined
+	if (operation && operation !== 'wrote') return operation === 'created'
+	return !receipt.before && Boolean(receipt.after)
+}
+
+/**
+ * The conversation's messages and tool calls with the earlier pages that have been loaded put
+ * before them, so what changed there is counted, reviewed and undone like the rest. The
+ * conversation's own turn numbers stay; earlier turns are numbered below zero.
+ */
+export function joinedWork(pages: readonly Work[], own: Work): Work {
+	// Only these four: the caller lays them over the thread, whose other parts have moved on.
+	if (pages.length === 0)
+		return { timeline: own.timeline, tools: own.tools, turns: own.turns, messages: own.messages }
+	// A turn cut by a page boundary is one turn: the journal's id says so.
+	const ownTurns = new Map(
+		Object.entries(own.turns).flatMap(([turn, state]) =>
+			state.turnId ? [[state.turnId, Number(turn)] as const] : [],
+		),
+	)
+	const keyOf = (page: number, turn: number) =>
+		pages[page]?.turns[turn]?.turnId ?? `${page}:${turn}`
+	const older = [
+		...new Set(
+			pages.flatMap((page, index) =>
+				page.timeline.map((entry) => keyOf(index, entry.turn)).filter((key) => !ownTurns.has(key)),
+			),
+		),
+	]
+	const numbers = new Map(older.map((key, index) => [key, index - older.length]))
+	const tools = { ...own.tools }
+	const turns = { ...own.turns }
+	const messages = [...own.messages]
+	const timeline: Work['timeline'] = []
+	for (const [index, page] of pages.entries()) {
+		for (const entry of page.timeline) {
+			const key = keyOf(index, entry.turn)
+			const turn = ownTurns.get(key) ?? (numbers.get(key) as number)
+			const state = page.turns[entry.turn]
+			if (state && !turns[turn]) turns[turn] = state
+			if (entry.kind === 'tool') {
+				const tool = page.tools[entry.id]
+				if (!tool) continue
+				const id = Object.hasOwn(own.tools, entry.id) ? `${index}:${entry.id}` : entry.id
+				tools[id] = tool
+				timeline.push({ kind: 'tool', id, turn })
+			} else if (entry.kind === 'message') {
+				const message = page.messages[entry.index]
+				if (!message) continue
+				timeline.push({ kind: 'message', index: messages.length, turn })
+				messages.push(message)
+			}
+		}
+	}
+	return { timeline: [...timeline, ...own.timeline], tools, turns, messages }
+}
+
 /**
  * Completed edits grouped by the turn whose timeline entry carries the receipt, so restored
  * history and live work group the same way. A file whose edits cancel out is left out; a turn
@@ -59,7 +123,7 @@ export function turnChanges(
 		const file = files.get(key) ?? {
 			path,
 			ids: [],
-			created: !receipt.before && Boolean(receipt.after),
+			created: createdBy(tool, receipt),
 		}
 		file.ids.push(entry.id)
 		files.set(key, file)
@@ -100,6 +164,22 @@ export function turnChanges(
 		})
 	}
 	return result
+}
+
+/**
+ * The edits of replies that Undo put fully back. They are not on disk any more, so the
+ * conversation's counts and its diff leave them out; a partly undone reply stays.
+ */
+export function undoneEdits(
+	thread: Pick<ThreadState, 'timeline' | 'turns' | 'undo'>,
+): ReadonlySet<string> {
+	const ids = new Set<string>()
+	for (const entry of thread.timeline) {
+		if (entry.kind !== 'tool') continue
+		const turnId = thread.turns[entry.turn]?.turnId
+		if (turnId && thread.undo?.[turnId]?.status === 'undone') ids.add(entry.id)
+	}
+	return ids
 }
 
 /**

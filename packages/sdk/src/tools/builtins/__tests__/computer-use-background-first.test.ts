@@ -245,7 +245,7 @@ describe('background first', () => {
 		expect(description).toContain('Look at the screen before you say what state')
 	})
 
-	it('falls back to the display when the window cannot be captured any more', async () => {
+	it('says so when the window cannot be captured any more, and shows the display only when asked', async () => {
 		const { host, counts } = makeHost(true)
 		const gone: ComputerUseHost = {
 			...host,
@@ -256,8 +256,26 @@ describe('background first', () => {
 		const tool = createComputerUseTool(gone, { settleMs: 0 })
 		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
 		const shot = await run(tool, { type: 'screenshot' })
-		expect(shot.success).toBe(true)
+		expect(shot.success).toBe(false)
+		expect(shot.error).toContain('could not be captured (window closed)')
+		expect(shot.error).toContain('No display screenshot was taken')
+		expect(counts.displayShots).toBe(0)
+		const asked = await run(tool, { type: 'screenshot', display_reason: 'the window closed' })
+		expect(asked.success).toBe(true)
 		expect(counts.displayShots).toBe(1)
+	})
+
+	it('tells a host which calls look past the window being worked in', async () => {
+		const { host } = makeHost(true)
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		const beyond = (input: unknown) => tool.looksBeyondWindows(tool.inputSchema.parse(input))
+		expect(beyond({ type: 'screenshot' })).toBe(true)
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		expect(beyond({ type: 'screenshot' })).toBe(false)
+		expect(beyond({ type: 'ui_act', ref: 'e2', action: 'invoke' })).toBe(false)
+		expect(beyond({ type: 'screenshot', display_reason: 'a dialog' })).toBe(true)
+		expect(beyond({ type: 'list_windows' })).toBe(true)
+		expect(beyond({ type: 'wait_for', until: 'window_appears', match: 'Save' })).toBe(true)
 	})
 
 	it('a batch of coordinate or keyboard steps after a window was read stays on that window', async () => {

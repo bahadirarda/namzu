@@ -38,10 +38,10 @@ function lastTold(messages: readonly Message[]): string | undefined {
 
 /** The reminders to append before the next request; empty when the facts are already known. */
 export function environmentReminders(input: EnvironmentReminderInput): string[] {
-	const lines = environmentFactLines(input.facts)
+	const body = environmentFactLines(input.facts).join('\n')
+	const framed = (opening: string) => frameReminder('environment', `${opening}\n${body}`)
 	const told = lastTold(input.messages)
-	if (told?.includes(lines.join('\n'))) return []
-	return [
-		frameReminder('environment', `${told === undefined ? FIRST : CHANGED}\n${lines.join('\n')}`),
-	]
+	// The whole snapshot is compared: a line that is gone is a change too.
+	if (told === framed(FIRST) || told === framed(CHANGED)) return []
+	return [framed(told === undefined ? FIRST : CHANGED)]
 }

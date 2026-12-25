@@ -62,6 +62,7 @@ import { schedulePaths } from '../../schedule/paths.js'
 import { resolvePeerRuntime } from '../peers/runtime.js'
 import { rewritePromptHistory } from './prompt-history.js'
 import { readConversationFacts } from './store.js'
+import { workingElsewhere } from './working.js'
 
 /** Days a conversation is kept when nobody set `cleanupPeriodDays`. */
 export const DEFAULT_CLEANUP_PERIOD_DAYS = 30
@@ -219,17 +220,26 @@ function pidAlive(pid: number): boolean {
 	}
 }
 
-/** Conversations a running Namzu has registered as on screen, checked by their process id. */
-function registeredOnScreen(home: string): ReadonlySet<string> {
+/**
+ * Conversations a running Namzu has registered as on screen or has background work running for,
+ * checked by their process id.
+ */
+export function registeredOnScreen(home: string, exceptPid?: number): ReadonlySet<string> {
+	// Unreadable, this throws: nothing is removed on a guess.
+	const working = workingElsewhere(home)
 	try {
 		const runtime = resolvePeerRuntime(home)
-		return new Set(
-			readPeerRecords(runtime.sessionsDir)
-				.filter((record) => pidAlive(record.pid))
-				.map((record) => record.sessionId),
-		)
+		return new Set([
+			...readPeerRecords(runtime.sessionsDir)
+				.filter((record) => record.pid !== exceptPid && pidAlive(record.pid))
+				// A terminal's `sessionId` is its mailbox; the conversation it is on is named beside it.
+				.flatMap((record) =>
+					record.conversationId ? [record.sessionId, record.conversationId] : [record.sessionId],
+				),
+			...working,
+		])
 	} catch {
-		return new Set()
+		return working
 	}
 }
 

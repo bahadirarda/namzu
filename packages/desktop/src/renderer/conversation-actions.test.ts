@@ -54,6 +54,12 @@ const find = (value: ConversationActionInput, id: ConversationActionId) =>
 		.flat()
 		.flatMap((entry) => [entry, ...(entry.children ?? [])])
 		.find((entry) => entry.id === id)
+/** Why an action that is offered is refused. One that is not offered at all fails here. */
+const refusal = (value: ConversationActionInput, id: ConversationActionId) => {
+	const entry = find(value, id)
+	expect(entry, id).toBeDefined()
+	return entry?.reason
+}
 
 describe('the actions matrix', () => {
 	it('offers everything for a Namzu conversation, in the fixed order', () => {
@@ -87,9 +93,10 @@ describe('the actions matrix', () => {
 			'delete',
 		)
 		// A reply in progress does not block it (deleting stops it); other pending work does.
-		expect(find(input({ can: deletable, running: true }), 'delete')?.reason).toBeUndefined()
+		expect(refusal(input({ can: deletable, running: true }), 'delete')).toBeUndefined()
 		expect(find(input({ can: deletable, permissions: 1 }), 'delete')?.reason).toMatch(/approval/)
-		expect(find(input({ can: deletable, queued: 1 }), 'delete')?.reason).toMatch(/queued/)
+		// Waiting messages do not block it (.changeset/waiting-messages-survive-quit.md).
+		expect(refusal(input({ can: deletable, queued: 1 }), 'delete')).toBeUndefined()
 		expect(find(input({ can: deletable, backgroundRunning: 1 }), 'delete')?.reason).toMatch(
 			/background/,
 		)
@@ -163,7 +170,7 @@ describe('the actions matrix', () => {
 		expect(find(input({ can: withMove, hasMessages: false }), 'move-project')?.reason).toBe(
 			'Send a message first.',
 		)
-		expect(find(input({ can: withMove }), 'move-project')?.reason).toBeUndefined()
+		expect(refusal(input({ can: withMove }), 'move-project')).toBeUndefined()
 	})
 	it('labels pin by state', () => {
 		expect(find(input(), 'pin')?.label).toBe('Pin')
@@ -171,11 +178,11 @@ describe('the actions matrix', () => {
 	})
 	it('says why a fork is refused', () => {
 		expect(find(input({ running: true }), 'fork')?.reason).toBe('Wait for the reply to finish.')
-		expect(find(input({ running: true }), 'side-chat')?.reason).toBeUndefined()
+		expect(refusal(input({ running: true }), 'side-chat')).toBeUndefined()
 		expect(find(input({ hasMessages: false }), 'fork')?.reason).toBe(
 			'There is nothing to fork yet.',
 		)
-		expect(find(input(), 'side-chat')?.reason).toBeUndefined()
+		expect(refusal(input(), 'side-chat')).toBeUndefined()
 	})
 	it('disables moving right when the pane holds one conversation', () => {
 		expect(find(input({ canMoveRight: false }), 'move-right')?.reason).toBe(
@@ -183,11 +190,14 @@ describe('the actions matrix', () => {
 		)
 	})
 	it('keeps the archive rules and names the blocker', () => {
-		expect(find(input({ running: true }), 'archive')?.reason).toMatch(/Stop the reply/)
+		// A reply in progress is not a blocker: one question, then it is stopped.
+		expect(refusal(input({ running: true }), 'archive')).toBeUndefined()
 		expect(find(input({ permissions: 1 }), 'archive')?.reason).toMatch(/approval/)
-		expect(find(input({ queued: 2 }), 'archive')?.reason).toMatch(/queued/)
+		expect(refusal(input({ queued: 2 }), 'archive')).toBeUndefined()
+		// A reply in progress is stopped first, so its open approval does not block either.
+		expect(refusal(input({ running: true, permissions: 1 }), 'archive')).toBeUndefined()
 		expect(find(input({ backgroundRunning: 1 }), 'archive')?.reason).toMatch(/background/)
-		expect(find(input(), 'archive')?.reason).toBeUndefined()
+		expect(refusal(input(), 'archive')).toBeUndefined()
 		expect(find(input(), 'archive')?.label).toBe('Archive')
 	})
 	it('drops the project path when there is none and disables an empty copy', () => {
@@ -201,9 +211,12 @@ describe('the actions matrix', () => {
 		expect(ids(input({ can: openIn, hasProjectPath: false }))).not.toContain('open-in')
 		expect(ids(input({ can: openIn, isPal: true }))).not.toContain('open-in')
 		expect(ids(input({ can: openIn }))).toEqual(
-			expect.arrayContaining(['open-in', 'open-file-manager', 'open-terminal']),
+			expect.arrayContaining(['open-in', 'open-file-manager']),
 		)
 		expect(ids(input({ can: openIn }))).not.toContain('open-editor')
+		// A terminal is offered only where one opens (.changeset/open-documents-in-their-app.md).
+		expect(ids(input({ can: openIn }))).not.toContain('open-terminal')
+		expect(ids(input({ can: { ...openIn, openTerminal: true } }))).toContain('open-terminal')
 	})
 	it('names the editor the host will use', () => {
 		const result = find(
@@ -362,12 +375,12 @@ describe('a conversation this window has not loaded', () => {
 		expect(find(input({ hasMessages: false, hasReply: false }), 'fork')?.reason).toBe(
 			'There is nothing to fork yet.',
 		)
-		expect(find(input({ hasMessages: true, hasReply: true }), 'fork')?.reason).toBeUndefined()
+		expect(refusal(input({ hasMessages: true, hasReply: true }), 'fork')).toBeUndefined()
 	})
 	it('keeps Copy last reply unavailable until the text is here, with a true reason', () => {
 		const replied = unloaded({ hasMessages: true, hasReply: true })
 		expect(find(replied, 'copy-reply')?.reason).toBe('Open the conversation first.')
-		expect(find({ ...replied, replyReadable: true }, 'copy-reply')?.reason).toBeUndefined()
+		expect(refusal({ ...replied, replyReadable: true }, 'copy-reply')).toBeUndefined()
 		expect(find(unloaded(), 'copy-reply')?.reason).toBe('There is no reply to copy yet.')
 	})
 })

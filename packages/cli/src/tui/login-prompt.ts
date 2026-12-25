@@ -13,6 +13,7 @@
  * protocol layer, and the success arm is handed a path, not a credential.
  */
 
+import type { CopyOutcome } from '../integrations/clipboard/copy.js'
 import type { LoginOutcome } from '../integrations/providers/index.js'
 
 /**
@@ -70,6 +71,111 @@ export function describeCodexDeviceLoginStart(start: {
 		`  ${start.userCode}`,
 		'',
 		'Continue only if you started this sign-in in Namzu. The code expires after 15 minutes.',
+		DEVICE_CODE_MAY_NEED_ENABLING,
+	].join('\n')
+}
+
+/**
+ * A sign-in in progress on the picker. The address and the one-time code are
+ * fields of their own, so the screen can draw, link and copy each one whole.
+ */
+export interface SignInView {
+	readonly url: string
+	readonly userCode?: string
+	/** What to do. */
+	readonly lead: string
+	/** A paste field is open. */
+	readonly paste: boolean
+	/** Said on the hint line when tab takes the other way in. */
+	readonly switchHint?: string
+	readonly note?: string
+	/** The browser has answered; the code is being exchanged. */
+	readonly finishing?: boolean
+}
+
+const opened = (browserOpened: boolean): string =>
+	browserOpened ? 'Approve the sign-in in your browser' : 'Open the address below and approve'
+
+export function subscriptionSignInView(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	/** The browser returns to this computer by itself. */
+	readonly returns: boolean
+}): SignInView {
+	return start.returns
+		? {
+				url: start.url,
+				lead: `${opened(start.browserOpened)}; Namzu continues by itself. If the browser is on another machine, paste the address it ends on below. If the sign-in page refuses, press tab.`,
+				paste: true,
+				switchHint: 'tab use a code instead',
+			}
+		: {
+				url: start.url,
+				lead: `${opened(start.browserOpened)}. Claude then shows a code: copy it, or the finished address, paste it below and press enter.`,
+				paste: true,
+			}
+}
+
+export function codexBrowserView(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	readonly listening: boolean
+}): SignInView {
+	return {
+		url: start.url,
+		lead: start.listening
+			? `${opened(start.browserOpened)}; Namzu continues by itself. If it ends on a page that does not load, paste that address (or the code) below and press enter.`
+			: 'Ports 1455 and 1457 are in use, so Namzu cannot hear the browser. Approve the sign-in, then paste the address it ends on (or the code) below and press enter.',
+		paste: true,
+		switchHint: 'tab use a one-time code',
+	}
+}
+
+/** Said wherever a one-time code is shown: many accounts have it switched off. */
+export const DEVICE_CODE_MAY_NEED_ENABLING =
+	'If ChatGPT refuses the code, switch on device code sign-in in your ChatGPT security settings.'
+
+export function codexCodeView(start: {
+	readonly url: string
+	readonly userCode: string
+	readonly browserOpened: boolean
+}): SignInView {
+	return {
+		url: start.url,
+		userCode: start.userCode,
+		lead: `${start.browserOpened ? 'In your browser' : 'Open the address below'}, enter the one-time code and approve. Continue only if you started this sign-in in Namzu; the code lasts 15 minutes. ${DEVICE_CODE_MAY_NEED_ENABLING}`,
+		paste: false,
+	}
+}
+
+/** What became of ctrl+x, without claiming more than is known. */
+export function describeSignInCopy(outcome: CopyOutcome | null, what: 'address' | 'code'): string {
+	if (outcome?.native) return `Copied the ${what}.`
+	if (outcome?.tmuxBuffer) return `Copied the ${what} to the tmux buffer.`
+	if (outcome?.osc52 === 'sent') {
+		return `Sent the ${what} to your terminal's clipboard. If paste gives nothing, select it instead.`
+	}
+	return `Could not copy the ${what}. Select it instead.`
+}
+
+/** The shell's words for a sign-in that returns by itself. */
+export function describeBrowserLoginStart(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	readonly listening: boolean
+	readonly codeWay: string
+}): string {
+	return [
+		start.browserOpened
+			? 'Opening your browser to sign in. If nothing opened, use this address:'
+			: 'Open this address to sign in:',
+		'',
+		start.url,
+		'',
+		start.listening
+			? 'Waiting for the browser. You can also paste the address it ends on, or the code, and press enter.'
+			: 'Namzu cannot hear the browser (the sign-in ports are in use). Paste the address it ends on, or the code, and press enter.',
+		`Or type c and press enter to use ${start.codeWay} instead.`,
 	].join('\n')
 }
 
@@ -85,17 +191,68 @@ export function describeCodexDeviceLoginStart(start: {
  */
 export function describeLoginOutcome(
 	outcome: LoginOutcome,
-	hints: { readonly retry?: string; readonly remove?: string } = {},
+	hints: {
+		readonly retry?: string
+		readonly remove?: string
+		/** A whole sentence, for a screen where no command can be typed. */
+		readonly again?: string
+	} = {},
 ): string {
 	if (!outcome.ok) {
-		return `${outcome.reason}\n\nRun ${hints.retry ?? '/login'} to try again.`
+		return `${outcome.reason}\n\n${hints.again ?? `Run ${hints.retry ?? '/login'} to try again.`}`
 	}
 	return [
 		'Signed in. The credential is stored on this machine, readable only by your account:',
 		`  ${outcome.storedAt}`,
 		'',
-		`namzu will refresh it as it expires, and will find it again next time it starts. Run ${hints.remove ?? '/logout'} to remove it.`,
+		`Namzu renews it as it expires and uses it before a Claude Code or Codex sign-in on this computer. Run ${hints.remove ?? '/logout'} to remove it and go back to that sign-in.`,
 	].join('\n')
+}
+
+/** The program whose sign-in Namzu borrows for a provider. */
+export function borrowedSignInOwner(provider: 'anthropic' | 'codex'): string {
+	return provider === 'anthropic' ? 'Claude Code' : 'Codex'
+}
+
+/**
+ * The one line a person keeps after signing in: who was signed in, and which model answers now.
+ */
+export function describeSignedIn(signedIn: {
+	readonly provider: 'anthropic' | 'codex'
+	readonly model: string
+	/** Named when the conversation stays on another service than the one signed in to. */
+	readonly staysOn?: string
+	/** The `/auth` account this conversation stopped using. */
+	readonly endedAccount?: string
+	/** A helper command's key is used for this provider, ahead of any sign-in. */
+	readonly helperWins?: boolean
+	/** Another program on this computer is signed in too, so signing out goes back to it. */
+	readonly borrowedToo?: boolean
+}): string {
+	const { provider, model } = signedIn
+	const who = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+	const parts = [
+		signedIn.staysOn
+			? `Signed in to ${who}. This conversation stays on ${model} from ${signedIn.staysOn}; /model switches.`
+			: `Signed in to ${who}. Using ${model}.`,
+	]
+	if (signedIn.endedAccount) {
+		parts.push(`The /auth account ${signedIn.endedAccount} is no longer used here.`)
+	}
+	if (signedIn.helperWins) {
+		parts.push('Your apiKeyHelper key is still used instead of this sign-in.')
+	}
+	if (signedIn.borrowedToo) {
+		const word = provider === 'anthropic' ? 'claude' : 'codex'
+		parts.push(`/logout ${word} goes back to the ${borrowedSignInOwner(provider)} sign-in.`)
+	}
+	return parts.join(' ')
+}
+
+/** Said after signing out when a borrowed sign-in takes over again. */
+export function describeBorrowedAgain(provider: 'anthropic' | 'codex'): string {
+	const who = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+	return `Namzu uses the ${borrowedSignInOwner(provider)} sign-in on this computer for ${who} again.`
 }
 
 /** What the operator reads after asking namzu to forget the credential. */
@@ -118,7 +275,7 @@ export function describeProviderLogout(
 	}
 	const label = provider === 'anthropic' ? 'Claude' : 'Codex'
 	return removed
-		? `Removed Namzu’s stored ${label} subscription credential at ${path}. Other stored subscriptions were kept. A reply that is running is not interrupted; a later reply using ${label} may ask you to sign in again.\n\nSigning out here does not revoke anything at the provider, and credentials owned by other tools on this machine were not changed.`
+		? `Removed Namzu’s stored ${label} subscription credential at ${path}. Other stored subscriptions were kept. A reply that is running is not interrupted. If ${borrowedSignInOwner(provider)} is signed in on this computer, Namzu uses that sign-in again; if not, a later reply using ${label} asks you to sign in.\n\nSigning out here does not revoke anything at the provider, and credentials owned by other tools on this machine were not changed.`
 		: `There was no Namzu-owned ${label} subscription credential to remove. Credentials from the environment or another tool on this machine were not changed.`
 }
 
@@ -145,7 +302,7 @@ export function describeAllCredentialsLogout(
 ): string {
 	const keys = apiKeysFile ? `, ${apiKeysFile}` : ''
 	return removed
-		? `Removed Namzu’s stored credentials from ${credentialsPath}${keys} and ${googleKeyPath} for future launches. A reply that is running is not interrupted; a Google sign-in already open in Namzu can still use its key until Namzu exits. Credentials from the environment or other tools were not changed.`
+		? `Removed Namzu’s stored credentials from ${credentialsPath}${keys} and ${googleKeyPath} for future launches. A reply that is running is not interrupted; a Google sign-in already open in Namzu can still use its key until Namzu exits. Credentials from the environment or other tools were not changed, and Namzu uses a Claude Code or Codex sign-in on this computer again.`
 		: `There were no Namzu-owned credentials to remove from ${credentialsPath}${keys} or ${googleKeyPath}. Credentials from the environment or other tools were not changed.`
 }
 

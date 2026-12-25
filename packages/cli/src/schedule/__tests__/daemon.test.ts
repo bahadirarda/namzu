@@ -628,10 +628,10 @@ describe('a run-now during an upgrade drain', () => {
 		await first.claimOwnership()
 		await first.tick()
 		first.drainAndRestart()
-		const answer = first.requestRunNow(other.id)
+		const answer = await first.requestRunNow(other.id)
 		expect(answer.ok).toBe(true)
 		expect(answer.message).toMatch(/restarting/)
-		expect(first.requestRunNow(other.id).ok).toBe(false)
+		expect((await first.requestRunNow(other.id)).ok).toBe(false)
 		await first.tick()
 		expect(spawned.map((s) => s.job.name)).toEqual(['long'])
 		for (const release of releases.splice(0)) release()
@@ -657,7 +657,7 @@ describe('a run-now during an upgrade drain', () => {
 
 describe('a run-now accepted before a drain and still waiting when it starts', () => {
 	for (const how of ['an upgrade request', 'a changed install'] as const) {
-		it(`is moved to disk when ${how} starts the drain`, async () => {
+		it(`is on disk from the start and outlives the drain ${how} starts`, async () => {
 			holdRuns = true
 			let fingerprint = 'same'
 			confirmedJob(
@@ -671,17 +671,20 @@ describe('a run-now accepted before a drain and still waiting when it starts', (
 			await first.claimOwnership()
 			await first.tick()
 			expect(spawned.map((s) => s.job.name)).toEqual(['long'])
-			const answer = first.requestRunNow(other.id)
+			const answer = await first.requestRunNow(other.id)
 			expect(answer).toMatchObject({ ok: true })
-			// The cap is full: the request waits in memory.
+			// The cap is full: the request is written down before it is confirmed, apart from the
+			// queue an older scheduler reads.
+			const held = readState(sb.paths, other.id).queuedNext
+			expect(held).toMatchObject({ trigger: 'manual' })
 			await first.tick()
 			expect(spawned.map((s) => s.job.name)).toEqual(['long'])
 			expect(readState(sb.paths, other.id).queued).toBeUndefined()
 			if (how === 'an upgrade request') first.drainAndRestart()
 			else fingerprint = 'upgraded'
 			await first.tick()
-			expect(readState(sb.paths, other.id).queued).toMatchObject({ trigger: 'manual' })
-			expect(first.requestRunNow(other.id).ok).toBe(false)
+			expect(readState(sb.paths, other.id).queuedNext).toEqual(held)
+			expect((await first.requestRunNow(other.id)).ok).toBe(false)
 			for (const release of releases.splice(0)) release()
 			await settle(first)
 			await first.releaseOwnership()
@@ -696,6 +699,7 @@ describe('a run-now accepted before a drain and still waiting when it starts', (
 			expect(runs).toHaveLength(1)
 			expect(runs[0]).toMatchObject({ status: 'completed', trigger: 'manual' })
 			expect(readState(sb.paths, other.id).queued).toBeUndefined()
+			expect(readState(sb.paths, other.id).queuedNext).toBeUndefined()
 		})
 	}
 })

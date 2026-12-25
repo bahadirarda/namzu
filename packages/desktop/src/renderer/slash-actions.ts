@@ -1,13 +1,17 @@
+import type { DesktopCommand } from '../shared/protocol.js'
 import type { SlashEntry } from './composer-menu-model.js'
 
 /**
- * The rows of the "/" menu that run today. Every one is something this window already does, so
+ * The window's own rows of the "/" menu. Every one is something this window already does, so
  * choosing it never starts a reply. A row whose condition does not hold is left out, never greyed:
- * the caller gives a handler only for the rows that can run right now.
+ * the caller gives a handler only for the rows that can run right now. The person's own commands
+ * and skills are listed after these (`ownRows`).
  */
 export type SlashId =
 	| 'btw'
 	| 'fork'
+	| 'compact'
+	| 'context'
 	| 'mcp'
 	| 'plugins'
 	| 'model'
@@ -17,6 +21,7 @@ export type SlashId =
 	| 'rename'
 	| 'export'
 	| 'diff'
+	| 'review'
 	| 'terminal'
 	| 'browser'
 	| 'files'
@@ -36,6 +41,8 @@ export interface SlashDefinition extends SlashEntry {
 	readonly id: SlashId
 	/** Hidden on the new-conversation screen, where there is nothing yet to act on. */
 	readonly needsConversation: boolean
+	/** Words after the name are the message: they are sent as any message is. */
+	readonly sends?: true
 }
 
 const def = (
@@ -47,12 +54,16 @@ const def = (
 
 /** In the order the menu lists them: the conversation first, then panes, then settings, then housekeeping. */
 export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
-	def('btw', 'Open a temporary side chat', true, {
+	def('btw', 'Open a temporary side conversation', true, {
 		aliases: ['side'],
 		argHint: '[question]',
 	}),
 	def('fork', 'Fork this conversation into a new one', true),
-	def('mcp', "See this project's tool servers", false, { aliases: ['tools'] }),
+	def('compact', 'Summarise the conversation so far to make room', true, {
+		argHint: '[what to keep]',
+	}),
+	def('context', 'See what fills this conversation’s context', true),
+	def('mcp', "See this project's connectors", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),
 	def('model', 'Choose the model for the next message', false),
 	def('effort', 'Choose how long the model thinks', false, {
@@ -65,6 +76,10 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('rename', 'Rename this conversation', true, { aliases: ['name'], argHint: '[new title]' }),
 	def('export', 'Copy this conversation as Markdown', true),
 	def('diff', "Show or hide this conversation's changes", true, { aliases: ['changes'] }),
+	{
+		...def('review', 'Ask for a review of your changes', false, { argHint: '[instructions]' }),
+		sends: true,
+	},
 	def('terminal', 'Show or hide a terminal in this folder', true),
 	def('browser', 'Show or hide the browser', true),
 	def('files', "Show or hide the project's files", true),
@@ -78,7 +93,10 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('new', 'Start a new conversation', false, { aliases: ['clear'] }),
 	def('archive', 'Archive this conversation', true),
 	// Spelled as keywords: "/release notes". The id stays a code name, not a spelling.
-	{ ...def('release-notes', 'See what changed in this version', false), name: 'release notes' },
+	{
+		...def('release-notes', 'See the version and check for updates', false),
+		name: 'release notes',
+	},
 	// Spelled as keywords too: "/skills new". Nothing is saved without a card the person answers.
 	{
 		...def(
@@ -123,6 +141,39 @@ export function slashRows(
 		rows.push({ ...definition, run })
 	}
 	return rows
+}
+
+/** A row of the person's own: choosing it only writes "/name ", and sending that line runs it. */
+export interface OwnSlashRow extends SlashEntry {
+	readonly own: true
+}
+
+const OWN_TAGS: Record<DesktopCommand['source'], string> = {
+	user: 'yours',
+	project: 'project',
+	skill: 'skill',
+	plugin: 'plugin',
+}
+
+/**
+ * The person's commands and skills that can run, without those a window row's name already takes:
+ * the window's row is what that line runs.
+ */
+export function ownRows(
+	commands: readonly DesktopCommand[],
+	taken: readonly SlashEntry[],
+): OwnSlashRow[] {
+	const used = new Set(taken.flatMap((row) => [row.name, ...(row.aliases ?? [])]))
+	return commands
+		.filter((command) => !command.problem && !used.has(command.name))
+		.map((command) => ({
+			own: true,
+			name: command.name,
+			tooltip: command.description || 'No description',
+			tag: OWN_TAGS[command.source],
+			...(command.alias ? { aliases: [command.alias] } : {}),
+			...(command.argumentHint ? { argHint: command.argumentHint } : {}),
+		}))
 }
 
 /** True when the new-conversation screen has rows it left out, so the menu says more come later. */

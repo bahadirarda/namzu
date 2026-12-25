@@ -102,6 +102,20 @@ export function slashLine<T extends SlashEntry>(
 	return { entry, argument: token.rest.trim() }
 }
 
+/**
+ * The person's command a submitted line names, by its first word; spelled exactly, as the engine
+ * reads it.
+ */
+export function commandNamed<T extends { readonly name: string; readonly alias?: string }>(
+	commands: readonly T[],
+	line: string,
+): T | undefined {
+	const word = /^\/(\S+)/.exec(line)?.[1]
+	return word === undefined
+		? undefined
+		: commands.find((command) => command.name === word || command.alias === word)
+}
+
 /** Old hyphenated spellings: they run nothing, and the one line names the new spelling. */
 const RENAMED_SLASH: Readonly<Record<string, string>> = { 'release-notes': '/release notes' }
 

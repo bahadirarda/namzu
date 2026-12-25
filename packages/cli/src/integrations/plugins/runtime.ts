@@ -21,10 +21,15 @@ import {
 import type { HooksSwitch } from '../../config/hook-layers.js'
 import type { HookEntry, HooksConfig, PluginConfig, PluginScope } from '../../config/schema.js'
 import { cliLogger } from '../../logging.js'
-import { type PluginRemoteServer, remoteServersOfPlugin } from '../mcp/plugin-remote.js'
+import {
+	type PluginRemoteServer,
+	configuredToolServerNames,
+	remoteServersOfPlugin,
+	uniqueRuntimeNames,
+} from '../mcp/plugin-remote.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { isTrusted } from '../trust/store.js'
-import { recordLayerPath, setEnabledPlugin } from './enabled-records.js'
+import { readRecordLayer, recordLayerPath, setEnabledPlugin } from './enabled-records.js'
 import { listMarkdownNames, resolvePluginFileDirs } from './files.js'
 import { type SessionHookActivity, createSessionHookActivity } from './hook-activity.js'
 import {
@@ -35,13 +40,14 @@ import {
 } from './hook-entries.js'
 import { createHookPathFilter } from './hook-path-filter.js'
 import {
+	applicableRecord,
 	currentEnabledAnswer,
 	planInstalledPlugins,
 	readInstalledManifest,
 	sourcePolicyOf,
 } from './installed-source.js'
-import { isReservedPluginDir } from './records.js'
-import { PluginSettingsStore } from './settings.js'
+import { isReservedPluginDir, readInstalledPlugins, samePath } from './records.js'
+import { PluginSettingsStore, pluginIdentity } from './settings.js'
 
 /**
  * How long a `session_end` hook may run when its entry sets no `timeoutMs`.
@@ -231,6 +237,11 @@ export async function createCliPluginRuntime(
 		 * records and its two settings files read. Absent: the trust list says.
 		 */
 		readonly projectTrusted?: boolean
+		/**
+		 * On or off as the person chose for this conversation only, by {@link pluginIdentity}.
+		 * Decides before anything is turned on, whatever the saved setting says.
+		 */
+		readonly choices?: ReadonlyMap<string, boolean>
 	},
 ): Promise<CliPluginRuntime | undefined> {
 	const pluginsEnabled = config?.enabled === true
@@ -447,7 +458,10 @@ export async function createCliPluginRuntime(
 		return false
 	})
 	const installed: Awaited<ReturnType<PluginLifecycleManager['install']>>[] = []
-	const installedInfo = new Map<string, { id: string; scope: 'user' | 'project' | 'local' }>()
+	const installedInfo = new Map<
+		string,
+		{ id: string; scope: 'user' | 'project' | 'local'; recordedOn: boolean }
+	>()
 	const installedSkipped: { id: string | undefined; message: string }[] = []
 	const remoteServers: PluginRemoteServer[] = []
 	const enabledListeners = new Set<() => void>()
@@ -536,7 +550,13 @@ export async function createCliPluginRuntime(
 				}
 				remoteServers.push(
 					...remoteServersOfPlugin(
-						{ id: candidate.id, name: candidate.name },
+						{
+							id: candidate.id,
+							name: candidate.name,
+							...(candidate.record.scope === 'user'
+								? {}
+								: { folder: cwd, record: candidate.record.scope }),
+						},
 						plugin.manifest,
 						findings,
 					),
@@ -547,15 +567,50 @@ export async function createCliPluginRuntime(
 				continue
 			}
 			installed.push(plugin)
-			installedInfo.set(plugin.id, { id: candidate.id, scope: candidate.record.scope })
+			installedInfo.set(plugin.id, {
+				id: candidate.id,
+				scope: candidate.record.scope,
+				recordedOn: candidate.answer.on,
+			})
 			noteLayoutFindings(plugin)
-			if (candidate.answer.on) {
+			const chosen = host?.choices?.get(
+				pluginIdentity({ installId: candidate.id, installScope: candidate.record.scope }),
+			)
+			// What the person says for this conversation stands over what is recorded.
+			const info = installedInfo.get(plugin.id)
+			if (chosen !== undefined && info) info.recordedOn = false
+			if (chosen ?? candidate.answer.on) {
 				try {
 					await manager.enable(plugin.id)
 				} catch (error) {
 					skip(`it could not be turned on (${message(error)}).`)
+					if (chosen) choiceFailures.set(plugin.id, message(error))
 				}
 			}
+		}
+	}
+
+	/** Plugins this conversation had on that could not be turned on again, and why. */
+	const choiceFailures = new Map<string, string>()
+	/**
+	 * A folder's plugin as the person chose it for this conversation, or else as saved. One they
+	 * turned on for this conversation that fails now stays off and says so: the conversation has
+	 * to open for them to turn it off again.
+	 */
+	async function turnOnAsChosen(
+		plugin: (typeof installed)[number],
+		scope: PluginScope,
+		missing: boolean,
+	): Promise<void> {
+		const at = { rootDir: plugin.rootDir, name: plugin.manifest.name }
+		const chosen = host?.choices?.get(pluginIdentity({ ...at, scope }))
+		if (!(chosen ?? settings.read(at, missing))) return
+		try {
+			await manager.enable(plugin.id)
+		} catch (error) {
+			if (chosen === undefined) throw error
+			choiceFailures.set(plugin.id, message(error))
+			warningLines.push(`Plugin "${at.name}" could not be turned on again: ${message(error)}`)
 		}
 	}
 
@@ -579,11 +634,7 @@ export async function createCliPluginRuntime(
 				noteLayoutFindings(plugin)
 				// A project plugin the person never turned on stays off: the folder
 				// came with the repository, and enabling it would run its code.
-				const enabled = settings.read(
-					{ rootDir: plugin.rootDir, name: plugin.manifest.name },
-					scope !== 'project',
-				)
-				if (enabled) await manager.enable(plugin.id)
+				await turnOnAsChosen(plugin, scope, scope !== 'project')
 			}
 		}
 		if (pluginsEnabled) await loadInstalledPlugins()
@@ -594,11 +645,7 @@ export async function createCliPluginRuntime(
 			const plugin = await manager.install(dir, 'user', { authorityRoot: dir })
 			installed.push(plugin)
 			noteLayoutFindings(plugin)
-			const enabled = settings.read({
-				rootDir: plugin.rootDir,
-				name: plugin.manifest.name,
-			})
-			if (enabled) await manager.enable(plugin.id)
+			await turnOnAsChosen(plugin, 'user', true)
 		}
 	} catch (error) {
 		const cleanupErrors: unknown[] = []
@@ -616,6 +663,30 @@ export async function createCliPluginRuntime(
 		throw new Error(`Plugin runtime could not start: ${message(error)}.${cleanupSuffix}`, {
 			cause: error,
 		})
+	}
+
+	const namedRemoteServers =
+		remoteServers.length > 0
+			? uniqueRuntimeNames(remoteServers, configuredToolServerNames(cwd))
+			: remoteServers
+
+	/** Whether the records still hold the installation this session loaded, and have not turned it off. */
+	const stillInstalled = (
+		rootDir: string,
+		info: { id: string; scope: 'user' | 'project' | 'local'; recordedOn: boolean },
+	): boolean => {
+		const read = readInstalledPlugins(userRoot)
+		if (read.state === 'unreadable') return false
+		const projectTrusted = folderIsTrusted()
+		const record = applicableRecord(read.plugins.get(info.id) ?? [], {
+			cwd,
+			projectTrusted,
+			allowedScopes,
+		})
+		if (record?.scope !== info.scope || !samePath(record.installPath, rootDir)) return false
+		return (
+			!info.recordedOn || currentEnabledAnswer({ home: userRoot, cwd, projectTrusted }, info.id).on
+		)
 	}
 
 	let closePromise: Promise<void> | undefined
@@ -688,6 +759,7 @@ export async function createCliPluginRuntime(
 					} catch (error) {
 						startupError = message(error)
 					}
+					if (plugin.status !== 'enabled') startupError ??= choiceFailures.get(plugin.id)
 					return {
 						name: plugin.manifest.name,
 						version: plugin.manifest.version,
@@ -750,12 +822,18 @@ export async function createCliPluginRuntime(
 			} finally {
 				mutation = undefined
 			}
+			choiceFailures.delete(plugin.id)
+			// What the person says for this conversation stands over what was recorded when it began.
+			const info = installedInfo.get(plugin.id)
+			if (info) info.recordedOn = false
 			for (const listener of [...enabledListeners]) listener()
 		},
-		remoteServers: () => remoteServers,
+		remoteServers: () => namedRemoteServers,
 		isInstalledOn(installId) {
 			for (const plugin of plugins.getAll()) {
-				if (installedInfo.get(plugin.id)?.id === installId) return plugin.status === 'enabled'
+				const info = installedInfo.get(plugin.id)
+				if (info?.id === installId)
+					return plugin.status === 'enabled' && stillInstalled(plugin.rootDir, info)
 			}
 			return false
 		},
@@ -778,12 +856,11 @@ export async function createCliPluginRuntime(
 				// install, this computer's file for the folder otherwise, so a shared
 				// file is never edited by a toggle.
 				const layer = from.scope === 'user' ? 'user' : 'local'
-				setEnabledPlugin(
-					recordLayerPath(layer, { home: userRoot, cwd }),
-					userRoot,
-					from.id,
-					enabled,
-				)
+				const path = recordLayerPath(layer, { home: userRoot, cwd })
+				const before = readRecordLayer(path)
+				const previous =
+					before.state === 'unreadable' ? undefined : before.enabledPlugins.get(from.id)
+				setEnabledPlugin(path, userRoot, from.id, enabled)
 				// This computer's file for the folder outranks the shared and the user
 				// file, so a yes or no left there still decides: write it there too.
 				if (
@@ -791,12 +868,18 @@ export async function createCliPluginRuntime(
 					currentEnabledAnswer({ home: userRoot, cwd, projectTrusted: folderIsTrusted() }, from.id)
 						.on !== enabled
 				) {
-					setEnabledPlugin(
-						recordLayerPath('local', { home: userRoot, cwd }),
-						userRoot,
-						from.id,
-						enabled,
-					)
+					try {
+						setEnabledPlugin(
+							recordLayerPath('local', { home: userRoot, cwd }),
+							userRoot,
+							from.id,
+							enabled,
+						)
+					} catch (error) {
+						// Half a change is none: the first file goes back to what it said.
+						setEnabledPlugin(path, userRoot, from.id, previous)
+						throw error
+					}
 				}
 				return
 			}

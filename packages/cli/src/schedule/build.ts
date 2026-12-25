@@ -40,6 +40,7 @@ import {
 	type ProviderId,
 	readPreferences,
 } from '../integrations/providers/index.js'
+import { DEFAULT_APPROVAL_TTL_MS, approvalWaitMs, nextTimeEndsWait } from './approval.js'
 import { checkJobFolder, ensureScratchFolder, plannedScratchFolder } from './folder.js'
 import {
 	DEFAULT_GATE_TIMEOUT_MS,
@@ -61,7 +62,8 @@ import {
 	scriptShellUnavailableReason,
 } from './script-shell.js'
 import { computeProjectDigest } from './store/digest.js'
-import { JOB_NAME, jobSecurityDigest, steeringDigest } from './store/jobs.js'
+import { JOB_NAME, jobSecurityDigest, stableStringify, steeringDigest } from './store/jobs.js'
+import { readState, timeOver } from './store/state.js'
 import { storedScheduleTimeZone } from './time-zone.js'
 import type { ConfirmationSurface, ScheduleBudget, ScheduleJob, ScheduleRunKind } from './types.js'
 import { jobFormatVersion } from './types.js'
@@ -74,7 +76,6 @@ export const FEW_ITERATIONS = 10
 /** Below this token budget a run's preview warns: one model call resends the whole prompt. */
 export const FEW_TOKENS = 50_000
 export const DEFAULT_WAIT_FOR_PROVIDER_MS = 10 * 60_000
-export const DEFAULT_APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000
 export const DEFAULT_KEEP_SESSIONS = 20
 export const DEFAULT_PAUSE_AFTER_FAILURES = 5
 /** Separate from `budget.timeoutMs`, which governs the agent phase, not the script. */
@@ -135,6 +136,8 @@ export interface JobRequest {
 	readonly keepSessions?: number
 	readonly pauseAfterFailures?: number
 	readonly approvalTtlMs?: number
+	/** The person asked for {@link approvalTtlMs}, rather than it being carried or defaulted. */
+	readonly approvalTtlChosen?: boolean
 	readonly createdBy: ScheduleJob['createdBy']
 	/** Only the CLI's `--allow-unattended-host` sets this. */
 	readonly allowUnattendedHost?: boolean
@@ -449,7 +452,10 @@ export function buildJob(
 						? { maxEventsPerHour: request.watch.maxEventsPerHour }
 						: {}),
 				})
-			: (request.spec ?? parseScheduleSpec(request.when, { now: context.now, tz }))
+			: (request.spec ??
+				(request.when.trim().toLowerCase() === 'manual'
+					? { kind: 'manual' as const }
+					: parseScheduleSpec(request.when, { now: context.now, tz })))
 		if (spec.kind === 'at' && !request.spec) spec = { ...spec, tz }
 		if (spec.kind === 'watch' && !request.watch) {
 			throw new JobRequestError('a watch needs its server pinned; pass the watch, not a schedule')
@@ -517,6 +523,7 @@ export function buildJob(
 	const childProviders = resolveChildProviders(request.childProviders, jobModel?.provider)
 	return {
 		v: jobFormatVersion({
+			schedule: spec,
 			runKind,
 			script: request.script,
 			workspace: request.workspace,
@@ -620,9 +627,24 @@ export function buildJob(
 		retention: { keepSessions: request.keepSessions ?? DEFAULT_KEEP_SESSIONS },
 		state: 'pending-confirmation',
 		approvalTtlMs: request.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS,
+		...(request.approvalTtlMs === undefined
+			? { approvalTtlChosen: false }
+			: request.approvalTtlChosen !== undefined
+				? { approvalTtlChosen: request.approvalTtlChosen }
+				: {}),
 		projectDigest: computeProjectDigest(folder.canonical),
 		confirmation: null,
 	}
+}
+
+/** Whether the run of a one-time job's own time is queued, running or waiting for a person. */
+function owesOneTimeRun(paths: SchedulePaths, job: ScheduleJob): boolean {
+	if (job.schedule.kind !== 'at') return false
+	const at = Date.parse(job.schedule.at)
+	const state = readState(paths, job.id)
+	return [state.queued, state.queuedNext, state.activeRun].some(
+		(run) => run?.scheduledFor !== undefined && Date.parse(run.scheduledFor) === at,
+	)
 }
 
 /**
@@ -664,6 +686,15 @@ export function confirmJob(
 			throw new JobRequestError('scratch folder resolves outside its planned path')
 	}
 	const at = now.toISOString()
+	// A confirmation that arrives after the job's time does not switch on something that would
+	// then sit with no next run, or fire long after the person thought it would. A one-time run
+	// that came due at that time and has not finished is not over: confirming keeps it.
+	const ended = timeOver(job, now)
+	const over =
+		ended !== undefined &&
+		!(ended === 'one-time' && options.paths && owesOneTimeRun(options.paths, job))
+	// Confirming a task that was off does not change who switched it off, or when.
+	const wasOff = job.state === 'paused'
 	const trusted: ScheduleJob = {
 		...job,
 		trust: {
@@ -675,8 +706,13 @@ export function confirmJob(
 	}
 	return {
 		...trusted,
-		state: options.paused ? 'paused' : 'active',
-		...(options.paused ? { pausedAt: at, pausedBy: 'operator' as const } : {}),
+		state: over ? 'expired' : options.paused ? 'paused' : 'active',
+		...(options.paused && !over
+			? {
+					pausedAt: (wasOff && job.pausedAt) || at,
+					pausedBy: (wasOff && job.pausedBy) || ('operator' as const),
+				}
+			: {}),
 		confirmation: {
 			at,
 			surface,
@@ -694,6 +730,29 @@ export function confirmJob(
  * its id, name, creation, revision and state. The caller confirms it again
  * and writes it with `updateJob`, so its history carries on.
  */
+function sameRules(before: ScheduleJob['permissions'], after: ScheduleJob['permissions']): boolean {
+	const what = ({ preset: _, exactPaths: __, ...rest }: ScheduleJob['permissions']) =>
+		stableStringify(rest)
+	return what(before) === what(after)
+}
+
+/**
+ * What an edited job may do. Files allowed beside the rules stay while the rules they were allowed
+ * beside do; a set of permissions named again replaces them, as it replaces the other allowances.
+ */
+function editedPermissions(
+	before: ScheduleJob['permissions'],
+	after: ScheduleJob['permissions'],
+): ScheduleJob['permissions'] {
+	const { exactPaths } = before
+	const rulesKept =
+		after.preset === 'custom' && stableStringify(before.rules) === stableStringify(after.rules)
+	// An edit that names no permissions rebuilds them from their rules, which drops the name of the
+	// set they came from. Nothing about them changed, so the task keeps what it had.
+	if (sameRules(before, after) && (rulesKept || !exactPaths)) return before
+	return rulesKept && exactPaths ? { ...after, exactPaths } : after
+}
+
 export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJob {
 	return {
 		...current,
@@ -717,7 +776,7 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		schedule: rebuilt.schedule,
 		watch: rebuilt.watch,
 		expiresAt: rebuilt.expiresAt,
-		permissions: rebuilt.permissions,
+		permissions: editedPermissions(current.permissions, rebuilt.permissions),
 		budget: rebuilt.budget,
 		// Keep an older pure script's real (unused) model field across edits,
 		// so a fresh confirmation still binds that field. New scripts omit it.
@@ -727,11 +786,13 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		failurePolicy: rebuilt.failurePolicy,
 		retention: rebuilt.retention,
 		approvalTtlMs: rebuilt.approvalTtlMs,
+		approvalTtlChosen: rebuilt.approvalTtlChosen,
 	}
 }
 
 /** At most how many times a day the schedule fires (the busiest of the next seven days). */
 export function runsPerDay(spec: ScheduleSpec, now: Date): number {
+	if (spec.kind === 'manual') return 0
 	if (spec.kind === 'at') return 1
 	// At most one run per gap, and no more updates than the hour's limit let through.
 	if (spec.kind === 'watch')
@@ -782,7 +843,7 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 				]
 			: []),
 		`When        ${describeSchedule(job.schedule, { tz })}`,
-		`Next        ${job.schedule.kind === 'watch' ? 'when the resource next changes' : next.length > 0 ? next.join(' · ') : 'never'}`,
+		`Next        ${job.schedule.kind === 'watch' ? 'when the resource next changes' : job.schedule.kind === 'manual' ? 'when you run it' : next.length > 0 ? next.join(' · ') : 'never'}`,
 		...(job.schedule.kind === 'watch' && job.watch
 			? [
 					`Watch       tool server "${job.schedule.server}" (${job.watch.serverSummary}), resource ${job.schedule.uri}`,
@@ -836,10 +897,15 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 			? []
 			: job.budget.tokenBudget === 0
 				? ['Ceiling     no daily token limit']
-				: [
-						`Ceiling     up to ${perDay} run${perDay === 1 ? '' : 's'} a day × ${job.budget.tokenBudget.toLocaleString('en-US')} tokens = ${(perDay * job.budget.tokenBudget).toLocaleString('en-US')} tokens a day`,
-					]),
+				: job.schedule.kind === 'manual'
+					? [
+							`Ceiling     ${job.budget.tokenBudget.toLocaleString('en-US')} tokens a run; how often it runs is up to you`,
+						]
+					: [
+							`Ceiling     up to ${perDay} run${perDay === 1 ? '' : 's'} a day × ${job.budget.tokenBudget.toLocaleString('en-US')} tokens = ${(perDay * job.budget.tokenBudget).toLocaleString('en-US')} tokens a day`,
+						]),
 		`Runs on     ${job.permissions.execution === 'host' ? 'this machine (host)' : 'the sandbox'}`,
+		'Awake       only while this computer is; a sleeping computer runs nothing',
 		...(job.gate ? gateLines(job.gate) : []),
 		...(job.steering !== undefined && job.runKind !== 'script'
 			? [steeringLine(job.steering, job.name)]
@@ -869,7 +935,9 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 		...policy.lines.map((line) => `  ${line}`),
 		...(job.runKind === 'script'
 			? []
-			: [`Approvals   a call that waits for you expires after ${duration(job.approvalTtlMs)}`]),
+			: [
+					`Approvals   a call nobody answers is declined after ${duration(approvalWaitMs(job))}${nextTimeEndsWait(job) ? ", or at the task's next time if that comes first" : ''}; the run goes on without it`,
+				]),
 	]
 }
 

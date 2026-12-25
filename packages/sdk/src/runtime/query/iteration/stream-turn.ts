@@ -1,9 +1,11 @@
 import { type Span, SpanStatusCode } from '@opentelemetry/api'
+import { estimateMessagesTokens } from '../../../compaction/token-estimate.js'
 import {
 	assertHostedWebSearchSupported,
 	assertNativeStructuredOutputSupported,
 } from '../../../provider/capabilities.js'
 import { ProviderRequestError, isProviderRequestError } from '../../../provider/errors.js'
+import { showingWait } from '../../../provider/retry.js'
 import { StepStopped } from '../../../provider/step-stopped.js'
 import { StreamTextAccumulator } from '../../../provider/stream-text.js'
 import {
@@ -50,6 +52,8 @@ import type { Logger } from '../../../utils/logger.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
 import type { StreamingStarts } from '../streaming-starts.js'
+import type { ComputerContinuation } from './computer-continuation.js'
+import { type ComputerTail, computerLineReader } from './computer-line.js'
 import {
 	type TextOnlyModelRecovery,
 	streamWithProviderRejectedImageRecovery,
@@ -61,6 +65,12 @@ import {
 	classifyUnreadableToolInput,
 	parseToolArguments,
 } from './tool-input.js'
+
+/**
+ * Failures of requests that had run a tool of the provider's own, so that nothing sends one again.
+ * Kept apart from the errors, which come in more than one class.
+ */
+export const failuresAfterHostedTool = new WeakSet<object>()
 
 /** One streamed tool call, gathered by its `index`. */
 interface ToolCallBucket {
@@ -268,6 +278,8 @@ export async function* streamProviderTurn(
 	reasoningCapChars?: number,
 	/** Starts the calls that need no question as their blocks close; see `ToolExecutor.beginStreamingStarts`. */
 	starts?: StreamingStarts,
+	computerCommandPrefix?: string,
+	sequence?: ComputerContinuation,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -361,6 +373,8 @@ export async function* streamProviderTurn(
 			text: string
 			signature?: string
 			encrypted?: string
+			/** Opened by a sign that the model thinks; kept only if something follows. */
+			transient?: true
 		}
 	>()
 
@@ -372,17 +386,32 @@ export async function* streamProviderTurn(
 
 	let streamError: string | undefined
 	let streamCause: unknown
+	/** A tool the service runs itself started in this attempt: its effect stays if the reply is cut off. */
+	let hostedToolRan = false
 	/** The stream broke tool-call framing; nothing it sent becomes a tool call. */
 	let framingViolated = false
 
 	// The step's own stop: aborting it ends the request without being a caller's
 	// Stop, so the turn is not cancelled by it.
 	const stepStop = new AbortController()
+	const readLine = () =>
+		computerLineReader(
+			params,
+			forceFinalize ? undefined : computerCommandPrefix,
+			undefined,
+			sequence?.resolvePoint,
+			sequence?.commandOptions,
+		)
+	let commandLine = readLine()
+	let committedChars: number | undefined
+	let more: ComputerTail | undefined
+	let retained = false
 	let reasoningCapped = false
 	let reasoningStreamed = 0
-	const streamParams = {
+	const streamParams = showingWait({
 		...params,
-		...(reasoningCapChars !== undefined
+		...(commandLine ? { parallelToolCalls: false } : {}),
+		...(reasoningCapChars !== undefined || commandLine
 			? {
 					signal: params.signal
 						? AbortSignal.any([params.signal, stepStop.signal])
@@ -390,16 +419,22 @@ export async function* streamProviderTurn(
 				}
 			: {}),
 		stream: true,
-	} satisfies import('../../../types/provider/index.js').ChatCompletionParams
+	} satisfies import('../../../types/provider/index.js').ChatCompletionParams)
 	let requestMessages: readonly Message[] | undefined
 	const observeRequest = captureRequest
 		? (messages: readonly Message[]) => {
 				requestMessages = structuredClone(messages)
 			}
 		: undefined
-	if (!imageRecovery) observeRequest?.(streamParams.messages)
-	const stream = (
-		imageRecovery
+	const resumed = sequence?.resume(
+		provider,
+		params,
+		commandLine ? computerCommandPrefix : undefined,
+	)
+	if (!imageRecovery && !resumed) observeRequest?.(streamParams.messages)
+	const stream =
+		resumed ??
+		((imageRecovery
 			? streamWithProviderRejectedImageRecovery(
 					provider,
 					streamParams,
@@ -408,8 +443,7 @@ export async function* streamProviderTurn(
 					imageRecovery.textOnly,
 					imageRecovery.repair,
 				)
-			: provider.chatStream(streamParams)
-	) as AsyncIterable<StreamChunk>
+			: provider.chatStream(streamParams)) as AsyncIterable<StreamChunk>)
 
 	// Drive the stream manually so each `.next()` can be RACED against the turn
 	// abort: a Stop tears the in-flight model request down (the provider got
@@ -440,6 +474,7 @@ export async function* streamProviderTurn(
 	 */
 	const discardAttempt = () => {
 		starts?.discard('restart')
+		commandLine = readLine()
 		toolBuckets.clear()
 		toolIndexer = new ToolCallIndexer()
 		framingViolated = false
@@ -472,7 +507,7 @@ export async function* streamProviderTurn(
 			if (aborted) next.catch(() => {})
 			const res = await (aborted ? Promise.race([next, aborted]) : next)
 			if (res.done) break
-			const chunk = res.value
+			let chunk = res.value
 
 			// A backoff notice from the retry decorator, not output. Emitted
 			// and drained here because this is the only moment the consumer
@@ -491,6 +526,8 @@ export async function* streamProviderTurn(
 					...(chunk.retry.status !== undefined ? { status: chunk.retry.status } : {}),
 					serverDirected: chunk.retry.serverDirected,
 					...(chunk.retry.restart ? { restart: true } : {}),
+					...(chunk.retry.stalled ? { stalled: true } : {}),
+					...(chunk.retry.waiting ? { waiting: chunk.retry.waiting } : {}),
 				})
 				yield* drainPending()
 				if (chunk.retry.restart) discardAttempt()
@@ -529,6 +566,25 @@ export async function* streamProviderTurn(
 				streamError = chunk.error
 				break
 			}
+			if (commandLine) {
+				const decoded = commandLine(chunk)
+				if (decoded === 'wait') {
+					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+					continue
+				}
+				if (decoded === 'invalid') {
+					framingViolated = true
+					stepStop.abort(new StepStopped())
+					throw new Error('Incomplete or invalid computer command. No action was sent.')
+				}
+				if (decoded.committedChars !== undefined) {
+					signal?.throwIfAborted()
+					committedChars = streamedLength + decoded.committedChars
+					more = decoded.more
+					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+				}
+				chunk = decoded.chunk
+			}
 			if (!id && chunk.id) id = chunk.id
 			if (chunk.replayState !== undefined) replayState = chunk.replayState
 			text.push(chunk)
@@ -540,15 +596,19 @@ export async function* streamProviderTurn(
 			// stalled one, which is exactly the distinction a streaming UI is
 			// judged on. Keyed off the delta rather than the first chunk
 			// because a provider may open with a metadata-only frame.
+			// A sign that a thought has begun carries no token, so it is not one.
 			if (
 				!firstDeltaSeen &&
-				(chunk.delta.content || chunk.delta.reasoning || chunk.delta.toolCalls?.length)
+				(chunk.delta.content ||
+					(chunk.delta.reasoning && !chunk.delta.reasoning.transient) ||
+					chunk.delta.toolCalls?.length)
 			) {
 				firstDeltaSeen = true
 				recordTimeToFirstToken(params.model, Date.now() - callStartedAt)
 			}
 
 			if (chunk.delta.hostedTool) {
+				hostedToolRan = true
 				// A hosted tool starting is the model moving on. Its later status
 				// changes are not new output: a driver may report the completion
 				// only once the response is over.
@@ -570,7 +630,11 @@ export async function* streamProviderTurn(
 				// on. A signature or a close is not: it ends a block already begun.
 				if (!bucket || reasoning.text) lastOutputCall = undefined
 				if (!bucket) {
-					bucket = { type: reasoning.type ?? 'thinking', text: '' }
+					bucket = {
+						type: reasoning.type ?? 'thinking',
+						text: '',
+						...(reasoning.transient ? { transient: true as const } : {}),
+					}
 					reasoningBuckets.set(reasoning.index, bucket)
 					await emitEvent({
 						type: 'reasoning_started',
@@ -793,7 +857,10 @@ export async function* streamProviderTurn(
 				// and announces it first. The close's own id was used here
 				// before: an empty one completed a call that was not yet
 				// announced, under an id no other event of the call carried.
-				if (bucket?.started && !bucket.completed) {
+				// A close with no argument bytes does not say the call takes none: an
+				// output limit closes the block it cut before its first byte too. What it
+				// was is settled below, once it is known how the response ended.
+				if (bucket?.started && !bucket.completed && bucket.argsBuf) {
 					bucket.completed = true
 					// An interleaved call is never taken at its buffer's word: it
 					// may hold another call's spliced-in fragments, or be missing
@@ -803,6 +870,27 @@ export async function* streamProviderTurn(
 						: parseToolArguments(bucket.argsBuf)
 					if (parsed.ok) {
 						bucket.parsed = parsed.value
+						// Some models prefer a native function call even with the line
+						// protocol. Only the driver's explicit, matching block close can
+						// commit it. Parseable JSON by itself is not a boundary.
+						if (
+							commandLine &&
+							committedChars === undefined &&
+							toolBuckets.size === 1 &&
+							bucket.name === 'computer_use' &&
+							endId === bucket.id &&
+							!framingViolated &&
+							!reportedFinishReason &&
+							!chunk.finishReason &&
+							!chunk.refusal &&
+							!refusal &&
+							!text.text &&
+							!chunk.delta.contentOrigin &&
+							replayState === undefined
+						) {
+							committedChars = streamedLength
+							finishReason = reportedFinishReason = 'tool_calls'
+						}
 						await emitEvent({
 							type: 'tool_input_completed',
 							turnId,
@@ -842,6 +930,33 @@ export async function* streamProviderTurn(
 			// omits input/cache tokens must not zero the counts seen earlier in the
 			// stream, which would under-report this turn's accumulated usage.
 			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+			if (committedChars !== undefined) {
+				signal?.throwIfAborted()
+				// End just this generation. The normal executor owns the call,
+				// including its approval, focus checks and tool receipt. Estimate
+				// missing usage from the entire command, including split fragments.
+				const promptTokens = usage.promptTokens || estimateMessagesTokens(params.messages)
+				const completionTokens = usage.completionTokens || Math.ceil(committedChars / 4)
+				usage = {
+					...usage,
+					promptTokens,
+					completionTokens,
+					totalTokens: Math.max(usage.totalTokens, promptTokens + completionTokens),
+				}
+				if (more && sequence && computerCommandPrefix) {
+					sequence.hold({
+						tail: more,
+						usage,
+						stop: stepStop,
+						it,
+						provider,
+						model: params.model,
+						prefix: computerCommandPrefix,
+					})
+					retained = true
+				} else stepStop.abort(new StepStopped(usage))
+				break
+			}
 		}
 	} catch (err) {
 		// An abort tears the turn down: propagate it so the turn loop settles the
@@ -885,7 +1000,7 @@ export async function* streamProviderTurn(
 		// awaiting it would undo the cancellation race above. Provider metering
 		// independently records cancellation and any already-issued late receipt.
 		try {
-			void it.return?.().catch(() => {})
+			if (!retained) void it.return?.().catch(() => {})
 		} catch {
 			// Cleanup cannot replace the original stream outcome.
 		}
@@ -910,7 +1025,8 @@ export async function* streamProviderTurn(
 	//
 	//   1. No `toolCallEnd` came for the call — a driver that never emits one
 	//      (every call then settles here), or a stream that stopped before
-	//      the block closed. A buffer that parses is kept.
+	//      the block closed — or it came for a call with no argument bytes.
+	//      A buffer that parses is kept.
 	//   2. `toolCallEnd` came and the buffer did not parse. Its completion was
 	//      held back until now, because what it is depends on how the
 	//      response ended.
@@ -933,9 +1049,21 @@ export async function* streamProviderTurn(
 		if (!failure) {
 			if (!bucket.started || bucket.completed) continue
 			bucket.completed = true
+			// An empty buffer reads as a call with no arguments. When the stream
+			// broke while the model was on this call, the arguments may simply not
+			// have arrived, whether or not the block was closed.
+			// The same when an output limit or a content filter stopped the response there.
+			const cutBeforeArguments =
+				((streamError !== undefined && !reportedFinishReason) ||
+					reportedFinishReason === 'length' ||
+					reportedFinishReason === 'content_filter') &&
+				!bucket.argsBuf &&
+				bucket === lastOutputCall
 			const parsed = bucket.interleaved
 				? { ok: false as const, parseError: INTERLEAVED_TOOL_INPUT_PARSE_ERROR }
-				: parseToolArguments(bucket.argsBuf)
+				: cutBeforeArguments
+					? { ok: false as const, parseError: 'The stream broke before any argument arrived.' }
+					: parseToolArguments(bucket.argsBuf)
 			if (parsed.ok) {
 				bucket.parsed = parsed.value
 				await emitEvent({
@@ -1094,10 +1222,19 @@ export async function* streamProviderTurn(
 		// the compaction verifier propagates untouched and DOES pause, so
 		// identical faults settled oppositely depending on whether compaction
 		// happened to run that iteration.
+		// Whatever the class of the error: a request that ran a tool of the service's own is not
+		// sent again by anything that catches it.
+		if (hostedToolRan && typeof streamCause === 'object' && streamCause !== null)
+			failuresAfterHostedTool.add(streamCause)
 		if (streamCause instanceof ProviderError) throw streamCause
 		// The newer classified shape carries the same guarantee, and the turn
 		// boundary reads it to decide between a pause and a failure.
-		if (isProviderRequestError(streamCause)) throw streamCause
+		if (isProviderRequestError(streamCause)) {
+			const replayRisk = hostedToolRan ? 'hosted_tool' : text.text ? 'shown_text' : undefined
+			if (replayRisk) streamCause.replayRisk = replayRisk
+			if (text.text) streamCause.textShown = true
+			throw streamCause
+		}
 
 		throw new NamzuError({
 			code: 'provider_error',
@@ -1115,6 +1252,8 @@ export async function* streamProviderTurn(
 	// order, when a provider interleaves blocks.
 	const reasoningBlocks: ReasoningBlock[] = [...reasoningBuckets.entries()]
 		.sort(([a], [b]) => a - b)
+		// A sign that nothing followed is no block of the reply.
+		.filter(([, b]) => !b.transient || b.text || b.signature || b.encrypted)
 		.map(([, bucket]) => ({
 			type: bucket.type,
 			...(bucket.text ? { text: bucket.text } : {}),

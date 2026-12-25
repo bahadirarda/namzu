@@ -298,6 +298,7 @@ export class CheckpointManager {
 	private restoredReviewAttempts = 0
 	private nativeStructuredAttemptsSource?: () => number
 	private restoredNativeAttempts = 0
+	private carriedElapsedMs = 0
 	private toolStructuredAttemptsSource?: () => number
 	private restoredToolAttempts = 0
 	private outcomeSource?: () => Readonly<Record<string, unknown>> | undefined
@@ -316,6 +317,9 @@ export class CheckpointManager {
 	private turnCreatedAt?: string
 	/** The turn where its iteration loop began; see {@link markLoopStart}. */
 	private loopStart?: CheckpointState
+	/** The turn since something was last added that no checkpoint holds; see {@link mark}. */
+	private marked?: CheckpointState
+	private firstRequestCovered = false
 
 	constructor(recorder: CheckpointRecords, store: SessionCheckpointStore, scope: CheckpointScope) {
 		this.recorder = recorder
@@ -398,6 +402,14 @@ export class CheckpointManager {
 	 * first, the document names the log's head as `throughSeq`, and a
 	 * `checkpoint_written` record commits it.
 	 */
+	/**
+	 * The time the turn had already run when this process resumed it, so a later
+	 * checkpoint counts it too. Time spent parked is not run time.
+	 */
+	carryElapsed(elapsedMs: number): void {
+		this.carriedElapsedMs = Math.max(0, elapsedMs)
+	}
+
 	async create(recorder: TurnRecorder, iteration: number): Promise<CreatedCheckpoint> {
 		await recorder.budget?.flush()
 		const state = await this.captureState(recorder)
@@ -413,6 +425,23 @@ export class CheckpointManager {
 	 */
 	async markLoopStart(recorder: TurnRecorder): Promise<void> {
 		this.loopStart = await this.captureState(recorder)
+	}
+
+	/**
+	 * Take in what was recorded for the loop's first request (reminders, context
+	 * entries), so a resume that pauses on the loop's start still holds it. The
+	 * guards stay as the loop began.
+	 */
+	async coverFirstRequest(recorder: TurnRecorder): Promise<void> {
+		if (!this.loopStart || this.firstRequestCovered || this.lastCheckpointId) return
+		this.firstRequestCovered = true
+		const head = await recorder.head()
+		if (!head) return
+		this.loopStart = {
+			...this.loopStart,
+			throughSeq: head.pointer.seq,
+			throughSha256: head.pointer.sha256,
+		}
 	}
 
 	/**
@@ -435,6 +464,23 @@ export class CheckpointManager {
 		return this.write(recorder, state.guards.iteration, state)
 	}
 
+	/**
+	 * Remember the turn as it stands, after something was added for the next
+	 * request that no checkpoint holds. Nothing is written: a turn that pauses
+	 * before its next checkpoint commits it with {@link createAtMark}.
+	 */
+	async mark(recorder: TurnRecorder): Promise<void> {
+		this.marked = await this.captureState(recorder)
+	}
+
+	/** A checkpoint of the turn as {@link mark} found it; `undefined` when none is newer. */
+	async createAtMark(recorder: TurnRecorder): Promise<CreatedCheckpoint | undefined> {
+		const state = this.marked
+		if (!state) return undefined
+		await recorder.budget?.flush()
+		return this.write(recorder, state.guards.iteration, state)
+	}
+
 	/** The part of a checkpoint document that describes the turn at one instant. */
 	private async captureState(recorder: TurnRecorder): Promise<CheckpointState | undefined> {
 		const startedAt = recorder.getTurn().startedAt
@@ -452,7 +498,7 @@ export class CheckpointManager {
 			costInfo: { ...recorder.costInfo },
 			guards: {
 				iteration: recorder.currentIteration,
-				elapsedMs: Math.max(0, Date.now() - startedAt),
+				elapsedMs: this.carriedElapsedMs + Math.max(0, Date.now() - startedAt),
 			},
 			review: {
 				structuredAttempts: this.structuredReviewAttemptsSource?.() ?? this.restoredReviewAttempts,
@@ -516,6 +562,7 @@ export class CheckpointManager {
 			...receipt,
 		})
 		this.lastCreatedId = document.checkpointId
+		this.marked = undefined
 		return { id: document.checkpointId, document }
 	}
 

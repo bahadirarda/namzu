@@ -30,6 +30,18 @@ body {
 	font: 13px / 1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 	overflow: hidden;
 }
+/* The app's one scroll thumb: the text colour at 35%, 6 px. */
+::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+::-webkit-scrollbar-thumb {
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--ink) 35%, transparent);
+}
 #host {
 	height: 100%;
 	display: flex;

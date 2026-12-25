@@ -151,6 +151,7 @@ async function modelWrittenBody(
 		onUsage,
 		signal: input.signal,
 		streamIdleTimeoutMs: input.streamIdleTimeoutMs,
+		streamIdleCountsServiceEvents: input.streamIdleCountsServiceEvents,
 		instructions: input.instructions,
 		...(hookInstructions !== undefined ? { hookInstructions } : {}),
 	})
@@ -498,6 +499,7 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 			{
 				signal: input.signal,
 				streamIdleTimeoutMs: input.streamIdleTimeoutMs,
+				streamIdleCountsServiceEvents: input.streamIdleCountsServiceEvents,
 				instructions: input.instructions,
 				...(hookInstructions !== undefined ? { hookInstructions } : {}),
 			},
@@ -631,6 +633,7 @@ export async function compactRegion(input: CompactRegionInput): Promise<Compacti
 			{
 				signal: input.signal,
 				streamIdleTimeoutMs: input.streamIdleTimeoutMs,
+				streamIdleCountsServiceEvents: input.streamIdleCountsServiceEvents,
 				instructions: input.instructions,
 				...(hookInstructions !== undefined ? { hookInstructions } : {}),
 			},

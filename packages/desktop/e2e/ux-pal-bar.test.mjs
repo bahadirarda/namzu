@@ -140,8 +140,8 @@ test(
 			// The computer opens as the page, with chat controls in the same bar, and closes back to chat.
 			await bar.getByRole("button", { name: "Open Kiro’s computer" }).click();
 			await expect(bar.getByRole("button", { name: "Close Kiro’s computer" })).toBeVisible();
-			await expect(bar.getByRole("button", { name: /chat panel$/ })).toBeVisible();
-			await expect(bar.getByRole("button", { name: /floating chat$|Dock chat panel/ })).toBeVisible();
+			await expect(bar.getByRole("button", { name: /conversation panel$/ })).toBeVisible();
+			await expect(bar.getByRole("button", { name: /floating conversation$|Dock conversation panel/ })).toBeVisible();
 			await expect(page.getByRole("region", { name: "Kiro’s computer", exact: true })).toBeVisible();
 			await audit(world, "wide, computer");
 			await shot(world, "computer-1440");

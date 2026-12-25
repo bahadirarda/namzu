@@ -9,6 +9,14 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import type {
+	ChangeOutcomeView,
+	ChangeRequestView,
+	ChangeScope,
+	ChangeUndoView,
+	IndexChangesView,
+	IndexDiffView,
+} from '../../shared/change-protocol.js'
 import type { ThreadState } from '../../shared/projection.js'
 import type {
 	ProjectChangesView,
@@ -16,7 +24,9 @@ import type {
 	ProjectCompareRequest,
 	ProjectDiffView,
 } from '../../shared/protocol.js'
+import { primaryShortcutModifier } from '../../shared/shortcuts.js'
 import { receiptOf } from '../changes-totals.js'
+import { ConfirmRemovalDialog } from '../confirm-removal-dialog.js'
 import { ListTreeIcon } from '../icons.js'
 import { LineFeedback, comparisonOf, comparisonTarget } from '../line-feedback.js'
 import { plainErrorText } from '../plain-error.js'
@@ -60,6 +70,7 @@ import {
 	positionForFiles,
 	readReviewPosition,
 } from './position.js'
+import { type RevertChoice, readUndos, revertWords, withoutUndo, writeUndos } from './writes.js'
 
 const CONVERSATION_BASE = { kind: 'conversation' } as const
 type FileFocus = { path?: string; turn?: number }
@@ -74,6 +85,12 @@ export interface WorkingTreeSource {
 	diff(path: string): Promise<ProjectDiffView>
 	/** Branches, commits, and changes against a branch's fork point or a commit. */
 	compare?(request: ProjectCompareRequest): Promise<ProjectCompareReply | null>
+	/** The staged and unstaged halves, and the writes on them. */
+	index?: {
+		changes(scope: ChangeScope): Promise<IndexChangesView | null>
+		diff(scope: ChangeScope, path: string): Promise<IndexDiffView>
+		change(request: ChangeRequestView): Promise<ChangeOutcomeView>
+	}
 }
 
 type Load<T> = { state: 'loading' } | { state: 'error' } | { state: 'ready'; value: T }
@@ -122,6 +139,7 @@ export function ChangesReview({
 	dark,
 	focus,
 	onFocusHandled,
+	undone,
 	source,
 	refreshToken,
 	scopeKey,
@@ -132,6 +150,8 @@ export function ChangesReview({
 	onOpenWorkingInEditor,
 	onShowInFolder,
 	onCopy,
+	onCommit,
+	onReview,
 	top,
 }: {
 	tools: Record<string, Tool>
@@ -153,8 +173,14 @@ export function ChangesReview({
 	onOpenWorkingInEditor?: (path: string) => void
 	onShowInFolder?: (path: string) => void
 	onCopy?: (text: string, done: string) => void
+	/** Opens the commit dialog, offered beside what is staged. */
+	onCommit?: () => void
+	/** Asks for a review, starting from the comparison on screen. */
+	onReview?: (base: ChangesBase) => void
 	/** Drawn above the files: the replies' Undo and Redo. */
 	top?: ReactNode
+	/** Edits Undo took back; the conversation's own list leaves them out. */
+	undone?: ReadonlySet<string>
 }) {
 	const [display, setDisplayState] = useState<ChangesDisplay>(loadDisplay)
 	const setDisplay = useCallback((patch: Partial<ChangesDisplay>) => {
@@ -233,7 +259,7 @@ export function ChangesReview({
 			return null
 		})
 	}, [source])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: asked once per source.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: asked again when the folder may have moved, to another branch among them.
 	useEffect(() => {
 		if (!source) {
 			setProbe({ state: 'ready', repository: false, branches: null })
@@ -259,12 +285,22 @@ export function ChangesReview({
 		return () => {
 			live = false
 		}
-	}, [source])
+	}, [source, refreshToken, version])
 	const context: BaseContext = {
 		repository: probe.state === 'ready' ? probe.repository : true,
 		defaultBranch: probe.state === 'ready' ? (probe.branches?.defaultBranch ?? null) : null,
+		index: Boolean(source?.index),
 	}
 	const used = effectiveBase(base, context)
+	// "All changes" is this branch against the usual one; on that branch itself, what is uncommitted.
+	const reviewBase: ChangesBase =
+		used.kind !== 'all'
+			? used
+			: context.defaultBranch &&
+					probe.state === 'ready' &&
+					probe.branches?.current !== context.defaultBranch
+				? { kind: 'branch', ref: context.defaultBranch }
+				: { kind: 'uncommitted' }
 	const resolveNow =
 		resolved?.base === compareBase && resolved?.source === source ? resolved : undefined
 	const resolving = Boolean(compareBase && source?.compare && !resolveNow)
@@ -295,12 +331,15 @@ export function ChangesReview({
 	}, [resolveNow, savePosition])
 	const baseSource = describeCompare(base, context, resolveNow?.parent).source
 	// Hiding whitespace needs git's own comparison, so the host's read gives way to it.
-	const canHideWhitespace = baseSource.via !== 'receipts' && Boolean(source?.compare)
+	// The staged and unstaged halves are read as git applies them, whitespace and all.
+	const canHideWhitespace =
+		baseSource.via !== 'receipts' && baseSource.via !== 'index' && Boolean(source?.compare)
 	const via: BaseSource =
 		baseSource.via === 'host' && display.hideWhitespace && source?.compare
 			? { via: 'compare', base: { kind: 'head' } }
 			: baseSource
 	const hideWhitespace = display.hideWhitespace && canHideWhitespace
+	const scope = via.via === 'index' ? via.scope : undefined
 	const viaKey = `${JSON.stringify(via)}|${hideWhitespace}`
 
 	// The changed files from git, for the base in effect.
@@ -319,10 +358,12 @@ export function ChangesReview({
 		const request =
 			via.via === 'host'
 				? source.changes()
-				: (
-						source.compare?.({ op: 'changes', base: via.base, hideWhitespace }) ??
-						Promise.resolve(null)
-					).then((reply) => (reply?.op === 'changes' ? reply : null))
+				: via.via === 'index'
+					? (source.index?.changes(via.scope) ?? Promise.resolve(null))
+					: (
+							source.compare?.({ op: 'changes', base: via.base, hideWhitespace }) ??
+							Promise.resolve(null)
+						).then((reply) => (reply?.op === 'changes' ? reply : null))
 		request.then(
 			(view) => live && setRemote({ key: viaKey, state: 'ready', view }),
 			(error) =>
@@ -339,16 +380,19 @@ export function ChangesReview({
 	const target = focus ?? historicalFocus
 	const receiptFiles = useMemo(() => {
 		if (via.via !== 'receipts') return []
-		const all = conversationFiles({ tools, timeline })
+		const all = conversationFiles({ tools, timeline, ...(undone ? { undone } : {}) })
 		if (target?.turn === undefined || target.path === undefined) return all
-		const historical = conversationFiles({ tools, timeline, turn: target.turn }).find(
-			(file) => file.path === target.path,
-		)
+		const historical = conversationFiles({
+			tools,
+			timeline,
+			turn: target.turn,
+			...(undone ? { undone } : {}),
+		}).find((file) => file.path === target.path)
 		if (!historical) return all
 		return all.some((file) => file.path === historical.path)
 			? all.map((file) => (file.path === historical.path ? historical : file))
 			: [...all, historical]
-	}, [via.via, tools, timeline, target])
+	}, [via.via, tools, timeline, target, undone])
 	const shellNote =
 		via.via === 'receipts' &&
 		Object.values(tools).some(
@@ -413,12 +457,15 @@ export function ChangesReview({
 	const bodyKey = (path: string) => keyOfBody(viaKey, path)
 	const request = useCallback(
 		(file: ReviewFile) => {
-			if (!source || via.via === 'receipts' || file.status === 'binary') return
+			if (!source || via.via === 'receipts') return
+			if (file.status === 'binary' && via.via !== 'index') return
 			const key = keyOfBody(viaKey, file.path)
 			if (reads.paths.has(key)) return
 			reads.paths.add(key)
 			limit(() => {
 				if (!reads.live) return Promise.resolve(undefined)
+				if (via.via === 'index')
+					return source.index?.diff(via.scope, file.path) ?? Promise.resolve(undefined)
 				return via.via === 'host'
 					? source.diff(file.path)
 					: (
@@ -452,7 +499,8 @@ export function ChangesReview({
 				binary: false,
 				truncated: false,
 			}
-		if (file.status === 'binary')
+		// A staged or unstaged binary file is still read: its fingerprint comes with it.
+		if (file.status === 'binary' && via.via !== 'index')
 			return { state: 'ready', before: null, after: null, binary: true, truncated: false }
 		return bodies[bodyKey(file.path)] ?? { state: 'loading' }
 	}
@@ -503,7 +551,9 @@ export function ChangesReview({
 		setOpen(path, true)
 		setJump(path)
 	}
-	const referenceJump = useContext(LineFeedback)?.jump
+	const lineFeedback = useContext(LineFeedback)
+	const referenceJump = lineFeedback?.jump
+	const comments = lineFeedback?.comments
 	useEffect(() => {
 		const reference = referenceJump?.reference
 		if (!reference?.side) return
@@ -539,6 +589,72 @@ export function ChangesReview({
 		onFocusHandled?.()
 	}, [focus, files, savePosition, onFocusHandled])
 
+	// The writes on the staged and unstaged halves. The host refuses one for a file that changed
+	// since it was shown; its reason stays above the list until the next write.
+	const [writing, setWriting] = useState(false)
+	const [notice, setNotice] = useState<{ text: string; error?: true }>()
+	const [reverting, setReverting] = useState<RevertChoice>()
+	const undoKey = `namzu.changes.undo.${source?.projectId ?? ''}`
+	const [storedUndos, storeUndos] = useStateKey(undoKey)
+	const undos = useMemo(() => readUndos(storedUndos), [storedUndos])
+	const revertFocus = useRef<HTMLElement | null>(null)
+	const change = async (request: ChangeRequestView, path: string) => {
+		if (!source?.index || writing) return
+		setWriting(true)
+		setNotice(undefined)
+		try {
+			const outcome = await source.index.change(request)
+			if (!outcome.ok) setNotice({ text: outcome.reason, error: true })
+			else {
+				// Read as it is now: another window may have reverted something while this write ran.
+				const latest = readUndos(viewState.getItem(undoKey))
+				if (request.action === 'undo') {
+					if (request.undo) storeUndos(writeUndos(withoutUndo(latest, request.undo)))
+					setNotice({ text: `Brought back the reverted change to ${path}.` })
+				} else if (outcome.undo) storeUndos(writeUndos([...latest, outcome.undo]))
+				else if (outcome.trash) setNotice({ text: `Moved ${path} to the trash.` })
+				// The diff on screen no longer matches the file: its buttons go until it is read again.
+				setBodies((all) => {
+					const key = bodyKey(path)
+					const body = all[key]
+					if (body?.state !== 'ready') return all
+					const { hunks: _hunks, fingerprint: _fingerprint, ...stale } = body
+					return { ...all, [key]: stale }
+				})
+			}
+		} catch (error) {
+			setNotice({ text: failure(error, 'change this file'), error: true })
+		} finally {
+			setWriting(false)
+			setVersion((value) => value + 1)
+		}
+	}
+	const writesFor = (file: ReviewFile, open: boolean) => {
+		if (!scope) return undefined
+		const body = open ? bodyOf(file) : undefined
+		// What is on screen is what is written; a closed file goes by the list's own reading.
+		const fingerprint = (body?.state === 'ready' ? body.fingerprint : undefined) ?? file.fingerprint
+		if (!fingerprint) return undefined
+		const act = (action: 'stage' | 'unstage' | 'revert', hunk?: number) => {
+			const request: ChangeRequestView = {
+				action,
+				path: file.path,
+				fingerprint,
+				...(hunk === undefined ? {} : { hunk }),
+			}
+			if (action !== 'revert') return void change(request, file.path)
+			revertFocus.current = document.activeElement as HTMLElement | null
+			setReverting({ request, path: file.path, status: file.status, block: hunk !== undefined })
+		}
+		return {
+			scope,
+			busy: writing,
+			onBlock: (action: 'stage' | 'unstage' | 'revert', index: number) => act(action, index),
+			onFile: (action: 'stage' | 'unstage' | 'revert') => act(action),
+		}
+	}
+	const lastUndo: ChangeUndoView | undefined = source?.index ? undos.at(-1) : undefined
+
 	const copy = (text: string, done: string) => onCopy?.(text, done)
 	const fromWorking = via.via !== 'receipts'
 	const actions = {
@@ -547,18 +663,30 @@ export function ChangesReview({
 		onShowInFolder: fromWorking ? onShowInFolder : undefined,
 		projectRoot,
 		onCopy: copy,
+		// From the whole working tree, to the half where its files can be staged or reverted.
+		onStageView:
+			source?.index && !scope && (used.kind === 'uncommitted' || used.kind === 'all')
+				? (path: string) => {
+						savePosition({
+							base: { kind: 'unstaged' },
+							openOverrides: { [path]: true },
+							anchor: path,
+						})
+						setJump(path)
+					}
+				: undefined,
 	}
 
 	const order = display.groupByFolder ? tree.order : ordered.map((file) => file.path)
 	const onKeyDown = (event: React.KeyboardEvent) => {
 		const target = event.target as HTMLElement
 		const key = event.key.toLowerCase()
-		if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === 'p') {
+		if (primaryShortcutModifier(event, isMac) && !event.shiftKey && key === 'p') {
 			event.preventDefault()
 			setGoOpen(true)
 			return
 		}
-		if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'y' && listFits) {
+		if (primaryShortcutModifier(event, isMac) && event.shiftKey && key === 'y' && listFits) {
 			event.preventDefault()
 			setDisplay({ showFiles: !display.showFiles })
 			return
@@ -574,18 +702,20 @@ export function ChangesReview({
 	}
 
 	// Go to file opens from anywhere in this pane (a click on the diff's text leaves focus on the page
-	// itself, so the pane's own handler never hears the chord) and from the conversation beside it,
-	// unless the message box has a selection. A terminal keeps its own Ctrl+P.
+	// itself, so the pane's own handler never hears the chord) and from the conversation beside it.
+	// The message box is the one field there that gives the chord up, and only with nothing selected:
+	// an answer being typed keeps it. A terminal keeps its own Ctrl+P.
 	useEffect(() => {
 		const onChord = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.shiftKey || event.altKey) return
-			if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p') return
+			if (!primaryShortcutModifier(event, isMac) || event.key.toLowerCase() !== 'p') return
 			const target = event.target as HTMLElement | null
 			if (!target || target.closest('.changes-review')) return // the pane's handler has it
 			if (target.closest('.xterm, [role="menu"], [role="dialog"]')) return
 			const inPage = target === document.body || target === document.documentElement
 			if (!inPage && !target.closest('.chat-stage')) return
 			if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+				if (!target.closest('.composer-input')) return
 				if (target.selectionStart !== target.selectionEnd) return
 			}
 			event.preventDefault()
@@ -626,6 +756,15 @@ export function ChangesReview({
 			),
 			actions: (
 				<>
+					{onReview && context.repository && (
+						<button
+							type="button"
+							className="changes-gate-button"
+							onClick={() => onReview(reviewBase)}
+						>
+							Review…
+						</button>
+					)}
 					{hasFiles && (
 						<GoToFile
 							files={ordered}
@@ -705,7 +844,11 @@ export function ChangesReview({
 			? 'Couldn’t load the changes'
 			: used.kind === 'uncommitted'
 				? 'No uncommitted changes'
-				: 'No changes to show'
+				: used.kind === 'staged'
+					? 'Nothing is staged'
+					: used.kind === 'unstaged'
+						? 'No unstaged changes'
+						: 'No changes to show'
 	const side = listSide(display.listPosition)
 	return (
 		<div
@@ -716,6 +859,58 @@ export function ChangesReview({
 			onKeyDown={onKeyDown}
 		>
 			{top}
+			{notice && (
+				<p className="changes-write-bar" role={notice.error ? 'alert' : 'status'}>
+					<span>{notice.text}</span>
+					<button
+						type="button"
+						className="changes-gate-button"
+						onClick={() => setNotice(undefined)}
+					>
+						Dismiss
+					</button>
+				</p>
+			)}
+			{lastUndo && (
+				<output className="changes-write-bar">
+					<span>Reverted a change to {lastUndo.path}.</span>
+					<button
+						type="button"
+						className="changes-gate-button"
+						disabled={writing}
+						onClick={() => void change({ action: 'undo', undo: lastUndo }, lastUndo.path)}
+					>
+						Undo
+					</button>
+					<button
+						type="button"
+						className="changes-gate-button"
+						aria-label={`Keep ${lastUndo.path} reverted`}
+						onClick={() => storeUndos(writeUndos(undos.slice(0, -1)))}
+					>
+						Keep
+					</button>
+				</output>
+			)}
+			{scope === 'staged' && onCommit && !empty && (
+				<p className="changes-write-bar">
+					<span>
+						{ordered.length === 1 ? '1 file is staged.' : `${ordered.length} files are staged.`}
+					</span>
+					<button type="button" className="changes-gate-button" onClick={onCommit}>
+						Commit staged…
+					</button>
+				</p>
+			)}
+			{reverting && (
+				<ConfirmRemovalDialog
+					{...revertWords(reverting)}
+					failureAction="revert it"
+					onConfirm={() => change(reverting.request, reverting.path)}
+					onClose={() => setReverting(undefined)}
+					returnFocus={() => revertFocus.current}
+				/>
+			)}
 			{empty ? (
 				<div className="changes-state" role={failed ? 'alert' : 'status'}>
 					<p className="changes-state-title">{emptyText}</p>
@@ -745,11 +940,23 @@ export function ChangesReview({
 									{group.files.map((file) => {
 										const index = ordered.indexOf(file)
 										const open = isOpen(file, index)
+										// Comments made in the file view are of this file too.
+										const commented = comments?.list.filter((item) => item.path === file.path)
+										// A comment made on another comparison is not on screen: go to it first.
+										const elsewhere = commented?.find(
+											(item) => item.comparison !== comparisonOf(used),
+										)
 										return (
 											<FileSection
 												key={file.path}
 												file={file}
 												body={open ? bodyOf(file) : undefined}
+												writes={writesFor(file, open)}
+												comments={commented?.length}
+												onShowComments={() => {
+													const first = elsewhere ?? commented?.[0]
+													if (first) comments?.open(first)
+												}}
 												open={open}
 												viewed={viewedOf(file)}
 												display={{

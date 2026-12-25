@@ -14,7 +14,11 @@ import {
 	EXIT_USAGE,
 } from '../exit-codes.js'
 import { clearMcpOAuthCredentials } from '../integrations/credentials/index.js'
-import { listAllMcpServers } from '../integrations/mcp/all-servers.js'
+import {
+	listAllMcpServers,
+	pluginConfigFor,
+	switchListedMcpServer,
+} from '../integrations/mcp/all-servers.js'
 import { isSecureMcpOAuthUrl } from '../integrations/mcp/oauth-store.js'
 import {
 	type PluginRemoteServer,
@@ -41,6 +45,8 @@ import {
 	mcpServerSpecProblem,
 	transportFor,
 } from '../integrations/mcp/servers.js'
+import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
+import { TURNED_OFF_WORDS, pluginSwitchOf, readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
 	MCP_HEADER_NAME,
 	MCP_HEADER_REFERENCE,
@@ -53,17 +59,18 @@ import {
 	summarizeUserMcpServer,
 } from '../integrations/mcp/user-config.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
+import { shellWord } from '../integrations/shell-word.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { isTrusted } from '../integrations/trust/store.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { terminalDisplayText } from '../tui/terminal-display.js'
 import { MCP_ACTIONS } from './actions/mcp.js'
-import { shellWord } from './config.js'
 import { loginMcpServer } from './mcp-oauth-login.js'
 import { readStdin } from './stdin.js'
 import type { CommandContext, CommandDef } from './types.js'
 
 const HELP = [
-	'Usage: namzu mcp <list|servers|get|add|remove|approve|test|login|logout|serve> [arguments]',
+	'Usage: namzu mcp <list|servers|get|add|remove|approve|enable|disable|test|login|logout|serve> [arguments]',
 	'',
 	'Manage tool servers in your user config (~/.namzu/config.yaml) or in this',
 	"project's .mcp.json. Project and managed config can override user entries.",
@@ -92,6 +99,8 @@ const HELP = [
 	'      A plugin server is named as namzu mcp servers shows it;',
 	'      --new-list starts a new approvals list when ~/.namzu/mcp-approvals.json cannot be read',
 	'      (the old one is kept in ~/.namzu/backups/)',
+	'  namzu mcp enable|disable <name>    Turn one server on or off. A server that is off keeps its',
+	'      settings and starts nowhere; the desktop app and /mcp show the same switch.',
 	'  namzu mcp test <name> [--trust]    Check the effective server and its tools',
 	'  namzu mcp login <name> [--no-browser] [--timeout <seconds>]',
 	'  namzu mcp logout <name>',
@@ -136,6 +145,7 @@ type McpAction =
 			readonly timeoutMs: number
 	  }
 	| { readonly kind: 'logout'; readonly name: string }
+	| { readonly kind: 'enable' | 'disable'; readonly name: string }
 	| {
 			readonly kind: 'approve'
 			readonly names: readonly string[]
@@ -179,7 +189,7 @@ export interface McpApproveIo {
 	readonly insideSession?: () => boolean
 }
 
-function realApproveIo(): McpApproveIo {
+export function realApproveIo(): McpApproveIo {
 	return {
 		insideSession: () => runsInsideSession(),
 		isTTY: Boolean(process.stdin.isTTY && process.stderr.isTTY),
@@ -348,6 +358,66 @@ const STATE_WORDS: Readonly<Record<string, string>> = {
 }
 
 /** Every tool server this folder knows, with where it comes from and its state. */
+/** `mcp enable|disable`: the person's switch for one server this folder knows. */
+async function switchServer(name: string, on: boolean, ctx: CommandContext): Promise<number> {
+	const fail = (message: string): number => {
+		ctx.formatter.error({ message })
+		return EXIT_USAGE
+	}
+	// Turning one on starts a program or a connection: a session's own shell must not do that.
+	if (on && runsInsideSession()) {
+		return fail(
+			'namzu mcp enable starts tool servers on your say-so and cannot be run from inside a session. Use /mcp enable there, or your own terminal.',
+		)
+	}
+	const shown = oneLine(name)
+	try {
+		const cwd = process.cwd()
+		// A folder nobody trusted reads none of its own files.
+		const trusted = isTrusted(cwd)
+		const configOptions = commandConfigOptions(ctx)
+		const rows = trusted
+			? (
+					await listAllMcpServers({
+						cwd,
+						configOptions,
+						live: { connected: [], failed: [] },
+						plugins: pluginConfigFor(cwd),
+					})
+				).servers
+			: []
+		const row =
+			rows.find((entry) => entry.name === name && entry.state !== 'waiting') ??
+			rows.find((entry) => entry.name === name)
+		const own = readUserMcpServers().some((server) => server.name === name)
+		if (!row && !own) {
+			return fail(
+				`No tool server named ${shown} here. namzu mcp servers lists them.${trusted ? '' : ' A folder you have not trusted shows only your own.'}`,
+			)
+		}
+		await switchListedMcpServer({
+			cwd: trusted ? cwd : undefined,
+			name,
+			origin: row?.origin ?? 'your-config',
+			on,
+			configOptions,
+		})
+		ctx.formatter.print({
+			name,
+			enabled: on,
+			text: on
+				? `Turned on ${shown}. New conversations start it.${row?.state === 'waiting' ? ` It still waits for your approval: namzu mcp approve ${shellWord(shown)}.` : ''}`
+				: `Turned off ${shown}. namzu mcp enable ${shellWord(shown)} turns it on again.`,
+		})
+		return EXIT_OK
+	} catch (error) {
+		ctx.formatter.error({
+			message: error instanceof Error ? oneLine(error.message) : 'The switch was not saved.',
+		})
+		return EXIT_FAIL
+	}
+}
+
 async function listAllServers(ctx: CommandContext): Promise<number> {
 	try {
 		const cwd = process.cwd()
@@ -360,7 +430,8 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 		})
 		if (listing.error) {
 			ctx.formatter.error({ message: oneLine(listing.error) })
-			return EXIT_BAD_CONFIG
+			// With servers listed beside it, the list itself still says what is there.
+			if (listing.servers.length === 0) return EXIT_BAD_CONFIG
 		}
 		const source = (row: (typeof listing.servers)[number]): string =>
 			row.origin === 'plugin'
@@ -375,7 +446,7 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 				? ['No tool servers are configured.']
 				: listing.servers.map(
 						(row) =>
-							`  ${oneLine(row.name)}: ${source(row)}; ${STATE_WORDS[row.state] ?? row.state}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
+							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? TURNED_OFF_WORDS : (STATE_WORDS[row.state] ?? row.state)}${row.state === 'waiting' && listing.servers.some((other) => other !== row && other.name === row.name) ? ', the other of this name is used meanwhile' : ''}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
 					)
 		ctx.formatter.print({
 			servers: listing.servers.map(({ fingerprint: _print, ...row }) => ({
@@ -440,6 +511,9 @@ export const mcpCommand: CommandDef = {
 			return approveProjectServers(action.names, action.newList, action.yes, ctx)
 		}
 		if (action.kind === 'servers') return listAllServers(ctx)
+		if (action.kind === 'enable' || action.kind === 'disable') {
+			return switchServer(action.name, action.kind === 'enable', ctx)
+		}
 		if (action.kind === 'test') {
 			return testMcpServer(action.name, action.trust, ctx)
 		}
@@ -511,14 +585,24 @@ export const mcpCommand: CommandDef = {
 		try {
 			const entries = readUserMcpServers(options)
 			const file = userConfigPath()
+			// The person's switch, which the app sets: a server that is off says so here too.
+			const switches = readMcpSwitches(resolveNamzuHome())
+			const isOff = (name: string) =>
+				switches.isOff(
+					local ? { origin: 'private', folder: process.cwd() } : { origin: 'your-config' },
+					name,
+				)
 			if (action.kind === 'list') {
-				const servers = entries.map(summarizeUserMcpServer)
+				const servers = entries.map((entry) => ({
+					...summarizeUserMcpServer(entry),
+					...(isOff(entry.name) ? { off: true } : {}),
+				}))
 				const lines =
 					servers.length === 0
 						? ['No user tool servers are configured.']
 						: servers.map(
 								(server) =>
-									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}`,
+									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}${server.off ? `, ${TURNED_OFF_WORDS}` : ''}`,
 							)
 				ctx.formatter.print({ file, servers, text: ['User tool servers:', ...lines].join('\n') })
 				return EXIT_OK
@@ -541,7 +625,7 @@ export const mcpCommand: CommandDef = {
 				ctx.formatter.print({
 					file,
 					server,
-					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})\nConfig: ${oneLine(file)}`,
+					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})${isOff(existing.name) ? `, ${TURNED_OFF_WORDS}` : ''}\nConfig: ${oneLine(file)}`,
 				})
 				return EXIT_OK
 			}
@@ -635,17 +719,22 @@ export async function resolveMcpActionServer(
 	cwd: string,
 	options?: Parameters<typeof loadConfig>[0],
 ) {
-	const config = loadConfig({ ...options, cwd })
-	const configured = Object.hasOwn(config.mcpServers ?? {}, name)
-		? config.mcpServers?.[name]
-		: undefined
+	const { config, toolServers } = loadConfigWithProvenance({ ...options, cwd })
+	// A server that is switched off can still be tested and signed in: the person asks by name.
+	const declared = toolServers?.declared
+	const configured = declared && Object.hasOwn(declared, name) ? declared[name] : undefined
 	const fromPlugin =
 		configured === undefined
 			? (await readFolderRemoteServers({ cwd, plugins: config.plugins })).servers.find(
 					(server) => server.runtimeName === name,
 				)
 			: undefined
-	return { spec: configured ?? fromPlugin?.spec, fromPlugin }
+	const off =
+		configured !== undefined
+			? toolServers?.off.includes(name) === true
+			: fromPlugin !== undefined &&
+				readMcpSwitches(resolveNamzuHome()).isOff(...pluginSwitchOf(fromPlugin))
+	return { spec: configured ?? fromPlugin?.spec, fromPlugin, off }
 }
 
 export function mcpLoginTransport(name: string, spec: McpServerSpec, cwd: string) {
@@ -710,11 +799,12 @@ async function testMcpServer(
 		// `mcp list/get` intentionally read the user file for repair. A test
 		// instead checks what a new session would run, including project,
 		// selected-profile and managed overrides.
-		const { config, provenance } = loadConfigWithProvenance({
+		const { config, provenance, toolServers } = loadConfigWithProvenance({
 			...commandConfigOptions(ctx),
 			cwd: trust.cwd,
 		})
-		selected = Object.hasOwn(config.mcpServers ?? {}, name) ? config.mcpServers?.[name] : undefined
+		const declared = toolServers?.declared
+		selected = declared && Object.hasOwn(declared, name) ? declared[name] : undefined
 		if (selected === undefined) {
 			if (
 				!customisationLocked('servers') &&
@@ -723,21 +813,19 @@ async function testMcpServer(
 				waiting = 'this project’s .mcp.json'
 			} else {
 				const source = provenance.mcpServers
-				if (
-					source?.kind === 'project-file' &&
-					basename(source.path) === '.mcp.json' &&
-					readUserMcpServers().some((server) => server.name === name)
-				) {
-					hidden = true
-				} else {
-					const { servers } = await readFolderRemoteServers({
-						cwd: trust.cwd,
-						plugins: config.plugins,
-					})
-					const server = servers.find((entry) => entry.runtimeName === name && entry.entry)
-					if (server && !pluginServerApproved(resolveNamzuHome(), server))
-						waiting = `plugin ${oneLine(server.pluginId)}`
-				}
+				const { servers } = await readFolderRemoteServers({
+					cwd: trust.cwd,
+					plugins: config.plugins,
+				})
+				const server = servers.find((entry) => entry.runtimeName === name && entry.entry)
+				if (server && !pluginServerApproved(resolveNamzuHome(), server))
+					waiting = `plugin ${oneLine(server.pluginId)}`
+				else if (server) selected = server.spec
+				else
+					hidden =
+						source?.kind === 'project-file' &&
+						basename(source.path) === '.mcp.json' &&
+						readUserMcpServers().some((entry) => entry.name === name)
 			}
 		}
 	} catch {
@@ -854,7 +942,7 @@ export function safeTestReason(reason: string, spec: McpServerSpec): string {
 	]) {
 		if (reason.startsWith(`${field} `)) return `invalid ${field} setting`
 	}
-	if (/HTTP 401\b|authorization required|authentication required/i.test(reason)) {
+	if (mcpNeedsSignIn(reason)) {
 		const hasAuthorizationHeader = Object.keys(spec.headers ?? {}).some(
 			(key) => key.toLowerCase() === 'authorization',
 		)
@@ -1047,6 +1135,9 @@ function parseMcpAction(args: readonly string[]): McpAction {
 	if (verb === 'logout' && args.length === 2 && name && !name.startsWith('-')) {
 		return { kind: 'logout', name }
 	}
+	if ((verb === 'enable' || verb === 'disable') && args.length === 2 && name) {
+		if (!name.startsWith('-')) return { kind: verb, name }
+	}
 	if (verb === 'login' && name && !name.startsWith('-')) {
 		let noBrowser = false
 		let timeoutMs = 300_000
@@ -1088,7 +1179,7 @@ function parseMcpAction(args: readonly string[]): McpAction {
 		return {
 			kind: 'error',
 			message:
-				'Usage: namzu mcp <list|get|add|remove|test|login|logout|serve>; new server names must start with a letter and use only letters, digits, _ or -.',
+				'Usage: namzu mcp <list|get|add|remove|enable|disable|test|login|logout|serve>; new server names must start with a letter and use only letters, digits, _ or -.',
 		}
 	}
 	return parseMcpAdd(args.slice(1))

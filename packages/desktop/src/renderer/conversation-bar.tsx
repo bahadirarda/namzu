@@ -21,7 +21,6 @@ import {
 	MoreHorizontalIcon,
 	PanelRightIcon,
 	PencilIcon,
-	SettingsIcon,
 	SideChatIcon,
 	TerminalIcon,
 } from './icons.js'
@@ -34,13 +33,14 @@ import { MENU_OFFSET } from './menu-metrics.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The name of the changes button: it says the count, so a number is never the only signal. */
-export function changesButtonLabel(count: number, added = 0, removed = 0): string {
+export function changesButtonLabel(count: number, added = 0, removed = 0, partial = false): string {
 	if (count <= 0) return 'Changes'
 	const lines =
 		added + removed > 0
 			? `, ${formatLineCount(added)} added, ${formatLineCount(removed)} removed`
 			: ''
-	return `Changes, ${count} changed ${count === 1 ? 'file' : 'files'}${lines}`
+	const scope = partial ? 'the latest messages' : 'this conversation'
+	return `Changes, ${count} ${count === 1 ? 'file' : 'files'} changed in ${scope}${lines}`
 }
 
 /** A blank conversation kept open for unsent work: it has no sidebar row, so the bar names it. */
@@ -92,7 +92,7 @@ function EditableTitle({
 	}, [editing])
 	if (!onRename || disabled)
 		return (
-			<h2 className="conversation-bar-title" title={title} data-conversation-title>
+			<h2 className="conversation-bar-title" dir="auto" title={title} data-conversation-title>
 				{title}
 			</h2>
 		)
@@ -132,6 +132,7 @@ function EditableTitle({
 			<button
 				type="button"
 				className="conversation-bar-title-text"
+				dir="auto"
 				title={title}
 				onClick={() => {
 					ended.current = false
@@ -249,7 +250,7 @@ export function paneShortcut(
 }
 
 const PANE_WORD: Record<PaneKind, string> = {
-	session: 'session panel',
+	session: 'details panel',
 	terminal: 'terminal',
 	changes: 'changes',
 	browser: 'browser',
@@ -274,7 +275,7 @@ export interface PaneButtonsProps {
 	/** A pane that cannot open here, with the reason: its button is disabled and says why. */
 	unavailable?: Partial<Record<PaneKind, string>>
 	/** Changes shows how many files changed in its name, so a number is never the only signal. */
-	changes: { files: number; added: number; removed: number }
+	changes: { files: number; added: number; removed: number; partial?: boolean }
 	/**
 	 * The Background tasks button: drawn only while the conversation has tasks or the pane is open, with
 	 * how many run. Absent where there is no such pane.
@@ -286,8 +287,6 @@ export interface PaneButtonsProps {
 	disabled?: boolean
 	/** The conversation's own "…" menu, last in the row. */
 	viewOptions: Omit<ViewOptionsProps, 'mac' | 'paneItems'>
-	/** A gear first in the row that opens the project's settings; absent where there is no project. */
-	projectSettings?: { onOpen: () => void }
 }
 
 /**
@@ -381,7 +380,6 @@ export function PaneButtons({
 	mac,
 	disabled,
 	viewOptions,
-	projectSettings,
 }: PaneButtonsProps) {
 	const shortcuts = useCommandShortcuts()
 	const toolbar = useRef<HTMLDivElement>(null)
@@ -403,7 +401,7 @@ export function PaneButtons({
 		const reason = unavailable?.[kind]
 		const name =
 			kind === 'changes'
-				? changesButtonLabel(changes.files, changes.added, changes.removed)
+				? changesButtonLabel(changes.files, changes.added, changes.removed, changes.partial)
 				: kind === 'tasks'
 					? 'Background tasks'
 					: kind.charAt(0).toUpperCase() + kind.slice(1)
@@ -424,21 +422,6 @@ export function PaneButtons({
 			aria-label="Panes"
 			data-started={started || undefined}
 		>
-			{projectSettings && (
-				<PaneButtonTip tip="Project settings" plain={false}>
-					<Button
-						type="button"
-						variant="ghost-muted"
-						size="icon-sm"
-						className="pane-button"
-						aria-label="Project settings"
-						data-project-settings-button
-						onClick={projectSettings.onOpen}
-					>
-						<SettingsIcon aria-hidden="true" />
-					</Button>
-				</PaneButtonTip>
-			)}
 			{controls.map(({ kind, reason, running, name, Icon }) => (
 				<Fragment key={kind}>
 					<PaneButtonTip
@@ -509,7 +492,7 @@ export interface ViewOptionsProps {
 	children?: ReactNode
 }
 
-/** "…" at the end of the pane buttons: a small card with Side chat and the switches for this session. */
+/** "…" at the end of the pane buttons: a small card with Side conversation and the switches for this one. */
 function ViewOptionsMenu({
 	onSideChat,
 	sideChatReason,
@@ -562,7 +545,7 @@ function ViewOptionsMenu({
 								onClick={onSideChat}
 							>
 								<SideChatIcon aria-hidden="true" />
-								<span className="conversation-actions-label">Side chat</span>
+								<span className="conversation-actions-label">Side conversation</span>
 								{sideChatHint && <kbd className="conversation-actions-keys">{sideChatHint}</kbd>}
 							</Menu.Item>
 						)}

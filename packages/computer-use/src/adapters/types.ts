@@ -3,13 +3,16 @@ import type {
 	ComputerUseCapabilities,
 	ComputerUseResult,
 	DisplayGeometry,
+	DisplayInfo,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -41,13 +44,25 @@ export interface Adapter {
 	 */
 	readonly cancelsInFlight?: boolean
 	getDisplayGeometry(): Promise<DisplayGeometry>
+	/** With `capabilities.displays`. */
+	listDisplays?(): Promise<readonly DisplayInfo[]>
 	execute(action: ComputerUseAction): Promise<ComputerUseResult>
 	/** With `capabilities.windows`. */
 	listWindows?(): Promise<readonly WindowInfo[]>
+	/**
+	 * Every area a window takes up now, for leaving applications out of pictures. Without it the
+	 * host takes {@link Adapter.listWindows}, leaving minimised windows aside.
+	 */
+	listScreenAreas?(): Promise<readonly ScreenArea[]>
 	/** With `capabilities.windows`. */
 	focusWindow?(id: string): Promise<FocusWindowResult>
 	/** With `capabilities.windowCapture`. */
 	captureWindow?(id: string): Promise<WindowScreenshotResult>
+	/** Name a window for one live click without a picture. */
+	bindWindow?(id: string): Promise<WindowBinding>
+	/** Optional passive capture; the callback publishes its input token only when used. */
+	sampleFocusedWindow?(window: WindowInfo): Promise<(() => WindowScreenshotResult) | undefined>
+	isFocusedWindow?(window: WindowInfo): Promise<boolean>
 	/** With `capabilities.windowCapture`. Forward any observed tree through `uiSnapshot`. */
 	executeWindow?(
 		captureId: string,
@@ -62,11 +77,13 @@ export interface Adapter {
 		signal?: AbortSignal,
 	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined>
 	/** With `capabilities.regionCapture`. */
-	captureRegion?(rect: Rect): Promise<ScreenshotResult>
+	captureRegion?(rect: Rect, display?: string): Promise<ScreenshotResult>
 	/** With `capabilities.uiTree`. */
 	uiSnapshot?(windowId?: string, options?: UiSnapshotOptions): Promise<UiSnapshot>
 	/** With `capabilities.uiTree`. */
 	uiAct?(ref: string, action: UiElementAction, value?: string): Promise<UiActResult>
+	/** Single native hit-tested press. Must never fall through to ordinary input. */
+	invokeVisible?(ref: string): Promise<UiActResult>
 	dispose?(): Promise<void>
 	/**
 	 * Lets go of what the adapter keeps running while nobody uses it; the next call starts it again.

@@ -3,7 +3,11 @@ export interface SlashArgumentContext {
 	readonly efforts?: readonly string[]
 	readonly skills?: readonly string[]
 	readonly servers?: readonly string[]
+	/** Every tool server of the conversation, also the failed and turned-off ones. */
+	readonly toolServers?: readonly string[]
 	readonly commands?: readonly string[]
+	/** The names of the scheduled jobs. */
+	readonly jobs?: readonly string[]
 }
 
 type Choices = 'models' | readonly string[] | ((context: SlashArgumentContext) => readonly string[])

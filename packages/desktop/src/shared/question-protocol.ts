@@ -9,6 +9,9 @@
  * the "needs you" count and the notices read it like any other request that waits for the person.
  * Its one call is named `QUESTION_TOOL` (`conversation-status.ts`) and its input is `{ questions: QuestionItem[] }`.
  */
+import { readPermissionAsker } from './permission-protocol.js'
+import type { PermissionView } from './protocol.js'
+
 export const QUESTION_NOTIFICATION = 'namzu/session/question'
 export const QUESTION_CLOSED_NOTIFICATION = 'namzu/session/question-closed'
 export const ANSWER_QUESTION_METHOD = 'namzu/session/answer-question'
@@ -136,6 +139,8 @@ export interface QuestionNotice {
 	skillSave?: SkillSaveCard
 	scheduleReview?: ScheduleReviewCard
 	planApproval?: PlanApprovalCard
+	/** Set when a thread asks, not the conversation itself. */
+	asker?: PermissionView['asker']
 }
 
 export interface QuestionClosedNotice {
@@ -482,7 +487,14 @@ export function readQuestionNotice(params: unknown): QuestionNotice | undefined 
 			: undefined
 	}
 	const title = readQuestionTitle(params.question)
-	return { sessionId, requestId, questions, ...(title ? { title } : {}) }
+	const asker = readPermissionAsker(params.teammate)
+	return {
+		sessionId,
+		requestId,
+		questions,
+		...(title ? { title } : {}),
+		...(asker ? { asker } : {}),
+	}
 }
 
 /**

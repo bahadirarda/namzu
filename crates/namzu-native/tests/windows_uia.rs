@@ -132,6 +132,7 @@ fn the_helper_reads_a_real_window() {
     let ReplyBody::Windows(list) = h
         .call(Request::Windows(WindowsRequest {
             include_owned: Some(true),
+            surfaces: None,
         }))
         .unwrap()
     else {

@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runCheck } from './check.js'
@@ -8,6 +8,7 @@ import {
 	type FakeFeed,
 	type Harness,
 	buildArchive,
+	kernelFactsText,
 	kernelFiles,
 	makeFeed,
 	makeHarness,
@@ -416,5 +417,65 @@ describe('the folder cleanup leaves a version that is being installed', () => {
 			'51.3.0.manifest.json',
 			'51.3.0.manifest.json.sig',
 		])
+	})
+})
+
+// Windows has no execute bits.
+describe.skipIf(process.platform === 'win32')('a terminal helper an earlier app unpacked', () => {
+	const HELPER = 'node_modules/pty/spawn-helper'
+
+	async function fetched() {
+		const h = await harness({ platform: 'darwin', arch: 'arm64' })
+		const feed = makeFeed()
+		const built = buildArchive(
+			'51.3.0',
+			kernelFiles('51.3.0', '62.14.0', {
+				extra: {
+					'kernel.json': kernelFactsText({
+						commandLine: '51.3.0',
+						engine: '62.14.0',
+						platform: 'darwin',
+						arch: 'arm64',
+					}),
+					[HELPER]: '#!/bin/sh\n',
+				},
+			}),
+			{ platform: 'darwin', arch: 'arm64' },
+		)
+		const pair = signPair(
+			manifestObject({
+				commandLine: '51.3.0',
+				engine: '62.14.0',
+				sequence: 1,
+				bundles: { 'darwin-arm64': built.bundle },
+			}),
+			h.key,
+		)
+		feed.files.set('kernel-latest.json', pair.manifest)
+		feed.files.set('kernel-latest.json.sig', pair.signature)
+		feed.files.set(built.file, built.gz)
+		expect((await check(h, feed)).kind).toBe('ready')
+		const helper = join(folderOf(h, '51.3.0'), HELPER)
+		// As an app that knew of no programs left it.
+		await chmod(helper, 0o644)
+		return { h, feed, helper }
+	}
+	const canRun = async (path: string) => ((await stat(path)).mode & 0o100) === 0o100
+
+	it('can be started once the engine waiting to be used is accepted again', async () => {
+		const { h, feed, helper } = await fetched()
+		expect((await check(h, feed)).kind).toBe('ready')
+		expect(await canRun(helper)).toBe(true)
+	})
+
+	it('can be started when the next start of the app takes that engine', async () => {
+		const { h, helper } = await fetched()
+		expect((await h.manager.resolve()).source).toBe('managed')
+		expect(await canRun(helper)).toBe(true)
+		// Also an engine already in use, with the folder remembered from its last full check.
+		await chmod(helper, 0o644)
+		const next = await h.restart()
+		expect((await next.manager.resolve()).source).toBe('managed')
+		expect(await canRun(helper)).toBe(true)
 	})
 })

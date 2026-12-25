@@ -3,9 +3,9 @@ import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettings } from '../shared/settin
 import { FolderAccessTokens } from './folder-access.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 
-function setup() {
+function setup(start: Partial<DesktopSettings> = {}) {
 	let now = 1_000
-	let current: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS }
+	let current: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS, ...start }
 	const set = vi.fn((patch: Partial<DesktopSettings>) => {
 		current = { ...current, ...patch }
 		return current
@@ -30,6 +30,20 @@ function setup() {
 const off = { retrustOnConfigChange: false }
 
 describe('SettingsConfirmation', () => {
+	it('requires a window and change bound token only to enable full access', () => {
+		// Full access is on by default; this is turning it back on after the person turned it off.
+		const s = setup({ screenTaskFullAccess: false })
+		const patch = { screenTaskFullAccess: true }
+		const result = s.confirmation.change('w1', patch)
+		if (result.status !== 'confirm') throw new Error('expected confirmation')
+		expect(s.set).not.toHaveBeenCalled()
+		expect(() => s.confirmation.change('w2', patch, result.token)).toThrow('expired')
+		const next = s.confirmation.change('w1', patch)
+		if (next.status !== 'confirm') throw new Error('expected confirmation')
+		expect(s.confirmation.change('w1', patch, next.token).status).toBe('saved')
+		expect(s.confirmation.change('w1', { screenTaskFullAccess: false }).status).toBe('saved')
+		expect(() => s.confirmation.change('w1', patch, next.token)).toThrow('expired')
+	})
 	it('asks for confirmation instead of turning the check off, and changes nothing', () => {
 		const s = setup()
 		const result = s.confirmation.change('w1', off)

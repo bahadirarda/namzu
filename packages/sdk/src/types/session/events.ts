@@ -536,6 +536,13 @@ type CoreSessionEvent =
 			status?: number
 			/** The delay came from the server's own `Retry-After`. */
 			serverDirected: boolean
+			/** The attempt was ended because the service stopped sending data. */
+			stalled?: boolean
+			/**
+			 * The request never left this computer and is waiting for a
+			 * connection; this try is not one of the `maxRetries`.
+			 */
+			waiting?: 'connection'
 			/**
 			 * The failed attempt had already streamed text or reasoning and the
 			 * request starts over: drop what this message showed so far.
@@ -884,6 +891,18 @@ type CoreSessionEvent =
 	 */
 	| {
 			type: 'turn_completed'
+			/** Origin of the exact bounded response from a standalone computer handler. */
+			panelReport?: 'app' | 'window'
+			/** The app handler verified that the requested app is frontmost. */
+			panelAppFrontmost?: true
+			/** Display name of the app the handler verified as frontmost on this turn. */
+			panelAppName?: string
+			/** Positive postcondition verified by the live control handler for this window turn. */
+			panelEffect?: 'selected' | 'opened'
+			/** The live handler observed the same toggle change from on to off. */
+			panelToggleOff?: true
+			/** The live input host read back the exact insertion in the same focused field. */
+			panelDraftInserted?: true
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId
 			turnId: TurnId
@@ -1070,6 +1089,19 @@ type CoreSessionEvent =
 			contextMeasuredBy?: 'provider' | 'estimate'
 			contextWindowTokens?: number
 			windowSource?: 'config' | 'provider' | 'model-table' | 'default'
+			/**
+			 * What the provider's own compaction limit holds the summary trigger to, in
+			 * tokens: the smaller of the limit its service stated and 90% of the window.
+			 * Present only when the service stated one and the host did not set the window
+			 * itself. It is the trigger of a turn that set neither a threshold nor an
+			 * auto-compact size, and a ceiling on the trigger of one that set a size.
+			 */
+			providerCompactTokens?: number
+			/**
+			 * `compactionConfig.settingsKey` of the settings in force when this was said, so a
+			 * reader of the log knows whose they were. Absent when the host named none.
+			 */
+			settingsKey?: string
 	  }
 	| {
 			type: 'activity_created'

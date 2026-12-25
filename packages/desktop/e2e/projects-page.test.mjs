@@ -1,6 +1,6 @@
 // The Projects section, the Projects page and the new-project form, in the real Electron app with the
 // scripted model: the page is empty at first, a project made from the page and one made from the
-// sidebar "+" both show up as cards and as rows under Projects (not under Folders), search and sort
+// sidebar "+" both show up as cards and as rows of the one Projects list, search and sort
 // work, a pin moves a project to the front and survives a restart, and the layout holds at 1280 and
 // 760 px wide.
 // Pictures (opt in): PROJECTS_SHOTS=<folder>.
@@ -100,14 +100,10 @@ test("Projects page: empty, create from the page and from the sidebar, search, s
 	let failed = true;
 	try {
 		await launch(w);
-		// The sidebar has both sections; the new one is above Folders and has its own "+".
+		// Projects are one list with its own "+": there is no separate list of folders.
 		await expect(section(w, "Projects")).toBeVisible({ timeout: T });
-		await expect(section(w, "Folders")).toBeVisible();
-		const order = await w.page.evaluate(() => {
-			const y = (label) => document.querySelector(`[data-sidebar-section="${label}"]`)?.getBoundingClientRect().top;
-			return { projects: y("Projects"), folders: y("Folders") };
-		});
-		assert.ok(order.projects < order.folders, JSON.stringify(order));
+		await expect(section(w, "Folders")).toHaveCount(0);
+		await expect(section(w, "Projects").locator(".sidebar-add-project")).toBeVisible();
 		await expect(section(w, "Projects").locator("[data-sidebar-projects-empty]")).toBeVisible();
 		await shot(w, "sidebar-empty-1280");
 
@@ -128,8 +124,9 @@ test("Projects page: empty, create from the page and from the sidebar, search, s
 		await expect(w.page.locator(".projects-page")).toBeVisible();
 		await w.page.locator("[data-projects-new]").click();
 		await create(w, "Garden", { icon: "leaf", color: "green", goal: "Keep notes about the garden." });
-		// A project made in the app is a Projects row, never a Folders row.
-		await expect(section(w, "Folders").locator("[data-project-group]", { hasText: "Garden" })).toHaveCount(0);
+		// A project made in the app is a row of that one list, once.
+		await expect(section(w, "Projects").locator("[data-project-group]", { hasText: "Garden" })).toHaveCount(1);
+		await expect(w.page.locator("[data-project-group]", { hasText: "Garden" })).toHaveCount(1);
 
 		// From the sidebar "+": the same form.
 		await section(w, "Projects").locator(".sidebar-add-project").click();

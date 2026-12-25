@@ -2,6 +2,7 @@ import { Box, type DOMElement, Text, measureElement, useInput } from 'ink'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ClickCounter } from '../../workspaces/selection.js'
+import { grammarVersion } from '../code-highlight.js'
 import { isAction } from '../keymap.js'
 import { type FoundLink, linkHref } from '../links.js'
 import { motionAllowed } from '../motion.js'
@@ -27,7 +28,7 @@ import {
 	notch,
 	settle,
 } from './glide.js'
-import { type UnseenMark, createLayoutCache, layoutTranscript } from './layout.js'
+import { type UnseenMark, createLayoutCache, layoutTranscript, warmTranscript } from './layout.js'
 import type { PointerReport, WheelDirection } from './mouse-wheel.js'
 import { type Mark, paintRow } from './paint.js'
 import { type FindLinks, type RowLink, linkAt, linksOnLine } from './row-links.js'
@@ -169,6 +170,13 @@ const SCREEN_PADDING = 0
 const DOUBLE_CLICK_MS = 400
 const NOTE_OK_MS = 2000
 const NOTE_FAIL_MS = 4000
+/** While the end is followed, this many windows of rows are laid out, and at least {@link TAIL_ROWS}. */
+const TAIL_WINDOWS = 3
+const TAIL_ROWS = 150
+/** The rest of a long conversation is laid out once the start is over, a slice at a time. */
+const WARM_AFTER_MS = 1500
+const WARM_SLICE_MS = 8
+const WARM_PAUSE_MS = 20
 
 const SELECTED: Mark['style'] = { inverse: true }
 const FOUND: Mark['style'] = { bold: true, underline: true }
@@ -285,6 +293,14 @@ export function FullscreenTranscript({
 	if (markRef.current && promptAfter(messages, markRef.current.before)) markRef.current = null
 	const mark = markRef.current
 
+	// Following the end, only the end is laid out. The first scroll, search or press
+	// asks for the whole (`needWhole`), and it stays whole for that conversation.
+	const firstId = messages[0]?.id
+	const wholeOf = useRef<string | undefined>(undefined)
+	const [, widened] = useState(0)
+	const whole = !view.follow || (firstId !== undefined && wholeOf.current === firstId)
+	const tail = whole ? Number.POSITIVE_INFINITY : Math.max(TAIL_ROWS, maxRows * TAIL_WINDOWS)
+
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new theme lays the rows out again.
 	const { rows, index } = useMemo(
 		() =>
@@ -296,8 +312,9 @@ export function FullscreenTranscript({
 				cache,
 				{ click, open, detailed },
 				mark,
+				tail,
 			),
-		[messages, pending, pendingAt, columns, cache, epoch, click, open, detailed, mark],
+		[messages, pending, pendingAt, columns, cache, epoch, click, open, detailed, mark, tail],
 	)
 	// A row that left the conversation (a compaction, a new session) is not open any more.
 	useEffect(() => {
@@ -345,12 +362,35 @@ export function FullscreenTranscript({
 		if (synced !== view) setView(synced)
 	}, [synced, view])
 
-	const latest = useRef({ synced, index, rows, messages, pending, pendingAt, columns })
-	latest.current = { synced, index, rows, messages, pending, pendingAt, columns }
+	const latest = useRef({ synced, index, rows, messages, pending, pendingAt, columns, whole })
+	latest.current = { synced, index, rows, messages, pending, pendingAt, columns, whole }
 	// Where the view is right now. A render sets it; a move sets it at once, so
 	// two notches that arrive before the next render both count.
 	const viewNow = useRef<ViewState>(synced)
 	viewNow.current = synced
+
+	// The rows above the end, laid out now because the reader is about to use them. What
+	// is drawn does not move: the same rows stand at the end, so only their numbers change.
+	const needWhole = useCallback(() => {
+		const now = latest.current
+		if (now.whole) return
+		wholeOf.current = now.messages[0]?.id
+		const all = layoutTranscript(
+			now.messages,
+			now.pending,
+			now.pendingAt,
+			now.columns,
+			cache,
+			{ click, open: openRef.current, detailed },
+			markRef.current,
+		)
+		const added = all.index.total - now.index.total
+		const at = geometryRef.current
+		geometryRef.current = { ...at, from: at.from + added, to: at.to + added }
+		latest.current = { ...now, rows: all.rows, index: all.index, whole: true }
+		hoverClear.current()
+		widened((n) => n + 1)
+	}, [cache, click, detailed])
 
 	// ---- the wheel: notches add to a distance, frames spend it
 	const wheelState = useRef<WheelState>(WHEEL_IDLE)
@@ -373,11 +413,12 @@ export function FullscreenTranscript({
 	const scroll = useCallback(
 		(move: ViewMove) => {
 			stopGlide()
+			if (move !== 'bottom') needWhole()
 			const next = moveView(viewNow.current, move, latest.current.index, room())
 			viewNow.current = next
 			setView(next)
 		},
-		[room, stopGlide],
+		[room, stopGlide, needWhole],
 	)
 	/** Move the view `rows` (down is positive); false when it did not move. */
 	const moveRows = useCallback(
@@ -412,6 +453,7 @@ export function FullscreenTranscript({
 	const onWheel = useCallback(
 		(direction: WheelDirection) => {
 			if (inert) return
+			needWhole()
 			// The rows move under a pointer that does not: what it rested on is not known until it moves.
 			hoverClear.current()
 			wheelState.current = notch(
@@ -431,7 +473,7 @@ export function FullscreenTranscript({
 			// The first frame is at once, so scrolling up stops following at the first notch.
 			if (glideTimer.current === null) runFrame.current()
 		},
-		[room, moveRows, wheelRows, wheelAccel, clock, inert],
+		[room, moveRows, wheelRows, wheelAccel, clock, inert, needWhole],
 	)
 	useEffect(() => subscribeWheel(onWheel), [subscribeWheel, onWheel])
 
@@ -556,6 +598,8 @@ export function FullscreenTranscript({
 	const pointer = useCallback(
 		(report: PointerReport) => {
 			if (inert) return
+			// A press starts a selection, a click or a drag: all of them name rows by number.
+			if (report.kind === 'press') needWhole()
 			const node = boxRef.current
 			const geometry = {
 				...geometryRef.current,
@@ -701,6 +745,7 @@ export function FullscreenTranscript({
 			place,
 			links,
 			inert,
+			needWhole,
 		],
 	)
 	useEffect(
@@ -743,9 +788,10 @@ export function FullscreenTranscript({
 	const openSearch = useCallback(() => {
 		// A glide ends where it stands: the view saved is the one the reader sees.
 		stopGlide()
+		needWhole()
 		savedView.current = viewNow.current
 		updateSearch({ query: '', cursor: null })
-	}, [updateSearch, stopGlide])
+	}, [updateSearch, stopGlide, needWhole])
 	const closeSearch = useCallback(() => {
 		// Back to where the reader was; a reader who was following is following.
 		place(savedView.current.follow ? FOLLOWING : savedView.current)
@@ -882,6 +928,39 @@ export function FullscreenTranscript({
 		},
 		{ isActive: keysActive },
 	)
+
+	// The rows of a cut layout are numbered from where it was cut: once that moves,
+	// what the pointer rested on is another row.
+	const cutAt = whole ? undefined : index.ids[0]
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the cut is the trigger.
+	useEffect(() => hoverClear.current(), [cutAt])
+	// The rest of a long conversation is laid out in slices while nothing waits for it,
+	// so the first scroll finds it done.
+	const cut = !whole && index.ids.length < messages.length
+	const grammar = grammarVersion()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another width, theme or conversation is laid out anew.
+	useEffect(() => {
+		if (!cut) return
+		let timer: ReturnType<typeof setTimeout>
+		const slice = () => {
+			const until = performance.now() + WARM_SLICE_MS
+			const now = latest.current
+			const done = warmTranscript(
+				now.messages,
+				now.columns,
+				cache,
+				{ click, open: openRef.current, detailed },
+				() => performance.now() >= until,
+			)
+			if (!done) {
+				timer = setTimeout(slice, WARM_PAUSE_MS)
+				timer.unref?.()
+			}
+		}
+		timer = setTimeout(slice, WARM_AFTER_MS)
+		timer.unref?.()
+		return () => clearTimeout(timer)
+	}, [cut, firstId, columns, epoch, grammar, click, detailed, cache])
 
 	const { from, to } = visibleRange(synced, index, maxRows)
 	const packedRows =

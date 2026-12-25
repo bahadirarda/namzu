@@ -14,9 +14,13 @@ function setup() {
 			url = target
 		}),
 	}
-	const tab = { id: 't1', page } as unknown as Parameters<PlaywrightBrowserHost['checkLanding']>[0]
+	const log = new Map<unknown, unknown>([['asked for', {}]])
+	const tab = { id: 't1', page, log } as unknown as Parameters<
+		PlaywrightBrowserHost['checkLanding']
+	>[0]
 	return {
 		page,
+		log,
 		landOn(target: string) {
 			url = target
 			host['checkLanding'](tab)
@@ -39,6 +43,20 @@ describe('landing notices', () => {
 
 		landOn('https://allowed.test/')
 		expect((await result()).message).toBeUndefined()
+	})
+
+	it('drops what a refused site loaded, and keeps the log of a failed load', async () => {
+		const failed = setup()
+		failed.landOn('chrome-error://chromewebdata/')
+		// Once the tab is cleared, not only when the landing is first seen.
+		await failed.result()
+		expect(failed.log.size).toBe(1)
+
+		const refused = setup()
+		refused.landOn('https://unapproved.test/')
+		expect(refused.log.size).toBe(0)
+		await refused.result()
+		expect(refused.log.size).toBe(0)
 	})
 
 	it('reports identical policy clearances once', async () => {

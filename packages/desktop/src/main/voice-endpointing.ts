@@ -78,6 +78,27 @@ export function isStopCommand(text: string): boolean {
 	return words.length > 0 && words.every((word) => STOP_WORDS.has(word))
 }
 
+/** Only a complete instruction can interrupt the computer bar. A mention of
+ * “stop” in dictated text, an approval answer or a partial phrase cannot. */
+export function isControlStop(text: string): boolean {
+	if (text.length > 96) return false
+	const phrase = foldSpoken(text)
+		.replace(/^(?:lutfen|please) /u, '')
+		.replace(/ (?:lutfen|please)$/u, '')
+	return (
+		isStopCommand(phrase) ||
+		/^(?:(?:gorevi |islemi )?(?:iptal et|durdur)|hayir (?:dur|onu degil)|yanlis pencere|(?:stop|cancel)(?: (?:the |this )?task| that)?|no (?:stop|not that one)|wrong window)$/u.test(
+			phrase,
+		)
+	)
+}
+
+/** Explicit corrections interrupt the current task but are never dispatched automatically. */
+export function isControlCorrection(text: string): boolean {
+	const phrase = foldSpoken(text)
+	return /^(?:no|hayir) (?:not |dont |do not |onu degil|yanlis |bunu degil)/u.test(phrase)
+}
+
 export function endsWithConnective(text: string): boolean {
 	const folded = foldSpoken(text)
 	if (!folded) return false
@@ -135,6 +156,10 @@ export class UtteranceEndpointer {
 	}
 	get hearing(): boolean {
 		return this.speaking
+	}
+	/** Something was heard and is not reported yet, also while only the pause after it runs. */
+	get unfinished(): boolean {
+		return this.speaking || this.busy || this.segments.length > 0
 	}
 
 	speechStart(): void {

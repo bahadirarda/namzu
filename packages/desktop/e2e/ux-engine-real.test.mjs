@@ -18,6 +18,7 @@
 //                                     next run (a folder that holds ready.json); without it a temp folder
 //                                     is made and removed.
 //   ENGINE_REAL_SHOTS=<dir>           write pictures, dark and light for the main states.
+// Not on Windows: see SKIP below.
 // Run: pnpm -r build && xvfb-run -a node --test e2e/ux-engine-real.test.mjs
 import assert from "node:assert/strict";
 import {
@@ -34,6 +35,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,11 +46,13 @@ import { assembleManifest, manifestBytes, parseManifest, reissueManifest } from 
 import { packKernel } from "../scripts/kernel/pack.mjs";
 import { makeKeyPair, privateKeyFromText, signManifest } from "../scripts/kernel/signing.mjs";
 import { stageKernel } from "../scripts/kernel/stage.mjs";
-import { addExistingFolder, createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.ENGINE_REAL_SHOTS;
 const TARGET = `${process.platform}-${process.arch}`;
+/** Which engine a process runs is read with its working folder, from ps and lsof or from /proc. Windows has neither. */
+const SKIP = process.platform === "win32" && "this file cannot read another process's working folder on Windows";
 const WRITE = {
 	match: /write the file/i,
 	steps: [{ tool: "write", args: { path: "out.txt", content: "hello from the model\n" } }, { text: "Wrote out.txt." }],
@@ -71,18 +75,20 @@ async function variant(from, to, version, mode) {
 	const pj = join(to, "package.json");
 	writeFileSync(pj, `${JSON.stringify({ ...JSON.parse(readFileSync(pj, "utf8")), version }, null, "\t")}\n`);
 	if (mode === "epoch2") {
+		// The engine's own constant, and the number the bundler wrote in its place where the host states it.
+		const epoch = /\b(DATA_EPOCH\s*=\s*|dataEpoch:\s*)1\b/gu;
 		const found = [];
 		const walk = (dir) => {
 			for (const entry of readdirSync(dir, { withFileTypes: true })) {
 				const full = join(dir, entry.name);
 				if (entry.isDirectory()) walk(full);
-				else if (/\.js$/u.test(entry.name) && /\bDATA_EPOCH = 1;/u.test(readFileSync(full, "utf8"))) found.push(full);
+				else if (/\.js$/u.test(entry.name) && readFileSync(full, "utf8").search(epoch) >= 0) found.push(full);
 			}
 		};
 		walk(join(to, "dist"));
 		walk(join(to, "node_modules", "@namzu", "sdk", "dist", "constants"));
 		assert.ok(found.length >= 2, "the data epoch is found in the bundle and in the engine package");
-		for (const file of found) writeFileSync(file, readFileSync(file, "utf8").replace(/\bDATA_EPOCH = 1;/u, "DATA_EPOCH = 2;"));
+		for (const file of found) writeFileSync(file, readFileSync(file, "utf8").replace(epoch, "$12"));
 	}
 	if (mode === "extra") writeFileSync(join(to, "ADDED.txt"), "a file the older build did not have\n");
 	if (mode === "noproject") {
@@ -99,6 +105,7 @@ async function variant(from, to, version, mode) {
 		writeFileSync(bin, lines.join("\n"));
 	}
 	const facts = await readKernelFacts({ cliDir: to, target: parseTarget(TARGET) });
+	if (mode === "epoch2") assert.equal(facts.dataEpoch, 2, "the engine that is to need a newer app says so");
 	writeFileSync(join(to, "kernel.json"), kernelJsonText(facts));
 	return facts;
 }
@@ -147,6 +154,7 @@ let release;
 let keepRelease = false;
 before(
 	async () => {
+		if (SKIP) return;
 		const given = process.env.NAMZU_E2E_REAL_ENGINE_DIR;
 		keepRelease = Boolean(given);
 		const dir = given ?? mkdtempSync(join(tmpdir(), "namzu-real-engines-"));
@@ -207,29 +215,79 @@ async function startFeed(manifest) {
 // Looking at the processes: which engine does a host, a terminal tab or a short command run on?
 // ---------------------------------------------------------------------------------------------
 
-function processes(world) {
+/** A process's working folder on a Mac, asked once for each process. */
+const macFolders = new Map();
+function macFolder(pid, key) {
+	if (!macFolders.has(key)) {
+		let cwd = "";
+		try {
+			const out = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+			cwd = /^n(.*)$/mu.exec(out)?.[1] ?? "";
+		} catch {}
+		// Not kept when it could not be read: the next look asks again.
+		if (!cwd) return "";
+		macFolders.set(key, cwd);
+	}
+	return macFolders.get(key);
+}
+
+/** ps joins the arguments with spaces: the folders of this run that have a space in their name are kept whole. */
+function argumentsOf(command, folders) {
+	let line = command;
+	for (const folder of folders) line = line.replaceAll(folder, folder.replaceAll(" ", "\0"));
+	return line.split(" ").filter(Boolean).map((part) => part.replaceAll("\0", " "));
+}
+
+/** Every process of this computer: its number, when it began, its arguments and its working folder. */
+function running(folders) {
+	// A Mac has no /proc: the same is read from ps and lsof.
+	if (process.platform === "darwin")
+		return execFileSync("/bin/ps", ["-axww", "-o", "pid=,lstart=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024 })
+			.split("\n")
+			.flatMap((line) => {
+				const match = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/u.exec(line);
+				if (!match) return [];
+				const [, pid, started, command] = match;
+				const key = `${pid}:${started}`;
+				return [{ pid: Number(pid), key, argv: argumentsOf(command, folders), folder: () => macFolder(pid, key) }];
+			});
 	const found = [];
 	for (const pid of readdirSync("/proc").filter((n) => /^\d+$/u.test(n))) {
 		try {
 			const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
-			const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
-			if (!entry) continue;
-			const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
-			const bundled = entry === join(release.A, "dist", "bin.js");
-			if (!(bundled || (managed && entry.startsWith(world.userData)))) continue;
-			let cwd = "";
-			try {
-				cwd = readlinkSync(`/proc/${pid}/cwd`);
-			} catch {}
 			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
 			found.push({
 				pid: Number(pid),
 				key: `${pid}:${stat.split(") ")[1].split(" ")[19]}`,
-				engine: managed ? managed[1] : release.v.A,
-				args: argv.slice(argv.indexOf(entry) + 1),
-				cwd,
+				argv,
+				folder: () => {
+					try {
+						return readlinkSync(`/proc/${pid}/cwd`);
+					} catch {
+						return "";
+					}
+				},
 			});
 		} catch {}
+	}
+	return found;
+}
+
+function processes(world) {
+	const found = [];
+	for (const { pid, key, argv, folder } of running([release.A, world.root])) {
+		const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
+		if (!entry) continue;
+		const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
+		const bundled = entry === join(release.A, "dist", "bin.js");
+		if (!(bundled || (managed && entry.startsWith(world.userData)))) continue;
+		found.push({
+			pid,
+			key,
+			engine: managed ? managed[1] : release.v.A,
+			args: argv.slice(argv.indexOf(entry) + 1),
+			cwd: folder(),
+		});
 	}
 	return found;
 }
@@ -238,12 +296,15 @@ const hostsOn = (world, version) => processes(world).filter((p) => p.engine === 
 /** Samples the processes while a test runs: every host, tab and short command ever seen, once. */
 function watch(world) {
 	const seen = new Map();
+	let timer;
+	// The next look is set after this one ends: a slow listing never crowds out the flow itself.
 	const sample = () => {
 		for (const p of processes(world)) if (!seen.has(p.key)) seen.set(p.key, p);
+		timer = setTimeout(sample, 40);
 	};
-	const timer = setInterval(sample, 40);
+	sample();
 	world.seen = seen;
-	world.stopWatch = () => clearInterval(timer);
+	world.stopWatch = () => clearTimeout(timer);
 	world.startsOn = (version, kind = "acp") =>
 		[...seen.values()].filter((p) => p.engine === version && (kind === "any" || p.args[0] === kind));
 }
@@ -342,7 +403,7 @@ function holdUntilHost(feed, world, engine) {
 /** The scripted conversation with a tool call, on whatever engine the open project runs. */
 async function conversation(w) {
 	await send(w, "please write the file");
-	await w.page.getByRole("button", { name: "Accept", exact: true }).click({ timeout: T });
+	await w.page.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: T });
 	// The tool call's effect on disk is the proof; the closing line shows the turn ended.
 	const out = join(w.cwdOfOpen ?? w.project, "out.txt");
 	await expect.poll(() => existsSync(out), { timeout: T }).toBe(true);
@@ -360,16 +421,20 @@ function secondProject(w) {
 }
 async function openAnotherProject(w, folder) {
 	// Every chosen folder asks "Trust this folder?".
-	await addExistingFolder(w, folder);
-	await expect(w.page.getByText("What should we work on in project-two?")).toBeVisible({ timeout: T });
+	await addFolderFromSearch(w, folder);
+	// A folder that is added opens on its project's own chat.
+	await expect(w.page.getByText("Welcome to project-two.", { exact: false })).toBeVisible({ timeout: T });
 }
+
+/** What Settings says of a build that is downloaded and checked while an older one still runs. */
+const installedLine = (version) => `Version ${version} is installed. It starts when nothing is running.`;
 
 /** The state after a first start and the check: the engine is fetched and waiting. */
 async function reachReady(w, feed) {
 	holdUntilHost(feed, w, release.v.A);
 	await launch(w);
 	await openSettings(w, "Desktop app");
-	await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
+	await expect(settingsPage(w).getByText(installedLine(release.v.B))).toBeVisible({ timeout: 240000 });
 }
 
 /** The app with the good update installed and current, closed; the folder is the template for the next worlds. */
@@ -412,7 +477,7 @@ async function worldWithB(manifest, options) {
 // The ten proofs.
 // ---------------------------------------------------------------------------------------------
 
-test("1-3: the app finds B, checks it for real, runs the next project on it, and starts on it again", { timeout: 900000 }, async () => {
+test("1-3: the app finds B, checks it for real, runs the next project on it, and starts on it again", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -422,7 +487,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		await launch(w);
 		await openSettings(w, "Desktop app");
 		const page = settingsPage(w);
-		await expect(page.getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
+		await expect(page.getByText(installedLine(release.v.B))).toBeVisible({ timeout: 240000 });
 		await shotBoth(w, "1-updates-ready");
 		assert.deepEqual(feed.requests.map((r) => r.name), ["kernel-latest.json", "kernel-latest.json.sig", `namzu-kernel-${release.v.B}-${TARGET}.tar.gz`]);
 		for (const { headers } of feed.requests) {
@@ -452,12 +517,14 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		assert.equal(project.length, 1, "the project's host runs on B");
 		for (const p of launchHosts) assert.ok(processes(w).some((q) => q.pid === p.pid && q.engine === release.v.A), "the host that was already running was not swapped");
 		assert.equal(hostsOn(w, release.v.A).filter((p) => p.cwd === w.project).length, 0, "nothing for the project ran on A");
+		// About names the oldest engine still running, and the host from launch is still on the app's own one.
+		// (A test run does not switch a running host by itself.)
 		await openSettings(w, "About");
-		await expect(settingsPage(w).getByText(/Updated by itself on/)).toBeVisible({ timeout: T });
-		await expect(settingsPage(w).getByText(release.v.B, { exact: true }).first()).toBeVisible();
-		await expect(settingsPage(w).getByText("Used if the newer engine cannot start.")).toBeVisible();
+		await expect(settingsPage(w).getByText("This app’s own engine.")).toBeVisible({ timeout: T });
+		await expect(settingsPage(w).getByText(/Updated by itself/)).toHaveCount(0);
 		await shotBoth(w, "2-about-updated");
 		await openSettings(w, "Desktop app");
+		await expect(settingsPage(w).getByText(installedLine(release.v.B))).toBeVisible({ timeout: T });
 		await expect(settingsPage(w).getByText("The engine is up to date.", { exact: false })).toBeVisible({ timeout: T });
 		await shotBoth(w, "2-updates-current");
 		// A terminal tab of the Namzu command line runs on B too.
@@ -510,6 +577,8 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		assert.deepEqual(versionsOnDisk(w).filter((n) => !n.includes(".manifest") && !n.includes(".sig") && !n.includes(".verified")), [release.v.B]);
 		await openSettings(w, "About");
 		await expect(settingsPage(w).getByText(/Updated by itself on/)).toBeVisible({ timeout: T });
+		await expect(settingsPage(w).getByText(release.v.B, { exact: true }).first()).toBeVisible();
+		await expect(settingsPage(w).getByText("Used if the newer engine cannot start.")).toBeVisible();
 		await shot(w, "3-about-after-restart");
 		failed = false;
 	} finally {
@@ -517,7 +586,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 	}
 });
 
-test("4: C passes the self-check, fails the next project, and the app goes back to B by itself, once", { timeout: 900000 }, async () => {
+test("4: C passes the self-check, fails the next project, and the app goes back to B by itself, once", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MC");
 	let failed = true;
 	try {
@@ -525,7 +594,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 		holdUntilHost(feed, w, release.v.B);
 		await launch(w);
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.C} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
+		await expect(settingsPage(w).getByText(installedLine(release.v.C))).toBeVisible({ timeout: 240000 });
 		assert.equal(readState(w).pending, release.v.C);
 		assert.ok(!existsSync(w.env.NAMZU_E2E_C_LOG), "C has not been started as a host yet");
 		const hostsBefore = w.startsOn(release.v.B).length;
@@ -571,7 +640,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 	}
 });
 
-test("5: \"Use this app's own engine\" runs the next project on A, and the setting off asks nothing", { timeout: 900000 }, async () => {
+test("5: \"Use this app's own engine\" runs the next project on A, and the setting off asks nothing", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MB");
 	let failed = true;
 	try {
@@ -615,7 +684,7 @@ test("5: \"Use this app's own engine\" runs the next project on A, and the setti
 	}
 });
 
-test("6: an engine with another data epoch is not installed; the screen says it needs a newer app", { timeout: 900000 }, async () => {
+test("6: an engine with another data epoch is not installed; the screen says it needs a newer app", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MD");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -637,7 +706,7 @@ test("6: an engine with another data epoch is not installed; the screen says it 
 	}
 });
 
-test("7: a description that withdraws B while B is current: the next open does not use B", { timeout: 900000 }, async () => {
+test("7: a description that withdraws B while B is current: the next open does not use B", { skip: SKIP, timeout: 900000 }, async () => {
 	const { w, feed } = await worldWithB("MW");
 	let failed = true;
 	try {
@@ -688,7 +757,7 @@ const TAMPERS = {
 	},
 };
 for (const [what, tamper] of Object.entries(TAMPERS)) {
-	test(`8: after install, ${what}: the next open does not run B`, { timeout: 900000 }, async () => {
+	test(`8: after install, ${what}: the next open does not run B`, { skip: SKIP, timeout: 900000 }, async () => {
 		const { w, feed } = await worldWithB("MB");
 		let failed = true;
 		try {
@@ -713,7 +782,7 @@ for (const [what, tamper] of Object.entries(TAMPERS)) {
 	});
 }
 
-test("9: the app killed in the middle of the download and of the unpacking starts again, clean, and gets the engine", { timeout: 900000 }, async () => {
+test("9: the app killed in the middle of the download and of the unpacking starts again, clean, and gets the engine", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed);
 	let failed = true;
@@ -737,7 +806,7 @@ test("9: the app killed in the middle of the download and of the unpacking start
 		assert.deepEqual(readdirSync(join(kernelDir(w), "tmp")), []);
 		assert.deepEqual(versionsOnDisk(w).filter((n) => !/manifest|sig/u.test(n)), [release.v.B]);
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: T });
+		await expect(settingsPage(w).getByText(installedLine(release.v.B))).toBeVisible({ timeout: T });
 		await shot(w, "9-after-download-kill");
 		console.log("after the download kill: restart installed B; requests:", feed.requests.map((r) => r.name).join(", "));
 		failed = false;
@@ -780,7 +849,7 @@ function countFiles(dir) {
 	return n;
 }
 
-test("11: a newer engine becoming ready while a reply runs, and a second project opening on it, never stop that reply", { timeout: 900000 }, async () => {
+test("11: a newer engine becoming ready while a reply runs, and a second project opening on it, never stop that reply", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed, {
 		rules: [{ match: /keep going/i, steps: [{ hold: "first", text: "The first reply finished by itself." }] }],
@@ -794,13 +863,14 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 		await send(w, "keep going please");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
+		await expect(settingsPage(w).getByText(installedLine(release.v.B))).toBeVisible({ timeout: 240000 });
 		await goHome(w);
 		// A second project opens on the newer engine while the first reply still runs.
 		await openAnotherProject(w, secondProject(w));
 		await expect.poll(() => hostsOn(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
-		// Back on the first conversation, the reply is still running: nothing stopped it.
-		await w.page.getByText("keep going please").first().click();
+		// Back on the first conversation, the first project's own chat, the reply is still running: nothing stopped it.
+		await w.page.locator(".sidebar-project-name").getByText("project", { exact: true }).click();
+		await expect(w.page.getByText("keep going please", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		w.model.release("first");
 		await expect(w.page.getByText("The first reply finished by itself.").last()).toBeVisible({ timeout: T });
@@ -812,7 +882,7 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 	}
 });
 
-test("10: with no test key and no stand-in engine the feed is never asked", { timeout: 900000 }, async () => {
+test("10: with no test key and no stand-in engine the feed is never asked", { skip: SKIP, timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed, { noKey: true });
 	let failed = true;

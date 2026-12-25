@@ -54,21 +54,34 @@ describe('the panel for a measured conversation', () => {
 		expect(model.sentence).toBe('About 889.3k left before Namzu shortens this conversation.')
 	})
 
-	it('draws the sentence only from 80% used and keeps it as hover text before that', () => {
+	it('draws the sentence only while shortening or past the window, else it is hover text', () => {
 		expect(model.showSentence).toBe(false)
 		expect(model.estimated).toBe(false)
 		const near = contextPanelModel({
 			report: report({ windowTokens: 200_000, totalTokens: 164_000 }),
 		})
-		expect(near.showSentence).toBe(true)
+		expect(near.showSentence).toBe(false)
 		expect(contextPanelModel({ report: report(), compacting: true }).showSentence).toBe(true)
+		const past = contextPanelModel({
+			report: report({
+				windowTokens: 50_000,
+				autoCompact: { enabled: false, bufferTokens: 3_000 },
+			}),
+		})
+		expect(past.showSentence).toBe(true)
+		expect(past.sentence).toBe('This conversation is past what Namzu can read at once.')
+	})
+
+	it('splits the share used from its words for the head line', () => {
+		expect(model.share).toEqual({ about: false, percent: '8%' })
 	})
 
 	it('lists used rows biggest first, with plain names', () => {
 		expect(model.used.map((row) => row.name)).toEqual([
 			'Built-in tools',
 			'Messages',
-			'Tool server tools',
+			// One name for them (.changeset/connectors-one-place-desktop.md).
+			'Connector tools',
 			'Namzu’s instructions',
 			'Skills',
 		])
@@ -77,7 +90,7 @@ describe('the panel for a measured conversation', () => {
 
 	it('shows the tools that load only when needed with a dash, not a share', () => {
 		expect(model.deferred.map((row) => [row.name, row.size, row.share])).toEqual([
-			['More tool server tools', '61.5k', '-'],
+			['More connector tools', '61.5k', '-'],
 			['More built-in tools', '25.3k', '-'],
 		])
 		expect(model.deferredNote).toContain('Namzu loads them if it needs them')
@@ -232,41 +245,84 @@ describe('lists', () => {
 			{ name: 'list_pull_requests', server: 'github', tokens: 198 },
 			{ name: 'read', server: 'files', tokens: 90 },
 		],
-		deferredTools: [{ name: 'search', server: 'files', tokens: 300 }],
+		deferredTools: [
+			{ name: 'search', server: 'files', tokens: 300 },
+			{ name: 'notebook_edit', tokens: 900 },
+		],
 		skills: [
 			{ name: 'a', source: 'user', tokens: 10 },
 			{ name: 'b', source: 'project', tokens: 40 },
 		],
-		agents: [],
-		memoryFiles: [],
+		agents: [{ name: 'reviewer', source: 'project', tokens: 85 }],
+		memoryFiles: [{ label: 'AGENTS.md', tokens: 2_600 }],
 	}
+	const categories = [
+		{ id: 'skills', name: 'Skills', tokens: 50, kind: 'used' as const },
+		{ id: 'agents', name: 'Custom agents', tokens: 85, kind: 'used' as const },
+		{ id: 'memory', name: 'Memory files', tokens: 2_600, kind: 'used' as const },
+		{ id: 'mcp-tools', name: 'MCP tools', tokens: 500, kind: 'used' as const },
+	]
 
-	it('opens skills in place, biggest first', () => {
+	it('folds them in one order, with how many each holds', () => {
 		const model = contextPanelModel({ report: report({ lists }) })
-		const skills = model.used.find((row) => row.id === 'skills')
-		expect(skills?.items?.map((item) => item.name)).toEqual(['b', 'a'])
-		expect(model.used.find((row) => row.id === 'messages')?.items).toBeUndefined()
+		expect(model.lists.map((list) => [list.name, list.count])).toEqual([
+			['Connector tools', 3],
+			['Project notes', 1],
+			['Custom agents', 1],
+			['Skills', 2],
+			['More connector tools', 1],
+		])
 	})
 
-	it('folds the tool servers with their tool counts', () => {
+	it('groups connector tools by server, loaded apart from those that load when needed', () => {
 		const model = contextPanelModel({ report: report({ lists }) })
-		expect(model.servers?.total).toBe('4 tools')
-		expect(model.servers?.list.map((server) => [server.name, server.count])).toEqual([
+		const tools = model.lists[0]
+		expect(tools?.servers?.map((server) => [server.name, server.count])).toEqual([
 			['github', 2],
-			['files', 2],
+			['files', 1],
 		])
-		expect(model.servers?.list[1]?.tools.at(-1)?.note).toBe('loads when needed')
+		const later = model.lists.at(-1)
+		expect(later?.servers?.map((server) => server.name)).toEqual(['files'])
+		// A built-in tool that loads when needed has no list.
+		expect(later?.servers?.[0]?.tools.map((item) => [item.name, item.note])).toEqual([
+			['search', 'loads when needed'],
+		])
+	})
+
+	it('puts items biggest first', () => {
+		const model = contextPanelModel({ report: report({ lists }) })
+		const skills = model.lists.find((list) => list.id === 'skills')
+		expect(skills?.items?.map((item) => item.name)).toEqual(['b', 'a'])
+	})
+
+	it('lets the rows of skills, notes and agents open their list', () => {
+		const model = contextPanelModel({ report: report({ lists, categories }) })
+		expect(model.used.map((row) => [row.id, row.opens, row.title.startsWith('View')])).toEqual([
+			['memory', 'memory', true],
+			['mcp-tools', undefined, false],
+			['agents', 'agents', true],
+			['skills', 'skills', true],
+		])
+		expect(model.used.find((row) => row.id === 'memory')?.title).toBe('View project notes')
+	})
+
+	it('draws no list with nothing in it, and its row opens nothing', () => {
+		const model = contextPanelModel({
+			report: report({ categories, lists: { ...lists, agents: [] } }),
+		})
+		expect(model.lists.map((list) => list.id)).not.toContain('agents')
+		expect(model.used.find((row) => row.id === 'agents')?.opens).toBeUndefined()
 	})
 
 	it('keeps lists from an earlier full answer when a short one has none', () => {
 		const model = contextPanelModel({ report: report(), lists })
-		expect(model.servers).toBeDefined()
+		expect(model.lists).toHaveLength(5)
 	})
 
-	it('shows no list or servers before the lists are read', () => {
+	it('shows no list before the lists are read', () => {
 		const model = contextPanelModel({ report: report() })
-		expect(model.servers).toBeUndefined()
-		expect(model.used.every((row) => row.items === undefined)).toBe(true)
+		expect(model.lists).toEqual([])
+		expect(model.used.every((row) => row.opens === undefined)).toBe(true)
 	})
 })
 
@@ -282,5 +338,146 @@ describe('a window with no reserve and an overflowing conversation', () => {
 		})
 		expect(model.bar.segments[0]?.width).toBeCloseTo(100)
 		expect(model.sentence).toBe('This conversation is past what Namzu can read at once.')
+	})
+})
+
+describe('the "Summarise at" row', () => {
+	const setting = (
+		choice: 'auto' | number,
+		over: Partial<ContextReport> = {},
+		sizes = [1_000_000, 500_000, 400_000, 300_000],
+	) =>
+		contextPanelModel({
+			report: report({
+				autoCompact: {
+					enabled: true,
+					bufferTokens: 33_000,
+					thresholdTokens: 967_000,
+					setting: { choice, autoTokens: 1_000_000, sizes, provider: 'p', model: 'm' },
+				},
+				...over,
+			}),
+		}).setting
+	const passed = (value: ReturnType<typeof setting>) =>
+		value?.choices.filter((choice) => choice.passed).map((choice) => choice.label)
+
+	it('offers Auto first with the sizes under it, largest first', () => {
+		const row = setting('auto')
+		expect(row?.label).toBe('Auto (1M)')
+		expect(row?.choices.map((choice) => choice.label)).toEqual([
+			'Auto (1M)',
+			'1M',
+			'500k',
+			'400k',
+			'300k',
+		])
+		expect(row?.selected).toBe('auto')
+		expect(row?.model).toBe('m')
+	})
+
+	it('recommends Auto only on a window above 200k', () => {
+		expect(setting('auto')?.choices[0]?.recommended).toBe(true)
+		expect(setting(150_000, { windowTokens: 200_000 })?.choices[0]?.recommended).toBeUndefined()
+	})
+
+	it('lists a saved size that is none of the fixed ones, once', () => {
+		const row = setting(350_000)
+		expect(row?.label).toBe('350k')
+		expect(row?.choices.map((choice) => choice.value)).toEqual([
+			'auto',
+			1_000_000,
+			500_000,
+			400_000,
+			350_000,
+			300_000,
+		])
+	})
+
+	it('greys a size once what is used is within 50,000 of it, never the current one', () => {
+		expect(passed(setting('auto', { totalTokens: 249_999 }))).toEqual([])
+		expect(passed(setting('auto', { totalTokens: 250_000 }))).toEqual(['300k'])
+		expect(passed(setting(400_000, { totalTokens: 368_000 }))).toEqual(['300k'])
+		// With a size saved, Auto is judged by the same test on its own size.
+		expect(passed(setting(1_000_000, { totalTokens: 960_000 }))).toEqual([
+			'Auto (1M)',
+			'500k',
+			'400k',
+			'300k',
+		])
+		expect(passed(setting('auto', { totalTokens: 960_000 }))).not.toContain('Auto (1M)')
+	})
+
+	it('is absent when the next message goes to another model, or Auto picks one', () => {
+		const offered = report({
+			autoCompact: {
+				enabled: true,
+				bufferTokens: 33_000,
+				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], provider: 'p', model: 'm' },
+			},
+		})
+		const at = (route: { provider: string; model: string } | null) =>
+			contextPanelModel({ report: offered, route }).setting
+		expect(at({ provider: 'p', model: 'm' })).toBeDefined()
+		expect(at({ provider: 'p', model: 'm[1m]' })).toBeDefined()
+		expect(at({ provider: 'p', model: 'other' })).toBeUndefined()
+		expect(at({ provider: 'q', model: 'm' })).toBeUndefined()
+		expect(at(null)).toBeUndefined()
+	})
+
+	it('is absent without a setting and while a summary runs', () => {
+		expect(contextPanelModel({ report: report() }).setting).toBeUndefined()
+		const source = report({
+			autoCompact: {
+				enabled: true,
+				bufferTokens: 33_000,
+				setting: { choice: 'auto', autoTokens: 1_000_000, sizes: [], provider: 'p', model: 'm' },
+			},
+		})
+		expect(contextPanelModel({ report: source, compacting: true }).setting).toBeUndefined()
+	})
+})
+
+describe('the "Summarise now" row', () => {
+	const row = (totalTokens: number, autoCompact?: ContextReport['autoCompact']) =>
+		contextPanelModel({
+			report: report({
+				windowTokens: 400_000,
+				totalTokens,
+				autoCompact: autoCompact ?? {
+					enabled: true,
+					bufferTokens: 33_000,
+					thresholdTokens: 367_000,
+				},
+			}),
+		}).summarise
+
+	it('appears from half the window', () => {
+		expect(row(196_000)).toBeUndefined()
+		expect(row(199_999)).toBeUndefined()
+		expect(row(200_000)).toEqual({ hint: '160k until Namzu summarises' })
+	})
+
+	it('names no figure under 30,000 left, and else rounds down to two figures', () => {
+		expect(row(337_000)).toEqual({ hint: '30k until Namzu summarises' })
+		expect(row(337_001)).toEqual({ hint: 'Summarises soon' })
+		expect(row(368_000)).toEqual({ hint: 'Summarises soon' })
+		const big = contextPanelModel({
+			report: report({
+				windowTokens: 1_000_000,
+				totalTokens: 500_600,
+				autoCompact: { enabled: true, bufferTokens: 33_000, thresholdTokens: 767_000 },
+			}),
+		}).summarise
+		expect(big).toEqual({ hint: '260k until Namzu summarises' })
+	})
+
+	it('is the button alone when automatic summarising is off', () => {
+		expect(row(300_000, { enabled: false, bufferTokens: 3_000 })).toEqual({})
+	})
+
+	it('is absent while a summary runs', () => {
+		expect(
+			contextPanelModel({ report: report({ totalTokens: 900_000 }), compacting: true }).summarise,
+		).toBeUndefined()
 	})
 })

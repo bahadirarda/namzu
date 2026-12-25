@@ -47,6 +47,11 @@ function finish(thread: ThreadState, at = 9000): ThreadState {
 	})
 }
 const render = (thread: ThreadState) => renderToStaticMarkup(createElement(Transcript, { thread }))
+/** The reply's column up to its answer, without the heading a screen reader meets before it. */
+const beforeAnswer = (html: string) => {
+	const seen = html.replace(/<h2 [^>]*data-turn-heading[^>]*>.*?<\/h2>/g, '')
+	return seen.slice(seen.indexOf('data-reply-column'), seen.indexOf('All done.'))
+}
 const clocks = (html: string) => html.match(/class="message-time"/g)?.length ?? 0
 
 function worked(): ThreadState {
@@ -95,12 +100,12 @@ describe('replyClock', () => {
 	})
 })
 
-describe('the Worked block draws no clocks of its own', () => {
+describe('the work lines draw no clocks of their own', () => {
 	it('shows one clock for a finished reply, under its answer', () => {
 		const html = render(finish(answer(worked(), 'All done.', 8000)))
 		// The person's own message keeps its clock; the reply has exactly one more.
 		expect(clocks(html)).toBe(2)
-		const block = html.slice(html.indexOf('data-activity-turn'), html.indexOf('All done.'))
+		const block = beforeAnswer(html)
 		expect(block).not.toContain('class="message-time"')
 		expect(block).toContain('Looking first')
 		expect(block).toContain('Now the second part')
@@ -112,7 +117,7 @@ describe('the Worked block draws no clocks of its own', () => {
 		thread = update(thread, { kind: 'agent_thought_chunk', text: 'Thinking it over' }, 2500)
 		thread = command(thread, 'a', 3000)
 		const html = render(finish(answer(thread, 'All done.', 8000)))
-		const block = html.slice(html.indexOf('data-activity-turn'), html.indexOf('All done.'))
+		const block = beforeAnswer(html)
 		const observed = 'Received at '
 		// Narration, the thought row and the Worked trigger carry it as a tooltip, the tool row as its description.
 		expect(block).toMatch(new RegExp(`aria-label="Progress update" title="${observed}`))
@@ -146,10 +151,17 @@ describe('the Worked block draws no clocks of its own', () => {
 		expect(render(finish(saved))).toContain('aria-label="Delegated Inspect çığ 🌿 東京 ·')
 	})
 
-	it('keeps the whole process in one block, in order', () => {
+	it('keeps the notes in view and folds each run of steps between them, in order', () => {
 		const html = render(finish(answer(worked(), 'All done.', 8000)))
-		expect(html.match(/data-activity-turn/g)).toHaveLength(1)
-		const order = ['Looking first', 'tool-run-trigger', 'Now the second part', 'All done.']
+		expect(html.match(/data-activity-turn/g)).toHaveLength(2)
+		const order = [
+			'data-message-id="n1"',
+			'aria-label="Ran 2 commands"',
+			'data-message-id="n2"',
+			// One command in a finished reply is its own line.
+			'data-tool-call-id="c"',
+			'data-message-id="answer"',
+		]
 		const positions = order.map((text) => html.indexOf(text))
 		expect(positions).toEqual([...positions].sort((a, b) => a - b))
 		expect(positions.every((position) => position > 0)).toBe(true)
@@ -180,10 +192,12 @@ describe('the Worked block draws no clocks of its own', () => {
 		// The first turn's clock stays; the stop row only ever speaks for the latest reply.
 		expect(html).toContain('turn-clock')
 	})
-	it('shows no clock and an open block while the work is going', () => {
+	it('shows no clock and keeps the steps behind their lines while the work is going', () => {
 		const html = render(worked())
 		expect(clocks(html)).toBe(1)
-		expect(html).toContain('aria-expanded="true"')
+		const lines = html.match(/<button\b[^>]*class="activity-trigger"[^>]*>/g) ?? []
+		expect(lines).toHaveLength(2)
+		for (const line of lines) expect(line).toContain('aria-expanded="false"')
 	})
 	it('folds the block as soon as the answer starts, so the page does not shrink at the end', () => {
 		const html = render(answer(worked(), 'Partly', 8000))
@@ -192,7 +206,8 @@ describe('the Worked block draws no clocks of its own', () => {
 	})
 	it('folds the block when the reply ends', () => {
 		const html = render(finish(answer(worked(), 'All done.', 8000)))
-		expect(html).toMatch(/aria-expanded="false"[^>]*aria-label="Ran 3 commands · 8s"/)
+		expect(html).toMatch(/aria-expanded="false"[^>]*aria-label="Ran 2 commands"/)
+		expect(html).toMatch(/data-tool-call-id="c"[^>]*>(?:(?!<\/button>).)*aria-expanded="false"/)
 	})
 })
 

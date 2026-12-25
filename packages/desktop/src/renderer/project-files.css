@@ -81,6 +81,7 @@ h3.context-card-title {
 }
 .pf-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 6px;
 }
 .pf-search {
@@ -138,7 +139,7 @@ h3.context-card-title {
 	font-weight: var(--weight-control);
 }
 .pf-drop-text {
-	margin: 0 0 6px;
+	margin: 0;
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }
@@ -175,9 +176,8 @@ h3.context-card-title {
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .pf-row-main:focus-visible {
 	background-color: var(--focus-tint);

@@ -285,6 +285,8 @@ export async function runWorkspaces(
 		...(pointer.copyOnSelect !== undefined ? { copyOnSelect: pointer.copyOnSelect } : {}),
 		...(peers ? { peers } : {}),
 		agentsScreen: pointer.screen !== 'sidebar',
+		// Windows has no job control.
+		...(process.platform !== 'win32' ? { suspendKey: true } : {}),
 		version: CLI_VERSION,
 	})
 	const stop = (): void => host.quit()

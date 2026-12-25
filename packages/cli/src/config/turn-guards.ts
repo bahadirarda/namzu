@@ -1,4 +1,4 @@
-import type { SessionLog, TurnId, TurnOutcomeConfig } from '@namzu/sdk'
+import type { SessionLog, SessionRecord, TurnId, TurnOutcomeConfig } from '@namzu/sdk'
 import type { NamzuCliConfig } from './schema.js'
 
 /** The `limits` block of a CLI config: what one turn may spend. */
@@ -30,6 +30,8 @@ export interface TurnConfigFields {
 	maxResponseTokens?: number
 	reasoning?: { maxTokens: number }
 	completionAudit?: boolean
+	/** Always set: a service that is still sending events is not cut for sending no output. */
+	streamIdleCountsServiceEvents: true
 	/** Always set: the configured limit, or {@link DEFAULT_MAX_HOOK_REFUSALS}; 0 is no cap. */
 	maxHookRefusals: number
 	/** The outcome record's hooks; see the SDK's `TurnConfig.outcome`. */
@@ -67,6 +69,7 @@ export function turnConfigFields(
 		tokenBudget: guards.tokenBudget,
 		maxIterations: guards.maxIterations,
 		timeoutMs: guards.timeoutMs,
+		streamIdleCountsServiceEvents: true,
 		...(guards.costLimitUsd !== undefined ? { costLimitUsd: guards.costLimitUsd } : {}),
 		...(guards.maxResponseTokens !== undefined
 			? { maxResponseTokens: guards.maxResponseTokens }
@@ -176,4 +179,28 @@ export async function readStoredTurnGuards(
 		})
 	}
 	return undefined
+}
+
+/**
+ * How long a process has run this turn so far, read from its records: time counts
+ * while one ran it, not while it was paused or the program was closed.
+ */
+export function ranMs(records: readonly SessionRecord[], turnId: string): number {
+	let ran = 0
+	let from: number | undefined
+	let last = 0
+	for (const record of records) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		const at = Date.parse(record.ts)
+		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
+			if (from !== undefined) ran += last - from
+			from = at
+		} else if (record.type === 'turn_paused' && from !== undefined) {
+			// What is written after a pause (the turn closed, say) is not run time.
+			ran += at - from
+			from = undefined
+		}
+		last = at
+	}
+	return ran + (from === undefined ? 0 : last - from)
 }

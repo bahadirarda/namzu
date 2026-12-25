@@ -12,12 +12,13 @@ describe('the signing-in-again notice memory', () => {
 		const key = 'anthropic|sign-in'
 		const base = { key, own: false, sessionId: 's1', announcedKeys: new Set<string>() }
 		expect(noticeVisible({ ...base, dismissed: [key] })).toBe(false)
-		// The service is signed in again: nothing replaced, the dismissal is dropped.
-		expect(pruneDismissed([key], undefined)).toEqual([])
+		// The service is on a live list again: the dismissal is dropped.
+		expect(pruneDismissed([key], ['anthropic'])).toEqual([])
 		expect(noticeVisible({ ...base, dismissed: [] })).toBe(true)
 		// A different service shows it even with the first dismissed.
 		expect(noticeVisible({ ...base, key: 'codex|sign-in', dismissed: [key] })).toBe(true)
-		expect(pruneDismissed([key], key)).toEqual([key])
+		// A conversation that says nothing about it, with the service still gone, keeps it.
+		expect(pruneDismissed([key], ['codex'])).toEqual([key])
 	})
 
 	it('shows once per run, but stays in the conversation that showed it and in one on the missing service', () => {

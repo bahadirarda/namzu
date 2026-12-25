@@ -193,6 +193,47 @@ describe('writing', () => {
 	})
 })
 
+describe('beside a file an older app rewrites', () => {
+	/** An older app keeps only the keys it knows when it saves. */
+	function saveAsOlderApp(disk: ReturnType<typeof fakeDisk>): void {
+		const saved = onDisk(disk)
+		for (const key of Object.keys(saved.entries))
+			if (defineOf(key)?.apart) delete saved.entries[key]
+		disk.files.set(FILE, JSON.stringify(saved))
+	}
+
+	it('keeps a key the older app does not know, and forgets it once it is removed', () => {
+		const disk = fakeDisk()
+		const first = open(disk).store
+		first.set('namzu.surface', 'cli')
+		first.set('namzu.home-place', 'none')
+		first.flush()
+		expect(onDisk(disk).entries['namzu.home-place']).toBeUndefined()
+		saveAsOlderApp(disk)
+		const second = open(disk).store
+		expect(second.get('namzu.home-place')).toBe('none')
+		expect(second.get('namzu.surface')).toBe('cli')
+		second.remove('namzu.home-place')
+		second.flush()
+		expect(open(disk).store.get('namzu.home-place')).toBeUndefined()
+	})
+
+	it('reads such a key from the first file, where an earlier build left it, and moves it', () => {
+		const disk = fakeDisk()
+		disk.files.set(
+			FILE,
+			JSON.stringify({
+				version: STATE_FILE_VERSION,
+				cleanShutdown: true,
+				entries: { 'namzu.code-wrap': { v: 'on', t: 1 } },
+			}),
+		)
+		open(disk).store.flush()
+		saveAsOlderApp(disk)
+		expect(open(disk).store.get('namzu.code-wrap')).toBe('on')
+	})
+})
+
 describe('how the last run ended', () => {
 	it('calls a first start a first run and writes that the run is not over', () => {
 		const disk = fakeDisk()

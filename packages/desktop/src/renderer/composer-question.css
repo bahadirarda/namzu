@@ -2,7 +2,8 @@
    button sizes, every number an --ask-* token) with a body of choices: one question at a time, each
    choice a row of 36 to 52 high, the recommended one named in words, and a box for the person's own
    answer. A muted header, a bold question with its pager and a close at the right, tight rows split by
-   thin dividers, and a last row for the person's own words with Skip. No filled accent. */
+   thin dividers, a last row for the person's own words, and Skip and Send together at the foot. No
+   filled accent. */
 .question-pager {
 	display: inline-flex;
 	flex: none;
@@ -44,7 +45,7 @@
 	font-variant-numeric: tabular-nums;
 }
 .approval-card.question-card {
-	padding: 12px var(--ask-pad-question) 6px;
+	padding: 12px var(--ask-pad-question);
 }
 .approval-card.question-card > :not(.approval-head) {
 	margin-top: 0;
@@ -176,7 +177,7 @@
 	line-height: var(--leading-caption);
 	white-space: nowrap;
 }
-/* The last row: a pencil, the person's own words in a plain field, and Skip at the end. */
+/* The last row: a pencil and the person's own words in a plain field. */
 .question-other-row {
 	align-items: center;
 	cursor: text;
@@ -233,9 +234,16 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
-/* The footer of a question has no consequence line, so its buttons sit at the end and wrap whole. */
-.question-card > .approval-footer {
-	margin-top: 8px;
+/* The foot of a question has no consequence line: Skip at its start, the button that goes on at its
+   end. */
+.approval-card.question-card > .approval-footer {
+	margin-top: 6px;
+}
+.question-card .question-actions {
+	width: 100%;
+}
+.question-actions > .question-skip {
+	margin-inline-end: auto;
 }
 
 /* One helper line under the question. */
@@ -246,12 +254,12 @@
 	line-height: var(--leading-caption);
 	overflow-wrap: anywhere;
 }
-/* A question answered by typing: a plain box, then Skip and a round send at the end. */
+/* A question answered by typing: a plain box; its send at the foot is round. */
 .question-typed {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	margin: 0 0 6px;
+	margin: 0;
 }
 .question-box {
 	width: 100%;
@@ -286,12 +294,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.question-typed-actions {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 8px;
-}
 .question-send {
 	display: inline-flex;
 	align-items: center;
@@ -315,4 +317,9 @@
 }
 .question-send:focus-visible {
 	background-color: var(--focus-tint);
+}
+/* Which thread asks, above the question. */
+.question-card > .approval-asker {
+	margin-bottom: 4px;
+	font-size: var(--text-caption);
 }

@@ -55,9 +55,7 @@ const readyState: LocalListeningState = {
 	diskBytes: 1,
 }
 
-function setup(
-	options: { consent?: boolean; installation?: LocalListeningState['installation'] } = {},
-) {
+function setup(options: { installation?: LocalListeningState['installation'] } = {}) {
 	const adapters = new FakeAdapters()
 	const events: { windowId: string; event: VoiceInputEvent }[] = []
 	const calls: string[] = []
@@ -79,7 +77,6 @@ function setup(
 			if (!owners.get(windowId)?.has(sessionId)) throw new Error('not owner')
 		},
 		deliver: (windowId, event) => events.push({ windowId, event }),
-		consentAccepted: () => options.consent ?? true,
 		engineState: async () => ({ ...readyState, installation: options.installation ?? 'ready' }),
 	})
 	return { adapters, manager, events, calls, activity, conversation, owners }
@@ -93,9 +90,11 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('starting', () => {
-	it('needs the person’s agreement first', async () => {
-		const { manager } = setup({ consent: false })
-		await expect(manager.start('w1', 's1')).rejects.toThrow('Turn on voice input first')
+	it('listens at the first press, with no agreement of its own to give first', async () => {
+		const { manager } = setup()
+		await manager.start('w1', 's1')
+		expect(manager.has('w1')).toBe(true)
+		await manager.stop('w1')
 	})
 	it('needs the downloaded engine', async () => {
 		const { manager } = setup({ installation: 'missing' })

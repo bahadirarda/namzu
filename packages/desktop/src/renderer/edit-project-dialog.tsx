@@ -1,49 +1,33 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { useEffect, useRef, useState } from 'react'
-import {
-	PROJECT_ROOT_PICK_TITLE,
-	type ProjectFoldersView,
-	sameFolder,
-} from '../shared/project-folders-protocol.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
-import {
-	type EditProjectDraft,
-	addFolders,
-	draftFromView,
-	folderLabel,
-	isDirty,
-	makePrimary,
-	removeFolder,
-} from './edit-project-model.js'
-import { FolderIcon, PlusIcon, XIcon } from './icons.js'
+import { FolderIcon } from './icons.js'
 import { plainErrorText } from './plain-error.js'
+import { openProjectSettings } from './project-settings-open.js'
 import { Button } from './ui/button.js'
 
-type EditProjectApi = Pick<DesktopApi, 'projectFolders' | 'saveProject' | 'pickFolder'>
-
-const insensitive = (): boolean =>
-	typeof navigator !== 'undefined' && /Win|Mac/.test(navigator.platform)
+type EditProjectApi = Pick<DesktopApi, 'saveProject'>
 
 /** The wording of the dialog, in one place so the test reads what the person reads. */
 export const EDIT_PROJECT_COPY = {
 	title: 'Edit project',
 	namePlaceholder: 'Project name',
+	// The folder list moved to Project settings, Environment. These two stay only until the test
+	// that reads them is rewritten.
 	foldersLabel: 'Source folders',
-	empty: 'Add folders Namzu can read and edit',
 	add: 'Add folder',
-	primary: 'Primary',
-	makePrimary: 'Make primary',
 	remove: 'Remove local project',
 	saveFailed: 'Failed to save project',
-	partial: 'Folder changes were saved; the project name was not.',
 	nameWithFolder: 'The folder is renamed too. Leave the name empty to show the folder name.',
 	nameOnly:
 		'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.',
-	scope:
-		'Folders you add are read and edited by new conversations. Conversations already open keep the folders they started with.',
+	nameFolderless: 'Only the name in Namzu changes.',
+	folders: 'The folders this project can use are in Project settings, Environment.',
+	openFolders: 'Open Environment',
+	saveNameFirst: 'Save or cancel the new name first.',
 } as const
 
-/** Edit project: the name and the folders the project works with. The first folder is the primary. */
+/** Edit project: its name. Folders are given and taken away in Project settings, Environment. */
 export function EditProjectDialog({
 	project,
 	api,
@@ -60,15 +44,9 @@ export function EditProjectDialog({
 	onRemove: (project: ProjectView) => void
 	returnFocus: () => HTMLElement | null
 }) {
-	const [view, setView] = useState<ProjectFoldersView>()
-	const [original, setOriginal] = useState<EditProjectDraft>()
-	const [draft, setDraft] = useState<EditProjectDraft>({
-		name: project.name,
-		folders: [project.path],
-	})
+	const [name, setName] = useState(project.name)
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState('')
-	const [notice, setNotice] = useState<string[]>([])
 	const field = useRef<HTMLInputElement>(null)
 	const inFlight = useRef(false)
 	const mounted = useRef(true)
@@ -78,55 +56,16 @@ export function EditProjectDialog({
 			mounted.current = false
 		}
 	}, [])
-	useEffect(() => {
-		let live = true
-		void (async () => {
-			try {
-				const loaded = (await api.projectFolders?.(project.id)) ?? {
-					root: project.path,
-					primary: project.path,
-					extra: [],
-				}
-				if (!live) return
-				const start = draftFromView(project.name, loaded)
-				setView(loaded)
-				setOriginal(start)
-				setDraft(start)
-			} catch (failure) {
-				if (live) setError(plainErrorText(failure, 'read the project’s folders'))
-			}
-		})()
-		return () => {
-			live = false
-		}
-	}, [api, project.id, project.name, project.path])
-	const root = view?.root ?? project.path
-	const dirty = original ? isDirty(draft, original) : false
-	const canSave = !pending && Boolean(view) && dirty
+	const dirty = name.trim() !== project.name.trim()
+	const canSave = !pending && dirty
 
-	const add = async () => {
-		if (!api.pickFolder || pending) return
-		setError('')
-		try {
-			const picked = await api.pickFolder({ title: PROJECT_ROOT_PICK_TITLE, multiple: true })
-			if (!mounted.current || picked.length === 0) return
-			const result = addFolders(draft, picked, insensitive())
-			setDraft(result.draft)
-			setNotice(result.problems)
-		} catch (failure) {
-			if (mounted.current) setError(plainErrorText(failure, 'add the folder'))
-		}
-	}
 	const save = async () => {
 		if (inFlight.current || !canSave || !api.saveProject) return
 		inFlight.current = true
 		setPending(true)
 		setError('')
 		try {
-			const result = await api.saveProject(project.id, {
-				name: draft.name.trim(),
-				folders: draft.folders,
-			})
+			const result = await api.saveProject(project.id, { name: name.trim() })
 			onSaved(result.project, result.note)
 			if (mounted.current) onClose()
 		} catch (failure) {
@@ -137,8 +76,6 @@ export function EditProjectDialog({
 			if (mounted.current) setPending(false)
 		}
 	}
-	const primary = draft.folders[0]
-	const rootIsPrimary = primary !== undefined && sameFolder(primary, root, insensitive())
 	return (
 		<Dialog.Root
 			open
@@ -173,115 +110,37 @@ export function EditProjectDialog({
 									aria-label="Project name"
 									placeholder={EDIT_PROJECT_COPY.namePlaceholder}
 									className="h-9 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-hidden"
-									value={draft.name}
+									value={name}
 									maxLength={80}
 									disabled={pending}
 									autoComplete="off"
 									spellCheck={false}
-									onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+									onChange={(event) => setName(event.target.value)}
 								/>
 							</div>
 							<p className="mt-2 text-xs text-muted-foreground">
-								{project.folderIsNamzus
-									? EDIT_PROJECT_COPY.nameWithFolder
-									: EDIT_PROJECT_COPY.nameOnly}
+								{project.folderless
+									? EDIT_PROJECT_COPY.nameFolderless
+									: project.folderIsNamzus
+										? EDIT_PROJECT_COPY.nameWithFolder
+										: EDIT_PROJECT_COPY.nameOnly}
 							</p>
-							<div className="mt-5 text-sm font-medium">{EDIT_PROJECT_COPY.foldersLabel}</div>
-							<ul
-								aria-label={EDIT_PROJECT_COPY.foldersLabel}
-								className="mt-2 flex max-h-64 list-none flex-col gap-1 overflow-y-auto p-0"
-							>
-								{draft.folders.length === 0 && (
-									<li className="rounded-lg border border-dashed border-input px-3 py-3 text-sm text-muted-foreground">
-										{EDIT_PROJECT_COPY.empty}
-									</li>
-								)}
-								{draft.folders.map((folder, index) => {
-									const isRoot = sameFolder(folder, root, insensitive())
-									return (
-										<li
-											key={folder}
-											data-folder={folder}
-											className="flex min-w-0 items-center gap-2 rounded-lg border border-input px-3 py-2"
-										>
-											<FolderIcon
-												aria-hidden="true"
-												className="size-4 shrink-0 text-muted-foreground"
-											/>
-											<span className="min-w-0 flex-1">
-												<span className="block truncate text-sm">{folderLabel(folder)}</span>
-												<span
-													className="block truncate text-xs text-muted-foreground"
-													title={folder}
-												>
-													{folder}
-												</span>
-											</span>
-											{index === 0 ? (
-												<span className="shrink-0 rounded-md bg-accent px-2 py-0.5 text-xs">
-													{EDIT_PROJECT_COPY.primary}
-												</span>
-											) : (
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													disabled={pending}
-													onClick={() => {
-														setNotice([])
-														setDraft(makePrimary(draft, folder))
-													}}
-												>
-													{EDIT_PROJECT_COPY.makePrimary}
-												</Button>
-											)}
-											<Button
-												type="button"
-												variant="ghost-muted"
-												size="icon-xs"
-												aria-label={`Remove ${folderLabel(folder)}`}
-												title={
-													isRoot
-														? 'The project folder stays. Remove the project to take it away.'
-														: undefined
-												}
-												disabled={pending || isRoot}
-												onClick={() => {
-													setNotice([])
-													setDraft(removeFolder(draft, folder, root, insensitive()))
-												}}
-											>
-												<XIcon />
-											</Button>
-										</li>
-									)
-								})}
-							</ul>
-							{notice.length > 0 && (
-								<output className="mt-2 block text-xs text-muted-foreground">
-									{notice.map((line) => (
-										<span key={line} className="block">
-											{line}
-										</span>
-									))}
-								</output>
-							)}
+							<p className="mt-4 text-sm text-muted-foreground">{EDIT_PROJECT_COPY.folders}</p>
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
 								className="mt-2"
-								disabled={pending || !api.pickFolder || draft.folders.length >= 16}
-								onClick={() => void add()}
+								disabled={pending || dirty}
+								title={dirty ? EDIT_PROJECT_COPY.saveNameFirst : undefined}
+								onClick={() => {
+									onClose()
+									openProjectSettings(project.id, 'environment')
+								}}
 							>
-								<PlusIcon />
-								{EDIT_PROJECT_COPY.add}
+								<FolderIcon />
+								{EDIT_PROJECT_COPY.openFolders}
 							</Button>
-							<p className="mt-3 text-xs text-muted-foreground">
-								{rootIsPrimary || !primary
-									? EDIT_PROJECT_COPY.scope
-									: `${EDIT_PROJECT_COPY.scope} New conversations still start in ${folderLabel(root)}, where the project keeps them.`}
-							</p>
 							{error && (
 								<p role="alert" className="mt-3 text-sm text-destructive-foreground">
 									{error}

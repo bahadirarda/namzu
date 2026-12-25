@@ -1,8 +1,8 @@
 .limits-popup {
-	width: 340px;
+	width: 360px;
 	max-width: calc(100vw - 32px);
-	max-height: min(70dvh, var(--available-height, 520px));
-	overflow-y: auto;
+	max-height: min(var(--available-height, 640px), 640px);
+	overflow: clip;
 	border: 1px solid var(--border);
 	border-radius: var(--menu-radius);
 	background: var(--popover);
@@ -11,23 +11,41 @@
 .limits-panel {
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
+	gap: 12px;
 	padding: 14px 16px 16px;
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-.limits-title,
-.limits-provider {
-	margin: 0;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-	font-weight: var(--weight-text);
-	color: var(--muted-foreground);
+/* The content scrolls, not the popup, so the popup's own edge and highlight stay where they are.
+   The two pixels are its border. */
+.limits-popup > [data-slot="popover-viewport"] {
+	max-height: calc(min(var(--available-height, 640px), 640px) - 2px);
+	overflow: hidden auto;
+}
+@media (min-height: 440px) {
+	.limits-context-panel .context-panel-top {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		display: flow-root;
+		margin: -14px -16px 0;
+		padding: 14px 16px 0;
+		background: var(--popover);
+	}
+}
+.limits-accounts {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.limits-accounts[data-divided] {
+	padding-top: 12px;
+	border-top: 1px solid var(--border);
 }
 .limits-section {
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	gap: 14px;
 }
 .limits-row {
 	display: flex;
@@ -89,43 +107,158 @@
 	margin: 0;
 	color: var(--muted-foreground);
 }
+/* Everything below is the popover's own: Settings, Usage keeps the rules above. */
+.limits-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+.limits-title {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	font-weight: var(--weight-control);
+}
 .limits-link {
-	align-self: flex-start;
-	padding: 0;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	margin: -4px -6px -4px 0;
+	padding: 4px 4px 4px 8px;
 	border: 0;
+	border-radius: var(--radius-chip);
 	background: transparent;
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-caption);
-	text-decoration: underline;
-	cursor: pointer;
+	line-height: var(--leading-caption);
+}
+.limits-link svg {
+	width: 14px;
+	height: 14px;
+}
+.limits-link:hover {
+	background-color: var(--menu-highlight);
+	color: var(--foreground);
 }
 .limits-link:focus-visible {
 	background-color: var(--focus-tint);
-}
-
-.limits-plan {
-	color: var(--muted-foreground);
+	color: var(--foreground);
 }
 .limits-section[data-divided] {
 	padding-top: 12px;
 	border-top: 1px solid var(--border);
 }
-.limits-row[data-row="context"] .limits-link {
-	align-self: baseline;
-}
-
-.limits-heading {
+.limits-account {
 	display: flex;
-	align-items: baseline;
-	justify-content: space-between;
-	gap: 10px;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+	margin: 0;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	font-weight: var(--weight-strong);
 }
-.limits-heading .limits-link {
+/* The header belongs to the rows under it more than they belong to each other. */
+.limits-account + .limits-row {
+	margin-top: -6px;
+}
+/* The mark has the left edge to itself: everything of an account starts under its name, and so does
+   the context line when it follows one. */
+.limits-panel .limits-account ~ .limits-row,
+.limits-panel .limits-section[data-divided] > .limits-row {
+	padding-inline-start: calc(var(--menu-icon-size) + 8px);
+}
+.limits-panel .limits-label {
+	text-wrap: pretty;
+}
+/* The line under a bar sits closer to it than the bar does to its label. */
+.limits-panel .limits-note {
+	margin-top: -2px;
+}
+.limits-mark {
 	flex: none;
-	align-self: baseline;
-	text-decoration: none;
+	width: var(--menu-icon-size);
+	height: var(--menu-icon-size);
+	margin-top: 1px;
 }
-.limits-heading .limits-link:hover {
+.limits-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+/* The plan follows the last word of a long name instead of standing at the far edge. */
+.limits-gap {
+	word-spacing: 4px;
+}
+.limits-plan {
+	white-space: nowrap;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	font-weight: var(--weight-text);
+}
+.limits-panel .limits-percent {
+	min-width: 0;
 	color: var(--foreground);
+	font-size: var(--text-heading);
+	line-height: var(--leading-small);
+	font-weight: var(--weight-strong);
+}
+.limits-unit {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-weight: var(--weight-text);
+}
+.limits-part {
+	white-space: nowrap;
+}
+.limits-age {
+	display: block;
+}
+.limits-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	vertical-align: top;
+	font-weight: var(--weight-control);
+}
+.limits-state[data-tone="high"] {
+	color: var(--warning-foreground);
+}
+.limits-state[data-tone="full"] {
+	color: var(--error-foreground);
+}
+.limits-state svg {
+	width: 12px;
+	height: 12px;
+}
+/* The context line shows its link beside its name and its share on the same edge as every other. In
+   the document the share comes first, so it is read with the name it belongs to. */
+.limits-row[data-row="context"] .limits-label {
+	flex: 0 1 auto;
+}
+.limits-row[data-row="context"] .limits-link {
+	margin: -4px;
+}
+.limits-panel .limits-row[data-row="context"] .limits-percent {
+	order: 1;
+	margin-inline-start: auto;
+}
+/* Forced colours drop backgrounds, which is all a bar is made of. */
+@media (forced-colors: active) {
+	.limits-panel .limits-bar {
+		forced-color-adjust: none;
+		height: 6px;
+		border: 1px solid CanvasText;
+		background: Canvas;
+	}
+	.limits-panel .limits-bar > span {
+		background: CanvasText;
+	}
+	.limits-link:focus-visible {
+		outline: 2px solid Highlight;
+	}
 }

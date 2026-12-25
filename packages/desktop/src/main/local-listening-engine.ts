@@ -24,6 +24,8 @@ export interface ListeningVadStream {
 /** What the service and the adapters need from inference, so tests can stand in for it. */
 export interface ListeningEngine {
 	openVad(): Promise<ListeningVadStream>
+	/** Load the selected speech model without creating a stream or decoding audio. */
+	warmRecognizer?(): Promise<void>
 	/** `samples` already carry their roll and tail silence. Rejects with an AbortError on abort. */
 	transcribe(samples: Float32Array, signal: AbortSignal): Promise<string>
 	/** Frees the speech model but keeps voice-activity streams alive. */
@@ -43,6 +45,7 @@ export interface WorkerListeningEngineOptions {
 	paths: LocalListeningModelPaths
 	workerUrl: URL
 	threads?: number
+	language?: string
 	/** Test seam. */
 	createWorker?: (url: URL, data: ListeningWorkerData) => ListeningWorkerHandle
 }
@@ -154,7 +157,8 @@ export class WorkerListeningEngine implements ListeningEngine {
 				role,
 				paths: options.paths,
 				threads: options.threads ?? LISTENING_THREADS,
-				language: LISTENING_LANGUAGE,
+				// sherpa-onnx detects the spoken language when the Whisper language is empty.
+				language: options.language === 'auto' ? '' : (options.language ?? LISTENING_LANGUAGE),
 			})
 		// A lost voice-activity thread takes its streams with it; their next feed fails and they close.
 		this.vad = new Channel(spawn('voiceActivity'), () => this.streams.clear())
@@ -193,6 +197,11 @@ export class WorkerListeningEngine implements ListeningEngine {
 				void this.vad.request({ type: 'vad-close', stream }).catch(() => undefined)
 			},
 		}
+	}
+
+	async warmRecognizer(): Promise<void> {
+		if (this.disposed) throw new ExpectedHostAnswer('Listening is closed.')
+		await this.recognizer.request({ type: 'warm-recognizer' })
 	}
 
 	transcribe(samples: Float32Array, signal: AbortSignal): Promise<string> {

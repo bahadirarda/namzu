@@ -1,5 +1,5 @@
 import { win32 } from 'node:path'
-import { type DownloadDeps, DownloadError, downloadFile } from './update-download.js'
+import { type DownloadDeps, DownloadError, downloadFile, localFailure } from './update-download.js'
 import {
 	type LatestFeed,
 	archiveUrl,
@@ -161,6 +161,8 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		}
 		this.base = base
 		if (!this.offerable(feed.version)) {
+			// What an earlier check offered is taken back with it: nothing is left to download.
+			this.latest = undefined
 			this.emit('update-not-available', { version: feed.version })
 			return
 		}
@@ -215,7 +217,8 @@ export class LayoutUpdater implements AutoUpdaterLike {
 					this.deps.download,
 				)
 			} catch (error) {
-				const reason = error instanceof DownloadError ? error.reason : 'network'
+				const reason =
+					error instanceof DownloadError ? error.reason : (localFailure(error) ?? 'network')
 				throw this.fail(
 					new UpdaterError(
 						'download failed',
@@ -265,6 +268,15 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		}
 		await this.deps.download.fs.remove(archive).catch(() => undefined)
 		return { ok: true, code: 0 }
+	}
+
+	/**
+	 * Takes the whole mark off an unpacked version newer than the running one: the launcher switches
+	 * only to a marked one, and the helper marks it again if it is offered again.
+	 */
+	async revoke(version: string): Promise<void> {
+		if ((compareVersions(version, this.deps.layout.version) ?? 0) <= 0) return
+		await this.deps.download.fs.remove(readyPathOf(this.deps.layout.root, version))
 	}
 
 	/** True when `version` is unpacked, checked and marked whole beside the running one. */

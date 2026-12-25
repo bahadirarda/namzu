@@ -22,12 +22,12 @@ test("a quiet model reply takes over the activity line after deferred tools load
 		// A deferred-tool load is no live step (owner decision 2026-12-06), so there is no step line to take over: the
 		// working row under the message carries the words, and its clock.
 		const working = world.page.locator("output.working");
-		await expect(working).toContainText("Waiting for the model reply", { timeout: 60000 });
+		await expect(working).toContainText("Working", { timeout: 60000 });
 		await world.page.clock.fastForward(120_000);
-		await expect(working).toContainText("Still waiting for the model reply");
+		await expect(working).toContainText("Still waiting for a reply");
 		await expect(working.locator(".working-elapsed")).toContainText(/[1-9]\d*m /);
 		world.model.release("reply");
-		await expect(world.page.getByText("The reply arrived.")).toBeVisible();
+		await expect(world.page.getByText("The reply arrived.", { exact: true })).toBeVisible();
 		await expect(world.page.locator(".activity-trigger[data-live]")).toHaveCount(0);
 		await expect(working).toHaveAttribute("aria-hidden", "true");
 		failed = false;

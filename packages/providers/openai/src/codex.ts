@@ -35,6 +35,7 @@ import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { type FastTier, assertFastModeAccepted, servedSpeed } from './fast-mode.js'
 import { CODEX_DEFAULT_BASE_URL, codexRequestHeaders } from './images.js'
 import { subscriptionLimits } from './model-limits.js'
+import { joinText } from './text-seam.js'
 import type { CodexConfig } from './types.js'
 
 export const CODEX_CAPABILITIES: ProviderCapabilities = {
@@ -50,6 +51,13 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
 }
 
 const DEFAULT_CODEX_BASE_URL = CODEX_DEFAULT_BASE_URL
+
+/** A listing entry that takes `reasoning.summary` and does not turn summaries off itself. */
+function subscriptionAllowsSummary(item: Record<string, unknown>): boolean {
+	return (
+		item.supports_reasoning_summary_parameter !== false && item.default_reasoning_summary !== 'none'
+	)
+}
 
 interface SubscriptionReasoningProfile {
 	readonly default?: ReasoningEffort
@@ -330,8 +338,8 @@ export function toCodexTools(params: ChatCompletionParams, apiKey = false): Tool
 		// property must also be required. Namzu model schemas deliberately keep
 		// conditional edit shapes optional and validate the selected shape at
 		// execution, so claiming strictness rejects the whole request before the
-		// model can answer. The Codex client uses the same boundary for its own
-		// tools: Responses function tools are sent with `strict: false` and tool
+		// model can answer.
+		// Responses function tools are sent with `strict: false` and tool
 		// inputs are validated by the runtime. `enforceToolInputSchema` remains a
 		// provider hint; this transport cannot truthfully consume it for Namzu's
 		// general tool-schema contract.
@@ -406,6 +414,7 @@ function buildRequest(
 	supportedEffort: readonly ReasoningEffort[] | undefined,
 	downgrade: SubscriptionDowngrade = NO_DOWNGRADE,
 	apiKey = false,
+	askSummary = false,
 ): ResponseCreateParamsStreaming {
 	if (apiKey && params.stop?.length) {
 		throw new ProviderRequestError({
@@ -495,7 +504,7 @@ function buildRequest(
 			: {}),
 		...(params.effort !== undefined
 			? { reasoning: { effort: params.effort, summary: 'auto' } }
-			: params.thinking?.type === 'adaptive'
+			: params.thinking?.type === 'adaptive' || (askSummary && params.thinking === undefined)
 				? { reasoning: { summary: 'auto' } }
 				: {}),
 	}
@@ -565,12 +574,13 @@ const listingByAccount = new Map<
 		reasoningProfiles: Map<string, SubscriptionReasoningProfile>
 		windows: Map<string, number>
 		compactLimits: Map<string, number>
+		summaryModels: Set<string>
 	}
 >()
 
 /**
- * The `client_version` the model list is asked with. The backend's own client sends the plain
- * `major.minor.patch` of its release (its newest published release is 0.171); a version above
+ * The `client_version` the model list is asked with. It is a plain
+ * `major.minor.patch`; a version above
  * every release reads as the newest client, so no model or field is held back for being too new.
  */
 const MODELS_CLIENT_VERSION = '1.0.0'
@@ -608,6 +618,10 @@ export class CodexProvider implements LLMProvider {
 	private client: OpenAI
 	private defaultModel?: string
 	private reasoningProfiles = new Map<string, SubscriptionReasoningProfile>()
+	/** The models whose listing entry allows asking for a summary. Empty until a listing has answered. */
+	private summaryModels = new Set<string>()
+	/** Ask for a summary where the call names no effort; see `CodexConfig.reasoningSummary`. */
+	private readonly summaryByDefault: boolean
 	/** Per model, the speed tiers the account's listing offers. Absent until a listing has answered. */
 	private speedTiers?: Map<string, readonly FastTier[]>
 	/** Per model, the window the account's listing states. Absent until a listing has answered. */
@@ -636,6 +650,7 @@ export class CodexProvider implements LLMProvider {
 			})
 			this.defaultModel = config.model
 			this.listingKey = ''
+			this.summaryByDefault = false
 			return
 		}
 		this.id = 'codex'
@@ -654,6 +669,7 @@ export class CodexProvider implements LLMProvider {
 			},
 		})
 		this.defaultModel = config.model
+		this.summaryByDefault = config.reasoningSummary === 'auto'
 		this.listingKey = `${config.accountId}\u0000${config.baseURL ?? DEFAULT_CODEX_BASE_URL}`
 		const known = listingByAccount.get(this.listingKey)
 		if (known) {
@@ -661,6 +677,7 @@ export class CodexProvider implements LLMProvider {
 			this.reasoningProfiles = known.reasoningProfiles
 			this.windows = known.windows
 			this.compactLimits = known.compactLimits
+			this.summaryModels = known.summaryModels
 		}
 	}
 
@@ -752,7 +769,16 @@ export class CodexProvider implements LLMProvider {
 		// An API key has no older shape to fall back to; the shared downgrade
 		// record belongs to the subscription backend.
 		const downgradeState = apiKey ? NO_DOWNGRADE : subscriptionDowngrade
-		const built = buildRequest(params, model, targetRoute, effortLevels, downgradeState, apiKey)
+		const askSummary = this.summaryByDefault && this.summaryModels.has(model.toLowerCase())
+		const built = buildRequest(
+			params,
+			model,
+			targetRoute,
+			effortLevels,
+			downgradeState,
+			apiKey,
+			askSummary,
+		)
 		// A tier the account's listing does not offer is refused here, before
 		// transport: the backend would drop it and serve standard speed while
 		// the caller believes the request was honoured.
@@ -792,7 +818,7 @@ export class CodexProvider implements LLMProvider {
 						}
 					: {}),
 			})
-			return openAIEventStream(pending, this.id, this.client.timeout)
+			return openAIEventStream(pending, this.id, this.client.timeout, params.onStreamActivity)
 		}
 		let stream: AsyncIterable<ResponseStreamEvent>
 		try {
@@ -823,7 +849,15 @@ export class CodexProvider implements LLMProvider {
 					throw error
 				for (const key of fresh) subscriptionDowngrade[key] = true
 				stream = await send(
-					buildRequest(params, model, targetRoute, effortLevels, subscriptionDowngrade, apiKey),
+					buildRequest(
+						params,
+						model,
+						targetRoute,
+						effortLevels,
+						subscriptionDowngrade,
+						apiKey,
+						askSummary,
+					),
 					!subscriptionDowngrade.noSessionHeader,
 				)
 			}
@@ -839,6 +873,33 @@ export class CodexProvider implements LLMProvider {
 		// added items and deltas are not a complete native replay record.
 		const completedItems = new Map<number, ResponseOutputItem>()
 		const textItems = new Map<string, Omit<AssistantTextPart, 'text'>>()
+		// Messages without a phase join into one reply: each is a paragraph of its own.
+		let joined = ''
+		let item = ''
+		let parted = false
+		// Reasoning summaries arrive in parts. What each part has already shown is
+		// kept so its closing event adds only what no delta carried, and the last
+		// part shown per item so a new one starts after a blank line.
+		const summarySent = new Map<string, string>()
+		const summaryPart = new Map<number, number>()
+		// Reasoning items the service announced as they began, by output index.
+		const announcedThoughts = new Set<number>()
+		const summaryChunk = (item: number, part: number, text: string): StreamChunk => {
+			const key = `${item}:${part}`
+			summarySent.set(key, (summarySent.get(key) ?? '') + text)
+			const before = summaryPart.get(item)
+			summaryPart.set(item, part)
+			return {
+				id: responseId,
+				delta: {
+					reasoning: {
+						index: item,
+						type: 'thinking',
+						text: before !== undefined && before !== part ? `\n\n${text}` : text,
+					},
+				},
+			}
+		}
 		let nextCallIndex = 0
 		let responseId = 'codex-response'
 		// A terminal event arrived. A stream that closes without one was cut by
@@ -853,40 +914,51 @@ export class CodexProvider implements LLMProvider {
 						break
 					case 'response.output_text.delta': {
 						const textPart = textItems.get(event.item_id)
+						let content = event.delta
+						if (!textPart && content) {
+							if (item !== event.item_id) {
+								item = event.item_id
+								parted = true
+							}
+							if (parted && content.trim()) {
+								content = joinText(joined, content).slice(joined.length)
+								parted = false
+							}
+							joined += content
+						}
 						yield {
 							id: responseId,
 							delta: {
-								content: event.delta,
+								content,
 								...(textPart ? { textPart } : {}),
 							},
 						}
 						break
 					}
 					case 'response.reasoning_summary_text.delta':
-						yield {
-							id: responseId,
-							delta: {
-								reasoning: {
-									index: event.output_index,
-									type: 'thinking',
-									text: event.delta,
-								},
-							},
-						}
+						if (event.delta)
+							yield summaryChunk(event.output_index, event.summary_index, event.delta)
 						break
-					case 'response.reasoning_summary_text.done':
-						yield {
-							id: responseId,
-							delta: {
-								reasoning: {
-									index: event.output_index,
-									type: 'thinking',
-									done: true,
-								},
-							},
-						}
+					case 'response.reasoning_summary_text.done': {
+						// The part is over, the block is not: more parts may follow.
+						const sent = summarySent.get(`${event.output_index}:${event.summary_index}`) ?? ''
+						const whole = event.text ?? ''
+						if (whole.length > sent.length && whole.startsWith(sent))
+							yield summaryChunk(event.output_index, event.summary_index, whole.slice(sent.length))
 						break
+					}
 					case 'response.output_item.added':
+						// The model has begun to think. A summary may follow, late or never,
+						// so this says only that, and asks for nothing more.
+						if (event.item.type === 'reasoning') {
+							announcedThoughts.add(event.output_index)
+							yield {
+								id: responseId,
+								delta: {
+									reasoning: { index: event.output_index, type: 'thinking', transient: true },
+								},
+							}
+						}
 						if (
 							event.item.type === 'message' &&
 							(event.item.phase === 'commentary' || event.item.phase === 'final_answer')
@@ -942,6 +1014,20 @@ export class CodexProvider implements LLMProvider {
 					}
 					case 'response.output_item.done':
 						completedItems.set(event.output_index, event.item)
+						// One close per reasoning block, and only for one that was announced
+						// or showed text. Both records are cleared, whichever of them had it.
+						if (event.item.type === 'reasoning') {
+							const announced = announcedThoughts.delete(event.output_index)
+							const showed = summaryPart.delete(event.output_index)
+							if (announced || showed) {
+								yield {
+									id: responseId,
+									delta: {
+										reasoning: { index: event.output_index, type: 'thinking', done: true },
+									},
+								}
+							}
+						}
 						if (event.item.type === 'web_search_call') {
 							yield {
 								id: responseId,
@@ -995,7 +1081,7 @@ export class CodexProvider implements LLMProvider {
 						const phased = textParts.some((part) => part.phase !== undefined)
 						let content = phased
 							? selectAssistantText(textParts)
-							: textParts.map((part) => part.text).join('')
+							: textParts.reduce((all, part) => joinText(all, part.text), '')
 						const sources = new Map<string, string>()
 						for (const item of output) {
 							if (item.type !== 'message') continue
@@ -1095,6 +1181,10 @@ export class CodexProvider implements LLMProvider {
 							apiKey ? 'the Responses stream failed' : 'the Codex Responses stream failed',
 						)
 				}
+				// The response is over once its closing event is read. Waiting for the
+				// connection to close as well lets a silent one turn a whole, billed
+				// answer into a cut one that is asked for again.
+				if (finished) break
 			}
 			params.signal?.throwIfAborted()
 			if (!finished) {
@@ -1121,6 +1211,7 @@ export class CodexProvider implements LLMProvider {
 		const tiersBySlug = new Map<string, readonly FastTier[]>()
 		const windows = new Map<string, number>()
 		const compactLimits = new Map<string, number>()
+		const summaryModels = new Set<string>()
 		const models = (Array.isArray(response.models) ? response.models : []).flatMap(
 			(value): ModelInfo[] => {
 				const item = record(value)
@@ -1128,6 +1219,7 @@ export class CodexProvider implements LLMProvider {
 				if (item.visibility === 'hide' || item.visibility === 'hidden') return []
 				const profile = subscriptionReasoningProfile(item)
 				if (profile) profiles.set(item.slug.toLowerCase(), profile)
+				if (subscriptionAllowsSummary(item)) summaryModels.add(item.slug.toLowerCase())
 				const speedTiers = subscriptionSpeedTiers(item)
 				tiersBySlug.set(item.slug.toLowerCase(), speedTiers)
 				const { contextWindow, autoCompactTokenLimit } = subscriptionLimits(item)
@@ -1153,11 +1245,13 @@ export class CodexProvider implements LLMProvider {
 		this.speedTiers = tiersBySlug
 		this.windows = windows
 		this.compactLimits = compactLimits
+		this.summaryModels = summaryModels
 		listingByAccount.set(this.listingKey, {
 			speedTiers: tiersBySlug,
 			reasoningProfiles: profiles,
 			windows,
 			compactLimits,
+			summaryModels,
 		})
 		return models
 	}

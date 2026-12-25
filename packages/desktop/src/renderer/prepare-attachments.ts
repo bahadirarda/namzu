@@ -20,6 +20,8 @@ export interface PreparedAttachments {
 	uploads: AttachmentInput[]
 	/** One plain sentence for each file that was left out and why. */
 	notes: string[]
+	/** Chosen files the conversation already reaches: named by path, never copied. */
+	live?: { path: string; folder: boolean }[]
 }
 
 /**
@@ -31,6 +33,7 @@ export async function prepareAttachments(
 ): Promise<PreparedAttachments> {
 	const uploads: AttachmentInput[] = []
 	const notes: string[] = []
+	const live: { path: string; folder: boolean }[] = []
 	let total = 0
 	let documents = 0
 	let pictures = 0
@@ -41,6 +44,10 @@ export async function prepareAttachments(
 		try {
 			if ('skipped' in file && file.skipped !== undefined) {
 				notes.push(file.skipped)
+				continue
+			}
+			if ('live' in file && file.live) {
+				live.push(file.live)
 				continue
 			}
 			const picked = !('size' in file)
@@ -106,7 +113,7 @@ export async function prepareAttachments(
 			)
 		}
 	}
-	return { uploads, notes }
+	return { uploads, notes, ...(live.length ? { live } : {}) }
 }
 
 /**

@@ -6,13 +6,15 @@ import {
 	Gauge,
 	KeyRound,
 	Monitor,
+	MousePointer2,
 	ShieldCheck,
 	SquareTerminal,
 	Wrench,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { TimerOff } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
-import { newerKernelText } from '../shared/engine-update-protocol.js'
+import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
@@ -33,6 +35,7 @@ import type {
 	DataFolderKind,
 	DesktopInfo,
 	DesktopSettings,
+	HomeScene,
 	MotionChoice,
 	NoticeLevel,
 	NoticeSound,
@@ -41,8 +44,8 @@ import type {
 	TranscriptTextSize,
 	TranscriptWidth,
 } from '../shared/settings-protocol.js'
-import { DICTATION_CHOICES } from '../shared/shortcuts.js'
-import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
+import { DICTATION_CHOICES, primaryShortcutModifier } from '../shared/shortcuts.js'
+import type { UpdateInfo } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
 import { BrandAbout } from './brand-about.js'
 import { readBrand } from './brand.js'
@@ -50,7 +53,9 @@ import { CodePreview } from './code-preview.js'
 import {
 	CONFIG_GROUP_SECTIONS,
 	OWN_ROW_CONFIG_PATHS,
+	computerUseEnabled,
 	configSearchEntries,
+	configSettingsFor,
 } from './config-settings-model.js'
 import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
 import { ConnectedBrowsersRow } from './connected-browsers.js'
@@ -60,7 +65,6 @@ import {
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
-	engineSwitchConfirm,
 	engineSwitchText,
 	plainVersion,
 } from './engine-delivery-model.js'
@@ -69,6 +73,7 @@ import { ExportDialog } from './export-dialog.js'
 import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
+import { ComputerUseFirstTry, attentionCopy } from './first-run-extras.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -93,8 +98,9 @@ import {
 } from './interface-font.js'
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
-import { McpServersRows } from './mcp-servers-section.js'
+import { MacHelperCard } from './mac-helper-card.js'
 import { MemoryRows } from './memory-section.js'
+import { ModelLibrary } from './model-library.js'
 import { ModelsSection } from './models-section.js'
 import {
 	type ModelSettingsTarget,
@@ -105,6 +111,7 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { backgroundSwitch } from './schedule-model.js'
 import { setScheduleService, useSchedule } from './schedule-store.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { SettingsSectionHeader } from './settings-dialog.js'
 import { domLanding, landOnSetting } from './settings-landing.js'
 import {
 	DATA_FOLDER_NOTES,
@@ -122,6 +129,7 @@ import {
 	platformText,
 	projectTrustText,
 	searchSettings,
+	supportsCameraNotch,
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
@@ -131,7 +139,9 @@ import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
 import type { Appearance } from './sidebar.js'
 import { Button } from './ui/button.js'
-import { updateBadge } from './update-model.js'
+import { useUnsavedWork } from './unsaved-work.js'
+import type { UpdateControls } from './update-model.js'
+import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
 import { useClock } from './use-clock.js'
@@ -144,12 +154,11 @@ import { useEngineUpdates } from './use-engine-updates.js'
 import { useHooksView } from './use-hooks-view.js'
 import type { LocalListeningControls } from './use-local-listening.js'
 import type { LocalSpeechControls } from './use-local-speech.js'
-import { useMcpServers } from './use-mcp-servers.js'
 import { useSavedMemories, useStandingInstructions } from './use-memory-controls.js'
 import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
-import { useUserMcpServers } from './use-user-mcp-servers.js'
+import { failureKind, listMicrophoneNames } from './voice-capture.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -159,6 +168,7 @@ const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
 	appearance: SunIcon,
 	'your-namzu': Bot as IconComponent,
 	capabilities: Wrench as IconComponent,
+	'computer-use': MousePointer2 as IconComponent,
 	notifications: Bell as IconComponent,
 	privacy: ShieldCheck as IconComponent,
 	plugins: PuzzleIcon,
@@ -241,12 +251,9 @@ export function SettingsSidebar({
 	section,
 	onSection,
 	matches,
-	updatePending,
 }: {
 	section: SettingsSection
 	onSection: (section: SettingsSection) => void
-	/** An update is waiting: Desktop app, where its rows are, carries a small dot. */
-	updatePending?: boolean
 	/** The search results; their sections are the ones listed. Absent: every section. */
 	matches?: readonly SettingsEntry[]
 }) {
@@ -268,13 +275,6 @@ export function SettingsSidebar({
 								>
 									<Icon aria-hidden="true" />
 									<span>{SETTINGS_SECTION_TITLES[id]}</span>
-									{updatePending && id === 'desktop' && (
-										<span
-											className="settings-nav-dot"
-											role="img"
-											aria-label="An update is waiting"
-										/>
-									)}
 								</button>
 							)
 						})}
@@ -302,15 +302,7 @@ export interface SettingsPageProps {
 	/** Points a project whose folder is gone at its new place; absent where the window cannot ask. */
 	onLocateProject?: (project: ProjectView) => void
 	/** Absent in a window that has no updater. */
-	update?: {
-		state: UpdateState
-		info?: UpdateInfo
-		onOpen: () => void
-		/** Restart now: the update is ready and the person asked for it. */
-		onRestart?: () => void
-		onCheck: () => void
-		onDownload?: () => void
-	}
+	update?: UpdateControls & { info?: UpdateInfo }
 	/** Where an engine update's terminal tab opens: this pane and the project in front. */
 	engineTarget?: EngineUpdateTarget
 	modelSettingsTarget?: ModelSettingsTarget
@@ -429,11 +421,16 @@ function SettingsContent(
 						</div>
 					</header>
 				)}
-				{!searching && SETTINGS_SECTION_APPLY_NOTE[section] && (
-					<p className="settings-note settings-section-note">
-						{SETTINGS_SECTION_APPLY_NOTE[section]}
-					</p>
-				)}
+				{/* Only an engine that leaves open conversations as they are says its rows wait for a new one. */}
+				{!searching &&
+					SETTINGS_SECTION_APPLY_NOTE[section] &&
+					configSettingsFor(config.view, section).some(
+						(row) => row.appliesWhen === 'next-conversation',
+					) && (
+						<p className="settings-note settings-section-note">
+							{SETTINGS_SECTION_APPLY_NOTE[section]}
+						</p>
+					)}
 				{props.settings.error && (
 					<p role="alert" className="settings-error">
 						{props.settings.error}
@@ -506,10 +503,12 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 	const [searchOpen, setSearchOpen] = useState(false)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: an ask from outside is the trigger
 	useEffect(() => setQuery(''), [props.section, props.focusId, props.request])
-	// Ctrl+F (Cmd+F on macOS) goes to the search, as in a browser's page find.
+	// Ctrl+F (Cmd+F on macOS) goes to the search, as in a browser's page find. On a Mac, Control+F
+	// moves the caret in a text box and is left to it.
 	useEffect(() => {
+		const mac = /Mac/.test(navigator.platform)
 		const onKey = (event: KeyboardEvent) => {
-			if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+			if (!primaryShortcutModifier(event, mac) || event.altKey || event.shiftKey) return
 			if (event.key.toLowerCase() !== 'f') return
 			event.preventDefault()
 			setSearchOpen(true)
@@ -542,6 +541,11 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 					<Dialog.Popup
 						className="settings-dialog"
 						aria-modal="true"
+						// The update page is where a restart is pressed: it must not hold that restart itself.
+						// Other sections may hold a draft, so they count like any dialog.
+						data-update-passable={
+							props.section === 'desktop' && query.trim() === '' ? '' : undefined
+						}
 						initialFocus={() => (props.focusId ? false : search.current)}
 						finalFocus={returnFocus}
 					>
@@ -578,6 +582,17 @@ function SettingsDialogLayout({
 }: SettingsPageProps & { query: string; onQuery: (query: string) => void }) {
 	const search = useSettingsSearch(query, props.update, props.engineTarget?.projectId)
 	const searching = query.trim().length > 0
+	// A restart that waits can be taken back from here while the update page's own block is away.
+	const update = props.update
+	const waitingElsewhere =
+		update?.state.status === 'ready' &&
+		update.state.waiting !== undefined &&
+		(props.section !== 'desktop' || searching)
+	// Taking it back removes the foot and the control that was pressed: the focus stays in Settings.
+	const cancelFromFoot = () => {
+		update?.onCancel?.()
+		document.getElementById('settings-content')?.focus()
+	}
 	return (
 		<div className="settings-dialog-body">
 			<aside className="settings-dialog-nav" aria-label="Settings navigation">
@@ -588,8 +603,28 @@ function SettingsDialogLayout({
 						props.onSection(section)
 					}}
 					matches={searching ? search.results : undefined}
-					updatePending={props.update ? updateBadge(props.update.state).visible : false}
 				/>
+				{waitingElsewhere && update && (
+					<div className="settings-update-foot">
+						<UpdateNotice
+							controls={{ ...update, onCancel: cancelFromFoot }}
+							inSettings
+							onFocusLost={() => document.getElementById('settings-content')?.focus()}
+						/>
+						{/* The icon-only column has no room for the row: one button takes the restart back.
+						    Going to the update page instead would end what holds it, this dialog. */}
+						<Button
+							variant="ghost-muted"
+							size="icon"
+							className="settings-update-foot-button"
+							aria-label="Don’t restart"
+							title="Update waiting. Don’t restart"
+							onClick={cancelFromFoot}
+						>
+							<TimerOff aria-hidden="true" />
+						</Button>
+					</div>
+				)}
 			</aside>
 			<SettingsContent {...props} search={search} onQuery={setQuery} />
 		</div>
@@ -656,9 +691,50 @@ function SectionRows(props: SectionProps) {
 		case 'your-namzu':
 			return <YourNamzuRows {...props} />
 		case 'capabilities':
-			return rows([{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> }])
+			return rows([
+				{
+					heading: 'Web and browser',
+					after: <BuiltInBrowserRows {...props} />,
+				},
+			])
+		case 'computer-use':
+			return rows([
+				{
+					heading: 'Computer Use bar',
+					after: <ScreenTaskRows settings={props.settings} os={props.os} />,
+				},
+				{
+					heading: 'App permissions',
+					after: <AllowedAppsRow />,
+					before: (
+						<>
+							{computerUseEnabled(config.saved) ? (
+								<MacHelperCard
+									api={typeof window === 'undefined' ? undefined : window.namzu}
+									placement="settings"
+								/>
+							) : null}
+							<ComputerUseFirstTry
+								api={typeof window === 'undefined' ? undefined : window.namzu}
+								settings={props.settings.settings}
+								enabled={config.saved ? computerUseEnabled(config.saved) : undefined}
+								target={{
+									projectId: props.engineTarget?.projectId,
+									sessionId: props.activeSessionId,
+								}}
+							/>
+						</>
+					),
+				},
+				{ heading: 'Models and diagnostics' },
+			])
 		case 'notifications':
-			return rows([{ heading: 'Where Namzu works', before: <NotificationsSection {...props} /> }])
+			return rows([
+				{
+					heading: 'Conversations',
+					before: <NotificationsSection {...props} />,
+				},
+			])
 		case 'privacy':
 			return rows([
 				{
@@ -699,7 +775,7 @@ function SectionRows(props: SectionProps) {
 					? [{ heading: 'Startup', before: <StartupRows {...props} /> }]
 					: []),
 				{ heading: 'Keep awake', before: <KeepAwakeRows {...props} /> },
-				{ heading: 'Voice', card: false, before: <SpeechSection {...props} /> },
+				{ heading: 'Voice', hideHeading: true, card: false, before: <SpeechSection {...props} /> },
 				{ heading: 'System', before: <SystemRows {...props} /> },
 				{ heading: 'Namzu engine', before: <NamzuEngineRows {...props} /> },
 				{
@@ -750,6 +826,22 @@ function ModelsPage(props: SectionProps) {
 					),
 				},
 				{
+					heading: 'Local model library',
+					before:
+						bridge?.voiceModels && bridge.voiceModelAction ? (
+							<ModelLibrary
+								api={bridge}
+								config={props.config}
+								decision={decision}
+								onSection={props.onSection}
+							/>
+						) : (
+							<p className="settings-note settings-section-note" id="setting-model-library">
+								The model library is unavailable in this window. Reopen Namzu Desktop to try again.
+							</p>
+						),
+				},
+				{
 					heading: 'Decision model',
 					...(own ? { before: <DecisionModelSection control={decision} /> } : {}),
 				},
@@ -795,36 +887,25 @@ function YourNamzuRows(props: SectionProps) {
 }
 
 /**
- * Plugins: only the plugin settings. The list of what you have plugged in is the Plugins page
- * (the sidebar), so here one line and a button open it; connectors' tool servers and a program's
- * own screen still open here, because they hold settings.
+ * Plugins: only the plugin settings. The list of what you have plugged in, connectors included, is
+ * the Plugins page (the sidebar), so here one line and a button open it; a program's own screen
+ * still opens here, because it holds settings.
  */
 function PluginsPage(props: SectionProps) {
 	const snap = useExtensionsSnapshot()
-	const [managing, setManaging] = useState(props.focusId === 'mcpServers')
 	const onOpen = props.onOpenPlugins
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
 	useEffect(() => {
-		if (props.focusId === 'mcpServers') setManaging(true)
-		// A link or a search result for Extensions is the Extensions chip of the Plugins page.
-		if (props.focusId === 'plugins-extensions') {
-			setManaging(false)
-			onOpen?.('extensions')
-		}
+		// A link or a search result for connectors or extensions is that chip of the Plugins page.
+		if (props.focusId === 'mcpServers') onOpen?.('connectors')
+		if (props.focusId === 'plugins-extensions') onOpen?.('extensions')
 	}, [props.focusId, props.request])
 	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const top = managing ? (
-		<>
-			<button type="button" className="customize-back" onClick={() => setManaging(false)}>
-				<span aria-hidden="true">←</span>
-				Back to plugin settings
-			</button>
-			<McpServersContainer {...props} />
-		</>
-	) : (
+	const top = (
 		<div id="setting-plugins-manage" className="plugins-settings-intro">
 			<div id="setting-plugins-extensions" />
+			<div id="setting-mcpServers" />
 			<div className="plugins-settings-actions">
 				{onOpen && (
 					<Button variant="outline" size="sm" onClick={() => onOpen()}>
@@ -846,7 +927,7 @@ function PluginsPage(props: SectionProps) {
 	return (
 		<>
 			{snap.selected === undefined && top}
-			{snap.selected === undefined && !managing && (
+			{snap.selected === undefined && (
 				<ConfigSettingsGroup
 					section="plugins"
 					config={props.config}
@@ -931,20 +1012,6 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 	)
 }
 
-function McpServersContainer({ engineTarget, projects }: SectionProps) {
-	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const projectId = engineTarget?.projectId
-	const servers = useMcpServers(bridge, projectId)
-	const own = useUserMcpServers(bridge, servers.reload)
-	return (
-		<McpServersRows
-			servers={servers}
-			own={own}
-			projectName={projects.find((project) => project.id === projectId)?.name}
-		/>
-	)
-}
-
 function HooksContainer({ engineTarget, projects, config }: SectionProps) {
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
 	const projectId = engineTarget?.projectId
@@ -968,6 +1035,7 @@ const STARTUP_CHOICES = (
 ).options.map((option) => ({
 	value: option.value as StartupBehavior,
 	label: option.label,
+	shortLabel: option.value === 'continue' ? 'Resume' : 'Home screen',
 	hint: option.help ?? '',
 }))
 
@@ -982,7 +1050,77 @@ function waitsForRestart(entry: CatalogueEntry): boolean {
  * says so here; a row that waits for a restart carries a badge instead.
  */
 function catalogueMeta(entry: CatalogueEntry): string {
-	return waitsForRestart(entry) ? '' : (entry.appliesNote ?? '')
+	// The engine switch already explains when the newer version starts.
+	return waitsForRestart(entry) || entry.id === 'keep-engine' ? '' : (entry.appliesNote ?? '')
+}
+
+/** Leave privacy notes, side effects and prerequisites in view. New rows default to visible help. */
+function optionalCatalogueHelp(entry: CatalogueEntry): boolean {
+	return (
+		entry.section === 'appearance' ||
+		[
+			'startup',
+			'confirm-move-conversation',
+			'attention-signals',
+			'notify-permission',
+			'notify-question',
+			'notify-error',
+			'notify-sound',
+			'run-on-startup',
+			'hardware-acceleration',
+			'virtualize-conversations',
+			'screen-task-notch',
+			'browser-auto-open',
+			'agent-browser',
+			'open-links-in-browser',
+			'auto-download',
+		].includes(entry.id)
+	)
+}
+
+export function ScreenTaskRows({
+	settings,
+	os,
+}: { settings: DesktopSettingsControls; os?: OsState | null }) {
+	const toggles = [
+		['screen-task-replies', 'screenTaskReplies'],
+		['screen-task-notch', 'screenTaskNotch'],
+		['screen-task-full-access', 'screenTaskFullAccess'],
+		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
+		['screen-task-voice-sounds', 'screenTaskVoiceSounds'],
+		['voice-history-recall', 'voiceHistoryRecall'],
+	] as const
+	return (
+		<>
+			{settings.confirmation?.patch.screenTaskFullAccess === true && (
+				<SettingsConfirmDialog
+					copy={{
+						title: 'Turn on full access for the Computer Use bar?',
+						description:
+							'The bar can use your mouse and keyboard, including sending and deleting, without asking. Screenshots may be sent to the selected model. Operating system permissions still apply. Turning full access on or off ends the current bar session.',
+						confirm: 'Turn on full access',
+						cancel: 'Cancel',
+					}}
+					onConfirm={settings.confirm}
+					onCancel={settings.dismiss}
+				/>
+			)}
+			{toggles
+				.filter(([id]) => id !== 'screen-task-notch' || supportsCameraNotch(os))
+				.map(([id, key]) => (
+					<CatalogueRow key={id} id={id}>
+						<AppSwitch
+							settings={settings}
+							settingKey={key}
+							label={labelOf(id)}
+							checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
+							disabled={!settings.settings}
+							onChange={(value) => void settings.change({ [key]: value })}
+						/>
+					</CatalogueRow>
+				))}
+		</>
+	)
 }
 
 /** A catalogue row's name, so a control's accessible name is the row's label. */
@@ -1004,6 +1142,7 @@ function CatalogueRow({
 	below,
 	children,
 	label,
+	description,
 	child,
 	note,
 }: {
@@ -1015,6 +1154,8 @@ function CatalogueRow({
 	children?: ReactNode
 	/** The name this system calls it, when it differs from the catalogue's. */
 	label?: string
+	/** What it does on this system, when the catalogue's words are for every system. */
+	description?: string
 	child?: boolean
 }) {
 	const entry = catalogueEntry(id)
@@ -1023,10 +1164,14 @@ function CatalogueRow({
 			id={id}
 			label={label ?? entry.label}
 			child={child}
-			description={entry.description}
+			description={description ?? entry.description}
+			helpOnDemand={optionalCatalogueHelp(entry)}
 			meta={[catalogueMeta(entry), note].filter(Boolean).join(' ')}
 			badge={
-				waitsForRestart(entry) ? { text: 'After restart', sentence: appliesText(entry) } : undefined
+				// The startup label and the restore-tabs description already give the timing.
+				waitsForRestart(entry) && id !== 'startup' && id !== 'terminal-restore'
+					? { text: 'After restart', sentence: appliesText(entry) }
+					: undefined
 			}
 			stacked={stacked}
 			below={below}
@@ -1054,8 +1199,8 @@ export function GeneralSection({ settings }: SectionProps) {
 	)
 }
 
-/** What each notification level lists, from the catalogue so the page and the validator agree. */
-const NOTICE_LEVEL_OPTIONS = (id: string) =>
+/** A drop-down's choices, from the catalogue so the page and the validator agree. */
+const choicesOf = (id: string) =>
 	(catalogueEntry(id).control as { options: readonly CatalogueOption[] }).options
 
 /** Every row here is about this computer: the icon count, the banners and their sound. */
@@ -1071,7 +1216,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	) => (
 		<CatalogueRow id={id} child={child}>
 			<SelectControl label={labelOf(id)} value={value} disabled={!ready} onChange={onChange}>
-				{NOTICE_LEVEL_OPTIONS(id).map((option) => (
+				{choicesOf(id).map((option) => (
 					<option
 						key={option.value}
 						value={option.value}
@@ -1091,7 +1236,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	)
 	return (
 		<>
-			<CatalogueRow id="attention-signals">
+			<CatalogueRow id="attention-signals" description={attentionCopy(navigator.platform).does}>
 				<AppSwitch
 					settings={settings}
 					settingKey="attentionSignals"
@@ -1158,6 +1303,7 @@ export function SecondsInput({
 	const [draft, setDraft] = useState(shown)
 	useEffect(() => setDraft(shown), [shown])
 	const text = draft.trim()
+	useUnsavedWork(draft !== shown, 'An unsaved setting')
 	const parsed = text === '' ? FINISHED_NOTICE_AFTER_SECONDS : Number(text)
 	const invalid =
 		!Number.isInteger(parsed) || /\D/.test(text) || parsed < control.min || parsed > control.max
@@ -1294,6 +1440,7 @@ export function CodeFontInput({
 	const [draft, setDraft] = useState(value)
 	useEffect(() => setDraft(value), [value])
 	const text = draft.trim()
+	useUnsavedWork(text !== value, 'An unsaved setting')
 	const invalid = text !== '' && !isSafeFontName(text)
 	const messageId = useId()
 	const commit = () => {
@@ -1330,60 +1477,6 @@ export function CodeFontInput({
 					{draft.includes(',')
 						? 'Enter one font name, without commas. Escape goes back to the saved one.'
 						: 'Use letters, numbers, spaces and . _ ( ) + & - only. Escape goes back to the saved one.'}
-				</span>
-			)}
-		</div>
-	)
-}
-
-/** Whether a text is a full folder path: a drive or a root, so it never depends on where the app started. */
-export function isFullFolderPath(text: string): boolean {
-	return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(text)
-}
-
-/** The folder a new project is made in; saved when the field is left, empty keeps Documents/Namzu. */
-export function ProjectsFolderInput({
-	value,
-	disabled,
-	onCommit,
-}: { value: string; disabled?: boolean; onCommit: (value: string) => void }) {
-	const [draft, setDraft] = useState(value)
-	useEffect(() => setDraft(value), [value])
-	const text = draft.trim()
-	const invalid = text !== '' && !isFullFolderPath(text)
-	const messageId = useId()
-	const commit = () => {
-		if (invalid) return
-		if (text !== value) onCommit(text)
-		setDraft(text)
-	}
-	return (
-		<div className="settings-code-font">
-			<input
-				type="text"
-				className="settings-config-input"
-				aria-label={labelOf('projects-folder')}
-				aria-invalid={invalid || undefined}
-				aria-describedby={invalid ? messageId : undefined}
-				placeholder="Default · Documents/Namzu"
-				maxLength={400}
-				spellCheck={false}
-				value={draft}
-				disabled={disabled}
-				onChange={(event) => setDraft(event.target.value)}
-				onBlur={commit}
-				onKeyDown={(event) => {
-					if (event.key === 'Enter') commit()
-					if (escapeRevertsDraft(event.key, draft, value)) {
-						event.stopPropagation()
-						setDraft(value)
-					}
-				}}
-			/>
-			{invalid && (
-				<span id={messageId} data-invalid role="alert">
-					Use a full folder path, such as C:\Projects or /home/me/projects. Escape goes back to the
-					saved one.
 				</span>
 			)}
 		</div>
@@ -1481,6 +1574,36 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 					onChange={(value) => void settings.change({ voiceShortcut: value })}
 				/>
 			</CatalogueRow>
+			{(
+				[
+					['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
+					['control-voice-shortcut', 'controlVoiceShortcut', 'controlVoice'],
+					['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
+				] as const
+			)
+				.filter(
+					([, , slot]) =>
+						!os || os.platform === 'darwin' || (slot === 'controlVoice' && os.platform === 'win32'),
+				)
+				.map(([id, key, slot]) => (
+					<CatalogueRow
+						key={id}
+						id={id}
+						below={
+							saved?.[key] && os?.shortcuts?.[slot]?.problem ? (
+								<RowLine>{os.shortcuts[slot]?.problem}</RowLine>
+							) : undefined
+						}
+					>
+						<ShortcutBox
+							label={labelOf(id)}
+							value={saved?.[key] ?? ''}
+							emptyText="Off"
+							disabled={off}
+							onChange={(value) => void settings.change({ [key]: value })}
+						/>
+					</CatalogueRow>
+				))}
 		</>
 	)
 }
@@ -1684,6 +1807,73 @@ function StorageRow() {
 	)
 }
 
+/** What a yes given for every conversation lets happen in one application. */
+function allowedWords(app: ComputerAllowedApp): string {
+	if (app.browser) return app.look ? 'See, click and type in it' : 'Click and type in it'
+	return app.look ? 'See and use it' : 'Use it'
+}
+
+/** The apps "Always allow" was chosen for, each with its way back. Only a card adds one. */
+function AllowedAppsRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [apps, setApps] = useState<ComputerAllowedApp[]>()
+	const [problem, setProblem] = useState<string>()
+	useEffect(() => {
+		let live = true
+		const read = () =>
+			void bridge?.computerAllowedApps?.().then(
+				(next) => live && setApps(next),
+				() => live && setProblem('The list could not be read.'),
+			)
+		read()
+		window.addEventListener('focus', read)
+		return () => {
+			live = false
+			window.removeEventListener('focus', read)
+		}
+	}, [bridge])
+	const remove = (name: string) => {
+		setProblem(undefined)
+		void bridge
+			?.removeComputerAllowedApp?.(name)
+			.then(setApps, () => setProblem(`${name} could not be removed. Try again.`))
+	}
+	return (
+		<CatalogueRow
+			id="computer-allowed-apps"
+			below={
+				<>
+					{apps?.length === 0 && (
+						<RowLine>None yet. Choose Always allow when Namzu asks to use an app.</RowLine>
+					)}
+					{!!apps?.length && (
+						<ul className="flex flex-col gap-1" aria-label="Always allowed apps">
+							{apps.map((app) => (
+								<li key={app.name} className="flex items-center justify-between gap-3">
+									<span className="min-w-0 break-words">
+										{app.name}
+										<span className="text-muted-foreground"> · {allowedWords(app)}</span>
+									</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										aria-label={`Remove ${app.name}`}
+										onClick={() => remove(app.name)}
+									>
+										Remove
+									</Button>
+								</li>
+							))}
+						</ul>
+					)}
+					{problem && <RowLine>{problem}</RowLine>}
+				</>
+			}
+		/>
+	)
+}
+
 /** Export your data: one row, one button; the dialog does the rest. */
 function ExportRow() {
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
@@ -1773,7 +1963,7 @@ function ProjectsSection({
 	const switchRow = useRef<HTMLDivElement>(null)
 	return (
 		<>
-			{settings.confirmation && (
+			{settings.confirmation?.patch.retrustOnConfigChange === false && (
 				<SettingsConfirmDialog
 					onConfirm={settings.confirm}
 					onCancel={settings.dismiss}
@@ -1793,13 +1983,6 @@ function ProjectsSection({
 						onChange={(value) => void settings.change({ retrustOnConfigChange: value })}
 					/>
 				</div>
-			</CatalogueRow>
-			<CatalogueRow id="projects-folder">
-				<ProjectsFolderInput
-					value={settings.settings?.projectsFolder ?? ''}
-					disabled={!settings.settings}
-					onCommit={(value) => void settings.change({ projectsFolder: value })}
-				/>
 			</CatalogueRow>
 			<div id="setting-projects" className="settings-projects">
 				{/* The sub-heading above already says "Your projects"; the panel keeps its name for assistive technology. */}
@@ -1891,6 +2074,20 @@ export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: S
 					options={APPEARANCE_CHOICES}
 					onChange={onAppearanceChange}
 				/>
+			</CatalogueRow>
+			<CatalogueRow id="home-scene">
+				<SelectControl
+					label={labelOf('home-scene')}
+					value={saved?.homeScene ?? 'observatory'}
+					disabled={!saved}
+					onChange={(value) => void settings.change({ homeScene: value as HomeScene })}
+				>
+					{choicesOf('home-scene').map((option) => (
+						<option key={option.value} value={option.value}>
+							{defaultMarked('home-scene', option.value, option.label)}
+						</option>
+					))}
+				</SelectControl>
 			</CatalogueRow>
 			<CatalogueRow id="interface-font">
 				<FontChoice
@@ -2094,19 +2291,48 @@ function UpdateStatusBlock({
 	checking: boolean
 	onCheck: () => void
 }) {
+	const [pressed, press] = usePressedRestart()
+	const note = useId()
+	const action = view?.action
+	// One button that changes with the state, so the focus stays on it from one state to the next.
+	const primary =
+		update && action === 'download' && update.onDownload
+			? { label: 'Download update', run: () => update.onDownload?.() }
+			: update && action === 'restart'
+				? { label: 'Restart to update', run: () => press(update.onRestart ?? update.onOpen) }
+				: update && action === 'retry'
+					? { label: 'Try again and restart', run: () => press(update.onRetry ?? update.onRestart) }
+					: update && action === 'cancel'
+						? { label: 'Don’t restart', run: () => update.onCancel?.() }
+						: undefined
 	return (
 		<div className="settings-update-status" aria-live="polite">
 			{view && <p>{view.text}</p>}
+			{view?.closeCopies && <p id={note}>Closing the other copy stops what it is doing.</p>}
 			<div className="settings-actions">
-				{view?.action === 'download' && update?.onDownload && (
-					<Button size="sm" onClick={update.onDownload}>
-						<DownloadIcon aria-hidden="true" />
-						Download update
+				{view?.closeCopies && update?.onCloseCopies && (
+					<Button
+						size="sm"
+						aria-describedby={note}
+						aria-disabled={pressed || undefined}
+						onClick={() => {
+							if (!pressed) press(update.onCloseCopies)
+						}}
+					>
+						Close the other copy and update
 					</Button>
 				)}
-				{view?.action === 'restart' && update && (
-					<Button size="sm" onClick={update.onRestart ?? update.onOpen}>
-						Restart to update
+				{primary && (
+					<Button
+						size="sm"
+						variant={action === 'cancel' || view?.closeCopies ? 'outline' : 'default'}
+						aria-disabled={pressed || undefined}
+						onClick={() => {
+							if (!pressed) primary.run()
+						}}
+					>
+						{action === 'download' && <DownloadIcon aria-hidden="true" />}
+						{pressed ? preparingRestart : primary.label}
 					</Button>
 				)}
 				<Button size="sm" variant="outline" disabled={!canCheck} onClick={onCheck}>
@@ -2114,21 +2340,6 @@ function UpdateStatusBlock({
 				</Button>
 			</div>
 		</div>
-	)
-}
-
-/** The version on About, with the same update state and buttons as the Desktop app page. */
-function AboutUpdate({ update }: { update: SettingsPageProps['update'] }) {
-	if (!update || update.state.status === 'disabled') return null
-	const view = updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
-	return (
-		<UpdateStatusBlock
-			update={update}
-			view={view}
-			canCheck={view.canCheck}
-			checking={update.state.status === 'checking'}
-			onCheck={update.onCheck}
-		/>
 	)
 }
 
@@ -2153,7 +2364,8 @@ function UpdatesRows({
 				This app's own updates are managed outside this window in this build.
 			</p>
 		)
-	const checkedAt = Math.max(update?.info?.lastCheckedAt ?? 0, engines?.state.checkedAt ?? 0)
+	// The app's own check only: a check of the programs says nothing about the app.
+	const checkedAt = update?.info?.lastCheckedAt ?? 0
 	const view = update
 		? updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
 		: undefined
@@ -2204,20 +2416,23 @@ function UpdatesRows({
 	)
 }
 
-/** About: the installed engine when it is not the one running, and the button that switches to it now. */
+/**
+ * The installed engine when it is not the one running, and the button that asks for it now. It
+ * never stops work: with something running, the line says what the switch waits for.
+ */
 function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
-	const [asking, setAsking] = useState<string[] | undefined>()
+	const [waitingFor, setWaitingFor] = useState<string[] | undefined>()
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState(false)
-	const text = engineSwitchText(delivery.view)
+	const text = engineSwitchText(delivery.view, waitingFor)
 	if (!text) return null
-	const run = (confirmed: boolean) => {
+	const run = () => {
 		setFailed(false)
 		setBusy(true)
-		delivery.switchNow(confirmed).then(
+		delivery.switchNow(false).then(
 			(answer) => {
 				setBusy(false)
-				setAsking(answer.needsConfirm ? (answer.running ?? []) : undefined)
+				setWaitingFor(answer.switched ? undefined : (answer.running ?? []))
 			},
 			() => {
 				setBusy(false)
@@ -2226,29 +2441,19 @@ function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
 		)
 	}
 	return (
-		<>
-			<dd className="settings-fact-note">{text}</dd>
-			<dd>
-				<Button size="sm" variant="outline" disabled={busy} onClick={() => run(false)}>
+		<div className="settings-update-status" aria-live="polite">
+			<p>{text}</p>
+			{failed && (
+				<p role="alert" className="settings-error">
+					Could not switch. Try again.
+				</p>
+			)}
+			<div className="settings-actions">
+				<Button size="sm" variant="outline" disabled={busy} onClick={run}>
 					Use it now
 				</Button>
-			</dd>
-			{failed && (
-				<dd role="alert" className="settings-error">
-					Could not switch. Try again.
-				</dd>
-			)}
-			{asking && (
-				<SettingsConfirmDialog
-					copy={engineSwitchConfirm(asking)}
-					onConfirm={async () => {
-						setAsking(undefined)
-						run(true)
-					}}
-					onCancel={() => setAsking(undefined)}
-				/>
-			)}
-		</>
+			</div>
+		</div>
 	)
 }
 
@@ -2275,13 +2480,20 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 				description={engineRowText({ runs: view.runs, enabled }, now)}
 			/>
 			<div className="settings-update-status" aria-live="polite">
-				<p>{chose ? 'Done. The next project you open starts this app’s own engine.' : status}</p>
+				{chose ? (
+					<p>Done. The next project you open starts this app’s own engine.</p>
+				) : (
+					// An engine that waits while an older one runs is told by the lines below, which say
+					// when it starts.
+					!(view.status.kind === 'ready' && engineSwitchText(view)) && <p>{status}</p>
+				)}
 				{failed && (
 					<p role="alert" className="settings-error">
 						Could not change that. Try again.
 					</p>
 				)}
 			</div>
+			<EngineSwitchNote delivery={delivery} />
 			{view.canUseOwn && !chose && (
 				<details className="settings-advanced">
 					<summary>Advanced</summary>
@@ -2337,11 +2549,6 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	return (
 		<div className="settings-privacy">
 			<h2 className="settings-subtitle">Screen recording</h2>
-			<ul className="settings-privacy-list">
-				{SCREEN_RECORDING_POINTS.map((point) => (
-					<li key={point}>{point}</li>
-				))}
-			</ul>
 			<SettingsCard>
 				<CatalogueRow id="screen-recording">
 					<AppSwitch
@@ -2354,27 +2561,142 @@ function PrivacySection({ settings }: SettingsPageProps) {
 					/>
 				</CatalogueRow>
 			</SettingsCard>
-			<p className="settings-note">
-				Record your screen is available on Windows, on a computer you are sitting at. It does not
-				work in a remote session.
-			</p>
+			<p className="settings-note">Available on Windows outside remote sessions.</p>
+			<details className="settings-advanced">
+				<summary>What gets recorded and shared?</summary>
+				<ul className="settings-privacy-list">
+					{SCREEN_RECORDING_POINTS.map((point) => (
+						<li key={point}>{point}</li>
+					))}
+				</ul>
+			</details>
 		</div>
 	)
 }
 
-function SpeechSection({ speech, listening, settings }: SettingsPageProps) {
+/** Which microphone live voice and voice input listen with. Where the devices' names are not given
+ * yet, the button here opens one, which has the system ask. */
+function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	const chosen = saved?.microphone ?? ''
+	const [found, setFound] = useState<{ names: string[]; unnamed: boolean }>()
+	/** Why the last try to open one failed: the system refused it, or it could not be opened. */
+	const [failed, setFailed] = useState<'refused' | 'unopened'>()
+	// Names read once stay, where the system stops saying them again.
+	const keep = useCallback(
+		(value: { names: string[]; unnamed: boolean }) =>
+			setFound((before) => (value.unnamed && before?.names.length ? before : value)),
+		[],
+	)
+	/** Opens a microphone only to learn the names: nothing is listened to. */
+	const nameThem = async () => {
+		setFailed(undefined)
+		try {
+			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+			try {
+				keep(await listMicrophoneNames())
+			} finally {
+				for (const track of stream.getTracks()) track.stop()
+			}
+		} catch (error) {
+			setFailed(failureKind(error) === 'denied' ? 'refused' : 'unopened')
+		}
+	}
+	useEffect(() => {
+		let live = true
+		const read = () => void listMicrophoneNames().then((value) => live && keep(value))
+		read()
+		globalThis.navigator?.mediaDevices?.addEventListener?.('devicechange', read)
+		return () => {
+			live = false
+			globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', read)
+		}
+	}, [keep])
+	/** Back from the system's page, the names are read again and a microphone can be asked for. */
+	const toSettings = () => {
+		const back = () => {
+			setFailed(undefined)
+			void listMicrophoneNames().then(keep)
+		}
+		window.addEventListener('focus', back, { once: true })
+		void window.namzu?.openMicrophoneSettings?.()
+	}
+	const names = found?.names ?? []
 	return (
-		<div className="settings-speech">
-			<div id="setting-voice">
-				<LocalSpeechSettingsContent speech={speech} embedded />
-			</div>
-			<LocalListeningSettingsContent
-				listening={listening}
-				accepted={settings.settings?.voiceInputAccepted}
-				onAcceptedChange={(value) => void settings.change({ voiceInputAccepted: value })}
-				embedded
+		<CatalogueRow
+			id="microphone"
+			below={
+				found?.unnamed && saved ? (
+					<RowLine>
+						{failed
+							? 'No microphone could be opened. Check microphone access in your system settings.'
+							: 'Allow microphone access to choose one by name.'}{' '}
+						{failed === 'refused' && window.namzu?.openMicrophoneSettings ? (
+							<Button type="button" variant="outline" size="sm" onClick={toSettings}>
+								Open Settings
+							</Button>
+						) : (
+							<Button type="button" variant="outline" size="sm" onClick={() => void nameThem()}>
+								Allow microphone access
+							</Button>
+						)}
+					</RowLine>
+				) : undefined
+			}
+		>
+			<SelectControl
+				label={labelOf('microphone')}
+				value={chosen}
+				disabled={!saved}
+				onChange={(value) => void settings.change({ microphone: value })}
+			>
+				<option value="">System default</option>
+				{names.map((name) => (
+					<option key={name} value={name}>
+						{name}
+					</option>
+				))}
+				{chosen && !names.includes(chosen) && (
+					<option value={chosen}>
+						{found && !found.unnamed ? `${chosen} (not connected)` : chosen}
+					</option>
+				)}
+			</SelectControl>
+		</CatalogueRow>
+	)
+}
+
+function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
+	return (
+		<>
+			<SettingsSectionHeader
+				title="Voice"
+				actions={
+					typeof window !== 'undefined' &&
+					window.namzu?.voiceModels && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onClick={() => onSection('models', 'model-library')}
+						>
+							Browse voice models and languages
+						</Button>
+					)
+				}
 			/>
-		</div>
+			<div className="settings-speech-microphone">
+				<SettingsCard>
+					<MicrophoneRow settings={settings} />
+				</SettingsCard>
+			</div>
+			<div className="settings-speech">
+				<div id="setting-voice">
+					<LocalSpeechSettingsContent speech={speech} embedded />
+				</div>
+				<LocalListeningSettingsContent listening={listening} embedded />
+			</div>
+		</>
 	)
 }
 
@@ -2426,10 +2748,10 @@ function CopyDetails({ text }: { text: string }) {
 	)
 }
 
-function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPageProps) {
+function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps) {
 	// The brand's name beside the app's own facts: the components below keep the names a support person asks for.
 	const brandName = readBrand()?.productName
-	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
+	// What the registry knows to be newer than what is bundled goes into the copied details only.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
 	const deliveryControl = useEngineDelivery()
@@ -2463,8 +2785,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 								: 'Namzu command line (bundled with this app)'}
 						</dt>
 						<dd>{cliShown ?? 'Not found'}</dd>
-						{deliveryControl && <EngineSwitchNote delivery={deliveryControl} />}
-						{newer.cli && <dd className="settings-fact-note">{newerKernelText(newer.cli)}</dd>}
 					</div>
 					{fetched && delivery && (
 						<div>
@@ -2482,9 +2802,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 					<div>
 						<dt>Namzu engine</dt>
 						<dd>{engineShown ?? 'Not found'}</dd>
-						{newer.engine && (
-							<dd className="settings-fact-note">{newerKernelText(newer.engine)}</dd>
-						)}
 						{delivery && (
 							<dd className="settings-fact-note">{engineSourceText(delivery.runs, clock)}</dd>
 						)}
@@ -2494,7 +2811,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 						<dd>{platformText(info.platform)}</dd>
 					</div>
 				</dl>
-				<AboutUpdate update={update} />
 				<div className="settings-actions">
 					<CopyDetails
 						text={aboutDetailsText(

@@ -30,7 +30,12 @@ vi.mock('../index.js', () => ({ launchTui }))
 /** Every options object the App passed to `createAgentSession`. */
 const sessionOptions: Record<string, unknown>[] = []
 
-vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
+// The rest of the store is real: reading the config reads the trusted folders, from the test's home.
+vi.mock('../../integrations/trust/store.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../integrations/trust/store.js')>()),
+	isTrusted: () => true,
+	trustDir: () => {},
+}))
 // Only the network call, not the module: `cli.ts` reads more of it than the
 // App does, and a wholesale replacement is a mock that fails on an export it
 // was never told about.
@@ -107,7 +112,8 @@ const { App } = await import('../App.js')
 
 const roots: string[] = []
 const mounted: Array<{ unmount: () => void }> = []
-const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+const streams = [process.stdout, process.stdin] as const
+const originalIsTTY = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, 'isTTY'))
 
 afterEach(() => {
 	for (const m of mounted.splice(0)) m.unmount()
@@ -115,8 +121,11 @@ afterEach(() => {
 	launchTui.mockClear()
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
-	if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
-	else Reflect.deleteProperty(process.stdout, 'isTTY')
+	streams.forEach((stream, index) => {
+		const original = originalIsTTY[index]
+		if (original) Object.defineProperty(stream, 'isTTY', original)
+		else Reflect.deleteProperty(stream, 'isTTY')
+	})
 	for (const root of roots.splice(0)) removeTempDir(root)
 })
 
@@ -130,7 +139,10 @@ async function launchContext(config: unknown, args: string[] = []): Promise<TuiC
 	mkdirSync(cwd)
 	vi.stubEnv('NAMZU_HOME', home)
 	vi.spyOn(process, 'cwd').mockReturnValue(cwd)
-	Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+	// Both ends a terminal, however the test run was started: an input that is not one is
+	// taken as piped text, which is read before the screen opens.
+	for (const stream of streams)
+		Object.defineProperty(stream, 'isTTY', { configurable: true, value: true })
 	// The user's own file: a project file is read only after the folder is trusted, in the App.
 	writeFileSync(join(home, 'config.yaml'), JSON.stringify(config))
 	await expect(runCli({ argv: ['node', 'namzu', ...args] })).resolves.toBe(0)

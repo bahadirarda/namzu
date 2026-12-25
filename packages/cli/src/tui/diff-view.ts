@@ -35,7 +35,7 @@ export type DiffViewRow = readonly DiffSegment[]
 export const CREATE_PREVIEW_ROWS = 10
 /** `/diff` (a whole working tree) shows this many rows before the fold. */
 export const WORKSPACE_PREVIEW_ROWS = 40
-/** A line longer than this is cut, with a note of how much. */
+/** In a preview, a line longer than this is cut, with a note of how much. */
 const MAX_LINE_CHARS = 2000
 /** A pair of lines is drawn with word highlights only when this little of it differs. */
 const WORD_DIFF_RATIO = 0.4
@@ -134,22 +134,35 @@ function wrapRuns(runs: readonly Run[], width: number): Run[][] {
 	return rows
 }
 
+/** Plain text as rows of at most `width` cells. */
+export function wrapText(text: string, width: number): string[] {
+	return wrapRuns([{ text, mark: false }], Math.max(1, width)).map((runs) =>
+		runs.map((run) => run.text).join(''),
+	)
+}
+
 type Kind = 'add' | 'remove' | 'same'
 
 interface Entry {
 	readonly kind: Kind
-	readonly code: string
+	code: string
 	readonly cut: number
 	number: number
 	pair?: Entry
 }
 
-function entriesOf(hunk: ToolDiffHunk): Entry[] {
+function entriesOf(hunk: ToolDiffHunk, removedBefore = 0, whole = false): Entry[] {
 	const entries: Entry[] = []
 	for (const row of hunk.lines) {
-		if (row.startsWith('\\')) continue
+		if (row.startsWith('\\')) {
+			// Said on the line it is about, or two versions differing only here read the same.
+			const last = entries.at(-1)
+			if (last) last.code += ' (no newline at end of file)'
+			continue
+		}
 		const kind: Kind = row.startsWith('+') ? 'add' : row.startsWith('-') ? 'remove' : 'same'
-		const { code, cut } = cutLine(expandTabs(row.slice(1)))
+		const expanded = expandTabs(row.slice(1))
+		const { code, cut } = whole ? { code: expanded, cut: 0 } : cutLine(expanded)
 		entries.push({ kind, code, cut, number: 0 })
 	}
 	// A run of removed rows followed by a run of added rows is compared pairwise.
@@ -180,16 +193,14 @@ function entriesOf(hunk: ToolDiffHunk): Entry[] {
 		const entry = entries[i]
 		if (!entry) continue
 		if (entry.kind === 'remove') {
-			entry.number = counter
-			let run = 0
+			let number = counter + (i === 0 ? removedBefore : 0)
+			entry.number = number
 			while (entries[i + 1]?.kind === 'remove') {
-				counter++
 				i++
-				run++
+				number++
 				const next = entries[i]
-				if (next) next.number = counter
+				if (next) next.number = number
 			}
-			counter -= run
 		} else {
 			entry.number = counter
 			counter++
@@ -214,6 +225,14 @@ export interface DiffViewOptions {
 	readonly colors?: DiffColors
 	/** The colour of the code on a coloured row. */
 	readonly text?: string
+	/** A gutter wider than these hunks need, so pieces of one long hunk line up. */
+	readonly gutter?: number
+	/** Removed lines of the run the first hunk starts in that came before it, for its numbers. */
+	readonly removedBefore?: number
+	/** Draw each line to its end: for a view that scrolls. A preview cuts a very long one. */
+	readonly whole?: boolean
+	/** The first line carries on one drawn just before, so it has no number of its own. */
+	readonly continued?: boolean
 }
 
 /**
@@ -231,12 +250,14 @@ export function diffViewRows(
 	const rows: DiffViewRow[] = []
 	let first = true
 	for (const hunk of hunks) {
-		const entries = entriesOf(hunk)
+		const entries = entriesOf(hunk, first ? options.removedBefore : 0, options.whole)
 		if (entries.length === 0) continue
 		if (!first) rows.push([{ text: HUNK_GAP, dim: true }])
+		const carried = first && options.continued === true
 		first = false
-		const m = gutterWidth(entries)
-		for (const entry of entries) rows.push(...entryRows(entry, m, width, dim, colors, text))
+		const m = Math.max(gutterWidth(entries), options.gutter ?? 0)
+		for (const [at, entry] of entries.entries())
+			rows.push(...entryRows(entry, m, width, dim, colors, text, carried && at === 0))
 	}
 	return rows
 }
@@ -254,6 +275,7 @@ function entryRows(
 	dim: boolean,
 	colors: DiffColors,
 	text: string,
+	carried: boolean,
 ): DiffViewRow[] {
 	const bg = backgroundOf(entry.kind, dim, colors)
 	const fg = bg === undefined ? undefined : text
@@ -273,7 +295,7 @@ function entryRows(
 	}
 	const wordBg = entry.kind === 'add' ? colors.addedWord : colors.removedWord
 	return pieces.map((runs, index) => {
-		const number = index === 0 ? String(entry.number).padStart(m) : ' '.repeat(m)
+		const number = index === 0 && !carried ? String(entry.number).padStart(m) : ' '.repeat(m)
 		const gutter = `${number} `
 		const code = runs.reduce((sum, run) => sum + stringWidth(run.text), 0)
 		const tail = index === noteRow ? note : ''

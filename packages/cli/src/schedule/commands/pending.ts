@@ -42,7 +42,11 @@ export interface PendingDeps {
 }
 
 /** The edit's flags as `namzu schedule edit` takes them again, paths made absolute. */
-export function stagedArgv(args: ParsedArgs, booleans: ReadonlySet<string>): string[] {
+export function stagedArgv(
+	args: ParsedArgs,
+	booleans: ReadonlySet<string>,
+	cwd: string = process.cwd(),
+): string[] {
 	const out: string[] = []
 	for (const [name, values] of args.flags) {
 		if (NOT_STAGED.has(name)) continue
@@ -53,7 +57,7 @@ export function stagedArgv(args: ParsedArgs, booleans: ReadonlySet<string>): str
 		for (const value of values) {
 			const absolute =
 				PATH_FLAGS.has(name) || (name === 'permissions' && !PERMISSION_PRESETS.has(value))
-					? resolve(value)
+					? resolve(cwd, value)
 					: value
 			out.push(`--${name}`, absolute)
 		}
@@ -77,21 +81,7 @@ export async function stageEdit(
 		ctx.formatter.error({ message: 'nothing to stage: give the changes, e.g. --when "every 2h"' })
 		return EXIT_USAGE
 	}
-	const staged = writePendingEdit(paths, {
-		jobId: job.id,
-		baseRevision: job.revision,
-		argv,
-		at: now.toISOString(),
-		surface: 'cli',
-	})
-	appendHistory(paths, job.id, {
-		v: 1,
-		kind: 'job',
-		at: now.toISOString(),
-		action: 'edit-staged',
-		by: 'cli',
-		detail: `staged on revision ${job.revision} while a run was in progress`,
-	})
+	const staged = keepPendingEdit(paths, job, argv, now, 'cli')
 	if (!interactive()) {
 		ctx.formatter.print({
 			text: `Staged the edit to ${job.name}. When the run ends, confirm it with: namzu schedule pending apply ${job.name}`,
@@ -106,6 +96,35 @@ export async function stageEdit(
 	return applyPending(ctx, paths, job.id, staged, edit, { wait: true }, deps)
 }
 
+/**
+ * Store an edit until the run in progress is over. The file says `cli` whoever typed it, so a
+ * namzu that knows no other value still reads it; the history says where it came from.
+ */
+export function keepPendingEdit(
+	paths: SchedulePaths,
+	job: ScheduleJob,
+	argv: readonly string[],
+	now: Date,
+	by: 'cli' | 'tui',
+): PendingEdit {
+	const staged = writePendingEdit(paths, {
+		jobId: job.id,
+		baseRevision: job.revision,
+		argv,
+		at: now.toISOString(),
+		surface: 'cli',
+	})
+	appendHistory(paths, job.id, {
+		v: 1,
+		kind: 'job',
+		at: now.toISOString(),
+		action: 'edit-staged',
+		by,
+		detail: `staged on revision ${job.revision} while a run was in progress`,
+	})
+	return staged
+}
+
 async function untilRunEnds(
 	paths: SchedulePaths,
 	jobId: string,
@@ -114,11 +133,12 @@ async function untilRunEnds(
 	while (readState(paths, jobId).activeRun) await sleep(WAIT_POLL_MS)
 }
 
-function drop(
+export function dropPendingEdit(
 	paths: SchedulePaths,
 	job: { id: string; name: string },
 	why: string,
 	action: 'edit-staged-dropped' | 'edit-staged-applied' = 'edit-staged-dropped',
+	by: 'cli' | 'tui' = 'cli',
 ): void {
 	clearPendingEdit(paths, job.id)
 	appendHistory(paths, job.id, {
@@ -126,7 +146,7 @@ function drop(
 		kind: 'job',
 		at: new Date().toISOString(),
 		action,
-		by: 'cli',
+		by,
 		detail: why,
 	})
 }
@@ -156,16 +176,16 @@ export async function applyPending(
 	}
 	if (job.revision !== staged.baseRevision) {
 		const why = `the job was edited since (revision ${staged.baseRevision} to ${job.revision}), so the staged edit no longer applies`
-		drop(paths, job, why)
+		dropPendingEdit(paths, job, why)
 		ctx.formatter.error({ message: `The staged edit to ${job.name} was dropped: ${why}.` })
 		return 1
 	}
 	const code = await edit(ctx, [job.name, ...staged.argv, '--home', paths.home])
 	if (code === EXIT_OK) {
-		drop(paths, job, 'confirmed and applied after the run ended', 'edit-staged-applied')
+		dropPendingEdit(paths, job, 'confirmed and applied after the run ended', 'edit-staged-applied')
 		return EXIT_OK
 	}
-	drop(paths, job, 'did not apply cleanly or was not confirmed')
+	dropPendingEdit(paths, job, 'did not apply cleanly or was not confirmed')
 	ctx.formatter.error({
 		message: `The staged edit to ${job.name} was dropped. Type the edit again when you want it.`,
 	})
@@ -207,7 +227,7 @@ export async function pendingCommand(
 			return EXIT_OK
 		}
 		if (verb === 'drop') {
-			drop(paths, job, 'dropped by the person')
+			dropPendingEdit(paths, job, 'dropped by the person')
 			ctx.formatter.print({ text: `Dropped the staged edit to ${job.name}.` })
 			return EXIT_OK
 		}

@@ -13,7 +13,7 @@ import {
 export const START_CHECK_FLAG = '--start-check'
 
 export interface StartCheckDeps {
-	/** Load the terminal interface and the runtime it runs on. */
+	/** Load the terminal interface, the runtime it runs on and what they load later. */
 	readonly loadSession: () => Promise<void>
 	/** Whether the optional terminal-session module is installed next to this copy. */
 	readonly ptyInstalled: () => boolean
@@ -26,6 +26,11 @@ const productionDeps: StartCheckDeps = {
 	loadSession: async () => {
 		await import('../../tui/index.js')
 		await import('../../cli-runtime.js')
+		// What a session loads on first use: a copy that lacks one of these must not be accepted.
+		await import('undici')
+		await import('@namzu/openai')
+		await import('@modelcontextprotocol/client')
+		await import('@namzu/computer-use')
 	},
 	ptyInstalled: hostPtyInstalled,
 	loadPty: loadHostPty,

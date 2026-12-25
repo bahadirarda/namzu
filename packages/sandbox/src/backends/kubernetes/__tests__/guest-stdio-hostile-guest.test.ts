@@ -10,6 +10,7 @@
  * rather than guess it finished.
  */
 
+import { EventEmitter } from 'node:events'
 import { type AddressInfo, type Server, type Socket, createServer } from 'node:net'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +19,7 @@ import {
 	type AgentStdioOpenOptions,
 	type AgentStdioStream,
 	STDIN_WRITES_IN_FLIGHT_MAX,
+	VsockAgentTransport,
 } from '../../firecracker/transport.js'
 import {
 	KUBERNETES_STDIO_MAX_QUEUED_BYTES,
@@ -111,9 +113,29 @@ describe('a guest that misbehaves on the wire', () => {
 	})
 
 	it('fails the open itself when the oversized frame arrives with ready', async () => {
-		const transport = await hostileGuest((socket) => {
-			socket.write(Buffer.from('7fffffff\n{"type":"data"', 'ascii'))
+		// A socket double, because only it can say both arrive in one read: over TCP even one write may
+		// be read in two, and the open would then resolve before the oversized frame was seen.
+		const reply = Buffer.concat([
+			frameOf({ type: 'ready' }),
+			Buffer.from('7fffffff\n{"type":"data"', 'ascii'),
+		])
+		const socket = Object.assign(new EventEmitter(), {
+			write: () => {
+				queueMicrotask(() => socket.emit('data', reply))
+				return true
+			},
+			destroy: () => {},
+			pause: () => {},
+			resume: () => {},
 		})
+		const transport = new VsockAgentTransport({
+			kind: 'tcp',
+			host: '127.0.0.1',
+			port: 1,
+			token: 'tok',
+		})
+		vi.spyOn(transport, 'guestFeatures').mockResolvedValue(['guest-stdio'])
+		vi.spyOn(transport as unknown as { dial(): Promise<unknown> }, 'dial').mockResolvedValue(socket)
 		await expect(openKubernetesGuestStdio(hostFor(transport), 'x', [])).rejects.toThrow(
 			/byte limit/,
 		)

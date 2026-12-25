@@ -391,8 +391,14 @@ describe('rendered activity', () => {
 
 	it('summarises two or more actions and shows one action as its own row', () => {
 		const html = render(work())
-		expect(html).toContain('Ran 2 commands, created a file')
-		expect(html.match(/tool-run-trigger/g)).toHaveLength(1)
+		// Each run between two notes says itself on its own line; one action is named in its own words.
+		const lines = [...html.matchAll(/class="transcript-phase-text">([^<]*)</g)].map(
+			([, words]) => words,
+		)
+		// The last run is one edit in a finished reply: its row is its line.
+		expect(lines.filter(Boolean)).toEqual(['Ran 2 commands, created a file'])
+		expect(html).toContain('turn-activity-lone')
+		expect(html).not.toContain('tool-run-trigger')
 		expect(html.match(/data-tool-call-id=/g)).toHaveLength(4)
 		expect(html).toContain('Edited')
 	})

@@ -98,6 +98,7 @@ export type RelayEvent =
 			targetInfo: unknown
 	  }
 	| { kind: 'tab-closed'; conversationId: string; tabId: string }
+	| { kind: 'download-refused'; conversationId: string; tabId: string; name: string }
 	| { kind: 'detached'; conversationId: string; tabId: string; reason: string }
 	| { kind: 'state'; conversationId: string; tabId: string; state: BrowserTabControl }
 
@@ -591,9 +592,12 @@ export class AgentPaneRelay {
 
 	private hostFor(conversationId: string): BrowserPaneHost | undefined {
 		for (const host of this.hosts.keys()) if (host.agentTabs(conversationId).length > 0) return host
+		// A window that has had the conversation comes first: a tab opened in another is never seen there.
+		const known = [...this.hosts.keys()].filter((host) => host.knows(conversationId))
 		const preferred = this.deps.preferredHost?.()
-		if (preferred && this.hosts.has(preferred)) return preferred
-		return this.hosts.keys().next().value
+		if (preferred && this.hosts.has(preferred) && (!known.length || known.includes(preferred)))
+			return preferred
+		return known[0] ?? this.hosts.keys().next().value
 	}
 
 	private find(conversationId: string, tabId: string): Driven | undefined {
@@ -773,7 +777,7 @@ export class AgentPaneRelay {
 		let sessionId: string | undefined
 		if (input.sessionId !== undefined) {
 			if (typeof input.sessionId !== 'string' || !record.children.has(input.sessionId))
-				throw new RelayError('not-found', 'That session is not one of this tab’s.')
+				throw new RelayError('not-found', 'That conversation is not one of this tab’s.')
 			sessionId = input.sessionId
 		}
 		if (input.params !== undefined && !asObject(input.params))
@@ -795,6 +799,16 @@ export class AgentPaneRelay {
 		}
 		if (this.inFlight(conversationId) >= MAX_IN_FLIGHT)
 			throw new RelayError('busy', 'Too many calls are waiting on this conversation’s tabs.')
+		// A request to show the tab to the person is the pane's to answer, not the page's: the pane puts
+		// it in front and says whether it is there. The window is never raised.
+		if (method === 'Page.bringToFront' && screened.params?.show === true && !sessionId) {
+			record.inFlight++
+			try {
+				return { inFront: await record.host.presentAgentTab(conversationId, tabId) }
+			} finally {
+				if (--record.inFlight === 0) record.host.setWorking(conversationId, tabId, false)
+			}
+		}
 		const timeout =
 			method === 'Page.captureScreenshot'
 				? (this.deps.screenshotMs ?? SCREENSHOT_MS)
@@ -1059,6 +1073,17 @@ export class AgentPaneRelay {
 				const opener = this.find(event.sessionId, event.openerTabId)
 				if (!opener || opener.host !== host) return
 				return this.announcePopup(host, event)
+			}
+			case 'download-refused': {
+				// Only the engine that drives the tab is told of what its page offered.
+				if (this.find(event.sessionId, event.tabId)?.host !== host) return
+				this.emit({
+					kind: 'download-refused',
+					conversationId: event.sessionId,
+					tabId: event.tabId,
+					name: event.name,
+				})
+				return
 			}
 			case 'closed': {
 				const record = this.find(event.sessionId, event.tabId)

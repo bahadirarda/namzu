@@ -166,25 +166,37 @@ describe('a click on the Overview row before the engine is connected', () => {
 })
 
 describe('the welcome card of a project chat', () => {
-	it('is there for a project made in the app and for nothing else', () => {
+	// Folders and projects are one list and either one opens on the welcome:
+	// .changeset/desktop-one-project-list.md.
+	it('is there for every project, a folder included', () => {
 		expect(projectWelcome('project', 'API Performance')).toBeDefined()
-		expect(projectWelcome('folder', 'api')).toBeUndefined()
-		expect(projectWelcome(undefined, 'api')).toBeUndefined()
+		expect(projectWelcome('folder', 'api').heading).toContain('api')
+		expect(projectWelcome(undefined, 'api').heading).toContain('api')
 	})
 
 	it('names the project and says how the chat works', () => {
 		const welcome = projectWelcome('project', 'API Performance')
-		expect(welcome?.heading).toContain('API Performance')
-		expect(welcome?.lines.join(' ')).toContain('threads')
-		expect(welcome?.lines.join(' ')).toContain('Context tab')
-		expect(welcome?.lines.join(' ')).toContain('gear')
+		expect(welcome.heading).toContain('API Performance')
+		expect(welcome.lines.join(' ')).toContain('threads')
+		expect(welcome.lines.join(' ')).toContain('Files and instructions you add in the Context tab')
+		// The title bar has no gear any more (48309acb): the settings are named, not pointed at.
+		expect(welcome.lines.join(' ')).toContain('Project settings')
+		expect(welcome.lines.join(' ')).not.toContain('gear')
+	})
+
+	it('offers no files to add where the project is a folder, which has its own', () => {
+		for (const kind of ['folder', undefined] as const) {
+			const lines = projectWelcome(kind, 'api').lines.join(' ')
+			expect(lines).toContain('Instructions you add in the Context tab')
+			expect(lines).not.toContain('Files and instructions')
+		}
 	})
 
 	it('shows the goal on one line, and none when it was left empty', () => {
 		expect(
 			projectWelcome('project', 'A', '\n  Cut p95   latency by half \nMore on it\n')?.goal,
 		).toBe('Cut p95 latency by half')
-		expect(projectWelcome('project', 'A', '   ')?.goal).toBeUndefined()
+		expect(projectWelcome('project', 'A', '   ').goal).toBeUndefined()
 		expect(projectWelcome('project', 'A')?.goal).toBeUndefined()
 	})
 

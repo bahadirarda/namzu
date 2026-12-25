@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 90000;
@@ -32,13 +32,16 @@ test("a chat's own folder opens in the Files pane and keeps its cards", { timeou
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1280, 820)));
 		await w.page.locator(".composer-project-text").first().click();
 		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, "Make the report");
-		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
+		const once = w.page.getByRole("button", { name: "Allow once", exact: true });
+		await expect(once).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Allow for this conversation" })).toHaveCount(0);
+		await once.click();
 		await expect(w.page.getByText("The report is ready").first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const cards = w.page.locator("[data-output-chip]");

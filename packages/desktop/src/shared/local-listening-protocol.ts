@@ -9,6 +9,9 @@ export interface LocalListeningInstallProgress {
 	totalBytes?: number
 }
 export interface LocalListeningState {
+	/** The selected model. Older hosts only had multilingual Whisper Turbo in Turkish. */
+	modelId?: string
+	language?: string
 	installation: 'missing' | 'installing' | 'ready' | 'failed'
 	/** `unloaded` until the first request; `working` while a recognition is being computed. */
 	engine: 'unloaded' | 'ready' | 'working'

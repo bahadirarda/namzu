@@ -32,12 +32,14 @@ export interface LocalListeningInstallOptions {
 	/** Native Electron net.fetch uses the host certificate store; never supplied by a renderer. */
 	fetch?: typeof fetch
 	onProgress?: (progress: LocalListeningInstallProgress) => void
-	/** Test seam, never accepted from a renderer: the files to fetch. */
+	/** Chosen by the host, never supplied by a renderer. */
+	revision?: string
 	assets?: readonly ListeningAsset[]
 	/** Test seam, never accepted from a renderer: the pause before retry number `failure` (1-based). */
 	retryDelayMs?: (failure: number) => number
 }
 export interface LocalListeningModelPaths {
+	joiner?: string
 	encoder: string
 	decoder: string
 	tokens: string
@@ -81,15 +83,19 @@ export function localListeningModelsDirectory(directory: string): string {
 	return join(directory, 'models')
 }
 
-export function localListeningModelPaths(directory: string): LocalListeningModelPaths {
+export function localListeningModelPaths(
+	directory: string,
+	assets: readonly ListeningAsset[] = LISTENING_ASSETS,
+): LocalListeningModelPaths {
 	const models = localListeningModelsDirectory(directory)
 	const path = (role: ListeningAsset['role']) => {
-		const asset = LISTENING_ASSETS.find((candidate) => candidate.role === role)
+		const asset = assets.find((candidate) => candidate.role === role)
 		if (!asset) throw new Error(INCOMPLETE)
 		return join(models, asset.name)
 	}
 	return {
 		encoder: path('encoder'),
+		...(assets.some((file) => file.role === 'joiner') ? { joiner: path('joiner') } : {}),
 		decoder: path('decoder'),
 		tokens: path('tokens'),
 		voiceActivity: path('voiceActivity'),
@@ -122,6 +128,7 @@ async function isVerifiedFile(path: string, asset: ListeningAsset): Promise<bool
 export async function readLocalListeningInstallation(
 	directory: string,
 	assets: readonly ListeningAsset[] = LISTENING_ASSETS,
+	revision: string = LISTENING_MODEL_REVISION,
 ): Promise<LocalListeningInstallation | undefined> {
 	let record: unknown
 	try {
@@ -136,7 +143,7 @@ export async function readLocalListeningInstallation(
 	const value = record as LocalListeningInstallation
 	if (
 		value.v !== 1 ||
-		value.modelRevision !== LISTENING_MODEL_REVISION ||
+		value.modelRevision !== revision ||
 		!Number.isSafeInteger(value.diskBytes) ||
 		value.diskBytes < 0 ||
 		typeof value.installedAt !== 'string'
@@ -285,7 +292,7 @@ export async function installLocalListening(
 	const models = localListeningModelsDirectory(directory)
 	await mkdir(models, { recursive: true, mode: 0o700 })
 	try {
-		const existing = await readLocalListeningInstallation(directory, assets)
+		const existing = await readLocalListeningInstallation(directory, assets, options.revision)
 		if (existing) return existing
 	} catch {
 		// A damaged record is replaced below; files are re-verified by digest before reuse.
@@ -311,14 +318,19 @@ export async function installLocalListening(
 	options.onProgress?.({ step: 'checking' })
 	const installation: LocalListeningInstallation = {
 		v: 1,
-		modelRevision: LISTENING_MODEL_REVISION,
+		modelRevision: options.revision ?? LISTENING_MODEL_REVISION,
 		files: assets.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 })),
 		diskBytes: total,
 		installedAt: new Date().toISOString(),
 	}
 	const temporary = join(directory, `installation-${randomUUID()}.tmp`)
-	await writeFile(temporary, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
-	await rename(temporary, join(directory, 'installation.json'))
+	try {
+		await writeFile(temporary, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
+		if (options.signal?.aborted) throw new LocalListeningInstallCancelled()
+		await rename(temporary, join(directory, 'installation.json'))
+	} finally {
+		await rm(temporary, { force: true }).catch(() => undefined)
+	}
 	return installation
 }
 

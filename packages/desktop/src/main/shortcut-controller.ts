@@ -1,17 +1,28 @@
 import type { ShortcutState } from '../shared/os-state.js'
 import { isAccelerator } from '../shared/shortcuts.js'
 
-/** The two global shortcuts Namzu can hold. */
-export type ShortcutSlot = 'quickEntry' | 'voice'
+/** The global shortcuts Namzu can hold. */
+export type ShortcutSlot = 'quickEntry' | 'voice' | 'controlBar' | 'controlStop' | 'controlVoice'
+
+/** One value for each slot; the Computer Use bar's own may be left out. */
+type PerSlot<T> = Record<'quickEntry' | 'voice', T> & Partial<Record<ShortcutSlot, T>>
 
 /** What the system offers for global keys. A fake stands in for it in tests. */
 export interface ShortcutSystem {
 	/** `false` when another program already holds the keys; may throw for keys it cannot read. */
 	register(accelerator: string, run: () => void): boolean
 	unregister(accelerator: string): void
+	/** Why these keys must not be taken for this slot, in words for the person; undefined when free. */
+	reserved?(slot: ShortcutSlot, accelerator: string): string | undefined
 }
 
-const SLOTS: readonly ShortcutSlot[] = ['quickEntry', 'voice']
+const SLOTS: readonly ShortcutSlot[] = [
+	'quickEntry',
+	'voice',
+	'controlBar',
+	'controlStop',
+	'controlVoice',
+]
 
 /**
  * Holds the global shortcuts the person chose and says, for each, whether the system really gave
@@ -23,11 +34,11 @@ export class ShortcutController {
 
 	constructor(
 		private readonly system: ShortcutSystem,
-		private readonly actions: Record<ShortcutSlot, () => void>,
+		private readonly actions: PerSlot<() => void>,
 	) {}
 
 	/** Bring the held shortcuts to `wanted`. An empty string removes that slot's shortcut at once. */
-	sync(wanted: Record<ShortcutSlot, string>): void {
+	sync(wanted: PerSlot<string>): void {
 		// Release every slot that changes first, so keys one slot gives up can be claimed by the other.
 		const changing = SLOTS.filter(
 			(slot) => this.held.get(slot) !== wanted[slot] || !this.states.get(slot)?.registered,
@@ -55,9 +66,12 @@ export class ShortcutController {
 					registered: false,
 					problem: `${accelerator} is already the other Namzu shortcut, so this one is not registered.`,
 				}
+		const reserved = this.system.reserved?.(slot, accelerator)
+		if (reserved) return { registered: false, problem: reserved }
+		const action = this.actions[slot]
 		let ok = false
 		try {
-			ok = this.system.register(accelerator, this.actions[slot])
+			ok = !!action && this.system.register(accelerator, action)
 		} catch {
 			ok = false
 		}

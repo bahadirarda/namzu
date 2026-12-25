@@ -11,8 +11,6 @@ import {
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
 import { CheckIcon, FolderIcon, FolderPlusIcon, MonitorIcon, SearchIcon, XIcon } from './icons.js'
 import { commitsOnKey, committableProject } from './picker-commit.js'
-import { useProjectAccess } from './project-access-store.js'
-import { footerPlace } from './project-folder-strip-model.js'
 import { foldedIncludes } from './text-fold.js'
 import { Button } from './ui/button.js'
 import { Input } from './ui/input.js'
@@ -29,6 +27,7 @@ export function ComposerProjectPicker({
 	onOpenProject,
 	onCreateProject,
 	onLeaveProject,
+	noFolderProjects = false,
 }: {
 	/** Where the work runs. There is one computer to choose, so the menu shows it as the one choice. */
 	computerLabel?: string
@@ -40,10 +39,11 @@ export function ComposerProjectPicker({
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onLeaveProject?: () => void
+	/** There is no folder project to choose from: the chip only adds the first one. */
+	noFolderProjects?: boolean
 }) {
 	const [open, setOpen] = useState(false)
 	const [query, setQuery] = useState('')
-	const access = useProjectAccess(projectId || undefined)
 	useEffect(() => {
 		if (projectId) {
 			setOpen(false)
@@ -56,30 +56,41 @@ export function ComposerProjectPicker({
 		(project) =>
 			!project.isChat && (!search || foldedIncludes(`${project.name} ${project.path}`, search)),
 	)
-	// A project with no folder says so: "This computer" would claim a folder it does not have.
-	const place = footerPlace(
-		choices.find((project) => project.id === projectId),
-		access,
-		computerLabel,
-	)
+	// No project: a chat's own folder, or nothing made for it yet.
+	const none = !projectId || choices.find((project) => project.id === projectId)?.isChat === true
 	const label = (
 		<>
 			<FolderIcon className="size-3.5" />
 			<span className="composer-project-text">
-				<span className="composer-project-title truncate">
-					{choices.find((project) => project.id === projectId)?.isChat ? 'No project' : projectName}
-				</span>
+				<span className="composer-project-title truncate">{none ? 'No project' : projectName}</span>
 				<span className="composer-project-place">
 					{' · '}
-					{place}
+					{computerLabel}
 				</span>
 			</span>
 		</>
 	)
+	if (noFolderProjects && onCreateProject)
+		return (
+			<AddProjectMenu
+				trigger={
+					<ComposerControl
+						size="xs"
+						aria-label={ADD_PROJECT_LABEL}
+						className="composer-project-control"
+					>
+						<FolderPlusIcon className="size-3.5" />
+						<span className="composer-project-title truncate">{ADD_PROJECT_LABEL}</span>
+					</ComposerControl>
+				}
+				onCreate={onCreateProject}
+				onOpen={onOpenProject}
+			/>
+		)
 	const control = (
 		<ComposerControl
 			size="xs"
-			aria-label="Choose project folder"
+			aria-label="Choose project"
 			className="composer-project-control"
 			title={projectPath}
 		/>
@@ -88,7 +99,7 @@ export function ComposerProjectPicker({
 		const fallback = (
 			<ComposerControl
 				size="xs"
-				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project folder'}
+				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project'}
 				className="composer-project-control"
 				title={projectPath}
 				onClick={onCreateProject ? undefined : onOpenProject}
@@ -144,7 +155,7 @@ export function ComposerProjectPicker({
 					<button
 						type="button"
 						className="composer-project-row composer-project-none"
-						aria-pressed={choices.find((project) => project.id === projectId)?.isChat === true}
+						aria-pressed={none}
 						onClick={() => {
 							setOpen(false)
 							setQuery('')
@@ -155,7 +166,7 @@ export function ComposerProjectPicker({
 						<span className="composer-project-name">
 							<span>Don’t work in a project</span>
 						</span>
-						{choices.find((project) => project.id === projectId)?.isChat ? (
+						{none ? (
 							<span className="composer-project-selection" aria-hidden="true">
 								<CheckIcon />
 							</span>

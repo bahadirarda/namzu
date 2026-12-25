@@ -14,7 +14,7 @@ export function useBackgroundAgents(api: DesktopApi, owner: string, watch: strin
 		const refresh = async () => {
 			try {
 				const result = await api.listAgents?.(owner)
-				if (closed || !result) return
+				if (closed || !result || result.asleep) return
 				const live = new Map<string, LiveAgentActivity>()
 				for (const child of result.live) {
 					if (child.sessionId) live.set(`session:${child.sessionId}`, child)

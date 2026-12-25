@@ -30,6 +30,13 @@ export interface OpenAIConfig {
 	 */
 	maxRetries?: number
 	/**
+	 * Whether a Chat Completions request carries the call's cache key as
+	 * `prompt_cache_key`. Unset sends it on OpenAI's own endpoint only; set
+	 * `true` for a compatible endpoint that takes the field, `false` to leave it
+	 * off everywhere.
+	 */
+	promptCacheKey?: boolean
+	/**
 	 * Request fields that switch reasoning off on a compatible endpoint, sent
 	 * only on a call that asked for `effort: 'none'` or disabled thinking. Many
 	 * compatible endpoints ignore `reasoning_effort` and have a switch of their
@@ -64,6 +71,14 @@ export interface CodexConfig {
 	 * silently first.
 	 */
 	maxRetries?: number
+	/**
+	 * `'auto'` asks for a reasoning summary on a request that names no effort
+	 * and leaves `thinking` unset, when the account's model listing says the
+	 * model takes `reasoning.summary` and does not turn summaries off. Nothing
+	 * is asked for a model whose listing entry has not been read. Unset keeps
+	 * the request as before: a summary only with an effort or adaptive thinking.
+	 */
+	reasoningSummary?: 'auto'
 }
 
 export interface CodexProviderConfig extends CodexConfig {

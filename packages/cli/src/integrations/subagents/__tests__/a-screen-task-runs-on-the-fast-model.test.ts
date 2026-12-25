@@ -16,6 +16,9 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { terminalProviderRetry } from '../../../provider-retry.js'
+import { compactionConfigFor } from '../../../tui/agent.js'
+import { LOCAL_OLLAMA, localComputerProvider } from '../../computer-use/local-models.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
 import { type ComputerOperatorHost, PICTURE_WITHHELD, createSubagentRuntime } from '../runtime.js'
 
@@ -93,6 +96,8 @@ async function build(over: {
 	providerFor?: (selection: { provider: string; model: string }) => MockLLMProvider
 	/** No review channel at all, as in a run with nobody to ask. */
 	noReviewHandler?: boolean
+	/** Leave a failed call to the runtime's own policy instead of one try. */
+	ownRetries?: boolean
 }) {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-screen-task-'))
 	workdirs.push(cwd)
@@ -139,6 +144,13 @@ async function build(over: {
 		authorizationGate: gate,
 		resolveResumeHandler: (turnId) =>
 			turnId === TURN && !over.noReviewHandler ? handler : undefined,
+		// The same policy with one retry and no wait: the ten, with their waits, are not what is
+		// tested here. (None at all would leave the provider unwrapped, unlike any host.)
+		...(over.ownRetries
+			? {}
+			: {
+					childRetry: () => ({ ...terminalProviderRetry(true), maxRetries: 1, initialDelayMs: 0 }),
+				}),
 		resolveReviewAllowedCalls: (turnId) => (turnId === TURN ? () => false : undefined),
 		...(over.host === null
 			? {}
@@ -165,6 +177,102 @@ async function build(over: {
 }
 
 describe('a screen task on the fast model', () => {
+	it("holds the operator to the conversation's own compaction setting, off included", async () => {
+		const compaction = vi.fn(() => ({ ...compactionConfigFor(undefined), autoCompact: false }))
+		const { runtime, context } = await build({ host: { compaction } })
+		try {
+			await runtime.computerTaskTool?.execute(
+				{ goal: 'Press Save', done_when: 'Saved shows' },
+				context(),
+			)
+			expect(compaction).toHaveBeenCalled()
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('runs a local Ollama operator with tool review, pairing the screenshot with the call', async () => {
+		const model = 'qwen3-vl:4b'
+		const chats: {
+			messages: Record<string, unknown>[]
+			tools: { function: { name: string } }[]
+		}[] = []
+		const request: typeof fetch = async (url, init) => {
+			expect(init?.redirect).toBe('error')
+			if (String(url) === `${LOCAL_OLLAMA}/api/show`)
+				return Response.json({ capabilities: ['vision', 'tools'] })
+			expect(String(url)).toBe(`${LOCAL_OLLAMA}/api/chat`)
+			const body = JSON.parse(String(init?.body))
+			expect(body.model).toBe(model)
+			chats.push(body)
+			const message =
+				chats.length === 1
+					? {
+							content: '',
+							tool_calls: [
+								{
+									function: {
+										name: 'computer_use',
+										arguments: { type: 'screenshot' },
+									},
+								},
+							],
+						}
+					: { content: 'Settings is open.' }
+			return new Response(
+				`${JSON.stringify({
+					model,
+					message: { role: 'assistant', ...message },
+					done: true,
+					done_reason: 'stop',
+				})}\n`,
+			)
+		}
+		const { runtime, context, asked } = await build({
+			host: {
+				model: async () => ({ provider: 'ollama', model }),
+				buildProvider: (selection) => localComputerProvider(selection.model, request),
+				tools: () => [
+					toolset('computer-operator', [
+						{
+							...fakeScreenTool(() => {}),
+							execute: async () => ({
+								success: true,
+								output: 'Screen',
+								content: [PICTURE],
+							}),
+						},
+					]),
+				],
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Check Settings', done_when: 'Settings is open' },
+				context(),
+			)
+			expect(result?.output).toContain('Settings is open.')
+			expect(asked).toContain('computer_use')
+			expect(chats[0]?.tools.map((tool) => tool.function.name)).toEqual(['computer_use'])
+			const messages = chats[1]?.messages ?? []
+			const call = messages.find((m) => m.role === 'assistant' && m.tool_calls)
+			const image = messages.find((m) => m.role === 'tool')
+			expect(image).toMatchObject({
+				images: [PICTURE.data],
+				tool_name: 'computer_use',
+				tool_call_id: expect.any(String),
+			})
+			expect(call?.tool_calls).toMatchObject([
+				{
+					id: image?.tool_call_id,
+					function: { name: 'computer_use', arguments: { type: 'screenshot' } },
+				},
+			])
+		} finally {
+			await runtime.close()
+		}
+	})
+
 	it('runs the steps on the fast model with the computer tools and nothing else, and hands back the result and a picture', async () => {
 		const { runtime, provider, buildProvider, calls, context } = await build({
 			host: { finalPicture: async () => [{ type: 'text', text: 'screenshot s2' }, PICTURE] },
@@ -431,6 +539,33 @@ describe('the picture that comes back with a screen task', () => {
 	})
 })
 
+describe('a delegated agent whose provider fails', () => {
+	it('goes on past the few tries the engine would give it, as the main reply does', async () => {
+		const failure = { error: { message: 'the service had a problem', status: 500 } }
+		const provider = new MockLLMProvider({
+			turns: [failure, failure, failure, failure, failure, { text: 'Done. The page is open.' }],
+		})
+		const { runtime, context } = await build({ provider, ownRetries: true })
+		// Only the waits are faked: the conversation's writer lease keeps real time.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		try {
+			let settled = false
+			const running = runtime.computerTaskTool
+				?.execute({ goal: 'g', done_when: 'd' }, context())
+				.finally(() => {
+					settled = true
+				})
+			// The waits between tries are passed on the fake clock; a hang is the test's own timeout.
+			while (!settled) await vi.advanceTimersByTimeAsync(1_000)
+			expect((await running)?.success).toBe(true)
+			expect(provider.requests).toHaveLength(6)
+		} finally {
+			vi.useRealTimers()
+			await runtime.close()
+		}
+	})
+})
+
 describe('a model this account cannot use', () => {
 	const refusedThenWorking = (refusal: { message: string; status: number }) => {
 		const refused = new MockLLMProvider({ turns: [{ error: refusal }] })
@@ -645,6 +780,66 @@ describe('a model this account cannot use', () => {
 			)
 			expect(result?.success).toBe(false)
 			expect(onUnusable).not.toHaveBeenCalled()
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('routing each screen task', () => {
+	it('sends just the task and its completion condition and never resumes a different model’s work', async () => {
+		const fast = new MockLLMProvider({ turns: [{ text: 'The page is open.' }] })
+		const reasoning = new MockLLMProvider({ turns: [{ text: 'The totals agree.' }] })
+		const first = { goal: 'Open the archive', done_when: 'The archive is visible' }
+		const second = { goal: 'Compare both tables', done_when: 'The totals match' }
+		const model = vi.fn<ComputerOperatorHost['model']>(async (_signal, task) => ({
+			provider: 'anthropic',
+			model: task.goal === first.goal ? 'fast' : 'reasoning',
+		}))
+		const { runtime, context } = await build({
+			host: { model },
+			providerFor: (selection) => (selection.model === 'fast' ? fast : reasoning),
+		})
+		try {
+			const one = context()
+			const two = context()
+			const tool = runtime.computerTaskTool
+			const a = await tool?.execute({ ...first, description: 'Open the old page' }, one)
+			const b = await tool?.execute({ ...second, description: 'Check the totals' }, two)
+			expect([a?.success, b?.success]).toEqual([true, true])
+			expect(model.mock.calls).toEqual([
+				[one.abortSignal, first],
+				[two.abortSignal, second],
+			])
+			expect(fast.requests.map((request) => request.model)).toEqual(['fast'])
+			expect(reasoning.requests.map((request) => request.model)).toEqual(['reasoning'])
+			const messages = JSON.stringify(reasoning.requests[0]?.messages)
+			expect(messages).toContain(second.goal)
+			expect(messages).not.toContain(first.goal)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('does not start an operator if the task is cancelled while choosing its model', async () => {
+		const controller = new AbortController()
+		const onStart = vi.fn()
+		const model = vi.fn(async () => {
+			controller.abort(new Error('Cancelled during routing'))
+			return { provider: 'anthropic', model: 'fast' }
+		})
+		const { runtime, context, buildProvider, calls } = await build({ host: { model, onStart } })
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Open the table', done_when: 'It is visible' },
+				{ ...context(), abortSignal: controller.signal },
+			)
+			expect(result?.success).toBe(false)
+			expect(result?.error).toContain('Cancelled during routing')
+			expect(model).toHaveBeenCalledTimes(1)
+			expect(onStart).not.toHaveBeenCalled()
+			expect(buildProvider).not.toHaveBeenCalled()
+			expect(calls).toEqual([])
 		} finally {
 			await runtime.close()
 		}

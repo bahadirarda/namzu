@@ -32,6 +32,8 @@ export {
 	type CodexDeviceLoginOptions,
 	type CodexDeviceLoginOutcome,
 } from './codex-device-login.js'
+export { beginCodexBrowserLogin, type CodexBrowserLogin } from './codex-browser-login.js'
+export { type BrowserAttempt, browserReturnsHere, isRemoteShell } from './loopback-callback.js'
 export {
 	apiKeysPath,
 	CREDENTIALS_FILE_VERSION,

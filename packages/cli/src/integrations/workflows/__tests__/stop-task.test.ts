@@ -154,7 +154,7 @@ describe('the texts that tell the model it may stop work', () => {
 			'A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up.',
 		)
 		expect(text).toContain(
-			'A background agent keeps running after the call returns: say so in one sentence.',
+			'A background agent keeps running after the call returns: say so in one sentence, naming it by the title the person sees, never as the first or second.',
 		)
 		expect(text).toContain('stop_task to end one you started that no longer serves the task')
 		// The full wording lives in the stop_task description only.

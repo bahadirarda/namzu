@@ -84,6 +84,8 @@ export interface TeammateEngine {
 	interrupt?(team: string, name: string): void
 	/** Whether the child's task has not ended. */
 	isRunning(team: string, name: string): boolean
+	/** True while this member must not start a turn: its mail waits, unread, until it may. */
+	held?(team: string, name: string): boolean
 	/** Show the lead's conversation something the runner decided (a refusal to relay, a shutdown answer). */
 	tellLead?(team: string, from: string, summary: string, text: string): void
 }
@@ -103,6 +105,8 @@ export interface TurnOutcome {
 	readonly text?: string
 	/** How many times the model answered in the turn: 1 is a reply with no tool call at all. */
 	readonly rounds?: number
+	/** The turn paused on a failure: a `failed` state that kept its work. */
+	readonly paused?: { readonly continuable: boolean }
 }
 
 /**
@@ -192,7 +196,12 @@ export function teamNameFor(leadSessionId: string): string {
 export function teammateAppendix(
 	name: string,
 	team: string,
-	where: { readonly unattended?: boolean; readonly worktree?: boolean } = {},
+	where: {
+		readonly unattended?: boolean
+		readonly worktree?: boolean
+		/** A thread that holds the question tool. */
+		readonly asks?: boolean
+	} = {},
 ): string {
 	return [
 		`You are "${name}", a teammate in the team ${team}. The main conversation (the "lead") and the other teammates work beside you, each in their own context.`,
@@ -200,7 +209,7 @@ export function teammateAppendix(
 		'The team shares one task list. Use task_list to see it and task_get to read a task before you change it. Take a task that is pending, has no owner and is not blocked, preferring the lowest id, by moving it to in_progress with task_update; mark it completed when it is done, then look for the next one. Do not edit another member’s task.',
 		where.unattended
 			? 'Nobody is at this run to answer you. When a call needs a yes, the job\u2019s permission set decides it at once: allowed, refused, or held for later. A refusal is final: do not try the same call again by another route, do something that is allowed or say what you could not do. There is no plan to send for approval.'
-			: "You never ask the person yourself: when a call needs a yes, the person is asked in the lead's conversation with your name on it, and you wait for the answer. To have a plan approved before you change anything, call exit_plan_mode with the plan; the person reads it and answers, and you wait.",
+			: `${where.asks ? "When a call needs a yes, or you ask with ask_user_question, the person is asked in the lead's conversation with your name on it, and you wait for the answer." : "You never ask the person yourself: when a call needs a yes, the person is asked in the lead's conversation with your name on it, and you wait for the answer."} To have a plan approved before you change anything, call exit_plan_mode with the plan; the person reads it and answers, and you wait.`,
 		where.worktree
 			? 'You work in a checkout of your own, on a branch of your own, and nobody else writes there. Commit what you finish (a work-in-progress commit is fine) before you stop: the checkout is removed when you end if you changed nothing, and kept for the lead if you did. This is one piece of work: when you stop you leave the team and are not woken again.'
 			: 'When your work is done, answer in a few lines and stop; you will be woken when there is mail or a task for you.',
@@ -526,6 +535,11 @@ export class TeamRunner {
 		return this.verdictOf(this.find(team, name), outcome)
 	}
 
+	/** Whether `text` is a message the member sent the lead in the turn that just ended. */
+	saidToLead(team: string, name: string, text: string): boolean {
+		return this.find(team, name)?.sentToLead.includes(squash(text)) === true
+	}
+
 	private verdictOf(tracked: Tracked | undefined, outcome: TurnOutcome): TurnVerdict {
 		if (outcome.state === 'failed') return 'failed'
 		if (outcome.state === 'cancelled') return 'interrupted'
@@ -596,6 +610,8 @@ export class TeamRunner {
 			tracked.stopRequested
 		)
 			return
+		// Held while the hook ran: it goes idle now, whatever the hook asked.
+		if (this.engine.held?.(tracked.team, tracked.name)) feedback = undefined
 		if (feedback !== undefined && tracked.hookKept < DEFAULT_MAX_HOOK_REFUSALS) {
 			tracked.hookKept += 1
 			const turns = tracked.turns
@@ -659,11 +675,13 @@ export class TeamRunner {
 				kind: 'idle',
 				text: JSON.stringify({
 					idleReason,
+					// Beside the reason, so an older version still reads it as it did.
+					...(outcome.paused ? { paused: true } : {}),
 					...(awaiting ? { awaiting: true } : {}),
 					...(outcome.text ? { result: outcome.text.slice(0, IDLE_RESULT_CHARS) } : {}),
 					...(tracked.lastMessage ? { lastMessage: tracked.lastMessage } : {}),
 				}),
-				summary: `${tracked.name} is idle (${idleReason})`,
+				summary: `${tracked.name} is idle (${outcome.paused ? 'paused' : idleReason})`,
 			})
 			// The lead is told through its conversation; the file keeps the record, not a queue.
 			this.markRead(team, TEAM_LEAD_NAME, idle)
@@ -782,6 +800,10 @@ export class TeamRunner {
 	 */
 	private async wake(tracked: Tracked): Promise<void> {
 		if (tracked.waking || tracked.state !== 'idle' || this.closed) return
+		if (this.engine.held?.(tracked.team, tracked.name)) {
+			this.schedule(tracked)
+			return
+		}
 		tracked.waking = true
 		try {
 			this.disarm(tracked.timer)
@@ -1094,6 +1116,8 @@ export class TeamRunner {
 		}
 		if (tracked.state === 'stopped')
 			throw new TeamError('unknown_recipient', `${name} was stopped and takes no more messages.`)
+		// Kept in the mailbox: the member's next look hands it over once it may start again.
+		if (this.engine.held?.(team, name)) return
 		if (tracked.state === 'inactive') {
 			try {
 				this.host.store.setMemberActive(team, name, true, this.host.limits().maxTeammates)

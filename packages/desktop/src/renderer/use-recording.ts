@@ -11,6 +11,48 @@ const remember = (id: string): void => {
 	lastMicrophone = id
 }
 
+/** A window has one narration microphone, however many of its panes use this hook. */
+let narrator: { panes: number; close(): void } | undefined
+
+/** Opens narration's microphone while any pane is there, once. Returns that pane's release. */
+export function holdNarrator(api: DesktopApi): () => void {
+	if (!narrator) {
+		let capture: VoiceCapture | undefined
+		const stop = () => {
+			capture?.stop()
+			capture = undefined
+		}
+		const off = api.onRecordingNotice?.((notice) => {
+			if (notice.type !== 'narration') return
+			stop()
+			if (!notice.on) return
+			remember(notice.microphone)
+			const next = new VoiceCapture(
+				browserEnvironment(notice.microphone || undefined),
+				(samples) => void api.recordingAudio?.(samples).catch(() => undefined),
+				() => void api.recordingNarrationLost?.().catch(() => undefined),
+			)
+			capture = next
+			next.start().catch(() => void api.recordingNarrationLost?.().catch(() => undefined))
+		})
+		narrator = {
+			panes: 0,
+			close: () => {
+				off?.()
+				stop()
+			},
+		}
+	}
+	const held = narrator
+	held.panes += 1
+	return () => {
+		held.panes -= 1
+		if (held.panes) return
+		held.close()
+		narrator = undefined
+	}
+}
+
 /** The microphones the system lists; labels come once the person has used voice input. */
 export async function listMicrophones(): Promise<ChooserMicrophone[]> {
 	const base: ChooserMicrophone[] = [{ id: '', label: 'System default' }]
@@ -58,7 +100,6 @@ export function useRecording(
 ): RecordingControls {
 	const [available, setAvailable] = useState(false)
 	const [review, setReview] = useState<RecordingReviewView>()
-	const capture = useRef<VoiceCapture | undefined>(undefined)
 	const latest = useRef(options)
 	latest.current = options
 
@@ -86,32 +127,17 @@ export function useRecording(
 	}, [api])
 
 	useEffect(() => {
-		const stop = () => {
-			capture.current?.stop()
-			capture.current = undefined
-		}
 		const off = api.onRecordingNotice?.((notice) => {
 			if (notice.type === 'review') {
 				setReview(notice.view)
 				latest.current.onReview()
 			} else if (notice.type === 'review-closed') setReview(undefined)
 			else if (notice.type === 'message') latest.current.onMessage(notice.text)
-			else if (notice.type === 'narration') {
-				stop()
-				if (!notice.on) return
-				remember(notice.microphone)
-				const next = new VoiceCapture(
-					browserEnvironment(notice.microphone || undefined),
-					(samples) => void api.recordingAudio?.(samples).catch(() => undefined),
-					() => void api.recordingNarrationLost?.().catch(() => undefined),
-				)
-				capture.current = next
-				next.start().catch(() => void api.recordingNarrationLost?.().catch(() => undefined))
-			}
 		})
+		const release = holdNarrator(api)
 		return () => {
 			off?.()
-			stop()
+			release()
 		}
 	}, [api])
 

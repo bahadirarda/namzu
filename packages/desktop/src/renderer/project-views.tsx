@@ -14,7 +14,7 @@ function useAfterQuietPeriod(): boolean {
 	return elapsed
 }
 
-export function ProjectConnecting({ name }: { name: string }) {
+export function ProjectConnecting({ name, noProject }: { name: string; noProject?: boolean }) {
 	const visible = useAfterQuietPeriod()
 	const stage = useRef<HTMLDivElement>(null)
 	useEffect(() => {
@@ -35,7 +35,7 @@ export function ProjectConnecting({ name }: { name: string }) {
 				{visible && (
 					<>
 						<span className="project-connecting-spinner" aria-hidden="true" />
-						Opening {name}…
+						Opening {noProject ? 'the conversation' : name}…
 					</>
 				)}
 			</output>

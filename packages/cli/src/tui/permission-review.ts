@@ -1240,13 +1240,16 @@ function computerUseAction(
 				: null
 	switch (item.type) {
 		case 'screenshot':
-			return fields('window_id') &&
-				(item.window_id === undefined || (text(item.window_id) && item.window_id.length > 0))
+			return fields('window_id', 'display') &&
+				(item.window_id === undefined || (text(item.window_id) && item.window_id.length > 0)) &&
+				(item.display === undefined || (text(item.display) && item.display.length > 0))
 				? {
 						line:
-							item.window_id === undefined
-								? 'Take a screenshot'
-								: `Take a screenshot of window ${JSON.stringify(item.window_id)}`,
+							item.window_id !== undefined
+								? `Take a screenshot of window ${JSON.stringify(item.window_id)}`
+								: item.display !== undefined
+									? `Take a screenshot of the display ${JSON.stringify(item.display)}`
+									: 'Take a screenshot',
 						coordinates: false,
 					}
 				: null
@@ -1258,10 +1261,21 @@ function computerUseAction(
 			return fields('ms') && Number.isInteger(item.ms)
 				? { line: `Wait ${formatSpan(item.ms as number)}`, coordinates: false }
 				: null
+		case 'launch_app':
+			return Object.keys(item).length === 2 && text(item.app) && item.app.trim().length > 0
+				? { line: `Open the ${JSON.stringify(item.app)} application`, coordinates: false }
+				: null
 		case 'focus_window':
 			return fields('window_id') && text(item.window_id)
 				? {
 						line: `Bring window ${JSON.stringify(item.window_id)} to the front`,
+						coordinates: false,
+					}
+				: null
+		case 'focus_window_by_title':
+			return fields('app', 'title') && text(item.app) && text(item.title)
+				? {
+						line: `Bring ${JSON.stringify(item.title)} in ${JSON.stringify(item.app)} to the front`,
 						coordinates: false,
 					}
 				: null

@@ -74,7 +74,6 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .tool-output-more:hover {
 	color: var(--foreground);
@@ -254,4 +253,176 @@
 /* A command beside a plain verb gives way first; the verb stays whole. */
 .tool-label-meta > .tool-main {
 	flex: none;
+}
+
+/* A connected server's step, opened: one framed card with what was asked, then what was answered. */
+.tool-card {
+	position: relative;
+	margin: 8px 0 4px;
+	padding: 12px 12px 8px;
+	/* A column at the right for the copy button, so the text and the rule stop short of it. */
+	padding-right: 40px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: transparent;
+	color: var(--muted-foreground);
+}
+.tool-card-heading {
+	margin: 0 0 8px;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	font-weight: var(--weight-control);
+}
+.tool-card-rule {
+	margin: 16px 0;
+	border-top: 1px solid var(--border);
+}
+.tool-card-copy {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	opacity: 0;
+	transition: opacity 160ms ease-out;
+}
+.tool-card:hover .tool-card-copy,
+.tool-card:focus-within .tool-card-copy {
+	opacity: 1;
+}
+@media (hover: none) {
+	.tool-card-copy {
+		opacity: 1;
+	}
+}
+.tool-card-input {
+	container-type: inline-size;
+	max-height: 160px;
+	overflow-y: auto;
+}
+.tool-arguments {
+	display: grid;
+	align-items: baseline;
+	grid-template-columns: fit-content(144px) minmax(0, 1fr);
+	column-gap: 16px;
+	row-gap: 3px;
+	margin: 0;
+}
+.tool-argument {
+	display: contents;
+}
+.tool-argument dt {
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.tool-argument dt[data-raw] {
+	font-family: var(--font-mono);
+}
+.tool-argument dd {
+	min-width: 0;
+	margin: 0;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	overflow-wrap: break-word;
+	white-space: pre-wrap;
+}
+/* A program takes the whole width, under its name. */
+.tool-argument[data-wide] > * {
+	grid-column: 1 / -1;
+}
+.tool-argument code,
+.tool-argument-code,
+.tool-card-code {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+	white-space: pre-wrap;
+	word-break: break-all;
+}
+/* A structured answer is read as words: it breaks inside one only when the word cannot fit. */
+.tool-card-code {
+	word-break: normal;
+	overflow-wrap: anywhere;
+}
+.tool-arguments-nested {
+	margin-left: 8px;
+	padding-left: 12px;
+	border-left: 1px solid var(--border);
+}
+@container (max-width: 420px) {
+	.tool-arguments {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	/* In one column a name must stand nearer to its own value than to the one above. */
+	.tool-argument + .tool-argument > dt {
+		margin-top: 6px;
+	}
+}
+.tool-card-output {
+	max-height: 400px;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+.tool-card-input[data-more-above],
+.tool-card-output[data-more-above] {
+	mask-image: linear-gradient(to bottom, transparent, #000 40px);
+}
+.tool-card-input[data-more-below],
+.tool-card-output[data-more-below] {
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
+}
+.tool-card-input[data-more-above][data-more-below],
+.tool-card-output[data-more-above][data-more-below] {
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		#000 40px,
+		#000 calc(100% - 40px),
+		transparent
+	);
+}
+.tool-card-text {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	white-space: pre-wrap;
+}
+.tool-card-text[data-aligned] {
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+}
+.tool-card-output .message-text {
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.tool-card-output .message-text :is(h1, h2, h3, h4, h5, h6) {
+	color: var(--foreground);
+}
+.tool-card-note {
+	margin: 0;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+/* A failed call says how before anything else. */
+.tool-card[data-failed] > :is(.tool-card-output, .tool-card-note) {
+	color: var(--error-foreground);
+}
+
+/* Inside a group's card a step's detail keeps to the cell, and a command's output has no frame of
+   its own: a ground is enough inside the ring. */
+.normal-transcript .tool-group-entries[data-card] .shell-cell[data-structured] {
+	margin: 0 12px 8px;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: var(--muted);
+}
+/* The group's ring is the step's frame: a second one inside it would be a card within a card. Its
+   words start where the row's do. */
+.normal-transcript .tool-group-entries[data-card] .tool-card {
+	margin: 0;
+	border: 0;
+	border-radius: 0;
+	padding: 4px 40px 12px 12px;
 }

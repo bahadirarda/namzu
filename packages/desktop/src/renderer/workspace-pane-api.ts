@@ -32,6 +32,8 @@ export function createWorkspacePaneApi(
 	const pending = new Set<Pending>()
 	const ownerWrites = new Map<string, Promise<unknown>>()
 	const outcomes = new Map<string, WriteOutcome>()
+	// Words whose save failed are still the box's words: the host only holds older ones.
+	const unsaved = new Map<string, string>()
 	const speechRequests = new Map<string, string | undefined>()
 	const {
 		selectHarness,
@@ -74,9 +76,12 @@ export function createWorkspacePaneApi(
 		mcpServerAction,
 		mcpServers,
 		hooksView,
+		hooksAnswer,
 		approveMcpServers,
 		searchConversations,
 		projectPr,
+		projectSwitchBranch,
+		projectReview,
 		projectChanges,
 		projectDiff,
 		projectCompare,
@@ -94,6 +99,7 @@ export function createWorkspacePaneApi(
 		resolveProjectLinks,
 		openProjectPath,
 		projectEditors,
+		olderConversations,
 		archivedConversations,
 		openArchivedConversation,
 		deleteConversation,
@@ -194,6 +200,15 @@ export function createWorkspacePaneApi(
 	// its non-configurable methods would violate JavaScript's Proxy invariants.
 	const api: DesktopApi = {
 		...base,
+		// A save waits its turn before it is sent, so a read sent at once would reach the host
+		// first and answer with the words from before it.
+		draft: (owner) => {
+			const read = () => {
+				const words = unsaved.get(owner)
+				return words === undefined ? base.draft(owner) : Promise.resolve(words)
+			}
+			return ownerWrites.get(owner)?.then(read, read) ?? read()
+		},
 		...(localSpeechConfigure
 			? {
 					localSpeechConfigure: (settings) => {
@@ -361,10 +376,20 @@ export function createWorkspacePaneApi(
 				{ global: true },
 			),
 		saveDraft: (owner, value) =>
-			invoke(() => base.saveDraft(owner, value), [owner], {
-				serializeOwner: owner,
-				persistentKey: `draft:${owner}`,
-			}),
+			invoke(
+				() =>
+					base.saveDraft(owner, value).then(
+						() => {
+							unsaved.delete(owner)
+						},
+						(error) => {
+							unsaved.set(owner, value)
+							throw error
+						},
+					),
+				[owner],
+				{ serializeOwner: owner, persistentKey: `draft:${owner}` },
+			),
 		saveDraftSettings: (owner, value) => {
 			const snapshot = structuredClone(value)
 			return invoke(() => base.saveDraftSettings(owner, snapshot), [owner], {
@@ -398,8 +423,11 @@ export function createWorkspacePaneApi(
 		removeQueued: (owner, itemId) => invoke(() => base.removeQueued(owner, itemId), [owner]),
 		...(base.updateQueued
 			? {
-					updateQueued: (owner: string, itemId: string, prompt: string) =>
-						invoke(() => base.updateQueued?.(owner, itemId, prompt) ?? Promise.resolve(), [owner]),
+					updateQueued: (owner: string, itemId: string, prompt: string, command?: boolean) =>
+						invoke(
+							() => base.updateQueued?.(owner, itemId, prompt, command) ?? Promise.resolve(),
+							[owner],
+						),
 				}
 			: {}),
 		...(base.sendNow
@@ -408,13 +436,53 @@ export function createWorkspacePaneApi(
 						invoke(() => base.sendNow?.(owner, itemId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
+		...(base.runInBackground
+			? {
+					runInBackground: (owner: string, itemId?: string) =>
+						invoke(() => base.runInBackground?.(owner, itemId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.dropReplacement
+			? {
+					dropReplacement: (owner: string, messageId: string) =>
+						invoke(() => base.dropReplacement?.(owner, messageId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.resumeQueued
+			? {
+					resumeQueued: (owner: string) =>
+						invoke(() => base.resumeQueued?.(owner) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
 		respondPermission: (owner, request, response) =>
 			invoke(() => base.respondPermission(owner, request, response), [owner]),
+		...(base.allowPermissionFolder
+			? {
+					allowPermissionFolder: (owner: string, request: string) =>
+						invoke(
+							() =>
+								base.allowPermissionFolder?.(owner, request) ??
+								Promise.reject(new Error('Unavailable.')),
+							[owner],
+						),
+				}
+			: {}),
 		...(base.answerQuestion
 			? {
 					answerQuestion: (owner: string, request: string, response: QuestionResponse) =>
 						invoke(
 							() => base.answerQuestion?.(owner, request, response) ?? Promise.resolve(),
+							[owner],
+						),
+				}
+			: {}),
+		...(base.removeConversationAllow
+			? {
+					removeConversationAllow: (owner: string, key: string) =>
+						invoke(
+							() =>
+								base.removeConversationAllow?.(owner, key) ??
+								Promise.reject(new Error('Unavailable.')),
 							[owner],
 						),
 				}
@@ -471,8 +539,8 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(removeConversation
 			? {
-					removeConversation: (id) =>
-						invoke(() => removeConversation(id), [], {
+					removeConversation: (id, options) =>
+						invoke(() => removeConversation(id, options), [], {
 							global: true,
 							serializeOwner: id,
 						}),
@@ -541,6 +609,11 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(mcpServers ? { mcpServers: (id) => invoke(() => mcpServers(id), []) } : {}),
 		...(hooksView ? { hooksView: (id) => invoke(() => hooksView(id), []) } : {}),
+		...(hooksAnswer
+			? {
+					hooksAnswer: (id, answer, entry) => invoke(() => hooksAnswer(id, answer, entry), []),
+				}
+			: {}),
 		...(approveMcpServers
 			? { approveMcpServers: (id, servers) => invoke(() => approveMcpServers(id, servers), []) }
 			: {}),
@@ -548,6 +621,18 @@ export function createWorkspacePaneApi(
 			? { searchConversations: (query) => invoke(() => searchConversations(query), []) }
 			: {}),
 		...(projectPr ? { projectPr: (id) => invoke(() => projectPr(id), []) } : {}),
+		...(projectSwitchBranch
+			? {
+					projectSwitchBranch: (id, request) =>
+						invoke(() => projectSwitchBranch(id, request), [`project:${id}`], {
+							global: true,
+							serializeOwner: `branch:${id}`,
+						}),
+				}
+			: {}),
+		...(projectReview
+			? { projectReview: (id, target) => invoke(() => projectReview(id, target), []) }
+			: {}),
 		...(projectChanges ? { projectChanges: (id) => invoke(() => projectChanges(id), []) } : {}),
 		...(projectDiff ? { projectDiff: (id, path) => invoke(() => projectDiff(id, path), []) } : {}),
 		...(projectCompare
@@ -617,6 +702,9 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(projectEditors ? { projectEditors: () => invoke(() => projectEditors(), []) } : {}),
+		...(olderConversations
+			? { olderConversations: (id, load) => invoke(() => olderConversations(id, load), []) }
+			: {}),
 		...(archivedConversations
 			? {
 					archivedConversations: (id, offset) =>
@@ -627,7 +715,10 @@ export function createWorkspacePaneApi(
 			? { openArchivedConversation: (id) => invoke(() => openArchivedConversation(id), []) }
 			: {}),
 		...(deleteConversation
-			? { deleteConversation: (id) => invoke(() => deleteConversation(id), [], { global: true }) }
+			? {
+					deleteConversation: (id, options) =>
+						invoke(() => deleteConversation(id, options), [], { global: true }),
+				}
 			: {}),
 		...(restoreConversation
 			? {
@@ -673,7 +764,10 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(reopenLastMessage
-			? { reopenLastMessage: (owner) => invoke(() => reopenLastMessage(owner), [owner]) }
+			? {
+					reopenLastMessage: (owner, messageId) =>
+						invoke(() => reopenLastMessage(owner, messageId), [owner]),
+				}
 			: {}),
 		...(undoStatus
 			? { undoStatus: (owner, turnIds) => invoke(() => undoStatus(owner, turnIds), [owner]) }

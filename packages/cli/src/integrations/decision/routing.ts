@@ -131,7 +131,7 @@ class RouteInterrupted extends Error {
 }
 
 /** Ask the decision model, bounded by the router's own timeout and the caller's signal. */
-async function withinBudget<T>(
+export async function withinBudget<T>(
 	run: (signal: AbortSignal) => Promise<T>,
 	timeoutMs: number,
 	outer: AbortSignal | undefined,

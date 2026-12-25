@@ -38,6 +38,11 @@ export interface StateKeyDef {
 	readonly maxEntries?: number
 	/** For a `conversation` key: the id its name carries, so it can be pruned with the conversation. */
 	readonly ownerOf?: (key: string) => string | undefined
+	/**
+	 * A key Desktop 0.8.105 does not know. It drops such a key when it rewrites the state file, so
+	 * the key is kept in a file beside it.
+	 */
+	readonly apart?: true
 }
 
 const after = (prefix: string) => (key: string) => key.slice(prefix.length) || undefined
@@ -51,10 +56,27 @@ export const browserTabsKey = (conversationId: string): string =>
 
 export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
+		// The place the person used last: a project's id, or `none` for no project.
+		id: 'ui.home.place',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.home-place' },
+		maxBytes: 512,
+		restore: 'always',
+	},
+	{
 		id: 'ui.sidebar.collapsed',
 		scope: 'app',
 		match: { exact: 'namzu.sidebar-collapsed' },
 		maxBytes: 16,
+		restore: 'always',
+	},
+	{
+		id: 'ui.code.wrap',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.code-wrap' },
+		maxBytes: 8,
 		restore: 'always',
 	},
 	{
@@ -135,6 +157,13 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		id: 'ui.sessionPanel.overviewShown',
+		scope: 'app',
+		match: { exact: 'namzu.overview-panel-shown' },
+		maxBytes: 8 * KIB,
+		restore: 'always',
+	},
+	{
 		id: 'ui.panes',
 		scope: 'window',
 		match: { prefix: 'namzu.panes.1.' },
@@ -166,6 +195,26 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		maxEntries: 500,
 		restore: 'soft',
 		ownerOf: after('namzu.changes.position.'),
+	},
+	{
+		// The reverts of a project that can still be taken back from Changes.
+		id: 'changes.undo',
+		apart: true,
+		scope: 'project',
+		match: { prefix: 'namzu.changes.undo.' },
+		maxBytes: 64 * KIB,
+		maxEntries: 200,
+		restore: 'always',
+	},
+	{
+		// What each review asked from the app compared against, so its links open in Changes.
+		id: 'changes.reviews',
+		apart: true,
+		scope: 'project',
+		match: { prefix: 'namzu.review.' },
+		maxBytes: 16 * KIB,
+		maxEntries: 200,
+		restore: 'always',
 	},
 	{
 		id: 'browser.tabs',

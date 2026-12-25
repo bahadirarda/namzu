@@ -108,6 +108,12 @@ export interface StreamChunk {
 			/** Opaque payload for a redacted block. */
 			encrypted?: string
 			done?: boolean
+			/**
+			 * A sign only: the model has begun to think and nothing to keep has
+			 * arrived yet. The block it opens is left out of the assembled
+			 * message unless text, a signature or encrypted data follows.
+			 */
+			transient?: true
 		}
 
 		/**
@@ -181,12 +187,19 @@ export interface ProviderRetryNotice {
 	readonly status?: number
 	/** The delay came from the server's own `Retry-After`, not backoff. */
 	readonly serverDirected: boolean
+	/** The attempt was ended by the stream idle limit: the service went silent. */
+	readonly stalled?: boolean
 	/**
 	 * The failed attempt had already streamed text or reasoning (reasoning alone is retried without any option), and the request
 	 * is being sent again from the start. Whatever that attempt produced is void
 	 * and the consumer must drop it before the next chunk.
 	 */
 	readonly restart?: boolean
+	/**
+	 * The request never left this computer and is waiting for a connection; this
+	 * try is not one of the `maxRetries`.
+	 */
+	readonly waiting?: 'connection'
 }
 
 /**

@@ -20,7 +20,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .project-threads-tabs button:hover {
 	color: var(--foreground);
@@ -60,13 +59,12 @@
 	align-items: center;
 	justify-content: space-between;
 	margin: 14px 4px 6px;
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	font-weight: var(--weight-text);
 	color: var(--muted-foreground);
 }
-.project-threads-list ul,
-.context-folders {
+.project-threads-list ul {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -100,13 +98,9 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
 }
 .thread-row-main:hover {
 	background: var(--accent);
-}
-.thread-row-main:hover .thread-row-tag {
-	background: var(--background);
 }
 .thread-row-main[aria-disabled="true"],
 .thread-row-main[aria-disabled="true"]:hover {
@@ -131,7 +125,7 @@
 }
 .thread-row[data-thread-status="working"] .thread-row-dot,
 .thread-row[data-thread-status="queued"] .thread-row-dot {
-	background: var(--primary);
+	background: var(--running);
 }
 .thread-row[data-thread-status="needs-you"] .thread-row-dot,
 .thread-row[data-thread-status="waiting-limit"] .thread-row-dot,
@@ -165,14 +159,12 @@
 .thread-row-tags {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
+	gap: 4px 12px;
 }
+/* Words about a row, on the card's own surface: a state is told by its ink, not by a filled box. */
 .thread-row-tag {
 	max-width: 100%;
 	overflow: hidden;
-	padding: 0 8px;
-	border-radius: var(--radius-pill, 999px);
-	background: var(--accent);
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: 20px;
@@ -181,17 +173,14 @@
 }
 .thread-row[data-thread-status="working"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="queued"] .thread-row-tag[data-tag="state"] {
-	background: var(--update-surface);
-	color: var(--update-foreground);
+	color: var(--running);
 }
 .thread-row[data-thread-status="needs-you"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="waiting-limit"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="paused"] .thread-row-tag[data-tag="state"] {
-	background: var(--warning-surface);
 	color: var(--warning-foreground);
 }
 .thread-row[data-thread-status="failed"] .thread-row-tag[data-tag="state"] {
-	background: var(--error-surface);
 	color: var(--error-foreground);
 }
 .thread-row-actions {
@@ -203,6 +192,46 @@
 }
 .thread-row-actions:empty {
 	display: none;
+}
+/* A thread that finished since the person last looked. */
+.thread-row[data-unread] .thread-row-title {
+	font-weight: var(--weight-strong);
+}
+.thread-row[data-unread] .thread-row-dot {
+	background: var(--primary);
+}
+.thread-row[data-unread] .thread-row-tag[data-tag="unread"] {
+	color: var(--update-foreground);
+}
+.thread-row-check {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--muted-foreground);
+}
+.thread-row[data-resolved] .thread-row-step,
+.thread-row[data-resolved] .thread-row-tags {
+	display: none;
+}
+.thread-row[data-resolved] .thread-row-main {
+	padding-bottom: 6px;
+}
+.project-threads-resolved {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+}
+.project-threads-resolved svg {
+	width: 12px;
+	height: 12px;
+}
+.project-threads-resolved[aria-expanded="false"] svg {
+	transform: rotate(-90deg);
 }
 
 .project-context {
@@ -222,7 +251,7 @@
 	color: var(--foreground);
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: default;
 }
 .context-card:hover {
 	background: var(--accent);
@@ -244,126 +273,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }
-.context-card-sample {
-	margin-top: 4px;
-	padding-top: 6px;
-	border-top: 1px solid var(--border);
-	color: var(--muted-foreground);
-	font-family: var(--font-mono, monospace);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
-.project-context-group {
-	margin-top: 10px;
-}
-.project-context-link {
-	border: 0;
-	background: transparent;
-	color: var(--muted-foreground);
-	font: inherit;
-	cursor: pointer;
-}
-.project-context-link:hover {
-	color: var(--foreground);
-}
-.context-nofolder {
-	padding: 12px;
-	border: 1px dashed var(--border);
-	border-radius: var(--radius-lg);
-	color: var(--muted-foreground);
-}
-.context-nofolder p {
-	margin: 0;
-}
-.context-nofolder-title {
-	margin-bottom: 4px !important;
-	color: var(--foreground);
-	font-weight: var(--weight-control);
-}
-.context-folders li {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 8px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-lg);
-}
-.context-folder-icon {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	color: var(--muted-foreground);
-}
-.context-folder-text {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-width: 0;
-}
-.context-folder-name {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-weight: var(--weight-control);
-}
-.context-folder-badge {
-	padding: 0 6px;
-	border-radius: var(--radius-pill, 999px);
-	background: var(--accent);
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	font-weight: var(--weight-text);
-	line-height: 18px;
-}
-.context-folder-path {
-	overflow: hidden;
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.context-folder-needs {
-	color: var(--warning-foreground);
-	font-size: var(--text-caption);
-}
-.context-folder-actions {
-	display: flex;
-	gap: 6px;
-	margin-left: auto;
-}
-.context-give {
-	align-self: flex-start;
-}
-
-/* What an empty Overview says under its heading. */
-.overview-greeting {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	max-width: 520px;
-	margin: 12px auto 0;
-	color: var(--muted-foreground);
-	text-align: center;
-	pointer-events: auto;
-}
-.overview-greeting p {
-	margin: 0;
-}
-
-/* A narrow window gives the Overview's name the room: the folder chip keeps its icon and its tooltip. */
-@media (max-width: 1000px) {
-	.overview-header-chip {
-		flex-shrink: 0;
-		padding-inline: 6px;
-	}
-	.overview-header-chip .project-folder-chip-label {
-		display: none;
-	}
-}
-
 .project-threads-search {
 	display: flex;
 	align-items: center;

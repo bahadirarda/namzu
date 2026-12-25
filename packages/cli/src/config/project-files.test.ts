@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { AuthorizationGate, NOOP_LOGGER } from '@namzu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import { describeFolderFiles } from '../doctor/checks/folder-files.js'
 import { readFolderGrants } from '../integrations/trust/folder-grants.js'
@@ -45,6 +46,7 @@ function folder(files: Record<string, unknown>): { cwd: string; home: string } {
 	mkdirSync(home, { recursive: true })
 	for (const [name, value] of Object.entries(files))
 		writeFileSync(join(cwd, ...name.split('/')), JSON.stringify(value))
+	approveFolder({ cwd, home, env: {} })
 	return { cwd, home }
 }
 

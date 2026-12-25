@@ -15,7 +15,7 @@ test("pane focus cycles in grid order and leaves a focused Browser page", async 
 		await openProject(w);
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 820));
 		await send(w, "Prepare pane focus");
-		await expect(w.page.getByText("Ready for pane focus.")).toBeVisible();
+		await expect(w.page.getByText("Ready for pane focus.", { exact: true })).toBeVisible();
 
 		const tile = (kind) => w.page.locator(`.pane-tile[data-pane="${kind}"]`);
 		const box = w.page.getByRole("textbox", { name: "Message Namzu" });

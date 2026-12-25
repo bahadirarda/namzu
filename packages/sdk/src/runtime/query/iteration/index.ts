@@ -21,6 +21,7 @@ import { withStreamedMessageIdentity } from '../../../manager/session/streamed-m
 import { renderSkillsSection } from '../../../persona/assembler.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../../provider/capabilities.js'
 import { collectChatCompletion } from '../../../provider/collect-chat-completion.js'
+import { isProviderRequestError } from '../../../provider/errors.js'
 import { fitStrictBudget } from '../../../provider/strict-schema.js'
 import { renderToolSchema } from '../../../registry/tool/schema.js'
 import { formatCompletionNotification } from '../../../scheduler/completion-inbox.js'
@@ -107,6 +108,7 @@ import {
 	isSetAsideTool,
 	reasoningCapChars,
 } from '../turn/stall-monitor.js'
+import { ComputerContinuation } from './computer-continuation.js'
 import { effortForModel } from './effort-clamp.js'
 import { parseNativeCandidate } from './native-output.js'
 import {
@@ -120,7 +122,9 @@ import { compactionBreaker, estimateRefillTokens } from './phases/compaction-bre
 import {
 	AUTOMATIC_COMPACTION_FAILED,
 	OVERFLOW_RELIEF_LIMIT,
+	activeCompactionConfig,
 	activeContextWindow,
+	activeProviderCompactTokens,
 	clearCompactionErrorNote,
 	compactionErrorNote,
 	measureContext,
@@ -151,7 +155,7 @@ import {
 	stepContextMessage,
 	workContext,
 } from './step-shaping.js'
-import { streamProviderTurn } from './stream-turn.js'
+import { failuresAfterHostedTool, streamProviderTurn } from './stream-turn.js'
 import { streamingAdmit } from './streaming-admit.js'
 
 /** Notes a host may add before a turn ends (`TurnConfig.outcome.beforeEnd`) in one turn. */
@@ -199,6 +203,8 @@ const CLOSING_RESPONSE_GUIDANCE =
 	'Give a concise response using only what the available evidence supports. Attribute unverified statements to their source instead of presenting them as observed facts. If evidence is missing or conflicting, state what cannot be established. Do not claim unfinished work is complete. Do not request any more tool calls.'
 
 export { awaitedJobGraceMs, settleGraceMs } from './outstanding-work.js'
+
+const STOP_HOOK_FEEDBACK_LEAD = 'A hook asked for more before this turn ends:'
 
 /** One provider's model, as {@link IterationOrchestrator} remembers it. */
 function textOnlyKey(providerId: string, model: string): string {
@@ -713,6 +719,7 @@ export class IterationOrchestrator {
 		// The output cap a provider told us fits beside this prompt. One request's
 		// worth: it is cleared by a call that went through.
 		let outputCapOverride: number | undefined
+		const sequence = turnConfig.computerCommandPrefix ? new ComputerContinuation() : undefined
 
 		// A `finally` rather than a line at each exit, for the reason written
 		// beside `iterSpan.end()` below: this loop leaves by eight `break`s,
@@ -911,12 +918,19 @@ export class IterationOrchestrator {
 						yield* this.ctx.drainPending()
 					}
 
-					if (!forceFinalize) await this.deliverReminders(iterationNum)
+					// The closing request still needs what stands (the mode, the person's
+					// settings), so it asks for that alone and leaves out the nudges.
+					await this.deliverReminders(iterationNum, forceFinalize)
 
 					// Re-pin the working-memory block from ground truth at the primacy
 					// edge BEFORE compaction runs (so the refreshed slot is what
 					// compaction preserves). No-op when no provider is configured.
 					await refreshWorkingMemory(this.ctx)
+					// After the slot above, which forgets a count when it writes.
+					if (iterationNum === 1) this.applyCarriedPrompt()
+					// What the reminders were just read against, to see below whether a
+					// compaction took any of it out again.
+					const reminded = this.ctx.reminders?.restate ? [...recorder.messages] : undefined
 					// A turn that starts after the prompt cache lapsed installs a summary
 					// written earlier, when one is ready and still valid, before the old
 					// tool results are trimmed.
@@ -1002,6 +1016,13 @@ export class IterationOrchestrator {
 					// Publish context edits before entering a possibly slow provider.
 					yield* this.ctx.drainPending()
 					if (this.stopForCompactionBreaker()) break
+					// After the last compaction check of this step: a standing notice it
+					// cut goes into this request, not only the next one.
+					if (reminded) {
+						const kept = new Set(recorder.messages)
+						if (!reminded.every((message) => kept.has(message)))
+							await this.deliverReminders(iterationNum, true)
+					}
 
 					const stepAllowedTools = step.allowedTools ?? this.ctx.allowedTools
 					const deferredMcpContext = deferredMcpHints?.forNames(stepAllowedTools) ?? ''
@@ -1022,7 +1043,6 @@ export class IterationOrchestrator {
 					// presentational — the model was shown fewer tools and could
 					// still call any of them by name.
 					this.ctx.toolExecutor.setStepAllowedTools(stepAllowedTools)
-					const enforceToolInputSchema = enforcedModelInputToolNames(this.ctx.tools, llmTools)
 					stepModel = this.refusalPinnedModel ?? step.model ?? model
 
 					// The closing directive is appended LAST, after every piece of
@@ -1340,7 +1360,15 @@ export class IterationOrchestrator {
 					const forcedChoiceRefused =
 						(forcedAction && (forcedChoiceAnswer !== true || thinkingOn)) ||
 						(!forcedAction && stepChoiceForced && forcedChoiceAnswer === false)
+					await this.ctx.checkpointMgr.coverFirstRequest?.(recorder)
 					const operatorInputAtDispatch = this.latestUserMessage
+					const onRequest = this.ctx.tools.declareOnRequest?.(messages, stepAllowedTools)
+					const sent = onRequest?.messages ?? messages
+					const enforceToolInputSchema = enforcedModelInputToolNames(
+						this.ctx.tools,
+						llmTools,
+						onRequest?.tools,
+					)
 					const latestReviewUserMessage =
 						(this.ctx.reviewAnswer || this.ctx.structuredOutput?.review) && operatorInputAtDispatch
 							? structuredClone(operatorInputAtDispatch)
@@ -1368,9 +1396,10 @@ export class IterationOrchestrator {
 								: {}),
 							providerRoute: requestedRoute,
 							messages: forcedChoiceRefused
-								? [...messages, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
-								: messages,
+								? [...sent, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
+								: sent,
 							tools: llmTools.length > 0 ? llmTools : undefined,
+							...(onRequest ? { deferredTools: onRequest.tools } : {}),
 							...(enforceToolInputSchema ? { enforceToolInputSchema } : {}),
 							// The forced-final turn wins: a step that asked to force a
 							// tool cannot override the loop's own decision to stop
@@ -1428,6 +1457,8 @@ export class IterationOrchestrator {
 							: reasoningCapChars(turnConfig.reasoning, stepEffort),
 						// Not on a step that forces the final answer: no call survives it.
 						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
+						forceFinalize ? undefined : turnConfig.computerCommandPrefix,
+						sequence?.forInput(operatorInputAtDispatch, this.ctx.tools.get('computer_use')),
 					)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0
@@ -1532,11 +1563,15 @@ export class IterationOrchestrator {
 						? (() => {
 								const measured = measureContext(this.ctx)
 								const window = activeContextWindow(this.ctx)
+								const providerCompactTokens = activeProviderCompactTokens(this.ctx, window)
+								const settingsKey = activeCompactionConfig(this.ctx)?.settingsKey
 								return {
 									contextTokens: measured.tokens,
 									contextMeasuredBy: measured.source,
 									contextWindowTokens: window.tokens,
 									windowSource: window.source,
+									...(providerCompactTokens !== undefined ? { providerCompactTokens } : {}),
+									...(settingsKey !== undefined ? { settingsKey } : {}),
 								}
 							})()
 						: {}
@@ -1767,6 +1802,8 @@ export class IterationOrchestrator {
 							)
 							if (!this.stepCannotChange) this.forceActionNextStep = true
 							this.observeStall(response, [])
+							// A pause on the next request keeps what was asked.
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -1943,6 +1980,8 @@ export class IterationOrchestrator {
 									'auto-continuation',
 								),
 							)
+							// A pause on the next request resumes with the request to go on.
+							await this.ctx.checkpointMgr.create(recorder, iterationNum)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2077,6 +2116,7 @@ export class IterationOrchestrator {
 							recorder.pushMessage(
 								createRuntimeContextMessage(REASONING_ONLY_MESSAGE, 'progress-nudge'),
 							)
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							await this.ctx.emitEvent({
 								type: 'iteration_completed',
 								turnId: recorder.turnId,
@@ -2186,6 +2226,8 @@ export class IterationOrchestrator {
 								[NAMZU.TURN_ID]: recorder.turnId,
 							})
 							recorder.pushMessage(createRuntimeContextMessage(auditReminder, 'progress-nudge'))
+							// A pause on the next request resumes with the answer and what was asked.
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							continue
 						}
 						const endNote =
@@ -2194,6 +2236,7 @@ export class IterationOrchestrator {
 								: undefined
 						if (endNote !== undefined) {
 							recorder.pushMessage(createRuntimeContextMessage(endNote, 'progress-nudge'))
+							await this.ctx.checkpointMgr.mark?.(recorder)
 							continue
 						}
 						if (!forceFinalize && closingStopReason === undefined) {
@@ -2207,10 +2250,11 @@ export class IterationOrchestrator {
 							if (feedback !== undefined) {
 								recorder.pushMessage(
 									createRuntimeContextMessage(
-										`A hook asked for more before this turn ends:\n${feedback}`,
+										`${STOP_HOOK_FEEDBACK_LEAD}\n${feedback}`,
 										'hook-feedback',
 									),
 								)
+								await this.ctx.checkpointMgr.create(recorder, iterationNum)
 								continue
 							}
 						}
@@ -2226,6 +2270,11 @@ export class IterationOrchestrator {
 
 					await this.outcomeBefore(response)
 					const reviewOutcome = yield* runToolReview(this.ctx, response, iterationNum)
+					sequence?.acknowledge(
+						reviewOutcome.results,
+						this.ctx.tools.get('computer_use'),
+						operatorInputAtDispatch,
+					)
 
 					// The step record is built even for a rejected batch: a turn that
 					// spent a turn getting its tools refused still spent the tokens,
@@ -2248,9 +2297,11 @@ export class IterationOrchestrator {
 					})
 					this.reasoningOnlyRetried = false
 					this.emptyReplyRetried = false
-					this.observeStall(response, reviewOutcome.results)
+					const nudged = this.observeStall(response, reviewOutcome.results)
 					this.observeAudit(response, reviewOutcome.results)
 					await this.outcomeObserve(iterationNum, response, reviewOutcome.results)
+					// The batch's own checkpoint does not hold a nudge added after it.
+					if (nudged) await this.ctx.checkpointMgr.mark?.(recorder)
 
 					if (reviewOutcome.decision === 'stop') {
 						return
@@ -2526,7 +2577,10 @@ export class IterationOrchestrator {
 					// and never deliver it. Placed here rather than at the top of
 					// the next iteration so a message queued during THIS turn is
 					// in the history the next request is built from.
-					await this.deliverInbound()
+					// A notice delivered is gone from its inbox: the checkpoint holds it.
+					if ((await this.deliverInbound()) === 0 && unheard.length > 0) {
+						await this.ctx.checkpointMgr.create(recorder, iterationNum)
+					}
 
 					await runAdvisoryPhase(this.ctx, iterationNum, response, this.getAdvisoryTurnContext())
 
@@ -2643,6 +2697,13 @@ export class IterationOrchestrator {
 						break
 					}
 
+					// A tool the service ran itself inside this request would run again if
+					// the request were resent, compacted or not: the failure goes up
+					// instead, and repeating it is the person's decision.
+					const ranHostedTool =
+						(typeof err === 'object' && err !== null && failuresAfterHostedTool.has(err)) ||
+						(isProviderRequestError(err) && err.replayRisk === 'hosted_tool')
+
 					// The one provider failure the kernel can actually do something
 					// about. `context_length_exceeded` is correctly non-retryable —
 					// resending the identical prompt cannot help — but the kernel
@@ -2660,7 +2721,9 @@ export class IterationOrchestrator {
 					// would be too small to be useful, or a cap that is not smaller than
 					// the one already tried, is not retried: the same failure would follow.
 					const outputOverflow =
-						err instanceof AnswerReviewFailure ? undefined : readOutputOverflow(err)
+						err instanceof AnswerReviewFailure || ranHostedTool
+							? undefined
+							: readOutputOverflow(err)
 					if (outputOverflow) {
 						const room = Math.max(
 							0,
@@ -2687,6 +2750,7 @@ export class IterationOrchestrator {
 
 					if (
 						!(err instanceof AnswerReviewFailure) &&
+						!ranHostedTool &&
 						classifyProviderError(err, this.ctx.provider.id).code === 'context_length_exceeded'
 					) {
 						// The rapid-refill check comes first, before the first reactive relief
@@ -2771,6 +2835,7 @@ export class IterationOrchestrator {
 				}
 			}
 		} finally {
+			sequence?.discard()
 			settleOutstandingWork(this.ctx)
 		}
 	}
@@ -2842,8 +2907,8 @@ export class IterationOrchestrator {
 	 * the history ends in the operator's message or in a finished tool batch.
 	 * A source that throws has nothing to say; it never fails the turn.
 	 */
-	private async deliverReminders(iteration: number): Promise<void> {
-		const source = this.ctx.reminders
+	private async deliverReminders(iteration: number, restating = false): Promise<void> {
+		const source = restating ? this.ctx.reminders?.restate : this.ctx.reminders
 		if (!source) return
 		const { recorder } = this.ctx
 		let texts: readonly string[] | undefined
@@ -2890,7 +2955,61 @@ export class IterationOrchestrator {
 			this.ctx.durableInbound,
 			this.ctx.abortController.signal,
 		)
-		return queued.length + (stranded ? 1 : 0) + durable
+		const delivered = queued.length + (stranded ? 1 : 0) + durable
+		// A message delivered has left its inbox: a resume after a failed request
+		// reads it from the checkpoint, or not at all.
+		if (delivered > 0) {
+			await this.ctx.checkpointMgr.create(this.ctx.recorder, this.ctx.recorder.currentIteration)
+		}
+		return delivered
+	}
+
+	#carriedPrompt: { readonly tokens: number; readonly through: Message } | undefined
+
+	/**
+	 * The count an earlier turn's request measured, for the first compaction check of this one:
+	 * it covers the history up to `through`.
+	 */
+	carryPrompt(tokens: number, through: Message): void {
+		this.#carriedPrompt = { tokens, through }
+	}
+
+	private applyCarriedPrompt(): void {
+		const carried = this.#carriedPrompt
+		this.#carriedPrompt = undefined
+		if (!carried) return
+		const at = this.ctx.recorder.messages.lastIndexOf(carried.through)
+		if (at >= 0) this.ctx.recorder.carryPromptTokens(carried.tokens, at + 1)
+	}
+
+	/**
+	 * What had kept the turn going since its last tool call, read back from the
+	 * messages it has so far: called for a reply that goes on from another,
+	 * before anything new is added to it.
+	 */
+	restoreContinuationCounts(arrivals?: ReadonlySet<Message>): void {
+		let refusals = 0
+		let cuts = 0
+		const messages = this.ctx.recorder.messages
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i]
+			if (message?.role === 'assistant' && !message.toolCalls?.length) continue
+			if (message?.role === 'system') continue
+			// What was queued meanwhile arrives with the continuation: the counts are of before it.
+			if (message && arrivals?.has(message)) continue
+			// The project's instructions, sent again when they change, end nothing.
+			if (message?.role === 'user' && message.source?.type === 'project-instructions') continue
+			if (message?.role !== 'user' || message.source?.type !== 'runtime-context') break
+			const { kind } = message.source
+			if (kind === 'hook-feedback' && message.content.startsWith(STOP_HOOK_FEEDBACK_LEAD)) {
+				refusals++
+			} else if (kind === 'auto-continuation' && refusals === 0) {
+				cuts++
+			}
+		}
+		this.consecutiveHookRefusals = refusals
+		this.stopHookActive = refusals > 0
+		this.outputContinuations = cuts
 	}
 
 	private recordStep(input: {
@@ -3832,9 +3951,9 @@ export class IterationOrchestrator {
 	private observeStall(
 		response: ChatCompletionResponse,
 		results: readonly ToolCallOutcome[],
-	): void {
+	): boolean {
 		const monitor = this.stallMonitor
-		if (!monitor) return
+		if (!monitor) return false
 		const calls = new Map((response.message.toolCalls ?? []).map((c) => [c.id, c]))
 		let changedState = false
 		const question = asksQuestion(this.latestUserMessage?.content)
@@ -3876,12 +3995,15 @@ export class IterationOrchestrator {
 				[NAMZU.TURN_ID]: this.ctx.recorder.turnId,
 			})
 			this.ctx.recorder.pushMessage(createRuntimeContextMessage(directive.text, 'progress-nudge'))
-		} else if (directive.kind === 'force') {
+			return true
+		}
+		if (directive.kind === 'force') {
 			this.ctx.log.info('Still no change after the nudge — forcing an action step', {
 				[NAMZU.TURN_ID]: this.ctx.recorder.turnId,
 			})
 			this.forceActionNextStep = true
 		}
+		return false
 	}
 
 	/** Whether every tool offered to the step in flight only reads. */
@@ -3985,7 +4107,12 @@ export class IterationOrchestrator {
 			// tools param identical to prior iterations (cache prefix intact,
 			// no 400 on tool blocks in history) and forbid use via tool_choice.
 			const finalTools = this.ctx.tools.toLLMTools(this.ctx.allowedTools)
-			const finalEnforced = enforcedModelInputToolNames(this.ctx.tools, finalTools)
+			const finalOnRequest = this.ctx.tools.declareOnRequest?.(finalMessages, this.ctx.allowedTools)
+			const finalEnforced = enforcedModelInputToolNames(
+				this.ctx.tools,
+				finalTools,
+				finalOnRequest?.tools,
+			)
 			const requestedMember = this.ctx.servingMember?.() ?? {
 				index: 0,
 				providerId: this.ctx.provider.id,
@@ -3998,8 +4125,9 @@ export class IterationOrchestrator {
 			const finalParams = {
 				model,
 				providerRoute: requestedRoute,
-				messages: finalMessages,
+				messages: finalOnRequest?.messages ?? finalMessages,
 				tools: finalTools.length > 0 ? finalTools : undefined,
+				...(finalOnRequest ? { deferredTools: finalOnRequest.tools } : {}),
 				...(finalEnforced ? { enforceToolInputSchema: finalEnforced } : {}),
 				toolChoice: finalTools.length > 0 ? 'none' : undefined,
 				temperature: this.ctx.turnConfig.temperature,
@@ -4173,12 +4301,24 @@ function round6(n: number): number {
 function enforcedModelInputToolNames(
 	registry: ToolManager,
 	tools: readonly LLMToolSchema[],
+	deferred: readonly LLMToolSchema[] = [],
 ): readonly string[] | undefined {
+	// What the model can call now takes the budget first; a tool not loaded yet
+	// takes only what is left, so it never costs a loaded one its strictness on a
+	// wire that does not send it. The loaded on-request tools keep the order they
+	// are declared in: while everything fits, a load changes nothing.
+	const onRequest = new Set(deferred.map((tool) => tool.function.name))
+	const loaded = new Set(tools.map((tool) => tool.function.name))
+	const ranked = [
+		...tools.filter((tool) => !onRequest.has(tool.function.name)),
+		...deferred.filter((tool) => loaded.has(tool.function.name)),
+		...deferred.filter((tool) => !loaded.has(tool.function.name)),
+	]
 	// The strict tools of one request share a size budget on the wire; the set
 	// that does not fit is trimmed here rather than rejected there ("Schema is
 	// too complex" fails the whole turn, not the one tool).
 	const names = fitStrictBudget(
-		tools
+		ranked
 			.filter((tool) => registry.get(tool.function.name)?.enforceModelInput === true)
 			.map((tool) => ({ name: tool.function.name, schema: tool.function.parameters })),
 	)

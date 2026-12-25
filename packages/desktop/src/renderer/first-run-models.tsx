@@ -222,6 +222,8 @@ function ConnectCell({
 					disabled={false}
 					connected={false}
 					autoStart
+					// Microsoft's sign-in runs in a window of Namzu's own: there is no code to paste.
+					windowed={row.id === 'm365copilot'}
 				/>
 			)}
 			{mode === 'key' && (

@@ -62,7 +62,7 @@ import {
 } from './commands/manifest.js'
 import { registerCommandOrLazy } from './commands/registry.js'
 import type { CommandContext } from './commands/types.js'
-import { bindCommandConfigOptions } from './config/command-config-options.js'
+import { bindCommandConfigOptions, commandConfigOptions } from './config/command-config-options.js'
 import type { ConfigDebugSnapshot } from './config/debug.js'
 import { type ConfigFilePolicy, configFilePolicy } from './config/file-policy.js'
 import { hookSwitch } from './config/hook-layers.js'
@@ -78,6 +78,7 @@ import {
 } from './config/trusted-project-context.js'
 import { debugRequested } from './debug-requested.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_INTERNAL_ERROR } from './exit-codes.js'
+import { expectFirstFrame, firstFrameDrawn } from './first-frame.js'
 import type { PullRequestFilter } from './integrations/github/pull-request.js'
 import type { ZenCatalogueRefresh } from './integrations/providers/zen-catalogue.js'
 import { coordinatorOn } from './integrations/threads/overview.js'
@@ -323,13 +324,14 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 	// handle is all the startup path holds, and the `finally` below cancels it
 	// when the command returns, so a launch never waits on it at either end.
 	let catalogueRefresh: ZenCatalogueRefresh | undefined
-	const beginCatalogueRefresh = (config: NamzuCliConfig): void => {
+	const beginCatalogueRefresh = (config: NamzuCliConfig, fetchAfter?: Promise<void>): void => {
 		if (catalogueRefresh !== undefined || config.modelCatalogueRefresh === false) return
 		try {
 			catalogueRefresh = runtime().startZenCatalogueRefresh({
 				home: runtime().resolveNamzuHome(),
 				// The function, not its current value: see the option's comment.
 				log: runtime().cliLogger,
+				...(fetchAfter ? { fetchAfter } : {}),
 			})
 		} catch (error) {
 			// An unusable NAMZU_HOME is the command's problem to report, not this
@@ -369,7 +371,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		.description('Operator CLI for the Namzu agent platform')
 		.argument(
 			'[prompt]',
-			'First message of the interactive session, sent as a plain prompt (never a slash command). With -p it is answered without opening the session.',
+			'First message of the interactive session, sent as a plain prompt (never a slash command). Piped input goes with it, as pasted text. With -p it is answered without opening the session.',
 		)
 		.version(CLI_VERSION, '-V, --version', 'Print version and exit')
 		.addOption(
@@ -982,6 +984,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 
 	/** The text of `namzu "<text>"`: the first message of the interactive launch. */
 	let launchPrompt: string | undefined
+	/** What was piped into the interactive launch; it goes with the first message. */
+	let pipedInput: string | undefined
+	/** The pipe said nothing in time: a message about it waits for the person. */
+	let pipedLate = false
 	/**
 	 * `--worktree [name]`: make or reuse the managed worktree, start the session with it as the
 	 * working folder (as `namzu worktree resume` does) and say where it stayed. Only a terminal
@@ -991,6 +997,19 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		initialConversationId?: string,
 		pickConversation = false,
 	): Promise<void> => {
+		// `git diff | namzu`: the pipe is read and the terminal takes its place before
+		// anything asks whether there is one.
+		if (process.stdout.isTTY && !process.stdin.isTTY) {
+			const { takePipedInput } = await import('./tui/console-input.js')
+			const piped = await takePipedInput()
+			if ('error' in piped) {
+				getBootstrapContext().formatter.error({ message: piped.error })
+				setExitCode(EX_USAGE)
+				return
+			}
+			pipedInput = piped.text
+			pipedLate = piped.late === true
+		}
 		const requested = program.opts<{ worktree?: string | boolean }>().worktree
 		if (requested === undefined || !process.stdout.isTTY) {
 			await launchInteractiveTuiHere(initialConversationId, pickConversation)
@@ -1263,6 +1282,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					? { permissionMode: launchPlan.mode }
 					: {}),
 				...(launchPrompt?.trim() ? { message: launchPrompt } : {}),
+				...(pipedInput?.trim() ? { piped: pipedInput } : {}),
+				...(pipedLate ? { pipedLate: true } : {}),
 				...(launchOpts.name?.trim() ? { name: launchOpts.name.trim() } : {}),
 				...(launchOpts.fallbackModel?.length ? { fallbackModels: launchOpts.fallbackModel } : {}),
 			}
@@ -1270,7 +1291,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			// nothing at all, so a `permissions` table in a config file did nothing
 			// in the mode most people actually use.
 			const commandCtx = getBootstrapContext()
-			beginCatalogueRefresh(commandCtx.config)
+			// The saved list is read now; the network is asked once the screen is drawn.
+			expectFirstFrame()
+			beginCatalogueRefresh(commandCtx.config, firstFrameDrawn())
 			// The tool server files are read before the screen opens, so a missing or
 			// broken one is refused here and not reported inside it.
 			const mcpCheck = runtime().launchMcpServers(
@@ -1297,6 +1320,14 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					resolvedCtx.config.plugins?.disableLaunchSources === true,
 				)
 				if ('error' in launchMcp) throw new Error(launchMcp.error)
+				// The files named on this command line alone, without the configured servers under them.
+				const launchOnly = runtime().launchMcpServers(
+					undefined,
+					launchOpts.mcpConfig ?? [],
+					launchOpts.strictMcpConfig === true,
+					resolvedCtx.config.plugins?.disableLaunchSources === true,
+				)
+				if ('error' in launchOnly) throw new Error(launchOnly.error)
 				runtime().warnLegacyMcpPermissionNames(resolvedCtx.config.permissions)
 				runtime().warnBroadAllowRules(cwd, runtime().cliLogger())
 				const permissions = runtime().compilePermissionLayers(
@@ -1376,6 +1407,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					...(conversationId ? { initialConversationId: conversationId } : {}),
 					...(openResumePicker ? { openResumePicker } : {}),
 					...(launchMcp.servers ? { mcpServers: launchMcp.servers } : {}),
+					...(launchOnly.servers ? { launchMcpServers: launchOnly.servers } : {}),
 					...(launchOpts.strictMcpConfig ? { strictMcpConfig: true } : {}),
 					...(resolvedCtx.config.disableMcpSkills === true ? { disableMcpSkills: true } : {}),
 					...(resolvedCtx.config.plugins ? { plugins: resolvedCtx.config.plugins } : {}),
@@ -1470,6 +1502,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						'ask',
 					readForegroundPolicy: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.foreground ?? 'ask',
+					readDeniedComputerApps: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.deniedApps ?? [],
 					readComputerScreenSignal: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.screenSignal !==
 						false,
@@ -1480,6 +1514,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.trail ?? 'text',
 					readComputerModel: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.model,
+					readComputerFastModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.fastModel,
+					readComputerReasoningModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.reasoningModel,
 					readSuggestFastModel: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.suggestFastModel !==
 						false,
@@ -1508,6 +1546,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					...(resolvedCtx.config.network ? { network: resolvedCtx.config.network } : {}),
 					runNetwork: true,
 					...(resolvedCtx.config.updates ? { updates: resolvedCtx.config.updates } : {}),
+					configOptions: commandConfigOptions(resolvedCtx),
 				}
 			}
 			// On WSL the paired Windows home is looked up while the rest of the start loads, so
@@ -1516,8 +1555,11 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				.then((mod) => mod.primeWindowsHome())
 				.catch(() => undefined)
 			const tuiCtx = buildTuiContext(commandCtx, process.cwd())
-			bindTrustedProjectContext(tuiCtx, (cwd) =>
-				buildTuiContext(resolveTrustedProjectContext(commandCtx, cwd), cwd),
+			bindTrustedProjectContext(
+				tuiCtx,
+				(cwd) => buildTuiContext(resolveTrustedProjectContext(commandCtx, cwd), cwd),
+				// After the person approved something of the folder's, the files are read again.
+				(cwd) => buildTuiContext(refreshTrustedProjectContext(commandCtx, cwd), cwd),
 			)
 			const { launchTui } = await startupTime(
 				'cli_setup.tui_import',

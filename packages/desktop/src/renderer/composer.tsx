@@ -4,32 +4,40 @@ import {
 	type RefObject,
 	useCallback,
 	useEffect,
+	useId,
 	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from 'react'
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { commandHint } from '../shared/commands.js'
 import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
 	ComposerModelSettings,
+	DesktopCommand,
 	DesktopSendOptions,
 	HarnessView,
+	ModelCatalogueView,
 	PermissionResponse,
 	PermissionView,
 	ProjectView,
 	ProviderView,
 } from '../shared/protocol.js'
-import type { ProjectPrView } from '../shared/protocol.js'
+import type { ProjectBranchView } from '../shared/protocol.js'
 import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
-import { caretPoint, copyBoxText } from './composer-caret.js'
+import { useBoxFocus } from './composer-box-focus.js'
+import type { BranchControl } from './composer-branch-menu.js'
+import { caretAfterWords, caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
 	type HistoryWalk,
@@ -40,17 +48,21 @@ import {
 } from './composer-history.js'
 import {
 	DRAFT_LIMIT,
+	PASTE_FILED_NOTICE,
+	PASTE_HELD_BACK_NOTICE,
 	UNSUPPORTED_ATTACHMENTS_HINT,
+	composerBoxDescription,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
+	pasteAsFile,
 	pasteOverflow,
 	pasteOverflowNotice,
 	stopTooltip,
 } from './composer-input.js'
 import { decideComposerKey, isComposing } from './composer-keys.js'
 import { placeListMenu } from './composer-list-menu.js'
-import { type MentionIndex, mentionList } from './composer-mention-list.js'
+import { type MentionIndex, mentionList, mentionPaths } from './composer-mention-list.js'
 import { ComposerMentionMenu, MENTION_MENU_ID } from './composer-mention-menu.js'
 import {
 	activeMention,
@@ -72,7 +84,9 @@ import {
 	type ComposerPluginInventory,
 	ComposerPlugins,
 } from './composer-plugins.js'
+import type { PrPanelControl } from './composer-pr-panel.js'
 import { ComposerProjectPicker } from './composer-project-picker.js'
+import { ComposerPullRequest } from './composer-pull-request.js'
 import { ComposerQuestion } from './composer-question.js'
 import { ComposerScheduleReview } from './composer-schedule-review.js'
 import {
@@ -83,27 +97,35 @@ import {
 import { ComposerSkillSave } from './composer-skill-save.js'
 import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
+import { useTwoPartDock } from './composer-two-part.js'
+import { listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
-import { HomeHeadingName } from './home-heading-name.js'
+import { HomeBelow, HomeHeading, useHomeTravel } from './home-screen.js'
 import {
+	ArrowUpIcon,
 	FileDiffIcon,
 	ListPlusIcon,
 	ListTodoIcon,
 	LoaderCircleIcon,
 	PaperclipIcon,
 	PlusIcon,
-	ReturnArrowIcon,
 	SearchIcon,
 	TerminalIcon,
 } from './icons.js'
 import {
 	type LineReference,
+	QUOTE_LIMIT,
+	QUOTE_SHORTENED,
 	formatReferenceDraft,
+	inProjectPath,
+	liveReference,
+	prReference,
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
+	relativeToProject,
 } from './line-reference.js'
 import { effortLabel } from './model-choice.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
@@ -111,14 +133,22 @@ import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
-import { type SlashHandlers, type SlashRow, slashRows, slashRowsHeldBack } from './slash-actions.js'
+import { afterQuietPeriod } from './project-stage.js'
+import {
+	type OwnSlashRow,
+	type SlashHandlers,
+	type SlashRow,
+	ownRows,
+	slashRows,
+	slashRowsHeldBack,
+} from './slash-actions.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
-import { windowDrop } from './window-drop.js'
+import { refuseDrops, waitingDropsFor, windowDrop } from './window-drop.js'
 import './composer.css'
-import type { ThreadUsage } from '../shared/projection.js'
+import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
 import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
@@ -135,18 +165,34 @@ const PROVIDER_EMPTY_HELP =
 	'Namzu needs a model to reply. Sign in, or add a key, and it can answer. If you already use Claude Code or Codex here, Namzu will use that sign-in.'
 
 /** The review state in plain words, for the pull request chip's tooltip and name. */
-const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
-	approved: 'approved',
-	changes: 'changes requested',
-	pending: 'waiting for review',
-	merged: 'merged',
-	draft: 'draft',
-}
-
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
+const NO_COMMANDS: readonly DesktopCommand[] = []
+
+const TOUCH_POINTER = '(pointer: coarse)'
+
+/** Whether the main pointer is a finger, which has no Esc key to stop a reply with. */
+function useTouchPointer(): boolean {
+	return useSyncExternalStore(
+		(changed) => {
+			const query = window.matchMedia?.(TOUCH_POINTER)
+			query?.addEventListener('change', changed)
+			return () => query?.removeEventListener('change', changed)
+		},
+		() => window.matchMedia?.(TOUCH_POINTER).matches === true,
+		() => false,
+	)
+}
 
 /** Whether this run has already told the person how to take a suggestion. */
 let suggestionHintGiven = false
+
+/** Names what the "/" list left out; sending one of them says why. */
+function commandProblems(commands: readonly DesktopCommand[]): string {
+	const names = commands.filter((command) => command.problem).map((command) => `/${command.name}`)
+	const named = names.slice(0, 3).join(', ')
+	const more = names.length > 3 ? ` and ${names.length - 3} more` : ''
+	return `Could not load ${named}${more}. Send one to see why.`
+}
 
 export function Composer({
 	draftDisabled = false,
@@ -155,6 +201,7 @@ export function Composer({
 	variant = 'default',
 	draft: storedDraft,
 	onDraftChange: saveDraft,
+	commandTyped = false,
 	suggestion,
 	onOpenReference,
 	onMaterialPaste,
@@ -166,6 +213,7 @@ export function Composer({
 	providersLoading = false,
 	onOpenModelSettings,
 	catalogueReady,
+	loadCatalogue,
 	modelPending = false,
 	startingEngine,
 	startFailed,
@@ -190,7 +238,9 @@ export function Composer({
 	onSend,
 	onQueue,
 	onStop,
+	stoppable = false,
 	projectName,
+	noProject,
 	starters = DEFAULT_STARTERS,
 	startersAfterGreeting = false,
 	projectId,
@@ -207,6 +257,7 @@ export function Composer({
 	reviewModes,
 	notice,
 	topSlot,
+	noticeSlot,
 	permissionEngine,
 	permissionScope,
 	onLeaveProject,
@@ -214,13 +265,17 @@ export function Composer({
 	onCreateProject,
 	emptyHeading = DEFAULT_HOME_HEADING,
 	emptyHeadingParts,
-	homeAside,
+	starterText = starterDraft,
+	opening = false,
+	noFolderProjects = false,
 	empty,
 	permissions,
 	palNames,
 	palRunning,
 	onApproval,
 	onOpenScript,
+	threadsToo,
+	onOpenThread,
 	onAnswerQuestion,
 	handoff,
 	onShowHandoffTab,
@@ -234,6 +289,7 @@ export function Composer({
 	settings,
 	capabilities,
 	onSettingsChange,
+	onPermissionModePicked,
 	plugins,
 	pluginsLoading,
 	onOpenPlugins,
@@ -242,7 +298,11 @@ export function Composer({
 	speechStatus,
 	surface,
 	slashHandlers,
+	userCommands = NO_COMMANDS,
+	onAttachCopy,
+	onCommandsWanted,
 	loadProjectFiles,
+	filesId,
 	toolServers,
 	modelMenuRequest = 0,
 }: {
@@ -250,8 +310,18 @@ export function Composer({
 	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
-	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
-	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
+	/** The person's own commands and skills, listed after the window's rows; picking one writes it. */
+	userCommands?: readonly DesktopCommand[]
+	/** The "/" menu opened: the list of the person's commands is read again. */
+	onCommandsWanted?: () => void
+	/** Attaches a copy of a file the draft names by path, in place of the name. */
+	onAttachCopy?: (path: string) => void
+	/** Reads a folder's file list for the "@" list; absent where files cannot be named. */
+	loadProjectFiles?: (
+		filesId: string,
+	) => Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
+	/** What the "@" list reads when that is not the project: a conversation's own folder. */
+	filesId?: string
 	/** The plus menu's tool server list; absent where the project has none to show. */
 	toolServers?: AddMenuToolServers
 	speechControl?: ReactNode
@@ -264,7 +334,10 @@ export function Composer({
 	inputRef: RefObject<HTMLTextAreaElement | null>
 	variant?: 'default' | 'pal'
 	draft: string
-	onDraftChange: (draft: string) => void
+	/** `deliberate` says the person typed the change or picked it from the "/" list. */
+	onDraftChange: (draft: string, edit?: DraftEdit) => void
+	/** The draft's "/name" is one the person wrote, so sending may run it. */
+	commandTyped?: boolean
 	/** A next message Namzu suggested after its last reply; shown dimmed in the empty box. */
 	suggestion?: string
 	onOpenReference?: (reference: LineReference) => void
@@ -285,6 +358,8 @@ export function Composer({
 	 * while those still load. Defaults to `modelSelectionReady`.
 	 */
 	catalogueReady?: boolean
+	/** Reads a model list without the project's engine, for a box that has none. */
+	loadCatalogue?: ((provider: string) => Promise<ModelCatalogueView>) | undefined
 	/** The model choice is still resolving, so the trigger draws no prompt and no raw id. */
 	modelPending?: boolean
 	startingEngine?: HarnessView['selected']
@@ -317,17 +392,25 @@ export function Composer({
 	limits?: UsageLimitsControl
 	/** Lets the ring open the context panel; absent when the engine cannot say where the window goes. */
 	contextPanel?: ContextPanelSource
-	/** The branch's pull request; absent when there is none to show. */
-	pullRequest?: { pr: ProjectPrView; onOpen: () => void }
+	/** The project's branch and its pull request; absent when there is neither to show. */
+	pullRequest?: ProjectBranchView & {
+		onOpen: () => void
+		branches?: BranchControl
+		review?: PrPanelControl
+	}
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
+	/** A message is on its way: Stop is offered before its reply starts. */
+	stoppable?: boolean
 	projectName: string
+	/** The conversation belongs to no project: its name is not one to show as a project's. */
+	noProject?: boolean | undefined
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
 	/**
-	 * The conversation holds only Namzu's own opening message (an Overview that has greeted and not been
-	 * answered yet): the starters stay as a strip above the box, and a click fills the box, never sends.
+	 * A project chat that holds only the welcome (or an older greeting) and nothing of the person's
+	 * yet: the starters stay as a strip above the box, and a click fills the box, never sends.
 	 */
 	startersAfterGreeting?: boolean
 	projectId: string
@@ -354,8 +437,12 @@ export function Composer({
 	emptyHeading?: string
 	/** The heading in parts, when it names a project: the name is drawn in the display face. */
 	emptyHeadingParts?: { before: string; name: string; after: string }
-	/** Under the heading of an empty conversation: a project's folder chip and, with none, its card. */
-	homeAside?: ReactNode
+	/** What an idea of the new conversation puts in the box. */
+	starterText?: (label: string) => string
+	/** The project of this new conversation is still connecting; the model's place says so. */
+	opening?: boolean
+	/** No folder project exists yet: the project chip only adds one. */
+	noFolderProjects?: boolean
 	empty: boolean
 	permissions: PermissionView[]
 	/** Pal names by ID, for an approval that names a Pal only by ID. */
@@ -364,6 +451,10 @@ export function Composer({
 	onApproval: (permission: PermissionView, response: PermissionResponse) => unknown
 	/** Opens the script a command's approval card names; absent where the shell cannot show a file. */
 	onOpenScript?: (script: { name: string; path: string }) => void
+	/** A project chat with threads: its standing yes covers them. */
+	threadsToo?: boolean
+	/** Opens the thread a card asks for. */
+	onOpenThread?: (sessionId: string, name: string) => void
 	/** Answers a question the agent put to the person; absent in a shell that cannot carry one. */
 	onAnswerQuestion?:
 		| ((permission: PermissionView, response: QuestionResponse) => unknown)
@@ -376,6 +467,8 @@ export function Composer({
 	onStopHandoff?: (() => unknown) | undefined
 	/** A card above the box that is not an approval: a finished screen recording waiting for Send. */
 	topSlot?: ReactNode
+	/** A note above the box that stays mounted, out of sight, while an approval stands there. */
+	noticeSlot?: ReactNode
 	attachments: AttachmentView[]
 	draftDisabled?: boolean
 	attachmentsBusy: boolean
@@ -385,6 +478,8 @@ export function Composer({
 	settings: DesktopSendOptions
 	capabilities: ComposerModelSettings | null
 	onSettingsChange: (settings: DesktopSendOptions) => void
+	/** The person chose a mode in the picker itself, which is remembered for the project. */
+	onPermissionModePicked?: (mode: ComposerPermissionMode) => void
 	plugins?: ComposerPluginInventory
 	pluginsLoading: boolean
 	onOpenPlugins: () => void
@@ -422,39 +517,47 @@ export function Composer({
 				if (!importDisabledRef.current) return addFilesRef.current(files)
 				waitingDrops.current = {
 					sessionId,
-					files: [
-						...(waitingDrops.current.sessionId === sessionId ? waitingDrops.current.files : []),
-						...files,
-					],
+					files: [...waitingDropsFor(waitingDrops.current, sessionId), ...files],
 				}
 				// A conversation that never becomes ready says so instead of holding the files for ever.
 				clearTimeout(waitingTimer.current)
 				waitingTimer.current = setTimeout(() => {
 					if (!waitingDrops.current.files.length) return
 					waitingDrops.current = { sessionId, files: [] }
-					windowDrop.say(
-						'The files weren’t added: this conversation isn’t ready for them. Try again.',
-					)
+					refuseDrops()
 				}, 10_000)
 			},
 		})
 	}, [compact, dropBlocked, inputRef, sessionId])
-	useEffect(() => () => clearTimeout(waitingTimer.current), [])
+	useEffect(
+		() => () => {
+			clearTimeout(waitingTimer.current)
+			if (waitingDrops.current.files.length) refuseDrops()
+		},
+		[],
+	)
 	useEffect(() => {
 		if (importDisabled) return
 		clearTimeout(waitingTimer.current)
-		const waiting = waitingDrops.current
+		const files = waitingDropsFor(waitingDrops.current, sessionId)
 		waitingDrops.current = { sessionId, files: [] }
-		if (waiting.sessionId === sessionId && waiting.files.length) addFilesRef.current(waiting.files)
+		if (files.length) addFilesRef.current(files)
 	}, [importDisabled, sessionId])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
-	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
+	const onDraftChange = (text: string, edit?: DraftEdit) =>
+		saveDraft(formatReferenceDraft(text, references), edit)
+	const draftEdits = useDraftEdits()
+	const cliMode = !compact && surface?.value === 'cli'
+	// A terminal takes only words of the person's own: with a file or another's words in the box the
+	// button sends here, and says so.
+	const terminalSend =
+		cliMode && attachments.length === 0 && !references.some((reference) => reference.pr)
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
-	// Something to send: text or an attachment. Only then does the box show its send control.
+	// Something to send: text or an attachment. Until then the send button stands disabled.
 	const hasContent = hasPrompt || attachments.length > 0
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
@@ -472,6 +575,14 @@ export function Composer({
 	}, [draft, inputRef])
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
 	const [caret, setCaret] = useState(0)
+	useLayoutEffect(() => {
+		if (inputRef.current) caretAfterWords(inputRef.current)
+	}, [inputRef])
+	// Words the app puts in the box move its caret without a select event, so it is read from the box.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is what moves the caret.
+	useLayoutEffect(() => {
+		if (inputRef.current) setCaret(inputRef.current.selectionStart)
+	}, [draft, inputRef])
 	const [focused, setFocused] = useState(false)
 	useEffect(() => {
 		setFocused(document.activeElement === inputRef.current)
@@ -480,18 +591,11 @@ export function Composer({
 	const [dismissed, setDismissed] = useState<string | null>(null)
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
-	const seenMenuRequest = useRef(modelMenuRequest)
-	useEffect(() => {
-		if (seenMenuRequest.current === modelMenuRequest) return
-		seenMenuRequest.current = modelMenuRequest
-		setModelRequest((count) => count + 1)
-	}, [modelMenuRequest])
 	const [permissionRequest, setPermissionRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)
 	const stackRef = useRef<HTMLDivElement>(null)
 	const mirrorRef = useRef<HTMLDivElement>(null)
-	const cliMode = !compact && surface?.value === 'cli'
 	const commandsEnabled = !compact && !cliMode && !draftDisabled
 	// Only a computer with nothing connected shows the card.
 	const noProvider = !providersLoading && usableProviders(providers).length === 0 && !cliMode
@@ -507,6 +611,10 @@ export function Composer({
 	// a Pal keeps its own settings.
 	const hypermodeOffered =
 		!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+	// `/context` opens the popover of the mark beside the model, where there is a breakdown to ask for.
+	// With nothing counted yet there is no mark until it asks, so it is never sent as a message.
+	const [contextRequest, setContextRequest] = useState(0)
+	const contextOffered = Boolean(!compact && contextPanel && limits)
 	// The commands this box can run: the window's own (from the caller) and the ones it owns itself.
 	const handlers = useMemo<SlashHandlers>(() => {
 		if (!commandsEnabled) return {}
@@ -593,6 +701,7 @@ export function Composer({
 				return argument.trim() || undefined
 			}
 		if (settingsReady) own.permissions = () => setPermissionRequest((count) => count + 1)
+		if (contextOffered) own.context = () => setContextRequest((count) => count + 1)
 		return own
 	}, [
 		commandsEnabled,
@@ -613,14 +722,24 @@ export function Composer({
 		reviewModes,
 		permissionEngine,
 		harnessView?.selected,
+		contextOffered,
 	])
 	const rows = useMemo(
 		() => slashRows(handlers, { newConversation: centered }),
 		[handlers, centered],
 	)
 	const moreLater = slashRowsHeldBack(handlers, centered)
+	const listed = useMemo<readonly (SlashRow | OwnSlashRow)[]>(
+		() => [...rows, ...ownRows(userCommands, rows)],
+		[rows, userCommands],
+	)
 	const query = commandsEnabled && focused ? slashQuery(draft, caret) : null
-	const matches = useMemo(() => (query === null ? [] : filterSlash(rows, query)), [rows, query])
+	const matches = useMemo(() => (query === null ? [] : filterSlash(listed, query)), [listed, query])
+	const slashAsked = query !== null
+	// biome-ignore lint/correctness/useExhaustiveDependencies: read once each time the menu is asked for, not on every render.
+	useEffect(() => {
+		if (slashAsked) onCommandsWanted?.()
+	}, [slashAsked])
 	const slashKey = `s:${query}`
 	const slashOpen = query !== null && matches.length > 0 && dismissed !== slashKey
 	const slashIndex = Math.min(highlight.key === slashKey ? highlight.index : 0, matches.length - 1)
@@ -629,34 +748,65 @@ export function Composer({
 			? activeMention(draft, caret)
 			: null
 	const mentionKey = mention ? `m:${mention.start}:${mention.query}` : ''
-	// The file list is read the first time "@" is typed, then kept for this project.
-	const [files, setFiles] = useState<{ projectId: string; value: MentionIndex } | null>(null)
-	const wantFiles = mention !== null && files?.projectId !== projectId
-	// The project whose list was asked for last; an answer for another project is dropped.
-	const askedFiles = useRef<string | null>(null)
+	// The list is read each time an "@" is started, so what was made since the last one is found and
+	// a read that failed is tried again. The list already held stays on screen meanwhile.
+	const mentionOf = filesId ?? projectId
+	const [files, setFiles] = useState<{
+		of: string
+		/** The folder the list was read from, as the host names it. */
+		root?: string
+		age: number
+		value: MentionIndex
+	} | null>(null)
+	// Which "@" is being written: moving on to another one reads again.
+	const mentionStart = mention?.start
+	// Only the answer to the latest read counts.
+	const fileReads = useRef(0)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the reader is a new function each render; an "@" starting is what reads.
 	useEffect(() => {
-		if (!wantFiles || !loadProjectFiles) return
-		askedFiles.current = projectId
-		setFiles({ projectId, value: { state: 'loading' } })
-		loadProjectFiles(projectId).then(
+		if (mentionStart === undefined || !loadProjectFiles) return
+		const read = ++fileReads.current
+		const age = listingAge()
+		const mine = (current: typeof files) => current?.of === mentionOf && current.age === age
+		const held = (current: typeof files) =>
+			mine(current) && current?.value.state === 'ready' ? current : null
+		setFiles((current) => held(current) ?? { of: mentionOf, age, value: { state: 'loading' } })
+		loadProjectFiles(mentionOf).then(
 			(found) => {
-				if (askedFiles.current !== projectId) return
-				setFiles({
-					projectId,
-					value: { state: 'ready', index: prepareIndex(found.paths), truncated: found.truncated },
+				setFiles((current) => {
+					// An older read only fills a list that has nothing yet; the newer one still replaces it.
+					if (fileReads.current !== read && !(mine(current) && current?.value.state === 'loading'))
+						return current
+					const paths = mentionPaths(found.paths, found.folders)
+					const before = held(current)?.value
+					// Preparing a large list again costs a pause, so an unchanged one is kept.
+					if (
+						before?.state === 'ready' &&
+						before.truncated === found.truncated &&
+						before.index.paths.length === paths.length &&
+						before.index.paths.every((path, at) => path === paths[at])
+					)
+						return current
+					return {
+						of: mentionOf,
+						age,
+						root: found.root,
+						value: { state: 'ready', index: prepareIndex(paths), truncated: found.truncated },
+					}
 				})
 			},
 			() => {
-				if (askedFiles.current === projectId) setFiles({ projectId, value: { state: 'failed' } })
+				if (fileReads.current !== read) return
+				setFiles((current) => held(current) ?? { of: mentionOf, age, value: { state: 'failed' } })
 			},
 		)
-	}, [wantFiles, loadProjectFiles, projectId])
+	}, [mentionStart, mentionOf])
 	const mentionView = useMemo(
 		() =>
-			mention && files?.projectId === projectId
+			mention && files?.of === mentionOf
 				? mentionList(files.value, mention.query)
 				: ({ kind: 'closed' } as const),
-		[mention, files, projectId],
+		[mention, files, mentionOf],
 	)
 	const shownMention =
 		mention !== null && mentionView.kind !== 'closed' && dismissed !== mentionKey
@@ -702,8 +852,13 @@ export function Composer({
 		suggestionHintGiven = true
 		setHintFor(suggestionShown)
 	}, [suggestionShown])
+	// "/compact" and the person's own commands run only from a "/name" they wrote; one that would be
+	// sent as text is not marked as a command.
+	const onlyText = (name: string | undefined) =>
+		!commandTyped && (name === 'compact' || listed.some((row) => 'own' in row && row.name === name))
+	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
-		(commandsEnabled ? mirrorParts(rows, draft, slashOpen) : null) ??
+		(marked && !onlyText(marked.command.slice(1)) ? marked : null) ??
 		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
 		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
@@ -717,6 +872,16 @@ export function Composer({
 	useLayoutEffect(() => {
 		hostRef.current = inputRef.current?.closest<HTMLElement>('[data-slot="composer-host"]') ?? null
 	})
+	useBoxFocus(hostRef, inputRef, !compact)
+	// The first screen's box has the words above and the controls under them; the docked one takes
+	// that shape once it holds more than words that fit beside the controls.
+	const dockedTwoParts = useTwoPartDock(
+		inputRef,
+		!compact && !centered,
+		draft,
+		attachments.length > 0 || (references.length > 0 && Boolean(onOpenReference)),
+	)
+	const twoParts = !compact && (centered || dockedTwoParts)
 	// The layer behind the box takes the box's type, padding and size, and follows its scroll. It is
 	// laid out again whenever the box's own width changes (a side pane opening, a window resized), not
 	// only when the text does, so a long suggestion never runs past the composer.
@@ -761,9 +926,11 @@ export function Composer({
 		if (!box || !host) return placeListMenu({ left: 8, bottomEdge: 0, width: 240 })
 		const textLeft =
 			box.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(box).paddingLeft || '0')
+		const edges = host.getBoundingClientRect()
 		return placeListMenu({
 			left: textLeft - 16,
-			bottomEdge: host.getBoundingClientRect().top,
+			bottomEdge: edges.top,
+			...(centered ? { topEdge: edges.bottom } : {}),
 			width: 240,
 		})
 	}
@@ -772,28 +939,37 @@ export function Composer({
 		const box = inputRef.current
 		if (!box || !mention) return placeListMenu({ left: 8, bottomEdge: 0, width: 420 })
 		const point = caretPoint(box, mention.start)
-		return placeListMenu({ left: point.x, bottomEdge: point.lineTop, width: 420 })
+		return placeListMenu({
+			left: point.x,
+			bottomEdge: point.lineTop,
+			...(centered && hostRef.current
+				? { topEdge: hostRef.current.getBoundingClientRect().bottom }
+				: {}),
+			width: 420,
+		})
 	}
 	const runRow = (row: SlashRow, argument: string) => {
 		const back = row.run(argument)
 		if (typeof back === 'string') {
 			caretAfterRecall.current = back.length
-			onDraftChange(back)
+			// The line the person just ran goes back, still theirs.
+			onDraftChange(back, 'picked')
 			setCaret(back.length)
 		}
 	}
-	const pickRow = (row: SlashRow) => {
-		const pick = pickSlash(row)
+	const pickRow = (row: SlashRow | OwnSlashRow) => {
+		// The person's own command never runs from the list: sending the written line does.
+		const pick = 'own' in row ? { text: `/${row.name} `, run: false } : pickSlash(row)
 		setWalk(null)
 		setDismissed(null)
-		if (pick.run) {
+		if (pick.run && !('own' in row)) {
 			onDraftChange('')
 			setCaret(0)
 			runRow(row, '')
 			return
 		}
 		caretAfterRecall.current = pick.text.length
-		onDraftChange(pick.text)
+		onDraftChange(pick.text, 'picked')
 		setCaret(pick.text.length)
 	}
 	const pickFile = (path: string) => {
@@ -803,8 +979,43 @@ export function Composer({
 		setPickedMentions((list) => (list.includes(token) ? list : [...list, token]))
 		caretAfterRecall.current = next.caret
 		setWalk(null)
-		onDraftChange(next.value)
+		// A folder is also named the way a dropped one is, so the message says where it is.
+		const root = mentionOf === projectId ? projectPath : files?.root
+		const folder = path.endsWith('/') && root ? inProjectPath(root, path) : undefined
+		const named =
+			folder && !references.some((reference) => reference.live && reference.path === folder)
+				? [...references, liveReference(folder, 'folder')]
+				: references
+		// One write, said to change the words from the "@" on: what was pasted after it moves along.
+		saveDraft(formatReferenceDraft(next.value, named), { kind: 'other', start: mention.start })
 		setCaret(next.caret)
+	}
+	const takeLongText = (text: string) => {
+		if (importDisabled) {
+			setPasteNotice(PASTE_HELD_BACK_NOTICE)
+			return
+		}
+		setPasteNotice(PASTE_FILED_NOTICE)
+		onAddFiles([pasteAsFile(text)])
+	}
+	/** A command whose own words are the message: its name leaves the box. False for anything else. */
+	const takeCommandName = (): boolean => {
+		if (!commandsEnabled) return false
+		const line = slashLine(rows, draft)
+		const row = line && rows.find((item) => item.name === line.entry.name)
+		if (!row || !line?.argument || !('sends' in row && row.sends) || onlyText(row.name))
+			return false
+		setWalk(null)
+		// Only the name and the space after it: what is named or pasted under the words goes with them,
+		// an indented paste with its indentation.
+		const rest = draft.replace(/^\s*\/\S+\s/, '')
+		onDraftChange(rest, { kind: 'other', start: 0 })
+		setCaret(rest.length)
+		return true
+	}
+	const queueDraft = () => {
+		takeCommandName()
+		onQueue?.()
 	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
@@ -814,9 +1025,13 @@ export function Composer({
 				setPasteNotice(renamed)
 				return
 			}
+			if (takeCommandName()) {
+				onSend()
+				return
+			}
 			const line = slashLine(rows, draft)
 			const row = line && rows.find((item) => item.name === line.entry.name)
-			if (row && line) {
+			if (row && line && !onlyText(row.name)) {
 				setWalk(null)
 				onDraftChange('')
 				setCaret(0)
@@ -830,6 +1045,7 @@ export function Composer({
 		<ModelPicker
 			projectId={projectId}
 			sessionId={sessionId}
+			loadCatalogue={loadCatalogue}
 			catalogueHarnessScope={permissionEngine ?? harnessView?.selected ?? 'namzu'}
 			providers={providers}
 			choice={choice}
@@ -915,15 +1131,67 @@ export function Composer({
 			onSetEnabled={onSetPluginEnabled}
 		/>
 	)
-	// Namzu is only waiting on the person, so stopping is not an emergency.
-	const waitingOnPerson = permissions.length > 0
+	// Namzu is only waiting on the person, so stopping is not an emergency. A thread's card does not
+	// hold the chat: the box stays as it is for the next message.
+	const waitingOnPerson = permissions.some((request) => !outlivesTurn(request))
 	// While a question waits for the person the composer is a one-line bar: the question is above it.
 	const waiting = waitingOnPerson && !compact
 	const [plusOpen, setPlusOpen] = useState(false)
+	const seenMenuRequest = useRef(modelMenuRequest)
+	useEffect(() => {
+		if (seenMenuRequest.current === modelMenuRequest) return
+		seenMenuRequest.current = modelMenuRequest
+		if (!compact) return setModelRequest((count) => count + 1)
+		// A Pal's model list is inside the plus menu: the menu opens first, and the list a frame later,
+		// once it is there to hear the request.
+		setPlusOpen(true)
+		requestAnimationFrame(() => setModelRequest((count) => count + 1))
+	}, [modelMenuRequest, compact])
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
 	const editableRows = pending.rows.filter((row) => row.editable)
+	const touch = useTouchPointer()
+	const sendDisabled = terminalSend
+		? !choice.provider || sending || !connected
+		: !hasContent ||
+			!choice.provider ||
+			sending ||
+			attachmentsBusy ||
+			attachmentsStranded ||
+			!connected
+	// Send and Stop have one place at the end of the row. While a reply runs it is Stop's, until there
+	// is something that can be sent; Esc still stops then. Both are kept where Esc cannot do that: a
+	// finger has none, and while a card is above the box Esc answers the card.
+	const stopOffered = running || stoppable
+	const sendTakesPlace = hasContent && !sendDisabled
+	const bothKept = touch || permissions.length > 0
+	const stopShown = stopOffered && (bothKept || !sendTakesPlace)
+	const sendShown = !stopOffered || bothKept || sendTakesPlace
+	// A Stop that leaves takes its tooltip with it.
+	useEffect(() => {
+		if (!stopShown) setStopTipOpen(false)
+	}, [stopShown])
+	// The keys as the person has them, which the hints name.
+	const sendKey = commandHint('send-message', mac, commandShortcuts) ?? null
+	const sendHint = sendKey ? ` · ${sendKey}` : ''
+	const recallKey = commandHint('composer-older', mac, commandShortcuts) ?? null
+	const boxInput = {
+		cliMode,
+		editableQueued: editableRows.length > 0,
+		waitingOnPerson: waiting,
+		hasDraft,
+		running,
+		// A draft with a file waits behind the reply, whatever the engine can take.
+		liveInputSupported: liveInputSupported && attachments.length === 0,
+		mac,
+	}
+	const boxDescription = composerBoxDescription({
+		...boxInput,
+		editableQueued: boxInput.editableQueued && !editingPending,
+		sendKey,
+		recallKey: recallKey === 'Up' ? '↑' : recallKey,
+	})
 	const popoverPlus = (
 		<Popover open={plusOpen} onOpenChange={setPlusOpen}>
 			<PopoverTrigger
@@ -991,6 +1259,8 @@ export function Composer({
 			}}
 			inputRef={inputRef}
 			hostRef={hostRef}
+			// The first screen's box stands high in its pane, so its menu opens under it.
+			below={centered}
 			mac={mac}
 			triggerClassName="composer-add"
 			attach={attachmentsSupported ? { disabled: importDisabled, onAttach } : null}
@@ -1035,18 +1305,11 @@ export function Composer({
 		if (!node || !stage || !bottom) return
 		// The transcript and the toasts keep clear of the dock, so they read its height.
 		const update = () => {
+			// While the box travels to its place the height on screen is not the one it rests at.
+			if (bottom.hasAttribute('data-travelling')) return
 			const height = `${bottom.getBoundingClientRect().height}px`
 			if (stage.style.getPropertyValue('--composer-height') !== height)
 				stage.style.setProperty('--composer-height', height)
-		}
-		// The home screen's block keeps its place while the dock grows, so it reads the height in the
-		// frame the dock changes in: written in the observer's own delivery, before the next paint, it
-		// never shows the block moved for a frame. It changes only the size of a sibling the observer
-		// does not watch, so it cannot feed back into it.
-		const syncDock = () => {
-			const height = `${bottom.getBoundingClientRect().height}px`
-			if (stage.style.getPropertyValue('--composer-dock') !== height)
-				stage.style.setProperty('--composer-dock', height)
 		}
 		let resizeFrame: number | undefined
 		const scheduleResize = () => {
@@ -1058,18 +1321,22 @@ export function Composer({
 				update()
 			})
 		}
-		const observer = new ResizeObserver(() => {
-			syncDock()
-			scheduleResize()
-		})
+		const observer = new ResizeObserver(scheduleResize)
 		observer.observe(bottom)
 		update()
-		syncDock()
 		return () => {
 			observer.disconnect()
 			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
 		}
 	}, [])
+	const headingId = useId()
+	useHomeTravel(centered, sending || running, overlay, dock)
+	// A quick open shows nothing; a slow one says it is opening where the model will be.
+	const [openingSaid, setOpeningSaid] = useState(false)
+	useEffect(() => {
+		if (!opening) return setOpeningSaid(false)
+		return afterQuietPeriod(() => setOpeningSaid(true))
+	}, [opening])
 	const startersShown = empty && !compact && !noProvider && providers.available.length > 0
 	// Once something is typed the starters step out of sight but keep their room, so the heading stays put.
 	const startersQuiet = storedDraft.length > 0 || attachments.length > 0
@@ -1082,8 +1349,13 @@ export function Composer({
 				type="button"
 				key={label}
 				onClick={() => {
-					onDraftChange(starterDraft(label))
+					const words = starterText(label)
+					onDraftChange(words, REPLACED)
 					inputRef.current?.focus()
+					// The caret goes after the words, to be written on.
+					requestAnimationFrame(() =>
+						inputRef.current?.setSelectionRange(words.length, words.length),
+					)
 				}}
 			>
 				<Icon aria-hidden="true" />
@@ -1096,43 +1368,10 @@ export function Composer({
 			ref={overlay}
 			data-chat-composer-overlay
 			data-composer-variant={variant}
+			data-home={centered || undefined}
 			className="composer-wrap pointer-events-none absolute inset-0 z-20 flex flex-col justify-end"
 		>
-			{centered && (
-				<div className="composer-home" data-composer-home>
-					<div className="composer-home-block">
-						<h1
-							data-composer-heading
-							className="text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl"
-						>
-							{emptyHeadingParts ? (
-								<>
-									{emptyHeadingParts.before}
-									<HomeHeadingName name={emptyHeadingParts.name} />
-									{emptyHeadingParts.after}
-								</>
-							) : (
-								emptyHeading
-							)}
-						</h1>
-						{homeAside}
-						{startersShown && (
-							<div
-								className="starter-actions"
-								aria-label="Ideas to get started"
-								data-quiet={startersQuiet || undefined}
-							>
-								{starterButtons}
-							</div>
-						)}
-						{automaticNote && (
-							<p className="provider-auto-note" data-slot="provider-auto-note">
-								{automaticNote}
-							</p>
-						)}
-					</div>
-				</div>
-			)}
+			{centered && <HomeHeading id={headingId} text={emptyHeading} parts={emptyHeadingParts} />}
 			<div ref={dock} data-composer-dock className="w-full shrink-0">
 				{startersStrip && (
 					<div
@@ -1145,6 +1384,8 @@ export function Composer({
 				)}
 				<div
 					data-chat-composer-stack
+					// A card above the box leaves a long draft less room.
+					data-box-holds={permissions.length > 0 || undefined}
 					className="composer-column group/composer-stack pointer-events-auto relative z-10"
 				>
 					{speechStatus}
@@ -1157,6 +1398,7 @@ export function Composer({
 							{permissions[0].planApproval && onAnswerQuestion ? (
 								<ComposerPlanApproval
 									key={permissions[0].id}
+									requestId={permissions[0].id}
 									card={permissions[0].planApproval}
 									onAnswer={(response) =>
 										approvalDisabled ? false : onAnswerQuestion(permissions[0], response)
@@ -1185,6 +1427,7 @@ export function Composer({
 									key={permissions[0].id}
 									permission={permissions[0]}
 									count={permissions.length}
+									onOpenThread={onOpenThread}
 									onAnswer={(permission, response) =>
 										approvalDisabled ? false : onAnswerQuestion(permission, response)
 									}
@@ -1198,9 +1441,20 @@ export function Composer({
 									count={permissions.length}
 									folder={projectPath}
 									projectName={projectName}
-									// Only the Namzu engine keeps an "allow for this conversation" answer.
+									noProject={noProject}
+									// Only the Namzu engine keeps a "don't ask again", and a Pal asks its own way.
 									conversationAllowance={
-										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+										!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+									}
+									onAllowEdits={
+										!compact &&
+										composerPermissionMode(settings.permissionMode) === 'prompt' &&
+										(
+											reviewModes ??
+											defaultPermissionModes(permissionEngine ?? harnessView?.selected ?? 'namzu')
+										).includes('accept-edits')
+											? () => onSettingsChange({ ...settings, permissionMode: 'accept-edits' })
+											: undefined
 									}
 									ruleSaving={
 										!compact &&
@@ -1208,6 +1462,8 @@ export function Composer({
 										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 									}
 									onOpenScript={onOpenScript}
+									threadsToo={threadsToo}
+									onOpenThread={onOpenThread}
 									onRespond={(permission, response) =>
 										approvalDisabled ? false : onApproval(permission, response)
 									}
@@ -1225,10 +1481,15 @@ export function Composer({
 							{...(onShowHandoffTab ? { onShowTab: onShowHandoffTab } : {})}
 						/>
 					)}
+					{noticeSlot && <div hidden={Boolean(permissions[0])}>{noticeSlot}</div>}
 					{!permissions[0] && topSlot}
 					{/* A note about the conversation itself sits above the box, never inside what you type in. */}
 					{deferredModel && (
-						<output className="text-xs text-muted-foreground">Applies to your next message</output>
+						<output className="text-xs text-muted-foreground">
+							{running
+								? 'Your new model starts after this reply. What you add to this reply keeps the current one.'
+								: 'Applies to your next message'}
+						</output>
 					)}
 					{notice && (
 						<output data-composer-note className="block px-3 pb-1.5 text-xs text-muted-foreground">
@@ -1239,7 +1500,10 @@ export function Composer({
 						className={compact ? 'pal-composer-shell' : 'normal-composer-shell'}
 					>
 						<ComposerSurface.Host>
-							<ComposerSurface.Main className={waiting ? 'composer-waiting' : undefined}>
+							<ComposerSurface.Main
+								className={waiting ? 'composer-waiting' : undefined}
+								data-two-part={twoParts || undefined}
+							>
 								{compact && plusControl}
 								<div
 									data-chat-composer-body
@@ -1259,6 +1523,57 @@ export function Composer({
 												}))}
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
+												label={
+													references.some(
+														(reference) => reference.live || reference.quote || reference.pr,
+													)
+														? 'Referenced files and quotes'
+														: undefined
+												}
+												describe={(id) => {
+													const reference = references.find((item) => referenceKey(item) === id)
+													if (reference?.quote)
+														return {
+															note: reference.excerpt.endsWith(QUOTE_SHORTENED)
+																? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
+																: 'Quote',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
+													if (reference?.pr)
+														return {
+															note: 'From the pull request, not your words',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
+													if (reference?.note !== undefined)
+														return {
+															note: `Comment: ${reference.note}`,
+															title: reference.note,
+															openable: true,
+														}
+													if (!reference?.live) return undefined
+													const { live, path } = reference
+													return {
+														note:
+															live === 'folder'
+																? 'This folder, not a copy'
+																: 'This file, not a copy',
+														title: path,
+														openable:
+															live === 'file' && relativeToProject(path, projectPath) !== undefined,
+														...(live === 'file' && onAttachCopy
+															? {
+																	action: {
+																		label: 'Attach a copy',
+																		onClick: () => onAttachCopy(path),
+																	},
+																}
+															: {}),
+													}
+												}}
 												onOpen={(id) => {
 													const reference = references.find((item) => referenceKey(item) === id)
 													if (reference) onOpenReference(reference)
@@ -1343,40 +1658,38 @@ export function Composer({
 											aria-autocomplete={menuOpen ? 'list' : undefined}
 											onFocus={() => setFocused(true)}
 											onBlur={() => setFocused(false)}
-											onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+											onSelect={(event) => {
+												draftEdits.mark(event.currentTarget)
+												setCaret(event.currentTarget.selectionStart)
+											}}
+											onCut={(event) => draftEdits.mark(event.currentTarget)}
 											onScroll={(event) => {
 												if (mirrorRef.current)
 													mirrorRef.current.scrollTop = event.currentTarget.scrollTop
 											}}
 											className="composer-input"
 											aria-label="Message Namzu"
+											aria-describedby={centered ? headingId : undefined}
+											aria-description={boxDescription}
 											ref={inputRef}
 											value={draft}
 											maxLength={DRAFT_LIMIT}
 											disabled={draftDisabled}
-											title={composerPlaceholderTitle({
-												cliMode,
-												editableQueued: editableRows.length > 0,
-												waitingOnPerson: waiting,
-												hasDraft,
-												running,
-												liveInputSupported,
-												mac,
-											})}
+											title={composerPlaceholderTitle(boxInput)}
 											placeholder={
 												suggestionShown
 													? ''
 													: composerPlaceholder({
+															...boxInput,
 															compact,
-															cliMode,
 															cliLabel,
-															editableQueued: editableRows.length > 0,
-															waitingOnPerson: waiting,
-															hasDraft,
-															running,
-															liveInputSupported,
-															mac,
 															slashMenu: commandsEnabled && !centered,
+															...(commandShortcuts?.['queue-message'] === undefined
+																? {}
+																: {
+																		queueKey:
+																			commandHint('queue-message', mac, commandShortcuts) ?? null,
+																	}),
 														})
 											}
 											onChange={(event) => {
@@ -1384,9 +1697,25 @@ export function Composer({
 												else setPasteNotice(undefined)
 												setWalk(null)
 												setCaret(event.target.selectionStart)
-												onDraftChange(event.target.value)
+												onDraftChange(
+													event.target.value,
+													draftEdits.read(event.target, event.nativeEvent),
+												)
+											}}
+											onDrop={(event) => {
+												// Files are the window's to take; this is text dragged onto the box.
+												if (!attachmentsSupported || event.dataTransfer.files.length) return
+												const target = event.currentTarget
+												const text = event.dataTransfer.getData('text/plain')
+												// A stretch moved within the box adds nothing.
+												const moved =
+													text === target.value.slice(target.selectionStart, target.selectionEnd)
+												if (moved || target.value.length + text.length <= DRAFT_LIMIT) return
+												event.preventDefault()
+												takeLongText(text)
 											}}
 											onPaste={(event) => {
+												draftEdits.mark(event.currentTarget)
 												const files = Array.from(event.clipboardData.files)
 												const text = event.clipboardData.getData('text/plain')
 												const decision = decidePaste({
@@ -1403,8 +1732,16 @@ export function Composer({
 														current: target.value,
 														selectionStart: target.selectionStart,
 														selectionEnd: target.selectionEnd,
-														pasted: text,
+														// The box counts a line break as one character.
+														pasted: text.replace(/\r\n?/g, '\n'),
 													})
+													// The box would cut the end off without a word: the paste goes in whole as
+													// a file, or not at all.
+													if (left > 0 && attachmentsSupported) {
+														event.preventDefault()
+														takeLongText(text)
+														return
+													}
 													keepPasteNotice.current = left > 0
 													setPasteNotice(left > 0 ? pasteOverflowNotice(left) : undefined)
 													return
@@ -1418,6 +1755,7 @@ export function Composer({
 											onKeyDown={(event) => {
 												keepPasteNotice.current = false
 												const target = event.currentTarget
+												draftEdits.mark(target)
 												const key = decideComposerKey({
 													overrides: commandShortcuts,
 													code: event.code,
@@ -1462,6 +1800,8 @@ export function Composer({
 													event.key === 'Escape' &&
 													draft === ''
 												) {
+													// The key took the suggestion away; it stops nothing as well.
+													event.preventDefault()
 													setSpentSuggestion(suggestionShown)
 													return
 												}
@@ -1470,7 +1810,7 @@ export function Composer({
 														event.preventDefault()
 														if (suggestionShown) {
 															setSpentSuggestion(suggestionShown)
-															onDraftChange(suggestionShown)
+															onDraftChange(suggestionShown, REPLACED)
 															caretAfterRecall.current = suggestionShown.length
 														}
 														return
@@ -1518,12 +1858,12 @@ export function Composer({
 														event.preventDefault()
 														caretAfterRecall.current = caretAfterStep(step.text, key.direction)
 														setWalk(step.walk)
-														onDraftChange(step.text)
+														onDraftChange(step.text, REPLACED)
 														return
 													}
 													case 'queue':
 														event.preventDefault()
-														onQueue?.()
+														queueDraft()
 														return
 													case 'send':
 														event.preventDefault()
@@ -1575,43 +1915,46 @@ export function Composer({
 										{compact &&
 											!waiting &&
 											(limits ? (
-												<UsageIndicator usage={usage} control={limits} variant="ring" />
+												<UsageIndicator
+													key={sessionId}
+													usage={usage}
+													control={limits}
+													variant="ring"
+													panel={contextPanel}
+												/>
 											) : (
 												<ContextRing
 													usage={usage}
 													{...(contextPanel ? { panel: contextPanel } : {})}
 												/>
 											))}
-										{running &&
-											liveInputSupported &&
-											onQueue &&
-											!(waiting && !hasPrompt && attachments.length === 0) && (
-												<Tooltip>
-													<TooltipTrigger
-														render={
-															<Button
-																variant="ghost-muted"
-																size="icon-xs"
-																aria-label="Queue message for the next reply"
-																disabled={
-																	sending ||
-																	draftDisabled ||
-																	attachmentsStranded ||
-																	(!hasPrompt && attachments.length === 0)
-																}
-																onClick={onQueue}
-															/>
-														}
-													>
-														<ListPlusIcon className="size-3.5" aria-hidden="true" />
-													</TooltipTrigger>
-													<TooltipPopup>
-														Hold this message and send it when the current reply is done · Tab
-													</TooltipPopup>
-												</Tooltip>
-											)}
+										{running && liveInputSupported && onQueue && (
+											<Tooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost-muted"
+															size="icon-xs"
+															// With a question open and nothing typed it keeps its place, unseen, so the
+															// first letter moves nothing.
+															className={waiting && !hasContent ? 'invisible' : undefined}
+															aria-label="Queue message for the next reply"
+															disabled={
+																sending || draftDisabled || attachmentsStranded || !hasContent
+															}
+															onClick={queueDraft}
+														/>
+													}
+												>
+													<ListPlusIcon className="size-3.5" aria-hidden="true" />
+												</TooltipTrigger>
+												<TooltipPopup>
+													Hold this message and send it when the current reply is done · Tab
+												</TooltipPopup>
+											</Tooltip>
+										)}
 										{!waiting && speechControl}
-										{running && (
+										{stopShown && (
 											<Tooltip open={stopTipOpen} onOpenChange={setStopTipOpen}>
 												<TooltipTrigger
 													onPointerMove={() => setStopTipOpen(true)}
@@ -1619,7 +1962,13 @@ export function Composer({
 														<button
 															type="button"
 															className="composer-stop"
-															aria-label={stopping ? 'Stopping reply' : 'Stop reply'}
+															aria-label={
+																stopping
+																	? 'Stopping reply'
+																	: running
+																		? 'Stop reply'
+																		: 'Stop sending'
+															}
 															aria-busy={stopping}
 															data-stopping={stopping ? 'true' : undefined}
 															disabled={draftDisabled}
@@ -1639,29 +1988,28 @@ export function Composer({
 												<TooltipPopup>
 													{stopping
 														? 'Stopping this reply…'
-														: stopTooltip({
-																waitingOnPerson,
-																liveInputSupported,
-																queueDisabled:
-																	(!hasPrompt && attachments.length === 0) ||
-																	sending ||
-																	draftDisabled ||
+														: !running
+															? 'Stop · Esc'
+															: stopTooltip({
+																	waitingOnPerson,
+																	liveInputSupported,
+																	queueDisabled:
+																		!hasContent || sending || draftDisabled || attachmentsStranded,
 																	attachmentsStranded,
-																attachmentsStranded,
-															})}
+																})}
 												</TooltipPopup>
 											</Tooltip>
 										)}
-										{(cliMode ? !running || hasContent : hasContent) && (
+										{sendShown && (
 											<Tooltip>
 												<TooltipTrigger
 													render={
 														<button
 															type="button"
 															className="composer-send"
-															aria-disabled={noProvider && !cliMode ? true : undefined}
+															aria-disabled={noProvider && !terminalSend ? true : undefined}
 															aria-label={
-																cliMode
+																terminalSend
 																	? `Open ${cliLabel} in a terminal`
 																	: sending
 																		? 'Sending'
@@ -1672,16 +2020,7 @@ export function Composer({
 																				: 'Send message'
 															}
 															aria-busy={sending}
-															disabled={
-																cliMode
-																	? !choice.provider || sending || !connected
-																	: (!hasPrompt && attachments.length === 0) ||
-																		!choice.provider ||
-																		sending ||
-																		attachmentsBusy ||
-																		attachmentsStranded ||
-																		!connected
-															}
+															disabled={sendDisabled}
 															onClick={(event) => {
 																if (noProvider) {
 																	focusConnectCard()
@@ -1700,24 +2039,28 @@ export function Composer({
 															className="composer-send-spinner size-3.5"
 															aria-hidden="true"
 														/>
-													) : cliMode ? (
+													) : terminalSend ? (
 														<TerminalIcon className="size-3.5" />
 													) : (
-														<ReturnArrowIcon className="size-3.5" />
+														<ArrowUpIcon className="size-4" />
 													)}
 												</TooltipTrigger>
 												<TooltipPopup>
-													{cliMode
-														? `Open ${cliLabel} in a terminal · Enter`
+													{terminalSend
+														? `Open ${cliLabel} in a terminal${sendHint}`
 														: noProvider
 															? 'Connect a model to send'
 															: sending
 																? 'Sending'
 																: running
 																	? liveInputSupported && attachments.length === 0
-																		? 'Add this to the reply in progress. It keeps the current model and approvals.'
-																		: 'Queue for the next reply'
-																	: 'Send message · Enter'}
+																		? waiting
+																			? `Send${sendHint}. A message here closes the request.`
+																			: `Add this to the reply in progress${sendHint}. It keeps the current model and approvals.`
+																		: waiting
+																			? `Queue for the next reply${sendHint}. The request stays open.`
+																			: `Queue for the next reply${sendHint}`
+																	: `Send message${sendHint}`}
 												</TooltipPopup>
 											</Tooltip>
 										)}
@@ -1746,6 +2089,7 @@ export function Composer({
 												onSelectProject={onSelectProject}
 												onOpenProject={onOpenProject}
 												onCreateProject={onCreateProject}
+												noFolderProjects={noFolderProjects}
 											/>
 										</div>
 									)}
@@ -1756,27 +2100,62 @@ export function Composer({
 										permissionMode={composerPermissionMode(settings.permissionMode)}
 										reviewModes={reviewModes}
 										disabled={sending || !connected}
-										onChange={(permissionMode) => onSettingsChange({ ...settings, permissionMode })}
+										onChange={(permissionMode) => {
+											onSettingsChange({ ...settings, permissionMode })
+											onPermissionModePicked?.(permissionMode)
+										}}
 									/>
 									{!waiting && pullRequest && (
-										<Button
-											variant="ghost-muted"
-											size="xs"
-											className="composer-footer-chip composer-pr"
-											data-composer-pr={pullRequest.pr.number}
-											data-review={pullRequest.pr.review}
-											aria-label={`Pull request ${pullRequest.pr.number}, ${REVIEW_WORDS[pullRequest.pr.review]}. Open in browser`}
-											title={REVIEW_WORDS[pullRequest.pr.review]}
-											onClick={pullRequest.onOpen}
-										>
-											PR #{pullRequest.pr.number}
-										</Button>
+										<ComposerPullRequest
+											found={pullRequest}
+											branches={pullRequest.branches}
+											review={pullRequest.review}
+											running={running}
+											fixDisabled={sending || draftDisabled}
+											onOpen={pullRequest.onOpen}
+											onFix={(request, material) => {
+												// Added under what is written; nothing of the person's is replaced.
+												const words =
+													draft.includes(request) || !request
+														? draft
+														: draft.trim()
+															? `${draft.trimEnd()}\n\n${request}`
+															: request
+												// Other people's words go in as their own block, never as the person's.
+												const written = material ? prReference(material) : undefined
+												const key = written && referenceKey(written)
+												const next = formatReferenceDraft(words, [
+													...references.filter((item) => referenceKey(item) !== key),
+													...(written ? [written] : []),
+												])
+												if (next.length > DRAFT_LIMIT) return false
+												if (next !== storedDraft) saveDraft(next)
+												requestAnimationFrame(() => inputRef.current?.focus())
+												return true
+											}}
+										/>
 									)}
 								</div>
 								<div className="composer-row-end">
-									<div className="composer-selected-model">{modelControl}</div>
+									<div className="composer-selected-model">
+										{openingSaid ? (
+											<output className="home-model-opening">
+												<LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />
+												Opening…
+											</output>
+										) : (
+											modelControl
+										)}
+									</div>
 									{limits ? (
-										<UsageIndicator usage={usage} control={limits} variant="readout" />
+										<UsageIndicator
+											key={sessionId}
+											usage={usage}
+											control={limits}
+											variant="readout"
+											panel={contextPanel}
+											openRequest={contextRequest}
+										/>
 									) : (
 										<ContextReadout
 											usage={usage}
@@ -1808,9 +2187,13 @@ export function Composer({
 							onHighlight={(index) => setHighlight({ key: slashKey, index })}
 							onPick={pickRow}
 							note={
-								moreLater && query === ''
-									? 'More commands appear once the conversation starts'
-									: undefined
+								query !== ''
+									? undefined
+									: userCommands.some((command) => command.problem)
+										? commandProblems(userCommands)
+										: moreLater
+											? 'More commands appear once the conversation starts'
+											: undefined
 							}
 						/>
 					)}
@@ -1826,6 +2209,13 @@ export function Composer({
 					<div aria-hidden className="composer-dock-foot" />
 				</div>
 			</div>
+			{centered && (
+				<HomeBelow
+					ideas={startersShown ? starterButtons : undefined}
+					quiet={startersQuiet}
+					note={automaticNote}
+				/>
+			)}
 		</div>
 	)
 }

@@ -28,6 +28,7 @@ import {
 	type PluginBadge,
 	type PluginFilter,
 	type PluginRow,
+	badgeSaidByOrigin,
 	includedLine,
 	kindWord,
 	shipsSubtitle,
@@ -180,7 +181,8 @@ export function PluginItem({
 	const rowBadge = row.status ? (
 		<Chip>{row.status}</Chip>
 	) : (
-		row.badge && (
+		row.badge &&
+		!badgeSaidByOrigin(row) && (
 			<Chip tone={row.badge === 'disabled' ? 'off' : undefined} title={row.note}>
 				{BADGE_WORDS[row.badge]}
 			</Chip>
@@ -318,7 +320,7 @@ export function PluginCard({
 
 export const iconOfRow = tileFor
 
-/** What the second line of a row says: the reference's "what it ships · by whom", and for a skill or connector what it does too. */
+/** What the second line of a row says: "what it ships · by whom", and for a skill or connector what it does too. */
 const rowSubtitle = (row: PluginRow, kindShown: boolean): string => {
 	const sub = shipsSubtitle(row, !kindShown)
 	const head = row.kind !== 'plugin' && row.description ? `${sub} · ${row.description}` : sub

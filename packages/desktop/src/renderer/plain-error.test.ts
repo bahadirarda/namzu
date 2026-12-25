@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+	projectBackgroundReason,
+	projectBusyReason,
+	projectChangingReason,
+	projectConnectingReason,
+} from '../main/project-removal.js'
+import {
 	cleanErrorMessage,
 	ensurePlain,
 	isPlainMessage,
@@ -102,6 +108,42 @@ describe('cleanErrorMessage', () => {
 		expect(
 			cleanErrorMessage("Error invoking remote method 'a:b': TypeError: nope\n    at x (y:1:2)"),
 		).toBe('nope')
+	})
+})
+
+describe('a refusal that quotes a project by name', () => {
+	const names = [
+		'Network Error',
+		'ENOENT',
+		'fetch failed',
+		'permission denied',
+		'ZodError',
+		// A name may quote something itself, or open a quotation it never closes.
+		'Design “A” ENOENT',
+		'Draft “B ENOENT',
+	]
+
+	it('is read as the sentence it is, whatever the folder is called', () => {
+		for (const name of names)
+			for (const reason of [
+				projectConnectingReason(name),
+				projectChangingReason(name),
+				projectBackgroundReason(name),
+				projectBusyReason(
+					name,
+					[{ view: { id: 'a' }, running: true, queue: [], permissions: { size: 0 } }],
+					new Set(),
+				) as string,
+			]) {
+				expect(plainError(new Error(reason), 'remove it')).toEqual({ text: reason })
+				expect(ensurePlain(reason)).toEqual({ text: reason })
+			}
+	})
+
+	it('still recognises a failure named outside the quotes', () => {
+		expect(plainError(new Error('“notes” could not be read: ENOENT')).text).toBe(
+			'That file or folder no longer exists. Choose another one.',
+		)
 	})
 })
 

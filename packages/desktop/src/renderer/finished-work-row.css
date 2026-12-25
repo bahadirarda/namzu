@@ -8,12 +8,32 @@
 }
 /* The first fold of the column is under the person's message (or under the plan box): that part's gap
    is the only one, not the fold's own 14 on top of it. */
-.normal-transcript .reply-column > .turn-activity:first-child {
+.normal-transcript .reply-column > [data-turn-heading] + .turn-activity {
 	margin-top: 0;
 }
 .normal-transcript .reply-column > .tool-list + .message-part,
-.normal-transcript .reply-column > .message-part + .tool-list {
+.normal-transcript .reply-column > .message-part + .tool-list,
+.normal-transcript
+	.reply-column
+	> :is(.thread-cards, .thread-suggestions)
+	+ :is(.message-part, .thread-cards, .thread-suggestions),
+.normal-transcript .reply-column > .message-part + :is(.thread-cards, .thread-suggestions) {
 	margin-top: var(--turn-paragraph-gap);
+}
+
+/* One action that is its own work line: it starts where the reply's words do, not at the inset of a
+   row behind a line, and reads at the size of the other work lines. */
+.normal-transcript .turn-activity-lone .activity-block .tool-trigger {
+	padding-inline: var(--turn-prose-inset) 0;
+	min-height: var(--turn-row-height);
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
+}
+.normal-transcript .turn-activity-lone .activity-block .tool {
+	--tool-indent: var(--turn-prose-inset);
+}
+.normal-transcript .turn-activity-lone .activity-block .shell-cell {
+	margin-inline: 0;
 }
 
 /* A row of a group of background work: a title on the left, one action on the right. */
@@ -46,7 +66,6 @@
 	background: none;
 	color: var(--foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .row-action:hover {
 	text-decoration: underline;

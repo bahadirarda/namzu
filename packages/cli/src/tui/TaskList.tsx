@@ -2,8 +2,8 @@
  * Where the plan stands, in one line above the composer.
  *
  * The transcript owns the checklist: each group of task operations leaves one
- * block there with the list as it stood afterwards (see `task-activity.ts`),
- * which is where Codex keeps its plan too: printed inline, once, as a plain
+ * block there with the list as it stood afterwards (see `task-activity.ts`):
+ * printed inline, once, as a plain
  * block in the conversation. This used to draw the same
  * list a second time in the live region, so an operator read every task twice
  * at once. What the live region adds is only what scrolls away: which step is

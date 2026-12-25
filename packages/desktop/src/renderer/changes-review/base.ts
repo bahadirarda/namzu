@@ -5,6 +5,8 @@ export type ChangesBase =
 	| { kind: 'conversation' }
 	| { kind: 'all' }
 	| { kind: 'uncommitted' }
+	| { kind: 'unstaged' }
+	| { kind: 'staged' }
 	| { kind: 'branch'; ref: string }
 	| { kind: 'commit'; sha: string }
 
@@ -13,12 +15,16 @@ export interface BaseContext {
 	repository: boolean
 	/** The branch "All changes" is measured against; none when the repository has no usual one. */
 	defaultBranch: string | null
+	/** The host can tell staged changes from unstaged ones, and write them. */
+	index?: boolean
 }
 
 /** Where a base's files come from. */
 export type BaseSource =
 	| { via: 'receipts' }
 	| { via: 'host' }
+	/** One half of the working tree: what is staged, or what is not. */
+	| { via: 'index'; scope: 'staged' | 'unstaged' }
 	| { via: 'compare'; base: ProjectCompareBase }
 
 export const DEFAULT_BASE: ChangesBase = { kind: 'all' }
@@ -27,6 +33,8 @@ export const DEFAULT_BASE: ChangesBase = { kind: 'all' }
 export function effectiveBase(base: ChangesBase, context: BaseContext): ChangesBase {
 	if (!context.repository) return { kind: 'conversation' }
 	if (base.kind === 'all' && !context.defaultBranch) return { kind: 'uncommitted' }
+	if ((base.kind === 'staged' || base.kind === 'unstaged') && !context.index)
+		return { kind: 'uncommitted' }
 	return base
 }
 
@@ -50,6 +58,11 @@ export function describeCompare(
 	const used = effectiveBase(base, context)
 	if (used.kind === 'conversation')
 		return { source: { via: 'receipts' }, label: { text: 'Conversation edits' } }
+	if (used.kind === 'unstaged' || used.kind === 'staged')
+		return {
+			source: { via: 'index', scope: used.kind },
+			label: { text: used.kind === 'staged' ? 'Staged changes' : 'Unstaged changes' },
+		}
 	if (used.kind === 'commit') {
 		const source = { via: 'compare', base: used } as const
 		const to = used.sha.slice(0, 7)
@@ -79,7 +92,7 @@ export function chipLabel(
 }
 
 export interface BaseRow {
-	id: 'all' | 'uncommitted' | 'conversation'
+	id: 'all' | 'uncommitted' | 'unstaged' | 'staged' | 'conversation'
 	label: string
 	hint?: string
 	checked: boolean
@@ -109,6 +122,11 @@ export function baseRows(
 			checked: kind === 'all',
 		})
 	rows.push({ id: 'uncommitted', label: 'Uncommitted changes', checked: kind === 'uncommitted' })
+	if (context.index)
+		rows.push(
+			{ id: 'unstaged', label: 'Unstaged changes', checked: kind === 'unstaged' },
+			{ id: 'staged', label: 'Staged changes', checked: kind === 'staged' },
+		)
 	rows.push({ id: 'conversation', label: 'Conversation edits', checked: kind === 'conversation' })
 	return { rows, compare: true }
 }

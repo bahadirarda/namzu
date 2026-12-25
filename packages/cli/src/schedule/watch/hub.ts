@@ -17,6 +17,11 @@ export interface WatchHandle {
 	/** The resource's text now, or null when it cannot be read. Never throws. */
 	read(): Promise<string | null>
 	stop(): Promise<void>
+	/**
+	 * Why this server may no longer be listened to (switched off, removed, changed), asked at every
+	 * sync, before each read and after it; undefined while it may.
+	 */
+	refused?(): string | undefined
 }
 
 export type WatchOpen =
@@ -24,6 +29,8 @@ export type WatchOpen =
 	| { readonly ok: false; readonly reason: string }
 
 export interface WatchConnector {
+	/** Why the job's server may not be listened to now; undefined while it may. */
+	refused?(job: ScheduleJob): string | undefined
 	open(
 		job: ScheduleJob,
 		hooks: { readonly onUpdate: () => void; readonly onLost: (reason: string) => void },
@@ -105,6 +112,14 @@ export class WatchHub {
 	}
 
 	/**
+	 * Why nothing this job's watch saw may be run now, whether or not a subscription is open:
+	 * an update already kept or queued waits while its server is off, gone or changed.
+	 */
+	refusal(job: ScheduleJob): string | undefined {
+		return this.#o.connector.refused?.(job)
+	}
+
+	/**
 	 * Make the subscriptions match the jobs: open what is wanted and missing,
 	 * close what is not wanted or was opened for an older revision. Returns at
 	 * once; opening happens in the background (see {@link settled}).
@@ -118,6 +133,7 @@ export class WatchHub {
 				this.#close(entry)
 			}
 		}
+		for (const entry of this.#entries.values()) this.#drop(entry)
 		const now = this.#o.now()
 		for (const job of wanted.values()) {
 			const existing = this.#entries.get(job.id)
@@ -210,6 +226,15 @@ export class WatchHub {
 		this.#o.onStatus(entry.jobId, entry.revision, { kind: 'held', reason })
 	}
 
+	/** Closes a subscription the person no longer allows, and holds the job's watch with why. */
+	#drop(entry: Entry): boolean {
+		const reason = entry.handle?.refused?.()
+		if (reason === undefined) return false
+		entry.dirty = false
+		this.#lost(entry, reason)
+		return true
+	}
+
 	async #openEntry(entry: Entry, job: ScheduleJob): Promise<void> {
 		entry.opening = true
 		let opened: WatchOpen
@@ -252,8 +277,8 @@ export class WatchHub {
 		try {
 			let first = initial
 			do {
-				const handle = entry.handle
-				if (!handle || entry.closed) return
+				const handle: WatchHandle | undefined = entry.handle
+				if (!handle || entry.closed || this.#drop(entry)) return
 				entry.dirty = false
 				entry.lastReadAt = this.#o.now()
 				let text: string | null
@@ -262,7 +287,8 @@ export class WatchHub {
 				} catch {
 					text = null
 				}
-				if (entry.closed) return
+				// Dropped or no longer allowed while the read was out: what it brought is not acted on.
+				if (entry.closed || entry.handle !== handle || this.#drop(entry)) return
 				await this.#o.onEvent({
 					jobId: entry.jobId,
 					revision: entry.revision,

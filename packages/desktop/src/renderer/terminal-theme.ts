@@ -76,6 +76,12 @@ export function terminalTheme(read: (name: string) => string, dark: boolean): IT
 		selectionForeground: dark ? '#ffffff' : '#18181b',
 		selectionInactiveBackground: dark ? 'rgba(161, 161, 170, 0.25)' : 'rgba(113, 113, 123, 0.2)',
 	}
+	// The app's one scroll thumb: the text colour at 35%, 50% under the pointer.
+	if (/^#[0-9a-f]{6}$/iu.test(foreground)) {
+		theme.scrollbarSliderBackground = `${foreground}59`
+		theme.scrollbarSliderHoverBackground = `${foreground}80`
+		theme.scrollbarSliderActiveBackground = `${foreground}80`
+	}
 	NAMES.forEach((name, index) => {
 		theme[name] = ansi[index] as string
 	})

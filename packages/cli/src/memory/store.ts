@@ -17,7 +17,7 @@
  *
  * Separate from stored memory (`memory/typed.ts`): typed Markdown files the
  * kernel's memory tools search and update, whose generated index the prompt
- * carries under its own heading. `#note` and `/memory add` write there now;
+ * carries under its own heading. `/memory add` writes there now;
  * `/memory --user add` still appends to the user file here, because stored
  * memory belongs to one project.
  */

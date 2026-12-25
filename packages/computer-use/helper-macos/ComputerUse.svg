@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Namzu Computer Use">
+  <defs>
+    <path id="cuTile" d="M397 100H627C728 100 792 109 845 154C905 205 924 268 924 397V627C924 756 905 819 845 870C792 915 728 924 627 924H397C296 924 232 915 179 870C119 819 100 756 100 627V397C100 268 119 205 179 154C232 109 296 100 397 100Z"/>
+    <path id="cuDisplay" d="M512 242C789 242 840 273 840 485C840 679 792 722 575 727C550 728 542 733 542 746C542 761 555 763 587 766C616 769 616 801 587 803Q512 806 437 803C408 801 408 769 437 766C469 763 482 761 482 746C482 733 474 728 449 727C232 722 184 679 184 485C184 273 235 242 512 242Z"/>
+    <path id="cuScreen" d="M512 242C789 242 840 273 840 485S789 728 512 728S184 697 184 485S235 242 512 242Z"/>
+    <path id="cuCursor" d="M-34 -22C-17 -46 17 -46 34 -22Q87 53 137 132C157 164 140 193 104 190L84 188C51 185 37 199 37 232V283A37 37 0 0 1 -37 283V232C-37 199 -51 185 -84 188L-104 190C-140 193 -157 164 -137 132Q-87 53 -34 -22Z" transform="translate(427 382) rotate(-41)"/>
+    <clipPath id="cuInside"><use xlink:href="#cuDisplay"/></clipPath>
+    <clipPath id="cuInset"><use xlink:href="#cuTile"/></clipPath>
+    <linearGradient id="cuEdge" x2=".1" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".62" stop-color="#fcfffd"/>
+      <stop offset="1" stop-color="#f2faf7"/>
+    </linearGradient>
+    <linearGradient id="cuPorcelain" x1=".38" y1="0" x2=".6" y2="1">
+      <stop stop-color="#f2fdf4"/>
+      <stop offset=".48" stop-color="#e8f7ee"/>
+      <stop offset="1" stop-color="#d6e8e5"/>
+    </linearGradient>
+    <linearGradient id="cuGlass" x1=".4" y1="0" x2=".55" y2="1">
+      <stop stop-color="#b7ff9d"/>
+      <stop offset=".3" stop-color="#5fff5f"/>
+      <stop offset=".55" stop-color="#5dec96"/>
+      <stop offset=".78" stop-color="#14ad84"/>
+      <stop offset=".86" stop-color="#67d6a6"/>
+      <stop offset=".94" stop-color="#a1eecb"/>
+      <stop offset="1" stop-color="#8bdcb6"/>
+    </linearGradient>
+    <radialGradient id="cuGlow" cx=".15" cy=".24" r=".86">
+      <stop stop-color="#ddffe6" stop-opacity=".83"/>
+      <stop offset=".47" stop-color="#c1ffcb" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#8affc4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cuContour" x1=".12" y1=".16" x2=".84" y2=".84">
+      <stop stop-color="#7fb299"/>
+      <stop offset=".35" stop-color="#9bd6b0"/>
+      <stop offset=".67" stop-color="#87d8a8"/>
+      <stop offset="1" stop-color="#50ac91"/>
+    </linearGradient>
+    <linearGradient id="cuLight" x1=".26" y1=".02" x2=".66" y2=".91">
+      <stop stop-color="#fffffc"/>
+      <stop offset=".53" stop-color="#ebffee"/>
+      <stop offset="1" stop-color="#f3fffd"/>
+    </linearGradient>
+    <linearGradient id="cuInk" x1=".91" y1=".18" x2=".16" y2=".87">
+      <stop stop-color="#176b29"/>
+      <stop offset=".48" stop-color="#044f32"/>
+      <stop offset="1" stop-color="#01241e"/>
+    </linearGradient>
+    <filter id="cuCast" x="-25%" y="-30%" width="150%" height="165%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="17"/>
+    </filter>
+    <filter id="cuDiffuse" x="-35%" y="-35%" width="170%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="40"/>
+    </filter>
+    <filter id="cuSoft" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+  </defs>
+  <use xlink:href="#cuTile" y="15" fill="#001719" opacity=".16" filter="url(#cuCast)"/>
+  <use xlink:href="#cuTile" y="9" fill="#001719" opacity=".08" filter="url(#cuSoft)"/>
+  <use xlink:href="#cuTile" fill="url(#cuEdge)"/>
+  <g clip-path="url(#cuInset)">
+    <use xlink:href="#cuTile" transform="translate(8 8) scale(.984375)" filter="url(#cuSoft)" fill="url(#cuPorcelain)"/>
+  </g>
+  <use xlink:href="#cuDisplay" y="15" fill="#147459" opacity=".1" filter="url(#cuCast)"/>
+  <use xlink:href="#cuDisplay" fill="url(#cuGlass)" stroke="url(#cuContour)" stroke-width="10" paint-order="stroke"/>
+  <use xlink:href="#cuDisplay" fill="url(#cuGlow)"/>
+  <g clip-path="url(#cuInside)" fill="none" stroke="url(#cuLight)">
+    <use xlink:href="#cuScreen" stroke-width="100" filter="url(#cuDiffuse)"/>
+    <use xlink:href="#cuScreen" stroke-width="75" filter="url(#cuCast)"/>
+    <use xlink:href="#cuScreen" stroke-width="61" filter="url(#cuSoft)" opacity=".69"/>
+  </g>
+  <use xlink:href="#cuDisplay" fill="none" stroke="url(#cuContour)" stroke-width="17" filter="url(#cuSoft)" opacity=".43"/>
+  <use xlink:href="#cuDisplay" fill="none" stroke="url(#cuContour)" stroke-width="5" opacity=".45"/>
+  <use xlink:href="#cuCursor" y="37" fill="#007f64" opacity=".32" filter="url(#cuDiffuse)"/>
+  <use xlink:href="#cuCursor" fill="url(#cuInk)"/>
+</svg>

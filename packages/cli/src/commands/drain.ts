@@ -39,23 +39,31 @@ import {
 	asSessionId,
 	asTenantId,
 	claimSession,
+	isReviewMode,
 	openSessionIndex,
 	releaseSession,
 } from '@namzu/sdk'
 
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig } from '../config/load.js'
 import {
 	DRAIN_EXCLUSIONS,
 	HOSTS,
 	capabilityOptionsFromConfig,
 	oneTurnSessionOptions,
+	turnOptionsFromConfig,
 } from '../config/session-options.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_FAIL, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { readSessionStart } from '../integrations/sessions/session-start.js'
+import { readTurnTools } from '../integrations/sessions/turn-tools.js'
 import { cliLogger, contextLogging, createStderrSink, installCliLogging } from '../logging.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
+import { launchRefusal } from '../permissions/launch.js'
+import type { PermissionMode } from '../permissions/mode.js'
 import {
 	compilePermissionLayers,
 	permissionLayersOf,
@@ -253,6 +261,25 @@ export async function deriveDrainScope(
 /** A per-process holder when the operator names none. */
 export function defaultHolder(): string {
 	return `namzu-drain-${process.pid}-${Date.now().toString(36)}`
+}
+
+/**
+ * The permission mode `turnId` last ran under, from its records. A turn written
+ * before the mode was recorded names none, and keeps the drain's own.
+ */
+async function recordedPermissionMode(
+	log: Pick<SessionLog, 'read'>,
+	turnId: TurnId,
+): Promise<PermissionMode | undefined> {
+	let name: string | undefined
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		if (record.type === 'turn_approval_policy_recorded')
+			name = (record as unknown as { name: string }).name
+		else if (record.type === 'approval_policy_changed')
+			name = (record as unknown as { to: string }).to
+	}
+	return name !== undefined && isReviewMode(name) ? name : undefined
 }
 
 /** Recorded on a turn closed because its process died before the first checkpoint. */
@@ -552,6 +579,7 @@ export const drainCommand: CommandDef = {
 		let log: SessionLog
 		let topicId: TopicId
 		let pendingDecisionTurns: Set<TurnId>
+		let sessionPaths: SessionPaths
 		try {
 			if (!isNamzuHome(home)) throw new DrainScopeError(`${home} holds no projects/ directory`)
 			// The index is derived from the logs; opening it brings it up to date.
@@ -588,6 +616,7 @@ export const drainCommand: CommandDef = {
 				}
 				topicId = opened.topicId
 				log = DiskSessionLog.at(paths, { sessionId: scope.sessionId })
+				sessionPaths = paths
 				pendingDecisionTurns = new Set(
 					(await index.listPendingDecisions({ sessionId: scope.sessionId })).map(
 						(decision) => decision.turnId,
@@ -605,6 +634,20 @@ export const drainCommand: CommandDef = {
 			// Anything else is state that could not be read, which is exit 1.
 			return error instanceof DrainScopeError ? EXIT_USAGE : EXIT_FAIL
 		}
+
+		// The turn keeps the tool list it was started with, as the run that started it had. A
+		// turn already settled lends its list to none. A log that cannot be read stops the pass:
+		// going on could continue the turn without its list.
+		let toolsTurnId: TurnId | undefined
+		try {
+			toolsTurnId = (await log.activeTurn())?.turnId
+		} catch (error) {
+			ctx.formatter.error({ message: errorText(error) })
+			return EXIT_FAIL
+		}
+		const turnTools = toolsTurnId
+			? readTurnTools(sessionPaths, scope.sessionId, toolsTurnId)
+			: undefined
 
 		const session = await createAgentSession(prefs, probe.detected, {
 			cwd,
@@ -628,7 +671,10 @@ export const drainCommand: CommandDef = {
 			// hooks run here, as in any other entry point; `disableAllHooks` turns them off.
 			...oneTurnSessionOptions(ctx.config, { cwd }, DRAIN_EXCLUSIONS),
 			// Computer use when they turned it on; nobody is here, so anything that needs a person is refused.
-			...capabilityOptionsFromConfig(ctx.config, HOSTS.drain),
+			...followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.drain), () =>
+				loadConfig({ ...commandConfigOptions(ctx), cwd }),
+			),
+			...turnTools,
 		})
 		if (!session.hasProvider) {
 			await session.close()
@@ -645,8 +691,24 @@ export const drainCommand: CommandDef = {
 				pendingDecisionTurns,
 				claim: () => claimSession(scope.sessionId, { holder, ttlMs, log }),
 				release: (lease) => releaseSession(scope.sessionId, lease, { log }),
-				resume: (turnId, lease) =>
-					session.resumeDurable({
+				resume: async (turnId, lease) => {
+					// The session was built with the tool list of the turn read above; another turn
+					// would borrow it.
+					if (turnId !== toolsTurnId) {
+						throw new Error(
+							'another turn became active while this pass was starting; run namzu drain again',
+						)
+					}
+					// The turn goes on under the mode it was running under, with nobody to ask, as
+					// `exec` runs in that mode. A mode the settings or the root guard now refuse
+					// is not taken up, and neither is the wider one the drain itself runs under:
+					// only preapproved calls run.
+					const recorded = await recordedPermissionMode(log, turnId)
+					const mode =
+						recorded && launchRefusal(recorded, { settings: ctx.config.permissionSettings })
+							? 'strict'
+							: recorded
+					return session.resumeDurable({
 						entry: {
 							tenantId: scope.tenantId,
 							projectId: scope.projectId,
@@ -659,7 +721,11 @@ export const drainCommand: CommandDef = {
 						// that stalled past its lease cannot write over whoever
 						// took the session over.
 						lease,
-					}),
+						...(mode ? { permissionMode: mode } : {}),
+						// The `hypermode` and `refusalFallback` config keys, as in a new headless reply.
+						...turnOptionsFromConfig(ctx.config),
+					})
+				},
 				abandon: (turnId, lease, reason) =>
 					abandonTurn(scope.sessionId, turnId, reason, { log, lease }),
 				abandonRequested: flags.abandon,

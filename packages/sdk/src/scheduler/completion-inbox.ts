@@ -848,9 +848,17 @@ export function formatCompletionNotification(
 			...(title ? [`title: ${title}`] : []),
 			`agent: ${handle.agentId}`,
 			`state: ${handle.state}`,
-			...(handle.state === 'completed' && turn?.stopReason && turn.stopReason !== 'end_turn'
-				? ['outcome: incomplete — execution stopped; this does not establish task completion.']
-				: []),
+			...(turn?.stopReason === 'paused'
+				? [
+						`outcome: paused — the task did not finish. What it did is kept and its result is partial; ${
+							handle.workspace
+								? 'it worked in a checkout of its own and cannot be continued.'
+								: 'a message to this task continues it from there, so do not start the same work again.'
+						}`,
+					]
+				: handle.state === 'completed' && turn?.stopReason && turn.stopReason !== 'end_turn'
+					? ['outcome: incomplete — execution stopped; this does not establish task completion.']
+					: []),
 			...(handle.result?.stopReason ? [`stop_reason: ${handle.result.stopReason}`] : []),
 			...(durationMs !== undefined ? [`duration_ms: ${durationMs}`] : []),
 			...(handle.completedAt ? [`finished_at: ${new Date(handle.completedAt).toISOString()}`] : []),

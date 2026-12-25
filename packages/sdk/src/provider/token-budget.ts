@@ -2,7 +2,7 @@ import { estimateMessagesTokens } from '../compaction/token-estimate.js'
 import { EMPTY_TOKEN_USAGE } from '../constants/limits.js'
 import type { SessionTokenBudget } from '../store/budget/ledger.js'
 import { type TokenUsage, mergeTokenUsage } from '../types/common/index.js'
-import { ProviderError, classifyProviderError } from '../types/provider/errors.js'
+import { ProviderError, classifyProviderError, neverSent } from '../types/provider/errors.js'
 import type { LLMProvider, StreamChunk } from '../types/provider/index.js'
 import { cancelCauseOf } from '../types/session/cancel-cause.js'
 import { isProviderRequestError } from './errors.js'
@@ -20,6 +20,8 @@ export class TokenBudgetAdmissionError extends ProviderError {
 }
 
 function rejectedBeforeGeneration(error: unknown): boolean {
+	// A request that never left the computer was not generated from.
+	if (neverSent(error)) return true
 	if (isProviderRequestError(error)) {
 		return [
 			'auth',
@@ -175,6 +177,19 @@ export function withTokenBudget(provider: LLMProvider, budget: SessionTokenBudge
 				// A step the loop stopped on purpose (it reached its reasoning cap) is
 				// closed the same way: nobody chose to lose track of that spend.
 				if (
+					signal?.aborted &&
+					isStepStopped(signal.reason) &&
+					signal.reason.committedUsage &&
+					!uncertainRetry
+				) {
+					// A provider can send just its input count before the model commits
+					// a command. Close this request even when that partial receipt exists.
+					const committed = signal.reason.committedUsage
+					await budget.finishRequest(
+						requestId,
+						usage ? mergeTokenUsage(usage, committed) : committed,
+					)
+				} else if (
 					usage === undefined &&
 					signal?.aborted === true &&
 					(cancelCauseOf(signal.reason) === 'user' || isStepStopped(signal.reason)) &&

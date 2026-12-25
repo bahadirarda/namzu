@@ -1,5 +1,6 @@
 import { createContext } from 'react'
-import type { JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
+import type { ThreadRow } from '../shared/project-threads.js'
+import type { DesktopApi, JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
 import type { TurnChanges } from './turn-changes.js'
 
 export interface DelegationActions {
@@ -51,6 +52,35 @@ export const OpenMemoryContext = createContext<(() => void) | null>(null)
 export const BackgroundJobsContext = createContext<BackgroundJobs | null>(null)
 
 export const ActivityActionsContext = createContext<ActivityActions | null>(null)
+
+/** What the card of a thread, under the request that started it, reads and does. */
+export interface ThreadCardActions {
+	api: DesktopApi
+	/** The project chat, whose live rows are the project's threads. */
+	overviewId: string
+	projectId: string
+	/** Opens a thread beside the chat. */
+	open: (row: ThreadRow) => void
+	/** A thread waits for the person: its request is in this chat, which this brings into view. */
+	answer: (child: string) => void
+	/** Sends the person's go for suggested threads as their own message; `one` when exactly one was pressed. */
+	start: (message: string, one?: boolean) => Promise<void>
+}
+
+/** Absent outside a project chat, where a thread's call stays an ordinary row. */
+export const ThreadCardsContext = createContext<ThreadCardActions | null>(null)
+
+/** Where the conversation's suggestions of threads stand, for the card of each. */
+export interface ThreadSuggestionState {
+	/** The newest suggestion's call: only its card offers a start. */
+	latest?: string
+	/** For each suggestion's call, the titles of the threads started after it, folded to compare. */
+	started: ReadonlyMap<string, ReadonlySet<string>>
+	/** A reply is running, so nothing new is sent from a card. */
+	running: boolean
+}
+
+export const ThreadSuggestionsContext = createContext<ThreadSuggestionState | null>(null)
 
 const absolute = /^(?:[\\/]|[A-Za-z]:[\\/]|\\\\)/
 

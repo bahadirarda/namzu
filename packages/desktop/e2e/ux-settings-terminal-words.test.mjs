@@ -77,7 +77,7 @@ const terminalTabs = (w) => w.page.locator("[data-terminal-tab-id]");
 flow("Settings shows a project whose folder is gone plainly, with Locate and Remove", { rules: CHATS }, async (w) => {
 	await openProject(w);
 	await send(w, "hello there");
-	await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
 	await w.app.close();
 	renameSync(w.project, join(w.root, "moved-project"));

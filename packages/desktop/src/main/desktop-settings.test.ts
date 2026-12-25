@@ -27,10 +27,22 @@ it('starts on the documented defaults without writing anything', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -44,6 +56,7 @@ it('starts on the documented defaults without writing anything', () => {
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
 		motion: 'system',
+		homeScene: 'observatory',
 		autoDismissPopups: true,
 		confirmMoveConversation: true,
 		lightCodeTheme: 'default',
@@ -87,7 +100,71 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		keepEngineUpToDate: true,
 		terminalShell: 'auto',
 		restoreTerminals: true,
-		voiceInputAccepted: false,
+		scheduleBackground: true,
+		screenRecording: true,
+		screenRecordingVoice: false,
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
+		hardwareAcceleration: true,
+		attentionSignals: true,
+		notifyPermission: 'banner',
+		notifyQuestion: 'banner',
+		notifyTaskComplete: 'banner',
+		notifyError: 'banner',
+		notifyLongReplySeconds: 30,
+		notificationSound: 'system',
+		showConversationTabs: false,
+		responseFont: 'match',
+		transcriptTextSize: 'medium',
+		transcriptWidth: 'narrow',
+		motion: 'system',
+		homeScene: 'observatory',
+		autoDismissPopups: true,
+		confirmMoveConversation: true,
+		lightCodeTheme: 'default',
+		darkCodeTheme: 'default',
+		codeFont: '',
+		projectsFolder: '',
+		codeFontSize: 13,
+		virtualizeConversations: true,
+		runOnStartup: false,
+		systemTray: true,
+		keepAwakeAppOpen: false,
+		keepAwakeWhileWorking: true,
+		keepAwakeOnBattery: true,
+		pauseOnMetered: true,
+		alwaysUseBundledNode: false,
+		quickEntryShortcut: 'Ctrl+Alt+N',
+		dictationShortcut: 'ctrl-d',
+		voiceShortcut: '',
+		autoOpenFiles: true,
+		browserCookies: 'conversation',
+		agentBrowser: 'pane',
+		openLinksInBrowser: true,
+		lastSettingsSection: 'general',
+	})
+	expect(changes).toHaveLength(1)
+	expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+		version: 1,
+		newConversationModel: null,
+		commandShortcuts: {},
+		startup: 'home',
+		retrustOnConfigChange: true,
+		autoDownloadUpdates: false,
+		keepEngineUpToDate: true,
+		terminalShell: 'auto',
+		restoreTerminals: true,
 		scheduleBackground: true,
 		screenRecording: true,
 		screenRecordingVoice: false,
@@ -128,57 +205,23 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		openLinksInBrowser: true,
 		lastSettingsSection: 'general',
 	})
-	expect(changes).toHaveLength(1)
-	expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+	// What the released app does not know it would drop on its next save, so it is beside.
+	expect(JSON.parse(readFileSync(join(directory, 'desktop-settings-more.json'), 'utf8'))).toEqual({
 		version: 1,
-		newConversationModel: null,
-		commandShortcuts: {},
-		startup: 'home',
-		retrustOnConfigChange: true,
-		autoDownloadUpdates: false,
-		keepEngineUpToDate: true,
-		terminalShell: 'auto',
-		restoreTerminals: true,
-		voiceInputAccepted: false,
-		scheduleBackground: true,
-		screenRecording: true,
-		screenRecordingVoice: false,
-		hardwareAcceleration: true,
-		attentionSignals: true,
-		notifyPermission: 'banner',
-		notifyQuestion: 'banner',
-		notifyTaskComplete: 'banner',
-		notifyError: 'banner',
-		notifyLongReplySeconds: 30,
-		notificationSound: 'system',
-		showConversationTabs: false,
-		responseFont: 'match',
-		transcriptTextSize: 'medium',
-		transcriptWidth: 'narrow',
-		motion: 'system',
-		autoDismissPopups: true,
-		confirmMoveConversation: true,
-		lightCodeTheme: 'default',
-		darkCodeTheme: 'default',
-		codeFont: '',
-		projectsFolder: '',
-		codeFontSize: 13,
-		virtualizeConversations: true,
-		runOnStartup: false,
-		systemTray: true,
-		keepAwakeAppOpen: false,
-		keepAwakeWhileWorking: true,
-		keepAwakeOnBattery: true,
-		pauseOnMetered: true,
-		alwaysUseBundledNode: false,
-		quickEntryShortcut: 'Ctrl+Alt+N',
-		dictationShortcut: 'ctrl-d',
-		voiceShortcut: '',
-		autoOpenFiles: true,
-		browserCookies: 'conversation',
-		agentBrowser: 'pane',
-		openLinksInBrowser: true,
-		lastSettingsSection: 'general',
+		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskFullAccess: true,
+		screenTaskContinuousVoice: true,
+		screenTaskVoiceScreens: 'ask',
+		screenTaskVoiceShares: false,
+		screenTaskVoiceSounds: true,
+		screenTaskVoiceSource: 'ask',
+		controlBarShortcut: 'Ctrl+Alt+B',
+		controlStopShortcut: 'Super+Shift+.',
+		controlVoiceShortcut: '',
+		microphone: '',
+		voiceHistoryRecall: false,
+		homeScene: 'observatory',
 	})
 	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
 		startup: 'home',
@@ -316,4 +359,64 @@ it('reads a stored Agent, Tools or Updates page as the page that took its rows, 
 	const store = new DesktopSettingsStore({ file, onError: vi.fn() })
 	store.set({ lastSettingsSection: 'about' })
 	expect(JSON.parse(readFileSync(file, 'utf8')).lastSettingsSection).toBe('about')
+})
+
+it('keeps what the released app does not know through a save that app makes', () => {
+	const beside = join(directory, 'desktop-settings-more.json')
+	new DesktopSettingsStore({ file }).set({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		voiceHistoryRecall: true,
+		attentionSignals: false,
+	})
+	// The released app writes the settings file whole, with only the keys it knows.
+	const main = JSON.parse(readFileSync(file, 'utf8'))
+	writeFileSync(file, JSON.stringify({ ...main, attentionSignals: true }))
+	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		voiceHistoryRecall: true,
+		attentionSignals: true,
+	})
+	expect(readFileSync(file, 'utf8')).not.toContain('microphone')
+	expect(readFileSync(beside, 'utf8')).toContain('microphone')
+})
+
+it('reads a new setting an earlier build left in the settings file and moves it at the next save', () => {
+	writeFileSync(
+		file,
+		JSON.stringify({ version: 1, screenTaskFullAccess: false, microphone: 'USB' }),
+	)
+	const store = new DesktopSettingsStore({ file })
+	expect(store.get()).toMatchObject({ screenTaskFullAccess: false, microphone: 'USB' })
+	store.set({ attentionSignals: false })
+	expect(readFileSync(file, 'utf8')).not.toContain('screenTaskFullAccess')
+	expect(new DesktopSettingsStore({ file }).get()).toMatchObject({
+		screenTaskFullAccess: false,
+		microphone: 'USB',
+		attentionSignals: false,
+	})
+})
+
+it('reads an older file that still holds the voice agreement, and drops it at the next change', () => {
+	writeFileSync(file, JSON.stringify({ version: 1, voiceInputAccepted: false, startup: 'home' }))
+	writeFileSync(
+		file.replace(/\.json$/, '-more.json'),
+		JSON.stringify({
+			version: 1,
+			screenTaskVoiceSource: 'local',
+			microphone: 'Studio Microphone',
+		}),
+	)
+	const onDamaged = vi.fn()
+	const store = new DesktopSettingsStore({ file, onDamaged })
+	expect(store.get()).toEqual({
+		...DEFAULT_DESKTOP_SETTINGS,
+		startup: 'home',
+		screenTaskVoiceSource: 'local',
+		microphone: 'Studio Microphone',
+	})
+	expect(onDamaged).not.toHaveBeenCalled()
+	store.set({ startup: 'continue' })
+	expect(readFileSync(file, 'utf8')).not.toContain('voiceInputAccepted')
 })

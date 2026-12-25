@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { trayRepresentations, trayTheme } from './tray-icons.js'
 
@@ -18,18 +19,37 @@ describe('Namzu tray mark pictures', () => {
 		])
 	})
 
-	it('uses 24 points with a double picture on the other systems', () => {
-		for (const platform of ['linux', 'darwin']) {
-			expect(trayRepresentations(platform, 'light').map((r) => [r.scaleFactor, r.size])).toEqual([
-				[1, 24],
-				[2, 48],
-			])
+	it('uses 24 points with a double picture on Linux', () => {
+		expect(trayRepresentations('linux', 'light').map((r) => [r.scaleFactor, r.size])).toEqual([
+			[1, 24],
+			[2, 48],
+		])
+	})
+
+	it('leaves the macOS template transparent except for the pixel N in either theme', () => {
+		const reps = trayRepresentations('darwin', 'light')
+		expect(reps).toEqual(trayRepresentations('darwin', 'dark'))
+		expect(reps.map((r) => [r.scaleFactor, r.size])).toEqual([
+			[1, 18],
+			[2, 36],
+		])
+		for (const { png, size, scaleFactor } of reps) {
+			// The icon generator writes one unfiltered RGBA data chunk.
+			const start = png.indexOf('IDAT') + 4
+			const pixels = inflateSync(png.subarray(start, start + png.readUInt32BE(start - 8)))
+			const cell = (i: number) => Math.floor((i - scaleFactor) / (4 * scaleFactor))
+			const glyph = ['X..X', 'XX.X', 'X.XX', 'X..X']
+			for (let y = 0; y < size; y++)
+				for (let x = 0; x < size; x++) {
+					const color = pixels.readUInt32BE(1 + y * (1 + size * 4) + x * 4)
+					expect(color).toBe(glyph[cell(y)]?.[cell(x)] === 'X' ? 255 : 0)
+				}
 		}
 	})
 
 	it('hands back real pictures of exactly the stated size in both themes', () => {
 		for (const theme of ['dark', 'light'] as const) {
-			for (const platform of ['win32', 'linux']) {
+			for (const platform of ['win32', 'linux', 'darwin']) {
 				for (const rep of trayRepresentations(platform, theme)) {
 					expect(rep.png.subarray(0, 8).toString('hex')).toBe(PNG_SIGNATURE)
 					expect(dimensions(rep.png)).toEqual([rep.size, rep.size])

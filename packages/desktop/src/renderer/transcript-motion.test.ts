@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyThread } from '../shared/projection.js'
+import { type SendRecord, recordSent } from './outgoing-message.js'
 import {
 	createTranscriptEntryMotion,
 	createTranscriptPhaseMotion,
@@ -33,6 +34,8 @@ function fixture() {
 		removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
 	}
 	let history = 'authoritative'
+	/** The action row of the last reply, once one is drawn. */
+	let footer: object | undefined
 	let paintedHeight: number | undefined
 	const style = (): Record<string, string | ((property: string) => void)> => {
 		const value: Record<string, string | ((property: string) => void)> = {}
@@ -70,13 +73,17 @@ function fixture() {
 			this.attributes[name] = value
 		}
 		closest() {
-			return { dataset: { historyState: history } }
+			return {
+				dataset: { historyState: history },
+				querySelectorAll: () => (footer ? [{ querySelectorAll: () => [footer] }] : []),
+			}
 		}
 		querySelector() {
 			return text
 		}
-		querySelectorAll() {
-			return this.children
+		querySelectorAll(selector: string) {
+			// Only rows are asked for as children; nothing here holds fading words or what follows them.
+			return selector.startsWith('[data-transcript-entry') ? this.children : []
 		}
 		getBoundingClientRect() {
 			return {
@@ -116,6 +123,9 @@ function fixture() {
 		},
 		history(value: string) {
 			history = value
+		},
+		footer() {
+			footer = {}
 		},
 		paint(height: number, opacity = '1') {
 			paintedHeight = height
@@ -230,28 +240,58 @@ describe('phase transition interruption', () => {
 		expect((f.root as unknown as { children: unknown[] }).children).toHaveLength(1)
 	})
 
-	it('preserves an interrupted exit frame and ignores queued finish from the cancelled exit', () => {
+	it('raises the new words of a live line from below', () => {
+		const f = fixture()
+		const controller = createTranscriptPhaseMotion(f.root)
+		f.text.textContent = 'Reading a file'
+		controller.update('Reading a file', true, true)
+		f.text.textContent = 'Running a command'
+		controller.update('Running a command', true, true)
+		expect(f.effects[0]?.effect.options.duration).toBe(150)
+		expect(f.effects[0]?.effect.frames[0]).toEqual({ opacity: 0, transform: 'translateY(3px)' })
+	})
+
+	it('leaves at once when the reply action row takes its place', () => {
+		for (const takesOver of [false, true]) {
+			const f = fixture()
+			const controller = createTranscriptPhaseMotion(f.root, true)
+			controller.update('Working')
+			f.text.textContent = 'Working'
+			controller.update('Working')
+			if (takesOver) f.footer()
+			f.text.textContent = ''
+			controller.update(undefined)
+			expect(f.effects.map(({ effect }) => effect.id)).toEqual(
+				takesOver ? [] : ['namzu-transcript-status-frame'],
+			)
+		}
+	})
+
+	// The working row appears at once and leaving closes only the room it took.
+	it('closes its room as it leaves, shows again at once, and ignores the cancelled exit', () => {
 		const f = fixture()
 		const controller = createTranscriptPhaseMotion(f.root, true)
 		f.text.textContent = 'Working'
 		controller.update('Working')
+		expect(f.effects).toEqual([])
 		controller.update(undefined)
 		const exit = f.effects[0]?.effect
-		expect(f.effects[0]?.effect.options.duration).toBe(260)
+		expect(exit?.id).toBe('namzu-transcript-status-frame')
+		expect(exit?.options.duration).toBe(260)
+		// What it said is gone at once; only the room closes.
+		expect(f.root.style.opacity).toBe('0')
 		f.paint(26, '0.5')
 		f.text.textContent = 'Thinking'
 		controller.update('Thinking')
-		expect(f.effects[2]?.effect.frames[0]).toMatchObject({
-			height: '26px',
-			opacity: 0.5,
-		})
-		exit?.finish()
-		expect(f.root.style.display).not.toBe('none')
-		f.clearPaint()
-		f.effects[2]?.effect.finish()
+		expect(exit?.cancel).toHaveBeenCalledOnce()
+		expect(f.effects).toHaveLength(1)
+		expect(f.root.style.opacity).toBeUndefined()
 		expect(f.root.style.height).toBeUndefined()
+		exit?.finish()
+		expect(f.root.style.display).toBeUndefined()
+		f.clearPaint()
 		controller.update(undefined)
-		f.reduce()
+		f.effects[1]?.effect.finish()
 		expect(f.root.style.display).toBe('none')
 	})
 })
@@ -261,9 +301,11 @@ describe('truthful turn labels', () => {
 		const thread = emptyThread()
 		thread.turn = 1
 		thread.running = true
-		expect(livePhaseLabel(thread)).toBe('Reading your message')
+		// Words only for a named cause; the live line says "Working" by itself.
+		expect(livePhaseLabel(thread)).toBeUndefined()
 		thread.activeReasoningId = 'r'
 		thread.reasoning.r = { text: '', status: 'pending', turn: 1 }
+		expect(livePhaseLabel(thread)).toBe('Thinking')
 		expect(turnActivityLabel(thread, 1)).toBe('Working')
 		thread.permissions = [{ id: 'review', sessionId: 's', projectId: 'p', calls: [] }]
 		expect(livePhaseLabel(thread)).toBe('Waiting for you')
@@ -332,50 +374,85 @@ it('does not claim a duration for work that took under a second', () => {
 })
 
 describe('a sent message', () => {
+	// A message settles in only within two seconds of its send, so the clock stands still.
+	beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
 	afterEach(() => vi.useRealTimers())
 
+	/** What Enter leaves behind, and the message the transcript then draws for it. */
 	function live() {
 		const f = fixture()
-		const controller = createTranscriptEntryMotion(f.root)
+		const record: SendRecord = new Map()
+		const controller = createTranscriptEntryMotion(f.root, record)
 		const thread = historyThread()
 		controller.update(thread)
 		thread.running = true
 		controller.update(thread)
-		return { f, controller, thread }
+		const send = (id: string, text: string) => {
+			recordSent(id, Date.now(), {}, record)
+			thread.messages.push({ role: 'user', text, messageId: `live:${id}` })
+			thread.timeline.push({ kind: 'message', index: thread.messages.length - 1, turn: 2 })
+			thread.turn = 2
+		}
+		return { f, controller, thread, record, send }
 	}
 
-	it("settles in with the overshoot ease, and only the person's own live message does", () => {
-		const { f, controller, thread } = live()
+	it("settles in with the overshoot ease, and only the person's own sent message does", () => {
+		const { f, controller, thread, send } = live()
 		const sent = f.row('message-2')
 		const reply = f.row('message-3')
-		thread.messages.push(
-			{ role: 'user', text: 'Next question' },
-			{ role: 'assistant', text: 'Answer' },
-		)
-		thread.timeline.push(
-			{ kind: 'message', index: 2, turn: 2 },
-			{ kind: 'message', index: 3, turn: 2 },
-		)
-		thread.turn = 2
+		send('q', 'Next question')
+		thread.messages.push({ role: 'assistant', text: 'Answer' })
+		thread.timeline.push({ kind: 'message', index: 3, turn: 2 })
 		controller.update(thread)
 		const [popped, faded] = f.effects
 		expect(sent.animate).toHaveBeenCalledWith(sentMessageFrames, expect.anything())
 		expect(popped?.effect.options.duration).toBe(450)
 		expect(popped?.effect.options.easing).toBe('cubic-bezier(0.34, 1.3, 0.64, 1)')
 		expect(popped?.effect.id).toBe('namzu-transcript-sent')
-		expect(sentMessageFrames[0]).toMatchObject({
-			opacity: 0,
-			transform: 'scale(0.94) translateY(6px)',
-		})
+		// It is solid from the first frame: it is already there, it only settles.
+		expect(sentMessageFrames[0]).toMatchObject({ transform: 'scale(0.92) translateY(6px)' })
+		expect(sentMessageFrames.some((frame) => 'opacity' in frame)).toBe(false)
 		// The reply keeps the plain fade.
 		expect(reply.animate).toHaveBeenCalledOnce()
 		expect(faded?.effect.frames).toEqual([{ opacity: 0.65 }, { opacity: 1 }])
 		expect(faded?.effect.options.duration).toBe(120)
+		// Once: a redraw replays nothing.
+		controller.update(thread)
+		expect(f.effects).toHaveLength(2)
+	})
+
+	it('draws a message of the person this window did not send with no movement at all', () => {
+		const { f, controller, thread } = live()
+		f.row('message-2')
+		thread.messages.push({ role: 'user', text: 'From elsewhere', messageId: 'live:other' })
+		thread.timeline.push({ kind: 'message', index: 2, turn: 2 })
+		thread.turn = 2
+		controller.update(thread)
+		expect(f.effects).toEqual([])
+	})
+
+	it('takes the movement up where it was on the page that takes over, and not after its time', () => {
+		vi.useFakeTimers()
+		const first = live()
+		first.f.row('message-2')
+		first.send('q', 'Hello')
+		first.controller.update(first.thread)
+		vi.advanceTimersByTime(100)
+		const next = fixture()
+		const row = next.row('message-2')
+		createTranscriptEntryMotion(next.root, first.record).update(first.thread)
+		expect(row.animate).toHaveBeenCalledOnce()
+		expect((next.effects[0]?.effect as unknown as { currentTime: number }).currentTime).toBe(100)
+		vi.advanceTimersByTime(450)
+		const later = fixture()
+		const late = later.row('message-2')
+		createTranscriptEntryMotion(later.root, first.record).update(first.thread)
+		expect(late.animate).not.toHaveBeenCalled()
 	})
 
 	it('never pops a restored history, a tab restore or a hydration', () => {
 		const f = fixture()
-		const controller = createTranscriptEntryMotion(f.root)
+		const controller = createTranscriptEntryMotion(f.root, new Map())
 		f.row('message-0')
 		f.row('message-1')
 		controller.update(emptyThread())
@@ -387,21 +464,19 @@ describe('a sent message', () => {
 	})
 
 	it('does not pop under reduced motion', () => {
-		const { f, controller, thread } = live()
+		const { f, controller, thread, send } = live()
 		f.reduce()
 		f.row('message-2')
-		thread.messages.push({ role: 'user', text: 'Quiet' })
-		thread.timeline.push({ kind: 'message', index: 2, turn: 2 })
+		send('q', 'Quiet')
 		controller.update(thread)
 		expect(f.effects).toEqual([])
 	})
 
 	it('lets go of the animation when it finishes, on the clock and not before', () => {
 		vi.useFakeTimers()
-		const { f, controller, thread } = live()
+		const { f, controller, thread, send } = live()
 		f.row('message-2')
-		thread.messages.push({ role: 'user', text: 'Hello' })
-		thread.timeline.push({ kind: 'message', index: 2, turn: 2 })
+		send('q', 'Hello')
 		controller.update(thread)
 		const effect = f.effects[0]?.effect
 		setTimeout(() => effect?.finish(), 450)
@@ -411,8 +486,7 @@ describe('a sent message', () => {
 
 		const again = live()
 		again.f.row('message-2')
-		again.thread.messages.push({ role: 'user', text: 'Hello' })
-		again.thread.timeline.push({ kind: 'message', index: 2, turn: 2 })
+		again.send('q', 'Hello')
 		again.controller.update(again.thread)
 		const second = again.f.effects[0]?.effect
 		setTimeout(() => second?.finish(), 450)

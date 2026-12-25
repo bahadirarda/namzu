@@ -28,7 +28,13 @@ export type { ViewImageToolOptions } from './tools/builtins/view-image.js'
 export type * from './types/message/index.js'
 export type * from './types/message/inbound-delivery.js'
 export type * from './types/common/index.js'
-export type { AcpPastedRange, AcpPromptOptions, AcpTask, AcpTaskUpdate } from './types/acp/index.js'
+export type {
+	AcpPastedRange,
+	AcpPromptOptions,
+	AcpPromptReplaces,
+	AcpTask,
+	AcpTaskUpdate,
+} from './types/acp/index.js'
 export type { CoalesceOptions } from './streaming/coalesce.js'
 export type * from './types/bidi/index.js'
 export type * from './types/tool/index.js'
@@ -762,6 +768,7 @@ export type {
 	ScheduleSkipReason,
 	ScheduleSpec,
 	ScheduleWatchSpec,
+	ScheduleManualSpec,
 } from './schedules/index.js'
 export type {
 	ScheduleBrowserGrant,
@@ -775,6 +782,7 @@ export type {
 	ScheduleJobUpdateProposal,
 	ScheduleNoteSummary,
 	ScheduleRuleEffect,
+	ScheduleRunSummary,
 	ScheduleSelfChanges,
 	ScheduleSelfHost,
 	ScheduleToolHost,

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { recordTurn } from '../../__fixtures__/session-log.js'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { approveEntriesOnTrust, readFolderEntries } from '../../config/folder-entries.js'
 import {
 	type DetectedProvider,
 	PROVIDER_REGISTRY,
@@ -171,10 +172,13 @@ async function continueIt(
 	setup: { cwd: string; sessions: CliSessions; id: Awaited<ReturnType<typeof startConversation>> },
 	turns: MockTurn[],
 	prompt = 'now run ls',
+	approved = true,
 ) {
-	// A turn that has history first makes one small request to look the history up;
-	// the fake answers it on its own terms, then the scripted turns follow.
-	const provider = new MockLLMProvider({ turns: [HISTORY_LOOKUP, ...turns] })
+	// A folder's skill hooks wait for the person's yes; here it was given.
+	if (approved) approveEntriesOnTrust({ cwd: setup.cwd }, readFolderEntries({ cwd: setup.cwd }))
+	// Nothing has left this conversation's context, so no history is looked up first: the
+	// scripted turns are the requests the reply makes.
+	const provider = new MockLLMProvider({ turns })
 	vi.spyOn(ProviderRegistry, 'create').mockReturnValue({ provider } as never)
 	const session = await createAgentSession(preferences, detected, {
 		cwd: setup.cwd,
@@ -202,7 +206,6 @@ async function continueIt(
 	return { provider, session, lines }
 }
 
-const HISTORY_LOOKUP: MockTurn = { text: '{"mode":"none"}' }
 const bashLs: MockTurn = { toolCalls: [{ id: 'run-1', name: 'bash', args: { command: 'ls' } }] }
 
 function toolResultOf(provider: MockLLMProvider, id: string): string {
@@ -234,6 +237,33 @@ describe('a continued conversation that used a skill with a guard', () => {
 		expect(lines).toEqual([])
 	})
 
+	it('does not attach a guard the person has not approved, and says it waits', async () => {
+		const setup = await conversationThatUsedTheSkill(undefined)
+		const dir = writeSkill(setup.cwd, GUARD)
+		await recordTurn(setup.sessions, setup.id, [user('again'), assistant('ok')], {
+			records: [
+				{
+					type: 'skill_hooks_attached',
+					ignorable: true,
+					skill: 'guarded',
+					directory: dir,
+					grantsWithheld: false,
+				},
+			],
+		})
+		const { provider, session, lines } = await continueIt(
+			setup,
+			[bashLs, { text: 'done' }],
+			'now run ls',
+			false,
+		)
+		expect(toolResultOf(provider, 'run-1')).not.toBe('')
+		expect(toolResultOf(provider, 'run-1')).not.toContain('the skill guard refuses this')
+		expect(session.skillHooks?.attached()).toEqual([])
+		expect(lines).toHaveLength(1)
+		expect(lines[0]).toContain('wait for your approval')
+	})
+
 	it('is told, to the person and to the model, when the skill file is gone: the command is not guarded', async () => {
 		const setup = await conversationThatUsedTheSkill(undefined)
 		const dir = writeSkill(setup.cwd, GUARD)
@@ -250,6 +280,7 @@ describe('a continued conversation that used a skill with a guard', () => {
 		})
 		await rm(dir, { recursive: true })
 		const { provider, session, lines } = await continueIt(setup, [bashLs, { text: 'done' }])
+		expect(toolResultOf(provider, 'run-1')).not.toBe('')
 		expect(toolResultOf(provider, 'run-1')).not.toContain('the skill guard refuses this')
 		expect(session.skillHooks?.attached()).toEqual([])
 		expect(lines).toHaveLength(1)
@@ -279,7 +310,6 @@ describe('a continued conversation that used a skill with a guard', () => {
 		const { session } = await continueIt(setup, [
 			bashLs,
 			{ text: 'done' },
-			HISTORY_LOOKUP,
 			{ text: 'and done again' },
 		])
 		const history = await loadResumableConversation(setup.sessions, setup.id)

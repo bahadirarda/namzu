@@ -794,10 +794,10 @@ export function withCliHarnesses(
 						notice: 'This engine manages its own tools and plugins.',
 					}
 				: base.plugins(cwd, id),
-		setPluginEnabled: async (id, name, enabled, cwd) => {
+		setPluginEnabled: async (id, name, enabled, cwd, save) => {
 			if (await selectionFor(id, cwd ?? directory))
 				throw new Error('This engine manages its own plugins.')
-			return base.setPluginEnabled(id, name, enabled, cwd)
+			return base.setPluginEnabled(id, name, enabled, cwd, save)
 		},
 		close: async () => {
 			closed = true

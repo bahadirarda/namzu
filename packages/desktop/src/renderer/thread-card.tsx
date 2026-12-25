@@ -14,6 +14,7 @@ import {
 } from './conversation-actions.js'
 import {
 	ArchiveIcon,
+	ClockIcon,
 	LoaderCircleIcon,
 	PinIcon,
 	PinOffIcon,
@@ -43,6 +44,9 @@ export interface ThreadRowActions {
 	loadGit?: (projectId: string) => Promise<ProjectGitView | null>
 }
 
+/** A project name this short is always shown whole; a longer one gives way to the conversation's name. */
+const SHORT_PROJECT_LABEL = 10
+
 // While any row's menu is open no other row opens a card beside it.
 let menusOpen = 0
 
@@ -57,13 +61,7 @@ export function ThreadCard({
 	projectLabel,
 	checkbox,
 	unread = false,
-	hideAge = false,
-	stateText,
 }: {
-	/** An Overview lives as long as its project, so its row shows no age. */
-	hideAge?: boolean
-	/** A short line in the age's place, like "2 running" on a project's Overview. */
-	stateText?: string
 	conversation: ConversationView
 	project: ProjectView
 	thread?: ThreadState
@@ -122,12 +120,16 @@ export function ThreadCard({
 	const threadStatus = glyph.kind === 'idle' ? undefined : glyph.label
 	const archiveReason = archiveBlockedReason({
 		running: !!thread?.running,
-		queued: thread?.queued.length ?? 0,
 		permissions: thread?.permissions.length ?? 0,
 		backgroundRunning: work.state === 'known' ? work.runningCount : 0,
 	})
 	const status =
-		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText, stateText]
+		[
+			conversation.pinned ? 'Pinned' : undefined,
+			conversation.scheduled ? 'Scheduled run' : undefined,
+			threadStatus,
+			workText,
+		]
 			.filter(Boolean)
 			.join('; ') || undefined
 	const archiveButton = checkbox ? undefined : rowActions?.archive
@@ -165,7 +167,7 @@ export function ThreadCard({
 							aria-current={active ? 'page' : undefined}
 							onClick={onClick}
 							className={cn(
-								'group/sidebar-row sidebar-conversation-button relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-hidden select-none focus-visible:bg-(--focus-tint)!',
+								'group/sidebar-row sidebar-conversation-button relative w-full overflow-hidden rounded-md text-left outline-hidden select-none focus-visible:bg-(--focus-tint)!',
 								active
 									? 'bg-sidebar-row-active text-sidebar-foreground'
 									: 'bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover',
@@ -179,37 +181,47 @@ export function ThreadCard({
 						</span>
 					)}
 					<div className="conversation-row">
-						<span className="conversation-row-mark">
-							{glyph.kind === 'permission' ? (
-								<ShieldQuestionIcon
-									className="size-3.5 text-warning-foreground"
-									aria-label={glyph.label}
-								/>
-							) : glyph.kind === 'question' ? (
-								<QuestionCircleIcon
-									className="size-3.5 text-warning-foreground"
-									aria-label={glyph.label}
-								/>
-							) : glyph.kind === 'running' ? (
-								<LoaderCircleIcon
-									className="thread-running-indicator"
-									role="img"
-									aria-label={glyph.label}
-									aria-hidden={false}
-								/>
-							) : glyph.kind === 'error' ? (
-								<span className="connection-dot error" role="img" aria-label={glyph.label} />
-							) : glyph.kind === 'unread' ? (
-								<span className="thread-unread-dot" role="img" aria-label={glyph.label} />
-							) : null}
-						</span>
-						<span className="conversation-row-title" title={conversation.title}>
+						{glyph.kind !== 'idle' && (
+							<span className="conversation-row-mark">
+								{glyph.kind === 'permission' ? (
+									<ShieldQuestionIcon
+										className="size-3.5 text-warning-foreground"
+										aria-label={glyph.label}
+									/>
+								) : glyph.kind === 'question' ? (
+									<QuestionCircleIcon
+										className="size-3.5 text-warning-foreground"
+										aria-label={glyph.label}
+									/>
+								) : glyph.kind === 'running' ? (
+									<LoaderCircleIcon
+										className="thread-running-indicator"
+										role="img"
+										aria-label={glyph.label}
+										aria-hidden={false}
+									/>
+								) : glyph.kind === 'error' ? (
+									<span className="connection-dot error" role="img" aria-label={glyph.label} />
+								) : (
+									<span className="thread-unread-dot" role="img" aria-label={glyph.label} />
+								)}
+							</span>
+						)}
+						<span className="conversation-row-title" dir="auto" title={conversation.title}>
 							{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 						</span>
 						{projectLabel && (
-							<span className="conversation-row-project" title={projectLabel}>
+							<span
+								className="conversation-row-project"
+								dir="auto"
+								data-short={projectLabel.length <= SHORT_PROJECT_LABEL || undefined}
+								title={projectLabel}
+							>
 								{projectLabel}
 							</span>
+						)}
+						{conversation.scheduled && (
+							<ClockIcon className="conversation-row-scheduled" aria-hidden="true" />
 						)}
 						{conversation.pinned && <PinIcon className="conversation-row-pin" aria-hidden="true" />}
 						<span className="conversation-row-state">
@@ -222,10 +234,10 @@ export function ThreadCard({
 									{work.needsAttention ? '!' : <TerminalIcon />}
 								</span>
 							)}
-							{glyph.kind === 'idle' && !hideAge ? (
+							{/* A row with hover buttons never has room to show an age; its hover card does. */}
+							{glyph.kind === 'idle' && !actions && !checkbox ? (
 								<span className="conversation-age">{time}</span>
 							) : null}
-							{stateText ? <span className="conversation-age">{stateText}</span> : null}
 						</span>
 					</div>
 				</PreviewCardTrigger>

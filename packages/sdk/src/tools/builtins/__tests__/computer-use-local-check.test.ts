@@ -454,6 +454,13 @@ describe('a click that changes nothing', () => {
 	it('takes a fresh look first when the last picture is old, without making it a frame', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] })
 		const { host, state } = makeHost()
+		// As on macOS, a capture retires the previous token even for a local comparison.
+		const handles: string[] = []
+		host.executeWindow = async (id) => {
+			if (id !== `w${state.captures}`) throw new Error('stale capture')
+			handles.push(id)
+			return undefined
+		}
 		const records: ComputerUseTimingRecord[] = []
 		const tool = createComputerUseTool(host, {
 			settleMs: 0,
@@ -468,11 +475,113 @@ describe('a click that changes nothing', () => {
 		const capturesBefore = state.captures
 		const result = await run(tool, CLICK)
 		// One capture before the click and one after it.
+		expect(result.success).toBe(true)
+		expect(handles).toEqual(['w2'])
 		expect(state.captures - capturesBefore).toBe(2)
 		expect(textOf(result)).toContain(NOTHING)
 		expect(records.at(-1)?.checks?.[0]).toMatchObject({ before: 'fresh', unchanged: true })
 		// The model's coordinates still mean the picture it saw: the next click is not refused as stale.
 		expect((await run(tool, CLICK)).success).toBe(true)
+		expect(handles).toEqual(['w2', 'w3'])
+	})
+
+	it.each([
+		'id',
+		'pid',
+		'app',
+		'title',
+		'focus',
+		'minimized',
+		'bounds',
+		'dimensions',
+		'pixels',
+		'failure',
+	])('stops before any input when a refreshed window differs or fails (%s)', async (change) => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		const { host, state } = makeHost()
+		const tool = createComputerUseTool(host, { settleMs: 0, screenshotAfterActions: false })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		vi.setSystemTime(Date.now() + 60_000)
+		const capture = host.captureWindow
+		if (!capture) throw new Error('Expected a window capture host')
+		host.captureWindow = async (id) => {
+			const shot = await capture(id)
+			const window = shot.window
+			switch (change) {
+				case 'id':
+					return { ...shot, window: { ...window, id: '0x12' } }
+				case 'pid':
+					return { ...shot, window: { ...window, pid: 23 } }
+				case 'app':
+					return { ...shot, window: { ...window, app: 'Other' } }
+				case 'title':
+					return { ...shot, window: { ...window, title: 'Other' } }
+				case 'focus':
+					return { ...shot, window: { ...window, focused: false } }
+				case 'minimized':
+					return { ...shot, window: { ...window, minimized: true } }
+				case 'bounds':
+					return { ...shot, window: { ...window, bounds: { ...window.bounds, x: 2 } } }
+				case 'dimensions':
+					return { ...shot, width: shot.width + 1 }
+				case 'pixels':
+					return { ...shot, data: picture({ noise: 1 }) }
+				default:
+					throw new Error('capture failed')
+			}
+		}
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [{ type: 'type_text', text: 'draft' }, CLICK],
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('stale or could not be rechecked')
+		expect(state.sent).toEqual([])
+		expect(state.captures).toBe(2)
+	})
+
+	it('stops foreground clicks on native refusal even when the verified capture is unchanged', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		const { host } = makeHost()
+		const handles: string[] = []
+		host.executeWindow = async (id) => {
+			handles.push(id)
+			if (handles.length === 2)
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: 'focus lost' }
+			return undefined
+		}
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			screenshotAfterActions: false,
+		})
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		vi.setSystemTime(Date.now() + 60_000)
+		const result = await run(tool, { type: 'batch', actions: [CLICK, CLICK, CLICK] })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('focus lost')
+		expect(handles).toEqual(['w2', 'w2'])
+	})
+
+	it('keeps mixed input batches on the verified token outside foreground-only mode until native refusal', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		const { host } = makeHost()
+		const sent: string[] = []
+		host.executeWindow = async (id, action) => {
+			sent.push(`${id}:${action.type}`)
+			if (action.type === 'type_text')
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: 'focus lost' }
+			return undefined
+		}
+		const tool = createComputerUseTool(host, { screenshotAfterActions: false })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		vi.setSystemTime(Date.now() + 60_000)
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [CLICK, { type: 'type_text', text: 'draft' }, { type: 'key', keys: 'Enter' }],
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('focus lost')
+		expect(sent).toEqual(['w2:mouse_click', 'w2:type_text'])
 	})
 })
 

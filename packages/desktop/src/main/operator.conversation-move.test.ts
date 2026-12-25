@@ -83,6 +83,8 @@ it('moves a conversation: the host copies it, the row takes the copy’s id in t
 	// The draft and the settings stay with the conversation; the saved list follows the new id.
 	expect(owner.draft(view.id)).toBe('half a sentence')
 	expect(owner.draftSettings(view.id)).toMatchObject({ options: { effort: 'high' } })
+	// The file is written off the main thread: what was queued is on disk before it is read.
+	owner.flushDrafts()
 	const saved = new DesktopConversationStore(root).read()
 	expect(saved?.conversations.map((item) => item.view.id)).toEqual([view.id])
 	expect(saved?.conversations[0]?.view.projectId).toBe(target.id)

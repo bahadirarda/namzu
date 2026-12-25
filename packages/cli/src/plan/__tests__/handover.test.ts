@@ -1,6 +1,6 @@
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { InMemoryTaskStore, generateTurnId } from '@namzu/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
@@ -87,6 +87,10 @@ it('saves the approved text and carries open todos, their dependencies and the s
 	await sourceTasks.update(failed.id, { status: 'failed' })
 
 	const ask = vi.fn<SideModel['ask']>(async () => 'Keep the existing config format.')
+	// The person saved another change while the handover was being prepared.
+	const later = `${input.request.plan}Keep the old key too.\n`
+	await mkdir(dirname(input.request.planPath), { recursive: true })
+	await writeFile(input.request.planPath, later)
 	const prompt = await preparePlanHandover({
 		...input,
 		sourceTasks,
@@ -94,7 +98,8 @@ it('saves the approved text and carries open todos, their dependencies and the s
 		sideModel: sideModel(ask),
 	})
 	const planPath = input.sessions.paths.planFile({ sessionId: input.target })
-	expect(await readFile(input.request.planPath, 'utf8')).toBe(input.request.plan)
+	// The new conversation gets the approved text; the source file keeps what was saved since.
+	expect(await readFile(input.request.planPath, 'utf8')).toBe(later)
 	expect(await readFile(planPath, 'utf8')).toBe(input.request.plan)
 	expect(prompt).toContain(JSON.stringify(planPath))
 	expect(prompt).toContain('[in_progress] Inspect the config')

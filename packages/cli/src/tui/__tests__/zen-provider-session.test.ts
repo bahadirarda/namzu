@@ -125,6 +125,8 @@ it.each(['zen', 'zen-go'] as const)(
 				apiKey: `${id}-test-credential`,
 				baseURL: PROVIDER_REGISTRY[id].defaultBaseUrl,
 				model: 'kimi-k2.6',
+				// The driver's own bound on silence inside a stream.
+				streamIdleTimeout: 600_000,
 				// The session's live catalogue, read at every lookup.
 				catalogue: activeZenCatalogue,
 				sessionId: currentScope.sessionId,

@@ -19,10 +19,8 @@ export interface SettingsConfirmationDeps {
 }
 
 /**
- * Applies settings changes. Turning "ask again when automatic settings change" off lowers a
- * safeguard, so it is applied only with a one-time token main issued to the same window for that
- * exact change; the person confirms in an in-app dialog, never a native box. Every other change
- * applies at once.
+ * Turning off project rechecks or enabling full access requires a one-time token
+ * issued to the same window for the exact change. Other changes apply at once.
  */
 export class SettingsConfirmation {
 	private readonly tokens: FolderAccessTokens
@@ -33,7 +31,10 @@ export class SettingsConfirmation {
 	change(windowId: string, rawPatch: unknown, token?: unknown): SettingsChangeResult {
 		const patch = desktopSettingsPatch(rawPatch)
 		if (token !== undefined && typeof token !== 'string') throw new Error('Invalid confirmation.')
-		const lowers = patch.retrustOnConfigChange === false && this.deps.get().retrustOnConfigChange
+		const current = this.deps.get()
+		const lowers =
+			(patch.retrustOnConfigChange === false && current.retrustOnConfigChange) ||
+			(patch.screenTaskFullAccess === true && !current.screenTaskFullAccess)
 		if (lowers) {
 			const key = changeKey(patch)
 			if (token === undefined)

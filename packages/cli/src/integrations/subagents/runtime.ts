@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { modelUnusable } from '../computer-use/operator.js'
+import type { ScreenTask } from '../computer-use/task-routing.js'
 import type { readWorkStatus } from '../outstanding/status.js'
 import { plainChildFailure } from './failure-words.js'
 import { FORK_SUBAGENT, forkDirective, forkSeed, isForkConversation } from './fork.js'
@@ -72,8 +73,10 @@ import {
 	PLAN_AGENT_DESCRIPTION,
 	PLAN_AGENT_ID,
 	PLAN_AGENT_PROMPT,
+	type PrepareStep,
 	type Project,
 	type ProjectInstructionContext,
+	type ProviderRetryConfig,
 	type ReasoningEffort,
 	type ResumeHandler,
 	type SandboxProvider,
@@ -101,7 +104,9 @@ import {
 	WorkspaceBackendRegistry,
 	asTaskId,
 	asTurnId,
+	buildAskUserQuestionTool,
 	chatStreamForSideRequest,
+	claimSession,
 	collectChatCompletion,
 	createSystemMessage,
 	createUserMessage,
@@ -115,8 +120,10 @@ import {
 	hostGitEnv,
 	isTerminalAgentTaskState,
 	mcpJsonSchemaToZod,
+	openSessionIndex,
 	openSessionTokenBudget,
 	readOnlyDelegateToolset,
+	releaseSession,
 	requireOpenProject,
 	toolset,
 	wrapUntrusted,
@@ -132,9 +139,13 @@ import {
 import {
 	NAMZU_CHILD_WORKING_DOCTRINE,
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	unansweredRules,
 } from '../../context/doctrine.js'
+import { askUserQuestionDescription } from '../../context/system-prompt.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
+import { terminalProviderRetry } from '../../provider-retry.js'
+import { questionClosedByMessage } from '../../tui/message-closes-ask.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
 import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-events.js'
 import type { SideLedger } from '../small-model/side-model.js'
@@ -148,6 +159,7 @@ import {
 	TeamRunner,
 	type TeammateEngine,
 	type TeamsHost,
+	type TurnOutcome,
 	teammateAppendix,
 } from '../teams/runner.js'
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
@@ -163,13 +175,20 @@ import {
 	threadRowFields,
 	viewOf,
 } from '../threads/controller.js'
+import { isLimitFailure } from '../threads/limits.js'
+import { linkedThreadSession } from '../threads/link.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
+import { ownedElsewhere, thisRun } from '../threads/owner.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
+import { PERSON_TYPED, STARTED_AFRESH, withReport } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
+import { type ThreadQuestioner, questionDecision } from '../threads/question.js'
 import {
 	NEEDS_OVERVIEW,
+	type SchedulerDone,
 	type ThreadEntry,
 	ThreadScheduler,
+	type ThreadStart,
 	isActive,
 	turnEndState,
 } from '../threads/scheduler.js'
@@ -191,7 +210,11 @@ import { AgentNames, agentNameProblem, normalizeAgentName } from './agent-names.
 import { hardStopWasRaised, isHardStop } from './hard-stop.js'
 import { chargeLabelRequest } from './label-ledger.js'
 import { CLI_INTERACTIVE_TURN_TIMEOUT_MS } from './policy.js'
-import { SAVED_AGENTS_GUIDANCE, type SavedAgentHistory } from './saved-agents.js'
+import {
+	SAVED_AGENTS_GUIDANCE,
+	type SavedAgentHistory,
+	type createSavedAgentHistory,
+} from './saved-agents.js'
 import { taskActivityOutput } from './task-observation.js'
 import { DelegatedWorktreeDriver, worktreeNameProblem } from './worktree-driver.js'
 
@@ -227,10 +250,15 @@ export const GENERAL_PURPOSE_SUBAGENT = 'general-purpose'
  */
 export const EXPLORE_SUBAGENT = EXPLORE_AGENT_ID
 
+/** Why nobody answers a sub-agent, said above what it does instead of asking. */
+const CHILD_HAS_NO_ONE = 'You have no one to ask, and your parent cannot answer while you work.'
+
 export const EXPLORE_PROMPT = [
 	EXPLORE_AGENT_PROMPT,
 	'',
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
 ].join('\n')
 
 /**
@@ -239,9 +267,13 @@ export const EXPLORE_PROMPT = [
  */
 export const PLAN_SUBAGENT = PLAN_AGENT_ID
 
-export const PLAN_PROMPT = [PLAN_AGENT_PROMPT, '', NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE].join(
-	'\n',
-)
+export const PLAN_PROMPT = [
+	PLAN_AGENT_PROMPT,
+	'',
+	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
+].join('\n')
 
 /** The built-in types that carry the read-only roster, with the prompt each one starts from. */
 const READ_ONLY_PROMPTS: ReadonlyMap<string, string> = new Map([
@@ -302,22 +334,32 @@ function fileAgentTools(
 	}
 }
 
-export const SUBAGENT_PROMPT = [
-	'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
-	'You cannot see the parent conversation — work only from the prompt you were given.',
-	'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
-	'',
-	'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
-	'',
-	// The same working rules the parent sessions under. A delegated task edits the
-	// same repository, and a child that reads a file before editing it while
-	// the parent does not is the same defect in the other direction.
-	NAMZU_CHILD_WORKING_DOCTRINE,
-	'',
-	// Last: this agent has no one to ask, and the parent reads its summary, which
-	// is where a blocker goes. The working rules above already say it per rule.
-	'You have no one to ask, and your parent cannot answer while you work. Finish whatever is safe, leave a risky step undone, and name the blocker or the assumption in your final summary, so your parent can decide.',
-].join('\n')
+/** The SDK's question tool, by the name the model calls it. */
+const QUESTION_TOOL_NAME = 'ask_user_question'
+
+/** A sub-agent with `whenStuck` last: what it does where the working rules say to ask. */
+const subagentPrompt = (whenStuck: string) =>
+	[
+		'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
+		'You cannot see the parent conversation — work only from the prompt you were given.',
+		'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
+		'',
+		'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
+		'',
+		// The same working rules the parent sessions under. A delegated task edits the
+		// same repository, and a child that reads a file before editing it while
+		// the parent does not is the same defect in the other direction.
+		NAMZU_CHILD_WORKING_DOCTRINE,
+		'',
+		whenStuck,
+	].join('\n')
+
+export const SUBAGENT_PROMPT = subagentPrompt(unansweredRules(CHILD_HAS_NO_ONE))
+
+/** The same for a thread that holds the question tool: its parent cannot answer, the person can. */
+const THREAD_ASKS_PROMPT = subagentPrompt(
+	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Where a rule above says to ask, confirm or wait for a yes, ask that way: before a purchase give the item and the total, and with no yes leave it undone. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
+)
 
 export interface SubagentParent {
 	readonly project: Project
@@ -375,8 +417,19 @@ type ChildLaunchContext = Pick<
 	| 'conversation'
 >
 
+/** The conversation a thread had, which a launch continues instead of opening a new one. */
+interface ThreadAgain {
+	readonly sessionId: SessionId
+	/** Set by the launch when that conversation could not be continued: nothing was started. */
+	unavailable?: boolean
+	/** It could not only because another run still holds it, which ends by itself. */
+	held?: boolean
+}
+
 /** Extra wiring a workflow run adds to a launch; the `Agent` tool passes none. */
 interface ChildLaunchHooks {
+	/** The child is a thread that goes on in the conversation it had. */
+	readonly again?: ThreadAgain
 	/** The child is the screen operator: this model, this roster, this prompt, instead of a type's. */
 	readonly operator?: {
 		readonly selection: DelegatedModel
@@ -396,6 +449,8 @@ interface ChildLaunchHooks {
 	readonly onEvent?: (event: SessionEvent) => void
 	/** What a cancelled child is recorded as: a workflow's agents are stopped by the operator. */
 	readonly cancelCause?: CancelCause
+	/** The child is a thread of a project: it is told the project's memory. */
+	readonly thread?: boolean
 	/** The child is a team member: it runs under the team's turn and works from the team's task list. */
 	readonly teammate?: {
 		readonly team: string
@@ -432,6 +487,13 @@ export interface SubagentRuntimeOptions {
 	 */
 	readonly unattendedTeams?: boolean
 	/**
+	 * A delegated worktree starts from what the checkout already has and never reaches the remote on
+	 * its own: for a host where nobody is at a shell to see it, though a person answers asks elsewhere.
+	 */
+	readonly offlineWorktrees?: boolean
+	/** The project chat may offer threads for the person to start: its screen draws them with a button. */
+	readonly suggestThreads?: boolean
+	/**
 	 * The task list each child of a turn works from, called when the turn's first child is launched.
 	 * Absent, or answering undefined, a child has no task tools and no view of the parent's list. Left
 	 * unset by every host until teammates use it: it is the way a team's shared list reaches a member.
@@ -455,6 +517,19 @@ export interface SubagentRuntimeOptions {
 	 * can say something to the conversation.
 	 */
 	readonly childExtraTools?: () => readonly Toolset[]
+	/**
+	 * What a thread is told beside its prompt at every request: the project's memory, as the
+	 * conversation that started it is told. Asked each time a thread's run starts, so a note saved
+	 * since is read. Absent: a thread is told none.
+	 */
+	readonly threadContextSteps?: () => Promise<readonly PrepareStep[]>
+	/**
+	 * Asks the person a thread's own question. Absent where nobody can be asked: a thread is then
+	 * not given the question tool.
+	 */
+	readonly askThreadQuestion?: ThreadQuestioner
+	/** Set by the runtime itself on a thread's definition, never by a host: `threadContextSteps`. */
+	readonly childContextSteps?: () => Promise<readonly PrepareStep[]>
 	/** Resolve the actual invoking turn; reject calls whose parent no longer exists. */
 	readonly resolveParent: (turnId: TurnId) => Promise<SubagentParent>
 	/** Lazy because the host initializes plugins after its delegation runtime. */
@@ -476,7 +551,11 @@ export interface SubagentRuntimeOptions {
 	 * index and the child logs (`createSavedAgentHistory`). Absent: the
 	 * `agent_task_list` history view reports that saved history is unavailable.
 	 */
-	readonly savedAgents?: (sessionId: SessionId) => SavedAgentHistory
+	readonly savedAgents?: (
+		sessionId: SessionId,
+	) => SavedAgentHistory & Partial<Pick<ReturnType<typeof createSavedAgentHistory>, 'transcript'>>
+	/** What a saved conversation is called, to say which one to open. */
+	readonly conversationTitle?: (sessionId: SessionId) => Promise<string | undefined>
 	/**
 	 * The status of everything still going in one parent conversation (jobs,
 	 * monitors, agents, workflow runs) as the same lines the request note
@@ -513,6 +592,13 @@ export interface SubagentRuntimeOptions {
 	readonly tokenBudget?: number
 	/** Immutable settings captured by the invoking turn, including TUI overrides. */
 	readonly resolveLimits?: (turnId: TurnId) => TurnLimitsConfig | undefined
+	/**
+	 * The invoking turn's own gate, where its rules are not the session's (a scheduled run
+	 * answered in the terminal). Absent for a turn that has none: `authorizationGate` holds.
+	 */
+	readonly resolveAuthorizationGate?: (
+		turnId: TurnId,
+	) => SubagentRuntimeOptions['authorizationGate']
 	/** When the turn began (epoch ms). Its time limit counts from here; absent, from the turn's first helper. */
 	readonly resolveTurnStartedAt?: (turnId: TurnId) => number | undefined
 	/** Main-loop iterations for built-in children. Omitted or 0 is unlimited. */
@@ -555,6 +641,12 @@ export interface SubagentRuntimeOptions {
 	 * instead of the session's. `undefined`: the session's model.
 	 */
 	readonly resolveTurnModel?: (turnId: TurnId) => DelegatedModel | undefined
+	/**
+	 * How a delegated agent on this model retries a failed request, the wait for
+	 * the network included where the host asked for one. Absent: the terminal's
+	 * policy with counted tries.
+	 */
+	readonly childRetry?: (selection?: DelegatedModel) => Partial<ProviderRetryConfig>
 	readonly resolveModel?: (
 		request: { model: string; provider?: string; effort?: string },
 		signal: AbortSignal,
@@ -616,10 +708,17 @@ export interface SubagentRuntimeOptions {
 	readonly backgroundJobs?: BackgroundJobRegistry
 	/** Bound child teardown with the parent's operator-selected value. */
 	readonly sandboxTeardownTimeoutMs?: number
+	/**
+	 * The session's folders besides the working directory, so a child reaches what its parent does.
+	 * Answered with the session's own list: a folder taken out of it leaves a running child too.
+	 */
+	readonly additionalDirectories?: () => readonly string[]
 	/** The parent's `QueryParams.outsideRootAccess`, so a child asks the same question. */
 	readonly outsideRootAccess?: 'refuse' | 'review'
 	/** The parent's `QueryParams.outsideRootRefusal`. */
 	readonly outsideRootRefusal?: string
+	/** The parent's `QueryParams.outsideRootRefused`: a refusal chosen while a child runs. */
+	readonly outsideRootRefused?: () => boolean
 	/** The parent's `QueryParams.sandboxEscape`. */
 	readonly sandboxEscape?: 'refuse' | 'review'
 	/** A fresh drain cursor over the session's shared project-policy state. */
@@ -658,8 +757,13 @@ export interface SubagentRuntimeOptions {
 
 /** What the host gives the runtime for the screen operator (see `SubagentRuntimeOptions.computerOperator`). */
 export interface ComputerOperatorHost {
+	/** A dedicated transport for a screen operator, or undefined to use the normal provider. */
+	readonly buildProvider?: (selection: DelegatedModel) => Promise<LLMProvider> | undefined
 	/** The model the screen steps run on now, or `undefined` when the operator cannot run (the task is refused). */
-	readonly model: (signal?: AbortSignal) => Promise<DelegatedModel | undefined>
+	readonly model: (
+		signal: AbortSignal | undefined,
+		task: ScreenTask,
+	) => Promise<DelegatedModel | undefined>
 	/**
 	 * The model could not be used by this account (not found, not signed in, not allowed). The host
 	 * remembers it for the session and answers with the model to try next (another of the provider's
@@ -668,11 +772,15 @@ export interface ComputerOperatorHost {
 	readonly onUnusable?: (
 		selection: DelegatedModel,
 		failure: string,
+		signal?: AbortSignal,
 	) => Promise<{ readonly next?: DelegatedModel; readonly notice?: string }>
 	/** The operator's whole roster: the computer tools and nothing else. */
 	readonly tools: () => readonly Toolset[]
 	/** Said to the operator as its system prompt, on top of the sub-agent base. */
 	readonly prompt: string
+	/** The conversation's own compaction setting, off included, which the operator's long runs of
+	 * pictures are held to as well. */
+	readonly compaction?: () => NamzuCliAgentConfig['compactionConfig']
 	/** One fresh picture of the screen for the conversation model, taken when the operator is done. */
 	readonly finalPicture?: (context: ToolContext) => Promise<ToolResultContent | undefined>
 	/** Told when a screen task starts, before the operator runs. */
@@ -763,6 +871,10 @@ export interface SubagentCompletion {
 	readonly state: 'completed' | 'failed' | 'cancelled'
 	/** Who stopped it, when it was stopped: the operator's own stop is not news. */
 	readonly stoppedBy?: 'user' | 'parent'
+	/** A project thread that failed on the provider's limit: it is held and goes on by itself. */
+	readonly heldForLimit?: true
+	/** It stopped on a pause, its work kept: `state` says failed, and a host says paused. */
+	readonly paused?: true
 	/** The result as the model reads it: the same envelope a task notification carries. */
 	readonly text: string
 }
@@ -792,8 +904,11 @@ export interface SubagentRuntime {
 	 * nothing is said here. Only with `backgroundByDefault`.
 	 */
 	onBackgroundCompletion(listener: (completion: SubagentCompletion) => void): () => void
-	/** One immutable scheduler context per actual parent turn. */
-	gatewayForTurn(turnId: TurnId): Promise<TaskScheduler>
+	/**
+	 * One immutable scheduler context per actual parent turn. `resumed` says a
+	 * released turn is running again, so an agent ending does not close it.
+	 */
+	gatewayForTurn(turnId: TurnId, options?: { readonly resumed?: boolean }): Promise<TaskScheduler>
 	/** The same inbox the parent query drains after a delegation yields. */
 	completionInboxForTurn(turnId: TurnId): Promise<CompletionInbox>
 	/**
@@ -885,7 +1000,7 @@ export interface SubagentRuntime {
 	teammateAsking(request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}): { readonly team: string; readonly name: string } | undefined
+	}): TeammateAsking | undefined
 	/** The team of this conversation as a screen lists it. Absent when teams are not available here. */
 	readonly team?: TeamViewSource
 	/** The thread tools of a project Overview; absent unless the host gave an `overview`. */
@@ -900,8 +1015,23 @@ export interface SubagentRuntime {
 	threadsWithoutConversation?(): readonly ThreadOnlyRow[]
 	/** Stop a thread by the name its app row carries; false when it has ended or is unknown. */
 	stopThreadNamed?(name: string): boolean
+	/**
+	 * A folder was taken from the project. Nothing says which running command touches it, so every
+	 * working thread is paused (each can be resumed) and the commands the child agents left running
+	 * end. Settles when those turns and commands are over.
+	 */
+	holdThreads?(): Promise<void>
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
+	/** The conversation a thread of this name works in, while it has one in this process. */
+	threadViewId?(name: string): string | undefined
+	/** The person writes to a thread with no conversation here: it carries on with their words. */
+	messageThread?(name: string, text: string): Promise<void>
+	/** Make this project chat's threads able to start without a thread tool call; false when it has none. */
+	openThreads?(
+		turnId: TurnId,
+		from: Pick<ToolContext, 'sessionId' | 'toolResultGuardrails'>,
+	): Promise<boolean>
 	/**
 	 * Start one agent a workflow script asked for, through the same path, review
 	 * channel, tool roster, sandbox, budget ledger and cancellation as the `Agent`
@@ -986,6 +1116,26 @@ class ParentTaskScheduler extends LocalTaskScheduler {
 	private readonly told = new Set<TaskId>()
 }
 
+/** The teammate behind a review request that is open now. */
+export interface TeammateAsking {
+	readonly team: string
+	readonly name: string
+	/**
+	 * Which asker this is, for a standing yes. A thread keeps one across every run of it; any other
+	 * teammate is its own conversation, so one that later takes the name is not covered by it.
+	 */
+	readonly instance: string
+	/** A thread's title, as the person sees it; absent for a teammate that is not a thread. */
+	readonly title?: string
+	/**
+	 * The folder its relative paths are read from when it works in a checkout of its own; null when
+	 * that checkout cannot be established. Absent when it works in the conversation's folder.
+	 */
+	readonly checkout?: string | null
+	/** Aborts when the teammate's turn stops, so a question put for it can be taken back. */
+	readonly signal?: AbortSignal
+}
+
 /** A delegated child may never inherit the SDK's headless auto-approval fallback. */
 const refuseUnownedChildReview: ResumeHandler = async () => ({
 	action: 'abort',
@@ -1001,6 +1151,27 @@ const refuseUnownedChildReview: ResumeHandler = async () => ({
  */
 export function childJobOwner(viewId: string): string {
 	return `subagent:${viewId}`
+}
+
+/**
+ * Whether another live writer holds a saved conversation, asked by taking it for a moment and
+ * giving it back. A conversation that cannot be looked up is not held by anyone we can tell.
+ */
+async function heldByAnother(sessionId: SessionId): Promise<boolean> {
+	try {
+		const index = await openSessionIndex()
+		try {
+			const holder = `thread-check-${process.pid}-${randomUUID()}`
+			const lease = await claimSession(sessionId, { holder, ttlMs: 5_000, index })
+			if (lease === null) return true
+			await releaseSession(sessionId, lease, { index })
+			return false
+		} finally {
+			index.close()
+		}
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -1025,9 +1196,12 @@ export async function createSubagentRuntime(
 	const teamParents = new Map<TurnId, SubagentParent>()
 	const teamReviews = new Map<TurnId, ResumeHandler | undefined>()
 	const teamReviewAllowed = new Map<TurnId, (() => boolean) | undefined>()
+	const teamGates = new Map<TurnId, SubagentRuntimeOptions['authorizationGate']>()
 	const opts: SubagentRuntimeOptions = {
 		...input,
 		resolveParent: async (turnId) => teamParents.get(turnId) ?? input.resolveParent(turnId),
+		resolveAuthorizationGate: (turnId) =>
+			teamGates.get(turnId) ?? input.resolveAuthorizationGate?.(turnId),
 		...(input.resolveResumeHandler
 			? {
 					resolveResumeHandler: (turnId) =>
@@ -1128,6 +1302,8 @@ export async function createSubagentRuntime(
 		readonly timeoutMs: number
 		/** Set when the turn ended with background agents still running; they outlive it. */
 		retired: boolean
+		/** The tasks a retired turn is still being waited on for. */
+		readonly watched: Set<TaskId>
 		/** Tell every child of this turn still running to save its work now; resolves when each has the notice. */
 		notifyRunning(message: string): Promise<void>
 		close(): void
@@ -1151,6 +1327,8 @@ export async function createSubagentRuntime(
 			Pick<BaseAgentConfig, 'env' | 'toolResultGuardrails' | 'model' | 'effort'>
 		>
 		readonly workspace: 'shared' | 'worktree'
+		/** Where in a checkout of its own the child started, when that is below its root. */
+		readonly subdirectory?: string
 		/** The permission mode word the agent's file named, kept so a continuation runs under it too. */
 		readonly declaredMode?: string
 		/** The id the model first knew this agent by; every later run keeps answering to it. */
@@ -1170,6 +1348,14 @@ export async function createSubagentRuntime(
 		admitting?: Promise<void>
 	}
 	const conversations = new Map<string, OwnedConversation>()
+	/** The newest conversation a thread of this name works in, while it has one in this process. */
+	const conversationOfThread = (name: string): string | undefined => {
+		const folded = normalizeAgentName(name)
+		let found: string | undefined
+		for (const [viewId, owned] of conversations)
+			if (owned.teammate && normalizeAgentName(owned.teammate.name) === folded) found = viewId
+		return found
+	}
 	// Every task id a visible agent has run under, to that agent's view id: a
 	// resumed agent gets a new task, and the id the model was handed first
 	// keeps naming the same agent.
@@ -1214,9 +1400,11 @@ export async function createSubagentRuntime(
 		jobOwnedViews.add(viewId)
 		return { backgroundJobs: opts.backgroundJobs, backgroundJobOwner: childJobOwner(viewId) }
 	}
+	const endChildJobs = async (viewId: string): Promise<void> => {
+		await opts.backgroundJobs?.killOwner(childJobOwner(viewId))
+	}
 	const stopChildJobs = (viewId: string): void => {
-		if (!opts.backgroundJobs) return
-		void opts.backgroundJobs.killOwner(childJobOwner(viewId)).catch(() => undefined)
+		void endChildJobs(viewId).catch(() => undefined)
 	}
 	const parents = new Map<TurnId, Promise<ParentRuntime>>()
 	// Status reads must not await another turn's admission. Before a gateway
@@ -1360,7 +1548,10 @@ export async function createSubagentRuntime(
 		}
 	}
 
-	const gatewayForTurn = async (turnId: TurnId): Promise<TaskScheduler> => {
+	const gatewayForTurn = async (
+		turnId: TurnId,
+		options?: { readonly resumed?: boolean },
+	): Promise<TaskScheduler> => {
 		if (closed) throw new Error('Sub-agent runtime is closed')
 		let pending = parents.get(turnId)
 		if (!pending) {
@@ -1459,6 +1650,7 @@ export async function createSubagentRuntime(
 					startedAt: Math.min(Date.now(), opts.resolveTurnStartedAt?.(turnId) ?? Date.now()),
 					timeoutMs: turnLimits.timeoutMs,
 					retired: false,
+					watched: new Set(),
 					notifyRunning: (message) => gateway.notifyRunning(message),
 					close() {
 						if (released) return
@@ -1486,6 +1678,8 @@ export async function createSubagentRuntime(
 			if (closed || parents.get(turnId) !== pending)
 				throw new Error(`Parent turn ${turnId} was released`)
 			readyParents.set(pending, runtime)
+			// A paused reply that goes on answers for its agents again, until it is released.
+			if (options?.resumed) runtime.retired = false
 			return runtime.gateway
 		} catch (error) {
 			if (parents.get(turnId) === pending) parents.delete(turnId)
@@ -1548,8 +1742,16 @@ export async function createSubagentRuntime(
 				queuedSideSpend.set(input.turnId, queue)
 				return
 			}
-			// The turn has closed: nothing else writes its ledger, so it is
-			// reopened from the store, which holds it after the turn.
+			// A closed turn whose background agents still run keeps its ledger in
+			// memory and they write it. Counted there: a second copy opened beside
+			// it would make their next save a stale one, and fail them.
+			const held = await parents.get(input.turnId)?.catch(() => undefined)
+			if (held) {
+				await countSideSpend(held.budget, spend)
+				return
+			}
+			// Nothing else writes the ledger now, so it is reopened from the
+			// store, which holds it after the turn.
 			await openSessionTokenBudget({
 				store: tokenBudgetStore,
 				scope: { rootSessionId: input.sessionId, rootTurnId: input.turnId },
@@ -1635,10 +1837,11 @@ export async function createSubagentRuntime(
 		// What finished between the turn's last look and now was never delivered.
 		const unheard = runtime.completionInbox.drain()
 		for (const handle of unheard) reportBackgroundCompletion(turnId, runtime, handle)
-		if (running.length === 0) return false
+		if (running.length === 0 && runtime.watched.size === 0) return false
 		runtime.retired = true
-		let remaining = running.length
-		for (const task of running) {
+		// A reply that went on is already waited on for what it left running before.
+		for (const task of running.filter((candidate) => !runtime.watched.has(candidate.taskId))) {
+			runtime.watched.add(task.taskId)
 			runtime.gateway
 				.waitForTask(task.taskId)
 				.then(
@@ -1646,8 +1849,10 @@ export async function createSubagentRuntime(
 					() => undefined,
 				)
 				.finally(() => {
-					remaining -= 1
-					if (remaining > 0 || parents.get(turnId) === undefined) return
+					runtime.watched.delete(task.taskId)
+					// While the reply goes on, its own release decides.
+					if (!runtime.retired || runtime.watched.size > 0) return
+					if (parents.get(turnId) === undefined) return
 					parents.delete(turnId)
 					runtime.close()
 				})
@@ -1659,6 +1864,9 @@ export async function createSubagentRuntime(
 		runtime: ParentRuntime,
 		handle: TaskHandle,
 		shape?: CompletionShape,
+		heldForLimit?: boolean,
+		/** A project thread now held as failed: paused or not, that is what became of it. */
+		closedThread?: boolean,
 	): void => {
 		if (closed || backgroundCompletionListeners.size === 0) return
 		if (!isTerminalAgentTaskState(handle.state)) return
@@ -1666,24 +1874,34 @@ export async function createSubagentRuntime(
 		// The answer already reached the lead as a message: a second notice would say it twice.
 		if (shape && 'told' in shape) return
 		const shown = activity.getSnapshot().find((entry) => entry.taskId === String(handle.taskId))
+		// One reading of how it ended, for the notice, the state and whoever listens.
+		const ended = turnEndState(handle.state, handle.result)
 		const completion: SubagentCompletion = {
 			parentSessionId: runtime.parentSessionId,
 			taskId: publicTaskId(handle.taskId),
 			...(shown ? { viewId: shown.viewId } : {}),
 			agentId: shown?.agentId ?? String(handle.agentId),
 			description: shown?.description ?? String(handle.agentId),
-			state:
-				handle.state === 'completed'
-					? 'completed'
-					: handle.state === 'canceled'
-						? 'cancelled'
-						: 'failed',
+			state: ended,
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
+			...(heldForLimit ? { heldForLimit: true as const } : {}),
+			...(ended === 'failed' && handle.result?.stopReason === 'paused' && !closedThread
+				? { paused: true as const }
+				: {}),
 			text:
 				shape && 'notice' in shape
 					? shape.notice
 					: formatCompletionNotification(
-							[{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId }],
+							[
+								{
+									...handle,
+									taskId: publicTaskId(handle.taskId) as TaskId,
+									// A paused one is told as paused, not as a failed task.
+									...(ended === 'failed' && handle.result?.stopReason !== 'paused'
+										? { state: 'failed' as const }
+										: {}),
+								},
+							],
 							{ titleOf: () => shown?.description },
 						),
 		}
@@ -2104,8 +2322,30 @@ export async function createSubagentRuntime(
 				selection,
 				model: selection?.model ?? fileAgent?.model ?? parentModel,
 				...(forked ? { inheritedPrompt: forked.systemPrompt } : {}),
-				...(hooks.teammate ? { teammate: true } : {}),
+				...(hooks.teammate ? { teammate: true, asker: hooks.teammate } : {}),
+				...(hooks.thread ? { thread: true } : {}),
 			})
+		}
+		// A thread that carries on continues the conversation it had. That one is made continuable
+		// again from its saved log before anything is shown or started, so a refusal leaves nothing.
+		const again = hooks.again
+		if (again) {
+			const gateway = await gatewayForTurn(hooks.teammate?.turnId ?? context.turnId)
+			const restored = await gateway
+				.restoreChild?.({
+					childSessionId: again.sessionId,
+					workingDirectory: opts.cwd,
+					agentFor: () => agentId,
+					// The caller starts no stopped thread, so a cancelled turn was a pause or a quit.
+					interrupted: true,
+				})
+				.catch(() => undefined)
+			if (restored?.status !== 'restored') {
+				again.unavailable = true
+				again.held = restored?.status === 'refused' && restored.reason === 'running'
+				if (dynamic) registry.unregister(agentId)
+				throw new Error('The earlier conversation cannot be continued.')
+			}
 		}
 		const seed = {
 			agentId,
@@ -2206,7 +2446,7 @@ export async function createSubagentRuntime(
 							...(input.base_ref !== undefined ? { baseRef: input.base_ref } : {}),
 							defaultBranch: hooks.teammate !== undefined,
 							// A run with nobody at it never reaches the remote on its own: the job's rules do not cover git.
-							...(opts.unattendedTeams ? { offline: true } : {}),
+							...(opts.unattendedTeams || opts.offlineWorktrees ? { offline: true } : {}),
 						})
 					: undefined
 			const worktreeLabel = input.branch?.trim() || undefined
@@ -2245,6 +2485,7 @@ export async function createSubagentRuntime(
 						},
 						...(fileAgent?.permissionMode ? { declaredMode: fileAgent.permissionMode } : {}),
 						workspace: workspace ?? 'shared',
+						...(subdirectory ? { subdirectory } : {}),
 						publicTaskId: String(task.taskId),
 						gateway,
 						task,
@@ -2253,6 +2494,14 @@ export async function createSubagentRuntime(
 						...(hooks.teammate ? { teammate: hooks.teammate } : {}),
 					}
 					conversations.set(tracker.viewId, retained)
+					// What a thread did in a worktree of its own is found again by this.
+					const checkout = task.workspace?.meta
+					if (hooks.thread && hooks.teammate && checkout?.backend === 'git-worktree')
+						threadScheduler?.copied(hooks.teammate.name, {
+							path: checkout.worktreePath,
+							branch: checkout.branch,
+							...(checkout.baseCommit ? { base: checkout.baseCommit } : {}),
+						})
 					// Whoever made a checkout is written beside it, so none is left without an owner.
 					if (task.workspace && gatewayRuntime)
 						ownerWritten = worktreeDriver.recordOwner(task.workspace, {
@@ -2298,6 +2547,7 @@ export async function createSubagentRuntime(
 					...(hooks.operator?.resumeSessionId
 						? { resumeSessionId: hooks.operator.resumeSessionId as SessionId }
 						: {}),
+					...(again ? { resumeSessionId: again.sessionId } : {}),
 					...(forked ? { inheritedMessages: forked.messages } : {}),
 					// What a later run of the program needs to rebuild this agent from its
 					// saved files. A role is free text that is not saved, so an agent that
@@ -2369,8 +2619,14 @@ export async function createSubagentRuntime(
 						}
 						// A thread remembers its conversation as soon as it has one, so it can be read again
 						// after the app is relaunched, even when it was cut off before it finished.
-						if (hooks.teammate && event.type === 'turn_started')
-							threadScheduler?.linked(hooks.teammate.name, String(event.sessionId))
+						if (hooks.teammate && event.type === 'turn_started') {
+							threadScheduler?.linked(
+								hooks.teammate.name,
+								String(event.sessionId),
+								hooks.teammate.lead,
+							)
+							if (hooks.thread) threadSessions.add(String(event.sessionId))
+						}
 						const message =
 							event.type === 'tool_executing'
 								? `Running ${event.toolName}`
@@ -2395,6 +2651,7 @@ export async function createSubagentRuntime(
 			await ownerWritten
 			return { outcome, agentId }
 		} catch (error) {
+			if (again && !taskOwnsCleanup) again.unavailable = true
 			tracker.fail(error)
 			throw error
 		} finally {
@@ -2448,9 +2705,27 @@ export async function createSubagentRuntime(
 		readonly inheritedPrompt?: string
 		/** A team member: it holds the team's message tool, not the one that reaches only the main conversation. */
 		readonly teammate?: boolean
+		/** A thread of a project, which is a team member told the project's memory. */
+		readonly thread?: boolean
+		/** The thread's team and name, under which it asks the person. */
+		readonly asker?: { readonly team: string; readonly name: string }
 	}): string => {
 		const { fileAgent, readOnlyType, persona, selection } = input
 		const id = `dyn-${++dynCounter}`
+		// A thread of a project on a screen that can show it may ask the person.
+		const asker = input.thread === true && opts.askThreadQuestion ? input.asker : undefined
+		const threadOpts: SubagentRuntimeOptions = {
+			...teammateOpts,
+			...(opts.threadContextSteps ? { childContextSteps: opts.threadContextSteps } : {}),
+			...(asker
+				? {
+						childExtraTools: () => [
+							...(teammateOpts.childExtraTools?.() ?? []),
+							toolset('thread:question', [threadQuestionTool(asker.team, asker.name)]),
+						],
+					}
+				: {}),
+		}
 		registry.register(
 			buildDefinition(
 				id,
@@ -2462,8 +2737,10 @@ export async function createSubagentRuntime(
 						: persona ||
 							(readOnlyType !== undefined
 								? (READ_ONLY_PROMPTS.get(readOnlyType) ?? SUBAGENT_PROMPT)
-								: SUBAGENT_PROMPT),
-				input.teammate === true ? teammateOpts : opts,
+								: asker
+									? THREAD_ASKS_PROMPT
+									: SUBAGENT_PROMPT),
+				input.teammate !== true ? opts : input.thread === true ? threadOpts : teammateOpts,
 				fileAgent
 					? fileAgentTools(fileAgent, opts)
 					: readOnlyType !== undefined
@@ -2485,7 +2762,16 @@ export async function createSubagentRuntime(
 				id,
 				'Screen operator',
 				operator.prompt,
-				opts,
+				{
+					...opts,
+					// Read at each task: the setting can change within a conversation.
+					get compactionConfig() {
+						return opts.computerOperator?.compaction?.() ?? opts.compactionConfig
+					},
+					buildProvider: (owner, selection) =>
+						opts.computerOperator?.buildProvider?.(operator.selection) ??
+						opts.buildProvider(owner, selection),
+				},
 				operator.tools,
 				operator.selection.model,
 				operator.selection,
@@ -2498,12 +2784,12 @@ export async function createSubagentRuntime(
 		presentCall: ({ description }) => ({ kind: 'generic', label: description.slice(0, 240) }),
 		description: [
 			opts.backgroundByDefault === true
-				? 'Delegate a self-contained task to a sub-agent. Agents run in the background by default: you get the task ID at once and are notified automatically when one ends, so continue with other work or answer the user instead of sleeping or polling in a loop; one agent_task_list read is fine when the person asks how it is going. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.'
-				: 'Delegate a self-contained task to a sub-agent. Set run_in_background: true to receive its task ID immediately and continue independent work; completion arrives as a task notification. Otherwise wait for its result. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.',
+				? 'Delegate a self-contained task to a sub-agent. Agents run in the background by default: you get the task ID at once and are notified automatically when one ends, so continue with other work or answer the user instead of sleeping or polling in a loop; one agent_task_list read is fine when the person asks how it is going. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence, naming it by the title the person sees, never as the first or second. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.'
+				: 'Delegate a self-contained task to a sub-agent. Set run_in_background: true to receive its task ID immediately and continue independent work; completion arrives as a task notification. Otherwise wait for its result. Operator input can also release a blocking wait while the child keeps working; answer the operator first, and keep the child work unless the operator cancels it or the work is no longer needed. A finished agent is not gone: send_message to it resumes it with its context, which is better than starting a new agent for a follow-up. A background agent keeps running after the call returns: say so in one sentence, naming it by the title the person sees, never as the first or second. Use agent_task_list for current agent status (task_list is only the planning list), send_message to correct a running task, stop_task to end one you started that no longer serves the task, and wait_for_task to retrieve its result; launch each piece of work once.',
 			opts.backgroundByDefault === true
 				? 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response. A blocking Agent call (run_in_background: false) followed by another call runs them sequentially.'
 				: 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response, or set run_in_background: true on each launch before waiting. A single blocking Agent call followed by another call runs them sequentially.',
-			'Do small work or work with a known target yourself. Pick `subagent_type: "explore"` to look something up — where is X defined, which files reference Y, which version of a tool is installed. It can search, read files and run commands that only read (a --version check, git log); it changes nothing, refuses anything else, and never asks the user for permission. It is not for reviewing or auditing whole files.',
+			'Do small work or work with a known target yourself. Delegate work that is independent of your next step, large, or whose output would flood your context, and before a large fan-out on a request that is ambiguous or contradicts itself, ask one question first. Pick `subagent_type: "explore"` to look something up — where is X defined, which files reference Y, which version of a tool is installed. It can search, read files and run commands that only read (a --version check, git log); it changes nothing, refuses anything else, and never asks the user for permission. It is not for reviewing or auditing whole files.',
 			'Pick `subagent_type: "plan"` when you need a design before changing code — it reads the code the same way and returns a step plan with the files to change and the risks, and cannot edit anything.',
 			'Use the default "general-purpose" whenever the task must create or change files, install, build, commit, start programs or run tests. If unsure, choose general-purpose: explore and plan return an error for anything beyond reading.',
 			'Pick `subagent_type: "fork"` for a side task whose intermediate output you will not need again, such as an open-ended survey or a long search. A fork starts from this conversation, runs on your model with your instructions and the sub-agent tools, and returns one report like any other child, so its `prompt` is only the directive: what to do and where its scope ends. Do not re-explain the background, do not pass model, provider, effort or role, and never write or guess what a fork will find before its report arrives. A fork cannot start forks of its own.',
@@ -2512,7 +2798,7 @@ export async function createSubagentRuntime(
 			'"You are a security auditor; flag vulnerabilities and rate severity"); with `subagent_type: "explore"` or `"plan"` the role keeps the read-only roster.',
 			'Omit `role` for the plain sub-agent.',
 			'This is also how you run work in a separate, nested conversation, for example a role, a request or a customer that should have its own thread: its result comes back here.',
-			'The sub-agent runs in its own context with its own tools and cannot see this conversation — put everything it needs in `prompt`. Agents that write in parallel need a separate worktree each (`workspace: "worktree"`, in a git checkout) or files that do not overlap, or the later write replaces the earlier. Read any record line shown beside a report before relying on it.',
+			'Agents that write in parallel need a separate worktree each (`workspace: "worktree"`, in a git checkout) or files that do not overlap, or the later write replaces the earlier. A report is a claim: read any record line shown beside it, check one claim you will build on, and tell the person what each agent found, since its report reaches only you.',
 			"Call this multiple times in one response to run specialists in parallel. Tasks beyond the project's live-agent capacity wait in a queue and start as slots become available. Queued tasks have not started execution and start by themselves, so launch each once.",
 			'When coordinating several specialists, give them the same `workflow` label and an explicit `phase` plus `phase_order` so the operator can follow the work in the agent cockpit. For work with several phases or many agents, use the `workflow` tool instead when it is in your tool list, and keep these labels for a small fan-out.',
 			'These fields are display annotations only; they do not create dependencies, barriers, or serial execution.',
@@ -2538,7 +2824,7 @@ export async function createSubagentRuntime(
 				prompt: {
 					type: 'string',
 					description:
-						'The whole brief, because the sub-agent starts with none of your context: the objective; what is out of bounds; which tools and sources to use; and the shape of the reply you want, such as a short summary with a file path for anything long. A fork already has this conversation, so for a fork write only the directive.',
+						'The whole brief, because the sub-agent starts with none of your context and cannot see this conversation: the objective; what is out of bounds; which tools and sources to use; the paths and what is already ruled out, never a conclusion to confirm; and the shape of the reply you want, such as a short summary with a file path for anything long. A fork already has this conversation, so for a fork write only the directive.',
 				},
 				name: {
 					type: 'string',
@@ -2686,6 +2972,8 @@ export async function createSubagentRuntime(
 						: outcome.handle.result?.status === 'failed'
 							? 'failed'
 							: outcome.handle.state,
+				// Saved with the call, so a restored row does not call a pause a failure.
+				...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 			}
 			const named = typeof call.name === 'string' && call.name.trim().length > 0
 			const nameNote = named
@@ -2816,8 +3104,13 @@ export async function createSubagentRuntime(
 					const host = opts.computerOperator
 					if (!host)
 						return { success: false, output: '', error: 'Screen tasks are not available here.' }
-					const call = input as { goal: string; done_when: string; description?: string }
-					let selection = await host.model(context.abortSignal)
+					const call = input as ScreenTask & { description?: string }
+					context.abortSignal.throwIfAborted()
+					let selection = await host.model(context.abortSignal, {
+						goal: call.goal,
+						done_when: call.done_when,
+					})
+					context.abortSignal.throwIfAborted()
 					if (!selection)
 						return {
 							success: false,
@@ -2852,7 +3145,8 @@ export async function createSubagentRuntime(
 						const nextModel = async (unusable: string): Promise<DelegatedModel | undefined> => {
 							if (!host.onUnusable) return undefined
 							warmOperator = undefined
-							const verdict = await host.onUnusable(current, unusable)
+							const verdict = await host.onUnusable(current, unusable, context.abortSignal)
+							context.abortSignal.throwIfAborted()
 							const next = verdict.next
 							if (!next || tried.has(`${next.provider}/${next.model}`)) return undefined
 							notice = verdict.notice ?? notice
@@ -2904,6 +3198,7 @@ export async function createSubagentRuntime(
 									: outcome.handle.result?.status === 'failed'
 										? 'failed'
 										: outcome.handle.state,
+							...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 						}
 						if (outcome.kind === 'yielded')
 							return {
@@ -3061,7 +3356,7 @@ export async function createSubagentRuntime(
 					state: 'error',
 					tokens,
 					toolCalls,
-					error: `The agent ended as ${status}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
+					error: `${status === 'paused' ? 'The agent paused before it finished' : `The agent ended as ${status}`}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
 					...(turn?.outcome ? { outcome: turn.outcome } : {}),
 				}
 			}
@@ -3508,6 +3803,8 @@ export async function createSubagentRuntime(
 			const restored = await gateway.restoreChild?.({
 				childSessionId: saved.sessionId,
 				workingDirectory: opts.cwd,
+				// One cut by a close or crash never recorded how it ended.
+				closeUnfinished: true,
 				agentFor: (profile) => {
 					const base = profile.agent
 					if (base === undefined || !agentTypeIds.includes(base)) return undefined
@@ -3723,6 +4020,16 @@ export async function createSubagentRuntime(
 						to: target.name,
 						text: message,
 					})
+					if (threadHeld(target.name))
+						return {
+							success: true,
+							output: `Message kept for ${target.name}, which is held or has ended: it reads it only if it carries on. Do not wait for an answer.`,
+							data: {
+								task_id: teammateOwner.publicTaskId,
+								status: 'kept',
+								teammate: target.name,
+							},
+						}
 				} catch (error) {
 					return {
 						success: false,
@@ -4148,12 +4455,39 @@ export async function createSubagentRuntime(
 					? 'This agent is already being resumed with an earlier message. Wait for it to start before sending another.'
 					: `Agent "${owned.seed.description}" is already being resumed with an earlier message. Wait for its notification before sending another.`,
 			)
+		// A thread whose own copy of the folder is closed has no conversation to go on in: the
+		// person's words start it again, as they do after a restart.
+		const copyClosed =
+			source === 'operator' &&
+			owned.workspace !== 'shared' &&
+			isTerminalAgentTaskState((owned.gateway.getTask(owned.task.taskId) ?? owned.task).state)
+		if (copyClosed && owned.teammate && threadScheduler?.has(owned.teammate.name)) {
+			if (threadsPaused)
+				throw new Error('This project is paused. Resume it, then send your message.')
+			const sent = await threadScheduler.personMessage(owned.teammate.name, message)
+			if (!sent.ok) throw new Error(sent.error)
+			const next = findTeammate(owned.teammate.team, owned.teammate.name)?.owned ?? owned
+			const current = next.gateway.getTask(next.task.taskId) ?? next.task
+			return {
+				kind: 'started',
+				taskId: String(current.taskId),
+				agentTaskId: next.publicTaskId,
+				state: current.state,
+				sessionId: current.childSessionId,
+				parentNotice: formatChildOperatorAdmission({
+					id: randomUUID(),
+					viewId,
+					taskId: next.publicTaskId,
+					message,
+					kind: 'started',
+				}),
+			}
+		}
 		// The person typing into a teammate's own view is the person, and the teammate is told so: its
 		// other mail is framed as another session's, so a bare line would not say whose it was.
 		const delivered =
-			owned.teammate && source === 'operator'
-				? `A message from the person, typed while they watch your conversation. It is from the person, not from another session in your team:\n\n${message}`
-				: message
+			owned.teammate && source === 'operator' ? `${PERSON_TYPED}${message}` : message
+		let restoreThread: (() => void) | undefined
 		owned.busy = true
 		let settleAdmission: () => void = () => {}
 		owned.admitting = new Promise<void>((resolve) => {
@@ -4186,6 +4520,15 @@ export async function createSubagentRuntime(
 			const parent = await resolveParent(turnId)
 			if (owned.parentKey !== sessionKey(parent))
 				throw new Error('This child belongs to a different parent conversation.')
+			// A thread the person writes to is admitted by the scheduler: a held project takes nothing,
+			// and a finished or held thread counts as working again before its turn starts.
+			if (owned.teammate && source === 'operator' && threadScheduler?.has(owned.teammate.name)) {
+				if (threadsPaused)
+					throw new Error('This project is paused. Resume it, then send your message.')
+				const admission = await threadScheduler.admitPerson(owned.teammate.name)
+				if (!admission.ok) throw new Error(admission.error)
+				restoreThread = admission.restore
+			}
 			if (opts.paths && source === 'operator') {
 				const directory = opts.paths.sessionDir({
 					sessionId: parent.sessionId,
@@ -4282,6 +4625,8 @@ export async function createSubagentRuntime(
 				kind = 'started'
 			}
 			admitted = true
+			// The person's words answer an open question of the thread in their own way.
+			if (source === 'operator' && owned.teammate) wakeThreadQuestions(owned.teammate.name)
 			activity.recordMessage(
 				String(task.taskId),
 				message,
@@ -4311,7 +4656,10 @@ export async function createSubagentRuntime(
 				...(auditWarning ? { auditWarning } : {}),
 			}
 		} catch (error) {
-			if (!admitted) await audit('refused').catch(() => undefined)
+			if (!admitted) {
+				restoreThread?.()
+				await audit('refused').catch(() => undefined)
+			}
 			throw error
 		} finally {
 			owned.busy = false
@@ -4328,6 +4676,8 @@ export async function createSubagentRuntime(
 		{
 			readonly call: AgentCallInput
 			readonly context: ChildLaunchContext
+			readonly thread: boolean
+			readonly again?: ThreadAgain
 			started?: { readonly taskId: string; readonly state: string }
 		}
 	>()
@@ -4352,9 +4702,16 @@ export async function createSubagentRuntime(
 			teamTurnByLead.set(String(parent.sessionId), turn)
 			teamParents.set(turn, parent)
 		}
-		// Asks of a teammate reach the review channel the person last used to speak to the team.
-		teamReviews.set(turn, input.resolveResumeHandler?.(context.turnId))
-		teamReviewAllowed.set(turn, input.resolveReviewAllowedCalls?.(context.turnId))
+		// Asks of a teammate reach the review channel the person last used to speak to the team. A start
+		// made under the team's own turn (a thread that waited, or was woken) brings none of its own and
+		// must not take that one away.
+		const review = input.resolveResumeHandler?.(context.turnId)
+		if (review) teamReviews.set(turn, review)
+		const reviewAllowed = input.resolveReviewAllowedCalls?.(context.turnId)
+		if (reviewAllowed) teamReviewAllowed.set(turn, reviewAllowed)
+		// The team answers to the rules of whoever last spoke to it.
+		if (context.turnId !== turn)
+			teamGates.set(turn, input.resolveAuthorizationGate?.(context.turnId))
 		return turn
 	}
 
@@ -4366,15 +4723,16 @@ export async function createSubagentRuntime(
 		name: string,
 	): { readonly viewId: string; readonly owned: OwnedConversation } | undefined => {
 		const folded = normalizeAgentName(name)
+		// The newest one: a member that started again is that conversation, and the one before it has
+		// ended.
+		let found: { viewId: string; owned: OwnedConversation } | undefined
 		for (const [viewId, owned] of conversations)
 			if (owned.teammate?.team === team && normalizeAgentName(owned.teammate.name) === folded)
-				return { viewId, owned }
-		return undefined
+				found = { viewId, owned }
+		return found
 	}
 
-	const teammateOutcome = (
-		handle: TaskHandle,
-	): { state: 'completed' | 'failed' | 'cancelled'; text?: string; rounds?: number } => {
+	const teammateOutcome = (handle: TaskHandle): TurnOutcome => {
 		const state = turnEndState(handle.state, handle.result)
 		const value = handle.result?.structuredOutput ?? handle.result?.result
 		const text =
@@ -4386,7 +4744,29 @@ export async function createSubagentRuntime(
 						: undefined
 					: JSON.stringify(value)
 		const rounds = handle.result?.iterations
-		return { state, ...(text ? { text } : {}), ...(rounds !== undefined ? { rounds } : {}) }
+		return {
+			state,
+			...(text ? { text } : {}),
+			...(rounds !== undefined ? { rounds } : {}),
+			...(handle.result?.stopReason === 'paused'
+				? { paused: { continuable: !handle.workspace } }
+				: {}),
+		}
+	}
+
+	/**
+	 * A project thread the scheduler records as failed: any failed turn but one waiting out a
+	 * limit, unless the person had held or stopped it.
+	 */
+	const closesThread = (name: string, outcome: TurnOutcome): boolean => {
+		const status = threadScheduler?.get(name)?.status
+		return (
+			status !== undefined &&
+			status !== 'paused' &&
+			status !== 'stopped' &&
+			outcome.state === 'failed' &&
+			!isLimitFailure(outcome.text)
+		)
 	}
 
 	/** What the lead hears of a teammate's ended turn, decided from what the turn left behind. */
@@ -4397,11 +4777,17 @@ export async function createSubagentRuntime(
 		const target = owned.teammate
 		if (!target || !teamRunner) return undefined
 		const outcome = teammateOutcome(handle)
-		return teammateNotice(
-			target.name,
-			teamRunner.verdict(target.team, target.name, outcome),
-			outcome,
+		let verdict = teamRunner.verdict(target.team, target.name, outcome)
+		// A thread's last words are its report. A message it sent on the way is not that report.
+		if (
+			verdict === 'delivered' &&
+			threadScheduler?.get(target.name) &&
+			outcome.text?.trim() &&
+			// Unless those words are a message it already sent: they are not told twice.
+			!teamRunner.saidToLead(target.team, target.name, outcome.text)
 		)
+			verdict = 'answered'
+		return teammateNotice(target.name, verdict, outcome, closesThread(target.name, outcome))
 	}
 
 	/** A teammate's turn ended: the runner decides what it does next, and the lead is told like for any background agent. */
@@ -4429,7 +4815,18 @@ export async function createSubagentRuntime(
 		void (async () => {
 			const pending = parents.get(target.turnId)
 			const runtime = pending ? await pending.catch(() => undefined) : undefined
-			if (runtime) reportBackgroundCompletion(target.turnId, runtime, handle, shape)
+			if (runtime)
+				reportBackgroundCompletion(
+					target.turnId,
+					runtime,
+					handle,
+					shape,
+					// The same reading of the failure the scheduler holds the thread by.
+					threadScheduler?.get(target.name) !== undefined &&
+						outcome.state === 'failed' &&
+						isLimitFailure(outcome.text),
+					closesThread(target.name, outcome),
+				)
 		})()
 	}
 	const teammateFailed = (owned: OwnedConversation, error: unknown): void => {
@@ -4488,14 +4885,20 @@ export async function createSubagentRuntime(
 				{
 					...pending.call,
 					name: spec.member.name,
-					prompt: `${spec.prompt}\n\n${teammateAppendix(spec.member.name, spec.team, {
-						...(opts.unattendedTeams ? { unattended: true } : {}),
-						...(pending.call.workspace === 'worktree' ? { worktree: true } : {}),
-					})}`,
+					// A conversation that goes on already holds what a member is told about its team.
+					prompt: pending.again
+						? spec.prompt
+						: `${spec.prompt}\n\n${teammateAppendix(spec.member.name, spec.team, {
+								...(opts.unattendedTeams ? { unattended: true } : {}),
+								...(pending.call.workspace === 'worktree' ? { worktree: true } : {}),
+								...(pending.thread && opts.askThreadQuestion ? { asks: true } : {}),
+							})}`,
 					run_in_background: true,
 				},
 				pending.context,
 				{
+					...(pending.thread ? { thread: true } : {}),
+					...(pending.again ? { again: pending.again } : {}),
 					teammate: {
 						team: spec.team,
 						name: spec.member.name,
@@ -4511,7 +4914,18 @@ export async function createSubagentRuntime(
 			if (!found) throw new Error(`${name} is not running in this conversation.`)
 			const target = found.owned.teammate
 			if (!target) throw new Error(`${name} is not a teammate.`)
-			await messageChild(found.viewId, text, target.turnId, lifetime.signal, 'parent', mail)
+			// A thread's state says it works before the turn that could change its files starts.
+			const admission = threadScheduler?.admitWake(name)
+			if (admission && !admission.ok) throw new Error(admission.error)
+			try {
+				await messageChild(found.viewId, text, target.turnId, lifetime.signal, 'parent', mail)
+			} catch (error) {
+				admission?.restore()
+				throw error
+			}
+		},
+		held(team: string, name: string) {
+			return threadHeld(name)
 		},
 		abort(team: string, name: string) {
 			const found = findTeammate(team, name)
@@ -4565,8 +4979,12 @@ export async function createSubagentRuntime(
 		/** The call it holds, as the teammate's waiting box names it. */
 		readonly tool: string
 		readonly action?: string
+		/** The waiting turn's own signal. */
+		readonly signal?: AbortSignal
 	}
 	const teamAsks = new Set<TeamAsk>()
+	/** The child conversations that are a thread's; a thread's name is never given to another thread. */
+	const threadSessions = new Set<string>()
 	/** Colours by team: handed out in the order members are first seen, the lead's first, and kept. */
 	const teamColors = new Map<string, TeamColors>()
 	const colorsOf = (team: string): TeamColors => {
@@ -4742,6 +5160,7 @@ export async function createSubagentRuntime(
 				sessionId: String(request.sessionId),
 				callIds,
 				...askLabel(request.toolCalls),
+				...(context?.signal ? { signal: context.signal } : {}),
 			}
 			teamAsks.add(ask)
 			if (planText !== undefined) teamPlans.add(`${target.team}\u0000${target.name}`)
@@ -4791,19 +5210,103 @@ export async function createSubagentRuntime(
 		}
 	}
 
+	/** Settled when the person writes to the thread whose question is open, by thread name. */
+	const threadQuestionWakes = new Map<string, Set<() => void>>()
+	const wakeThreadQuestions = (name: string): void => {
+		const waiting = threadQuestionWakes.get(name)
+		threadQuestionWakes.delete(name)
+		for (const wake of waiting ?? []) wake()
+	}
+
+	/**
+	 * `ask_user_question` for one thread. The question goes to the person under the thread's name and
+	 * the thread reads as waiting for them; a message they write to it instead closes the question,
+	 * as one does in the chat.
+	 */
+	const threadQuestionTool = (team: string, name: string): ToolDefinition =>
+		buildAskUserQuestionTool({
+			description: askUserQuestionDescription(
+				opts.unattendedTeams ? undefined : EXIT_PLAN_MODE_TOOL_NAME,
+			),
+			resumeHandler: async (request, context) => {
+				const ask = opts.askThreadQuestion
+				if (request.type !== 'user_question' || !ask) return { action: 'continue' }
+				const title = threadScheduler?.get(name)?.title
+				const asker = {
+					team,
+					name,
+					...(title ? { title } : {}),
+					sessionId: String(request.sessionId),
+				}
+				const waiting: TeamAsk = {
+					team,
+					name,
+					sessionId: asker.sessionId,
+					callIds: [],
+					tool: QUESTION_TOOL_NAME,
+					action: request.question.question.replace(/\s+/gu, ' ').slice(0, 200),
+				}
+				const closable = questionClosedByMessage(
+					(question, signal) => ask(asker, question, signal),
+					(signal) =>
+						new Promise<void>((resolve) => {
+							const wakes = threadQuestionWakes.get(name) ?? new Set<() => void>()
+							wakes.add(resolve)
+							threadQuestionWakes.set(name, wakes)
+							signal.addEventListener('abort', () => wakes.delete(resolve), { once: true })
+						}),
+				)
+				teamAsks.add(waiting)
+				notifyTeam()
+				try {
+					return questionDecision(
+						request.question.questionId,
+						await closable({ ...request.question, discussable: true }, context?.signal),
+					)
+				} finally {
+					teamAsks.delete(waiting)
+					notifyTeam()
+				}
+			},
+		})
+
 	/**
 	 * The teammate that is asking, for a review request a screen is about to show: the name and team,
 	 * or `undefined` for anyone else's. Found by the ids of the calls and the session that raised them.
 	 */
+	/** Where the child of this session works, when that is a checkout of its own. */
+	const checkoutOf = (sessionId: string): string | null | undefined => {
+		const shown = activity.getSnapshot().find((entry) => entry.sessionId === sessionId)
+		const owned = shown ? conversations.get(shown.viewId) : undefined
+		if (!owned || owned.workspace !== 'worktree') return undefined
+		const task = owned.gateway.getTask(owned.task.taskId) ?? owned.task
+		const meta = (task.workspace ?? owned.task.workspace)?.meta
+		if (meta?.backend !== 'git-worktree') return null
+		// The folder it was started in, as the worktree driver chose it: the repository's main
+		// checkout does not say where a linked checkout's selected folder is.
+		return join(meta.worktreePath, owned.subdirectory ?? '')
+	}
+
 	const teammateAsking = (request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}): { readonly team: string; readonly name: string } | undefined => {
+	}): TeammateAsking | undefined => {
 		const ids = new Set((request.toolCalls ?? []).map((call) => call.id))
 		if (ids.size === 0) return undefined
 		for (const ask of teamAsks) {
 			if (request.sessionId !== undefined && String(request.sessionId) !== ask.sessionId) continue
-			if (ask.callIds.some((id) => ids.has(id))) return { team: ask.team, name: ask.name }
+			if (ask.callIds.some((id) => ids.has(id))) {
+				const title = threadScheduler?.all().find((entry) => entry.name === ask.name)?.title
+				const checkout = checkoutOf(ask.sessionId)
+				return {
+					team: ask.team,
+					name: ask.name,
+					instance: threadSessions.has(ask.sessionId) ? `thread:${ask.name}` : ask.sessionId,
+					...(title ? { title } : {}),
+					...(checkout !== undefined ? { checkout } : {}),
+					...(ask.signal ? { signal: ask.signal } : {}),
+				}
+			}
 		}
 		return undefined
 	}
@@ -4812,7 +5315,7 @@ export async function createSubagentRuntime(
 	const startTeammate = async (
 		call: AgentCallInput,
 		context: ToolContext,
-		extra: { readonly project?: string } = {},
+		extra: { readonly project?: string; readonly again?: ThreadAgain } = {},
 	): Promise<ToolResult> => {
 		const runner = teamRunner
 		const name = call.name ?? ''
@@ -4829,7 +5332,13 @@ export async function createSubagentRuntime(
 		if (problem) return fail(problem)
 		const parent = await resolveParent(context.turnId)
 		await teamTurnFor(context)
-		const handover: NonNullable<ReturnType<typeof launching.get>> = { call, context }
+		const handover: NonNullable<ReturnType<typeof launching.get>> = {
+			call,
+			context,
+			// Only a thread is started with a project.
+			thread: extra.project !== undefined,
+			...(extra.again ? { again: extra.again } : {}),
+		}
 		launching.set(name, handover)
 		try {
 			const { team, member } = await runner.spawn({
@@ -4876,6 +5385,12 @@ export async function createSubagentRuntime(
 	let leadProject: ProjectRef | undefined
 	let threadScheduler: ThreadScheduler | undefined
 	let threadsPaused = false
+	/**
+	 * A thread that may not start a turn now: paused, waiting, ended badly, or finished while another
+	 * thread has its files. Mail to it stays unread until it may.
+	 */
+	const threadHeld = (name: string): boolean =>
+		threadScheduler?.has(name) === true && (threadsPaused || !threadScheduler.mayWake(name))
 	let settingWatch: ReturnType<typeof setInterval> | undefined
 
 	const helperKeyNow = (): string => {
@@ -4892,8 +5407,21 @@ export async function createSubagentRuntime(
 				member && (member.awaitingPlan || member.state === 'waiting') ? 'needs-you' : 'working'
 		} else if (entry.status === 'queued') state = 'queued'
 		else if (entry.status === 'waiting-limit') state = 'waiting-limit'
-		else state = entry.status
-		return viewOf(entry, state, threadScheduler?.describe(entry))
+		else if (entry.status === 'done') {
+			// Mail or a task can wake a finished thread without the scheduler: it is at work again.
+			const woken = memberState(entry.name)?.state
+			state = woken === 'working' ? 'working' : woken === 'waiting' ? 'needs-you' : 'done'
+		} else state = entry.status
+		const asked =
+			state === 'needs-you'
+				? [...teamAsks].find((ask) => ask.name === entry.name && ask.tool === QUESTION_TOOL_NAME)
+						?.action
+				: undefined
+		return viewOf(
+			entry,
+			state,
+			asked === undefined ? threadScheduler?.describe(entry) : `Asks: ${asked}`,
+		)
 	}
 	const threadRows = (): readonly ThreadRow[] => {
 		const project = opts.overview?.of()?.id ?? leadProject?.id
@@ -4939,51 +5467,149 @@ export async function createSubagentRuntime(
 		showLead(findTeammate(team, from), from, team, 'a note about the threads', text)
 	}
 
-	const launchThread = async (
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+	/** What a thread that carries on is told when it has to do so in a new conversation. */
+	const resumedText = (entry: ThreadEntry, how: ThreadStart): string => {
+		const earlier = entry.copies?.at(-1)
+		const text = how.text ?? ''
+		return [
+			// Beginning again from the brief was asked for; losing a conversation was not.
+			how.afresh ? undefined : STARTED_AFRESH,
+			how.worktree && earlier
+				? `What you changed before is not in the folder you are in now. It is in the worktree ${earlier.path}, on the branch ${earlier.branch}: look there first.`
+				: undefined,
+			how.report ? withReport(text, how.report) : text,
+		]
+			.filter(Boolean)
+			.join('\n\n')
+	}
+
+	/** A record saved before the link was kept: its conversation, when one child can only be it. */
+	const linkSavedConversation = async (entry: ThreadEntry, turnId: TurnId): Promise<void> => {
+		if (entry.sessionId !== undefined || !opts.savedAgents) return
+		try {
+			const parent = await resolveParent(turnId)
+			// Its conversation is kept under the one that started it, which need not be this one.
+			const lead = (entry.lead as SessionId | undefined) ?? parent.sessionId
+			const { agents } = await opts.savedAgents(lead).list()
+			const had = linkedThreadSession(agents, entry)
+			if (had !== undefined) threadScheduler?.linked(entry.name, had)
+		} catch {
+			// What cannot be read is not linked; the thread then says it began again.
+		}
+	}
+
+	/**
+	 * Whether the thread's saved conversation is kept under another conversation that is still
+	 * there, which is the only place it can be continued from.
+	 */
+	const keptUnderAnother = async (entry: ThreadEntry): Promise<boolean> => {
+		if (entry.lead === undefined || entry.lead === leadSession || !opts.savedAgents) return false
+		try {
+			// A thread is not listed in the conversation's log: its own record names it, which
+			// reading its transcript checks.
+			const history = opts.savedAgents(entry.lead as SessionId)
+			if (!history.transcript) return false
+			await history.transcript(entry.sessionId as SessionId)
+			return true
+		} catch {
+			return false
+		}
+	}
+
+	const launchThread = async (entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone> => {
 		const context = leadContext
 		if (!context || !teamRunner) return { ok: false, error: NEEDS_OVERVIEW }
 		const project: ProjectRef = leadProject ?? { id: entry.projectId, name: entry.projectId }
-		const own =
-			entry.paths.length > 0
-				? `The files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
-				: undefined
-		const prompt = threadBrief(project, entry.title, entry.prompt, {
-			...(own ? { own } : {}),
-			...(how.resume && how.text ? { resumeText: how.text } : {}),
-		})
 		const model = entry.model ?? undefined
 		const effort = entry.effort
 		const { name } = entry
 		// A thread that goes on in a checkout of its own keeps the one-piece shape of a teammate in a worktree.
-		const result = await startTeammate(
-			{
-				description: entry.title,
-				name,
-				prompt,
-				...(model !== undefined ? { model } : {}),
-				...(effort !== undefined ? { effort } : {}),
-				...(how.worktree ? { workspace: 'worktree' as const } : {}),
-			},
-			context,
-			{ project: entry.projectId },
+		const start = async (prompt: string, again?: ThreadAgain) => {
+			const result = await startTeammate(
+				{
+					description: entry.title,
+					name,
+					prompt,
+					...(model !== undefined ? { model } : {}),
+					...(effort !== undefined ? { effort } : {}),
+					...(how.worktree ? { workspace: 'worktree' as const } : {}),
+				},
+				context,
+				{ project: entry.projectId, ...(again ? { again } : {}) },
+			)
+			if (!result.success)
+				return { ok: false as const, error: result.error ?? 'The thread could not be started.' }
+			if (entry.followsHelper) threadScheduler?.setHelperKey(name, helperKeyNow())
+			return { ok: true as const }
+		}
+		// The conversation it had goes on with only what is new. A checkout of its own is closed with
+		// its work, so a thread that had one cannot; neither can one whose saved log will not do.
+		if (how.resume && !how.afresh) {
+			await linkSavedConversation(entry, context.turnId)
+			if (entry.sessionId !== undefined) {
+				if (!how.worktree) {
+					const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
+					try {
+						const continued = await start(how.text ?? '', again)
+						if (!again.unavailable) return continued
+					} catch (error) {
+						if (!again.unavailable) throw error
+					}
+					// Beginning another now would leave what it remembers behind for good.
+					if (again.held)
+						return {
+							ok: false,
+							held: true,
+							error:
+								'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+						}
+				}
+				// The person is sent to where it began; starting it over here stays their choice.
+				if (await keptUnderAnother(entry)) {
+					const title = await opts
+						.conversationTitle?.(entry.lead as SessionId)
+						.catch(() => undefined)
+					const where = title ? `the conversation “${title}”` : 'another conversation'
+					return {
+						ok: false,
+						held: true,
+						error: how.worktree
+							? `Thread "${name}" was started in ${where} and worked in a copy of its own, which is closed, so it cannot go on from where it was. Nothing was sent, and what it said stays saved there. To start it over from its brief here, use /overview restart ${name} in the terminal.`
+							: `Thread "${name}" was started in ${where}, so nothing was sent. To keep what it remembers, open that conversation and try there, or start the thread over here. In the terminal: /resume in a new Namzu window, or /overview restart ${name} here.`,
+					}
+				}
+			}
+		}
+		const own =
+			entry.paths.length > 0
+				? `The files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
+				: undefined
+		return start(
+			threadBrief(project, entry.title, entry.prompt, {
+				...(own ? { own } : {}),
+				...(how.resume && how.text ? { resumeText: resumedText(entry, how) } : {}),
+			}),
 		)
-		if (!result.success)
-			return { ok: false, error: result.error ?? 'The thread could not be started.' }
-		if (entry.followsHelper) threadScheduler?.setHelperKey(name, helperKeyNow())
-		return { ok: true }
 	}
 
 	const ensureThreads = (): ThreadScheduler | undefined => {
 		if (threadScheduler || !opts.overview || closed) return threadScheduler
+		// Whose threads these are. Another client's saved records in this folder are left alone.
+		const own = opts.overview.of()
+		if (!own) return undefined
 		const store = fileThreadStore(threadsFileFor(opts.cwd))
 		threadScheduler = new ThreadScheduler({
 			launch: launchThread,
 			isLive: (name) => {
 				const member = memberState(name)
 				return member !== undefined && member.state !== 'stopped'
+			},
+			busy: (name) => {
+				const team = activeTeam()
+				const found = team === undefined ? undefined : findTeammate(team, name)
+				if (!found) return false
+				const current = found.owned.gateway.getTask(found.owned.task.taskId) ?? found.owned.task
+				return found.owned.busy === true || !isTerminalAgentTaskState(current.state)
 			},
 			async wake(name, text) {
 				if (!teamRunner || leadSession === undefined || !leadContext)
@@ -5002,6 +5628,11 @@ export async function createSubagentRuntime(
 				leadSession !== undefined && teamRunner
 					? teamRunner.stop(leadSession, name, reason)
 					: false,
+			heldElsewhere: async (entry) =>
+				entry.sessionId !== undefined && (await heldByAnother(entry.sessionId as SessionId)),
+			self: () => thisRun(),
+			ownedElsewhere: (owner) => ownedElsewhere(owner),
+			canStart: () => leadContext !== undefined && teamRunner !== undefined,
 			isGit: gitFolder,
 			now: () => Date.now(),
 			setTimer: (run, ms) => {
@@ -5014,15 +5645,15 @@ export async function createSubagentRuntime(
 			...(opts.threads?.autoContinue ? { autoContinue: opts.threads.autoContinue } : {}),
 			tell: tellThreads,
 			store,
+			projectId: own.id,
 			changed: notifyTeam,
 		})
 		threadScheduler.reload()
-		const known = opts.overview.of()
-		if (known && !unregisterThreads)
-			unregisterThreads = registerThreadsController(controller(known.id))
+		if (!unregisterThreads) unregisterThreads = registerThreadsController(controller(own.id))
 		// A turned-off setting stops the threads the next moment, whether or not a tool is called.
 		settingWatch = setInterval(() => {
 			void settingOff()
+			void threadScheduler?.tick()
 		}, 2_000)
 		settingWatch.unref?.()
 		return threadScheduler
@@ -5123,10 +5754,10 @@ export async function createSubagentRuntime(
 	let unregisterThreads: (() => void) | undefined
 
 	/** Keep what the lead's conversation is, for starts that happen with nobody at a tool call. */
-	const captureLead = (context: ToolContext, project: ProjectRef): void => {
+	const captureLead = (context: ToolContext, project: ProjectRef): Promise<void> => {
 		leadProject = project
 		const fresh = leadContext === undefined
-		void (async () => {
+		return (async () => {
 			try {
 				const parent = await resolveParent(context.turnId)
 				leadSession = String(parent.sessionId)
@@ -5142,8 +5773,39 @@ export async function createSubagentRuntime(
 		})()
 	}
 
+	/**
+	 * The app opened this project chat, or the person pressed a thread control, and no thread tool has
+	 * run in this process: threads that waited for the chat start now. `turnId` names the conversation
+	 * and the review channel their asks reach until the chat model next uses a thread tool.
+	 */
+	const openThreads = async (
+		turnId: TurnId,
+		from: Pick<ToolContext, 'sessionId' | 'toolResultGuardrails'>,
+	): Promise<boolean> => {
+		const project = opts.overview?.enabled() ? opts.overview.of() : undefined
+		if (!project || !ensureThreads()) return false
+		// A conversation opened since takes over, unless a thread still runs under the earlier one.
+		const running = threadScheduler?.all().some((entry) => {
+			const member = memberState(entry.name)
+			return member !== undefined && member.state !== 'stopped'
+		})
+		if (leadContext === undefined || (leadSession !== String(from.sessionId) && !running))
+			await captureLead(
+				{
+					...from,
+					turnId,
+					workingDirectory: opts.cwd,
+					abortSignal: lifetime.signal,
+					log: () => {},
+				} as unknown as ToolContext,
+				project,
+			)
+		return leadContext !== undefined
+	}
+
 	const threadsHost: ThreadsHost | undefined = opts.overview
 		? {
+				...(opts.suggestThreads ? { suggests: true } : {}),
 				// Every gate check also notices a setting that was turned off, and stops what runs.
 				overview: {
 					enabled: () => {
@@ -5161,7 +5823,7 @@ export async function createSubagentRuntime(
 				touch(context) {
 					ensureThreads()
 					const project = opts.overview?.of()
-					if (project) captureLead(context, project)
+					if (project) void captureLead(context, project)
 				},
 				async start(input, project: ProjectRef, context) {
 					const decision = opts.teams?.enabled()
@@ -5181,10 +5843,12 @@ export async function createSubagentRuntime(
 					const team = teamRunner?.plannedTeam(
 						String((await resolveParent(context.turnId)).sessionId),
 					)
+					const saved = scheduler.savedNames()
 					const name = threadBook.nameFor(
 						input.title,
 						(taken) =>
 							scheduler.has(taken) ||
+							saved.has(taken) ||
 							(team !== undefined && findTeammate(team, taken) !== undefined),
 					)
 					threadBook.add({ name, title: input.title, projectId: project.id, startedAt: Date.now() })
@@ -5610,7 +6274,20 @@ export async function createSubagentRuntime(
 			const teammate = conversations.get(viewId)?.teammate
 			if (!teammate) return undefined
 			const entry = threadScheduler?.all().find((item) => item.name === teammate.name)
-			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
+			if (!entry) return undefined
+			const fields = threadRowFields(entry, threadViewOf(entry))
+			if (conversationOfThread(teammate.name) === viewId) return fields
+			// A thread resumed in a new conversation is that one: what it asks, waits for and takes is
+			// not the earlier conversation's, which stays readable as it ended.
+			return {
+				// Not the thread's row: a list of threads shows each once.
+				thread: false,
+				threadName: fields.threadName,
+				takesMessages: false,
+				paused: false,
+				paths: [],
+				costUsd: fields.costUsd,
+			}
 		},
 		threadsWithoutConversation: () => {
 			// Saved threads are listed from the file even when no thread tool has run yet (after a relaunch).
@@ -5630,8 +6307,21 @@ export async function createSubagentRuntime(
 		stopThreadNamed: (name) => {
 			const entry = threadScheduler?.get(name)
 			if (!entry || !threadScheduler || !isActive(entry.status)) return false
+			if (threadScheduler.inAnotherRun(name)) return false
 			void threadScheduler.stop(name, undefined)
 			return true
+		},
+		openThreads,
+		threadViewId: (name) => conversationOfThread(name),
+		messageThread: async (name, text) => {
+			if (!text.trim() || text.length > 16_000)
+				throw new Error('A message must contain 1–16000 characters.')
+			const scheduler = ensureThreads()
+			if (!scheduler) throw new Error('Threads are unavailable in this session.')
+			if (threadsPaused)
+				throw new Error('This project is paused. Resume it, then send your message.')
+			const sent = await scheduler.personMessage(name, text)
+			if (!sent.ok) throw new Error(sent.error)
 		},
 		setThreadPaused: async (viewId, paused) => {
 			const teammate = viewId.startsWith(THREAD_ONLY_PREFIX)
@@ -5639,9 +6329,37 @@ export async function createSubagentRuntime(
 				: conversations.get(viewId)?.teammate
 			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
 			if (!entry || !threadScheduler) return false
-			if (paused) return (await threadScheduler.pause(entry.name)).ok
+			if (paused) {
+				const done = await threadScheduler.pause(entry.name)
+				if (!done.ok && done.held) throw new Error(done.error)
+				return done.ok
+			}
 			if (threadsPaused) return false
-			return (await threadScheduler.resume(entry.name)).ok
+			const done = await threadScheduler.resume(entry.name)
+			// Why it could not carry on yet, and when to try again, are for the person to read.
+			if (!done.ok && done.held) throw new Error(done.error)
+			return done.ok
+		},
+		holdThreads: async () => {
+			const endJobs = () => Promise.all([...jobOwnedViews].map(endChildJobs))
+			const ending = endJobs()
+			const scheduler = threadScheduler
+			if (scheduler) {
+				await Promise.all([ending, scheduler.pauseAll()])
+				// A cut turn is over only once its running command is.
+				await Promise.all(
+					[...conversations.values()]
+						.filter(
+							(owned) =>
+								owned.teammate &&
+								scheduler.has(owned.teammate.name) &&
+								owned.gateway.getTask(owned.task.taskId) !== undefined,
+						)
+						.map((owned) => owned.gateway.waitForTask(owned.task.taskId)),
+				)
+			} else await ending
+			// A turn still winding down may have started one more command.
+			await endJobs()
 		},
 		launchWorkflowAgent,
 		...(computerTaskTool ? { computerTaskTool } : {}),
@@ -5771,6 +6489,8 @@ async function runBlockingAgentTask(
 
 function agentTaskOutcome(task: TaskHandle): string {
 	const result = task.result
+	// Read before the status: a paused turn's status still says `running`.
+	if (task.state === 'completed' && result?.stopReason === 'paused') return 'paused'
 	if (result?.status && result.status !== 'completed') return result.status
 	if (task.state === 'completed' && result?.stopReason && result.stopReason !== 'end_turn')
 		return 'incomplete'
@@ -5815,6 +6535,7 @@ export function completedAgentResult(
 	const turn = completed.result
 	const status = agentTaskOutcome(completed)
 	const succeeded = status === 'completed'
+	const paused = status === 'paused'
 	const value = turn?.structuredOutput ?? turn?.result
 	let resultText =
 		typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value)
@@ -5831,8 +6552,14 @@ export function completedAgentResult(
 			)?.content
 		if (typeof partial === 'string') resultText = partial
 	}
-	const stopNote =
-		turn?.stopReason && turn.stopReason !== 'end_turn'
+	// An agent in a checkout of its own has no conversation that can be taken up again.
+	const stopNote = paused
+		? `The agent is paused, not finished: what it did is kept and its result is partial. ${
+				completed.workspace
+					? 'It worked in a checkout of its own and cannot be continued.'
+					: `send_message to ${shownTaskId} continues it from there; do not start a new agent for the same work.`
+			}\n\n`
+		: turn?.stopReason && turn.stopReason !== 'end_turn'
 			? `Sub-agent turn ended with stop reason "${turn.stopReason}". Output may be partial; this does not establish task completion.\n\n`
 			: ''
 	// ToolResult.data is host metadata, not necessarily model-visible content.
@@ -5859,7 +6586,7 @@ export function completedAgentResult(
 			(succeeded
 				? '(sub-agent returned no text)'
 				: turn?.lastError
-					? `(sub-agent failed before it answered: ${plainChildFailure(turn.lastError)})`
+					? `(sub-agent ${paused ? 'paused' : 'failed'} before it answered: ${plainChildFailure(turn.lastError)})`
 					: '(sub-agent failed before it answered)'),
 	)
 	// The kernel's own record of the child's turn, written outside the child's
@@ -5949,6 +6676,7 @@ function buildDefinition(
 	const base =
 		inheritedPrompt !== undefined ||
 		systemPrompt === SUBAGENT_PROMPT ||
+		systemPrompt === THREAD_ASKS_PROMPT ||
 		// A read-only type already carries the working rules once; the general
 		// blurb would add them a second time and say to change files.
 		[...READ_ONLY_PROMPTS.values()].includes(systemPrompt)
@@ -6004,6 +6732,12 @@ function buildDefinition(
 			const resolvedToolsets = webSearch
 				? toolsets.map((ts) => filtered(ts, (tool) => tool.name !== 'web_search'))
 				: toolsets
+			const folders = opts.additionalDirectories?.()
+			const contextSteps = await opts.childContextSteps?.()
+			const gate =
+				(options.parentTurnId
+					? opts.resolveAuthorizationGate?.(asTurnId(options.parentTurnId))
+					: undefined) ?? opts.authorizationGate
 			const environment = await opts.readEnvironment?.(
 				childCwd,
 				resolvedToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name)),
@@ -6023,9 +6757,13 @@ function buildDefinition(
 					? { reasoning: { maxTokens: limits.maxReasoningTokens } }
 					: {}),
 				maxHookRefusals: limits.maxHookRefusals ?? DEFAULT_MAX_HOOK_REFUSALS,
+				streamIdleCountsServiceEvents: true,
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
 				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 				provider,
+				// Without this a child had the engine's few seconds of tries, and a reply
+				// cut after its first words was given up.
+				retry: opts.childRetry?.(selection) ?? terminalProviderRetry(true),
 				...(pluginManager ? { pluginManager } : {}),
 				...(opts.compactionConfig ? { compactionConfig: opts.compactionConfig } : {}),
 				...(webSearch ? { webSearch } : {}),
@@ -6063,7 +6801,7 @@ function buildDefinition(
 							projectInstructionContext: opts.projectInstructionContext(childCwd),
 						}
 					: {}),
-				...(opts.authorizationGate ? { authorizationGate: opts.authorizationGate } : {}),
+				...(gate ? { authorizationGate: gate } : {}),
 				...(opts.sandboxProvider ? { sandboxProvider: opts.sandboxProvider } : {}),
 				...(opts.sandboxProvider && opts.sandboxWorkspace
 					? { sandbox: { workspace: opts.sandboxWorkspace } }
@@ -6071,8 +6809,12 @@ function buildDefinition(
 				...(opts.sandboxTeardownTimeoutMs !== undefined
 					? { sandboxTeardownTimeoutMs: opts.sandboxTeardownTimeoutMs }
 					: {}),
+				...(folders ? { additionalDirectories: folders } : {}),
+				// Request context, not system prompt: a model may have written what memory holds.
+				...(contextSteps?.length ? { prepareStep: [...contextSteps] } : {}),
 				...(opts.outsideRootAccess ? { outsideRootAccess: opts.outsideRootAccess } : {}),
 				...(opts.outsideRootRefusal ? { outsideRootRefusal: opts.outsideRootRefusal } : {}),
+				...(opts.outsideRootRefused ? { outsideRootRefused: opts.outsideRootRefused } : {}),
 				...(opts.sandboxEscape ? { sandboxEscape: opts.sandboxEscape } : {}),
 				...(opts.paths ? { paths: opts.paths } : {}),
 			}

@@ -230,6 +230,8 @@ export class InlineShellError extends Error {
 	constructor(
 		message: string,
 		readonly reason: 'failed' | 'interrupted' | 'permission' | 'limit' | 'stopped' | 'injection',
+		/** Why it was refused or stopped, apart from the command line and its output. */
+		readonly detail?: string,
 	) {
 		super(message)
 		this.name = 'InlineShellError'
@@ -1971,6 +1973,7 @@ export async function expandInlineShell(
 			throw new InlineShellError(
 				`Shell command permission check failed for pattern "${pattern}": ${outcome.reason}`,
 				'permission',
+				outcome.reason,
 			)
 		}
 		if (outcome.kind === 'handoff') {
@@ -1984,6 +1987,7 @@ export async function expandInlineShell(
 				throw new InlineShellError(
 					`${shown(options.commandName)} was stopped by a hook: ${cut(verdict.reason, INLINE_SHELL_REASON_CHARS)}`,
 					'stopped',
+					verdict.reason,
 				)
 			}
 			const reason =

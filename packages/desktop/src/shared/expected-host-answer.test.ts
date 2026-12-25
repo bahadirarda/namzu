@@ -41,7 +41,10 @@ describe('an expected host answer', () => {
 
 describe('the preload turns the envelope back into an Error', () => {
 	const source = readFileSync(new URL('../preload.cts', import.meta.url), 'utf8')
-	const load = (outcome: () => Promise<unknown>) => {
+	const load = (
+		outcome: (channel: string, ...args: unknown[]) => Promise<unknown>,
+		platform = 'linux',
+	) => {
 		const js = ts.transpileModule(source, {
 			compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 		}).outputText
@@ -53,7 +56,7 @@ describe('the preload turns the envelope back into an Error', () => {
 				},
 			},
 			ipcRenderer: {
-				invoke: () => outcome(),
+				invoke: outcome,
 				sendSync: () => null,
 				send: () => undefined,
 				on: () => undefined,
@@ -63,6 +66,7 @@ describe('the preload turns the envelope back into an Error', () => {
 		}
 		runInNewContext(js, {
 			require: () => electron,
+			process: { platform },
 			exports: {},
 			location: { protocol: 'file:' },
 			window: { addEventListener: () => undefined },
@@ -90,6 +94,22 @@ describe('the preload turns the envelope back into an Error', () => {
 		expect(viaEnvelope).toBeInstanceOf(Error)
 		expect((viaEnvelope as Error).message).toBe('This Pal conversation changed.')
 		expect((viaEnvelope as Error).message).toBe((viaRejection as Error).message)
+	})
+	it('offers only the Mac window the two helper operations and never forwards a file argument', async () => {
+		const echo = async (...args: unknown[]) => args
+		for (const platform of ['linux', 'win32']) {
+			const api = load(echo, platform)
+			expect(api.macHelperAction).toBeUndefined()
+			expect(api.macHelperPermissions).toBeUndefined()
+		}
+		const api = load(echo, 'darwin')
+		await expect(api.macHelperPermissions('/tmp/wrong.app')).resolves.toEqual([
+			'namzu:macHelperPermissions',
+		])
+		await expect(api.macHelperAction('drag', '/tmp/wrong.app')).resolves.toEqual([
+			'namzu:macHelperAction',
+			'drag',
+		])
 	})
 	it('passes an ordinary value through', async () => {
 		await expect(load(async () => ({ windows: [] })).workspace()).resolves.toEqual({ windows: [] })

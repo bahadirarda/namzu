@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { ComputerUseLauncher } from './computer-use-launcher.js'
 import { NavigationRail, SidebarFoot } from './navigation-rail.js'
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
@@ -116,6 +117,68 @@ describe('the foot of the sidebar', () => {
 		expect(labels(markup)).toEqual(['Main navigation', 'Settings'])
 	})
 
+	it('puts Computer Use after the Settings gear in the open footer, under the update row', () => {
+		const markup = foot({
+			computerUse: createElement(ComputerUseLauncher, {
+				projectId: 'p',
+				side: 'top',
+				disabled: false,
+				control: {
+					read: async () => ({ file: '', descriptors: [], settings: [] }),
+					openSettings() {},
+					open() {},
+				},
+			}),
+			update: {
+				state: { status: 'ready', version: '2.0.0' },
+				onOpen: () => {},
+				onCheck: () => {},
+			},
+		})
+		// The update is a row of its own above the foot (.changeset/desktop-one-update-notice.md).
+		expect(labels(markup)).toEqual([
+			'Update',
+			'Restart to update. Namzu 2.0.0 is ready',
+			'Main navigation',
+			'Settings',
+			'Computer Use',
+		])
+		expect(markup.indexOf('data-update-notice')).toBeLessThan(
+			markup.indexOf('class="sidebar-foot"'),
+		)
+		expect(markup).toContain('fill-rule="evenodd"')
+		expect(rule(read('./navigation-rail.css'), '.sidebar-foot > .computer-use-launcher')).toContain(
+			'margin-inline-start: auto',
+		)
+	})
+
+	it('keeps a focusable launcher position in the collapsed rail and honors disabled state', () => {
+		const markup = renderToStaticMarkup(
+			createElement(NavigationRail, {
+				section: 'home',
+				onHome() {},
+				onSettings() {},
+				computerUse: createElement(ComputerUseLauncher, {
+					projectId: 'p',
+					side: 'right',
+					disabled: true,
+					control: {
+						read: async () => ({ file: '', descriptors: [], settings: [] }),
+						openSettings() {},
+						open() {},
+					},
+				}),
+			}),
+		)
+		const launcher = markup.match(/<button[^>]*data-frame-control="computer-use"[^>]*>/)?.[0]
+		expect(launcher).toContain('aria-label="Computer Use"')
+		expect(launcher).toContain('aria-haspopup="dialog"')
+		expect(launcher).toContain('disabled=""')
+		expect(markup.indexOf('aria-label="Computer Use"')).toBeLessThan(
+			markup.indexOf('aria-label="Settings"'),
+		)
+	})
+
 	it('offers no second Home where the sidebar has a New conversation row', () => {
 		expect(labels(foot())).not.toContain('Home')
 	})
@@ -128,28 +191,31 @@ describe('the foot of the sidebar', () => {
 		expect(foot({ section: 'settings' })).toMatch(/aria-label="Settings"[^>]*aria-current="page"/)
 	})
 
-	it('shows a waiting update as a dot on the Settings gear, not as a second button, with a place for the announcement', () => {
+	it('shows an update as one row above the foot and nothing on the Settings gear', () => {
 		const markup = foot({
 			update: {
 				state: { status: 'ready', version: '2.0.0' },
 				onOpen: () => {},
 				onCheck: () => {},
 			},
-			onOpenUpdates: () => {},
 		})
 		expect(labels(markup)).toEqual([
+			'Update',
+			'Restart to update. Namzu 2.0.0 is ready',
 			'Main navigation',
-			'Settings. Update ready. Restart Namzu to install version 2.0.0',
+			'Settings',
 		])
-		expect(markup).toContain('data-update')
-		expect(markup).toContain('aria-live="polite"')
+		const below = markup.slice(markup.indexOf('class="sidebar-foot"'))
+		expect(below).not.toContain('update')
+		// Spoken once by UpdateAnnouncer, apart from the row (update-model.test.ts).
+		expect(markup).not.toContain('aria-live')
 	})
 
 	it('shows no update button when there is nothing to install', () => {
 		const markup = foot({
 			update: { state: { status: 'idle' }, onOpen: () => {}, onCheck: () => {} },
 		})
-		expect(markup).not.toContain('data-update')
+		expect(markup).not.toContain('data-update-notice')
 		expect(labels(markup)).toEqual(['Main navigation', 'Settings'])
 	})
 })

@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 
 import { canonicalProjectPath } from '../../permissions/canonical-project.js'
+import { settingsBaseline } from '../mcp/project-approval.js'
 import { namzuHomePath } from '../state/home.js'
 import {
 	readFailureReason,
@@ -141,7 +142,13 @@ export function isTrusted(dir: string, home?: string): boolean {
 export function isTrustedAtStateRoot(dir: string, stateRoot: string): boolean {
 	return trustedByDirectories(dir, readTrustedFile(join(resolve(stateRoot), 'trust.json')))
 }
-function trustedByDirectories(dir: string, directories: readonly string[]): boolean {
+/** The trusted folders listed in an already resolved Namzu home; empty when there is no list to read. */
+export function readTrustedDirsAtStateRoot(stateRoot: string): string[] {
+	return readTrustedFile(join(resolve(stateRoot), 'trust.json'))
+}
+
+/** Whether `dir` is one of `directories` or inside one. */
+export function trustedByDirectories(dir: string, directories: readonly string[]): boolean {
 	let target: string
 	try {
 		target = canonicalProjectPath(dir)
@@ -167,6 +174,9 @@ export function trustDir(dir: string, home?: string): void {
 			throw unreadableStateFile(path, read.reason, namzuHomePath(home))
 		if (trustedStrings(read).map(canonicalStoredPath).includes(target)) return
 		const entries = read.state === 'ok' ? read.entries : []
+		// What was trusted before this folder is noted first: the folder added now is not
+		// taken as one whose hooks and servers already ran.
+		settingsBaseline(namzuHomePath(home), () => trustedStrings(read), true)
 		writeTrustFile(path, read, [...entries, target], home)
 	})
 }
@@ -204,6 +214,7 @@ export function startNewTrustList(dir: string, home?: string): NewTrustListResul
 				writeTrustFile(path, read, [...(read.state === 'ok' ? read.entries : []), target], home)
 			return {}
 		}
+		settingsBaseline(namzuHomePath(home), () => [], true)
 		const next = { version: TRUST_FILE_VERSION, trusted: [target] }
 		const kept = startNewStateFile(path, `${JSON.stringify(next, null, 2)}\n`, namzuHomePath(home))
 		return { kept }

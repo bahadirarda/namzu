@@ -10,11 +10,18 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { SCREEN_CONSENT_NOTE } from '../shared/computer-protocol.js'
+import {
+	allowButtonLabel,
+	allowKey,
+	allowOffer,
+	allowWords,
+} from '../shared/conversation-allows.js'
 import type { PermissionResponse, PermissionView, SedEditView } from '../shared/protocol.js'
 import {
 	type ApprovalCardModel,
-	CONVERSATION_ALLOWANCE_SCOPE,
 	FEEDBACK_NOTE_MAX,
+	alwaysAllowNote,
 	appAccessNote,
 	approvalConsequence,
 	approvalConsequenceTitle,
@@ -24,7 +31,6 @@ import {
 	browserWindowNote,
 	buildApprovalCard,
 	declineFeedback,
-	offersConversationAllowance,
 	palMessageNote,
 	previewNote,
 	rejectsFirst,
@@ -32,6 +38,7 @@ import {
 } from './approval-card-model.js'
 import { createClickGuard } from './approval-gate.js'
 import { type ApprovalPreview, commandChip, diffPreview, textPreview } from './approval-preview.js'
+import { useCardDraft } from './card-drafts.js'
 import { richDiffVerdict } from './changes-review/diff-gate.js'
 import { unifiedDiff } from './changes-review/model.js'
 import { formatLineCount } from './changes-totals.js'
@@ -39,6 +46,7 @@ import { useCodePrefs } from './code-prefs.js'
 import { ApprovalPermissionRuleEditor } from './config-settings-lists.js'
 import { copyPlainText } from './copy-button.js'
 import { DIFF_VIEW_UNSAFE_CSS } from './diff-theme.js'
+import { GrantFolderDialog } from './give-folder-access.js'
 import {
 	ChevronDownIcon,
 	CopyIcon,
@@ -48,7 +56,8 @@ import {
 	TextWrapIcon,
 	TriangleAlertIcon,
 } from './icons.js'
-import { displayPath } from './path-display.js'
+import { displayPath, middleEllipsis, tildePath } from './path-display.js'
+import { publishProjectAccess } from './project-access-store.js'
 import { WorkflowReviewBody } from './workflow-review-body.js'
 import './conversation-actions-menu.css'
 import './composer-approval.css'
@@ -307,9 +316,15 @@ export function ComposerApproval({
 	count,
 	folder,
 	projectName,
+	noProject,
 	conversationAllowance,
+	onAllowEdits,
 	ruleSaving,
+	takeFocus = true,
+	lasting,
 	onOpenScript,
+	threadsToo,
+	onOpenThread,
 	onRespond,
 }: {
 	permission: PermissionView
@@ -321,15 +336,40 @@ export function ComposerApproval({
 	folder?: string | undefined
 	/** The project's name, which a command's approval gives as the place it runs. */
 	projectName?: string | undefined
+	/** The conversation belongs to no project, whatever the name above says. */
+	noProject?: boolean | undefined
 	/**
-	 * Whether the engine behind this conversation keeps an "allow for this conversation" answer.
-	 * The card still withholds it on a request with a call that deletes, overwrites or reaches
-	 * beyond the project.
+	 * Whether this conversation can keep a narrow "don't ask again". What the card offers is what
+	 * the engine said would cover the request, and nothing where it said nothing.
 	 */
 	conversationAllowance?: boolean | undefined
+	/**
+	 * Switches the conversation to "Edit automatically", the yes for file edits. Absent where it
+	 * already is, or the mode is not offered.
+	 */
+	onAllowEdits?: (() => unknown) | undefined
 	ruleSaving?: boolean | undefined
+	/** False where the card is one part of a page the person is reading, and must not move them. */
+	takeFocus?: boolean | undefined
+	/**
+	 * A second yes that also saves something for later, listed on the card before it is chosen.
+	 * Absent where there is nothing to save.
+	 */
+	lasting?:
+		| {
+				label: string
+				lead: string
+				items: readonly string[]
+				note?: string | undefined
+				onAllow: () => unknown
+		  }
+		| undefined
 	/** Opens the script a command runs, by the name the command gives it; absent where it cannot be shown. */
 	onOpenScript?: ((script: { name: string; path: string }) => void) | undefined
+	/** This is a project chat with threads: its own standing yes covers them too. */
+	threadsToo?: boolean | undefined
+	/** Opens the thread that asks, beside the chat. */
+	onOpenThread?: ((sessionId: string, name: string) => void) | undefined
 	onRespond: (permission: PermissionView, response: PermissionResponse) => unknown
 }) {
 	const model = useMemo(() => buildApprovalCard(permission, palNames), [permission, palNames])
@@ -337,17 +377,34 @@ export function ComposerApproval({
 	// would go unseen.
 	const [wrap, setWrap] = useState(true)
 	const [expanded, setExpanded] = useState(false)
-	const [editing, setEditing] = useState(false)
-	const [note, setNote] = useState('')
+	const [editing, setEditing] = useCardDraft(permission.id, 'editing', false)
+	const [note, setNote] = useCardDraft(permission.id, 'note', '')
 	const moreButton = useRef<HTMLButtonElement>(null)
 	const choseEdit = useRef(false)
 	// A delete, or a command that looks like it deletes, never has Enter on yes: a stray Enter must not run it.
 	const risky = rejectsFirst(model, permission)
-	const canAllowConversation =
-		conversationAllowance === true && offersConversationAllowance(permission)
+	const asker = permission.asker
+	const offered = conversationAllowance === true ? allowOffer(permission) : undefined
+	const offer = offered?.kind === 'edits' && !onAllowEdits ? undefined : offered
+	// What a thread was allowed, the chat and its other threads are allowed too: the words say so.
+	const where =
+		threadsToo || asker?.detached ? 'this conversation and its threads' : 'this conversation'
+	const allowLabel =
+		offer?.kind === 'held' ? allowButtonLabel(offer.allows) : 'Allow all file edits'
+	const allowScope =
+		offer?.kind === 'held'
+			? `Namzu stops asking about ${offer.allows.map(allowWords).join(', ')} in ${where}, until you close Namzu. You can take it back in the conversation details.`
+			: `Switches this conversation to Edit automatically: Namzu edits files and runs commands that create, copy, move or delete files in the project (mkdir, touch, cp, mv, rm, rmdir, sed) without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
+	// One thing is named by the button itself; several are listed above it.
+	const listed = offer?.kind === 'held' && offer.allows.length > 1 ? offer.allows : undefined
 	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
 	const rule = ruleSaving && saveRule ? approvalRuleDraft(permission, folder) : undefined
 	const [ruleEditorOpen, setRuleEditorOpen] = useState(false)
+	const [givingFolder, setGivingFolder] = useState(false)
+	const folderOffer =
+		typeof window !== 'undefined' && window.namzu?.allowPermissionFolder
+			? permission.folderOffer
+			: undefined
 	const scopeId = useId()
 	// A click that lands just after the card replaced another was aimed at the old one. The guard
 	// restarts for every request, and Accept says it is unavailable (to a screen reader as well) until it ends.
@@ -370,24 +427,25 @@ export function ComposerApproval({
 	const answered = useRef(false)
 	const returning = useRef(false)
 
+	// One answer per request: a double click must not send a second.
+	const answerOnce = useCallback((deliver: () => unknown) => {
+		if (answered.current) return
+		answered.current = true
+		// A refused or failed answer leaves the request pending, so the card must take another.
+		const release = (delivered: unknown) => {
+			if (delivered === false) answered.current = false
+		}
+		try {
+			const result = deliver()
+			if (result instanceof Promise) result.then(release, () => release(false))
+			else release(result)
+		} catch {
+			release(false)
+		}
+	}, [])
 	const respond = useCallback(
-		(response: PermissionResponse) => {
-			// One answer per request: a double click must not send a second.
-			if (answered.current) return
-			answered.current = true
-			// A refused or failed answer leaves the request pending, so the card must take another.
-			const release = (delivered: unknown) => {
-				if (delivered === false) answered.current = false
-			}
-			try {
-				const result = onRespond(permission, response)
-				if (result instanceof Promise) result.then(release, () => release(false))
-				else release(result)
-			} catch {
-				release(false)
-			}
-		},
-		[onRespond, permission],
+		(response: PermissionResponse) => answerOnce(() => onRespond(permission, response)),
+		[answerOnce, onRespond, permission],
 	)
 	// Saying yes waits for the guard; saying no never does.
 	const allow = (response: PermissionResponse) => {
@@ -398,7 +456,19 @@ export function ComposerApproval({
 	// For an application, the plain yes is Allow: it keeps the application for the conversation.
 	const accept = () => allow({ outcome: appAccess ? 'approve_all' : 'approve' })
 	const acceptOnce = () => allow({ outcome: 'approve' })
-	const acceptForConversation = () => allow({ outcome: 'approve_all' })
+	const acceptFromNowOn = () => {
+		if (guard.current?.active() ?? true) return
+		if (offer?.kind === 'held') respond({ outcome: 'approve', remember: true })
+		else if (offer?.kind === 'edits' && onAllowEdits) {
+			void onAllowEdits()
+			respond({ outcome: 'approve' })
+		}
+	}
+	const acceptLasting = () => {
+		if (!lasting || (guard.current?.active() ?? true)) return
+		answerOnce(lasting.onAllow)
+	}
+	const lastingId = useId()
 	const reject = () => respond({ outcome: 'reject' })
 	const send = () => {
 		if (!note.trim()) return
@@ -416,7 +486,10 @@ export function ComposerApproval({
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (typing) return
+		if (typing || !takeFocus) return
+		// A thread's card arrives on its own, while the person may be anywhere: it takes the
+		// keyboard only when nothing holds it, so a stray Enter never answers it.
+		if (asker?.detached && active && active !== document.body) return
 		const card = surface.current
 		const button = (risky ? rejectButton : acceptButton).current
 		button?.focus()
@@ -430,9 +503,12 @@ export function ComposerApproval({
 				active.focus({ preventScroll: true })
 			}
 		}
-	}, [risky])
+	}, [risky, takeFocus, asker?.detached])
 	useEffect(() => {
-		if (editing) noteField.current?.focus()
+		// A note opened on an earlier showing of this card does not take the keyboard by itself.
+		if (editing) {
+			if (choseEdit.current) noteField.current?.focus()
+		}
 		// Back to where the person was, not to the composer.
 		else if (returning.current) {
 			returning.current = false
@@ -464,7 +540,7 @@ export function ComposerApproval({
 	}
 
 	const flags = approvalFlags(model, permission, folder)
-	const foot = approvalConsequence(model, folder, projectName)
+	const foot = approvalConsequence(model, folder, projectName, noProject)
 	const footTitle = approvalConsequenceTitle(model, folder)
 	const hasDiff = Boolean(model.diff) && !model.unchanged
 	const screenMoment = model.screenMoment
@@ -607,26 +683,20 @@ export function ComposerApproval({
 	const browserApp = appAccess?.browser === true
 	const macKeys = macApprovalKeys()
 	const acceptShortcut = macKeys ? 'Cmd+Enter' : 'Ctrl+Enter'
+	// A yes that also lets the screen be looked at from now on lasts longer than "once".
+	const allowWord = permission.sharesScreen ? 'Allow' : 'Allow once'
 	const acceptTip = appAccess
 		? browserApp
-			? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
-			: `Allow · ${acceptShortcut}. Enter says no.`
+			? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
+			: `Allow · ${acceptShortcut}. Enter denies.`
 		: screenMoment
 			? screenMoment.browser
-				? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
-				: `Allow this app · ${acceptShortcut}. Enter says not now.`
+				? `Allow for this conversation · ${acceptShortcut}. Enter denies.`
+				: `Allow this app · ${acceptShortcut}. Enter denies.`
 			: risky
-				? `Accept · ${acceptShortcut}. This one looks risky, so Enter rejects it.`
-				: 'Accept · Enter'
-	const rejectTip = appAccess
-		? browserApp
-			? 'Not now · Enter or Esc'
-			: 'Deny · Enter or Esc'
-		: screenMoment
-			? 'Not now · Enter or Esc'
-			: risky
-				? 'Reject · Enter or Esc'
-				: 'Reject · Esc'
+				? `${allowWord} · ${acceptShortcut}. This one looks risky, so Enter denies it.`
+				: `${allowWord} · Enter`
+	const rejectTip = appAccess || screenMoment || risky ? 'Deny · Enter or Esc' : 'Deny · Esc'
 	return (
 		// One card: its own ring and fill, directly above the box, with nothing drawn behind both.
 		<section
@@ -682,6 +752,23 @@ export function ComposerApproval({
 					{count > 1 && <span className="approval-count">1 of {count}</span>}
 					<span className="approval-head-more">{moreMenu}</span>
 				</header>
+				{asker && (
+					<p className="approval-note approval-script approval-asker">
+						<span role={asker.detached ? 'alert' : undefined}>
+							{asker.detached ? `The thread “${asker.name}” asks.` : `“${asker.name}” asks.`}
+						</span>
+						{asker.sessionId && onOpenThread && (
+							<button
+								type="button"
+								className="approval-script-open"
+								aria-label={`Open the thread ${asker.name}`}
+								onClick={() => asker.sessionId && onOpenThread(asker.sessionId, asker.name)}
+							>
+								Open thread
+							</button>
+						)}
+					</p>
+				)}
 				{model.headline && <p className="approval-headline">{model.headline}</p>}
 				{pathText !== undefined && (
 					<div
@@ -719,6 +806,38 @@ export function ComposerApproval({
 						<span>{flag}</span>
 					</p>
 				))}
+				{folderOffer && (
+					<p className="approval-note approval-script approval-folder">
+						<span title={folderOffer.path}>
+							“Allow once” covers this time only. Or give the project the folder{' '}
+							{middleEllipsis(tildePath(folderOffer.path), 48)}.
+						</span>
+						<button
+							type="button"
+							className="approval-script-open"
+							onClick={() => setGivingFolder(true)}
+						>
+							Allow for this project…
+						</button>
+					</p>
+				)}
+				{folderOffer && givingFolder && (
+					<GrantFolderDialog
+						projectName={projectName?.trim() || 'this project'}
+						noProject={noProject}
+						path={folderOffer.path}
+						also="The request on this card is then allowed."
+						onCancel={() => setGivingFolder(false)}
+						onConfirm={async () => {
+							const api = window.namzu
+							if (!api?.allowPermissionFolder)
+								throw new Error('This window cannot give access to a folder.')
+							const view = await api.allowPermissionFolder(permission.sessionId, permission.id)
+							publishProjectAccess(permission.projectId, view)
+							setGivingFolder(false)
+						}}
+					/>
+				)}
 				{(model.kind === 'create' || model.previewMissing || model.unchanged) && (
 					<p className="approval-note">{previewNote(model)}</p>
 				)}
@@ -820,8 +939,16 @@ export function ComposerApproval({
 					<p className="approval-note approval-consequence">
 						{browserApp
 							? browserWindowNote(appAccess.apps.join(' and '))
-							: appAccessNote(appAccess.apps)}
+							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
+				)}
+				{permission.alwaysAllow && (
+					<p className="approval-note">
+						{alwaysAllowNote(permission.alwaysAllow.apps, permission.alwaysAllow.browser)}
+					</p>
+				)}
+				{permission.sharesScreen && (
+					<p className="approval-note approval-consequence">{SCREEN_CONSENT_NOTE}</p>
 				)}
 				{model.others.length > 0 && (
 					<p className="approval-note">
@@ -846,6 +973,37 @@ export function ComposerApproval({
 							</div>
 						))}
 					</details>
+				)}
+				{listed && !editing && (
+					<div className="approval-lasting">
+						<p>
+							“{allowLabel}” covers, in {where}:
+						</p>
+						<ul>
+							{listed.map((entry) => (
+								<li key={allowKey(entry)}>{allowWords(entry)}</li>
+							))}
+						</ul>
+					</div>
+				)}
+				{offer?.kind === 'edits' && !editing && (
+					<div className="approval-lasting">
+						<p>
+							“{allowLabel}” also lets Namzu delete, move and copy files in this project by command,
+							without asking.
+						</p>
+					</div>
+				)}
+				{lasting && !editing && (
+					<div className="approval-lasting" id={lastingId}>
+						<p>{lasting.lead}</p>
+						<ul>
+							{lasting.items.map((item) => (
+								<li key={item}>{item}</li>
+							))}
+						</ul>
+						{lasting.note && <p>{lasting.note}</p>}
+					</div>
 				)}
 				<footer className="approval-footer">
 					{editing ? (
@@ -895,30 +1053,22 @@ export function ComposerApproval({
 									aria-keyshortcuts="Escape"
 									onClick={reject}
 								>
-									{model.workflow
-										? 'Don’t start'
-										: appAccess
-											? browserApp
-												? 'Not now'
-												: 'Deny'
-											: screenMoment
-												? 'Not now'
-												: 'Reject'}
+									{model.workflow ? 'Don’t start' : 'Deny'}
 									<span className="approval-key" aria-hidden="true">
 										Esc
 									</span>
 								</button>
-								{canAllowConversation && (
+								{offer ? (
 									<div className="approval-split" data-tone="lasting">
 										<button
 											type="button"
 											className="approval-button approval-split-label"
 											aria-disabled={guarding || undefined}
 											aria-describedby={scopeId}
-											title={CONVERSATION_ALLOWANCE_SCOPE}
-											onClick={acceptForConversation}
+											title={allowScope}
+											onClick={acceptFromNowOn}
 										>
-											Allow for this conversation
+											{allowLabel}
 										</button>
 										<span className="approval-split-divider" aria-hidden="true" />
 										<Menu.Root>
@@ -942,13 +1092,11 @@ export function ComposerApproval({
 													>
 														<Menu.Item
 															className="conversation-actions-item"
-															onClick={acceptForConversation}
+															onClick={acceptFromNowOn}
 														>
-															<span className="conversation-actions-label">
-																Allow for this conversation
-															</span>
+															<span className="conversation-actions-label">{allowLabel}</span>
 														</Menu.Item>
-														<p className="approval-menu-scope">{CONVERSATION_ALLOWANCE_SCOPE}</p>
+														<p className="approval-menu-scope">{allowScope}</p>
 														{rule && (
 															<>
 																<Menu.Item
@@ -972,11 +1120,41 @@ export function ComposerApproval({
 											</Menu.Portal>
 										</Menu.Root>
 										<span id={scopeId} className="sr-only">
-											{CONVERSATION_ALLOWANCE_SCOPE}
+											{allowScope}
 										</span>
 									</div>
+								) : (
+									rule && (
+										<button
+											type="button"
+											className="approval-button"
+											data-tone="lasting"
+											aria-disabled={guarding || undefined}
+											title={`Review a rule for ${rule.target}. It saves in your user settings.`}
+											onClick={() => {
+												if (!(guard.current?.active() ?? true)) setRuleEditorOpen(true)
+											}}
+										>
+											Always allow…
+										</button>
+									)
 								)}
-								{appAccess && !browserApp && (
+								{permission.alwaysAllow && (
+									<button
+										type="button"
+										className="approval-button"
+										data-tone="lasting"
+										data-held={guarding || undefined}
+										aria-disabled={guarding || undefined}
+										title="Allow in every conversation, until you remove it in Settings"
+										onClick={() =>
+											allow({ outcome: appAccess ? 'approve_all' : 'approve', always: true })
+										}
+									>
+										Always allow
+									</button>
+								)}
+								{appAccess && !browserApp && !appAccess.look && (
 									<button
 										type="button"
 										className="approval-button"
@@ -985,6 +1163,19 @@ export function ComposerApproval({
 										onClick={acceptOnce}
 									>
 										Allow once
+									</button>
+								)}
+								{lasting && (
+									<button
+										type="button"
+										className="approval-button"
+										data-tone="lasting"
+										data-held={guarding || undefined}
+										aria-disabled={guarding || undefined}
+										aria-describedby={lastingId}
+										onClick={acceptLasting}
+									>
+										{lasting.label}
 									</button>
 								)}
 								<button
@@ -1010,7 +1201,7 @@ export function ComposerApproval({
 												? screenMoment.browser
 													? 'Allow for this conversation'
 													: 'Allow this app'
-												: 'Accept'}
+												: allowWord}
 									<span className="approval-key" aria-hidden="true">
 										{macKeys ? '⌘↵' : acceptShortcut}
 									</span>

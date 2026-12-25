@@ -346,6 +346,11 @@ export class ZenProvider implements LLMProvider {
 		this.timeout = config.timeout ?? 120_000
 		if (!Number.isSafeInteger(this.timeout) || this.timeout <= 0)
 			throw new Error('timeout must be a positive integer in milliseconds.')
+		if (
+			config.streamIdleTimeout !== undefined &&
+			(!Number.isSafeInteger(config.streamIdleTimeout) || config.streamIdleTimeout <= 0)
+		)
+			throw new Error('streamIdleTimeout must be a positive integer in milliseconds.')
 		this.requestFetch = (input, init) => {
 			const headers = new Headers(init?.headers)
 			for (const [key, value] of Object.entries(attributionHeaders())) headers.set(key, value)
@@ -373,13 +378,28 @@ export class ZenProvider implements LLMProvider {
 			chainIndex: 0,
 		}
 		const controller = new AbortController()
+		// Either the whole request is bounded, or only the silence inside it.
+		const idleLimit = this.config.streamIdleTimeout
+		let idle: ReturnType<typeof setTimeout> | undefined
+		const armIdle = () => {
+			if (idleLimit === undefined) return
+			clearTimeout(idle)
+			idle = setTimeout(
+				() => controller.abort(new DOMException('The stream went silent.', 'TimeoutError')),
+				idleLimit,
+			)
+		}
 		const signal = AbortSignal.any([
 			controller.signal,
-			AbortSignal.timeout(this.timeout),
+			...(idleLimit === undefined ? [AbortSignal.timeout(this.timeout)] : []),
 			...(params.signal ? [params.signal] : []),
 		])
 		let reader: ReadableStreamDefaultReader<LanguageModelV3StreamPart> | undefined
-		const modelFetch: typeof fetch = (input, init) => this.requestFetch(input, init)
+		const modelFetch: typeof fetch = async (input, init) => {
+			const response = await this.requestFetch(input, init)
+			if (!response.ok || (idleLimit === undefined && !params.onStreamActivity)) return response
+			return watchBody(response, armIdle, params.onStreamActivity)
+		}
 		try {
 			signal.throwIfAborted()
 			let options: ReturnType<typeof createCallOptions>
@@ -446,6 +466,7 @@ export class ZenProvider implements LLMProvider {
 					native = createGoogleGenerativeAI(settings)(model)
 					break
 			}
+			armIdle()
 			const result = await native.doStream(options)
 			reader = result.stream.getReader()
 			let id = randomUUID() as string
@@ -721,6 +742,7 @@ export class ZenProvider implements LLMProvider {
 				})
 			throw this.failure(error, model)
 		} finally {
+			clearTimeout(idle)
 			controller.abort()
 			if (reader) {
 				await reader.cancel().catch(() => {})
@@ -848,6 +870,9 @@ export class ZenProvider implements LLMProvider {
 				...(err.providerCode !== undefined ? { providerCode: err.providerCode } : {}),
 				...(err.status !== undefined ? { status: err.status } : {}),
 				...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+				...(err.shouldRetry !== undefined ? { shouldRetry: err.shouldRetry } : {}),
+				...(err.transport !== undefined ? { transport: err.transport } : {}),
+				...(err.neverSent ? { neverSent: true } : {}),
 				detail: err.detail ? `model "${model}": ${err.detail}` : `model "${model}"`,
 			})
 		}
@@ -878,7 +903,10 @@ export class ZenProvider implements LLMProvider {
 					// A fresh Error, not the `APICallError` itself: only the
 					// scrubbed message crosses this boundary, never its
 					// `responseBody`/`responseHeaders`/`cause`.
-					error: new Error(scrub(error.message)),
+					// Whether the request ever left is read off the causes, which stay behind.
+					error: Object.assign(new Error(scrub(error.message)), {
+						neverSent: providerVendorError({ providerId: this.id, error }).neverSent,
+					}),
 				}),
 			)
 		// Native streaming adapters can emit plain error envelopes after HTTP 200.
@@ -898,6 +926,8 @@ export class ZenProvider implements LLMProvider {
 				providerId: this.id,
 				error: Object.assign(new Error(body), {
 					...(envelope.code !== undefined ? { code: scrub(envelope.code) } : {}),
+					// Which call failed says whether a socket error came before or after sending.
+					...syscallOf(error),
 				}),
 			}),
 		)
@@ -929,6 +959,11 @@ function isStreamJSONParseError(error: unknown): boolean {
 	} catch {
 		return false
 	}
+}
+
+function syscallOf(error: unknown): { syscall?: string } {
+	const syscall = (error as { syscall?: unknown } | null)?.syscall
+	return typeof syscall === 'string' ? { syscall } : {}
 }
 
 function safeErrorEnvelope(error: unknown): {
@@ -993,6 +1028,64 @@ function mapUsage(usage: LanguageModelV3Usage): TokenUsage {
 			? { reasoningTokens: usage.outputTokens.reasoning }
 			: {}),
 	}
+}
+
+const DATA_FIELD = [0x64, 0x61, 0x74, 0x61, 0x3a] // `data:`
+
+/**
+ * The same response, calling `onRead` for every read of its body and `onData`
+ * for every event with data in it, once its blank line has arrived. The vendor
+ * parsers drop ping events, so this is the only place they are seen; comment
+ * lines do not count.
+ */
+function watchBody(response: Response, onRead: () => void, onData?: () => void): Response {
+	if (!response.body) return response
+	const reader = response.body.getReader()
+	// How much of `data:` the current line has matched; -1 once it cannot.
+	let matched = 0
+	let lineEmpty = true
+	// The event being read has a data line; the blank line that ends it delivers it.
+	let hasData = false
+	let afterReturn = false
+	const scan = (byte: number, onData: () => void): void => {
+		// The second half of a CRLF ends no line of its own.
+		const secondHalf = byte === 0x0a && afterReturn
+		afterReturn = byte === 0x0d
+		if (secondHalf) return
+		if (byte === 0x0a || byte === 0x0d) {
+			if (lineEmpty && hasData) {
+				hasData = false
+				onData()
+			}
+			lineEmpty = true
+			matched = 0
+			return
+		}
+		lineEmpty = false
+		if (matched < 0) return
+		matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
+		if (matched === DATA_FIELD.length) {
+			matched = -1
+			hasData = true
+		}
+	}
+	const body = new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const { done, value } = await reader.read()
+			if (done) return controller.close()
+			onRead()
+			if (onData) for (const byte of value) scan(byte, onData)
+			controller.enqueue(value)
+		},
+		cancel(reason) {
+			return reader.cancel(reason)
+		},
+	})
+	return new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	})
 }
 
 async function readCatalogue(response: Response): Promise<unknown> {

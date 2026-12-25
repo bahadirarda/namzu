@@ -111,7 +111,11 @@ export function htmlToPlain(html: string): string {
 	const links: { href: string; start: number }[] = []
 	let liDepth = 0
 	let preDepth = 0
-	let firstCell = true
+	// A table is written from its own cells and set aside: an empty cell or row is a tab or a line
+	// with nothing on it, which the tidying of the text around it would take off.
+	const tables: string[] = []
+	let table: { start: number; rows: string[][] } | undefined
+	let cellStart = 0
 	// The text is built as parts that are only ever appended to or trimmed at the end. A string
 	// read with `charCodeAt` or `replace(/x+$/)` on every step is flattened or rescanned each time,
 	// which is quadratic on a long reply and froze the window.
@@ -160,8 +164,7 @@ export function htmlToPlain(html: string): string {
 				continue
 			}
 			const text = decode(found[4]).replace(/\s+/g, ' ')
-			const last = endCode(1)
-			add(parts.length === 0 || last === 10 || last === 9 ? text.replace(/^ /, '') : text)
+			add(parts.length === 0 || endCode(1) === 10 ? text.replace(/^ /, '') : text)
 			continue
 		}
 		const closing = found[1] === '/'
@@ -204,15 +207,29 @@ export function htmlToPlain(html: string): string {
 			if (liDepth > 0 && tag === 'p') lineBreak()
 			else blockBreak()
 		} else if (tag === 'table') {
-			blockBreak()
-		} else if (tag === 'tr') {
-			lineBreak()
-			firstCell = true
-		} else if (tag === 'th' || tag === 'td') {
 			if (!closing) {
-				if (!firstCell) add('\t')
-				firstCell = false
+				blockBreak()
+				table = { start: parts.length, rows: [] }
+			} else if (table) {
+				parts.length = table.start
+				tables.push(table.rows.map((row) => row.join('\t')).join('\n'))
+				// No text holds this character: the Markdown reader and `decode` both refuse it.
+				add('\0')
+				table = undefined
+				blockBreak()
 			}
+		} else if (tag === 'tr') {
+			if (!closing) table?.rows.push([])
+		} else if (tag === 'th' || tag === 'td') {
+			if (!closing) cellStart = parts.length
+			else
+				table?.rows.at(-1)?.push(
+					parts
+						.splice(cellStart)
+						.join('')
+						.replace(/[\t\n]+/g, ' ')
+						.trim(),
+				)
 		} else if (tag === 'br') {
 			trimBlanks()
 			add('\n')
@@ -233,11 +250,14 @@ export function htmlToPlain(html: string): string {
 			}
 		}
 	}
-	return parts
+	const [first = '', ...rest] = parts
 		.join('')
 		.replace(/[ \t]+\n/g, '\n')
 		.replace(/\n{3,}/g, '\n\n')
-		.trim()
+		.replace(/^\n+/, '')
+		.trimEnd()
+		.split('\0')
+	return rest.reduce((text, piece, at) => `${text}${tables[at] ?? ''}${piece}`, first)
 }
 
 /** Both spellings of a reply's Markdown, ready for one clipboard write. */
@@ -262,7 +282,12 @@ export async function copyReplyText(markdown: string): Promise<void> {
 		if (copyText) return copyText(copyTextPayload(markdown))
 		throw new Error('That reply is too large to copy formatted.')
 	}
-	const html = markdownToHtml(markdown)
+	await writeBoth(markdownToHtml(markdown))
+}
+
+/** Write an HTML fragment made here, with its plain text beside it. */
+async function writeBoth(html: string): Promise<void> {
+	const { copyRich, copyText } = window.namzu ?? {}
 	const text = htmlToPlain(html)
 	if (copyRich) {
 		try {
@@ -275,4 +300,57 @@ export async function copyReplyText(markdown: string): Promise<void> {
 	}
 	if (copyText) return copyText(copyTextPayload(text))
 	throw new Error('Copy is unavailable in this version of Namzu.')
+}
+
+/** As much of a parsed Markdown element as copying a table reads. */
+export interface MarkupElement {
+	type: string
+	tagName?: string
+	value?: string
+	properties?: Record<string, unknown>
+	children?: readonly MarkupElement[]
+}
+
+const escapeHtml = (value: string): string =>
+	value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const TABLE_STYLES: Record<string, string> = {
+	table: 'border-collapse:collapse;border:1px solid #bbb',
+	th: 'border:1px solid #bbb;padding:4px 8px;text-align:left;vertical-align:top;background:#f2f2f2',
+	td: 'border:1px solid #bbb;padding:4px 8px;text-align:left;vertical-align:top',
+	code: `font-family:${MONO};font-size:0.92em;background:#f2f2f2`,
+}
+const TABLE_TAGS = new Set(['table', 'thead', 'tbody', 'tr', 'th', 'td', 'strong', 'em', 'del'])
+
+/**
+ * One table of a reply as an HTML fragment. It is made from the parsed table itself, so a table
+ * inside a list or a quote, and its links written by reference, copy like any other.
+ */
+export function tableToHtml(node: MarkupElement): string {
+	if (node.type === 'text') return escapeHtml(node.value ?? '')
+	const tag = node.tagName ?? ''
+	// The line breaks the parser keeps between rows and cells would otherwise paste as spaces.
+	const between = tag === 'table' || tag === 'thead' || tag === 'tbody' || tag === 'tr'
+	const inner = () =>
+		(node.children ?? [])
+			.filter((child) => !between || child.type !== 'text')
+			.map(tableToHtml)
+			.join('')
+	if (tag === 'br') return '<br>'
+	if (tag === 'input') return node.properties?.checked ? '\u2611 ' : '\u2610 '
+	if (tag === 'img') return escapeHtml(String(node.properties?.alt ?? ''))
+	if (tag === 'a') {
+		const href = String(node.properties?.href ?? '')
+		return SAFE_LINK.test(href) ? `<a href="${escapeHtml(href)}">${inner()}</a>` : inner()
+	}
+	const style = TABLE_STYLES[tag]
+	if (style) return `<${tag} style="${escapeHtml(style)}">${inner()}</${tag}>`
+	return TABLE_TAGS.has(tag) ? `<${tag}>${inner()}</${tag}>` : inner()
+}
+
+/** A table on the clipboard: formatted for a document, and tab-separated for a sheet. */
+export async function copyTable(node: MarkupElement): Promise<void> {
+	if (typeof window === 'undefined' || !window.namzu)
+		throw new Error('Copy is unavailable in this version of Namzu.')
+	await writeBoth(tableToHtml(node))
 }

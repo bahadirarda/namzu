@@ -23,6 +23,7 @@ export function createUnavailableOsVault(message: string): OsVault {
 		removeIf: () => false,
 		removeAll: () => undefined,
 		replaceIf: (_kind, _expected, _replacement) => ({ replaced: false, current: null }),
+		checkWritable: refuse,
 		readAll: () => Object.create(null),
 		list: () => [],
 		inspect: () => 'absent',

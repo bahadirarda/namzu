@@ -130,7 +130,7 @@ test("offers the ChatGPT plan only when it is signed in, and tests it before sav
 		const rows = page.getByRole("list", { name: "Your subscriptions" });
 		await expect(rows.locator('[data-subscription="codex"]')).toContainText("ChatGPT plan");
 		await expect(rows.locator('[data-subscription="codex"]')).toContainText(
-			"Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.",
+			"Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.",
 		);
 		await expect(page.locator("#setting-decision-subscription")).toContainText("Small calls, no extra key, no download.");
 		await expect(page.locator("#setting-decision-test")).toHaveCount(0);
@@ -286,7 +286,7 @@ test("the computer-use offer asks about the plan, with no machine check", { time
 				async () => {
 					if (await page.getByText("Listed the windows.").first().isVisible()) return true;
 					if (await access.count()) await access.getByRole("button", { name: "Allow", exact: true }).click();
-					else if (await act.count()) await act.getByRole("button", { name: "Accept", exact: true }).click();
+					else if (await act.count()) await act.getByRole("button", { name: /^Allow( once)?$/ }).click();
 					return false;
 				},
 				{ timeout: 60000 },
@@ -295,7 +295,7 @@ test("the computer-use offer asks about the plan, with no machine check", { time
 
 		await expect(card).toContainText("Use your ChatGPT plan for quick decisions?", { timeout: 60000 });
 		await expect(card).toContainText("Small calls, no extra key, no download.");
-		await expect(card).toContainText("Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.");
+		await expect(card).toContainText("Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.");
 		for (const name of ["Yes", "On this computer instead", "Not now", "Don't ask again"])
 			await expect(card.getByRole("button", { name, exact: true })).toBeVisible();
 		await expect(card.getByRole("button", { name: "Yes, check this computer" })).toHaveCount(0);

@@ -8,6 +8,7 @@ import type {
 	DisplayGeometry,
 	DisplayInfo,
 	FocusWindowResult,
+	ScreenArea,
 	ScreenshotResult,
 	UiActFailureCode,
 	UiActResult,
@@ -20,7 +21,7 @@ import type {
 	WindowInputResult,
 	WindowScreenshotResult,
 } from '@namzu/sdk'
-import { A11yError } from '../../a11y/interface.js'
+import { A11yError, screenAreasOf } from '../../a11y/interface.js'
 import type { A11ySeq, A11yWindow, AccessibilityBackend } from '../../a11y/interface.js'
 import { droppedInputNote, foregroundNote, interferenceNote } from '../../foreground/guard.js'
 import {
@@ -146,6 +147,11 @@ export interface CuaDriverAdapterOptions {
 	 * always did.
 	 */
 	readonly a11y?: AccessibilityBackend
+	/**
+	 * Starts what captures and clicks the displays the driver does not show: it pictures the
+	 * primary one only. Absent, the adapter offers that one display.
+	 */
+	readonly otherDisplays?: () => Promise<Adapter>
 	/** For tests: the clock the freshness of a read is judged by. */
 	readonly now?: () => number
 	/** For tests: how the adapter waits for a window to show an input's effect. */
@@ -158,6 +164,8 @@ export interface CuaDriverAdapterOptions {
 
 const CAPTURE_TIMEOUT_MS = 30_000
 const LIST_TIMEOUT_MS = 20_000
+/** How old a list of displays may be before it is read again behind the call that asks for it. */
+const DISPLAY_LIST_AGE_MS = 30_000
 /** A browser window's tree takes 2–3 s; a huge one is cut by `UI_MAX_ELEMENTS` first. */
 const UI_TREE_TIMEOUT_MS = 30_000
 /** The most nodes one read walks. The model is shown an outline of a large one, never all of it. */
@@ -413,6 +421,14 @@ function outlineOf(
 			queue.push(child)
 		}
 	}
+	// The control in focus is listed wherever it is: what may be typed is judged by it.
+	const keepFocused = (element: UiElement): boolean => {
+		let held = element.states?.includes('focused') === true
+		for (const child of element.children ?? []) if (keepFocused(child)) held = true
+		if (held) keep.add(element)
+		return held
+	}
+	keepFocused(root)
 	const regions = new Set<string>()
 	const build = (element: UiElement, path: readonly number[]): UiElement => {
 		const children = element.children ?? []
@@ -506,6 +522,41 @@ function withRefs(
 	}) as UiElement
 }
 
+/** What the driver path offers; `otherDisplays` where something else serves the other displays. */
+export function cuaDriverCapabilities(otherDisplays: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		displayServer: 'win32',
+		screenshot: true,
+		mouse: true,
+		keyboard: true,
+		cursorPosition: true,
+		// cua-driver has clipboard tools; this adapter offers no clipboard action.
+		clipboard: false,
+		supportedActions: Object.freeze([
+			'screenshot' as const,
+			'cursor_position' as const,
+			'mouse_move' as const,
+			'mouse_click' as const,
+			'mouse_drag' as const,
+			'scroll' as const,
+			'type_text' as const,
+			'key' as const,
+		]),
+		mouseClickButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
+		mouseDragButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
+		// The driver's click takes a count of 1 to 3.
+		maxClickCount: 3,
+		...(otherDisplays ? { displays: true } : {}),
+		windows: true,
+		windowCapture: true,
+		windowScroll: true,
+		// No display-relative region capture in cua-driver (its zoom is
+		// per-window and pads the region); the tool crops a full capture.
+		regionCapture: false,
+		uiTree: true,
+	})
+}
+
 export class CuaDriverAdapter implements Adapter {
 	readonly cancelsInFlight = true
 	readonly capabilities: ComputerUseCapabilities
@@ -537,6 +588,9 @@ export class CuaDriverAdapter implements Adapter {
 	private windowOperation: Promise<void> = Promise.resolve()
 	/** The size of the display the latest desktop capture showed: the only screen the model has seen. */
 	private shownDisplay: { readonly width: number; readonly height: number } | undefined
+	/** What this adapter's own captures call the primary display. */
+	private primaryId = 'primary'
+	private other: Promise<Adapter> | undefined
 	/** Refs the model holds, by the adapter's ref. A handle is usable only in its window's latest read; otherwise the ref is found again. */
 	private uiRefs = new Map<string, UiRefEntry>()
 	/** Per window: the latest read of its tree, which is the only one its driver handles belong to. */
@@ -576,36 +630,7 @@ export class CuaDriverAdapter implements Adapter {
 				this.driverCursorOff = await disableAgentCursor(call)
 			},
 		})
-		this.capabilities = Object.freeze({
-			displayServer: 'win32',
-			screenshot: true,
-			mouse: true,
-			keyboard: true,
-			cursorPosition: true,
-			// cua-driver has clipboard tools; this adapter offers no clipboard action.
-			clipboard: false,
-			supportedActions: Object.freeze([
-				'screenshot' as const,
-				'cursor_position' as const,
-				'mouse_move' as const,
-				'mouse_click' as const,
-				'mouse_drag' as const,
-				'scroll' as const,
-				'type_text' as const,
-				'key' as const,
-			]),
-			mouseClickButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
-			mouseDragButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
-			// The driver's click takes a count of 1 to 3.
-			maxClickCount: 3,
-			windows: true,
-			windowCapture: true,
-			windowScroll: true,
-			// No display-relative region capture in cua-driver (its zoom is
-			// per-window and pads the region); the tool crops a full capture.
-			regionCapture: false,
-			uiTree: true,
-		})
+		this.capabilities = cuaDriverCapabilities(options.otherDisplays !== undefined)
 	}
 
 	/** How many driver processes this adapter has started (a restart after a crash counts). */
@@ -622,7 +647,72 @@ export class CuaDriverAdapter implements Adapter {
 		}
 	}
 
+	private otherDisplays(): Promise<Adapter> {
+		const start = this.options.otherDisplays
+		if (!start) throw new Error('computer-use: this backend shows the primary display only')
+		this.other ??= start().catch((error: unknown) => {
+			this.other = undefined
+			throw error
+		})
+		return this.other
+	}
+
+	/**
+	 * Every window on screen, for leaving applications out of a picture: the untitled and floating
+	 * ones that {@link listWindows} does not offer. The accessibility host has them all; without it
+	 * the driver's own records answer.
+	 */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		if (this.a11y) {
+			try {
+				return screenAreasOf(
+					await this.a11y.listWindows({ includeOwned: true, surfaces: true }, currentCallSignal()),
+				)
+			} catch {
+				// The driver answers below.
+			}
+		}
+		const listed = structured(
+			await this.callTool('list_windows', {}, LIST_TIMEOUT_MS),
+			'list_windows',
+		).windows
+		return screenAreasOf(driverWindows(listed))
+	}
+
+	/** The displays as last read, and when. */
+	private displayList: { readonly at: number; readonly list: readonly DisplayInfo[] } | undefined
+	private displayRead: Promise<readonly DisplayInfo[]> | undefined
+
+	/**
+	 * The driver knows the primary display only, so the list comes from what shows the others, which
+	 * takes a moment to start. A list already read is answered at once and read again behind the call.
+	 */
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		const kept = this.displayList
+		if (!kept) return this.readDisplays()
+		if (this.now() - kept.at >= DISPLAY_LIST_AGE_MS) void this.readDisplays().catch(() => undefined)
+		return kept.list
+	}
+
+	private readDisplays(): Promise<readonly DisplayInfo[]> {
+		this.displayRead ??= (async () => {
+			const listed = (await (await this.otherDisplays()).listDisplays?.()) ?? []
+			const list = listed.map((display) =>
+				display.primary ? { ...display, id: this.primaryId } : display,
+			)
+			this.displayList = { at: this.now(), list }
+			return list
+		})().finally(() => {
+			this.displayRead = undefined
+		})
+		return this.displayRead
+	}
+
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		// Only the primary display is the driver's.
+		const display = 'display' in action ? action.display : undefined
+		if (display !== undefined && display !== this.primaryId && this.options.otherDisplays)
+			return (await this.otherDisplays()).execute(action)
 		if (action.type === 'cursor_position') return this.executeDisplay(action)
 		return this.withInput(() => this.executeDisplay(action))
 	}
@@ -2093,8 +2183,24 @@ export class CuaDriverAdapter implements Adapter {
 				at.uiRef,
 			)
 			await burst.checkpoint()
+			if (await this.focusLeftList(at.facts))
+				return {
+					ok: false,
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail:
+						"another control in the box's window holds the focus after clicking the box, so nothing was typed. Click the box in a window screenshot and use type_text.",
+				}
 			await this.callTool('type_text', { ...at.scope, text: option })
 			await burst.checkpoint()
+			if (await this.focusLeftList(at.facts))
+				return {
+					ok: false,
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail:
+						'the focus left the box part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again.',
+				}
 			await this.callTool('press_key', { ...at.scope, key: 'return' })
 			return undefined
 		})
@@ -2351,7 +2457,8 @@ export class CuaDriverAdapter implements Adapter {
 
 	/**
 	 * Which control holds the focus in the box's window, from a fresh read: 'box' when it is the box, 'elsewhere'
-	 * when another control is flagged focused, 'unknown' when the driver flags none or the box is not found.
+	 * when another control is flagged focused, or one is and the box is gone, 'unknown' when the driver flags
+	 * none or cannot tell the box from another.
 	 */
 	private async focusOn(box: UiRefEntry): Promise<'box' | 'elsewhere' | 'unknown'> {
 		try {
@@ -2360,12 +2467,39 @@ export class CuaDriverAdapter implements Adapter {
 			const found = locate(box, read.tree, { actionable: false })
 			this.bindRead(target, read, { shown: new Set(), regions: new Set() })
 			const focused = read.tree.nodes.filter((node) => node.element.states?.includes('focused'))
-			if (focused.length === 0 || found.kind !== 'found') return 'unknown'
+			if (focused.length === 0) return 'unknown'
+			if (found.kind !== 'found')
+				return found.kind === 'gone' || focused.some(isSecretField) ? 'elsewhere' : 'unknown'
 			return focused.some((node) => pathKey(node.path) === pathKey(found.node.path))
 				? 'box'
 				: 'elsewhere'
 		} catch {
 			return 'unknown'
+		}
+	}
+
+	/**
+	 * Whether a list's keyboard has gone to a field it must not type into: a password field, or a text box
+	 * that is neither inside the list nor holds it. An option of the list in focus is not one.
+	 */
+	private async focusLeftList(list: UiRefEntry): Promise<boolean> {
+		try {
+			const target = { hwnd: list.hwnd, pid: list.pid }
+			const read = await this.readWindowTree(target, {})
+			const found = locate(list, read.tree, { actionable: false })
+			this.bindRead(target, read, { shown: new Set(), regions: new Set() })
+			const own = found.kind === 'found' ? found.node.path : undefined
+			const within = (path: readonly number[], holder: readonly number[]): boolean =>
+				holder.every((step, depth) => path[depth] === step)
+			return read.tree.nodes.some(
+				(node) =>
+					node.element.states?.includes('focused') === true &&
+					(isSecretField(node) ||
+						(isTextRole(node.role) &&
+							!(own && (within(node.path, own) || within(own, node.path))))),
+			)
+		} catch {
+			return false
 		}
 	}
 
@@ -2857,6 +2991,7 @@ export class CuaDriverAdapter implements Adapter {
 	}
 
 	async dispose(): Promise<void> {
+		await (await this.other?.catch(() => undefined))?.dispose?.()
 		await this.client.dispose()
 	}
 
@@ -2866,6 +3001,7 @@ export class CuaDriverAdapter implements Adapter {
 	 * the process counter already says.
 	 */
 	async release(stillIdle: () => boolean = () => true): Promise<void> {
+		await (await this.other?.catch(() => undefined))?.release?.(stillIdle)
 		const before = this.client.starts
 		const ended = await this.client.release()
 		// Nothing below runs unless the process really ended and no call began while it wound down;
@@ -3145,8 +3281,9 @@ export class CuaDriverAdapter implements Adapter {
 			)
 		}
 		this.shownDisplay = { width: screenWidth, height: screenHeight }
+		this.primaryId = typeof facts.display === 'string' ? facts.display : 'primary'
 		const display: DisplayInfo = {
-			id: typeof facts.display === 'string' ? facts.display : 'primary',
+			id: this.primaryId,
 			x: 0,
 			y: 0,
 			width: screenWidth,
@@ -3634,6 +3771,28 @@ interface CuaWindow {
 	readonly minimized?: unknown
 	readonly is_on_screen?: unknown
 	readonly z_index?: unknown
+}
+
+/** cua-driver's `list_windows` records as they are, the untitled ones too. */
+function driverWindows(raw: unknown) {
+	if (!Array.isArray(raw)) return []
+	return (raw as CuaWindow[]).flatMap((entry) => {
+		const { x, y, width, height } = entry.bounds ?? {}
+		if (typeof width !== 'number' || typeof height !== 'number') return []
+		return [
+			{
+				processName: typeof entry.app_name === 'string' ? entry.app_name : '',
+				title: typeof entry.title === 'string' ? entry.title : '',
+				bounds: {
+					x: typeof x === 'number' ? x : 0,
+					y: typeof y === 'number' ? y : 0,
+					width,
+					height,
+				},
+				minimized: entry.minimized === true,
+			},
+		]
+	})
 }
 
 /**

@@ -658,17 +658,34 @@ export function tailPiece(message: TranscriptMessage): ReplyPiece | undefined {
 export const DROPPED_REPLY_NOTICE = 'The reply above was dropped; the answer starts again below.'
 
 /**
- * A reply whose request started over. One that has printed nothing is removed.
- * Parts already printed are in the scrollback and cannot be taken back: the
- * reply stays as written, ends where it was, and a notice says it was dropped,
- * so the screen does not read as the same answer twice.
+ * A reply whose request started over, in one row or several. A row that has
+ * printed nothing is removed. What is already in the scrollback cannot be
+ * taken back (parts of a row, or a whole finished row under the `settled`
+ * floor): it stays as written, ends where it was, and one notice says it was
+ * dropped, so the screen does not read as the same answer twice.
  */
 export function voidReply(
 	messages: readonly TranscriptMessage[],
-	abandoned: string,
+	abandoned: string | ReadonlySet<string>,
 	note: () => TranscriptMessage,
+	settled = 0,
 ): TranscriptMessage[] {
-	return messages.flatMap((m) =>
-		m.id !== abandoned ? [m] : m.printed?.length ? [{ ...m, pending: false }, note()] : [],
-	)
+	const ids = typeof abandoned === 'string' ? new Set([abandoned]) : abandoned
+	const kept = new Set<string>()
+	let lastKept: string | undefined
+	let finished = 0
+	for (const m of messages) {
+		const onScreen = (m.printed?.length ?? 0) > 0 || (!m.pending && finished < settled)
+		if (ids.has(m.id) && onScreen) {
+			kept.add(m.id)
+			lastKept = m.id
+		}
+		if (!m.pending) finished++
+	}
+	return messages.flatMap((m) => {
+		if (!ids.has(m.id)) return [m]
+		if (!kept.has(m.id)) return []
+		const ended = { ...m, pending: false }
+		return m.id === lastKept ? [ended, note()] : [ended]
+	})
 }

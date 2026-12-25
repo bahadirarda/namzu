@@ -44,6 +44,8 @@ export interface DecisionBuildDeps {
 	readonly sessionId?: SessionSource
 	/** The deadline of one subscription call when it is not the quick-decision default. */
 	readonly subscriptionTimeoutMs?: number
+	/** The standalone bar already owns its audio connection. Size completed tasks by text. */
+	readonly screenTask?: { readonly expectedAccount?: string; readonly textOnly?: boolean }
 }
 
 /** The route a subscription connection uses for the session; absent for any other connection. */
@@ -90,9 +92,13 @@ export function buildDecisionProviderConfig(
 ): DecisionProviderConfig {
 	if (cfg.provider === 'subscription') {
 		const route = subscriptionRouteFor(cfg, deps) as SubscriptionRoute
+		const classify = deps.screenTask && route.completeScreenTask
 		return {
 			provider: 'subscription',
-			complete: route.complete,
+			complete: classify
+				? (request) =>
+						classify(request, deps.screenTask?.expectedAccount, deps.screenTask?.textOnly)
+				: route.complete,
 			timeoutMs: deps.subscriptionTimeoutMs ?? SUBSCRIPTION_DEADLINE_MS,
 		}
 	}

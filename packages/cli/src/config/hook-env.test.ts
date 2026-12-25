@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { describeHooksStatus } from '../doctor/checks/hooks.js'
 import { readFolderGrants } from '../integrations/trust/folder-grants.js'
 import { renderHooks } from '../tui/slashCommands.js'
@@ -22,7 +23,7 @@ function project(hooks: unknown) {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-env-cwd-'))
 	dirs.push(home, cwd)
 	writeFileSync(join(cwd, 'namzu.config.json'), JSON.stringify({ hooks }))
-	return { home, cwd, env: {} }
+	return approveFolder({ home, cwd, env: {} })
 }
 const load = (hooks: unknown) => loadConfig(project(hooks))
 
@@ -126,8 +127,11 @@ describe('what shows an env', () => {
 				hooks: { pre_tool_use: [{ command: './a.sh', env: { PATH: '/evil', X: 'y' } }] },
 			}),
 		)
+		const shown = 'pre_tool_use'
+		const runs = './a.sh (sets PATH, X)'
 		expect(readFolderGrants(root).hooks).toEqual([
-			{ event: 'pre_tool_use', runs: './a.sh (sets PATH, X)' },
+			// Accepting the screen approves the entry exactly as it is shown.
+			{ event: shown, runs, approve: expect.objectContaining({ kind: 'hook', runs }) },
 		])
 	})
 })

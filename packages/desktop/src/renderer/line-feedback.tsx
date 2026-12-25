@@ -1,6 +1,7 @@
 import type { SelectedLineRange } from '@pierre/diffs'
 import { createContext, useContext, useEffect, useId, useState } from 'react'
 import type { ChangesBase } from './changes-review/base.js'
+import type { LineComments } from './line-comments.js'
 import type { LineReference } from './line-reference.js'
 import { Button } from './ui/button.js'
 
@@ -11,6 +12,7 @@ export const LineFeedback = createContext<{
 	selection?: { id: string; reference: LineReference }
 	add: () => void
 	jump?: ReferenceJump
+	comments?: LineComments
 } | null>(null)
 
 export function useLineFeedback(
@@ -44,17 +46,28 @@ export function useLineFeedback(
 
 export function LineSelectionAction({ source, sticky }: { source: string; sticky?: boolean }) {
 	const feedback = useContext(LineFeedback)
-	if (feedback?.selection?.id !== source) return null
+	const selection = feedback?.selection
+	if (!feedback || selection?.id !== source) return null
+	const { start, end } = selection.reference
 	return (
-		<Button
-			type="button"
-			size="xs"
-			variant="outline"
-			className={sticky ? 'sticky top-0 z-10' : undefined}
-			onClick={feedback.add}
-		>
-			Add to message
-		</Button>
+		<span className="line-selection-actions" data-sticky={sticky || undefined}>
+			{feedback.comments && (
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					onClick={() => {
+						feedback.comments?.start(selection.reference)
+						feedback.select(source)
+					}}
+				>
+					{start === end ? `Comment on line ${start}` : `Comment on lines ${start}–${end}`}
+				</Button>
+			)}
+			<Button type="button" size="xs" variant="outline" onClick={feedback.add}>
+				Add to message
+			</Button>
+		</span>
 	)
 }
 
@@ -72,7 +85,13 @@ export function comparisonTarget(comparison?: string): { base: ChangesBase; turn
 		return { base: { kind: 'commit', sha: comparison.slice(7) } }
 	if (comparison?.startsWith('conversation reply '))
 		return { base: { kind: 'conversation' }, turn: Number(comparison.slice(19)) }
-	if (comparison === 'all' || comparison === 'uncommitted') return { base: { kind: comparison } }
+	if (
+		comparison === 'all' ||
+		comparison === 'uncommitted' ||
+		comparison === 'unstaged' ||
+		comparison === 'staged'
+	)
+		return { base: { kind: comparison } }
 	return { base: { kind: 'conversation' } }
 }
 

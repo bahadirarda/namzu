@@ -63,7 +63,7 @@ function flow(name, options, body) {
 
 const card = (w) => w.page.getByRole("region", { name: "Namzu is waiting for you" });
 const accept = async (w) => {
-	await w.page.getByRole("button", { name: /Accept/ }).first().click({ timeout: T });
+	await w.page.getByRole("button", { name: "Allow once", exact: true }).first().click({ timeout: T });
 };
 
 async function shot(w, name) {

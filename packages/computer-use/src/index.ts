@@ -5,10 +5,35 @@ export type {
 	SubprocessComputerUseHostWindowsOptions,
 } from './SubprocessComputerUseHost.js'
 export type { Win32Backend } from './adapters/win32.js'
+export type {
+	LiveButton,
+	LiveHeld,
+	LiveHotkey,
+	LiveInput,
+	LiveInputOutcome,
+	LiveKeySent,
+	LiveModifier,
+	LivePersonActivity,
+	LivePersonCount,
+	LivePersonKeys,
+	LiveSurfacePress,
+	LiveTextWindow,
+} from './live-input.js'
+export {
+	LIVE_DRAG_MAX_LEG_MS,
+	LIVE_DRAG_MAX_POINTS,
+	LIVE_DRAG_MAX_TOTAL_MS,
+	LIVE_DRAG_STOPS,
+	LIVE_HOTKEYS,
+	liveDragShape,
+	liveTextWindowShape,
+} from './live-input.js'
 export { detectDisplayServer } from './detect/index.js'
+export { planComputerUseHost, type PlanComputerUseHostOptions } from './plan.js'
 export {
 	ComputerUseOutcomeUnknownError,
 	ComputerUseLockedError,
+	ComputerUseOffError,
 	ComputerUseStoppedError,
 } from './errors.js'
 export type { SubprocessComputerUseHostForegroundOptions } from './SubprocessComputerUseHost.js'
@@ -57,6 +82,21 @@ export type {
 	ScreenSignal,
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
+export {
+	createMacScreenAreaReader,
+	DRAFT_CHECKS,
+	DRAFT_OWNER_MISMATCH,
+	DRAFT_PRESS_UNCONFIRMED,
+	focusMacDraftAtPoint,
+	holdMacDock,
+	prepareMacClearDraft,
+	prepareMacTerminalDraft,
+	readMacDraftBoundary,
+	readMacHelperPermissions,
+	readMacSystemShortcuts,
+	type MacA11yFactoryOptions,
+	type MacShortcut,
+} from './a11y/macos.js'
 export type {
 	A11yAction,
 	A11yChangeKind,
@@ -92,6 +132,8 @@ export type {
 	ResolvedNativeHelper,
 	ResolveNativeHelperOptions,
 } from './native/provision.js'
+export { createNativeScreenAreaReader } from './native/areas.js'
+export type { NativeWinProcessOptions } from './native/process.js'
 export { NativeWatch } from './native/watch.js'
 export type { NativeWatchOptions, NativeWatchStart, NativeWatching } from './native/watch.js'
 export { NATIVE_WATCH_KINDS } from './native/protocol.js'

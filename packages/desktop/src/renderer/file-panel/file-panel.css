@@ -559,10 +559,9 @@
 	padding: 0 8px;
 	border-radius: var(--radius-control);
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 }
 .file-tree-row:hover {
 	background: var(--accent);
@@ -634,19 +633,18 @@
 
 /* A reply's file link */
 .message-file-link {
-	display: inline-flex;
-	align-items: baseline;
-	gap: 4px;
-	padding: 0;
 	color: var(--primary);
 	cursor: pointer;
-	text-align: left;
 }
 .message-file-link svg {
-	flex: none;
+	display: inline-block;
 	width: 0.9em;
 	height: 0.9em;
-	align-self: center;
+	margin-right: 4px;
+	vertical-align: -0.1em;
+}
+.message-file-link-head {
+	white-space: nowrap;
 }
 .message-file-link:hover span {
 	text-decoration: underline;
@@ -655,6 +653,7 @@
 .message-file-link:focus-visible {
 	background-color: var(--focus-tint);
 	border-radius: 3px;
+	box-decoration-break: clone;
 }
 
 /* A narrow panel: the breadcrumb takes a row of its own and drops its middle folders. */
@@ -755,7 +754,6 @@
 	background: transparent;
 	color: var(--foreground);
 	text-align: left;
-	cursor: pointer;
 }
 .conversation-files-row:hover {
 	background: color-mix(in srgb, var(--foreground) 6%, transparent);

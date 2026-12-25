@@ -1,5 +1,5 @@
-// "Group and sort" on the Recents heading: a button opens a menu with Group by (Date, Folder, None),
-// Sort by (Last updated, Date created, Name), a direction, Show (Empty folders) and a reset that is off at
+// "Group and sort" on the Recents heading: a button opens a menu with Group by (Date, Project, None),
+// Sort by (Last updated, Date created, Name), a direction, Show (Empty projects) and a reset that is off at
 // the defaults. The choices change the list at once, and survive a restart.
 // Scripted model, no paid call, no owner data. Pictures go to NAMZU_GROUP_SORT_SHOTS (outside the repository).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-sidebar-group-sort.test.mjs
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_GROUP_SORT_SHOTS, "e2e-pictures/sidebar-group-sort");
@@ -74,18 +74,24 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		await size(w, 1280);
 		const names = ["zebra chat", "apple chat", "Mango chat"];
 		for (const [i, name] of names.entries()) {
-			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
+			// Every one is a conversation beside the project's own, which has no row of its own.
+			await page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, name);
-			await expect(page.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
+			await expect(page.locator("[data-project-group] li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
 		}
 		// A second folder with two conversations of its own.
 		const other = join(w.root, "second-folder");
 		mkdirSync(join(other, ".git"), { recursive: true });
-		await addExistingFolder(w, other);
+		await addFolderFromSearch(w, other);
 		const group = page.locator("[data-project-group]").filter({ hasText: "second-folder" });
 		await expect(group).toHaveCount(1, { timeout: T });
+		// The folder opens on its own chat once it has connected; New conversation is then made in it.
+		await expect(page.locator("[data-project-welcome]")).toContainText("Welcome to second-folder.", { timeout: T });
 		for (const [i, name] of ["banana chat", "cherry chat"].entries()) {
-			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
+			// Every one is a conversation beside the project's own, which has no row of its own.
+			await page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, name);
 			await expect(group.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
 		}
@@ -106,7 +112,7 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		await expect(menu.getByRole("menuitemradio", { name: "Date", exact: true })).toHaveAttribute("aria-checked", "true");
 		await expect(menu.getByRole("menuitemradio", { name: "Last updated" })).toHaveAttribute("aria-checked", "true");
 		await expect(menu.getByRole("menuitemradio", { name: "Descending" })).toHaveAttribute("aria-checked", "true");
-		await expect(menu.getByRole("menuitemcheckbox", { name: "Empty folders" })).toHaveAttribute("aria-checked", "true");
+		await expect(menu.getByRole("menuitemcheckbox", { name: "Empty projects" })).toHaveAttribute("aria-checked", "true");
 		await audit(w, "menu at 1280");
 		await picture(page, { path: join(shots, "1-menu-default-1280.png") });
 		const fresh = await recentList(w);
@@ -127,9 +133,9 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		await page.keyboard.press("Escape");
 		assert.deepEqual((await recentList(w)).filter((x) => !x.startsWith("#")), ["zebra chat", "Mango chat", "cherry chat", "banana chat", "apple chat"]);
 
-		// Folder: a heading per folder, A to Z.
+		// Project: a heading per project, A to Z.
 		await trigger.click();
-		await menu.getByRole("menuitemradio", { name: "Folder" }).click();
+		await menu.getByRole("menuitemradio", { name: "Project" }).click();
 		await page.keyboard.press("Escape");
 		const byFolder = await recentList(w);
 		assert.equal(byFolder.filter((x) => x.startsWith("#")).length, 2, byFolder.join(" | "));

@@ -49,7 +49,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	line-height: 28px;
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .customize-tab:hover {
@@ -124,7 +123,6 @@
 	border: 0;
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .customize-search-clear svg {
 	width: 12px;
@@ -143,7 +141,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .customize-add svg {
 	width: 14px;
@@ -209,7 +206,7 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
+	cursor: default;
 }
 .customize-row-static .customize-row-main {
 	cursor: default;
@@ -420,7 +417,7 @@
 	width: 112px;
 }
 .customize-table tbody tr {
-	cursor: pointer;
+	cursor: default;
 }
 .customize-table tbody tr:hover td {
 	background: var(--sidebar-row-hover);
@@ -439,7 +436,6 @@
 	color: var(--foreground);
 	font: inherit;
 	font-weight: 600;
-	cursor: pointer;
 }
 .customize-status-ok {
 	display: inline-flex;
@@ -471,7 +467,6 @@
 	color: var(--foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .customize-back:hover {
 	color: var(--muted-foreground);
@@ -519,7 +514,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	white-space: nowrap;
-	cursor: pointer;
 }
 .dark .customize-try {
 	background: var(--foreground);
@@ -554,7 +548,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .customize-detail-tab[data-active] {
 	border-bottom-color: var(--foreground);
@@ -684,9 +677,8 @@
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	text-align: start;
-	cursor: pointer;
 }
 .customize-tree-item:hover,
 .customize-tree-item[aria-current="true"] {
@@ -741,7 +733,6 @@
 	border-radius: var(--radius-chip);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .customize-viewer-toggle button[aria-pressed="true"] {
 	background: var(--sidebar-row-active);
@@ -938,7 +929,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .customize-stage-remove:hover {
 	color: var(--foreground);
@@ -977,7 +967,6 @@
 	border: 1px solid var(--border);
 	border-radius: var(--radius-pill);
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .customize-segment input {
 	accent-color: var(--primary);
@@ -1058,7 +1047,6 @@
 	border-radius: var(--radius-control);
 	background: none;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .customize-dialog-close:hover {
 	color: var(--foreground);
@@ -1113,11 +1101,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 }
-.customize-header-pair {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-	gap: 8px;
-}
 .customize-dialog-actions {
 	align-items: center;
 	margin-top: 4px;
@@ -1128,9 +1111,6 @@
 @media (max-width: 640px) {
 	.customize-stage {
 		flex-wrap: wrap;
-	}
-	.customize-header-pair {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 

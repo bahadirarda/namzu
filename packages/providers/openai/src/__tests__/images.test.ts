@@ -58,7 +58,7 @@ function ok(response: ServerResponse, bytes: Buffer = PNG): void {
 }
 
 describe('requestCodexImage', () => {
-	it('generates: posts the reference body to images/generations with the plan headers', async () => {
+	it('generates: posts the expected body to images/generations with the plan headers', async () => {
 		const { base, seen } = await serve((_, response) => ok(response))
 		const result = await requestCodexImage(
 			{ ...auth, baseURL: base },

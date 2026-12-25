@@ -22,8 +22,12 @@
         "namzu/browser-pane/new-tab",
         "namzu/schedule-card",
         "namzu/workflows",
+        "namzu/project-threads",
         "namzu/microsoft-sign-in",
-        "namzu/computer-frame-jpeg"
+        "namzu/browser-sign-in",
+        "namzu/computer-frame-jpeg",
+        "namzu/tool-servers",
+        "namzu/retry-live-input"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -33,6 +37,9 @@
       "promptAttachments",
       "promptOptions",
       "promptPasted",
+      "promptCommands",
+      "noHostFiles",
+      "promptReplaces",
       "promptPermissionModes"
     ],
     "agentName": "namzu"
@@ -68,9 +75,17 @@
       "namzu/pals/communication/subscriptions/disable"
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
+    "computerSession": ["namzu/computer/session"],
+    "deniedApps": ["namzu/computer/denied-apps"],
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],
+    "projectThreads": [
+      "namzu/project/threads/list",
+      "namzu/project/threads/pause",
+      "namzu/project/threads/stop-all"
+    ],
+    "projectThreadsOpen": ["namzu/project/threads/open"],
     "sessionFolder": ["namzu/project/session-folder"],
     "conversationActions": [
       "namzu/conversations/rename",
@@ -126,6 +141,16 @@
     "projectPr": [
       "namzu/project/pr"
     ],
+    "projectPrReview": [
+      "namzu/project/pr-review"
+    ],
+    "projectBranches": [
+      "namzu/project/branches",
+      "namzu/project/switch-branch"
+    ],
+    "projectReview": [
+      "namzu/project/review"
+    ],
     "mcpActions": [
       "namzu/mcp/login",
       "namzu/mcp/login/status",
@@ -142,8 +167,17 @@
       "namzu/mcp/save-user-server",
       "namzu/mcp/remove-user-server"
     ],
+    "mcpSwitch": [
+      "namzu/mcp/set-enabled"
+    ],
     "skillsList": [
       "namzu/skills/list"
+    ],
+    "commandList": [
+      "namzu/commands/list"
+    ],
+    "conversationCompaction": [
+      "namzu/conversations/compact"
     ],
     "skillsCatalog": [
       "namzu/skills/catalog",
@@ -202,6 +236,9 @@
     "hooksView": [
       "namzu/hooks/list"
     ],
+    "hooksAnswer": [
+      "namzu/hooks/answer"
+    ],
     "scheduleView": [
       "namzu/schedule/jobs",
       "namzu/schedule/job",
@@ -224,6 +261,21 @@
       "namzu/schedule/confirm/review",
       "namzu/schedule/confirm"
     ],
+    "scheduleAsk": [
+      "namzu/schedule/ask",
+      "namzu/schedule/answer"
+    ],
+    "scheduleAllowed": [
+      "namzu/schedule/allowed/remove"
+    ],
+    "scheduleEdit": [
+      "namzu/schedule/edit/review",
+      "namzu/schedule/edit/save",
+      "namzu/schedule/edit/drop"
+    ],
+    "scheduleResults": [
+      "namzu/schedule/results"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"
@@ -237,8 +289,16 @@
     "contextPanel": [
       "namzu/session/context"
     ],
+    "autoCompactSize": [
+      "namzu/session/set-auto-compact"
+    ],
     "conversationSearch": [
       "namzu/conversations/search"
+    ],
+    "folderDates": ["namzu/folders/dates"],
+    "savedFolders": [
+      "namzu/folders/search",
+      "namzu/folders/markdown"
     ],
     "projectUntrust": [
       "namzu/project/untrust"
@@ -246,6 +306,11 @@
     "projectChanges": [
       "namzu/project/changes",
       "namzu/project/diff"
+    ],
+    "projectStage": [
+      "namzu/project/index-changes",
+      "namzu/project/index-diff",
+      "namzu/project/change"
     ],
     "retryLastTurn": ["namzu/sessions/retry-last-turn"],
     "turnRetry": [
@@ -299,6 +364,12 @@
     ],
     "browserRevoke": [
       "namzu/session/revoke-browser"
+    ],
+    "backgroundCommands": [
+      "namzu/jobs/background"
+    ],
+    "conversationAllows": [
+      "namzu/session/conversation-allows"
     ],
     "pals": [
       "namzu/pals/list",
@@ -358,12 +429,77 @@
       "namzu/extensions/runner"
     ]
   },
+  "requestFields": {
+    "session/prompt": {
+      "optional": [
+        "command"
+      ],
+      "reason": "The line the person submitted to run one of their own commands, which the prompt starts with. Sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text."
+    },
+    "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
+    "namzu/computer/screen_voice": {
+      "optional": ["recall"],
+      "reason": "Records of earlier voice sessions, each under the sign-in it was kept with, sent only where the person turned that on. The host passes on the one kept under the sign-in the session uses and answers that sign-in's name as account. An older host ignores both and sends nothing on."
+    },
+    "namzu/providers/refresh": {
+      "optional": ["signedIn"],
+      "reason": "Whether someone signed in. Unless it is false, an open conversation is built again at its next message, so it answers under the new sign-in; an app that sends nothing is taken as having signed someone in. An older host ignores it."
+    },
+    "namzu/providers/signin/start": {
+      "optional": ["way"],
+      "reason": "`code` asks for the code instead of the browser's return. Sent only after a reply with `returns`, so a host that does not know it never receives it."
+    },
+    "namzu/plugins/set_enabled": {
+      "optional": ["save"],
+      "reason": "Keeps the switch for new conversations. A host that saves says so with saves on the plugin views; an older one ignores it and changes the open conversation only, and the app says that."
+    },
+    "namzu/conversations/history": {
+      "optional": ["before"],
+      "reason": "Earlier messages are asked for by position. A newer host answers the page that ends before it and names where that page starts; an older one ignores it, sends no start, and the app offers no earlier page."
+    },
+    "namzu/sessions/retry": {
+      "optional": ["afterOutage"],
+      "reason": "Marks a try the app starts because the network is back, which the host allows once and not after a Stop. Sent only for a reply the host marked awaitsNetwork, so a host that does not know the field never receives it."
+    },
+    "namzu/conversations/list": {
+      "optional": ["limit", "moreRow"],
+      "reason": "Older conversations are listed when asked for. A newer host answers up to limit rows and, with moreRow, adds a marker row when older ones exist; an older host ignores both and lists 100."
+    },
+    "session/cancel": {
+      "optional": ["keepCommands"],
+      "reason": "Send now ends the reply so a waiting message can go first. A newer host moves the running command to the background; an older one stops it."
+    },
+    "namzu/conversations/input": {
+      "optional": ["pasted"],
+      "reason": "The ranges of the prompt that were pasted, framed for the model as a sent message's are. Sent only to a host whose input status says pasted; an older one refuses a field it does not know."
+    },
+    "namzu/project/commit-preview": {
+      "optional": ["others"],
+      "reason": "Asks for the folder's other changed files too, listed apart and unticked. A host that does not know it lists the conversation's files only."
+    },
+    "namzu/project/switch-branch": {
+      "optional": ["from.changes"],
+      "reason": "Which files were changed when the branches were listed, sent back so a host can refuse a switch that would carry a change made since. A host that sent none is sent none, and one that does not know it ignores it."
+    },
+    "namzu/project/commit": {
+      "optional": ["sessionId", "head", "staged"],
+      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it. staged commits the index as it is; it is sent only after a preview that listed what is staged."
+    }
+  },
   "otherMethods": {
     "about": "Methods the application calls without probing for them first; a host that lacks one answers an error to that one call.",
     "methods": [
+      "namzu/computer/screen_voice",
+      "namzu/computer/answered",
+      "namzu/computer/live-select",
+      "namzu/computer/live-input",
+      "namzu/computer/live-escapes",
+      "namzu/computer/live-stop",
+      "namzu/computer/live-end",
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",
+      "namzu/conversations/message",
       "namzu/harnesses/list",
       "namzu/harnesses/select",
       "namzu/harnesses/release",
@@ -404,6 +540,10 @@
         "from": "cli COMPUTER_FRAME_NOTIFICATION"
       },
       {
+        "name": "namzu/session/tool-servers",
+        "from": "cli TOOL_SERVERS_NOTIFICATION"
+      },
+      {
         "name": "namzu/session/activity",
         "from": "cli ACTIVITY_NOTIFICATION"
       },
@@ -442,12 +582,23 @@
       {
         "name": "namzu/work/ended",
         "from": "cli WORK_ENDED_NOTIFICATION"
+      },
+      {
+        "name": "namzu/session/turn-notice",
+        "from": "cli TURN_NOTICE_NOTIFICATION"
       }
     ],
     "requestsFromHost": [
       {
         "name": "session/request_permission",
-        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION"
+        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION",
+        "optionalFields": [
+          "teammate.title",
+          "teammate.sessionId",
+          "teammate.detached",
+          "toolCalls[].outsidePaths"
+        ],
+        "reason": "A thread's question can arrive with no reply running and names the thread; a call that reaches outside the folders names the paths, so the card can offer the project one. An older application ignores them, and an older engine sends none."
       },
       {
         "name": "namzu/browser/pane/open",
@@ -637,16 +788,18 @@
           "HOOKS_REPORT_VERSION": "e2f87582ca196902",
           "HookOrigin": "e5e20d61c2dacf5c",
           "HookState": "620280c22bd69c67",
-          "HookWhyCode": "2cccf802ff319a38",
+          "HookWhyCode": "bb722926355f8682",
           "HookWhy": "80b87688e88ed483",
           "HookType": "302bedd5a00cc281",
-          "HookRow": "07e3c83658b87f3a",
+          "EntryApproval": "3e7fafefc844e6fc",
+          "SettingsServerRow": "dfb280b5fc8a1783",
+          "HookRow": "b796d0512e9555c9",
           "HookModuleRow": "5645f12c6dbba5bf",
           "HookProblem": "252aa1e17ca6760e",
           "SwitchSource": "a420fcc5ccc42200",
           "SwitchReport": "4d0d2af61833670b",
           "HooksSwitches": "94f8c3941e4336cd",
-          "HooksReport": "2cc680c2e6497951"
+          "HooksReport": "29ebae3d49bced5f"
         },
         "names": [
           "HOOKS_REPORT_VERSION",
@@ -655,6 +808,8 @@
           "HookWhyCode",
           "HookWhy",
           "HookType",
+          "EntryApproval",
+          "SettingsServerRow",
           "HookRow",
           "HookModuleRow",
           "HookProblem",
@@ -734,16 +889,19 @@
           "SCHEDULE_JOBS_MAX": "31dd869e65f3d8c0",
           "SCHEDULE_HISTORY_MAX": "5465099b6c20502b",
           "ScheduleStateCode": "104a87f028d00b77",
-          "ScheduleLastRunAnswer": "61c40e4185572d9d",
-          "ScheduleJobSummaryAnswer": "8f2dd81aef86cde7",
+          "ScheduleLastRunAnswer": "a83594dc4bd5cb39",
+          "ScheduleBlockedAnswer": "0ebcc8c626c4faac",
+          "ScheduleJobSummaryAnswer": "456ed24ba6ea834f",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
-          "ScheduleJobDetailAnswer": "2d5d4bc2220e9de8",
+          "ScheduleJobDetailAnswer": "0e12a48e5f84ba6d",
           "ScheduleJobAnswer": "e85950029de50528",
-          "ScheduleHistoryEntryAnswer": "3d88d851f588e1ab",
+          "ScheduleHistoryEntryAnswer": "b6cca61ab484856f",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
           "ScheduleServiceStatus": "ab5d40c4dad9ebca",
-          "ScheduleServiceAnswer": "4cb92ae909656b7d"
+          "ScheduleResultAnswer": "eac30609b47f3f9f",
+     "ScheduleResultsAnswer": "9d0599e9d3c9a876",
+     "ScheduleServiceAnswer": "2f10c827ce7c3e62"
         },
         "names": [
           "SCHEDULE_JOB_ID",
@@ -751,6 +909,7 @@
           "SCHEDULE_HISTORY_MAX",
           "ScheduleStateCode",
           "ScheduleLastRunAnswer",
+          "ScheduleBlockedAnswer",
           "ScheduleJobSummaryAnswer",
           "ScheduleProblemAnswer",
           "ScheduleJobsAnswer",
@@ -759,7 +918,9 @@
           "ScheduleHistoryEntryAnswer",
           "ScheduleHistoryAnswer",
           "ScheduleServiceStatus",
-          "ScheduleServiceAnswer"
+          "ScheduleServiceAnswer",
+          "ScheduleResultAnswer",
+          "ScheduleResultsAnswer"
         ]
       },
       "src/commands/desktop-host-schedule-actions.ts": {
@@ -770,8 +931,119 @@
         "names": [
           "ScheduleActionAnswer"
         ]
+      },
+      "src/commands/desktop-host-schedule-ask.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_ASK_METHOD": "4217eaa8148504e7",
+          "SCHEDULE_FORGET_METHOD": "d23e5ba1d1803fd4",
+          "SCHEDULE_ANSWER_METHOD": "0614772f0326aa25",
+          "SCHEDULE_ANSWERS": "47d2c58b9d56495b",
+          "SCHEDULE_FEEDBACK_MAX": "4738d95be114c614",
+          "ScheduleAsk": "4812811a4d9620ed",
+          "ScheduleAskAnswer": "de7269339776c9a3"
+        },
+        "names": [
+          "SCHEDULE_ASK_METHOD",
+          "SCHEDULE_FORGET_METHOD",
+          "SCHEDULE_ANSWER_METHOD",
+          "SCHEDULE_ANSWERS",
+          "SCHEDULE_FEEDBACK_MAX",
+          "ScheduleAsk",
+          "ScheduleAskAnswer"
+        ]
+      },
+      "src/commands/desktop-host-schedule-edit.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_EDIT_REVIEW_METHOD": "c952dcb6f6ba7600",
+          "SCHEDULE_EDIT_SAVE_METHOD": "63b942588426e6e4",
+          "SCHEDULE_EDIT_DROP_METHOD": "f212efcc13971653",
+          "ScheduleEditChanges": "76e354453976fe57",
+          "ScheduleEditReviewAnswer": "51703ba8e9ae8d0e"
+        },
+        "names": [
+          "SCHEDULE_EDIT_REVIEW_METHOD",
+          "SCHEDULE_EDIT_SAVE_METHOD",
+          "SCHEDULE_EDIT_DROP_METHOD",
+          "ScheduleEditChanges",
+          "ScheduleEditReviewAnswer"
+        ]
       }
     }
+  },
+  "replyFields": {
+    "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
+    "namzu/conversations/search.hits[]": ["title", "updatedAt", "findable"],
+    "namzu/conversations/list[]": ["more"],
+    "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch", "pausedCause"],
+    "namzu/project/threads/list.threads[]": ["waitingOn"],
+    "namzu/project/folders": ["whole"],
+    "namzu/sessions/retry-status": ["retry.awaitsNetwork"],
+    "namzu/agents/read": ["copies"],
+    "namzu/config/get": ["deniedComputerApps"],
+    "namzu/session/question": ["teammate"],
+    "namzu/conversations/history.work": [
+      "shortenings",
+      "shortenings[].decisions",
+      "decisions",
+      "tools[].asked",
+      "tools[].facts.paused",
+      "turns[].refusals",
+      "turns[].failure.cutOff"
+    ],
+    "namzu/conversations/history": ["start"],
+    "namzu/conversations/history.messages[]": [
+      "textParts",
+      "command",
+      "whole",
+      "clipped",
+      "shortened",
+      "cutOff"
+    ],
+    "session/update.tool_call": ["skipped"],
+    "namzu/work/ended.news": ["paused"],
+    "session/update.turn_ended": ["failure"],
+    "session/update.provider_retry": ["resumed"],
+    "namzu/conversations/history.work.turns[]": ["failure"],
+    "namzu/project/commit-preview": [
+      "others",
+      "unlisted",
+      "writesMessage",
+      "head",
+      "keptUntracked",
+      "staged",
+      "partly"
+    ],
+    "namzu/project/commit-preview.files[]": ["oldPath"],
+    "namzu/project/commit": ["note"],
+    "namzu/conversations/input/status": ["pasted"],
+    "namzu/project/pr": ["branch", "unread", "detached"],
+    "namzu/project/pr-review": [
+      "reason",
+      "conflicting",
+      "outdated",
+      "truncated",
+      "commentsUnread"
+    ],
+    "namzu/project/pr-review.failing[]": ["workflow", "url"],
+    "namzu/project/pr-review.threads[]": ["path", "line", "outdated", "url"],
+    "namzu/project/branches": ["unreferenced", "blocked", "changes"],
+    "namzu/project/branches.branches[]": ["elsewhere"],
+    "namzu/project/switch-branch": ["note", "reason"],
+    "namzu/project/review": ["prompt", "comparison", "reason"],
+    "namzu/project/pr.pr": ["checks", "conflicting"],
+    "namzu/plugins/list": ["saves"],
+    "namzu/plugins/list.plugins[]": ["loaded"],
+    "namzu/providers/connections.providers[]": ["ownSignIn"],
+    "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere", "profile"],
+    "namzu/mcp/user-servers.servers[]": ["off"],
+    "namzu/mcp/test": ["reason"],
+    "namzu/plugins/set_enabled": ["saves"],
+    "namzu/plugins/set_enabled.plugins[]": ["loaded"],
+    "session/prompt": ["notSent"],
+    "namzu/providers/signin/start": ["returns", "instead"],
+    "namzu/providers/signin/status": ["finishing"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",

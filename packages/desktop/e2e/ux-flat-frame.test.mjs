@@ -178,7 +178,7 @@ test("the focus follows a control when the rail and the foot swap places", { tim
 	}
 });
 
-test("an update shows in the foot and, collapsed, in the rail, with the same name and one announcement", { timeout: 280000 }, async () => {
+test("an update is a row above the foot and, collapsed, one button on the rail, announced once", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
 	let failed = true;
 	try {
@@ -186,26 +186,34 @@ test("an update shows in the foot and, collapsed, in the rail, with the same nam
 		await openProject(w);
 		await size(w, 1280, 820);
 		await open(w);
-		const label = "Settings. Update ready. Restart Namzu to install version 9.9.9";
+		const label = "Restart to update. Namzu 9.9.9 is ready";
 		const foot = w.page.locator(".sidebar-foot");
-		await expect(foot.locator("[data-update]")).toHaveCount(0);
+		const notice = w.page.getByRole("region", { name: "Update", exact: true });
+		const spoken = w.page.locator("output").filter({ hasText: "9.9.9" });
+		await expect(notice).toHaveCount(0);
 		await sendUpdate(w, { status: "ready", version: "9.9.9" });
-		await expect(foot.getByRole("button", { name: label })).toBeVisible({ timeout: T });
-		await expect(foot.locator("output")).toHaveText("Update downloaded. Restart Namzu to install version 9.9.9.");
-		// The gear is the only button in the foot; the update is a dot on it.
-		const order = await foot.evaluate((el) => [...el.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")));
-		assert.deepEqual(order, [label], "the foot holds only the Settings gear");
-		await expect(foot.locator("[data-update]")).toHaveCount(1);
-		await foot.getByRole("button", { name: label }).hover();
-		await expect(w.page.getByText(/Update ready — restart to install/)).toBeVisible({ timeout: T });
+		const row = notice.getByRole("button", { name: label, exact: true });
+		await expect(row).toBeVisible({ timeout: T });
+		await expect(row).toHaveText("Restart to update");
+		await expect(row).toHaveAttribute("title", "Namzu 9.9.9 is ready");
+		await expect(spoken).toHaveCount(1);
+		await expect(spoken).toHaveText("Namzu 9.9.9 is ready. Restart to update.");
+		// The row sits above the foot, and the gear keeps its own name and takes on no mark.
+		const [rowBox, footBox] = [await row.boundingBox(), await foot.boundingBox()];
+		assert.ok(rowBox.y + rowBox.height <= footBox.y, "the update row is above the foot");
+		await expect(foot.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+		await expect(foot.locator("[data-update]")).toHaveCount(0);
+		await expect(foot.getByRole("button", { name: /update/i })).toHaveCount(0);
 		await toggle(w).click();
 		await collapsed(w);
 		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
-		await expect(rail.getByRole("button", { name: label })).toBeVisible({ timeout: T });
-		assert.equal(await w.page.getByRole("button", { name: label }).count(), 1, "one gear in the tree, never two");
+		await expect(rail.getByRole("button", { name: label, exact: true })).toBeVisible({ timeout: T });
+		assert.equal(await w.page.getByRole("button", { name: label, exact: true }).count(), 1, "one update button in the tree, never two");
+		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 		await sendUpdate(w, { status: "idle" });
-		await expect(rail.getByRole("button", { name: label })).toHaveCount(0, { timeout: T });
-		await expect(rail.getByRole("button", { name: "Settings" })).toBeVisible({ timeout: T });
+		await expect(rail.getByRole("button", { name: label, exact: true })).toHaveCount(0, { timeout: T });
+		await expect(spoken).toHaveCount(0);
+		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible({ timeout: T });
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

@@ -13,16 +13,16 @@
 	--leading-reading: 26px;
 }
 
-/* Transcript width: the conversation's column and the composer's share one step (+128 px, +256 px)
-   because both read the frame's column width. Settings keeps its own width. Narrow is the base. */
+/* Transcript width: the conversation's column and the composer's move together (the frame's column is 32px
+   wider than the text's at every step). Settings keeps its own width. Narrow is the base. */
 :root[data-transcript-width="medium"] {
-	--frame-column-width: 896px;
-	--turn-column-width: 864px;
+	--frame-column-width: 960px;
+	--turn-column-width: 928px;
 	--settings-column-width: 768px;
 }
 :root[data-transcript-width="wide"] {
-	--frame-column-width: 1024px;
-	--turn-column-width: 992px;
+	--frame-column-width: 1280px;
+	--turn-column-width: 1248px;
 	--settings-column-width: 768px;
 }
 
@@ -43,14 +43,6 @@
 }
 :root[data-motion="reduce"] .tool.active > .tool-trigger .tool-label,
 :root[data-motion="reduce"] .working-label {
-	background: none;
-	color: var(--foreground);
-}
-:root[data-motion="reduce"]
-	.normal-transcript
-	.message.commentary[data-streaming]
-	.message-text
-	> :last-child:is(p, ul, ol) {
 	background: none;
 	color: var(--foreground);
 }

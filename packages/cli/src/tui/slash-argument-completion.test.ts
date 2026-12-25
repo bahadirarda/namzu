@@ -7,6 +7,8 @@ function choices(draft: string) {
 	return matchSlashArguments(draft, draft.length, CLI_LOCAL_COMMANDS, {
 		models: ['small', 'small-fast', 'large'],
 		servers: ['local'],
+		toolServers: ['local', 'tickets'],
+		jobs: ['nightly'],
 		efforts: ['low', 'high'],
 	})?.choices
 }
@@ -22,15 +24,29 @@ describe('registered slash argument specs', () => {
 	})
 
 	it('completes keywords and uses live model, server, and effort choices', () => {
+		expect(choices('/config computerUse.model ')).toEqual([
+			'decision',
+			'auto',
+			'same',
+			'unset',
+			'reset',
+		])
+		expect(choices('/config computerUse.fastModel d')).toEqual([])
 		expect(choices('/mcp ')).toEqual([
 			'tools',
 			'details',
+			'reconnect',
+			'login',
+			'enable',
+			'disable',
 			'prompts',
 			'prompt',
 			'resources',
 			'resource',
 		])
 		expect(choices('/mcp prompt ')).toEqual(['local'])
+		// Every server of the conversation can be fixed, connected or not.
+		expect(choices('/mcp reconnect ')).toEqual(['all', 'local', 'tickets'])
 		expect(choices('/model small')).toEqual(['small', 'small-fast'])
 		expect(choices('/permissions ')).toEqual(expect.arrayContaining([...PERMISSION_MODE_NAMES]))
 		expect(choices('/permissions rules ')).toEqual(['allow', 'ask', 'deny'])
@@ -52,6 +68,7 @@ describe('registered slash argument specs', () => {
 		])
 		expect(choices('/goal set --confirmed-by model --')).toEqual(['--token-budget', '--max-rounds'])
 		expect(choices('/goal set --token-budget ')).toEqual([])
+		expect(choices('/schedule run ')).toEqual(['nightly', '--service', '--home'])
 		expect(choices('/schedule run nightly --s')).toEqual(['--service'])
 	})
 })

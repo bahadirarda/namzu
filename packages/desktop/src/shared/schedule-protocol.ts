@@ -10,6 +10,9 @@
  * for that, and the main process applies it before anything is sent.
  */
 
+import { readPermissionCalls } from './permission-protocol.js'
+import type { PermissionView } from './protocol.js'
+
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
 export const SCHEDULE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -32,6 +35,20 @@ export interface ScheduleLastRunAnswer {
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
+	/** Which another try it was; absent for a first try. */
+	retry?: number
+	/** A retry that failed the same way as before: nothing new to tell. */
+	repeat?: true
+}
+
+/** What keeps a task that is switched on from doing its work. */
+export interface ScheduleBlockedAnswer {
+	/** The folder's Namzu settings changed, its watch is on hold, or its check cannot start. */
+	kind: 'settings' | 'watch' | 'gate'
+	/** What changed, or why, in one line. */
+	detail?: string
+	/** A watch whose server changed: reviewing and confirming the task puts it right. */
+	confirm?: true
 }
 
 export interface ScheduleJobSummaryAnswer {
@@ -45,10 +62,34 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** Set when the task cannot do its work until something is put right. */
+	blocked?: ScheduleBlockedAnswer
+	/** A task waiting for its first confirmation that was made with the app's form. */
+	form?: true
+	/** What the task itself asks to be told about; absent from an older engine. */
+	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
-	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	activeRun?: {
+		status: 'running' | 'awaiting-approval'
+		sessionId?: string
+		handoff?: string
+		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
+		since?: string
+		/** The wait was already answered; the run carries on once it can. */
+		answered?: true
+	}
+	/** This task is switched off or finished and Run now still starts it. */
+	runsByHand?: true
+	/** It has no schedule: it runs only when someone runs it. */
+	manual?: true
+	/** When a run that failed before it did anything is tried again. */
+	retryAt?: string
 }
+
+/** A run of the task waits and the person has not answered it yet. */
+export const waitsForAnswer = (job: ScheduleJobSummaryAnswer): boolean =>
+	job.activeRun?.status === 'awaiting-approval' && !job.activeRun.answered
 
 export interface ScheduleProblemAnswer {
 	id?: string
@@ -67,6 +108,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
+	/** By the app's form, asked for in a conversation, or typed in a terminal; absent when unknown. */
+	made?: 'form' | 'conversation' | 'terminal'
 	prompt: string
 	promptTruncated?: true
 	script?: {
@@ -91,6 +134,32 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	confirmedAt?: string
 	counters: { runs: number; failures: number; failureStreak: number }
 	pausedAt?: string
+	/** What approvals allowed for later runs; each `key` takes its rule back. Absent when none. */
+	allowed?: { key: string; words: string }[]
+	/** The schedule as the engine reads it back, for the edit form; absent for a watch. */
+	when?: string
+	expiresAt?: string
+	/** Notes left for the next run, oldest first. Absent when there are none. */
+	notes?: ScheduleNoteAnswer[]
+	/** A change held until a run ended. `stale`: the task changed since, so it no longer applies. */
+	pendingEdit?: { stagedAt: string; stale?: true }
+	/** Changes the task's own runs suggested and nobody has answered; nothing has changed. */
+	proposals?: ScheduleProposalAnswer[]
+}
+
+export interface ScheduleNoteAnswer {
+	id: string
+	text: string
+	at: string
+	surface: 'cli' | 'tui' | 'desktop' | 'tool' | 'run'
+}
+
+export interface ScheduleProposalAnswer {
+	id: string
+	at: string
+	reason: string
+	/** Which fields it would change, never their values. */
+	fields: ('prompt' | 'when' | 'budget')[]
 }
 
 export interface ScheduleJobAnswer {
@@ -115,6 +184,11 @@ export type ScheduleHistoryEntryAnswer =
 			failedCalls?: number
 			skipKind?: string
 			handedBack?: string
+			/** Which another try a run is, and when the next one was set after it failed. */
+			retry?: number
+			retryAt?: string
+			/** The folder the run worked in, when the record says: the task may have moved since. */
+			folder?: string
 	  }
 	| { kind: 'skip'; at: string; count: number; reason: string }
 	| { kind: 'missed'; at: string; count: number; reason: string }
@@ -143,6 +217,12 @@ export interface ScheduleServiceAnswer {
 	reason?: string
 	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
 	waiting?: boolean
+	/** True when something runs tasks although no service is running: the app's own scheduler. */
+	scheduling?: true
+	/** Set by the app, never by the engine: why turning background runs on did not work. */
+	problem?: string
+	/** Set by the app, never by the engine: the person has not yet been asked about background runs. */
+	ask?: true
 }
 
 export const SCHEDULE_METHODS = {
@@ -151,6 +231,63 @@ export const SCHEDULE_METHODS = {
 	history: 'namzu/schedule/history',
 	service: 'namzu/schedule/service',
 } as const
+
+/** The results posted to one conversation. Asked only of an engine that offers it. */
+export const SCHEDULE_RESULTS_METHOD = 'namzu/schedule/results'
+export const SCHEDULE_RESULTS_MAX = 100
+
+/** One run's result as it was posted to the conversation its task was made in. */
+export interface ScheduleResultAnswer {
+	jobId: string
+	jobName: string
+	runId: string
+	status: string
+	at: string
+	sessionId?: string
+	folder?: string
+	summary?: string
+	reason?: string
+}
+
+export interface ScheduleResultsAnswer {
+	v: 1
+	results: ScheduleResultAnswer[]
+	problem?: string
+}
+
+/** The posted results; undefined when the answer is not one. */
+export function readScheduleResults(value: unknown): ScheduleResultsAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || !Array.isArray(r.results)) return undefined
+	const results = r.results.slice(-SCHEDULE_RESULTS_MAX).flatMap((item): ScheduleResultAnswer[] => {
+		const entry = record(item)
+		if (!entry) return []
+		const jobName = text(entry.jobName, 80)
+		const runId = text(entry.runId, 100)
+		const status = text(entry.status, 40)
+		const at = isoTime(entry.at)
+		if (!isScheduleJobId(entry.jobId) || !jobName || !runId || !status || !at) return []
+		const sessionId = sessionIdText(entry.sessionId)
+		const folder = text(entry.folder, 1_024)
+		const summary = text(entry.summary, 600)
+		const reason = text(entry.reason, 500)
+		return [
+			{
+				jobId: entry.jobId,
+				jobName,
+				runId,
+				status,
+				at,
+				...(sessionId ? { sessionId } : {}),
+				...(folder ? { folder } : {}),
+				...(summary ? { summary } : {}),
+				...(reason ? { reason } : {}),
+			},
+		]
+	})
+	const problem = text(r.problem, 200)
+	return { v: 1, results, ...(problem ? { problem } : {}) }
+}
 
 export function isScheduleJobId(value: unknown): value is string {
 	return typeof value === 'string' && SCHEDULE_JOB_ID.test(value)
@@ -240,6 +377,7 @@ function readLastRun(value: unknown): ScheduleLastRunAnswer | undefined {
 	const refused = count(r.refusedCalls)
 	const failed = count(r.failedCalls)
 	const reason = text(r.reason, 500)
+	const retry = count(r.retry, 10)
 	return {
 		runId,
 		status,
@@ -248,6 +386,8 @@ function readLastRun(value: unknown): ScheduleLastRunAnswer | undefined {
 		...(refused ? { refusedCalls: refused } : {}),
 		...(failed ? { failedCalls: failed } : {}),
 		...(reason ? { reason } : {}),
+		...(retry ? { retry } : {}),
+		...(r.repeat === true ? { repeat: true as const } : {}),
 	}
 }
 
@@ -261,6 +401,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		return undefined
 	const folder = text(r.folder, 1_024)
 	const next = isoTime(r.nextFireAt)
+	const retryAt = isoTime(r.retryAt)
 	const last = readLastRun(r.lastRun)
 	const active = record(r.activeRun)
 	const activeStatus =
@@ -269,6 +410,11 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 			: undefined
 	const activeSession = sessionIdText(active?.sessionId)
 	const handoff = text(active?.handoff, 300)
+	const since = isoTime(active?.since)
+	const notify = record(r.notify)
+	const blocked = record(r.blocked)
+	const blockedKind = (['settings', 'watch', 'gate'] as const).find((v) => v === blocked?.kind)
+	const blockedDetail = text(blocked?.detail, 300)
 	return {
 		id: r.id,
 		name,
@@ -282,7 +428,29 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		...(r.workspace === 'none' ? { workspace: 'none' as const } : {}),
 		...(r.kind === 'script' || r.kind === 'script+agent' ? { kind: r.kind } : {}),
 		...(r.gated === true ? { gated: true as const } : {}),
+		...(blockedKind
+			? {
+					blocked: {
+						kind: blockedKind,
+						...(blockedDetail ? { detail: blockedDetail } : {}),
+						...(blocked?.confirm === true ? { confirm: true as const } : {}),
+					},
+				}
+			: {}),
+		...(r.form === true ? { form: true as const } : {}),
+		...(r.runsByHand === true ? { runsByHand: true as const } : {}),
+		...(r.manual === true ? { manual: true as const } : {}),
+		...(notify
+			? {
+					notify: {
+						finished: bool(notify.finished),
+						failed: bool(notify.failed),
+						awaitingApproval: bool(notify.awaitingApproval),
+					},
+				}
+			: {}),
 		...(next ? { nextFireAt: next } : {}),
+		...(retryAt ? { retryAt } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(activeStatus
 			? {
@@ -290,6 +458,8 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 						status: activeStatus,
 						...(activeSession ? { sessionId: activeSession } : {}),
 						...(handoff ? { handoff } : {}),
+						...(since ? { since } : {}),
+						...(active?.answered === true ? { answered: true as const } : {}),
 					},
 				}
 			: {}),
@@ -332,6 +502,68 @@ export function readScheduleJobs(value: unknown): ScheduleJobsView | undefined {
 
 function bool(value: unknown): boolean {
 	return value === true
+}
+
+/** An id the engine gave a note or a proposal; anything else is not listed. */
+const recordId = (value: unknown): string | undefined => {
+	const id = text(value, 100)
+	return id && /^[A-Za-z0-9_-]+$/.test(id) ? id : undefined
+}
+
+function readWaiting(
+	j: Record<string, unknown>,
+): Pick<ScheduleJobDetailAnswer, 'when' | 'expiresAt' | 'notes' | 'pendingEdit' | 'proposals'> {
+	const when = text(j.when, 200)
+	const expiresAt = isoTime(j.expiresAt)
+	const notes = (Array.isArray(j.notes) ? j.notes : []).slice(0, 20).flatMap((item) => {
+		const r = record(item)
+		const id = recordId(r?.id)
+		const body = block(r?.text, 2_048)
+		const at = isoTime(r?.at)
+		const surface = (['cli', 'tui', 'desktop', 'tool', 'run'] as const).find(
+			(v) => v === r?.surface,
+		)
+		return id && body && at && surface ? [{ id, text: body, at, surface }] : []
+	})
+	const staged = record(j.pendingEdit)
+	const stagedAt = isoTime(staged?.stagedAt)
+	const proposals = (Array.isArray(j.proposals) ? j.proposals : []).slice(0, 10).flatMap((item) => {
+		const r = record(item)
+		const id = recordId(r?.id)
+		const at = isoTime(r?.at)
+		const reason = text(r?.reason, 500)
+		if (!r || !id || !at || !reason) return []
+		const fields = (['prompt', 'when', 'budget'] as const).filter(
+			(field) => Array.isArray(r.fields) && r.fields.includes(field),
+		)
+		return [{ id, at, reason, fields }]
+	})
+	return {
+		...(when ? { when } : {}),
+		...(expiresAt ? { expiresAt } : {}),
+		...(notes.length > 0 ? { notes } : {}),
+		...(stagedAt
+			? {
+					pendingEdit: {
+						stagedAt,
+						...(staged?.stale === true ? { stale: true as const } : {}),
+					},
+				}
+			: {}),
+		...(proposals.length > 0 ? { proposals } : {}),
+	}
+}
+
+/** The rules a person can take back; one that cannot be named is not listed. */
+function readAllowed(value: unknown): Pick<ScheduleJobDetailAnswer, 'allowed'> {
+	if (!Array.isArray(value)) return {}
+	const allowed = value.slice(0, 100).flatMap((item) => {
+		const r = record(item)
+		const key = typeof r?.key === 'string' && /^[0-9a-f]{16}$/.test(r.key) ? r.key : ''
+		const words = text(r?.words, 400)
+		return key && words ? [{ key, words }] : []
+	})
+	return allowed.length > 0 ? { allowed } : {}
 }
 
 /** One job; undefined when the answer is not one. */
@@ -384,6 +616,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 	const model = record(j.model)
 	const provider = text(model?.provider, 100)
 	const modelName = text(model?.model, 200)
+	const made = (['form', 'conversation', 'terminal'] as const).find((v) => v === j.made)
 	const confirmedAt = isoTime(j.confirmedAt)
 	const pausedAt = isoTime(j.pausedAt)
 	return {
@@ -393,6 +626,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 			createdAt,
 			updatedAt,
 			createdBy: createdBy ?? 'cli',
+			...(made ? { made } : {}),
 			prompt,
 			...(j.promptTruncated === true ? { promptTruncated: true as const } : {}),
 			...(script && scriptBody !== undefined && scriptShell
@@ -437,6 +671,8 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 				failureStreak: count(counters?.failureStreak) ?? 0,
 			},
 			...(pausedAt ? { pausedAt } : {}),
+			...readAllowed(j.allowed),
+			...readWaiting(j),
 		},
 	}
 }
@@ -460,6 +696,9 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 		const failed = count(e.failedCalls)
 		const skipKind = text(e.skipKind, 40)
 		const handedBack = text(e.handedBack, 300)
+		const retry = count(e.retry, 10)
+		const retryAt = isoTime(e.retryAt)
+		const folder = text(e.folder, 1_024)
 		return {
 			kind: 'run',
 			at,
@@ -476,6 +715,9 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 			...(failed ? { failedCalls: failed } : {}),
 			...(skipKind ? { skipKind } : {}),
 			...(handedBack ? { handedBack } : {}),
+			...(retry ? { retry } : {}),
+			...(retryAt ? { retryAt } : {}),
+			...(folder ? { folder } : {}),
 		}
 	}
 	if (e.kind === 'skip' || e.kind === 'missed') {
@@ -517,6 +759,7 @@ export function readScheduleService(value: unknown): ScheduleServiceAnswer | und
 		v: 1,
 		status: r.status as ScheduleServiceStatus,
 		...(r.waiting === true ? { waiting: true } : {}),
+		...(r.scheduling === true ? { scheduling: true as const } : {}),
 		installed: r.installed === true,
 		...(platform ? { platform } : {}),
 		...(name ? { name } : {}),
@@ -651,13 +894,18 @@ export function readScheduleConfirmReview(value: unknown): ScheduleConfirmReview
 	return { v: 1, ok: true, message: '', ...(name ? { name } : {}), review, token }
 }
 
-export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS
+/**
+ * `discard` is delete for a task the person just made and did not confirm: the request carries
+ * `unconfirmed: true`, and the engine keeps a task that was confirmed or changed meanwhile.
+ */
+export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS | 'discard'
 
 export const SCHEDULE_ACTION_NAMES: readonly ScheduleActionName[] = [
 	'pause',
 	'resume',
 	'run',
 	'delete',
+	'discard',
 ]
 
 export function isScheduleActionName(value: unknown): value is ScheduleActionName {
@@ -679,4 +927,228 @@ export function readScheduleAction(value: unknown): ScheduleActionAnswer | undef
 	if (!message) return undefined
 	const state = text(r.state, 40)
 	return { v: 1, ok: r.ok, message, ...(state ? { state } : {}) }
+}
+
+/**
+ * A run that stopped for a person: what it asks, and the person's answer. The
+ * types mirror `packages/cli/src/commands/desktop-host-schedule-ask.ts`.
+ */
+export const SCHEDULE_ASK_METHOD = 'namzu/schedule/ask'
+export const SCHEDULE_ANSWER_METHOD = 'namzu/schedule/answer'
+export const SCHEDULE_FORGET_METHOD = 'namzu/schedule/allowed/remove'
+export const SCHEDULE_ANSWERS = ['approve', 'decline', 'continue', 'abandon'] as const
+/** The longest note a person can send with a decline. */
+export const SCHEDULE_FEEDBACK_MAX = 1500
+export type ScheduleAnswerKind = (typeof SCHEDULE_ANSWERS)[number]
+
+export function isScheduleAnswer(value: unknown): value is ScheduleAnswerKind {
+	return (SCHEDULE_ANSWERS as readonly unknown[]).includes(value)
+}
+
+export interface ScheduleAsk {
+	runId: string
+	sessionId: string
+	/** The task's name. */
+	name: string
+	/** `approval`: held calls to approve or decline. `handoff`: something to do, then continue or abandon. */
+	kind: 'approval' | 'handoff'
+	/** Sent back with the answer. */
+	token: string
+	/** The held calls, as a live permission request shows them. */
+	calls: PermissionView['calls']
+	handoff?: {
+		reason: string
+		tool?: string
+		cause?: string
+		origin?: string
+		profile?: string
+		loginCommand?: string
+	}
+	since: string
+	/** When it stops waiting if nobody answers, and whether that is the task's next time. */
+	endsAt?: string
+	endsWith?: 'time' | 'next-run'
+	/** Why no answer can be given from here right now. */
+	blocked?: string
+	/** Why the last answer did not go through. */
+	note?: string
+	/** What approving could also allow for later runs; `token` goes back with that answer. */
+	later?: { rules: string[]; token: string; others: number }
+	answered?: ScheduleAnswerKind | 'unanswered'
+}
+
+export interface ScheduleAskAnswer {
+	v: 1
+	ok: boolean
+	message: string
+	ask?: ScheduleAsk
+}
+
+function readScheduleHandoff(value: unknown): ScheduleAsk['handoff'] {
+	const r = record(value)
+	const reason = text(r?.reason, 400)
+	if (!r || !reason) return undefined
+	const tool = text(r.tool, 64)
+	const cause = text(r.cause, 64)
+	const origin = text(r.origin, 200)
+	const profile = text(r.profile, 64)
+	const loginCommand = text(r.loginCommand, 400)
+	return {
+		reason,
+		...(tool ? { tool } : {}),
+		...(cause ? { cause } : {}),
+		...(origin ? { origin } : {}),
+		...(profile ? { profile } : {}),
+		...(loginCommand ? { loginCommand } : {}),
+	}
+}
+
+/** What an approval could save, only when every rule of it can be shown. */
+function readLater(value: unknown): Pick<ScheduleAsk, 'later'> {
+	const r = record(value)
+	const token = typeof r?.token === 'string' && /^[0-9a-f]{64}$/.test(r.token) ? r.token : ''
+	if (!r || !token || !Array.isArray(r.rules) || r.rules.length === 0 || r.rules.length > 8)
+		return {}
+	const rules = r.rules.flatMap((rule) =>
+		typeof rule === 'string' && rule.length > 0 && rule.length <= 700 ? [rule] : [],
+	)
+	if (rules.length !== r.rules.length) return {}
+	const others = typeof r.others === 'number' && Number.isInteger(r.others) ? r.others : 0
+	return { later: { rules, token, others: Math.max(0, others) } }
+}
+
+/**
+ * What a waiting run asks; undefined when the answer is not one. A request that
+ * cannot be shown whole is refused rather than shown in part.
+ */
+export function readScheduleAsk(value: unknown): ScheduleAskAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || typeof r.ok !== 'boolean') return undefined
+	const message = text(r.message, 500) ?? ''
+	if (!r.ok) return message ? { v: 1, ok: false, message } : undefined
+	if (r.ask === undefined) return { v: 1, ok: true, message }
+	const ask = record(r.ask)
+	if (!ask) return undefined
+	const runId = text(ask.runId, 200)
+	const sessionId = sessionIdText(ask.sessionId)
+	const name = text(ask.name, 200)
+	const token = typeof ask.token === 'string' && /^[0-9a-f]{64}$/.test(ask.token) ? ask.token : ''
+	const since = text(ask.since, 40)
+	const kind = ask.kind === 'approval' || ask.kind === 'handoff' ? ask.kind : undefined
+	if (!runId || !sessionId || !name || !token || !since || !kind) return undefined
+	const calls = readPermissionCalls(ask.calls)
+	const handoff = readScheduleHandoff(ask.handoff)
+	if (kind === 'handoff' && !handoff) return undefined
+	// Every held call has to be on the card: an approval covers all of them.
+	if (kind === 'approval' && (!Array.isArray(ask.calls) || calls.length !== ask.calls.length))
+		return {
+			v: 1,
+			ok: false,
+			message: 'This run asks for more than can be shown here. Answer it in the terminal.',
+		}
+	if (kind === 'approval' && calls.length === 0) return undefined
+	const endsAt = text(ask.endsAt, 40)
+	const blocked = text(ask.blocked, 500)
+	const note = text(ask.note, 500)
+	const answered = isScheduleAnswer(ask.answered)
+		? ask.answered
+		: ask.answered === 'unanswered'
+			? 'unanswered'
+			: undefined
+	return {
+		v: 1,
+		ok: true,
+		message,
+		ask: {
+			runId,
+			sessionId,
+			name,
+			kind,
+			token,
+			calls,
+			...(handoff ? { handoff } : {}),
+			since,
+			...(endsAt ? { endsAt } : {}),
+			...(ask.endsWith === 'next-run' || ask.endsWith === 'time' ? { endsWith: ask.endsWith } : {}),
+			...(blocked ? { blocked } : {}),
+			...(note ? { note } : {}),
+			...(kind === 'approval' ? readLater(ask.later) : {}),
+			...(answered ? { answered } : {}),
+		},
+	}
+}
+
+/**
+ * Changing a task. The request names only what the person changed; the engine keeps the rest as the
+ * task has it, shows what saving would confirm, and saves with the token of what was shown. The same
+ * two steps apply a change a run proposed or one held until a run ended. The types mirror
+ * `packages/cli/src/commands/desktop-host-schedule-edit.ts`.
+ */
+export const SCHEDULE_EDIT_REVIEW_METHOD = 'namzu/schedule/edit/review'
+export const SCHEDULE_EDIT_SAVE_METHOD = 'namzu/schedule/edit/save'
+export const SCHEDULE_EDIT_DROP_METHOD = 'namzu/schedule/edit/drop'
+
+export interface ScheduleEditChanges {
+	prompt?: string
+	/** A cron line, a phrase the schedule parser reads, or `manual`. */
+	when?: string
+	/** An absolute folder. */
+	folder?: string
+	/** `provider/model`. */
+	model?: string
+	/** Replaces the task's own rules with one of the two sets the form offers. */
+	access?: 'read-only' | 'edit-in-folder'
+	notifyFinished?: boolean
+	/** Takes the end date off. */
+	noEndDate?: true
+}
+
+export type ScheduleEditSource =
+	| { changes: ScheduleEditChanges }
+	| { proposal: string }
+	| { pending: true }
+
+const EDIT_TEXT: Readonly<Record<string, number>> = {
+	prompt: 8_000,
+	when: 200,
+	folder: 1_024,
+	model: 200,
+}
+
+/** True for one source of a change the engine will take; the app checks before it sends anything. */
+export function isScheduleEditSource(value: unknown): value is ScheduleEditSource {
+	const r = record(value)
+	if (!r || Object.keys(r).length !== 1) return false
+	if (r.pending !== undefined) return r.pending === true
+	if (r.proposal !== undefined) return recordId(r.proposal) === r.proposal
+	const changes = record(r.changes)
+	if (!changes || Object.keys(changes).length === 0) return false
+	return Object.entries(changes).every(([key, item]) => {
+		if (key === 'access') return (SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(item)
+		if (key === 'notifyFinished') return typeof item === 'boolean'
+		if (key === 'noEndDate') return item === true
+		const max = EDIT_TEXT[key]
+		return max !== undefined && typeof item === 'string' && item.length <= max
+	})
+}
+
+export interface ScheduleEditReviewAnswer {
+	v: 1
+	ok: boolean
+	/** The reason, when `ok` is false. */
+	message: string
+	name?: string
+	/** What the person reads before saving, as plain text. */
+	review?: string
+	/** Sent back to save; it covers what was shown and the task's revision. */
+	token?: string
+	/** When the review was made; sent back to save. */
+	at?: string
+}
+
+export function readScheduleEditReview(value: unknown): ScheduleEditReviewAnswer | undefined {
+	const answer = readScheduleConfirmReview(value)
+	if (!answer?.ok) return answer
+	const at = isoTime(record(value)?.at)
+	return at ? { ...answer, at } : undefined
 }

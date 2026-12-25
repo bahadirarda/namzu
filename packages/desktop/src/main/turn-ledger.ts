@@ -1,4 +1,6 @@
+import { commandHead } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
+import { outlivesTurn } from '../shared/projection.js'
 import type {
 	DesktopSendOptions,
 	PermissionView,
@@ -11,8 +13,6 @@ export interface PendingMessage {
 	repeatFailed?: true
 	/** A turn the app starts for a workflow run that ended: no message of the person's is drawn for it. */
 	wake?: true
-	/** The Overview's own first turn: a wake that says nothing when it fails and is never tried again. */
-	firstTurn?: true
 	createdAt: number
 	id: string
 	prompt: string
@@ -24,18 +24,66 @@ export interface PendingMessage {
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	/** Pasted stretches of `prompt`, checked; sent only to an engine that sets them apart. */
 	pasted?: { start: number; end: number }[]
+	/** `prompt` was submitted to run one of the person's commands; it is never read into a running reply. */
+	command?: true
+	/** The person's last message, which this one takes the place of. */
+	replaces?: string
+	/** The model this message was written for, applied when it starts. */
+	route?: MessageRoute
+	/** Attached files a restart could not keep, by name. Such a message never starts as it is. */
+	lost?: string[]
+	/** It waited in the queue: if it then does not reach the engine, it goes back there. */
+	waited?: boolean
+	/** The conversation's first message, while the engine does not have it yet. */
+	first?: boolean
+	/** Asked of the engine, which has not yet shown that it holds it. */
+	sent?: boolean
+	/** About to be asked of the engine: the disk already says it may have arrived. */
+	handing?: boolean
+}
+
+/** The model a waiting message starts on: Auto, or one picked by hand. */
+export type MessageRoute =
+	| { auto: true }
+	| { auto?: false; provider: string; model?: string; label?: string }
+
+/** Where the pasted stretches of a text stand after an edit; one no longer there as it was is dropped. */
+function movedPastes(
+	ranges: NonNullable<PendingMessage['pasted']>,
+	from: string,
+	to: string,
+): NonNullable<PendingMessage['pasted']> {
+	let floor = 0
+	return ranges.flatMap(({ start, end }) => {
+		const part = from.slice(start, end)
+		const at = part ? to.indexOf(part, floor) : -1
+		if (at < 0) return []
+		floor = at + part.length
+		return [{ start: at, end: floor }]
+	})
+}
+
+/** It cannot be sent as it is; the person takes its words back instead. */
+export function blocked(row: Pick<PendingMessage, 'uncertainLiveInput' | 'lost'>): boolean {
+	return row.uncertainLiveInput === true || Boolean(row.lost?.length)
 }
 
 export interface LiveInputReceipt {
 	createdAt: number
 	id: string
 	prompt: string
+	/** Ranges of `prompt` that were pasted: sent with it, and kept if it has to wait after all. */
+	pasted?: { start: number; end: number }[]
 	scopeId: string
 	status: 'pending' | 'delivered'
 	unknown?: boolean
 	predecessors: string[]
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	draftRevision: number
+	/** The model chosen when it was written, for when it has to wait after all. */
+	route?: MessageRoute
+	/** The waiting row it was taken from, which comes back if the reply never received it. */
+	row?: QueueRow
 }
 
 export interface OwnedAttachment extends AdmittedAttachment {
@@ -71,13 +119,24 @@ type PendingPrompt = {
 }
 type QueueRow = PendingMessage & { state: 'waiting' | 'parked' | 'unverified' }
 
+/**
+ * Whether a queued row starts by itself. A parked or unverified one runs only when the person runs
+ * it, so it is not work in progress. A row with no state (a test's stand-in) counts.
+ */
+export function willRun(row: unknown): boolean {
+	const state = (row as { state?: unknown } | undefined)?.state
+	return state !== 'parked' && state !== 'unverified'
+}
+
 /** In-memory turn state. The operator supplies engine outcomes and retains the existing delivery policy. */
 export class TurnLedger {
 	private lifecycle: Lifecycle = 'idle'
 	private lostRunUnsettled = false
 	private stopAsked = false
 	private admission?: symbol
-	private releaseQueue = false
+	/** Set while "Send now" stops a reply: the message it starts next. That stop parks nothing. */
+	private release?: { id?: string }
+	private haltCount = 0
 	private steerAttempt?: SteerAttempt & { id: string }
 	private readonly handingOff = new Set<string>()
 	private readonly waiting: QueueRow[] = []
@@ -87,7 +146,11 @@ export class TurnLedger {
 	constructor(private readonly changed: () => void = () => {}) {}
 
 	get phase(): TurnLedgerView['phase'] {
-		return this.lifecycle === 'running' && this.prompts.size ? 'waiting' : this.lifecycle
+		// A thread's question holds no reply.
+		return this.lifecycle === 'running' &&
+			[...this.prompts.values()].some((prompt) => !outlivesTurn(prompt.request))
+			? 'waiting'
+			: this.lifecycle
 	}
 
 	get running(): boolean {
@@ -99,7 +162,16 @@ export class TurnLedger {
 	}
 
 	get sendNowRelease(): boolean {
-		return this.releaseQueue
+		return this.release !== undefined
+	}
+
+	get releaseTarget(): string | undefined {
+		return this.release?.id
+	}
+
+	/** How often a stop was asked for. A step that waited compares it before it hands a message over. */
+	get halts(): number {
+		return this.haltCount
 	}
 
 	get takingIn(): ReadonlySet<string> {
@@ -139,7 +211,18 @@ export class TurnLedger {
 
 	/** Written before the stop is sent, so an answer that overtakes the request still counts as asked. */
 	noteStopRequest(): void {
+		// A step still waiting to hand a message over, also one that has no reply yet, sees that a Stop
+		// came in between.
+		this.haltCount++
 		if (this.running) this.stopAsked = true
+		// The reply has ended and is still being closed, and the window still shows Stop: what waits
+		// behind the reply stays waiting instead of starting.
+		else if (this.lifecycle === 'settling') {
+			this.stopAsked = true
+			this.release = undefined
+			this.markRows('parked')
+			this.changed()
+		}
 	}
 
 	submit(): boolean {
@@ -157,7 +240,7 @@ export class TurnLedger {
 		this.lostRunUnsettled = false
 		this.holdAdmission(owner)
 		const stopped = this.lifecycle === 'stopping' || reason === 'cancelled'
-		if (stopped) this.markRows('parked')
+		if (stopped && !this.release) this.markRows('parked')
 		if (this.lifecycle !== 'lost') this.lifecycle = 'settling'
 		this.closePrompts(stopped ? 'stop' : 'engine')
 		this.changed()
@@ -169,7 +252,7 @@ export class TurnLedger {
 		if (!this.running || (this.lifecycle === 'stopping' && !this.prompts.size)) return []
 		this.stopAsked = true
 		this.lifecycle = 'stopping'
-		this.markRows('parked')
+		if (!this.release) this.markRows('parked')
 		const settled = this.closePrompts('stop')
 		this.changed()
 		return settled
@@ -180,7 +263,8 @@ export class TurnLedger {
 		this.lostRunUnsettled = this.running
 		this.lifecycle = 'lost'
 		this.markRows('unverified')
-		const settled = this.closePrompts('engine')
+		// Nobody is left to hear an answer, a thread's question included.
+		const settled = this.closePrompts('engine', true)
 		this.changed()
 		return settled
 	}
@@ -192,14 +276,55 @@ export class TurnLedger {
 		return true
 	}
 
-	private markRows(state: 'parked' | 'unverified'): void {
+	private markRows(state: 'parked' | 'unverified'): boolean {
+		let changed = false
 		for (const row of this.waiting) {
-			if (row.state !== 'unverified') row.state = state
+			if (row.state === 'unverified' || row.state === state) continue
+			row.state = state
+			changed = true
 		}
+		return changed
 	}
 
-	setSendNowRelease(release: boolean): void {
-		this.releaseQueue = release
+	setSendNowRelease(release: boolean, id?: string): void {
+		this.release = release ? { ...(id === undefined ? {} : { id }) } : undefined
+	}
+
+	/** What waits stays until the person runs it: a reply ended without releasing it. */
+	park(): void {
+		if (this.markRows('parked')) this.changed()
+	}
+
+	/** A message that did not reach the engine, and has no place in the box, waits for the person. */
+	holdBack(item: PendingMessage): void {
+		if (this.waiting.some((row) => row.id === item.id)) return
+		this.waiting.unshift({ ...item, state: item.uncertainLiveInput ? 'unverified' : 'parked' })
+		this.changed()
+	}
+
+	/** The person releases the parked messages, under the mode and model chosen now. */
+	resume(
+		permissionMode: NonNullable<DesktopSendOptions['permissionMode']>,
+		route?: MessageRoute,
+	): void {
+		let changed = false
+		for (const row of this.waiting) {
+			if (row.state === 'waiting' || blocked(row)) continue
+			row.state = 'waiting'
+			row.options = { ...resolveComposerSendOptions(row.options), permissionMode }
+			if (route) row.route = route
+			changed = true
+		}
+		if (changed) this.changed()
+	}
+
+	/** A stop of all computer use: nothing that waits starts from this turn, also once its reply has ended.
+	 * The reply itself is stopped separately. */
+	halt(): void {
+		this.haltCount++
+		this.release = undefined
+		if (this.lifecycle !== 'idle') this.stopAsked = true
+		this.park()
 	}
 
 	markTakingIn(rows: readonly Readonly<PendingMessage>[], taking: boolean): void {
@@ -211,17 +336,42 @@ export class TurnLedger {
 
 	enqueue(item: PendingMessage): boolean {
 		if (this.waiting.some((row) => row.id === item.id) || this.receipts.has(item.id)) return false
-		this.waiting.push({ ...item, state: this.lifecycle === 'stopping' ? 'parked' : 'waiting' })
+		const stopped = this.lifecycle === 'stopping' && !this.release
+		this.waiting.push({ ...item, state: stopped ? 'parked' : 'waiting' })
 		this.changed()
 		return true
 	}
 
-	editQueued(id: string, text: string): boolean {
+	/** Messages kept from an earlier run of the app. All of them wait for the person. */
+	restore(messages: readonly PendingMessage[]): void {
+		for (const item of messages) {
+			if (this.waiting.some((row) => row.id === item.id)) continue
+			this.waiting.push({ ...item, state: item.uncertainLiveInput ? 'unverified' : 'parked' })
+		}
+	}
+
+	editQueued(id: string, text: string, keepCommand = false): boolean {
 		const row = this.waiting.find((item) => item.id === id)
-		if (!row || row.uncertainLiveInput) return false
+		if (!row || blocked(row)) return false
+		// A command was asked for by its name: rewritten text keeps it only when the editor saw that
+		// name stay the person's own, and another name never inherits it.
+		if (text !== row.prompt && (!keepCommand || commandHead(text) !== commandHead(row.prompt)))
+			row.command = undefined
+		if (row.pasted) row.pasted = movedPastes(row.pasted, row.prompt, text)
 		row.prompt = text
 		this.changed()
 		return true
+	}
+
+	/** What waits to replace `messageId` waits as a message of its own instead. */
+	dropReplacement(messageId: string): void {
+		let changed = false
+		for (const row of this.waiting) {
+			if (row.replaces !== messageId) continue
+			row.replaces = undefined
+			changed = true
+		}
+		if (changed) this.changed()
 	}
 
 	removeQueued(index: number): PendingMessage | undefined {
@@ -231,17 +381,19 @@ export class TurnLedger {
 		return row
 	}
 
-	takeNextQueued(): PendingMessage | undefined {
-		if (this.running || this.admission || this.waiting[0]?.uncertainLiveInput) return undefined
-		return this.removeQueued(0)
-	}
-
-	prioritizeQueued(index: number): void {
-		if (index <= 0) return
-		const [row] = this.waiting.splice(index, 1)
-		if (!row) return
-		this.waiting.unshift(row)
-		this.changed()
+	/**
+	 * The message that starts next: the one named, or else the oldest that is not parked. One that
+	 * cannot be sent as it is never starts. `departing` hears of it while it is still in the queue.
+	 */
+	takeNextQueued(id?: string, departing?: (row: QueueRow) => void): QueueRow | undefined {
+		if (this.running || this.admission) return undefined
+		const index = this.waiting.findIndex((row) =>
+			id === undefined ? row.state === 'waiting' && !blocked(row) : row.id === id,
+		)
+		const found = this.waiting[index]
+		if (!found || blocked(found)) return undefined
+		departing?.(found)
+		return this.removeQueued(index) as QueueRow | undefined
 	}
 
 	setQueuedPermissionMode(mode: NonNullable<DesktopSendOptions['permissionMode']>): void {
@@ -277,7 +429,18 @@ export class TurnLedger {
 		if (existing && existing !== receipt) return false
 		const index = queuedId === undefined ? -1 : this.waiting.findIndex((row) => row.id === queuedId)
 		const queued = index < 0 ? undefined : this.waiting.splice(index, 1)[0]
-		if (queued) receipt.createdAt = queued.createdAt
+		if (queued) {
+			receipt.createdAt = queued.createdAt
+			receipt.route = queued.route ?? receipt.route
+			// Also those already handed over from ahead of it, so both come back in the order written.
+			receipt.predecessors = [
+				...[...this.receipts.values()].flatMap((other) =>
+					other.row && !other.predecessors?.includes(queued.id) ? [other.row.id] : [],
+				),
+				...this.waiting.slice(0, index).map((row) => row.id),
+			]
+			receipt.row = queued
+		}
 		if (existing && !queued) return true
 		this.receipts.set(receipt.id, receipt)
 		this.changed()
@@ -303,27 +466,38 @@ export class TurnLedger {
 		this.changed()
 	}
 
-	requeueSteer(receipt: Readonly<LiveInputReceipt>, uncertain: boolean): boolean {
+	requeueSteer(
+		receipt: Readonly<LiveInputReceipt>,
+		uncertain: boolean,
+		route?: MessageRoute,
+	): boolean {
 		if (this.receipts.get(receipt.id) !== receipt || receipt.status === 'delivered') return false
 		const predecessors = new Set(receipt.predecessors)
 		let insertAt = 0
 		for (const [index, queued] of this.waiting.entries())
 			if (predecessors.has(queued.id)) insertAt = index + 1
 		this.receipts.delete(receipt.id)
+		const written = receipt.route ?? route
 		this.waiting.splice(insertAt, 0, {
-			id: receipt.id,
-			createdAt: receipt.createdAt,
-			prompt: receipt.prompt,
-			files: [],
-			draftRevision: receipt.draftRevision,
-			options: receipt.options,
+			...(receipt.row ?? {
+				id: receipt.id,
+				createdAt: receipt.createdAt,
+				prompt: receipt.prompt,
+				files: [],
+				draftRevision: receipt.draftRevision,
+				options: receipt.options,
+				...(receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
+			}),
+			...(written ? { route: written } : {}),
 			...(uncertain ? { uncertainLiveInput: true } : {}),
 			state:
 				uncertain || this.lifecycle === 'lost'
 					? 'unverified'
-					: this.lifecycle === 'stopping'
+					: this.lifecycle === 'stopping' && !this.release
 						? 'parked'
-						: 'waiting',
+						: receipt.row?.state === 'parked'
+							? 'parked'
+							: 'waiting',
 		})
 		this.changed()
 		return true
@@ -335,7 +509,8 @@ export class TurnLedger {
 		browserApp?: string,
 		host?: true,
 	): boolean {
-		if ((!this.running && !host) || this.prompts.has(request.id)) return false
+		if ((!this.running && !host && !outlivesTurn(request)) || this.prompts.has(request.id))
+			return false
 		const kind = request.question
 			? 'question'
 			: request.calls.some(({ name }) => name === 'exit_plan_mode' || name === 'ExitPlanMode')
@@ -376,17 +551,14 @@ export class TurnLedger {
 		return { promptId: id, kind: prompt.kind, state: 'settled', by }
 	}
 
-	private closePrompts(by: Settlement): SettledPrompt[] {
-		const settled = Array.from(
-			this.prompts,
-			([promptId, { kind }]): SettledPrompt => ({
-				promptId,
-				kind,
-				state: 'settled',
-				by,
-			}),
-		)
-		this.prompts.clear()
+	/** Closes the turn's cards. A thread's question stays, unless the engine that asked is gone. */
+	private closePrompts(by: Settlement, engineGone = false): SettledPrompt[] {
+		const settled: SettledPrompt[] = []
+		for (const [promptId, { kind, request }] of this.prompts) {
+			if (!engineGone && outlivesTurn(request)) continue
+			settled.push({ promptId, kind, state: 'settled', by })
+			this.prompts.delete(promptId)
+		}
 		return settled
 	}
 

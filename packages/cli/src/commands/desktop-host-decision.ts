@@ -19,6 +19,12 @@ import {
 	type DecisionPointsConfig,
 } from '../config/schema.js'
 import { deleteUserConfigValue, setUserConfigValue, userConfigPath } from '../config/user-config.js'
+import {
+	COMPUTER_DOWNLOADS,
+	LOCAL_OLLAMA,
+	computerModels,
+	type supportsComputerUse,
+} from '../integrations/computer-use/local-models.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
 	DEFAULT_CONNECTED_POINTS,
@@ -281,6 +287,7 @@ export function localView(
 export interface DecisionHostDeps {
 	readonly env?: NodeJS.ProcessEnv
 	readonly discover?: () => Promise<FoundServer[]>
+	readonly computerReady?: typeof supportsComputerUse
 	/** What the default reading of this computer runs with (a test gives it a fake program runner). */
 	readonly machineDeps?: MachineDeps
 	/**
@@ -451,7 +458,10 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			...(await noSubscriptionReason().then((reason) =>
 				reason ? { subscriptionsUnavailable: reason } : {},
 			)),
-			local,
+			local: {
+				...local,
+				computerModels: await computerModels(servers, deps.computerReady),
+			},
 			...(setup ? { setupRecipe: setup.id } : {}),
 		}
 	}
@@ -754,9 +764,11 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			exact(params, ['id', 'url', 'confirmed'])
 			if (params.confirmed !== true) throw new Error('Downloading a model needs your yes first.')
 			const id = field(params, 'id') as string
-			const model = findCuratedDecisionModel(id)
+			const computer = COMPUTER_DOWNLOADS.find((item) => item.id === id)
+			const model = computer ?? findCuratedDecisionModel(id)
 			if (!model?.ollamaTag) throw new Error('Namzu cannot download this model for you.')
 			const url = normalizeDecisionAddress(field(params, 'url') as string)
+			if (computer && url !== LOCAL_OLLAMA) throw new Error('Choose Ollama on this computer.')
 			const servers = await discover()
 			const server = servers.find((item) => item.runtime === 'ollama' && item.url === url)
 			if (!server) throw new Error('Ollama is not answering on this computer.')

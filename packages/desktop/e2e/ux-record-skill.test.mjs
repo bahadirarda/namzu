@@ -166,7 +166,7 @@ test("Record your screen: the menu, the chooser, the pill, the review, Send and 
 		await expect(chooser.locator("#disclosure")).toContainText("goes to", { timeout: T });
 		await expect(chooser.locator("#disclosure")).toContainText("as a message you can read first");
 		await expect(chooser.locator("#warning")).toContainText("Don't type passwords or secrets");
-		await expect(chooser.locator("#shortcut")).toContainText("Ctrl+Alt+Shift+R");
+		await expect(chooser.locator("#shortcut")).toContainText(process.platform === "darwin" ? "⌘⌥⇧R" : "Ctrl+Alt+Shift+R");
 		await expect(chooser.getByRole("button", { name: "Start recording" })).toBeEnabled({ timeout: T });
 		await expect(chooser.locator("#voiceHint")).toContainText("Download listening in Settings to use your voice.");
 		assert.equal(await chooser.locator("#voiceOn").isDisabled(), true, "voice is off until listening is downloaded");

@@ -8,7 +8,7 @@
  */
 
 import { Box, Text, useInput } from 'ink'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import stringWidth from 'string-width'
 
 import {
@@ -17,6 +17,7 @@ import {
 	type SkillSaveTarget,
 	describeCollision,
 } from '../skills/save.js'
+import { consentPress } from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import { truncateChoiceText } from './terminal-choice-text.js'
 import { terminalDisplayText } from './terminal-display.js'
@@ -29,6 +30,8 @@ export interface SaveSkillOverlayProps {
 	readonly columns?: number
 	readonly rows?: number
 	readonly onAnswer: (answer: SaveSkillAnswer) => void
+	/** The clock the settle window reads; tests pass their own. */
+	readonly now?: () => number
 }
 
 export const SAVE_SKILL_CHOICES: readonly {
@@ -131,11 +134,19 @@ function targetLines(
 	return [head, ...target.collisions.map((c) => `  ${describeCollision(c, cwd)}`)]
 }
 
-export function SaveSkillOverlay({ request, cwd, columns, rows, onAnswer }: SaveSkillOverlayProps) {
+export function SaveSkillOverlay({
+	request,
+	cwd,
+	columns,
+	rows,
+	onAnswer,
+	now = Date.now,
+}: SaveSkillOverlayProps) {
 	const width = Math.max(20, (columns ?? 80) - 4)
 	const choices = saveSkillChoices(request)
 	const [selected, setSelected] = useState(choices.length - 1)
 	const [offset, setOffset] = useState(0)
+	const shownAt = useRef<number | null>(now())
 
 	const header = [
 		`Save skill "${request.draft.name}"? PROPOSED BY THE MODEL — a skill is read by every later conversation that loads it.`,
@@ -170,8 +181,11 @@ export function SaveSkillOverlay({ request, cwd, columns, rows, onAnswer }: Save
 			onAnswer('cancel')
 			return
 		}
+		// Saving waits out the settle window every consent screen waits out; cancelling never does.
+		const deliberate = consentPress(shownAt, now())
 		if (key.return) {
-			onAnswer(choices[selected]?.answer ?? 'cancel')
+			const answer = choices[selected]?.answer ?? 'cancel'
+			if (answer === 'cancel' || deliberate) onAnswer(answer)
 			return
 		}
 		if (input >= '1' && Number(input) <= choices.length && input.length === 1) {

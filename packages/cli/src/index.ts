@@ -71,6 +71,7 @@ export {
 	type ConfigSource,
 	type ConfigValueSource,
 	type LoadConfigOptions,
+	type LoadedConfig,
 } from './config/load.js'
 export {
 	DEFAULT_CONFIG,

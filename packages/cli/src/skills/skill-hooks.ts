@@ -1,3 +1,20 @@
+import { createHash } from 'node:crypto'
+import { resolve, sep } from 'node:path'
+import {
+	type HookAttachment,
+	type PluginHookContext,
+	type PluginHookDefinition,
+	type PluginHookResult,
+	type PluginLifecycleManager,
+	SHELL_HOOKS_PLUGIN_ID,
+	SHELL_HOOK_EVENTS,
+	type ShellHookHandler,
+	type ShellHookOptions,
+	type SkillHooksHandle,
+	type SkillHooksOptions,
+	type SkillHooksPlan,
+	createShellHook,
+} from '@namzu/sdk'
 /**
  * The hooks a skill carries, attached while the skill is in use.
  *
@@ -17,23 +34,8 @@
  *     in one line: a skill written to run its commands under its own guard
  *     must not run them unguarded and pre-approved.
  */
-import { createHash } from 'node:crypto'
-import { resolve, sep } from 'node:path'
-import {
-	type HookAttachment,
-	type PluginHookContext,
-	type PluginHookDefinition,
-	type PluginHookResult,
-	type PluginLifecycleManager,
-	SHELL_HOOKS_PLUGIN_ID,
-	SHELL_HOOK_EVENTS,
-	type ShellHookHandler,
-	type ShellHookOptions,
-	type SkillHooksHandle,
-	type SkillHooksOptions,
-	type SkillHooksPlan,
-	createShellHook,
-} from '@namzu/sdk'
+import type { HooksConfig } from '../config/schema.js'
+import type { CarriedHooksAnswer } from '../integrations/trust/project-entries.js'
 
 import { customisationLocked } from '../config/customisation-lock.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
@@ -90,8 +92,19 @@ export interface SkillHooksHostOptions {
 	readonly projectTrusted: () => boolean
 	/** Whether a skill, by the name the registry gives it, is one the folder carries. */
 	readonly isProjectSkill: (name: string) => boolean
+	/** Which of a folder skill's hooks the person approved as they read now; absent, all are. */
+	readonly approved?: (
+		skill: { readonly name: string; readonly dirPath?: string },
+		hooks: HooksConfig,
+	) => CarriedHooksAnswer
 	/** Whether a skill's own folder lies inside the project folder: how a skill used before is judged when it comes back. */
 	readonly isInProject?: (directory: string) => boolean
+}
+
+/** What running a skill by name attached. */
+export type UsedSkillHooks = SkillHooksHandle & {
+	/** A guard of the skill's is not attached: its `allowed-tools` approve nothing. */
+	readonly withholdGrants?: boolean
 }
 
 export interface SkillHooksHost {
@@ -108,7 +121,12 @@ export interface SkillHooksHost {
 		readonly name: string
 		readonly dirPath: string
 		readonly hooksSource: string
-	}): SkillHooksHandle
+		/**
+		 * Where the skill was found (`project`, `user`, `system`). A skill run by name can be
+		 * newer than this turn's catalogue, so what found it says whose it is.
+		 */
+		readonly source?: string
+	}): UsedSkillHooks
 	/**
 	 * A conversation that used this skill is continued: attach its hooks again,
 	 * through the path a first use takes (the same reading, the same guard rule,
@@ -182,8 +200,16 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 		customisationLocked('hooks') &&
 		!(dirPath !== undefined && isInside(resolve(dirPath), resolve(systemSkillsDir())))
 
+	/** Plans that left some hooks out for want of an answer; their notice says so. */
+	const heldPlans = new WeakSet<SkillHooksPlan>()
+
 	const prepare = (
-		skill: { readonly name: string; readonly dirPath?: string; readonly hooksSource: string },
+		skill: {
+			readonly name: string
+			readonly dirPath?: string
+			readonly hooksSource: string
+			readonly source?: string
+		},
 		how: SkillHooksOptions,
 		resumed = false,
 	): SkillHooksPlan => {
@@ -207,13 +233,34 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 		// its folder is as well as by what the roster says now: a file that moved
 		// or was shadowed does not leave the project's trust.
 		const inProject =
-			options.isProjectSkill(name) ||
+			(skill.source !== undefined ? skill.source === 'project' : options.isProjectSkill(name)) ||
 			(resumed && skill.dirPath !== undefined && options.isInProject?.(skill.dirPath) === true)
 		if (inProject && !options.projectTrusted()) {
 			return refuse('it is in a folder that is not trusted.')
 		}
 		const readAll = withoutSessionStart(readSkillHooks(skill.hooksSource, `skill ${name}`))
-		const readRaw = how.forked ? withoutConversationEvents(readAll) : readAll
+		// A project skill's hooks are commands a pull can bring: each runs once approved as read.
+		const answer =
+			inProject && readAll.count > 0 ? options.approved?.(skill, readAll.hooks) : undefined
+		if (answer !== undefined && answer.guards.length > 0) {
+			return refuse('its hooks are new or changed and wait for your approval (see /hooks).')
+		}
+		let held = ''
+		if (answer !== undefined && answer.held > 0) {
+			held = cut(
+				`Skill ${name}: ${answer.held === 1 ? '1 of its hooks is' : `${answer.held} of its hooks are`} not attached: not approved (see /hooks).`,
+			)
+			tell(held)
+		}
+		const passed =
+			answer === undefined || answer.held === 0
+				? readAll
+				: {
+						...readAll,
+						hooks: answer.hooks,
+						count: Object.values(answer.hooks).reduce((n, list) => n + (list?.length ?? 0), 0),
+					}
+		const readRaw = how.forked ? withoutConversationEvents(passed) : passed
 		// Nothing of the block could be told from a guard (not YAML, too large,
 		// or every entry unreadable): the skill is refused. One unreadable entry
 		// among readable ones costs only that entry, and the pre-approval.
@@ -221,7 +268,15 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 			return refuse(firstSentence(readRaw.problems, 'problem'))
 		}
 		if (readRaw.count === 0 && readRaw.problems.length === 0) {
-			return { withholdGrants: false, attach: () => inert }
+			if (held === '') return { withholdGrants: false, attach: () => inert }
+			const plan: SkillHooksPlan = {
+				notice: held,
+				withholdGrants: false,
+				...(how.forked ? {} : { resumable: true }),
+				attach: () => inert,
+			}
+			heldPlans.add(plan)
+			return plan
 		}
 		const manager = options.manager()
 		const base = options.hookOptions()
@@ -360,11 +415,14 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 		}
 	}
 
-	const prepareHooks: SkillHooksHost['prepareHooks'] = (skill, how) => prepare(skill, how)
+	const prepareHooks: SkillHooksHost['prepareHooks'] = prepare
 
 	return {
 		prepareHooks,
-		use: (skill) => prepareHooks(skill, { forked: false }).attach(),
+		use: (skill) => {
+			const { attach, withholdGrants } = prepare(skill, { forked: false })
+			return { ...attach(), withholdGrants }
+		},
 		say: (line) => {
 			const cutLine = cut(line)
 			tell(cutLine)
@@ -394,7 +452,7 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 			plan.attach()
 			// A refusal or a partly loaded block has told the person already (and
 			// says what was not loaded); the model gets the same sentence.
-			if (plan.withholdGrants) return plan.notice
+			if (plan.withholdGrants || heldPlans.has(plan)) return plan.notice
 			const hasRows = [...live].some((found) => found.skill === name)
 			return hasRows
 				? undefined

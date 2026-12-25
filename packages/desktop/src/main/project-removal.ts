@@ -1,5 +1,6 @@
 import type { ProjectUntrust } from '../shared/protocol.js'
 import type { DesktopConversationSnapshot } from './desktop-conversation-store.js'
+import { willRun } from './turn-ledger.js'
 
 /** The slice of a live conversation that decides whether its project may be taken away. */
 export interface RemovalProbe {
@@ -11,6 +12,15 @@ export interface RemovalProbe {
 	selectionPending?: unknown
 }
 
+// A project's name is quoted in these: unquoted, a folder name such as "app" or "my_app" makes the
+// sentence read as a developer's text, and the dialog says only that it could not remove it.
+export const projectConnectingReason = (projectName: string) =>
+	`“${projectName}” is still connecting. Wait a moment, then remove the project.`
+export const projectChangingReason = (projectName: string) =>
+	`“${projectName}” is still changing. Wait a moment, then remove the project.`
+export const projectBackgroundReason = (projectName: string) =>
+	`Background work is still running in “${projectName}”. Stop it, then remove the project.`
+
 /** Plain-language reason a project cannot be removed right now, or undefined when it can. */
 export function projectBusyReason(
 	projectName: string,
@@ -18,10 +28,10 @@ export function projectBusyReason(
 	changingPlugins: { has(id: string): boolean },
 ): string | undefined {
 	for (const item of conversations) {
-		if (item.running || item.admitting || item.queue.length || item.permissions.size)
-			return `A reply is still running in ${projectName}. Stop it or wait for it to finish, then remove the project.`
+		if (item.running || item.admitting || item.queue.some(willRun) || item.permissions.size)
+			return `A reply is still running in “${projectName}”. Stop it or wait for it to finish, then remove the project.`
 		if (item.reattaching || item.selectionPending || changingPlugins.has(item.view.id))
-			return `${projectName} is still changing. Wait a moment, then remove the project.`
+			return projectChangingReason(projectName)
 	}
 	return undefined
 }

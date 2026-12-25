@@ -1,7 +1,7 @@
 /**
  * Stop is a request: the reply goes on until the host reports it ended. Between the two the
- * composer says "Stopping…". The request is remembered with the turn it was made for, so it
- * can never carry over to a later reply.
+ * composer says "Stopping…". The request is remembered with the turn it was made for and
+ * forgotten when that reply ends: a turn number alone can come back after an edit.
  */
 
 /** Conversation id to the turn a stop was asked for. */

@@ -17,6 +17,13 @@
  * folder: the plugin was installed by the person, and the answer is about what
  * that server's url, headers and transport said. The same fingerprint rule
  * applies, so a plugin update that changes any of them asks again.
+ *
+ * `settings` and `settingsOff` are the answers for what a folder's own settings,
+ * skill and agent files start by themselves: hooks and tool servers (see
+ * `../trust/project-entries.ts`), keyed by folder and entry. `settingsOff`
+ * holds the entries the person turned off. `settingsBaseline` says when this
+ * check began and which folders were trusted then, so that what was already
+ * there is not asked about. An older Namzu keeps all three as they are.
  */
 
 import { createHash } from 'node:crypto'
@@ -51,6 +58,9 @@ type ApprovalRead =
 			readonly folders: Readonly<Record<string, Readonly<Record<string, string>>>>
 			readonly declined: Readonly<Record<string, Readonly<Record<string, string>>>>
 			readonly plugins: Readonly<Record<string, Readonly<Record<string, string>>>>
+			readonly settings: Readonly<Record<string, Readonly<Record<string, string>>>>
+			readonly settingsOff: Readonly<Record<string, Readonly<Record<string, string>>>>
+			readonly baseline?: SettingsBaseline
 			readonly raw: Readonly<Record<string, unknown>>
 	  }
 	| { readonly state: 'unreadable'; readonly reason: string }
@@ -59,7 +69,14 @@ export function mcpApprovalsPath(namzuHome: string): string {
 	return join(namzuHome, 'mcp-approvals.json')
 }
 
-function folderKey(cwd: string): string {
+/** When what a folder starts by itself began to need a yes, and what was trusted then. */
+export interface SettingsBaseline {
+	/** Milliseconds since the epoch. A file unchanged since then held what already ran. */
+	readonly since: number
+	readonly trusted: readonly string[]
+}
+
+export function approvalFolderKey(cwd: string): string {
 	try {
 		return canonicalProjectPath(cwd)
 	} catch {
@@ -116,6 +133,9 @@ function readApprovals(namzuHome: string): ApprovalRead {
 		folders: answersOf(parsed.folders),
 		declined: answersOf(parsed.declined),
 		plugins: answersOf(parsed.plugins),
+		settings: answersOf(parsed.settings),
+		settingsOff: answersOf(parsed.settingsOff),
+		...baselineOf(parsed.settingsBaseline),
 		raw: parsed,
 	}
 }
@@ -133,6 +153,19 @@ function answersOf(section: unknown): Record<string, Record<string, string>> {
 		out[key] = kept
 	}
 	return out
+}
+
+function baselineOf(value: unknown): { baseline?: SettingsBaseline } {
+	if (!isRecord(value) || typeof value.since !== 'string' || !Array.isArray(value.trusted))
+		return {}
+	const since = Date.parse(value.since)
+	if (!Number.isFinite(since)) return {}
+	return {
+		baseline: {
+			since,
+			trusted: value.trusted.filter((entry): entry is string => typeof entry === 'string'),
+		},
+	}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,7 +196,7 @@ export function splitProjectMcpServers(
 ): ProjectServerSplit {
 	// An unreadable file approves nothing: every server waits, none starts unasked.
 	const read = readApprovals(namzuHome)
-	const known = (read.state === 'ok' ? read.folders[folderKey(cwd)] : undefined) ?? {}
+	const known = (read.state === 'ok' ? read.folders[approvalFolderKey(cwd)] : undefined) ?? {}
 	const approved: Record<string, unknown> = Object.create(null)
 	const pending: string[] = []
 	for (const [name, entry] of Object.entries(servers ?? {})) {
@@ -219,7 +252,7 @@ export function declineShownMcpServer(
 	name: string,
 	fingerprint: string,
 ): void {
-	recordIn(home, 'declined', folderKey(cwd), { [name]: fingerprint })
+	recordIn(home, 'declined', approvalFolderKey(cwd), { [name]: fingerprint })
 }
 
 export function isProjectMcpServerDeclined(
@@ -229,7 +262,7 @@ export function isProjectMcpServerDeclined(
 	fingerprint: string,
 ): boolean {
 	const read = readApprovals(home)
-	return read.state === 'ok' && read.declined[folderKey(cwd)]?.[name] === fingerprint
+	return read.state === 'ok' && read.declined[approvalFolderKey(cwd)]?.[name] === fingerprint
 }
 
 function recordApprovals(
@@ -237,7 +270,7 @@ function recordApprovals(
 	cwd: string,
 	prints: Readonly<Record<string, string>>,
 ): readonly string[] {
-	return recordIn(namzuHome, 'folders', folderKey(cwd), prints)
+	return recordIn(namzuHome, 'folders', approvalFolderKey(cwd), prints)
 }
 
 /** Write `prints` under `section[key]`, keeping everything else in the file as it was. */
@@ -267,6 +300,123 @@ function recordIn(
 		saveStateFile(path, `${JSON.stringify(next, null, 2)}\n`, { home: namzuHome })
 	})
 	return chosen
+}
+
+/**
+ * The baseline for settings entries, written the first time it is asked for. `trusted` is read
+ * only then. With nothing trusted there is nothing to note, so nothing is written unless
+ * `keepEmpty` says the trust list is about to change. A file that does not read, or a write
+ * that fails, leaves none: nothing is taken as approved on the strength of a baseline that
+ * could not be kept.
+ */
+export function settingsBaseline(
+	namzuHome: string,
+	trusted: () => readonly string[],
+	keepEmpty = false,
+): SettingsBaseline | undefined {
+	const read = readApprovals(namzuHome)
+	if (read.state === 'unreadable') return undefined
+	if (read.state === 'ok' && read.baseline) return read.baseline
+	if (!keepEmpty && trusted().length === 0) return undefined
+	const path = mcpApprovalsPath(namzuHome)
+	try {
+		return withStateFileLock(path, () => {
+			const now = readApprovals(namzuHome)
+			if (now.state === 'unreadable') return undefined
+			if (now.state === 'ok' && now.baseline) return now.baseline
+			const raw = now.state === 'ok' ? now.raw : {}
+			const since = Date.now()
+			const folders = [...trusted()]
+			const next = {
+				...raw,
+				version: FILE_VERSION,
+				settingsBaseline: { since: new Date(since).toISOString(), trusted: folders },
+			}
+			saveStateFile(path, `${JSON.stringify(next, null, 2)}\n`, { home: namzuHome })
+			return { since, trusted: folders }
+		})
+	} catch {
+		return undefined
+	}
+}
+
+/** The entries of `cwd` the person approved and turned off, each as `key -> fingerprint`. */
+export function settingsAnswers(
+	namzuHome: string,
+	cwd: string,
+): {
+	readonly approved: Readonly<Record<string, string>>
+	readonly off: Readonly<Record<string, string>>
+} {
+	// An unreadable file approves nothing: every entry waits, none starts unasked.
+	const read = readApprovals(namzuHome)
+	const folder = approvalFolderKey(cwd)
+	return {
+		approved: (read.state === 'ok' ? read.settings[folder] : undefined) ?? {},
+		off: (read.state === 'ok' ? read.settingsOff[folder] : undefined) ?? {},
+	}
+}
+
+/**
+ * A tool server is keyed by its name, which two places may declare differently (a profile beside
+ * the default): each reading keeps an answer of its own as well.
+ */
+function readingSlot(key: string, fingerprint: string): string | undefined {
+	return key.startsWith('server:') ? `${key}#${fingerprint}` : undefined
+}
+
+/** Whether `answers` hold one for this entry as it reads now. */
+export function answeredAs(
+	answers: Readonly<Record<string, string>>,
+	{ key, fingerprint }: { readonly key: string; readonly fingerprint: string },
+): boolean {
+	const slot = readingSlot(key, fingerprint)
+	return answers[key] === fingerprint || (slot !== undefined && answers[slot] === fingerprint)
+}
+
+/**
+ * Record the person's answer for settings entries of `cwd`: `run` approves each as it was shown,
+ * `off` turns it off. The other answer for the same reading is taken back.
+ */
+export function answerSettingsEntries(
+	namzuHome: string,
+	cwd: string,
+	answer: 'run' | 'off',
+	entries: readonly { readonly key: string; readonly fingerprint: string }[],
+): void {
+	if (entries.length === 0) return
+	const path = mcpApprovalsPath(namzuHome)
+	const folder = approvalFolderKey(cwd)
+	const [to, from] = answer === 'run' ? ['settings', 'settingsOff'] : ['settingsOff', 'settings']
+	withStateFileLock(path, () => {
+		const read = readApprovals(namzuHome)
+		if (read.state === 'unreadable')
+			throw unreadableStateFile(path, read.reason, namzuHome, NEW_APPROVALS_LIST_REMEDY)
+		const raw = read.state === 'ok' ? read.raw : {}
+		const section = (name: string): Record<string, unknown> =>
+			isRecord(raw[name]) ? (raw[name] as Record<string, unknown>) : {}
+		const entryOf = (name: string): Record<string, unknown> => {
+			const current = section(name)[folder]
+			return isRecord(current) ? { ...current } : {}
+		}
+		const added = entryOf(to)
+		const removed = entryOf(from)
+		for (const { key, fingerprint } of entries) {
+			const slot = readingSlot(key, fingerprint)
+			added[key] = fingerprint
+			if (removed[key] === fingerprint) delete removed[key]
+			if (slot === undefined) continue
+			added[slot] = fingerprint
+			delete removed[slot]
+		}
+		const next = {
+			...raw,
+			version: FILE_VERSION,
+			[to]: { ...section(to), [folder]: added },
+			[from]: { ...section(from), [folder]: removed },
+		}
+		saveStateFile(path, `${JSON.stringify(next, null, 2)}\n`, { home: namzuHome })
+	})
 }
 
 /** One remote server a plugin declares, as the approval sees it. */

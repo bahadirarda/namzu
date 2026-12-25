@@ -521,12 +521,12 @@ it('edits and removes queued identities without overwriting a draft or another c
 	owner.send(a.id, 'Wait for approval')
 	await pending
 	owner.send(a.id, 'Repeated queued text')
-	owner.send(a.id, 'Repeated queued text')
+	owner.send(a.id, 'Repeated queued text', { permissionMode: 'strict' })
 	const queue = (await owner.openConversation(project.id, a.id)).thread?.queuedItems ?? []
 	expect(queue).toHaveLength(2)
 	expect(queue[0]?.id).not.toBe(queue[1]?.id)
 	owner.saveDraft(a.id, 'Already writing a different request')
-	expect(() => owner.takeQueued(a.id, queue[1]?.id)).toThrow('current draft')
+	expect(() => owner.takeQueued(a.id, queue[1]?.id)).toThrow('Send or clear the message box first')
 	expect(owner.draft(a.id)).toBe('Already writing a different request')
 	expect((await owner.openConversation(project.id, a.id)).thread?.queued).toHaveLength(2)
 	expect(() => owner.removeQueued(b.id, queue[0]?.id ?? '')).toThrow('already started')
@@ -536,6 +536,8 @@ it('edits and removes queued identities without overwriting a draft or another c
 	owner.saveDraft(a.id, '')
 	expect(owner.takeQueued(a.id, queue[1]?.id)).toBe('Repeated queued text')
 	expect(owner.draft(a.id)).toBe('Repeated queued text')
+	// A message that was still going to run brings back the mode it was written under.
+	expect(owner.draftSettings(a.id).options?.permissionMode).toBe('strict')
 	expect((await owner.openConversation(project.id, a.id)).thread?.queued).toEqual([])
 })
 
@@ -639,9 +641,10 @@ it('promotes files without rereading bytes, preserves them on refusal and restor
 	})
 	expect(owner.takeQueued(session.id, queue[0]?.id)).toBe('Queued files')
 	expect(owner.attachments(session.id)).toEqual(files)
+	// The stop held the message back, so it does not bring its mode: the box keeps its own.
 	expect(owner.draftSettings(session.id)).toEqual({
 		choice: { provider: 'fixture', model: 'selected' },
-		options: { effort: 'high', permissionMode: 'strict' },
+		options: { effort: 'high', permissionMode: 'plan' },
 	})
 	owner.saveDraft(session.id, '')
 	const retryReview = permission()
@@ -839,8 +842,12 @@ it("starts a new conversation with the effort last chosen for the model, and not
 	const project = await owner.openProject(process.cwd())
 	await owner.providers(project.id)
 	const landing = `project:${project.id}`
-	const saved = () =>
-		JSON.parse(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8')).lastModels
+	// The file is written off the main thread: what was queued is on disk before it is read.
+	const saved = () => {
+		owner.flushDrafts()
+		return JSON.parse(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8'))
+			.lastModels
+	}
 	owner.saveDraftSettings(landing, {
 		choice: { provider: 'fixture', model: 'fixture-project', label: 'Configured fixture model' },
 	})
@@ -875,8 +882,12 @@ it('continues from the last model picked on an engine, and drops it once the eng
 	const project = await owner.openProject(process.cwd())
 	await owner.providers(project.id)
 	const landing = `project:${project.id}`
-	const saved = () =>
-		JSON.parse(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8')).lastModels
+	// The file is written off the main thread: what was queued is on disk before it is read.
+	const saved = () => {
+		owner.flushDrafts()
+		return JSON.parse(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8'))
+			.lastModels
+	}
 	// Nothing picked yet: nothing is invented, the source's recommendation applies.
 	expect(owner.draftSettings(landing)).toEqual({})
 	expect(saved()).toBeUndefined()

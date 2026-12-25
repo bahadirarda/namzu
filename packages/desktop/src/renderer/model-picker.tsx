@@ -118,6 +118,16 @@ type SpeedChoice = 'fast' | 'ultrafast' | undefined
 const SPEED_NAMES = { fast: 'Fast', ultrafast: 'Ultrafast' } as const
 
 /**
+ * The list shrinks to the room above or below its button and scrolls. It is never put beside the
+ * button: the box stands in the middle of the first screen, and there it would cover the box.
+ */
+export const MODEL_POPUP_PLACEMENT = {
+	side: 'flip',
+	align: 'shift',
+	fallbackAxisSide: 'none',
+} as const
+
+/**
  * The speed control: a lightning bolt before the model name. It opens three plain rows (Standard,
  * Fast, Ultrafast), a check on the one in use; the choice applies to the next message. The bolt is
  * drawn only where the model offers a faster speed.
@@ -567,6 +577,7 @@ export function ModelPicker({
 				<PopoverPopup
 					side="top"
 					align="end"
+					collisionAvoidance={MODEL_POPUP_PLACEMENT}
 					sideOffset={MENU_OFFSET}
 					padding="none"
 					aria-label={
@@ -761,7 +772,8 @@ function useChoiceCatalogue({
 	// Started before paint, so an enabled picker is never drawn once as unread and then as loading.
 	useLayoutEffect(() => {
 		void version
-		if (!enabled || !provider || !scope || !projectId) return
+		// A loader of the caller's own reads without a project; the window's read needs one.
+		if (!enabled || !provider || !scope || (!projectId && !loadCatalogue)) return
 		if (displayCache.peek(scope).state !== 'idle') return
 		const read = () =>
 			loadCatalogue

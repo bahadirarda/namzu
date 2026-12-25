@@ -8,13 +8,27 @@ import type {
 	ReviewMode,
 } from '@namzu/sdk'
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
+import type {
+	BranchSwitchOutcomeView,
+	BranchSwitchRequestView,
+	ProjectBranchesView,
+} from './branch-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
+import type {
+	ChangeOutcomeView,
+	ChangeRequestView,
+	ChangeScope,
+	IndexChangesView,
+	IndexDiffView,
+} from './change-protocol.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
 import type {
+	ComputerAllowedApp,
 	ComputerAppsView,
 	ComputerBackendView,
 	ComputerFrameView,
+	ComputerPointer,
 	ComputerStepView,
 } from './computer-protocol.js'
 import type {
@@ -31,6 +45,7 @@ import type {
 	ConfigSettingsView,
 } from './config-settings-protocol.js'
 import type { ContextReport } from './context-protocol.js'
+import type { CardAllow, ConversationAllow } from './conversation-allows.js'
 import type {
 	CustomEndpointAction,
 	CustomEndpointCheck,
@@ -110,6 +125,7 @@ import type {
 	PalSubscriptionDisable,
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
+import type { PrReviewView } from './pr-review-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
@@ -122,7 +138,6 @@ import type {
 } from './project-files-protocol.js'
 import type {
 	PickFolderOptions,
-	ProjectFoldersView,
 	SaveProjectInput,
 	SaveProjectResult,
 } from './project-folders-protocol.js'
@@ -131,6 +146,7 @@ import type {
 	ProjectInstructionsView,
 	ProjectSettings,
 } from './project-settings-protocol.js'
+import type { ThreadMarkChange, ThreadMarks } from './project-threads.js'
 import type {
 	PlanApprovalCard,
 	QuestionItem,
@@ -138,15 +154,21 @@ import type {
 	ScheduleReviewCard,
 	SkillSaveCard,
 } from './question-protocol.js'
+import type { ReviewReplyView, ReviewTargetView } from './review-protocol.js'
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleAnswerKind,
+	ScheduleAskAnswer,
 	ScheduleConfirmReviewAnswer,
 	ScheduleCreateAnswer,
 	ScheduleCreateRequest,
+	ScheduleEditReviewAnswer,
+	ScheduleEditSource,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
+	ScheduleResultsAnswer,
 	ScheduleServiceAnswer,
 } from './schedule-protocol.js'
 import type {
@@ -158,7 +180,7 @@ import type {
 } from './settings-protocol.js'
 import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
-import type { SignInStart, SignInStatus } from './sign-in-protocol.js'
+import type { SignInStart, SignInStatus, SignInWay } from './sign-in-protocol.js'
 import type { TerminalTabView } from './terminal-tabs.js'
 import type {
 	TerminalAttachOptions,
@@ -256,14 +278,50 @@ export interface AttachmentInput {
 	bytes: Uint8Array
 	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
 	skipped?: string
+	/** The file is in the conversation's folders: it is named by its path, not copied. No bytes. */
+	live?: { path: string; folder: boolean }
 }
+/** What a dropped file turned out to be. `other` is attached as a copy. */
+export type LocatedFile =
+	| { kind: 'inside'; path: string; folder: boolean }
+	| { kind: 'outsideFolder'; name: string }
+	| { kind: 'other' }
+/** The last message, back in the message box. */
+export interface ReopenedMessage {
+	text: string
+	attachments: AttachmentView[]
+	/** Stretches of `text` that were pasted, `[start, end)`. */
+	pasted?: { start: number; end: number }[]
+	/** Sending will take the place of the message; otherwise it is added after it. */
+	replaces: boolean
+	/** Files of the message that could not be brought back, by name. */
+	missing?: string[]
+}
+
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
+	/**
+	 * The id the window drew this message under at Enter, so the conversation's own copy takes its
+	 * place. A fresh one is made when absent or already in use. Never sent to the engine.
+	 */
+	submissionId?: string
+	/** Keep it in the waiting list, paused, without sending it. Never sent to the engine. */
+	held?: true
+	/**
+	 * The person's last message, by its id in the transcript, when this one takes its place: the
+	 * engine leaves that message and its reply out of the conversation before the new turn starts.
+	 */
+	replaces?: string
 	/**
 	 * Which stretches of the message were pasted, `[start, end)` in the text. The engine sets
 	 * them apart from what the person typed; what the person sees does not change.
 	 */
 	pasted?: { start: number; end: number }[]
+	/**
+	 * The message is a line the person submitted to run one of their own commands. Without it a
+	 * message that starts with `/` is ordinary text.
+	 */
+	command?: boolean
 	effort?: ReasoningEffort
 	speed?: 'fast' | 'ultrafast'
 	permissionMode?: ReviewMode
@@ -272,6 +330,26 @@ export interface DesktopSendOptions {
 	 * absent follows the engine's saved setting. Never saved to the settings file.
 	 */
 	hypermode?: boolean
+}
+/** One of the person's own commands or skills, as `/` lists it. */
+export interface DesktopCommand {
+	name: string
+	description: string
+	source: 'user' | 'project' | 'skill' | 'plugin'
+	argumentHint?: string
+	/** `plugin:command`, a second spelling of a plugin's command. */
+	alias?: string
+	/** Why it cannot run; it is counted and not offered. */
+	problem?: string
+}
+export interface DesktopCommands {
+	commands: DesktopCommand[]
+	/** The engine summarises a conversation on request (`/compact`). */
+	compact: boolean
+}
+export interface DesktopCompaction {
+	outcome: 'done' | 'nothing' | 'refused'
+	reason?: string
 }
 /** What saving message settings answers: set only when the engine refused a mode change. */
 export interface DraftSaveResult {
@@ -314,6 +392,8 @@ export interface ComposerModelSettings {
 	notice?: string
 }
 export interface PluginInventoryView {
+	/** A switch is saved for new conversations. Absent from an engine that keeps it to this one. */
+	saves?: true
 	/** Catalogue entries are distinct from installation locations. Absent means unavailable. */
 	publicPlugins?: readonly {
 		name: string
@@ -381,6 +461,11 @@ export interface ProjectView {
 	 * did not say, so the composer keeps offering both. An empty list: it closes both.
 	 */
 	permissionModes?: ('bypass' | 'classify')[]
+	/**
+	 * The project's sandbox holds no files of this computer, so nothing that names one by its
+	 * place here is offered: "@" lists no folders there.
+	 */
+	noHostFiles?: true
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
 	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */
@@ -406,6 +491,8 @@ export interface ProjectView {
 	kind?: 'folder' | 'project'
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
+	/** Said once, on the answer to a new project: what of the form could not be saved. */
+	createNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -469,9 +556,18 @@ export interface ConversationUnreadView {
 }
 /** What opening a scheduled task's run came to. */
 export type ScheduledRunOpening =
-	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
-	/** The task works in a real folder that is not a project in this window. */
-	| { kind: 'not-a-project'; folder: string }
+	| {
+			kind: 'opened'
+			conversation: ConversationView
+			project: ProjectView
+			/** It was in the archive and opening it brought it back to the list. */
+			restored?: true
+	  }
+	/**
+	 * The task works in a real folder that is not a project in this window. `folderOf` names the
+	 * project that was given that folder, when one was.
+	 */
+	| { kind: 'not-a-project'; folder: string; folderOf?: string }
 	/** The task's folder is not on this computer any more. */
 	| { kind: 'folder-gone'; folder: string }
 	/** The folder is open but holds no conversation with that id, or no task has that run. */
@@ -489,15 +585,27 @@ export interface ConversationView {
 	palGreeting?: { id: string; text: string }
 	/** Desktop-local: pinned conversations lead their lists. */
 	pinned?: true
+	/** A scheduled run made this conversation. Set for windows only; never saved. */
+	scheduled?: true
+	/**
+	 * Nothing was ever sent in it, so no log holds it and archiving only removes it. Set for windows
+	 * only; never saved. Absent once something was sent, answered or not.
+	 */
+	unsent?: true
 	/**
 	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
 	 */
 	overview?: true
-	/** The Overview has had its first turn (or was never to have one); it is not asked for again. */
+	/** An older Namzu asked the model to greet in this chat; its transcript begins with that greeting. */
 	greeted?: true
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
+	/**
+	 * Shown, never saved with the conversation: threads that ended or wrote while no reply was started
+	 * for them. They go with the person's next message.
+	 */
+	threadNews?: readonly import('./thread-news.js').ThreadNews[]
 	/**
 	 * Main knows the conversation holds a reply a person could read: true to the log across a
 	 * restart, and set when a turn ends with one. A window that has not loaded the conversation
@@ -516,6 +624,19 @@ export interface ProjectPrView {
 	number: number
 	url: string
 	review: 'approved' | 'changes' | 'pending' | 'merged' | 'draft'
+	/** `outdated`: they ran on another commit than the one checked out. Absent when not known. */
+	checks?: 'none' | 'pending' | 'passing' | 'failing' | 'outdated'
+	/** It cannot be merged into its base branch as it stands. */
+	conflicting?: true
+}
+/** The branch a project folder has checked out, and that branch's pull request. */
+export interface ProjectBranchView {
+	branch?: string
+	pr?: ProjectPrView
+	/** The last look could not reach GitHub; a `pr` here is an earlier answer. */
+	unread?: true
+	/** A commit is checked out and no branch is. */
+	detached?: true
 }
 /** Where a tool server is defined. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -530,6 +651,8 @@ export interface McpServerView {
 	name: string
 	origin: McpServerOrigin
 	state: McpServerState
+	/** Only on `your-config`: the person's profile that defines it, not their file's own entry. */
+	profile?: string
 	/** The plugin it comes from; only on origin `plugin`. */
 	plugin?: string
 	/** Why it failed or needs setup; only on `failed` and `needs-setup`. */
@@ -542,12 +665,25 @@ export interface McpServerView {
 	sends?: string[]
 	/** The names of the variables or headers it is given; never their values. */
 	variables?: string[]
+	/** The person turned it off: nothing starts it until they turn it on. */
+	off?: boolean
+	/** Set outside the person's settings, so it has no switch. */
+	fixed?: boolean
+	/** Its switch is not one project's: turning it off turns it off in every project. */
+	everywhere?: boolean
 }
 export interface McpServersView {
 	actionsSupported?: boolean
+	/** The engine can turn a server off and on again. */
+	switchSupported?: boolean
 	servers: McpServerView[]
 	/** Set when the project's settings could not be read. */
 	error?: string
+	/**
+	 * Only on the answer to a Test: what that test found. An open conversation that still holds a
+	 * server of the same name can say otherwise in `servers`.
+	 */
+	tested?: { state: 'connected' | 'failed'; reason?: string }
 }
 /**
  * What runs by itself, as the engine reads it. `own` is true when no folder is open and the answer
@@ -556,6 +692,8 @@ export interface McpServersView {
 export interface HooksView {
 	report: HooksReport
 	own: boolean
+	/** The engine takes an answer for what the project's own files add or change. */
+	answers?: boolean
 }
 /** A conversation whose replies or tool output contain the search text. */
 export interface ConversationSearchHit {
@@ -563,6 +701,13 @@ export interface ConversationSearchHit {
 	archived?: boolean
 	conversationId: string
 	excerpt: string
+	/** The conversation's name and last change, from an engine that says them. */
+	title?: string
+	updatedAt?: string
+	/** Whether the words are in a message of the conversation, which opening it can then show. */
+	findable?: boolean
+	/** Not a match: this project could not be searched. `conversationId` and `excerpt` are empty. */
+	failed?: true
 }
 export interface ProjectGitView {
 	branch: string | null
@@ -620,8 +765,15 @@ export interface ChatMessage {
 	messageId?: string
 	textPartId?: string
 	phase?: 'commentary' | 'final_answer'
+	/**
+	 * Only on a saved history row: the reply's public text items in order, when it had several.
+	 * `text` holds the answer selected from them. An older engine sends none.
+	 */
+	textParts?: readonly import('@namzu/sdk').AssistantTextPart[]
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
+	/** The connection dropped in the middle of this reply and it is being written again below. */
+	cutOff?: true
 	attachments?: AttachmentView[]
 	/** The sources a reply rests on, as the model reported them; the app shows them beneath the reply. */
 	citations?: readonly import('@namzu/sdk').Citation[]
@@ -630,8 +782,21 @@ export interface ChatMessage {
 	 * muted, with Send again; the model has not seen it and no saved record of it exists.
 	 */
 	unsent?: true
+	/** A message of the person's that ran one of their commands, so asking it again runs it too. */
+	command?: true
+	/** The stretches of `text` that were pasted rather than typed, so asking it again says so too. */
+	pasted?: { start: number; end: number }[]
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
+	/** Only the start of a very long saved message is held; the rest is read when asked for. */
+	clipped?: true
+	/** From before the conversation was shortened: it can be read, not forked or rewound from. */
+	shortened?: true
+	/**
+	 * Set only by the window, on the copy it draws: the message was sent and its reply has not
+	 * begun. The app's main process never sends it and nothing stores it.
+	 */
+	sending?: true
 }
 export interface ProviderView {
 	available: {
@@ -672,12 +837,24 @@ export interface ProviderView {
 	auto?: { active: boolean }
 	/** Set only on a list kept from the last run: the engine has not answered yet, so no send may use it. */
 	checking?: true
-	/** Set on a live list that no longer has a provider the kept list had: what the person should be told. */
-	dropped?: { id: string; label: string; reason?: string; freeRemoved?: true }[]
+	/**
+	 * Providers seen to go since the app started and still missing. Never shown by itself: a
+	 * conversation on one of them says why it cannot send.
+	 */
+	dropped?: {
+		id: string
+		label: string
+		/** How it had been found, when the kept list said. */
+		via?: 'sign-in' | 'key' | 'local' | 'free'
+		reason?: string
+		freeRemoved?: true
+	}[]
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
 	canSignIn?: boolean
+	/** Subscription rows: whether Namzu holds a sign-in of its own that can be removed here. */
+	ownSignIn?: boolean
 	id: string
 	label: string
 	state: 'connected' | 'not-connected' | 'unknown'
@@ -919,6 +1096,23 @@ export interface QueuedMessageView {
 	attachments?: AttachmentView[]
 	effort?: ReasoningEffort
 	permissionMode?: DesktopSendOptions['permissionMode']
+	/** Set when the message runs a command of the person's. */
+	command?: true
+	/** Held back: it runs only when the person runs it. */
+	paused?: true
+	/** It may already have reached the engine: it is never sent again by itself. */
+	uncertain?: true
+	/** Attached files a restart could not keep, by name. */
+	lost?: string[]
+	/** The model it starts on. */
+	model?: ReplyModel
+}
+/** The model of a reply, or of a message that waits: Auto, or one picked by hand. */
+export interface ReplyModel {
+	auto?: boolean
+	provider?: string
+	model?: string
+	label?: string
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -964,6 +1158,8 @@ export interface PermissionView {
 		alwaysAsk?: true
 		/** The agent cannot see what this command will run, so only the person can answer; the card says so. */
 		personOnly?: true
+		/** Paths this call reaches outside the folders the conversation may use, as the agent marked them. */
+		outsidePaths?: readonly string[]
 		/**
 		 * One short sentence saying why the agent asks about this call ("It runs a command built from
 		 * another command's output, so it can't be checked ahead."). Absent when the agent knows no
@@ -975,7 +1171,27 @@ export interface PermissionView {
 		 * why it should be asked about even where that application was allowed (it closes, deletes,
 		 * sends or submits).
 		 */
-		computer?: { app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] }
+		computer?: {
+			app?: string
+			apps?: string[]
+			consequence?: string
+			browserAsk?: string[]
+			/** The call itself says which window it works on, so `apps` is not a guess. */
+			named?: true
+			/** It looks further than those applications: the window list, or the whole display. */
+			wide?: true
+			/** More applications than `apps` holds: no yes given by name covers the call. */
+			incomplete?: true
+		}
+		/**
+		 * What would cover later calls like this one for the rest of the conversation, from an
+		 * engine that can keep it. Absent on a call a person is asked about every time.
+		 */
+		allows?: CardAllow[]
+		/** Asked only because nothing on the screen has been seen in this conversation yet. */
+		firstLook?: true
+		/** A screen or browser question of a conversation in Full access: answered without a card. */
+		fullAccess?: true
 		/**
 		 * For a call that changes one of the person's settings: the setting's name and the old and
 		 * new value in the words Settings uses. The card shows these instead of the call's input.
@@ -984,12 +1200,37 @@ export interface PermissionView {
 		/** For a workflow start: what the review card shows, read by the engine from the script. */
 		workflow?: WorkflowReviewView
 	}[]
+	/** Set by this application where a yes to this card also shares the screen from now on. */
+	sharesScreen?: true
+	/**
+	 * Set by this application where the card may offer "Always allow": these applications would then
+	 * be used in every conversation without this card, until the person removes them in Settings.
+	 */
+	alwaysAllow?: { apps: string[]; browser?: true; look?: true }
 	/**
 	 * Set by this application on a request that asks whether Namzu may use these applications in
 	 * this conversation, instead of asking about one action. "Allow" (`approve_all`) allows them for
 	 * the conversation, "Allow once" (`approve`) answers this action only, and No refuses.
 	 */
-	appRequest?: { apps: string[]; browser?: true }
+	appRequest?: {
+		apps: string[]
+		browser?: true
+		/** The yes also covers looking at the screen, whose pictures go to the model provider. */
+		look?: true
+	}
+	/**
+	 * Set when a teammate or thread asks, not the conversation itself. `detached` means the question
+	 * is not part of a reply: it stays when the reply ends or is stopped, and "allow for this
+	 * thread" covers that thread only. `sessionId` opens it.
+	 */
+	asker?: { name: string; sessionId?: string; detached?: true }
+	/** The project's folders besides its own, so a path in one is not called outside the project. */
+	folders?: readonly string[]
+	/**
+	 * A folder outside the project that this request reaches into and the person can give the
+	 * project from the card. Worked out by main from the request itself.
+	 */
+	folderOffer?: { path: string }
 	/**
 	 * Set by this application on a request that is a question the agent put to the person: the
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
@@ -1011,12 +1252,19 @@ export interface PermissionView {
 }
 /**
  * Reject carries the person's note to the model (`feedback`) and, apart from any wrapper, as they wrote it (`note`) for the record; approve carries nothing.
- * `approve_all` allows this request and every later ordinary one in the same conversation (the agent's own latch), so a card offers it only where that is safe. The agent still asks about a call it marks `alwaysAsk`, and an `approve_all` given to a request holding one approves only that request.
+ * `always` keeps the applications the request names in `alwaysAllow` for every conversation.
+ * `remember` also keeps the narrow allows this request offers ({@link allowOffer}), worked out by main from the request it holds. `approve_all` answers only this application's own question about an application; the engine is never told it.
  */
 export type PermissionResponse =
-	| { outcome: 'approve'; feedback?: undefined }
-	| { outcome: 'approve_all'; feedback?: undefined }
-	| { outcome: 'reject'; feedback?: string; note?: string }
+	| { outcome: 'approve'; remember?: true; always?: true; feedback?: undefined }
+	| { outcome: 'approve_all'; remember?: undefined; always?: true; feedback?: undefined }
+	| {
+			outcome: 'reject'
+			remember?: undefined
+			always?: undefined
+			feedback?: string
+			note?: string
+	  }
 export type WindowMenu = 'edit' | 'view' | 'window'
 /** One entry of a window menu as the main process's application menu holds it, in its order. */
 export interface WindowMenuEntry {
@@ -1042,6 +1290,8 @@ export interface DesktopTurnRetry {
 	checkpointId: string
 	/** The provider and model the turn stopped on; Try again runs on the model selected now. */
 	original?: { provider: string; model: string }
+	/** An outage stopped it: Namzu tries again by itself when the network is back. */
+	awaitsNetwork?: true
 }
 /**
  * A turn a tool paused because it needs the person (a sign-in, a check on a page, a second factor).
@@ -1175,6 +1425,10 @@ export type DesktopEvent = (
 			/** The run whose end the wake turn reports, so the turn opens with the end line. */
 			wakeRun?: string
 			messageId?: string
+			/** The message runs one of the person's commands. */
+			command?: true
+			/** The pasted stretches of `prompt`. */
+			pasted?: { start: number; end: number }[]
 			attachments?: AttachmentView[]
 	  }
 	| {
@@ -1204,22 +1458,48 @@ export type DesktopEvent = (
 	| {
 			kind: 'activity'
 			sessionId: string
-			phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing'
+			phase:
+				| 'model'
+				| 'computer-start'
+				| 'computer-paused'
+				| 'preparing'
+				/** A tool call has begun to be written: whatever was being thought is over. */
+				| 'tool-input'
+				/** The attempt so far was thrown away and the reply starts over. */
+				| 'attempt-dropped'
 			at: number
 			/** With `computer-paused`: the plain words that say why Namzu waits (one source, the engine's). */
 			line?: string
 	  }
+	/** The tool servers the conversation is working without, sent before each reply. */
+	| { kind: 'tool-servers'; sessionId: string; missing: string[] }
+	| {
+			kind: 'model-refusal'
+			sessionId: string
+			turnId?: string
+			/** Absent when the turn is asked again: the refusals of the attempt before are dropped. */
+			step?: import('./turn-notices.js').RefusalStep
+	  }
+	| { kind: 'saving'; sessionId: string; saving: import('./turn-notices.js').SavingState }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
+	/** Transient, only for a live floating computer session. */
+	| { kind: 'computer-pointer'; sessionId: string; point: ComputerPointer }
 	/** One step the agent took on the screen, in words, for the "What I did" list. */
 	| { kind: 'computer-step'; sessionId: string; step: ComputerStepView }
 	/** The applications this conversation has allowed and the ones it has used. */
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
+	/** What the person chose not to be asked about again in this conversation. */
+	| { kind: 'conversation-allows'; sessionId: string; allows: ConversationAllow[] }
+	/** A changed setting is held back until this conversation's background work ends. */
+	| { kind: 'settings-waiting'; sessionId: string }
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
 	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
+	/** An idle conversation's history was let go; a window drops its copy and reads it on open. */
+	| { kind: 'conversation-released'; sessionId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'
@@ -1227,7 +1507,8 @@ export type DesktopEvent = (
 			attachmentIds: string[]
 	  }
 	| ({ kind: 'retry-status'; sessionId: string } & DesktopRetryStatus)
-	| { kind: 'retry'; sessionId: string; turnId: string }
+	/** `at`: when the retry began; the turn's clock counts from it. */
+	| { kind: 'retry'; sessionId: string; turnId: string; at?: number }
 	| { kind: 'turn-state'; sessionId: string; ledger: TurnLedgerView }
 	/**
 	 * The paused turn was closed without being repeated; the conversation takes new messages.
@@ -1235,12 +1516,21 @@ export type DesktopEvent = (
 	 * the transcript; without it the turn stays, marked as one the person went on without.
 	 */
 	| { kind: 'turn-closed'; sessionId: string; withdrawn?: true }
+	/**
+	 * The engine took an edited message in place of the one before it: the message `messageId`
+	 * and everything after it, up to `byMessageId`, leave the transcript.
+	 */
+	| { kind: 'exchange-replaced'; sessionId: string; messageId: string; byMessageId: string }
 	| { kind: 'undo-status'; sessionId: string; turns: DesktopTurnUndo[] }
 	| {
 			kind: 'state'
 			sessionId: string
 			running: boolean
 			liveInputSupported?: boolean
+			/** The engine can move a command the reply waits on to the background. */
+			commandsMovable?: true
+			/** The model the running reply was started on. */
+			replyModel?: ReplyModel
 			retryLastTurnUnavailable?: string
 			queued: string[]
 			queuedItems?: QueuedMessageView[]
@@ -1278,15 +1568,19 @@ export type DesktopEvent = (
 	/** One project's settings changed; the sidebar and the project dialogs follow. */
 	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
-	| { kind: 'open-settings'; section?: SettingsSection }
+	| { kind: 'open-settings'; section?: SettingsSection; focusId?: string }
 	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
 	| { kind: 'open-shortcuts' }
 	/** The system opened a `.nzx` with this app: Plugins shows the add dialog for it. */
 	| { kind: 'extension-file-opened' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
+	/** The Edit menu's Find entries; the window finds in what it has in front. */
+	| { kind: 'find'; command: 'open' | 'next' | 'previous' }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/** A notification about a scheduled task, with no conversation, was clicked. */
+	| { kind: 'show-scheduled-task'; name: string }
 	/**
 	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
 	 * as a notice with an Open action when the run has a conversation, unless that conversation is
@@ -1299,8 +1593,14 @@ export type DesktopEvent = (
 			jobName: string
 			text: string
 			sessionId?: string
+			/** The folder the run's conversation is kept with. */
+			folder?: string
+			/** A system notification already told it in a focused app: the window adds none. */
+			bannered?: true
 	  }
-	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
+	/** A commit was made from the app: what was judged about the project's old commit no longer holds. */
+	| { kind: 'project-committed'; projectId: string }
+	/** A global shortcut, a menu or the tray left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
 	| { kind: 'folder-chosen' }
@@ -1422,6 +1722,8 @@ export interface ProjectLinkResolution {
 	ref: string
 	path?: string
 	line?: number
+	/** The folder `path` stands in, as the host read it. */
+	root?: string
 }
 /**
  * What main knows before the page paints, read once through a synchronous preload call. It is
@@ -1485,7 +1787,58 @@ export interface ViewStateBridge {
 	onChange(listener: (change: { key: string; value: string | null }) => void): () => void
 }
 
+/* The application path and the System Settings URLs stay in the main process. */
+export type MacHelperAction = 'drag' | 'reveal' | 'accessibility' | 'screenCapture'
+export type MacHelperStatus =
+	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
+	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
+
+/** What the Quick Entry box hands to a window. */
+export interface QuickEntryItem {
+	text: string
+	files?: AttachmentInput[]
+	/**
+	 * Where the box said the conversation would be: a project, or `null` for none. Absent when no
+	 * window had said yet, and the window then chooses as New conversation does.
+	 */
+	projectId?: string | null
+	/** The "/name" the words start with was typed in the box, so it may run as a command. */
+	typedCommand?: true
+	/** Stretches of the words that were pasted or dropped there, not typed. */
+	pasted?: string[]
+}
+
+/** A Quick Entry message a window still has: neither sent nor discarded. */
+export interface HeldQuickEntry {
+	item: QuickEntryItem
+	/** The conversation made for it, which has the words in its message box. */
+	target?: string
+	/** The files that conversation did not take. */
+	missing?: AttachmentInput[]
+	/** It was still on its way, not refused, when the window said so. */
+	onTheWay?: true
+}
+
+/** What a menu or tray row asks of the app window; the window does it the way its own buttons do. */
+export type MenuCommand =
+	| 'new-conversation'
+	| 'new-project'
+	| 'add-folder'
+	| 'back'
+	| 'forward'
+	| 'previous-conversation'
+	| 'next-conversation'
+	| 'toggle-sidebar'
+	| 'open-settings'
+	| 'open-updates'
+	| 'open-shortcuts'
+
 export interface DesktopApi {
+	/** Opens the screen control panel without sending a chat message. */
+	openControlBar?(projectId: string, sourceSessionId?: string): Promise<void>
+	/** Available on macOS only. These operations never grant a system permission. */
+	macHelperPermissions?(): Promise<MacHelperStatus>
+	macHelperAction?(action: MacHelperAction): Promise<void>
 	/** The brand pack in force for this app, read once at start; absent without one. */
 	readonly brand?: import('@namzu/sdk/brand/text').ResolvedBrand | null
 	/** The pre-paint snapshot; absent when main did not answer. */
@@ -1494,6 +1847,8 @@ export interface DesktopApi {
 	readonly viewState?: ViewStateBridge
 	/** Open a user-selected HTTP(S) source in the system browser. */
 	openExternal?(url: string): Promise<void>
+	/** Opens the system's page where microphone access is given; absent where it has none. */
+	openMicrophoneSettings?(): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
 	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
@@ -1503,8 +1858,13 @@ export interface DesktopApi {
 	pasteTerminal?(): Promise<void>
 	/** One directory of a project, ignored paths hidden; `dir` '' is the root. */
 	listProjectDirectory?(projectId: string, dir: string): Promise<ProjectFileEntry[]>
-	/** Every project path for quick open; `truncated` when a cap was hit. */
-	projectFileIndex?(projectId: string): Promise<{ paths: string[]; truncated: boolean }>
+	/**
+	 * Every file path for quick open, and every folder; `truncated` when a cap was hit. `root` is
+	 * the folder that was read, which the paths are relative to.
+	 */
+	projectFileIndex?(
+		projectId: string,
+	): Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
 	/** A project file as text, image or a size/binary verdict. */
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
 	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
@@ -1540,7 +1900,9 @@ export interface DesktopApi {
 	/** Size and a one-line start for each file a conversation made, for its cards. */
 	describeSessionOutputs?(sessionId: string, paths: string[]): Promise<SessionOutputDetail[]>
 	/** Result files a turn made by running something, with the turn; empty when none were found. */
-	madeSessionFiles?(sessionId: string): Promise<{ path: string; turn: number; temporary?: true }[]>
+	madeSessionFiles?(
+		sessionId: string,
+	): Promise<{ path: string; turn: number; since?: number; temporary?: true }[]>
 	/**
 	 * Saves a copy of such a file where the person chooses, in the system's save dialog. `saved` is
 	 * false when they closed the dialog.
@@ -1560,13 +1922,18 @@ export interface DesktopApi {
 		projectId: string,
 		request: ProjectCompareRequest,
 	): Promise<ProjectCompareReply | null>
+	/** The staged or unstaged changes apart; null when the folder or engine cannot tell them apart. */
+	projectIndexChanges?(projectId: string, scope: ChangeScope): Promise<IndexChangesView | null>
+	projectIndexDiff?(projectId: string, scope: ChangeScope, path: string): Promise<IndexDiffView>
+	/** Stage, unstage, revert or take a revert back; a refusal is an answer with its reason. */
+	projectChange?(projectId: string, request: ChangeRequestView): Promise<ChangeOutcomeView>
 	/** Which reply references name real project files, and at which line. */
 	resolveProjectLinks?(projectId: string, refs: string[]): Promise<ProjectLinkResolution[]>
 	/** Open a project path in an editor, the file manager or a terminal. */
 	openProjectPath?(
 		projectId: string,
 		path: string,
-		target: 'editor' | 'file-manager' | 'terminal',
+		target: 'editor' | 'file-manager' | 'terminal' | 'system',
 		line?: number,
 	): Promise<void>
 	/** Editors found on this machine. */
@@ -1577,7 +1944,20 @@ export interface DesktopApi {
 		title: string
 		thread: import('./projection.js').ThreadState
 	}>
-	deleteConversation?(sessionId: string): Promise<void>
+	/**
+	 * The saved messages that stand before position `before`, one bounded page of them, and where
+	 * that page starts (0: the conversation's first message).
+	 */
+	earlierHistory?(
+		sessionId: string,
+		before: number,
+	): Promise<{ start: number; thread: import('./projection.js').ThreadState }>
+	/** A saved message in full, for one a page sent only the start of. */
+	wholeMessage?(
+		sessionId: string,
+		messageId: string,
+	): Promise<{ text: string; attachments?: AttachmentView[]; clipped?: true }>
+	deleteConversation?(sessionId: string, options?: { stop?: boolean }): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
 	/**
@@ -1591,6 +1971,8 @@ export interface DesktopApi {
 		url: string,
 		kind: import('./link-preview-protocol.js').LinkPreviewImageKind,
 	): Promise<string | null>
+	voiceModels?: import('./model-library.js').ModelLibraryBridge['voiceModels']
+	voiceModelAction?: import('./model-library.js').ModelLibraryBridge['voiceModelAction']
 	localSpeechState?(): Promise<import('./local-speech-protocol.js').LocalSpeechState>
 	localSpeechConfigure?(
 		settings: Partial<import('./local-speech-protocol.js').LocalSpeechSettings>,
@@ -1663,6 +2045,8 @@ export interface DesktopApi {
 	/** Native diagnostic paths and storage status; never journal or raw error payloads. */
 	diagnostics?(): Promise<DesktopDiagnosticsView>
 	setComputerKeyboardCapture?(enabled: boolean): Promise<void>
+	/** What one pane has on screen, so a conversation that waits unseen says so. */
+	reportInView?(paneId: string, conversationId: string | null): Promise<void>
 	/** Saved preferences main acts on; changes arrive as `settings` events. */
 	settings?(): Promise<DesktopSettings>
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
@@ -1916,6 +2300,18 @@ export interface DesktopApi {
 	/** Adds or edits one; a server that runs a command is answered with a question first. */
 	saveUserMcpServer?(change: UserMcpServerChange, token?: string): Promise<UserMcpServerResult>
 	removeUserMcpServer?(name: string): Promise<UserMcpServersView>
+	/**
+	 * Turns one tool server off or on, where it is defined. Saves only: nothing is started or
+	 * contacted. Without a project only the person's own servers can be switched.
+	 */
+	setMcpServerEnabled?(
+		projectId: string | undefined,
+		name: string,
+		origin: McpServerOrigin,
+		enabled: boolean,
+		/** The row switched was the person's own entry, not what the project uses under its name. */
+		own?: boolean,
+	): Promise<void>
 	desktopInfo?(): Promise<DesktopInfo>
 	/** Opens one of the app's own data folders in the file manager. */
 	openDataFolder?(kind: DataFolderKind): Promise<void>
@@ -1949,8 +2345,13 @@ export interface DesktopApi {
 	/** Mark one conversation unread (menu) or read. Every window follows through an `unread` event. */
 	setConversationUnread?(id: string, unread: boolean): Promise<ConversationUnreadView>
 	palProviders(): Promise<ProviderView>
+	/** The models of a new conversation with no project; needs no folder. */
+	homeProviders?(): Promise<ProviderView>
+	/** Their names, and what one of them can do, from the same place. */
+	homeModels?(provider: string): Promise<ModelCatalogueView>
+	homeModelSettings?(provider: string, model: string): Promise<ComposerModelSettings>
 	/** Settings ▸ Models: every provider Namzu can use and how each is connected. */
-	startProviderSignIn?(provider: string): Promise<SignInStart>
+	startProviderSignIn?(provider: string, way?: SignInWay): Promise<SignInStart>
 	providerSignInStatus?(attemptId: string): Promise<SignInStatus>
 	cancelProviderSignIn?(attemptId: string): Promise<SignInStatus>
 	completeProviderSignIn?(attemptId: string, code: string): Promise<void>
@@ -2045,12 +2446,7 @@ export interface DesktopApi {
 	 * a Namzu folder could not move. An empty name clears the choice.
 	 */
 	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
-	/** The folders a project carries: its own, the one listed first, and the others Namzu can read and edit. */
-	projectFolders?(projectId: string): Promise<ProjectFoldersView>
-	/**
-	 * Saves the Edit project dialog in one step: the folders (checked on disk) and the name. A
-	 * part that could not be saved is told in the error or in `note`; nothing is deleted from disk.
-	 */
+	/** Saves the Edit project dialog: the project's name. Its folders are not touched. */
 	saveProject?(projectId: string, input: SaveProjectInput): Promise<SaveProjectResult>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
@@ -2068,9 +2464,9 @@ export interface DesktopApi {
 	 */
 	openScheduledRun?(sessionId: string, folder?: string): Promise<ScheduledRunOpening>
 	/**
-	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
-	 * the default projects folder (`Documents/Namzu` unless Settings or `NAMZU_PROJECTS_DIR` say otherwise) named after the project; with one from `pickProjectFolder`, that folder is
-	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 * Creates a project from the new-project form. Without a folder, the project keeps its files in
+	 * Namzu's own files area for it; with one from `pickProjectFolder`, that folder is used as it
+	 * is. A folder that needs the person's say first comes back pending, as from a pick.
 	 */
 	createProject?(input: NewProjectInput): Promise<ProjectView>
 	/** The folder a new project is made in when none is chosen, as the form shows it. */
@@ -2102,11 +2498,14 @@ export interface DesktopApi {
 	setProjectPinned?(projectId: string, pinned: boolean): Promise<string[]>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
+	/**
+	 * Whether the project has conversations older than the ones listed. With `load`, the next
+	 * listing includes the next hundred of them.
+	 */
+	olderConversations?(projectId: string, load?: boolean): Promise<boolean>
 	newConversation(projectId: string): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>
-	/** Asks a new Overview to greet the person with one short turn of its own; a no-op unless it may. */
-	overviewFirstTurn?(sessionId: string): Promise<void>
 	harnesses?(projectId: string, sessionId?: string): Promise<HarnessView>
 	selectHarness?(sessionId: string, engine: HarnessView['selected']): Promise<HarnessView>
 	openConversation(
@@ -2117,6 +2516,16 @@ export interface DesktopApi {
 		partial: boolean
 		thread?: import('./projection.js').ThreadState
 	}>
+	/** Reads a scheduled run's conversation again after the scheduler wrote to it; null when unchanged here. */
+	rereadScheduledConversation?(
+		projectId: string,
+		sessionId: string,
+		waiting: boolean,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: import('./projection.js').ThreadState
+	} | null>
 	/** Refresh tasks/retry state after history is visible, before admitting actions. */
 	readyConversation?(projectId: string, sessionId: string): Promise<void>
 	/** Durable title for a Namzu conversation; an empty title restores the automatic one. */
@@ -2147,8 +2556,8 @@ export interface DesktopApi {
 	 */
 	usageReport?(projectId: string, days: number, groupBy: UsageGroupBy): Promise<UsageReport | null>
 	/**
-	 * Which of the conversation's changed files would be committed, with a suggested message; null
-	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.
+	 * The folder's changed files, the conversation's own told apart; null when this engine or folder
+	 * cannot commit.
 	 */
 	commitPreview?(sessionId: string, paths: string[]): Promise<CommitPreviewView | null>
 	/** Commits the confirmed files of one conversation. Never pushes; a refusal carries git's own words. */
@@ -2171,6 +2580,12 @@ export interface DesktopApi {
 	 * null where the engine cannot say.
 	 */
 	hooksView?(projectId?: string): Promise<HooksView | null>
+	/** Approve (`run`) or turn off one hook or tool server of a project's own files. */
+	hooksAnswer?(
+		projectId: string,
+		answer: 'run' | 'off',
+		entry: { key: string; fingerprint: string },
+	): Promise<void>
 	/** Scheduled jobs with state and last run; null where the engine cannot say. Read only. */
 	scheduleJobs?(): Promise<ScheduleJobsView | null>
 	/** One scheduled job by id. */
@@ -2189,6 +2604,37 @@ export interface DesktopApi {
 	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
 	/** Confirms the task the review described; the engine refuses when it changed since. */
 	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
+	/** What a waiting scheduled run asks; null where the engine cannot take answers. */
+	scheduleAsk?(id: string): Promise<ScheduleAskAnswer | null>
+	/** The results scheduled tasks posted to a conversation; null where the engine cannot say. */
+	scheduleResults?(sessionId: string): Promise<ScheduleResultsAnswer | null>
+	/** The person's answer to it; `token` names what they were shown. */
+	scheduleAnswer?(
+		id: string,
+		token: string,
+		answer: ScheduleAnswerKind,
+		feedback?: string,
+		/** With `approve`: the `later.token` of what was shown, to allow it in later runs too. */
+		later?: string,
+	): Promise<ScheduleActionAnswer | null>
+	/** Takes back one rule a task allows without asking; null where the engine cannot. */
+	scheduleForget?(id: string, key: string): Promise<ScheduleActionAnswer | null>
+	/** What changing a task would confirm; writes nothing. Null where the engine cannot change one. */
+	scheduleEditReview?(
+		id: string,
+		source: ScheduleEditSource,
+	): Promise<ScheduleEditReviewAnswer | null>
+	/** Saves exactly the reviewed change and confirms the task. */
+	scheduleEditSave?(
+		id: string,
+		source: ScheduleEditSource,
+		token: string,
+		at: string,
+	): Promise<ScheduleActionAnswer | null>
+	/** The person's answer to "also run tasks while Namzu is closed?"; yes installs the service. */
+	scheduleBackgroundAnswer?(run: boolean): Promise<ScheduleActionAnswer | null>
+	/** Discards a suggested or waiting change. */
+	scheduleEditDrop?(id: string, source: ScheduleEditSource): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.
@@ -2222,13 +2668,27 @@ export interface DesktopApi {
 	): Promise<McpServersView | null>
 	/** Conversations whose text matches, from every ready project, with a short excerpt each. */
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
-	/** The pull request of the project's branch through `gh`; null without one, or without `gh`. */
-	projectPr?(projectId: string): Promise<ProjectPrView | null>
+	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
+	projectPr?(projectId: string): Promise<ProjectBranchView | null>
+	/** The failing checks and review comments of the branch's pull request, read when asked. */
+	projectPrReview?(projectId: string): Promise<PrReviewView>
+	/** What a review of the target sends; a refusal is an answer with its reason. */
+	projectReview?(projectId: string, target: ReviewTargetView): Promise<ReviewReplyView>
+	/** The local branches; null where the folder is not a repository. */
+	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
+	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */
+	projectSwitchBranch?(
+		projectId: string,
+		request: BranchSwitchRequestView,
+	): Promise<BranchSwitchOutcomeView>
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,
+		/** `stop`: the person asked to stop the running reply first. */
+		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
-	providers(projectId: string, sessionId?: string): Promise<ProviderView>
+	/** `lookAgain` has the engine look at the computer's services anew before it answers. */
+	providers(projectId: string, sessionId?: string, lookAgain?: boolean): Promise<ProviderView>
 	modelMemory?(): Promise<ModelMemory>
 	setModelMemory?(
 		kind: 'favourites' | 'hidden',
@@ -2253,7 +2713,8 @@ export interface DesktopApi {
 	/** Whether a tab this window is closing holds anything unsent; `gone` when the window no longer has it. */
 	unsentOfTab?(tabId: string): Promise<'gone' | 'empty' | 'unsent'>
 	removeAttachment(ownerId: string, id: string): Promise<void>
-	moveAttachments(fromOwner: string, toSessionId: string): Promise<AttachmentView[]>
+	/** `toOwner` is a conversation, or the box of a pane that has none yet. */
+	moveAttachments(fromOwner: string, toOwner: string): Promise<AttachmentView[]>
 	send(sessionId: string, prompt: string, options?: DesktopSendOptions): Promise<void>
 	/** Text-only current-turn input when supported; otherwise uses the normal next-turn queue. */
 	sendCurrent?(
@@ -2279,7 +2740,8 @@ export interface DesktopApi {
 	 */
 	continueWithoutReply?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
 	/** Put the last message back in this conversation's composer without closing anything. */
-	reopenLastMessage?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
+	/** Puts the last message and its files back in the message box, to change and send again. */
+	reopenLastMessage?(sessionId: string, messageId: string): Promise<ReopenedMessage>
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
 	undoStatus?(sessionId: string, turnIds?: string[]): Promise<void>
 	readToolImage?(sessionId: string, toolCallId: string, index: number): Promise<string>
@@ -2300,7 +2762,19 @@ export interface DesktopApi {
 		toolCallId: string,
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
-	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	turnRestoreSupport?(
+		sessionId: string,
+	): Promise<{ redo: boolean; rewind: boolean; replace?: boolean }>
+	/**
+	 * Which of these dropped files the draft's conversation can already reach, in their order.
+	 * A file another app handed over without a path answers `other`.
+	 */
+	locateFiles?(owner: string, files: File[]): Promise<LocatedFile[]>
+	/** Attaches a copy of a file the draft names by its path. */
+	attachFileCopy?(owner: string, path: string): Promise<AttachmentView[]>
+	/** The person's own commands and skills for a project's conversation; empty where they cannot run. */
+	listCommands?(projectId: string, sessionId?: string): Promise<DesktopCommands>
+	compactConversation?(sessionId: string, instructions?: string): Promise<DesktopCompaction>
 	rewindCode?(
 		sessionId: string,
 		before: ForkPrompt,
@@ -2329,17 +2803,41 @@ export interface DesktopApi {
 	removeQueued(sessionId: string, itemId: string): Promise<void>
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
+	/** Release the parked messages: they run in order. Absent in an older shell. */
+	resumeQueued?(sessionId: string): Promise<void>
+	/**
+	 * Move the command the running reply waits on to the background, then hand that reply the named
+	 * waiting message, unless a Stop came in between. Absent in an older shell.
+	 */
+	runInBackground?(sessionId: string, itemId?: string): Promise<void>
+	/** What waits to replace a message no longer does: its edit was cancelled. Absent in an older shell. */
+	dropReplacement?(sessionId: string, messageId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
-	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
+	/** `command` is set when the name a waiting command starts with is still the person's own. */
+	updateQueued?(sessionId: string, itemId: string, prompt: string, command?: boolean): Promise<void>
 	respondPermission(
 		sessionId: string,
 		requestId: string,
 		response: PermissionResponse,
 	): Promise<void>
+	/**
+	 * "For this project" on a card: gives the project the folder main offered for that request and
+	 * answers the request with one yes. Absent in an older shell.
+	 */
+	allowPermissionFolder?(
+		sessionId: string,
+		requestId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Answer a question the agent put to the person, or decline it. Absent in an older shell. */
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
 	revokeComputerApp?(sessionId: string, app: string): Promise<ComputerAppsView>
+	/** The applications allowed for every conversation. Absent in an older shell. */
+	computerAllowedApps?(): Promise<ComputerAllowedApp[]>
+	/** Take one of them back; returns the list that is left. */
+	removeComputerAllowedApp?(app: string): Promise<ComputerAllowedApp[]>
+	/** Take one allowance back, named by its key: the next such call asks again. Absent in an older shell. */
+	removeConversationAllow?(sessionId: string, key: string): Promise<void>
 	jobs(sessionId: string): Promise<JobView[]>
 	/** Metadata for already observed ordinary work; never admission or a job-output read. */
 	backgroundWorkStatuses?(): Promise<Record<string, BackgroundWorkStatus>>
@@ -2350,8 +2848,20 @@ export interface DesktopApi {
 	 * cannot say. Absent in an older shell.
 	 */
 	contextUsage?(sessionId: string, detail?: 'summary' | 'full'): Promise<ContextReport | null>
+	/**
+	 * Keeps the size `model` of `provider` is summarised at (tokens, or `auto`) and returns the new
+	 * report; null when the conversation changed meanwhile. Rejects when the pick could not be kept.
+	 * Absent in an older shell.
+	 */
+	setAutoCompact?(
+		sessionId: string,
+		provider: string,
+		model: string,
+		value: 'auto' | number,
+	): Promise<ContextReport | null>
 	/** The last 64 KB of the job's output; `size` is what the engine holds, so a large output is read less often. */
-	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[] }>
+	/** `asleep`: the engine sleeps and nothing was read from it yet, so there is nothing to say. */
+	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[]; asleep?: true }>
 	agentSupport?(sessionId: string): Promise<boolean>
 	readAgent?(
 		sessionId: string,
@@ -2368,6 +2878,9 @@ export interface DesktopApi {
 		childSessionId: string,
 		paused: boolean,
 	): Promise<{ paused: boolean }>
+	/** When each thread of a project was last looked at, and which were resolved. */
+	threadMarks?(projectId: string): Promise<ThreadMarks>
+	markThread?(projectId: string, name: string, change: ThreadMarkChange): Promise<ThreadMarks>
 	/** Whether the engine takes a message the person writes to one of its agents. */
 	agentMessageSupport?(sessionId: string): Promise<boolean>
 	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
@@ -2389,6 +2902,8 @@ export interface DesktopApi {
 	/** Fetch an update that was only offered because automatic download is off. */
 	downloadUpdate?(): Promise<void>
 	checkForUpdate?(): Promise<void>
+	/** A check the person chose from a menu; its answer is shown in a dialog of the system's own. */
+	checkForUpdateByHand?(): Promise<void>
 	/** Restart now. A blocked install waits for the next idle moment until `cancelUpdateInstall`. */
 	installUpdate?(options?: UpdateInstallOptions): Promise<UpdateInstallResult>
 	cancelUpdateInstall?(): Promise<void>
@@ -2475,33 +2990,19 @@ export interface DesktopApi {
 		projectId: string,
 		path: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Where new conversations start: `ask`, a folder's path, or `natural` for the project's own choice. */
+	/** Marks the folder new conversations work in: its path, or `natural` for the project's own choice. */
 	setProjectStart?(
 		projectId: string,
 		value: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Whether a new conversation in the project asks which folder to work in, and the folders to offer. */
-	projectFolderChoice?(projectId: string): Promise<
-		| { ask: false }
-		| {
-				ask: true
-				options: { path: string; own?: true }[]
-				/** The project has no folder of its own, so its files area is a choice too. */
-				files: boolean
-		  }
-	>
-	/** The folder a conversation works in, out of the ones the project was given; null for the project's own. */
-	chooseConversationFolder?(
-		projectId: string,
-		sessionId: string,
-		path: string | null,
-	): Promise<void>
 	removeProjectFolder?(
 		projectId: string,
 		path: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Project settings, Advanced: whether a project is paused; pausing stops its engine. */
 	projectPaused?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	/** How many threads of a project are working or waiting to go on. */
+	projectThreadWork?(projectId: string): Promise<{ working: number }>
 	pauseProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	resumeProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	/** The folders the engine trusts: the list that decides trust. */
@@ -2510,10 +3011,36 @@ export interface DesktopApi {
 	removeTrustedFolder?(path: string): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** Starts an empty list in place of one that cannot be read; the old one is kept in backups/. */
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
-	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
-	takePendingEntries?(): Promise<{ quickEntries: string[]; voice: boolean }>
-	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
-	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
+	/**
+	 * What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out
+	 * once. `computerUse` takes only the Computer Use shortcut and leaves the rest waiting.
+	 */
+	takePendingEntries?(only?: 'computerUse'): Promise<{
+		/** A bare line, or one that brought files or names where it goes. */
+		quickEntries: (string | QuickEntryItem)[]
+		voice: boolean
+		computerUse?: true
+		/** Menu and tray rows the person chose, oldest first. */
+		commands?: MenuCommand[]
+		/** The place in Settings another window asked for while there was none to tell. */
+		settings?: { section?: SettingsSection; focusId?: string }
+		/** Quick Entry messages a window that closed still had. */
+		unsent?: HeldQuickEntry[]
+	}>
+	/** Says what this window still has of Quick Entry, so that closing it loses none of it. */
+	holdQuickEntries?(entries: HeldQuickEntry[]): Promise<void>
+	/** Whether Back and Forward have somewhere to go, for their menu rows. */
+	setHistoryState?(back: boolean, forward: boolean): Promise<void>
+	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */
+	setQuickEntryDestination?(projectId: string | null): Promise<void>
+	/**
+	 * Scheduled-run notices sent while the window was still opening; each is handed out once, and only for
+	 * a minute. With `handled`, the key of one a pane got as it happened, that one is taken off the list
+	 * and nothing is handed out.
+	 */
+	takeScheduledRunNotices?(
+		handled?: string,
+	): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>
 	/** Start a terminal in a project and open it as a tab in the given pane. */
 	openTerminal?(request: TerminalOpenRequest): Promise<TerminalOpenResult>
@@ -2556,6 +3083,8 @@ export interface AgentTranscriptPage {
 	 * framing and team notes. Absent for any other agent.
 	 */
 	threadTask?: string
+	/** What the person wrote to a closed thread to carry it on; shown under the task. */
+	threadWords?: string
 	title?: string
 	model?: string
 	status?: string
@@ -2568,6 +3097,30 @@ export interface AgentTranscriptPage {
 	stats?: { toolCalls: number; tokens: number; durationMs: number }
 	/** A saved record: nothing is attached to it, so nobody can write to it. */
 	replayed?: boolean
+	/** The Git worktrees a thread was given and what it changed in them, oldest first. */
+	copies?: AgentCopy[]
+}
+
+/** One Git worktree a thread worked in. Read only: nothing in the app merges or removes it. */
+export interface AgentCopy {
+	branch: string
+	path: string
+	folderGone?: boolean
+	branchGone?: boolean
+	files: {
+		path: string
+		change: 'added' | 'changed' | 'deleted'
+		/** Not in a commit yet, so a merge of the branch leaves it out. */
+		uncommitted?: boolean
+	}[]
+	/** Further changed files that are not listed. */
+	more?: number
+	/** Commits the branch has that it did not start with. */
+	commits?: number
+	/** Those commits are already in the project folder's branch. */
+	merged?: boolean
+	/** Git could not be read, so the list may be incomplete. */
+	unread?: boolean
 }
 
 export interface LiveAgentActivity {
@@ -2589,11 +3142,17 @@ export interface LiveAgentActivity {
 	 */
 	/** The row is a thread of the project, not another helper the conversation started. */
 	thread?: boolean
+	/** What the thread tools call it: how the card of the call that started it finds this row. */
+	threadName?: string
+	/** A thread the person's message would reach now; absent with an engine that does not say. */
+	takesMessages?: boolean
 	/** The thread asked the person something and waits; `ask` says what. */
 	needsYou?: boolean
 	ask?: string
 	/** The thread is paused by the person; it can be resumed. */
 	paused?: boolean
+	/** Its turn paused on a failure, and why. Its work is kept and it has not finished. */
+	pausedCause?: string
 	/** The thread stopped on the provider's limit and continues by itself at `resumesAt` (ms since the epoch), when that is known. */
 	waitingForLimit?: boolean
 	resumesAt?: number
@@ -2603,6 +3162,8 @@ export interface LiveAgentActivity {
 	unopened?: boolean
 	/** The folder copy or branch the thread works in, and the files it said it would change. */
 	worktree?: string
+	/** The branch of the thread's own copy, while that copy is there. */
+	branch?: string
 	paths?: string[]
 	/** Effort the thread runs with. */
 	effort?: string

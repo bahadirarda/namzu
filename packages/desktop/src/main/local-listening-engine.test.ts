@@ -36,10 +36,11 @@ class FakeWorker implements ListeningWorkerHandle {
 }
 
 const paths = { encoder: 'e', decoder: 'd', tokens: 't', voiceActivity: 'v' }
-function engine() {
+function engine(language?: string) {
 	const workers: FakeWorker[] = []
 	const instance = new WorkerListeningEngine({
 		paths,
+		language,
 		workerUrl: new URL('file:///worker.js'),
 		createWorker: (_url, data) => {
 			const worker = new FakeWorker(data)
@@ -58,6 +59,23 @@ it('starts no thread until something is asked', async () => {
 	expect(workers).toHaveLength(0)
 	await instance.dispose()
 	expect(workers).toHaveLength(0)
+})
+
+it('warms the selected recognizer without audio and reuses it for the first decode', async () => {
+	const { instance, workers, role } = engine('auto')
+	const warmed = instance.warmRecognizer()
+	const speech = role('recognizer')[0] as FakeWorker
+	expect(speech.data.language).toBe('')
+	expect(speech.requests).toEqual([{ type: 'warm-recognizer', id: 1 }])
+	const decoded = instance.transcribe(new Float32Array(10), never())
+	expect(workers).toHaveLength(1)
+	expect(speech.requests[1]).toMatchObject({ type: 'transcribe', id: 2 })
+	speech.reply({ id: 1, ok: true })
+	await warmed
+	speech.reply({ id: 2, ok: true, text: 'merhaba' })
+	expect(await decoded).toBe('merhaba')
+	await instance.dispose()
+	await expect(instance.warmRecognizer()).rejects.toThrow(/closed/)
 })
 
 it('runs voice activity and speech on separate threads with their own role and the pinned settings', async () => {
@@ -206,4 +224,18 @@ it('uses the unpacked copy of the worker inside a packaged app', () => {
 		'/opt/n/resources/app.asar.unpacked/dist/main/w.js',
 	)
 	expect(unpackedWorkerPath('/repo/dist/main/w.js')).toBe('/repo/dist/main/w.js')
+})
+
+it.each([
+	['auto', ''],
+	['de', 'de'],
+])('uses the native language setting for %s', async (language, expected) => {
+	const { instance, role } = engine(language)
+	const text = instance.transcribe(new Float32Array(100), never())
+	await tick()
+	const speech = role('recognizer')[0] as FakeWorker
+	expect(speech.data.language).toBe(expected)
+	speech.reply({ id: 1, ok: true, text: 'Hallo' })
+	await expect(text).resolves.toBe('Hallo')
+	await instance.dispose()
 })

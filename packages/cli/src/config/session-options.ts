@@ -48,6 +48,7 @@ export type ConfigSessionOptions = Pick<
 	| 'hooksSwitch'
 	| 'skillShellDisabled'
 	| 'compaction'
+	| 'autoCompactByModel'
 	| 'memory'
 	| 'limits'
 	| 'workflow'
@@ -142,6 +143,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 	toolResultScreens: 'toolResultScreens',
 	tools: 'powershellTool',
 	compaction: 'compaction',
+	autoCompactByModel: 'autoCompactByModel',
 	memory: 'memory',
 	telemetry: 'excluded: set up once by the process, not per session',
 	tui: 'excluded: terminal display settings',
@@ -161,6 +163,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 	learningObservations: 'learningObservations',
 	learningGenerator: 'excluded: the terminal app starts the generator, no session option reads it',
 	schedule: 'excluded: read by the scheduler daemon',
+	keepAwake: 'excluded: read by a scheduled run’s process, not by the session',
 	skills: 'skills',
 	composerTriggers: 'excluded: terminal composer keywords',
 	statusLine: 'excluded: terminal status line',
@@ -193,6 +196,7 @@ export function sessionOptionsFromConfig(
 		...(hooksSwitch ? { hooksSwitch } : {}),
 		...(config.disableSkillShellExecution === true ? { skillShellDisabled: true } : {}),
 		...(config.compaction ? { compaction: config.compaction } : {}),
+		...(config.autoCompactByModel ? { autoCompactByModel: config.autoCompactByModel } : {}),
 		...(config.memory ? { memory: config.memory } : {}),
 		...(Object.keys(limits).length > 0 ? { limits } : {}),
 		...(config.workflow ? { workflow: config.workflow } : {}),
@@ -453,12 +457,15 @@ export type HostCapabilityOptions = Pick<
 	| 'computerUseSwitch'
 	| 'computerUseUnattended'
 	| 'deniedComputerApps'
+	| 'readDeniedComputerApps'
 	| 'browserWindows'
 	| 'readBrowserWindows'
 	| 'readForegroundPolicy'
 	| 'readComputerUseTimings'
 	| 'readComputerSmallScreenshots'
 	| 'readComputerModel'
+	| 'readComputerFastModel'
+	| 'readComputerReasoningModel'
 	| 'readSuggestFastModel'
 	| 'readComputerUseOfferLocalDecision'
 	| 'readComputerScreenSignal'
@@ -489,15 +496,29 @@ export function computerScreenshotFormat(
  * - Image generation: a host that lives past one turn reads its switch live.
  *
  * `readConfig` is how a long-lived host re-reads its files; absent, the loaded configuration stands.
+ * `readDeniedApps` reads the Denied apps list by itself, for a host whose `readConfig` reads the
+ * files once for each setting: the list is asked for at every action and picture.
  */
 export function capabilityOptionsFromConfig(
 	config: CapabilityConfig,
 	host: HostDescriptor,
 	readConfig?: () => CapabilityConfig,
+	readDeniedApps: () => readonly string[] = () => readConfig?.().computerUse?.deniedApps ?? [],
 ): HostCapabilityOptions {
 	// A Pal drives its own computer, never this one: nothing of the person's settings reaches it.
 	if (host.isPal) return {}
 	const read = readConfig ?? (() => config)
+	// The denied list as the files hold it now: a name added applies at the next action, one taken off
+	// from the next conversation. A list that cannot be read takes no name off.
+	const denied = new Set(config.computerUse?.deniedApps ?? [])
+	const readDenied = (): readonly string[] => {
+		try {
+			for (const app of readDeniedApps()) denied.add(app)
+		} catch {
+			// The names already known stay.
+		}
+		return [...denied]
+	}
 	return {
 		enableComputerUse: true,
 		computerUseSwitch: () => computerUseEnabled(read()),
@@ -505,6 +526,8 @@ export function capabilityOptionsFromConfig(
 		readComputerScreenSignal: () => read().computerUse?.screenSignal !== false,
 		readComputerSmallScreenshots: () => read().computerUse?.smallScreenshots !== false,
 		readComputerModel: () => read().computerUse?.model,
+		readComputerFastModel: () => read().computerUse?.fastModel,
+		readComputerReasoningModel: () => read().computerUse?.reasoningModel,
 		readSuggestFastModel: () => read().computerUse?.suggestFastModel !== false,
 		readComputerUseOfferLocalDecision: () => read().computerUse?.offerLocalDecision !== false,
 		readComputerTrail: () => read().computerUse?.trail ?? 'text',
@@ -512,6 +535,7 @@ export function capabilityOptionsFromConfig(
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }
 			: {}),
+		...(readConfig ? { readDeniedComputerApps: readDenied } : {}),
 		// A host with nobody to ask never gets `allow`: it is held at `ask`, which refuses at once.
 		readForegroundPolicy: () =>
 			foregroundPolicyFor(read().computerUse?.foreground, host.canAsk && host.hasScreenOwner),

@@ -121,7 +121,16 @@ export function OutputBlock({ stream, label }: { stream: StreamText; label?: str
 	return (
 		<div className="tool-output-block">
 			{label && <p className="tool-output-label">{label}</p>}
-			<pre className="tool-output" id={id} data-expanded={open ? '' : undefined}>
+			<pre
+				className="tool-output"
+				// biome-ignore lint/a11y/useSemanticElements: a scroll box, not a form's fields.
+				role="group"
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: long output is scrolled by keyboard.
+				tabIndex={0}
+				aria-label="Tool output"
+				id={id}
+				data-expanded={open ? '' : undefined}
+			>
 				<Parts parts={shown} />
 			</pre>
 			{parts.expandable && (

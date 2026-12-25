@@ -17,6 +17,10 @@ export type ThreadGroup = 'needs-you' | 'working' | 'done'
 export interface ThreadRow {
 	/** The thread's own conversation id: what opens, stops and messages it. */
 	id: string
+	/** What the thread tools call it; absent with an engine that does not say. */
+	name?: string
+	/** The person's message would reach it; absent with an engine that does not say. */
+	takesMessages?: boolean
 	title: string
 	status: ThreadStatus
 	group: ThreadGroup
@@ -28,9 +32,13 @@ export interface ThreadRow {
 	model?: string
 	effort?: string
 	worktree?: string
+	/** The branch of its own copy, while that copy is there. */
+	branch?: string
 	paths: string[]
 	/** The provider's limit stopped it and it continues at this time (ms since the epoch). */
 	resumesAt?: number
+	/** It has not started and the engine said what it waits for (another thread, files, the chat). */
+	waiting?: boolean
 	/** True when the engine sent a pause state, so a pause or resume button makes sense. */
 	pausable: boolean
 	/** False for a thread that has no conversation to show yet: its card has nothing to open. */
@@ -74,7 +82,10 @@ function statusOf(row: LiveAgentActivity): ThreadStatus {
 /** The engine's bare status words say nothing the tag does not: only a real line about the work is a step. */
 function plainActivity(text: string | undefined): string | undefined {
 	const line = text?.trim()
-	if (!line || /^(starting|queued|working|completed|failed|cancelled|stopped|done)\.?$/i.test(line))
+	if (
+		!line ||
+		/^(starting|queued|working|thinking|completed|failed|cancelled|stopped|done)\.?$/i.test(line)
+	)
 		return undefined
 	return line
 }
@@ -99,8 +110,14 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 		if (marked && row.thread !== true) continue
 		seen.add(row.sessionId)
 		const status = statusOf(row)
+		// What a thread waits for, in the engine's words: a question, another thread, a limit, Resume.
+		const waits =
+			status === 'queued' ||
+			status === 'waiting-limit' ||
+			status === 'paused' ||
+			row.interrupted === true
 		const step =
-			status === 'needs-you' && row.ask
+			(status === 'needs-you' || waits) && row.ask
 				? row.ask
 				: row.interrupted
 					? (plainActivity(row.activity) ?? 'Stopped when Namzu closed.')
@@ -109,6 +126,8 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 						: plainActivity(row.activity)
 		rows.push({
 			id: row.sessionId,
+			...(row.threadName ? { name: row.threadName } : {}),
+			...(row.takesMessages !== undefined ? { takesMessages: row.takesMessages } : {}),
 			title: row.title?.trim() || 'Thread',
 			status,
 			group: groupOf(status),
@@ -119,8 +138,10 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			...(row.model ? { model: row.model } : {}),
 			...(row.effort ? { effort: row.effort } : {}),
 			...(row.worktree ? { worktree: row.worktree } : {}),
+			...(row.branch ? { branch: row.branch } : {}),
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
+			...(status === 'queued' && row.ask ? { waiting: true } : {}),
 			pausable: row.paused !== undefined,
 			// A saved thread with no conversation opens once it has ended: its brief and its result are read from its record.
 			openable: row.unopened !== true || row.completedAt !== undefined,
@@ -129,6 +150,55 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 		})
 	}
 	return rows
+}
+
+/** What this application remembers about one thread: when it was last looked at, and put away. */
+export interface ThreadMark {
+	seenAt?: number
+	resolvedAt?: number
+}
+
+/**
+ * A project's thread marks. They are the application's own data: a mark written into the threads
+ * file would be dropped by the terminal and by an older Namzu, which share it.
+ */
+export interface ThreadMarks {
+	/** Nothing that ended before this counts as unread: marks did not exist yet. */
+	since: number
+	threads: Readonly<Record<string, ThreadMark>>
+}
+
+export interface ThreadMarkChange {
+	/** The person looked at the thread now. */
+	seen?: boolean
+	/** The person resolved it (true) or reopened it (false). */
+	resolved?: boolean
+}
+
+const markOf = (row: ThreadRow, marks: ThreadMarks | undefined): ThreadMark | undefined =>
+	row.name === undefined ? undefined : marks?.threads[row.name]
+
+/** A thread that has ended can be put away; one that works, waits or was cut off cannot. */
+export function canResolve(row: ThreadRow): boolean {
+	return (
+		row.name !== undefined &&
+		!row.interrupted &&
+		(row.status === 'done' || row.status === 'failed' || row.status === 'stopped')
+	)
+}
+
+/** Put away by the person, with nothing new since. */
+export function threadResolved(row: ThreadRow, marks: ThreadMarks | undefined): boolean {
+	const at = markOf(row, marks)?.resolvedAt
+	return at !== undefined && canResolve(row) && (row.completedAt ?? 0) <= at
+}
+
+/** It finished, or failed, after the person last looked at it. */
+export function threadUnread(row: ThreadRow, marks: ThreadMarks | undefined): boolean {
+	if (!marks || row.name === undefined || row.interrupted || row.completedAt === undefined)
+		return false
+	if (row.status !== 'done' && row.status !== 'failed') return false
+	return row.completedAt > Math.max(markOf(row, marks)?.seenAt ?? 0, marks.since)
 }
 
 /** The rows of one group, newest start first inside it. */
@@ -184,23 +254,10 @@ export function limitWords(row: ThreadRow, locale?: string): string {
 	return `Continues ${when}`
 }
 
-/** What the sidebar adds after the project's name while threads run. */
-export function runningLabel(count: number): string | undefined {
-	return count > 0 ? `${count} running` : undefined
-}
-
 /** What the tab says when nothing was started. */
 export const NO_THREADS_TEXT = 'No threads yet. Ask for some work and it will show up here.'
 
-/** What an empty Overview says under its heading ("Welcome to <project>"). */
-export function overviewGreeting(): readonly string[] {
-	return [
-		'Give me one thing or a whole list and I’ll split it into threads, run them side by side and keep you posted. You can also give me instructions for this project or set up scheduled tasks.',
-		'Nothing starts until you ask, and nothing is merged, sent or deleted without you.',
-	]
-}
-
-/** The welcome card's words: the project's chat, for a project made in the app. A folder project has none. */
+/** The welcome card's words, at the top of a project's chat. */
 export interface ProjectWelcome {
 	/** Said first, with the project's name in it. */
 	heading: string
@@ -218,29 +275,30 @@ export function projectWelcome(
 	kind: 'folder' | 'project' | undefined,
 	name: string,
 	goal?: string,
-): ProjectWelcome | undefined {
-	if (kind !== 'project') return undefined
-	// The first line that says something: the goal reads as one line, however much the instructions hold.
+): ProjectWelcome {
+	// The first line that says something: the goal reads as one line, however long it is.
 	const oneLine = goal
 		?.split(/\r?\n/)
 		.map((line) => line.replace(/\s+/g, ' ').trim())
 		.find((line) => line.length > 0)
+	// Only a project without a folder takes files in the Context tab.
+	const added = kind === 'project' ? 'Files and instructions' : 'Instructions'
 	return {
 		heading: `Welcome to ${name}. Describe what you need, one task or a whole list.`,
 		...(oneLine ? { goal: oneLine } : {}),
 		lines: [
-			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this chat.',
-			'Files and instructions you add in the Context tab are used by every thread. More options are behind the gear.',
+			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this conversation.',
+			`${added} you add in the Context tab are used by every thread. More options are in Project settings.`,
 		],
 	}
 }
 
-/** Whether Namzu asks the engine for a first message when the project's chat opens: only for a folder. */
+/** Whether a chat of this kind of project once opened on a model's greeting. Nothing asks for one now. */
 export function overviewOpensWithTurn(kind: 'folder' | 'project' | undefined): boolean {
 	return kind !== 'project'
 }
 
-/** Starters of an empty Overview: a folderless project has no code to explore yet. */
+/** Starters of an empty project chat: a folderless project has no code to explore yet. */
 export function overviewStarters(folderless: boolean): readonly [string, string, string] {
 	return folderless
 		? ['Plan a task', 'Research a topic', 'What can you do?']
@@ -256,13 +314,13 @@ export function starterDraft(label: string): string {
 	return label.endsWith('?') ? label : `${label}. `
 }
 
-/** What a click on the Overview row says when the project's engine will not connect. */
+/** What opening a project's chat says when the project's engine will not connect. */
 export function overviewNotReadyText(): string {
 	return 'Namzu is not connected to this project. Reconnect it, then open it again.'
 }
 
 /**
- * What a click on a project's Overview row does for the project's connection: open it now, wait for the
+ * What opening a project's chat does for the project's connection: open it now, wait for the
  * connection and open it then (the project's engine is still starting), or say it cannot be opened.
  */
 export function overviewClick(status: string | undefined): 'open' | 'wait' | 'refuse' {

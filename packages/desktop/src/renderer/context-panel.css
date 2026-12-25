@@ -1,7 +1,7 @@
 /*
  * The context panel: where the conversation's window goes. Quiet and dense. The body has no frame
  * and fills the width it is given; the popover and the details column each put it where they need it.
- * Sizes follow the reference's measured panel: a 4 px bar, 24 px rows, 10 px squares, two right columns.
+ * Sizes: a 4 px bar, 24 px rows, 10 px squares, two right columns.
  */
 :root {
 	--context-c1: #3b82f6;
@@ -37,6 +37,7 @@
 	padding: 14px 16px 12px;
 }
 .context-panel {
+	container-type: inline-size;
 	box-sizing: border-box;
 	width: 100%;
 	min-width: 0;
@@ -57,7 +58,7 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	line-height: var(--leading-small);
-	cursor: pointer;
+	cursor: default;
 }
 .context-panel-header,
 .context-panel-header-static {
@@ -74,35 +75,49 @@
 }
 .context-panel-header:focus-visible,
 .context-panel-group:focus-visible,
-.context-panel-row-open:focus-visible,
+.context-panel-row-jump:focus-visible,
 .context-panel-row-server:focus-visible,
 .context-panel-more:focus-visible {
 	background-color: var(--focus-tint);
 	border-radius: var(--radius-control);
 }
-/* One line: the share used on the left, the figures on the right. */
-.context-panel-figures {
+/* The head line: the name and the sizes at the left, the share used at the right. */
+.context-panel-head {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
-	justify-content: space-between;
-	gap: 8px;
-	margin-top: 8px;
+	column-gap: 10px;
 }
-.context-panel-percent {
-	font-size: var(--text-interface);
+.context-panel-title {
+	margin: 0;
+	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	line-height: var(--leading-interface);
-}
-.context-panel[data-tone="high"] .context-panel-percent {
-	color: var(--warning);
-}
-.context-panel[data-tone="full"] .context-panel-percent {
-	color: var(--error);
+	line-height: var(--leading-small);
 }
 .context-panel-total {
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	font-variant-numeric: tabular-nums;
+}
+.context-panel-used {
+	margin-inline-start: auto;
+	white-space: nowrap;
+}
+.context-panel-percent {
+	font-size: var(--text-heading);
+	font-weight: var(--weight-strong);
+	font-variant-numeric: tabular-nums;
+	line-height: var(--leading-small);
+}
+.context-panel[data-tone="high"] .context-panel-percent {
+	color: var(--warning-foreground);
+}
+.context-panel[data-tone="full"] .context-panel-percent {
+	color: var(--error-foreground);
+}
+.context-panel-unit {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
 }
 /* A "~" says Namzu counted the total itself; the dotted line says there is a hint. */
 .context-panel-estimate {
@@ -110,9 +125,10 @@
 	text-underline-offset: 3px;
 	cursor: help;
 }
-/* Drawn only from 80% used, when it is news. */
+/* Past the window it is a warning; while a summary runs it is only news. */
 .context-panel-sentence {
-	margin: 4px 0 0;
+	display: block;
+	margin: 0 0 12px;
 	color: var(--warning);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
@@ -120,11 +136,14 @@
 .context-panel[data-tone="full"] .context-panel-sentence {
 	color: var(--error);
 }
+.context-panel .context-panel-sentence[data-kind="progress"] {
+	color: var(--muted-foreground);
+}
 .context-panel-bar {
 	display: flex;
 	gap: 1px;
 	height: 4px;
-	margin: 8px 0 11px;
+	margin: 6px 0 11px;
 	overflow: hidden;
 	border-radius: 2px;
 	background: color-mix(in srgb, var(--muted-foreground) 24%, transparent);
@@ -137,6 +156,66 @@
 /* At 4 px a hatch is noise; the reserve is a flat, quiet segment. */
 .context-panel-bar i.context-panel-reserve {
 	background: color-mix(in srgb, var(--muted-foreground) 40%, transparent);
+}
+/* "Summarise at" and its picker, on one row; the picker's words end on the panel's right edge. */
+.context-panel-setting {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	height: 24px;
+}
+.context-panel-setting-trigger {
+	flex: none;
+	/* The panel's one control, not a side note. */
+	color: var(--foreground);
+	margin-inline-end: -5px;
+	font-variant-numeric: tabular-nums;
+}
+.context-panel-help {
+	margin: 2px 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	text-wrap: balance;
+}
+/* As wide as its longest row: the "Recommended" tag never runs under the check. */
+.context-panel-choices {
+	width: max-content;
+	min-width: 208px;
+	font-variant-numeric: tabular-nums;
+}
+/* Room for the check, which sits over the row's right end. */
+.context-panel-choices .menu-item {
+	padding-inline-end: var(--menu-check-reserve);
+}
+.context-panel-choice {
+	display: flex;
+	align-items: center;
+	gap: var(--menu-icon-gap);
+	white-space: nowrap;
+}
+.context-panel-tag,
+.context-panel-passed {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-caption);
+}
+/* A size that cannot be picked is faded; why it cannot stays readable. */
+.context-panel-choices .menu-item[data-disabled] {
+	opacity: 1;
+}
+.context-panel-choices
+	.menu-item[data-disabled]
+	.context-panel-choice
+	> :not(.context-panel-passed) {
+	opacity: 0.45;
+}
+.context-panel-tag {
+	padding: 0 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
 }
 .context-panel-row {
 	display: grid;
@@ -154,29 +233,37 @@
 	font-variant-numeric: tabular-nums;
 	text-align: left;
 }
+/* The sizes of the servers line up, whatever their tool counts are. */
+.context-panel-row-server .context-panel-size:last-child {
+	min-width: 40px;
+}
 /* A group starts after one blank row, with no label: its first row carries the hover text. */
 .context-panel-row[data-group-start] {
-	margin-top: 24px;
+	margin-top: 12px;
 }
 .context-panel-row[data-kind="deferred"][data-group-start] {
-	margin-top: 30px;
+	margin-top: 8px;
 }
-/* After the reserve rows the deferred ones follow with a short gap, as in the reference. */
-.context-panel-row:is([data-kind="reserve"], [data-kind="free"])
-	+ .context-panel-row[data-kind="deferred"][data-group-start] {
-	margin-top: 6px;
-}
-.context-panel-row-open {
-	cursor: pointer;
-}
-.context-panel-row-open .context-panel-name {
-	text-decoration: underline;
-	text-decoration-color: var(--input);
+/* A row that opens a list below: its name is underlined, dotted until it is pointed at. */
+.context-panel-row-jump .context-panel-word {
+	text-decoration: underline dotted;
 	text-underline-offset: 3px;
 }
+.context-panel-row-jump:is(:hover, :focus-visible) .context-panel-word {
+	text-decoration-style: solid;
+}
+/* A server inside a list starts where the list's name does. */
 .context-panel-row-server {
-	grid-template-columns: minmax(0, 1fr) auto auto;
-	cursor: pointer;
+	grid-template-columns: 10px minmax(0, 1fr) auto auto;
+	padding-inline-start: 20px;
+}
+.context-panel-row-server svg {
+	width: 10px;
+	height: 10px;
+	color: var(--muted-foreground);
+}
+.context-panel-row-server[aria-expanded="true"] .context-panel-name {
+	color: var(--foreground);
 }
 .context-panel-square {
 	width: 10px;
@@ -222,7 +309,7 @@
 	line-height: var(--leading-caption);
 }
 .context-panel-sublist {
-	margin: 2px 0 4px 24px;
+	margin: 2px 0 4px 20px;
 	padding-left: 14px;
 	border-left: 1px solid var(--border);
 }
@@ -235,6 +322,16 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 }
+/* The name gives way; where it comes from is never cut off. */
+.context-panel-item {
+	display: flex;
+	align-items: baseline;
+	column-gap: 4px;
+	min-width: 0;
+}
+.context-panel-item .context-panel-note {
+	flex: none;
+}
 .context-panel-more {
 	padding: 0;
 	border: 0;
@@ -242,17 +339,22 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-caption);
-	cursor: pointer;
 }
-/* The folded server row: a chevron, the label, and the count at the right. */
+/* The folded lists: a chevron, the name, and the count at the right. */
+.context-panel-lists {
+	margin-top: 6px;
+}
+/* Brought into view, a list stays clear of the head line that stays on top. */
+.context-panel-list {
+	scroll-margin-block: 56px 8px;
+}
 .context-panel-group {
 	display: grid;
 	grid-template-columns: 10px minmax(0, 1fr) auto;
 	align-items: center;
-	column-gap: 14px;
+	column-gap: 10px;
 	width: 100%;
 	height: 24px;
-	margin-top: 6px;
 	padding: 0;
 	border: 0;
 	background: transparent;
@@ -260,12 +362,63 @@
 	font: inherit;
 	font-size: var(--text-small);
 	text-align: left;
-	cursor: pointer;
+}
+.context-panel-group:is(:hover, :focus-visible),
+.context-panel-group[aria-expanded="true"] .context-panel-group-name {
+	color: var(--foreground);
 }
 .context-panel-group svg {
 	width: 10px;
 	height: 10px;
 }
 .context-panel-group-count {
+	color: var(--muted-foreground);
 	font-variant-numeric: tabular-nums;
+}
+.context-panel-server .context-panel-sublist {
+	margin-inline-start: 40px;
+}
+/* The last row: what is left before the automatic summary, and the button that summarises now. */
+.context-panel-now {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 24px;
+	margin-top: 12px;
+}
+.context-panel-hint {
+	min-width: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+
+/* Where there is no room for a label beside its figures, it wraps instead of being cut. */
+@container (max-width: 308px) {
+	.context-panel-row {
+		column-gap: 8px;
+		height: auto;
+		min-height: 24px;
+		padding-block: 3px;
+	}
+	.context-panel-name {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.context-panel-subrow {
+		height: auto;
+		min-height: 22px;
+		padding-block: 3px;
+	}
+	.context-panel-item {
+		flex-wrap: wrap;
+	}
+	/* A long connector name takes two lines, not as many as it has parts. */
+	.context-panel-row-server .context-panel-name {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+	}
 }

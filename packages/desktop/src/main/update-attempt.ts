@@ -61,6 +61,7 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 		) as Partial<UpdateAttempt>
 		if (typeof parsed.from !== 'string' || typeof parsed.to !== 'string') return undefined
 		if (typeof parsed.at !== 'number') return undefined
+		const holders = parseHolders(parsed.holders)
 		return {
 			from: parsed.from,
 			to: parsed.to,
@@ -69,15 +70,21 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 			...(typeof parsed.runsEnded === 'number' && parsed.runsEnded > 0
 				? { runsEnded: Math.floor(parsed.runsEnded) }
 				: {}),
-			...(parseHolders(parsed.holders).length > 0 ? { holders: parseHolders(parsed.holders) } : {}),
+			...(holders.length > 0 ? { holders } : {}),
 		}
 	} catch {
 		return undefined
 	}
 }
 
-export function clearUpdateAttempt(dir: string): void {
-	rmSync(join(dir, updateAttemptFile), { force: true })
+/** Best effort: a record that is locked or not ours to remove must not keep the app from starting. */
+export function clearUpdateAttempt(dir: string): boolean {
+	try {
+		rmSync(join(dir, updateAttemptFile), { force: true })
+		return true
+	} catch {
+		return false
+	}
 }
 
 /** A record of a failed attempt older than this is told no more: the next check starts afresh. */
@@ -227,4 +234,52 @@ export function windowsSurvivorList(
 /** Ends one process and its children. */
 export function windowsKill(pid: number): Promise<void> {
 	return run('taskkill.exe', ['/F', '/T', '/PID', String(pid)], 8_000).then(() => undefined)
+}
+
+/**
+ * Run while a handle on the process is held, so its number cannot pass to another one: it is ended
+ * only when it still started then and runs that program. Gone, or another process by now, is done;
+ * one that cannot be told apart is refused. Every value comes through the environment, never as
+ * script text.
+ */
+export const endListedScript = [
+	"$ErrorActionPreference = 'Stop'",
+	'$id = [int]$env:NAMZU_END_PID',
+	'try { $held = [System.Diagnostics.Process]::GetProcessById($id) } catch [System.ArgumentException] { exit 0 }',
+	'$null = $held.Handle',
+	"$row = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id)",
+	'if (-not $row) { exit 0 }',
+	'if (-not $row.ExecutablePath -or -not $row.CreationDate) { exit 1 }',
+	'$ticks = $row.CreationDate.ToUniversalTime().Ticks',
+	'if ((($ticks - ($ticks % 10000)) / 10000 - 62135596800000) -ne [long]$env:NAMZU_END_STARTED) { exit 0 }',
+	'if ([System.IO.Path]::GetFullPath($row.ExecutablePath) -ine [System.IO.Path]::GetFullPath($env:NAMZU_END_IMAGE)) { exit 0 }',
+	"& ($env:SystemRoot + '\\System32\\taskkill.exe') /F /T /PID $id | Out-Null",
+	'exit $LASTEXITCODE',
+].join('; ')
+
+/** Ends one listed process and its children, only if it is still that process. */
+export function windowsEndListed(
+	pid: number,
+	listed: { started?: number; image?: string },
+): Promise<void> {
+	const { started, image } = listed
+	if (started === undefined || !image)
+		return Promise.reject(new Error('the process cannot be told apart from a later one'))
+	return new Promise((resolve, reject) => {
+		execFile(
+			'powershell.exe',
+			['-NoProfile', '-NonInteractive', '-Command', endListedScript],
+			{
+				timeout: 15_000,
+				windowsHide: true,
+				env: {
+					...process.env,
+					NAMZU_END_PID: String(pid),
+					NAMZU_END_STARTED: String(started),
+					NAMZU_END_IMAGE: image,
+				},
+			},
+			(error) => (error ? reject(error) : resolve()),
+		)
+	})
 }

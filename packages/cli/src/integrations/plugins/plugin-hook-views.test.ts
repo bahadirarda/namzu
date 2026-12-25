@@ -70,7 +70,9 @@ describe('a plugin variable in a config file', () => {
 		const home = scratch()
 		mkdirSync(join(home, '.namzu'), { recursive: true })
 		const cwd = scratch()
-		writeFileSync(join(cwd, 'namzu.config.json'), JSON.stringify({ hooks }))
+		// The person's own settings file (JSON is YAML): a hook in the folder's files would wait
+		// for their approval instead of running.
+		writeFileSync(join(home, '.namzu', 'config.yaml'), JSON.stringify({ hooks }))
 		return loadConfig({ home, cwd, env: {} })
 	}
 

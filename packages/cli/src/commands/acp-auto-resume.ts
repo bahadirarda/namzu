@@ -1,4 +1,5 @@
 import type { SessionEvent } from '@namzu/sdk'
+import { NOT_ASKED_AGAIN } from '../tui/turn-interruption.js'
 
 /**
  * A provider that cannot answer for a while (a network drop, a server error, a rate limit) pauses
@@ -29,8 +30,28 @@ export function isAutoResumable(event: SessionEvent): event is Paused {
 	if (event.type !== 'turn_paused') return false
 	if (event.handoff || event.failure?.retryable !== true || !event.providerError) return false
 	if (!RESUMABLE_KINDS.has(event.providerError.kind)) return false
+	// The service already ran a tool in the cut reply: asking again could repeat it.
+	if (event.providerError.replayRisk === 'hosted_tool') return false
 	const asked = event.providerError.retryAfterMs
 	return asked === undefined || asked <= AUTO_RESUME_MAX_ASKED_MS
+}
+
+/**
+ * A paused turn's words, for a live view and for saved history: one nothing will resume on its
+ * own because a tool ran says so.
+ */
+export function pausedWords(message: string, replayRisk: unknown): string {
+	return replayRisk === 'hosted_tool'
+		? `${message.replace(/[.\s]+$/u, '')}. ${NOT_ASKED_AGAIN}`
+		: message
+}
+
+function withRefusalToRepeat(event: SessionEvent): SessionEvent {
+	if (event.type !== 'turn_paused' || !event.failure) return event
+	const message = pausedWords(event.failure.message, event.providerError?.replayRisk)
+	return message === event.failure.message
+		? event
+		: { ...event, failure: { ...event.failure, message } }
 }
 
 /** The wait before automatic resume number `attempt` (0 for the first); the provider's own delay wins when longer. */
@@ -65,6 +86,11 @@ export interface AutoResumeOptions<R extends AutoResumeRun> {
 	 * shown as a stop; returns the unsubscribe.
 	 */
 	readonly onPersonAction?: (wake: () => void) => () => void
+	/**
+	 * The last automatic resume ended on a connection that is still not there, so the turn waits
+	 * for it. Not called for a wait the person ended.
+	 */
+	readonly onOutage?: (turnId: string) => void
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -99,13 +125,16 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 			held = event
 			return
 		}
-		onEvent(event)
+		if (!signal.aborted && isAutoResumable(event) && event.providerError?.kind === 'network')
+			options.onOutage?.(event.turnId)
+		onEvent(withRefusalToRepeat(event))
 	}
 	let result = await options.run(sink)
 	while (held && !signal.aborted) {
 		const paused: Paused = held
 		const target = await options.resumable()
-		if (!target || target.turnId !== paused.turnId) break
+		// The person may have stopped the turn while it was looked up.
+		if (signal.aborted || !target || target.turnId !== paused.turnId) break
 		const delayMs = autoResumeDelayMs(attempts, paused.providerError?.retryAfterMs)
 		onEvent({
 			type: 'provider_retry',
@@ -128,13 +157,10 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 			waiting.abort()
 		}
 		const stopWatching = options.onPersonAction?.(wake)
-		const relay = (): void => waiting.abort()
-		signal.addEventListener('abort', relay, { once: true })
 		try {
-			await sleep(delayMs, waiting.signal)
+			await sleep(delayMs, AbortSignal.any([signal, waiting.signal]))
 		} finally {
 			stopWatching?.()
-			signal.removeEventListener('abort', relay)
 		}
 		// The person acted: the automatic wait is over and the pause is shown as it was.
 		if (woke || signal.aborted) break

@@ -89,7 +89,7 @@
 	background: var(--muted-foreground);
 }
 .terminal-badge[data-activity="working"] {
-	background: var(--primary);
+	background: var(--running);
 	animation: terminal-badge-pulse 1.4s ease-in-out infinite;
 }
 .terminal-badge[data-activity="waiting"] {

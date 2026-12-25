@@ -23,11 +23,13 @@ export const SCHEDULE_HELP = [
 	'      [--kind agent|script|script+agent] --prompt <text>|--prompt-file <file>',
 	'      [--script <text>|--script-file <file> --shell bash|sh|powershell [--script-timeout 2m]]',
 	'      [--gate <command>|--gate-file <file> [--gate-shell bash|sh] [--gate-timeout 30s]]',
+	'      [--watch <tool server> --watch-resource <uri> (instead of --when)',
+	'      [--watch-min-interval 5m] [--watch-max-events 60]]',
 	'      [--child-provider <id> …]',
 	'      [--folder <dir>] [--unmatched park|deny|allow] [--execution host|sandbox]',
 	'      [--tz <zone>] [--expires <in 7d|at 2026-12-31 17:00>] [--model <provider>/<model>] [--token-budget <n>]',
 	'      [--max-iterations <n>] [--timeout 30m] [--wait-for-provider 10m] [--save-grace 30s]',
-	'      [--approval-ttl 7d] [--keep-sessions 20] [--pause-after-failures 5]',
+	'      [--approval-ttl 2h] [--keep-sessions 20] [--pause-after-failures 5]',
 	'      [--deliver-to <session>] [--add-dir <dir>] [--notify-summary] [--notify-finished true|false]',
 	'      [--paused] [--yes]',
 	'      [--allow-unattended-host]',
@@ -52,6 +54,7 @@ export const SCHEDULE_HELP = [
 	'  show <job> [--json]           One job in full, with its recent history',
 	'  history <job> [--limit 20] [--json]',
 	'  pause <job> | resume <job>    Paused occurrences are skipped, not caught up',
+	'  disallow <job> [<number>]     What approvals allowed for later runs; with a number, take it back',
 	'  remove <job> [--yes] [--force]',
 	'  run <job>                     Run once now; the schedule is untouched',
 	'  prune [--job <j>] [--older-than 30d] [--delete] [--yes]',
@@ -75,12 +78,18 @@ export const SCHEDULE_HELP = [
 	'  NAMZU_HOME were set to it; without one, the current NAMZU_HOME is used.',
 	'',
 	'--when takes "every 30m", "0 9 * * 1-5" (cron, in --tz), "at 2026-09-24 09:00",',
-	'"at 09:00" or "in 2h". Presets: read-only (read, glob, grep, ls; everything',
+	'"at 09:00" or "in 2h", or "manual" for a job that runs only when you run it.',
+	'Presets: read-only (read, glob, grep, ls; everything',
 	'else denied, including bash) and edit-in-folder (also edit and write; bash',
 	'waits for you). For pure scripts, use a JSON permission set with empty',
 	'rules and unmatched deny; read-only refuses every script command.',
 	'Neither reaches the network. Allows come only from the job; a deny in any',
 	'config file still holds.',
+	'',
+	'--watch runs the job when a resource of one of the folder’s tool servers',
+	'changes (agent jobs only). A server that asks for approval cannot be watched.',
+	'Runs are at least --watch-min-interval apart (whole minutes, default 5m); more',
+	'than --watch-max-events changes in an hour (default 60) switches the job off.',
 	'',
 	'--gate is a command that runs first: the model is called only when it exits',
 	'0 and prints something; otherwise the run is skipped and costs nothing.',
@@ -221,6 +230,8 @@ const dispatchSchedule = withTerminationHandling<CommandHandlerArgs>(
 				return onService(async (a) => (await lifecycle()).pauseCommand(ctx, a, false), true)
 			case 'resume':
 				return onService(async (a) => (await lifecycle()).pauseCommand(ctx, a, true), true)
+			case 'disallow':
+				return onService(async (a) => (await lifecycle()).disallowCommand(ctx, a), true)
 			case 'remove':
 			case 'rm':
 				return onService(async (a) => (await lifecycle()).removeCommand(ctx, a), true)

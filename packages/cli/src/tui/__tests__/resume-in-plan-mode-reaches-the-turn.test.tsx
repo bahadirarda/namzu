@@ -25,9 +25,13 @@ vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, tru
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
 vi.mock('../../user-commands/store.js', () => ({ discoverUserCommands: () => [] }))
 vi.mock('../../integrations/sessions/store.js', () => ({
-	activeConversationTurn: async () => ({ turnId: PARKED }),
+	// Nothing was said to the paused reply after its saved step, so it goes on from there.
+	readConversationRecords: async () => null,
+	activeConversationTurn: async () => ({ turnId: PARKED, paused: true }),
 	openSessions: async () => ({
 		tenantId: 'tenant',
+		// A home with no scheduled jobs: no run of one owns this conversation.
+		root: '/namzu-test-no-such-home',
 		projectId: '08c9b09c-4412-478c-878b-dc94927c760f',
 		topicId: '4bd72c65-bcc9-475c-8d7c-27d622df04e8',
 	}),
@@ -121,7 +125,9 @@ describe('/resume on a parked turn', () => {
 	it('resumes it under the operator’s plan mode, read live', async () => {
 		const harness = render(<App ctx={ctx} />)
 		mounted.push(harness)
-		await until(() => (harness.lastFrame() ?? '').includes('Type a message'), 'the composer')
+		// The composer is drawn before the session is, and a mode key pressed without a session
+		// does nothing: wait for the footer to name the session's model.
+		await until(() => (harness.lastFrame() ?? '').includes('a-model'), 'the session')
 		await tick(60)
 
 		// prompt → accept-edits → plan

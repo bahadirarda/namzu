@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { slashLine } from './composer-menu-model.js'
 import {
 	SLASH_DEFINITIONS,
 	type SlashHandlers,
@@ -27,6 +28,15 @@ describe('slashRows', () => {
 		expect(slashRowsHeldBack(handlers, true)).toBe(true)
 		expect(slashRowsHeldBack({ model: noop }, true)).toBe(false)
 		expect(slashRowsHeldBack(handlers, false)).toBe(false)
+	})
+
+	it('runs /context only in a conversation, and only on its own', () => {
+		const handlers: SlashHandlers = { context: noop }
+		const rows = slashRows(handlers, { newConversation: false })
+		expect(rows.map((row) => row.name)).toEqual(['context'])
+		expect(slashLine(rows, '/context')?.entry.name).toBe('context')
+		expect(slashLine(rows, '/context what is this')).toBeNull()
+		expect(slashRows(handlers, { newConversation: true })).toEqual([])
 	})
 
 	it('has one row per name and a tooltip for each', () => {

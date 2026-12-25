@@ -92,7 +92,14 @@ describe('where the schedule tools are registered', () => {
 		expect(HOSTS.scheduled.mountsScheduleTool).toBe(false)
 		for (const [name, host] of hosts)
 			expect(host.mountsScheduleTool && host.mountsScheduleSelfTool, name).toBe(false)
-		// Nothing but the scheduled run's fire builds the tool.
-		expect(filesMentioning(/buildScheduleSelfTool/)).toEqual(['schedule/fire/fire.ts'])
+		// Built by the scheduled run's fire, and by a terminal carrying that same run on: there it
+		// is the run's own job's tool, offered only as that continuation.
+		expect(filesMentioning(/buildScheduleSelfTool/)).toEqual([
+			'schedule/fire/fire.ts',
+			'tui/schedule/resume.ts',
+		])
+		const resume = readFileSync(join(SRC, 'tui/schedule/resume.ts'), 'utf8')
+		expect(resume).toMatch(/asScheduledRun: \{[\s\S]*?tools: buildScheduleSelfTool\(/)
+		expect(resume).toContain('jobId: park.job.id,')
 	})
 })

@@ -376,7 +376,7 @@ it('invalidates old success after another start, scopes reused call IDs to their
 	}
 })
 
-it('keeps folded replacements and compaction authoritative without resurrecting removed work', async () => {
+it('keeps folded replacements, and shows what a shortening took from the model as it happened', async () => {
 	const f = await fixture()
 	try {
 		const { turnId, userMessageId } = await begin(f.log, f.lease)
@@ -418,12 +418,16 @@ it('keeps folded replacements and compaction authoritative without resurrecting 
 			tokensAfter: 50,
 		})
 		const result = await f.history()
-		expect(withoutJournalMetadata(result.messages)).toContainEqual({
-			role: 'assistant',
-			text: 'Saved summary.',
-		})
-		expect(result.messages.at(-1)?.text).toBe('Corrected answer.')
-		expect(result.work?.tools).toEqual([])
+		// The history is the conversation as the person saw it: the summary is what the model reads
+		// in place of what was shortened, and is no message of theirs.
+		expect(withoutJournalMetadata(result.messages)).toEqual([
+			{ role: 'user', text: 'Review file.' },
+			{ role: 'assistant', text: 'Corrected answer.' },
+		])
+		// The call in the shortened range is still part of what the person saw.
+		expect(result.work?.tools).toMatchObject([
+			{ toolUseId, name: 'edit', presentation: { kind: 'diff', before: 'Old', after: 'New' } },
+		])
 		expect(result.work?.messages.every((row) => row.messageId !== 'fixture-compaction')).toBe(true)
 	} finally {
 		await f.close()

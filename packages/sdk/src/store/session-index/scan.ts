@@ -260,6 +260,7 @@ export class ScanSessionIndex extends SessionIndexBase {
 				),
 			)
 			for (const row of rows) {
+				if (options.sources !== undefined && !options.sources.includes(row.source)) continue
 				const found = match(row.text)
 				if (found === undefined) continue
 				hits.push(evidenceView(row, found))

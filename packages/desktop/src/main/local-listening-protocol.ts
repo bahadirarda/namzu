@@ -2,11 +2,13 @@
  * Messages between the main process and the two inference workers. Kept free of runtime
  * values so the worker file can import it as types only.
  */
+import type { LocalListeningModelPaths } from './local-listening-install.js'
+
 export type ListeningWorkerRole = 'voiceActivity' | 'recognizer'
 
 export interface ListeningWorkerData {
 	role: ListeningWorkerRole
-	paths: { encoder: string; decoder: string; tokens: string; voiceActivity: string }
+	paths: LocalListeningModelPaths
 	threads: number
 	language: string
 }
@@ -24,6 +26,7 @@ export type ListeningWorkerRequest =
 	| { id: number; type: 'vad-feed'; stream: number; samples: Float32Array }
 	| { id: number; type: 'vad-flush'; stream: number }
 	| { id: number; type: 'vad-close'; stream: number }
+	| { id: number; type: 'warm-recognizer' }
 	| { id: number; type: 'transcribe'; samples: Float32Array }
 
 export type ListeningWorkerResponse =

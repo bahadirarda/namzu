@@ -100,6 +100,28 @@ export interface CheckpointTurn {
 	readonly skipped?: readonly { readonly path: string; readonly reason: SkipReason }[]
 }
 
+export interface LatestTurnFile {
+	/** Relative to the project folder. */
+	readonly rel: string
+	/** Null for a file that did not exist. */
+	readonly before: BlobRef | null
+	readonly after: BlobRef | null
+	/** The tool call has not settled, so `after` says nothing yet. */
+	readonly pending: boolean
+	read(sha256: string): Promise<Buffer>
+}
+
+/** The latest turn that left a trace in the history, for showing what it changed. */
+export interface LatestTurn {
+	readonly label: string
+	readonly status: TurnStatus
+	/** Retention removed the saved bodies. */
+	readonly expired: boolean
+	readonly files: readonly LatestTurnFile[]
+	readonly skipped: readonly { readonly path: string; readonly reason: SkipReason }[]
+	readonly uncoveredShell: boolean
+}
+
 export interface SkippedPath {
 	readonly path: string
 	readonly reason: SkipReason
@@ -794,6 +816,38 @@ export class FileCheckpointStore {
 					...(skipped ? { skipped } : {}),
 				},
 			]
+		})
+	}
+
+	/**
+	 * The files one turn changed, with their saved bodies: the turn named, or the latest recorded
+	 * one. A named turn that recorded nothing gives nothing. Never reads the disk.
+	 */
+	latestTurn(turnId?: string): Promise<LatestTurn | undefined> {
+		const root = this.currentRoot()
+		return this.locked(root, async () => {
+			const history = await this.load(root)
+			const rec =
+				turnId === undefined ? history.recs.at(-1) : history.recs.find((r) => r.m.turnId === turnId)
+			if (!rec) return undefined
+			const { m } = rec
+			const from = rec.root ?? history.root
+			return {
+				label: m.label,
+				status: m.status,
+				expired: m.pruned === true,
+				files: m.pruned
+					? []
+					: changedEntries(m).map((entry) => ({
+							rel: entry.rel,
+							before: entry.before,
+							after: entry.after,
+							pending: entry.state === 'pending',
+							read: (sha256: string) => readBlob(from, sha256),
+						})),
+				skipped: m.skipped,
+				uncoveredShell: m.uncoveredShell,
+			}
 		})
 	}
 

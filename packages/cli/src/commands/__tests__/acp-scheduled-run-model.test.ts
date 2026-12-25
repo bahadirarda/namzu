@@ -92,6 +92,20 @@ it('opens a scheduled run on the model it ran on, not on the saved default', asy
 	}
 })
 
+it('reports nothing replaced for a run that goes on with its own model', async () => {
+	// The saved default is gone; the run's own service is there.
+	const { runtime } = build(['codex'])
+	try {
+		const status = (await runtime.providerStatus(sessionId)) as {
+			selected: { id: string; replaced?: unknown }
+		}
+		expect(status.selected.id).toBe('codex')
+		expect(status.selected.replaced).toBeUndefined()
+	} finally {
+		await runtime.close?.()
+	}
+})
+
 it('never sends a follow-up to another service when the run service is signed out', async () => {
 	const { runtime, createSession } = build(['anthropic'])
 	try {

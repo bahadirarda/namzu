@@ -1,0 +1,22 @@
+/*
+ * A window behind another one recedes, so it is plain where typing goes: green fills and marks turn
+ * grey and the names and titles dim. Waiting, warning, error and running colours stay. The preload sets
+ * the one attribute from the window's own focus and blur.
+ */
+:root[data-window-inactive] {
+	--primary: color-mix(in srgb, var(--foreground) 65%, var(--background));
+	--primary-foreground: var(--background);
+	--message-action: var(--primary);
+	--message-action-foreground: var(--background);
+	--message-action-hover: var(--primary);
+	--sidebar-foreground: color-mix(in srgb, var(--foreground) 66%, var(--sidebar));
+}
+:root[data-window-inactive]
+	:is(
+		.conversation-bar-title-text,
+		.conversation-tab-label,
+		.sidebar-wordmark,
+		.window-titlebar-button
+	) {
+	color: var(--muted-foreground);
+}

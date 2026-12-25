@@ -14,9 +14,11 @@ import {
 	type SessionRecord,
 	analyzeContextUsage,
 	lookupContextWindow,
+	stripModelWindowSuffix,
 } from '@namzu/sdk'
 
 import { createContextTracker } from '../../commands/desktop-context.js'
+import { autoCompactModelKey } from '../compaction/auto-compact-choice.js'
 
 export interface StoredContext {
 	/** The conversation's size in tokens. */
@@ -29,6 +31,8 @@ export interface StoredContext {
 	readonly fromRecord: boolean
 	/** A shortening rewrote the history after the last count from the AI service. */
 	readonly sizeOutOfDate?: boolean
+	/** See `ContextFigures.providerCompactTokens`. */
+	readonly providerCompactTokens?: number
 }
 
 /** The figure a history read carries so the context ring can be drawn before any reply. */
@@ -51,6 +55,45 @@ export function lastStoredModel(records: readonly SessionRecord[]): string | und
 	return undefined
 }
 
+/** The key the last turn's own usage records name for `model`, if the engine wrote one. */
+function loggedModelKey(
+	records: readonly SessionRecord[],
+	model: string | undefined,
+): string | undefined {
+	const suffix = model ? `/${stripModelWindowSuffix(model)}` : undefined
+	for (let index = records.length - 1; suffix && index >= 0; index--) {
+		const record = records[index]
+		if (record?.type === 'turn_started') return undefined
+		if (record?.type !== 'token_usage_updated') continue
+		const { settingsKey } = record as { settingsKey?: unknown }
+		if (typeof settingsKey === 'string' && settingsKey.endsWith(suffix)) return settingsKey
+	}
+	return undefined
+}
+
+/**
+ * `provider/model` of the last turn: as its usage records name it, else, for a log written before
+ * they did, from the reply that names its provider; undefined where no reply of that model is in
+ * the history.
+ */
+export function lastStoredModelKey(
+	records: readonly SessionRecord[],
+	messages: readonly Message[],
+): string | undefined {
+	const model = lastStoredModel(records)
+	const logged = loggedModelKey(records, model)
+	if (logged) return logged
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]
+		if (message?.role !== 'assistant' || message.source?.type !== 'model') continue
+		const { providerId, model: answered } = message.source
+		if (model && stripModelWindowSuffix(model) !== stripModelWindowSuffix(answered))
+			return undefined
+		return autoCompactModelKey(providerId, answered)
+	}
+	return undefined
+}
+
 /**
  * The last context figures the log holds. With none, an estimate from the
  * stored messages, but only where the model's window is known; otherwise
@@ -62,7 +105,14 @@ export function storedContext(
 ): StoredContext | null {
 	const tracker = createContextTracker()
 	const key = 'stored'
-	for (const record of records) tracker.observe(key, record as unknown as SessionEvent)
+	for (const record of records) {
+		tracker.observe(key, record as unknown as SessionEvent)
+		// A summary made between replies, by hand or while idle, reports no usage of its own: the
+		// size is the last count less what it shed.
+		if (record.type !== 'compaction' || record.turnId !== undefined) continue
+		if (record.strategy !== 'fork')
+			tracker.shed(key, record.tokensBefore - record.tokensAfter, record.tokensAfter)
+	}
 	const figures = tracker.figures(key)
 	if (figures?.windowTokens && figures.windowTokens > 0 && figures.tokens !== undefined) {
 		return {
@@ -72,6 +122,9 @@ export function storedContext(
 			...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
 			fromRecord: true,
 			...(figures.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
+			...(figures.providerCompactTokens !== undefined
+				? { providerCompactTokens: figures.providerCompactTokens }
+				: {}),
 		}
 	}
 	if (messages.length === 0) return null

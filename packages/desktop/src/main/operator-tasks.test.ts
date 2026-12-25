@@ -183,6 +183,41 @@ it('does not let a delayed cold snapshot resurrect a deleted task and performs a
 		snapshot.resolve({ tasks: [] })
 	}
 })
+it('loads a conversation whose reply starts while its tasks are being read, as the window asks', async () => {
+	const { owner, client, wait } = harness()
+	const project = await owner.openProject(process.cwd())
+	const entered = deferred<void>()
+	const snapshot = deferred<unknown>()
+	const request = runtimeRequest
+	let reads = 0
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/tasks/list' && ++reads === 1) {
+			entered.resolve()
+			return snapshot.promise
+		}
+		return request.call(this, method, params, timeout)
+	})
+	try {
+		await owner.openConversation(project.id, 'cold-session')
+		const readiness = owner.rereadCurrent('cold-session', () =>
+			owner.readyConversation(project.id, 'cold-session'),
+		)
+		await entered.promise
+		const stopped = wait(settled)
+		await owner.send('cold-session', 'Finish')
+		await client().request('test/task', { sessionId: 'cold-session', task: row('first', 'failed') })
+		snapshot.resolve({ tasks: [] })
+		await expect(readiness).resolves.toBeUndefined()
+		await stopped
+	} finally {
+		snapshot.resolve({ tasks: [] })
+	}
+})
 it('discards a pending snapshot when the exact owned connection closes', async () => {
 	const { owner, client, wait } = harness()
 	const project = await owner.openProject(process.cwd())

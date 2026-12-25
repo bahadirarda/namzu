@@ -181,10 +181,12 @@ flow("A new project has no folder yet, says so, and keeps its name across a rest
 	// Nothing is made in Documents and nothing announces a path: the project has no folder.
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false);
 	await expect(w.page.getByText(/Created “Copenhagen Trip” in /)).toHaveCount(0);
-	// A project made in the app opens on its own chat; the folder note is in the Context tab (there is no
-	// project home strip any more), and it says the project has no folder yet.
+	// A project made in the app opens on its own chat. A project's folders are listed in Project settings alone:
+	// the Context tab carries no folder list and no "No folder yet" card, and there is no project home strip.
 	await w.page.getByRole("tab", { name: "Context" }).click({ timeout: T });
-	await expect(w.page.locator("[data-context-no-folder]")).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("tab", { name: "Context" })).toHaveAttribute("aria-selected", "true");
+	await expect(w.page.locator("[data-context-no-folder]")).toHaveCount(0);
+	await expect(w.page.getByText("No folder yet")).toHaveCount(0);
 	await expect(w.page.locator("[data-project-folder-strip]")).toHaveCount(0);
 	// A project with no folder has no code to explore or review: the starters fit it.
 	const starters = w.page.getByLabel("Ideas to get started");
@@ -214,7 +216,7 @@ flow("A new project has no folder yet, says so, and keeps its name across a rest
 });
 
 flow(
-	"a conversation without a project gets starters that fit it and the sidebar keeps Add new project",
+	"a conversation without a project gets starters that fit it, and a project is added from the box or the sidebar plus",
 	{ rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }] },
 	async (w) => {
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
@@ -224,22 +226,24 @@ flow(
 		await expect(starters).not.toContainText("Explore this project");
 		await expect(starters).not.toContainText("Review a change");
 		await shot(w, "chat-starters");
+		// An empty conversation's own chooser offers both ways to add a project.
+		await w.page.getByRole("button", { name: "Add new project", exact: true }).click();
+		await expect(w.page.getByRole("menuitem", { name: "New project" })).toBeVisible();
+		await expect(w.page.getByRole("menuitem", { name: "Use an existing folder" })).toBeVisible();
+		await w.page.keyboard.press("Escape");
 		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await box.fill("hello there");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
-		await expect(
-			w.page.locator("[data-app-sidebar]").getByRole("button", {
-				name: "Add new project",
-			}).first(),
-		).toBeVisible();
-		// With no project yet the section is a row that offers the same two choices, not a bare header.
-		const row = w.page.locator("[data-sidebar-add-project-row]");
-		await expect(row).toBeVisible();
-		await expect(row).toContainText("Add new project");
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
+		// The chooser goes with the empty conversation. With no project the sidebar says where to add one, and
+		// offers it once: the plus beside the heading, which opens the New project screen.
+		const sidebar = w.page.locator("[data-app-sidebar]");
+		await expect(w.page.getByRole("button", { name: "Add new project" })).toHaveCount(0);
+		await expect(w.page.locator("[data-sidebar-add-project-row]")).toHaveCount(0);
+		await expect(sidebar.getByText("Use + to add a project.", { exact: true })).toBeVisible();
 		await shot(w, "chat-sidebar");
-		await row.click();
-		await expect(w.page.getByRole("menuitem", { name: "New project" })).toBeVisible();
+		await sidebar.getByRole("button", { name: "New project", exact: true }).click();
+		await expect(w.page.getByRole("heading", { name: "New project" })).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("Escape");
 	},
 );
@@ -254,9 +258,13 @@ flow(
 		// An ordinary folder is asked about at once, with nothing found to list.
 		await addMenu(w, "Use an existing folder");
 		await trustPicked(w);
-		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({
-			timeout: T,
-		});
+		// A project still connecting is not removed: the dialog says to wait. The box takes words before the engine
+		// is up, so the project's own state is waited for.
+		await expect
+			.poll(() => w.page.evaluate(async () => (await window.namzu.projects()).find((project) => !project.isChat)?.status), {
+				timeout: T,
+			})
+			.toBe("ready");
 		const group = w.page.locator("[data-project-group]").first();
 		// Hover the project's own row: the group also holds the Overview row, which is not where the menu shows.
 		await group.locator(".project-row").hover();
@@ -273,12 +281,11 @@ flow(
 		// The notice never sits on the page's own primary action.
 		const covered = await w.page.evaluate(() => {
 			const toast = document.querySelector(".toast-root")?.getBoundingClientRect();
-			const buttons = [...document.querySelectorAll("button")].filter(
-				(button) =>
-					button.getAttribute("aria-label") === "Add new project" ||
-					button.textContent?.trim() === "Add new project",
+			const buttons = [...document.querySelectorAll("button")].filter((button) =>
+				["New project", "Add new project"].includes(button.getAttribute("aria-label")),
 			);
 			if (!toast) return ["no toast"];
+			if (buttons.length === 0) return ["no way to add a project is on screen"];
 			return buttons
 				.map((button) => button.getBoundingClientRect())
 				.filter((box) => box.width > 0)
@@ -291,7 +298,7 @@ flow(
 				)
 				.map((box) => `${box.left},${box.top}`);
 		});
-		assert.deepEqual(covered, [], "the removal notice covers no Add new project button");
+		assert.deepEqual(covered, [], "the removal notice covers no button that adds a project");
 		await add.click();
 		await trustPicked(w);
 		await expect(w.page.locator("[data-project-group]")).toHaveCount(1, { timeout: T });
@@ -309,10 +316,13 @@ for (const scheme of ["dark", "light"]) {
 		async (w) => {
 			await setAppearance(w, scheme);
 			await openProject(w);
+			// A conversation beside the project's own, whose tab carries the conversation's name.
+			await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 			await box.fill("hello there");
 			await w.page.getByRole("button", { name: "Send message" }).click();
-			await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+			await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 			// Wait until the app has written what a restart needs.
 			await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
 			await w.app.close();
@@ -344,7 +354,7 @@ for (const scheme of ["dark", "light"]) {
 				.click()
 				.catch(() => undefined);
 			await expect(w.page.locator("[data-project-missing]")).toHaveCount(0, { timeout: T });
-			await expect(w.page.getByText("hello there").first()).toBeVisible({ timeout: T });
+			await expect(w.page.getByText("hello there", { exact: true }).first()).toBeVisible({ timeout: T });
 		},
 	);
 }

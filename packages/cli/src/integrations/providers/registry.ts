@@ -183,7 +183,7 @@ const BUILTIN_PROVIDERS: Readonly<Record<BuiltinProviderId, ProviderRegistryEntr
 			defaultModel: 'gpt-5.6-sol',
 			requiresApiKey: true,
 			acceptsTypedCredential: false,
-			subscriptionLogin: 'device',
+			subscriptionLogin: 'browser',
 			constructible: true,
 			driverPackage: '@namzu/openai',
 		},

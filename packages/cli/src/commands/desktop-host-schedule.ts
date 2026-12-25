@@ -15,16 +15,30 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describeSchedule, hostTimeZone } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
+import { allowedRules } from '../schedule/allow-later.js'
+import { type DigestReader, settingsChanges, stopOf } from '../schedule/blocked.js'
+import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
+import { storedRunFolder } from '../schedule/fire/result.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
-import { foldHistory, readHistoryTail } from '../schedule/store/history.js'
+import { computeProjectDigest } from '../schedule/store/digest.js'
+import { foldHistory, readHistory, readHistoryTail } from '../schedule/store/history.js'
 import { confirmationHolds, listJobs, readJob } from '../schedule/store/jobs.js'
 import { MAX_NOTE_BYTES, readNotes } from '../schedule/store/notes.js'
 import { readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals } from '../schedule/store/proposals.js'
-import { emptyState, nextFireOf, readState } from '../schedule/store/state.js'
+import {
+	emptyState,
+	nextFireOf,
+	pastEndDate,
+	readState,
+	startableByHand,
+} from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
+import { withoutCommands } from './desktop-host-schedule-words.js'
+
+export { type DigestReader, settingsChanges }
 
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
 export const SCHEDULE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -61,6 +75,10 @@ export interface ScheduleLastRunAnswer {
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
+	/** Which another try it was; absent for a first try. */
+	retry?: number
+	/** A retry that failed the same way as before: nothing new to tell. */
+	repeat?: true
 }
 
 export interface ScheduleJobSummaryAnswer {
@@ -74,9 +92,39 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** Set when the task cannot do its work until something is put right. */
+	blocked?: ScheduleBlockedAnswer
+	/** A task waiting for its first confirmation that was made with the app's form. */
+	form?: true
+	/** What the task itself asks to be told about. */
+	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
-	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	activeRun?: {
+		status: 'running' | 'awaiting-approval'
+		sessionId?: string
+		handoff?: string
+		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
+		since?: string
+		/** The wait was already answered; the run carries on once it can. */
+		answered?: true
+	}
+	/** This task is switched off or finished and Run now still starts it. */
+	runsByHand?: true
+	/** It has no schedule: it runs only when someone runs it. */
+	manual?: true
+	/** When a run that failed before it did anything is tried again. */
+	retryAt?: string
+}
+
+/** What keeps a task that is switched on from doing its work. */
+export interface ScheduleBlockedAnswer {
+	/** The folder's Namzu settings changed, its watch is on hold, or its check cannot start. */
+	kind: 'settings' | 'watch' | 'gate'
+	/** What changed, or why, in one line. */
+	detail?: string
+	/** A watch whose server changed: reviewing and confirming the task in the app puts it right. */
+	confirm?: true
 }
 
 export interface ScheduleProblemAnswer {
@@ -96,6 +144,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
+	/** By the app's form, asked for in a conversation, or typed in a terminal. */
+	made?: 'form' | 'conversation' | 'terminal'
 	prompt: string
 	promptTruncated?: true
 	script?: {
@@ -120,12 +170,46 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	confirmedAt?: string
 	counters: { runs: number; failures: number; failureStreak: number }
 	pausedAt?: string
+	/** What approvals allowed for later runs, each with the key that takes it back. Absent when none. */
+	allowed?: { key: string; words: string }[]
+	/**
+	 * The schedule as `schedule edit --when` reads it back, for the edit form; absent for a watch,
+	 * which is not a time.
+	 */
+	when?: string
+	/** The task's end date, when it has one. */
+	expiresAt?: string
 	/** Notes a person left for the next run, oldest first, text bounded. Absent when there are none. */
 	notes?: ScheduleNoteAnswer[]
-	/** An edit staged while a run was in progress, waiting for its confirmation. Absent when none. */
-	pendingEdit?: { stagedAt: string; baseRevision: number; words: number }
+	/**
+	 * An edit staged while a run was in progress, waiting for its confirmation. `stale`: the task
+	 * was changed since, so it no longer applies. Absent when none.
+	 */
+	pendingEdit?: { stagedAt: string; baseRevision: number; words: number; stale?: true }
 	/** Changes the job's own runs suggested and nobody has answered; nothing has changed. Absent when none. */
 	proposals?: ScheduleProposalAnswer[]
+}
+
+/** One run's result as it was posted to the conversation its task was made in. */
+export interface ScheduleResultAnswer {
+	jobId: string
+	jobName: string
+	runId: string
+	status: string
+	at: string
+	/** The run's own conversation, when it had one. */
+	sessionId?: string
+	/** The folder that conversation is kept with; absent once the task is gone. */
+	folder?: string
+	summary?: string
+	reason?: string
+}
+
+export interface ScheduleResultsAnswer {
+	v: 1
+	results: ScheduleResultAnswer[]
+	/** Why posted results cannot be shown, in plain words. */
+	problem?: string
 }
 
 export interface ScheduleProposalAnswer {
@@ -160,6 +244,8 @@ export type ScheduleHistoryEntryAnswer =
 			startedAt: string
 			endedAt?: string
 			sessionId?: string
+			/** The folder the run worked in, when the record says: the task may have moved since. */
+			folder?: string
 			reason?: string
 			summary?: string
 			totalTokens?: number
@@ -167,6 +253,9 @@ export type ScheduleHistoryEntryAnswer =
 			failedCalls?: number
 			skipKind?: string
 			handedBack?: string
+			/** Which another try a run is, and when the next one was set after it failed. */
+			retry?: number
+			retryAt?: string
 	  }
 	| { kind: 'skip'; at: string; count: number; reason: string }
 	| { kind: 'missed'; at: string; count: number; reason: string }
@@ -195,6 +284,8 @@ export interface ScheduleServiceAnswer {
 	reason?: string
 	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
 	waiting?: boolean
+	/** True when something runs tasks although no service is running: the app's own scheduler. */
+	scheduling?: true
 }
 
 export interface ScheduleHostDeps {
@@ -236,9 +327,18 @@ function tzOf(job: ScheduleJob): string {
 	return job.schedule.kind === 'cron' ? job.schedule.tz : hostTimeZone()
 }
 
+/**
+ * `held` is a task that was confirmed once and no longer matches that confirmation: the scheduler
+ * sets such a task back to waiting, which would otherwise read as one nobody ever confirmed. A task
+ * switched off before anybody confirmed it still waits for that, and is shown as doing so, since
+ * confirming is its only way on.
+ */
 function stateCode(job: ScheduleJob): ScheduleStateCode {
-	if (job.state === 'active' && !confirmationHolds(job)) return 'held'
-	return job.state
+	if (job.state === 'completed' || job.state === 'expired') return job.state
+	if (job.confirmation)
+		return job.state === 'pending-confirmation' || !confirmationHolds(job) ? 'held' : job.state
+	if (job.state === 'active') return 'held'
+	return 'pending-confirmation'
 }
 
 function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
@@ -251,15 +351,41 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 		...(run.sessionId ? { sessionId: run.sessionId } : {}),
 		...(run.refusedCalls ? { refusedCalls: run.refusedCalls } : {}),
 		...(run.failedCalls ? { failedCalls: run.failedCalls } : {}),
-		...(run.reason ? { reason: line(run.reason, 500) } : {}),
+		...(run.reason ? { reason: line(withoutCommands(run.reason), 500) } : {}),
+		...(run.retry ? { retry: run.retry } : {}),
+		...(run.repeat ? { repeat: true as const } : {}),
 	}
 }
 
-function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): ScheduleJobSummaryAnswer {
+/** What stops every run of a task that looks switched on, or undefined. */
+export function blockedOf(
+	job: ScheduleJob,
+	state: ScheduleJobState,
+	digest: DigestReader,
+): ScheduleBlockedAnswer | undefined {
+	const stop = stopOf(job, state, digest)
+	if (!stop) return undefined
+	return {
+		kind: stop.kind,
+		...(stop.detail ? { detail: line(withoutCommands(stop.detail), 300) } : {}),
+		// A settings change is always confirmed; the screen knows that from its kind.
+		...(stop.confirm && stop.kind !== 'settings' ? { confirm: true as const } : {}),
+	}
+}
+
+function summaryOf(
+	job: ScheduleJob,
+	state: ScheduleJobState,
+	now: Date,
+	paths: SchedulePaths,
+	digest: DigestReader,
+): ScheduleJobSummaryAnswer {
 	const tz = tzOf(job)
 	const next = nextFireOf(job, state, now)
 	const last = lastRunOf(state)
 	const active = state.activeRun
+	const blocked = blockedOf(job, state, digest)
+	const form = job.state === 'pending-confirmation' && madeWith(paths, job).made === 'form'
 	return {
 		id: job.id,
 		name: line(job.name, 64),
@@ -272,7 +398,22 @@ function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): Schedu
 			: { folder: line(job.folder.canonical, 1_024) }),
 		...(job.runKind && job.runKind !== 'agent' ? { kind: job.runKind } : {}),
 		...(job.gate ? { gated: true as const } : {}),
+		...(blocked ? { blocked } : {}),
+		...(form ? { form: true as const } : {}),
+		...(job.state !== 'active' &&
+		startableByHand(job) &&
+		confirmationHolds(job) &&
+		!pastEndDate(job, now)
+			? { runsByHand: true as const }
+			: {}),
+		...(job.schedule.kind === 'manual' ? { manual: true as const } : {}),
+		notify: {
+			finished: job.notify.finished,
+			failed: job.notify.failed,
+			awaitingApproval: job.notify.awaitingApproval,
+		},
 		...(next ? { nextFireAt: next } : {}),
+		...(job.state === 'active' && state.retry ? { retryAt: state.retry.notBefore } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(active
 			? {
@@ -281,6 +422,12 @@ function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): Schedu
 						...(active.sessionId ? { sessionId: active.sessionId } : {}),
 						...(active.status === 'awaiting-approval' && active.handoff
 							? { handoff: line(active.handoff.reason, 300) }
+							: {}),
+						...(active.status === 'awaiting-approval' && active.parkedAt
+							? { since: active.parkedAt }
+							: {}),
+						...(active.status === 'awaiting-approval' && active.answer
+							? { answered: true as const }
 							: {}),
 					},
 				}
@@ -307,14 +454,70 @@ function clipped(text: string, max: number): { text: string; truncated: boolean 
 		: { text: chars.join(''), truncated: false }
 }
 
+/**
+ * How the task was made, where the history still says. The form and a conversation both leave
+ * `tool` in the job; only the form's `created` record is written by the app.
+ */
+function madeWith(
+	paths: SchedulePaths,
+	job: ScheduleJob,
+): { made?: 'form' | 'conversation' | 'terminal' } {
+	if (job.createdBy.surface !== 'tool') return { made: 'terminal' }
+	const created = readHistory(paths, job.id).find(
+		(record) => record.kind === 'job' && record.action === 'created',
+	)
+	if (created?.kind !== 'job') return {}
+	return { made: created.by === 'desktop' ? 'form' : 'conversation' }
+}
+
+/** A spec in the words the schedule parser reads again, so an unchanged form changes nothing. */
+function whenOf(job: ScheduleJob): string | undefined {
+	const spec = job.schedule
+	switch (spec.kind) {
+		case 'cron':
+			return spec.expr
+		case 'manual':
+			return 'manual'
+		case 'every': {
+			const units: [number, string][] = [
+				[86_400_000, 'd'],
+				[3_600_000, 'h'],
+				[60_000, 'm'],
+				[1_000, 's'],
+			]
+			const [size, unit] = units.find(([ms]) => spec.everyMs % ms === 0) ?? [1_000, 's']
+			return `every ${Math.round(spec.everyMs / size)}${unit}`
+		}
+		case 'at': {
+			const parts = new Intl.DateTimeFormat('en-CA', {
+				timeZone: spec.tz ?? hostTimeZone(),
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit',
+				hour: '2-digit',
+				minute: '2-digit',
+				hourCycle: 'h23',
+			}).formatToParts(new Date(spec.at))
+			const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+			return `at ${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`
+		}
+		case 'watch':
+			return undefined
+	}
+}
+
 function detailOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
 	now: Date,
 	paths: SchedulePaths,
+	digest: DigestReader,
 ): ScheduleJobDetailAnswer {
 	const notes = readNotes(paths, job.id)
 	const staged = readPendingEdit(paths, job.id)
+	const allowed = allowedRules(job)
+		.slice(0, 100)
+		.map((entry) => ({ key: entry.key, words: line(entry.words, LINE_MAX + 40) }))
 	const proposals = readProposals(paths, job.id).filter((p) => isOpen(p, job.revision))
 	const prompt = clipped(job.prompt, PROMPT_MAX)
 	const script = job.script ? clipped(job.script.body, SCRIPT_MAX) : undefined
@@ -322,10 +525,11 @@ function detailOf(
 		? Object.keys(job.permissions.browser.sites).sort()
 		: undefined
 	return {
-		...summaryOf(job, state, now),
+		...summaryOf(job, state, now, paths, digest),
 		createdAt: job.createdAt,
 		updatedAt: job.updatedAt,
 		createdBy: job.createdBy.surface,
+		...madeWith(paths, job),
 		prompt: prompt.text,
 		...(prompt.truncated ? { promptTruncated: true as const } : {}),
 		...(job.script && script
@@ -375,6 +579,9 @@ function detailOf(
 		},
 		pauseAfterFailures: job.failurePolicy.pauseAfterFailures,
 		...(job.confirmation ? { confirmedAt: job.confirmation.at } : {}),
+		...(allowed.length > 0 ? { allowed } : {}),
+		...(whenOf(job) !== undefined ? { when: whenOf(job) } : {}),
+		...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
 		counters: {
 			runs: state.counters.runs,
 			failures: state.counters.failures,
@@ -411,15 +618,22 @@ function detailOf(
 						stagedAt: staged.at,
 						baseRevision: staged.baseRevision,
 						words: staged.argv.length,
+						...(staged.baseRevision !== job.revision ? { stale: true as const } : {}),
 					},
 				}
 			: {}),
 	}
 }
 
-function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
+function entryOf(
+	record: ScheduleHistoryRecord,
+	paths: SchedulePaths,
+	jobId: string,
+): ScheduleHistoryEntryAnswer {
 	switch (record.kind) {
-		case 'run':
+		case 'run': {
+			// The task may have moved since: an older line's folder is read from its stored result.
+			const folder = record.folder ?? storedRunFolder(paths, jobId, record.runId)
 			return {
 				kind: 'run',
 				at: record.at,
@@ -429,7 +643,8 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				startedAt: record.startedAt,
 				...(record.endedAt ? { endedAt: record.endedAt } : {}),
 				...(record.sessionId ? { sessionId: record.sessionId } : {}),
-				...(record.reason ? { reason: line(record.reason, 500) } : {}),
+				...(folder ? { folder: line(folder, 1_024) } : {}),
+				...(record.reason ? { reason: line(withoutCommands(record.reason), 500) } : {}),
 				...(record.summary ? { summary: line(record.summary, 500) } : {}),
 				...(record.usage?.totalTokens !== undefined
 					? { totalTokens: record.usage.totalTokens }
@@ -438,7 +653,10 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				...(record.failedCalls ? { failedCalls: record.failedCalls.count } : {}),
 				...(record.skipKind ? { skipKind: record.skipKind } : {}),
 				...(record.handedBack ? { handedBack: line(record.handedBack.blocker, 300) } : {}),
+				...(record.retry ? { retry: record.retry } : {}),
+				...(record.retryAt ? { retryAt: record.retryAt } : {}),
 			}
+		}
 		case 'skip':
 			return { kind: 'skip', at: record.at, count: record.count, reason: line(record.reason, 300) }
 		case 'missed':
@@ -454,10 +672,13 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				at: record.at,
 				action: record.action,
 				by: line(record.by, 100),
-				...(record.detail ? { detail: line(record.detail, 300) } : {}),
+				...(record.detail ? { detail: line(withoutCommands(record.detail), 300) } : {}),
 			}
 	}
 }
+
+/** How long a folder's settings digest is reused. */
+const DIGEST_FRESH_MS = 20_000
 
 /** The daemon's own heartbeat time, read as a bare file: nothing is called, nothing is started. */
 export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
@@ -474,6 +695,16 @@ export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
 	}
 }
 
+/** True while any scheduler's heartbeat is fresh, the app's own included. */
+function scheduling(paths: SchedulePaths, now: number): boolean {
+	try {
+		const beat = JSON.parse(readFileSync(paths.heartbeat, 'utf8')) as { at?: unknown }
+		return typeof beat.at === 'string' && now - Date.parse(beat.at) < SCHEDULE_HEARTBEAT_FRESH_MS
+	} catch {
+		return false
+	}
+}
+
 /** The time a daemon waiting behind the app's own scheduler last said it was alive, from its own file. */
 export function scheduleStandbyAt(paths: SchedulePaths): string | undefined {
 	try {
@@ -486,6 +717,18 @@ export function scheduleStandbyAt(paths: SchedulePaths): string | undefined {
 
 export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 	const now = deps.now ?? Date.now
+	// The list is read every few seconds and by three readers; a folder's settings are hashed
+	// once for all of them within a short while.
+	const digests = new Map<string, { at: number; digest: ReturnType<typeof computeProjectDigest> }>()
+	const digest: DigestReader = (folder, since = 0) => {
+		const kept = digests.get(folder)
+		// An age below zero is a clock put back, which says nothing about how old the read is.
+		const age = kept ? now() - kept.at : 0
+		if (kept && age >= 0 && age < DIGEST_FRESH_MS && kept.at >= since) return kept.digest
+		const fresh = computeProjectDigest(folder)
+		digests.set(folder, { at: now(), digest: fresh })
+		return fresh
+	}
 	const paths = () => {
 		if (deps.pal()) throw new Error(SCHEDULE_PAL_MESSAGE)
 		return schedulePaths(namzuHomePath(deps.home))
@@ -519,7 +762,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 						problems.push({ id: job.id, name: line(job.name, 64), message: STATE_UNREADABLE })
 						state = emptyState(job.id)
 					}
-					shown.push(summaryOf(job, state, clock))
+					shown.push(summaryOf(job, state, clock, at, digest))
 				}
 				return {
 					v: 1,
@@ -547,7 +790,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				} catch {
 					throw new Error('This job cannot be read.')
 				}
-				return { v: 1, job: detailOf(job, state, new Date(now()), at) }
+				return { v: 1, job: detailOf(job, state, new Date(now()), at, digest) }
 			},
 			/** A job's recent runs and changes, newest first. */
 			'namzu/schedule/history': async (
@@ -570,8 +813,67 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				return {
 					v: 1,
 					jobId: id,
-					entries: folded.slice(0, take).map(entryOf),
+					entries: folded.slice(0, take).map((record) => entryOf(record, at, id)),
 					more: Math.max(0, folded.length - take),
+				}
+			},
+			/**
+			 * The results posted to one conversation, oldest first: what the terminal shows as rows in
+			 * the conversation a task was made in. Nothing here reaches the conversation's own record.
+			 */
+			'namzu/schedule/results': async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleResultsAnswer> => {
+				const record = exactKeys(params, ['sessionId'], ['sessionId'], 'schedule results')
+				const sessionId = record.sessionId
+				if (typeof sessionId !== 'string' || sessionId.length > 100)
+					throw new Error('Invalid schedule results request.')
+				const at = paths()
+				let entries: readonly SourceDelivery[]
+				try {
+					entries = await readSessionDeliveries(at, sessionId)
+				} catch {
+					return {
+						v: 1,
+						results: [],
+						problem: 'Scheduled results could not be read. They are kept for next time.',
+					}
+				}
+				const folders = new Map<string, { now?: string; runs: Map<string, string> }>()
+				const folderOf = (jobId: string, runId: string): string | undefined => {
+					let known = folders.get(jobId)
+					if (!known) {
+						known = { runs: new Map() }
+						try {
+							const job = SCHEDULE_JOB_ID.test(jobId) ? readJob(at, jobId) : undefined
+							if (job && job.workspace !== 'none') {
+								known.now = line(job.folder.canonical, 1_024)
+								// The task may have moved since a run: its record says where it worked.
+								for (const record of readHistory(at, jobId))
+									if (record.kind === 'run' && record.folder)
+										known.runs.set(record.runId, line(record.folder, 1_024))
+							}
+						} catch {}
+						folders.set(jobId, known)
+					}
+					return known.runs.get(runId) ?? storedRunFolder(at, jobId, runId) ?? known.now
+				}
+				return {
+					v: 1,
+					results: entries.map((entry) => {
+						const folder = folderOf(entry.jobId, entry.runId)
+						return {
+							jobId: entry.jobId,
+							jobName: line(entry.jobName, 80),
+							runId: entry.runId,
+							status: entry.status,
+							at: entry.at,
+							...(entry.runSessionId ? { sessionId: entry.runSessionId } : {}),
+							...(folder ? { folder } : {}),
+							...(entry.summary ? { summary: line(entry.summary, 600) } : {}),
+							...(entry.reason ? { reason: line(withoutCommands(entry.reason), 500) } : {}),
+						}
+					}),
 				}
 			},
 			/** Whether a schedule service is installed and whether its daemon is alive, from files only. */
@@ -610,6 +912,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 					...(manifest ? { platform: manifest.platform, name: line(manifest.name, 100) } : {}),
 					...(beat ? { heartbeatAt: beat } : {}),
 					...(waiting ? { waiting: true } : {}),
+					...(status !== 'running' && scheduling(at, now()) ? { scheduling: true as const } : {}),
 					...(reason ? { reason: line(reason, 200) } : {}),
 				}
 			},

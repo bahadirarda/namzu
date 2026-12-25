@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
+import {
+	createNewProjectFolders,
+	furtherProjectFolders,
+	readNewProjectInput,
+} from './new-project-folders.js'
 
 const folders = () => createNewProjectFolders(async (path) => !path.endsWith('.txt'))
 const root = process.platform === 'win32' ? 'C:\\Work' : '/work'
@@ -68,9 +72,36 @@ describe('readNewProjectInput', () => {
 	it('refuses a shape the form never sends', () => {
 		expect(() => readNewProjectInput(null)).toThrow('Invalid project.')
 		expect(() => readNewProjectInput({ name: 'a', brief: 3 })).toThrow('Invalid project.')
-		expect(() => readNewProjectInput({ name: 'a', folders: ['/a', '/b'] })).toThrow(
-			'Invalid project.',
-		)
+		expect(readNewProjectInput({ name: 'a', folders: ['/a', '/b'] }).folders).toEqual(['/a', '/b'])
+		expect(() =>
+			readNewProjectInput({ name: 'a', folders: Array.from({ length: 9 }, (_, n) => `/f${n}`) }),
+		).toThrow('Invalid project.')
 		expect(() => readNewProjectInput({ name: 'a', brief: 'x'.repeat(2001) })).toThrow(/2000/)
+	})
+})
+
+describe('the folders after the first', () => {
+	const deps = {
+		canonical: async (path: string) => path,
+		broad: (path: string) => path === '/home',
+		caseInsensitive: false,
+	}
+	it('are the ones the project is also given, resolved first', async () => {
+		expect(await furtherProjectFolders(['/work/a'], deps)).toEqual([])
+		expect(
+			await furtherProjectFolders(['/work/a', '/link'], {
+				...deps,
+				canonical: async (path) => (path === '/link' ? '/data/real' : path),
+			}),
+		).toEqual(['/data/real'])
+	})
+	it('are refused when broad, or when one folder holds another', async () => {
+		await expect(furtherProjectFolders(['/work/a', '/home'], deps)).rejects.toThrow('too broad')
+		await expect(furtherProjectFolders(['/work/a', '/work/a/inner'], deps)).rejects.toThrow(
+			'overlap',
+		)
+		await expect(furtherProjectFolders(['/work/a/inner', '/work/a'], deps)).rejects.toThrow(
+			'overlap',
+		)
 	})
 })

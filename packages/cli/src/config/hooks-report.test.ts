@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { approveFolder } from '../__fixtures__/approve-folder.js'
 import { turnPluginOn } from '../__fixtures__/plugin-turned-on.js'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import { type HookRow, type HooksReport, describeFolderHooks } from './hooks-report.js'
@@ -107,6 +108,8 @@ beforeAll(() => {
 			'',
 		].join('\n'),
 	)
+	// The person's yes for what the folder's own files declare.
+	approveFolder(base())
 })
 
 afterAll(() => removeTempDir(root))
@@ -323,13 +326,21 @@ describe('a skill that is switched off, and a switch a repository cannot set', (
 				join(folder, 'namzu.config.json'),
 				JSON.stringify({ disableHooks: true, hooks: { turn_end: [{ command: 'tail.sh' }] } }),
 			)
-			const report = await describeFolderHooks({
+			const options = {
 				cwd: folder,
 				home: join(folder, 'home'),
 				env: {},
 				managedPath: join(folder, 'none.json'),
-				trusted: true,
+			}
+			// Before the person's yes it waits; no switch of the project's makes a difference to that.
+			const unanswered = await describeFolderHooks({ ...options, trusted: true })
+			expect(find(unanswered, (row) => row.runs === 'tail.sh')).toMatchObject({
+				state: 'not-loaded',
+				why: { code: 'needs-approval' },
+				approval: { state: 'waiting' },
 			})
+			approveFolder(options)
+			const report = await describeFolderHooks({ ...options, trusted: true })
 			expect(report.switches.disableHooks.on).toBe(false)
 			expect(find(report, (row) => row.runs === 'tail.sh').state).toBe('runs')
 			const note = report.problems.find((problem) => problem.event === 'disableHooks')

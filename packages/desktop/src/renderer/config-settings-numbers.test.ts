@@ -161,9 +161,9 @@ describe('rows drawn from the engine', () => {
 	it('names the config file under a file-only row, set or not', () => {
 		const view = raw([
 			{
-				path: 'profiles',
-				label: 'Profiles',
-				description: 'Named bundles.',
+				path: 'hooks',
+				label: 'Hooks',
+				description: 'Commands run around a step.',
 				section: 'general',
 				control: { kind: 'file-only' },
 			},

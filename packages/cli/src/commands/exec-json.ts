@@ -89,7 +89,10 @@ import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
 /** EX_TEMPFAIL: the conversation already has an active turn; try again later. */
 const EXIT_TURN_IN_PROGRESS = 75
 
-import { pendingProjectMcpServers } from '../config/load.js'
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig, pendingProjectMcpServers } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
@@ -349,6 +352,9 @@ export async function execJson(
 	} catch {
 		// A broken .mcp.json is reported by the load itself.
 	}
+	// The same for the hooks and tool servers of the folder's own files that are new or changed.
+	const left = waitingEntriesMessage(readFolderEntries({ ...commandConfigOptions(ctx), cwd }))
+	if (left) write({ kind: 'notice', message: left })
 
 	// Project command discovery belongs behind the target folder's trust
 	// gate, alongside project config and instructions.
@@ -572,7 +578,12 @@ export async function execJson(
 		// What the person's settings turn on that a host decides: computer use when they turned
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
-		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.execJson)),
+		// Switched off, or an application put off limits, while this runs: that still applies.
+		...(ctx.bare
+			? {}
+			: followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.execJson), () =>
+					loadConfig({ ...commandConfigOptions(ctx), cwd }),
+				)),
 		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
 		...plainRunLines(
 			(line) => ctx.formatter.info(line),
@@ -785,6 +796,8 @@ export async function execJson(
 				...(limits ? { limits } : {}),
 			})) {
 				if (stopped || turnAbort.signal.aborted) continue
+				// Drawn progress for the terminal; not part of the `--json` stream.
+				if (event.kind === 'stream-progress') continue
 				const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 				if (treeCost) openTurnUsd = treeCost.totalCost
 				else if (event.kind === 'usage') openTurnUsd = event.cost.totalCost
@@ -808,6 +821,9 @@ export async function execJson(
 					busy = dead
 					writeRun({ ...event, code: 'turn_in_progress' })
 				} else if (event.kind === 'done') done = event
+				// The same kind the session's own notices have above.
+				else if (event.kind === 'computer-backend-notice')
+					write({ kind: 'notice', message: event.text })
 				else {
 					if (event.kind === 'error') failed = event.message
 					writeRun(event)

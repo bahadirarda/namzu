@@ -23,6 +23,8 @@ import {
 	findDetected,
 	signedInSubscriptionProviders,
 } from '../providers/discover.js'
+import { codexPlanType } from '../providers/harness-credentials.js'
+import { PROVIDER_REGISTRY } from '../providers/registry.js'
 
 /** The subscriptions a decision model can run through. The Claude subscription and Microsoft 365 are not offered. */
 export const SUBSCRIPTION_ROUTE_IDS = ['codex'] as const
@@ -45,7 +47,7 @@ export const SUBSCRIPTION_DEFAULT_MAX_CALLS = 60
 
 /** Said to the person where a subscription is chosen, and before the first decision call. */
 export const SUBSCRIPTION_PRIVACY_LINE =
-	'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.'
+	'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.'
 /** How long a plan that said it has no room is left alone before the route tries again. */
 export const SUBSCRIPTION_PAUSE_MS = 10 * 60_000
 export const SUBSCRIPTION_PLACE_LABEL = 'Through your ChatGPT plan'
@@ -92,7 +94,7 @@ export function noDecisionSubscriptionReason(
 ): string | undefined {
 	if (signedInDecisionSubscriptions(detected).length > 0) return undefined
 	if (signedInSubscriptionProviders(detected).length === 0) return undefined
-	return 'Quick decisions can only run on a ChatGPT plan; the plan connected for chat cannot be used for them. Sign in to ChatGPT to use one.'
+	return 'Quick decisions can only run on a ChatGPT plan; the plan connected for conversations cannot be used for them. Sign in to ChatGPT to use one.'
 }
 
 /**
@@ -150,7 +152,21 @@ export function rankSmallModels(models: readonly ListedModel[]): readonly string
 		.map((entry) => entry.id)
 }
 
+function orderedModels(models: readonly ListedModel[], saved?: string): readonly string[] {
+	const ranked = rankSmallModels(models)
+	return saved && ranked.includes(saved) ? [saved, ...ranked.filter((id) => id !== saved)] : ranked
+}
+
 // --- the transport --------------------------------------------------------------------
+
+// Discovery populates baseUrl even when the person has never set an override.
+export function usesChatGPTService(found: DetectedProvider): boolean {
+	return (
+		found.entry.id === 'codex' &&
+		!found.customEndpoint &&
+		(!found.baseUrl || found.baseUrl === PROVIDER_REGISTRY.codex.defaultBaseUrl)
+	)
+}
 
 export interface SubscriptionCredential {
 	readonly accessToken: string
@@ -163,6 +179,7 @@ export interface SubscriptionTransport {
 	listModels(signal: AbortSignal): Promise<readonly ListedModel[]>
 	run(request: {
 		readonly model: string
+		readonly interactive?: boolean
 		readonly system: string
 		readonly user: string
 		readonly maxTokens: number
@@ -204,6 +221,9 @@ export function createCodexTransport(credential: SubscriptionCredential): Subscr
 			let text = ''
 			for await (const chunk of p.chatStream({
 				model: request.model,
+				...(request.interactive && p.reasoningEffortLevelsFor?.(request.model)?.includes('low')
+					? { effort: 'low' as const }
+					: {}),
 				messages: [createSystemMessage(request.system), createUserMessage(request.user)],
 				signal: request.signal,
 			})) {
@@ -249,13 +269,29 @@ export class SubscriptionRouteOffError extends Error {
 /** Milliseconds one model listing may take, whatever the caller's own deadline is. */
 export const SUBSCRIPTION_LISTING_DEADLINE_MS = 8_000
 
-/**
- * The plan's model listing for one connection. Every session of the connection reads the same one,
- * so a warm-up for any session (or for none) serves the first decision of all of them.
- */
-export interface SubscriptionListingCache {
+interface AccountListing {
 	ranked?: readonly string[]
 	pending?: Promise<readonly string[]>
+}
+
+/** Only sessions of the same ChatGPT account can share a listing or a pending request. */
+export interface SubscriptionListingCache {
+	accounts?: Map<string, AccountListing>
+}
+
+function accountListing(
+	cache: SubscriptionListingCache,
+	{ accountId, baseURL }: Pick<SubscriptionCredential, 'accountId' | 'baseURL'>,
+): AccountListing {
+	// Only the built-in service can use the shared catalogue. Never store an endpoint or a bearer.
+	if (!accountId.trim() || baseURL) return {}
+	cache.accounts ??= new Map()
+	let entry = cache.accounts.get(accountId)
+	if (!entry) {
+		entry = {}
+		cache.accounts.set(accountId, entry)
+	}
+	return entry
 }
 
 export interface SubscriptionRouteDeps {
@@ -280,6 +316,11 @@ export interface SubscriptionRouteDeps {
 
 export interface SubscriptionRoute {
 	readonly complete: SubscriptionComplete
+	readonly completeScreenTask?: (
+		request: SubscriptionCompleteRequest,
+		expectedAccount?: string,
+		textOnly?: boolean,
+	) => Promise<SubscriptionCompleteResult>
 	/**
 	 * Reads the sign-in and lists the plan's models now, so the first decision does not pay for
 	 * them. Never throws; `false` when it could not.
@@ -326,9 +367,10 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 					}))
 			)()
 			const found = findDetected(detected, 'codex')
-			const current = found
-				? await readCurrentCodexCredential(found, signal, deps.refresh)
-				: undefined
+			const current =
+				found && usesChatGPTService(found)
+					? await readCurrentCodexCredential(found, signal, deps.refresh)
+					: undefined
 			if (!current) throw new Error('No ChatGPT sign-in is available')
 			return current
 		})
@@ -338,10 +380,11 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	const maxCalls = Math.max(1, Math.floor(deps.maxCalls ?? SUBSCRIPTION_DEFAULT_MAX_CALLS))
 	/** Every HTTP request to the plan: a model listing, a chat call and each retry on another model. */
 	let calls = 0
+	let pendingListings = 0
 	let off: 'capped' | 'limit' | undefined
 	let resumesAt = 0
 	const listingCache: SubscriptionListingCache = deps.listing ?? {}
-	let working: string | undefined
+	let working: { listing: AccountListing; model: string } | undefined
 
 	// Calls that arrive together share one renewal: a second request with the same refresh grant
 	// would be refused, and the stored sign-in must not be spent twice. The renewal is not tied to
@@ -396,6 +439,9 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 			stepAside('capped')
 			throw new SubscriptionRouteOffError('capped')
 		}
+		// A listing on another account can still be in flight after a sign-in change.
+		// Reserve its slot until it succeeds or fails without spending it on an abort.
+		if (calls + pendingListings >= maxCalls) throw new SubscriptionRouteOffError('capped')
 	}
 
 	/** Takes one request out of the session's allowance, or throws without any network call. */
@@ -405,12 +451,14 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	}
 
 	const rank = async (
+		listing: AccountListing,
 		transport: SubscriptionTransport,
 		signal: AbortSignal,
 	): Promise<readonly string[]> => {
-		if (listingCache.ranked) return listingCache.ranked
-		if (!listingCache.pending) {
+		if (listing.ranked) return listing.ranked
+		if (!listing.pending) {
 			checkAllowance()
+			pendingListings += 1
 			// Its own deadline: a caller that gives up does not cancel the listing for the others, and an
 			// abort does not spend the allowance. A listing is counted once, when it succeeds.
 			const own = new AbortController()
@@ -418,19 +466,17 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 			const pending = (async () => {
 				const models = await transport.listModels(own.signal)
 				calls += 1
-				const order = rankSmallModels(models)
-				const saved = deps.savedModel
-				const result =
-					saved && order.includes(saved) ? [saved, ...order.filter((id) => id !== saved)] : order
-				listingCache.ranked = result
+				const result = orderedModels(models, deps.savedModel)
+				listing.ranked = result
 				return result
 			})().finally(() => {
+				pendingListings -= 1
 				clearTimeout(timer)
-				if (listingCache.pending === pending) listingCache.pending = undefined
+				if (listing.pending === pending) listing.pending = undefined
 			})
-			listingCache.pending = pending
+			listing.pending = pending
 		}
-		const shared = listingCache.pending
+		const shared = listing.pending
 		signal.throwIfAborted()
 		return await new Promise<readonly string[]>((resolve, reject) => {
 			const onAbort = () => reject(signal.reason)
@@ -447,33 +493,88 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 		throw error
 	}
 
-	const complete: SubscriptionComplete = async (request: SubscriptionCompleteRequest) => {
+	// Remember a failed negotiation for this session and account, without retaining a bearer.
+	let unsupported: { accountId: string; until: number } | undefined
+	const complete = async (
+		request: SubscriptionCompleteRequest,
+		screenTask?: { expectedAccount?: string; textOnly?: boolean },
+	): Promise<SubscriptionCompleteResult> => {
 		liftExpiredPause()
 		if (off) throw new SubscriptionRouteOffError(off, off === 'limit' ? 429 : undefined)
 		try {
 			// A fresh token every call: the stored one is renewed under its lock when it is due.
 			const credential = await currentCredential(request.signal)
+			request.signal.throwIfAborted()
+			// An implicit connection belongs to the account already handling chat.
+			// A renewed or replaced sign-in cannot silently move the task to a different one.
+			const plan = screenTask && codexPlanType(credential.accessToken)
+			if (
+				screenTask?.expectedAccount !== undefined &&
+				(credential.accountId !== screenTask.expectedAccount ||
+					!plan ||
+					plan === 'free' ||
+					credential.baseURL)
+			)
+				throw new Error('The plan the conversation uses changed')
+			if (
+				!screenTask?.textOnly &&
+				plan &&
+				plan !== 'free' &&
+				!credential.baseURL &&
+				credential.accountId &&
+				credential.accessToken &&
+				(!unsupported ||
+					unsupported.accountId !== credential.accountId ||
+					now() >= unsupported.until)
+			) {
+				checkAllowance()
+				// The live voice wire is no part of a start: it is loaded by the first screen task.
+				const { ScreenTaskDeclined, classifyScreenTask } = await import('./realtime-screen.js')
+				request.signal.throwIfAborted()
+				try {
+					const result = await classifyScreenTask(credential, request, spend)
+					request.signal.throwIfAborted()
+					return result
+				} catch (error) {
+					// Never retry an abort, an exhausted allowance or a plan limit on another wire.
+					request.signal.throwIfAborted()
+					if (
+						error instanceof ScreenTaskDeclined ||
+						error instanceof SubscriptionRouteOffError ||
+						isPlanLimit(error) ||
+						statusOf(error) === 401
+					)
+						throw error
+					unsupported = {
+						accountId: credential.accountId,
+						until: now() + pauseMs,
+					}
+				}
+			}
 			const transport = makeTransport(credential)
-			const list = await rank(transport, request.signal)
+			const listing = accountListing(listingCache, credential)
+			const list = await rank(listing, transport, request.signal)
 			if (list.length === 0) {
 				throw withReason(
 					new Error('The plan lists no model for quick decisions'),
 					'The plan lists no model for quick decisions',
 				)
 			}
-			const order = working ? [working, ...list.filter((id) => id !== working)] : list
+			const preferred = working?.listing === listing ? working.model : undefined
+			const order = preferred ? [preferred, ...list.filter((id) => id !== preferred)] : list
 			let lastError: unknown
 			for (const model of order.slice(0, 3)) {
 				try {
 					spend()
 					const result = await transport.run({
 						model,
+						...(screenTask?.textOnly ? { interactive: true } : {}),
 						system: request.system,
 						user: request.user,
 						maxTokens: request.maxTokens,
 						signal: request.signal,
 					})
-					working = model
+					working = { listing, model }
 					return result
 				} catch (error) {
 					lastError = error
@@ -493,7 +594,11 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 		signal?.addEventListener('abort', stop, { once: true })
 		try {
 			const credential = await currentCredential(own.signal)
-			const list = await rank(makeTransport(credential), own.signal)
+			const list = await rank(
+				accountListing(listingCache, credential),
+				makeTransport(credential),
+				own.signal,
+			)
 			return list.length > 0
 		} catch {
 			return false
@@ -504,11 +609,13 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	}
 
 	return {
-		complete,
+		complete: (request) => complete(request),
+		completeScreenTask: (request, expectedAccount, textOnly) =>
+			complete(request, { expectedAccount, textOnly }),
 		warm,
 		status: () => {
 			liftExpiredPause()
-			const model = working ? { model: working } : {}
+			const model = working ? { model: working.model } : {}
 			if (off === 'limit') return { state: 'limit', calls, ...model, resumesAt }
 			return { state: off === 'capped' ? 'capped' : 'ready', calls, ...model }
 		},
@@ -532,6 +639,21 @@ export function sharedSubscriptionListing(cfg: {
 		listings.set(key, cache)
 	}
 	return cache
+}
+
+/** Reuse a live model list the screen operator already obtained on this plan.
+ * Decisions still read the current sign-in and spend their own allowance on every request. */
+export function primeSubscriptionListing(
+	cfg: { readonly route: 'codex'; readonly model?: string },
+	found: DetectedProvider,
+	models: readonly ListedModel[],
+): void {
+	const accountId = found.codex?.accountId
+	if (!accountId || !usesChatGPTService(found)) return
+	const listing = accountListing(sharedSubscriptionListing(cfg), { accountId })
+	if (listing.ranked || listing.pending) return
+	const ordered = orderedModels(models, cfg.model)
+	if (ordered.length > 0) listing.ranked = ordered
 }
 
 /** Which session asks: a fixed id, or a function read at each call (a window can move between sessions). */
@@ -590,6 +712,10 @@ export function sessionSubscriptionRoute(
 		})
 	return {
 		complete: (request) => own().complete(request),
+		completeScreenTask: (request, expectedAccount, textOnly) => {
+			const route = own()
+			return (route.completeScreenTask ?? route.complete)(request, expectedAccount, textOnly)
+		},
 		warm: (signal) => own().warm(signal),
 		status: () => own().status(),
 	}

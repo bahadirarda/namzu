@@ -30,14 +30,27 @@
  */
 const FIRST_BYTE_DEADLINE_MS = 250
 
-export async function readStdin(opts: { readonly deadline?: boolean } = {}): Promise<string> {
+export async function readStdin(
+	opts: {
+		readonly deadline?: boolean
+		/** How long the deadline waits for that first byte, when not the default. */
+		readonly firstByteMs?: number
+		/** Stop reading once more than this many bytes arrived; the caller sees the length. */
+		readonly limit?: number
+	} = {},
+): Promise<string> {
 	// Capture once. Tests and embedded hosts can replace the process getter;
 	// registration, observation and cleanup must still concern one stream.
 	const input = process.stdin
 	if (input.isTTY) return ''
 	const chunks: Buffer[] = []
 	const collect = async (): Promise<void> => {
-		for await (const chunk of input) chunks.push(chunk as Buffer)
+		let bytes = 0
+		for await (const chunk of input) {
+			chunks.push(chunk as Buffer)
+			bytes += (chunk as Buffer).length
+			if (opts.limit !== undefined && bytes > opts.limit) break
+		}
 	}
 	if (!opts.deadline) {
 		await collect()
@@ -52,7 +65,7 @@ export async function readStdin(opts: { readonly deadline?: boolean } = {}): Pro
 		// its modules), and timers run before the poll phase that reads the
 		// pipe. Settling at once would call input that is already in the pipe
 		// "silence"; one turn of the loop lets it be read first.
-		timer = setTimeout(() => setImmediate(resolve), FIRST_BYTE_DEADLINE_MS)
+		timer = setTimeout(() => setImmediate(resolve), opts.firstByteMs ?? FIRST_BYTE_DEADLINE_MS)
 		input.once('readable', settleFirstByte)
 		input.once('end', settleFirstByte)
 	})

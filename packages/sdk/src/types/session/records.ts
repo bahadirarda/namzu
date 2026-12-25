@@ -734,6 +734,32 @@ export const TurnSystemPromptReferencedRecordSchema = inTurn('turn_system_prompt
 	sha256: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
+/**
+ * What a `user_prompt_submit` or `subagent_start` hook added to the turn's
+ * context. Such a hook runs once for a message; a reply that goes on from the
+ * turn (a resume, or a new turn that only carries the runtime's own reminder)
+ * reads the words from here instead of running the hook again. Flagged
+ * `ignorable`: a release that does not know the type skips it.
+ */
+export const TurnHookContextRecordedRecordSchema = inTurn('turn_hook_context_recorded', {
+	ignorable: z.literal(true),
+	event: z.enum(['user_prompt_submit', 'subagent_start']),
+	/** Empty for a `user_prompt_submit` that ran and added nothing. */
+	texts: z.array(text),
+})
+
+/**
+ * The approval policy the host named when the turn began or was resumed. A
+ * change while it runs is its own `approval_policy_changed` event, so the last
+ * of the two is the policy the turn runs under: what a process that picks the
+ * turn up later continues it with. Flagged `ignorable`: a release that does not
+ * know the type skips it.
+ */
+export const TurnApprovalPolicyRecordedRecordSchema = inTurn('turn_approval_policy_recorded', {
+	ignorable: z.literal(true),
+	name: text.min(1),
+})
+
 export const LogRepairedRecordSchema = recordSchema('log_repaired', {
 	truncatedBytes: positive,
 	lastGoodSeq: positive,
@@ -779,6 +805,8 @@ const RECORD_ONLY_SCHEMAS = {
 	outcome_progress_written: OutcomeProgressWrittenRecordSchema,
 	skill_hooks_attached: SkillHooksAttachedRecordSchema,
 	turn_system_prompt_referenced: TurnSystemPromptReferencedRecordSchema,
+	turn_hook_context_recorded: TurnHookContextRecordedRecordSchema,
+	turn_approval_policy_recorded: TurnApprovalPolicyRecordedRecordSchema,
 } as const
 
 export type SessionRecordOnlyType = keyof typeof RECORD_ONLY_SCHEMAS
@@ -1220,6 +1248,11 @@ export type SkillHooksAttachedRecord = z.infer<typeof SkillHooksAttachedRecordSc
 export type TurnSystemPromptReferencedRecord = z.infer<
 	typeof TurnSystemPromptReferencedRecordSchema
 >
+export type TurnHookContextRecordedRecord = z.infer<typeof TurnHookContextRecordedRecordSchema>
+
+export type TurnApprovalPolicyRecordedRecord = z.infer<
+	typeof TurnApprovalPolicyRecordedRecordSchema
+>
 
 export type SessionRecordOnly =
 	| SessionStartedRecord
@@ -1244,6 +1277,8 @@ export type SessionRecordOnly =
 	| OutcomeProgressWrittenRecord
 	| SkillHooksAttachedRecord
 	| TurnSystemPromptReferencedRecord
+	| TurnHookContextRecordedRecord
+	| TurnApprovalPolicyRecordedRecord
 
 /** One line of a session log. */
 export type SessionRecord = SessionEventRecord | SessionRecordOnly

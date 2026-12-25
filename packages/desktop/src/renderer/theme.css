@@ -113,8 +113,6 @@
 	--control-radius: var(--radius-control);
 	--sidebar-content-inset: var(--frame-row-inset);
 	--app-scrollbar-width: 6px;
-	--app-scrollbar-thumb: rgb(217 217 217);
-	--app-scrollbar-thumb-hover: rgb(191 191 191);
 	--sidebar-control-gap: 0.5rem;
 	--sidebar-row-content-inset: 0.625rem;
 	--chat-max-width: var(--frame-column-width);
@@ -143,7 +141,8 @@
 	--diffs-font-size: var(--font-size-code);
 	/* The frame: one rhythm for the header, the rows and the foot. Every rule that places or sizes
 	   one of these reads the token; none repeats the number. A row is inset from the sidebar's
-	   edge, padded, holds a 16px icon slot and a gap, so every label starts at --frame-label-start.
+	   edge and padded. A row with an icon (16px slot, then a gap), and a row under a project, starts
+	   its label at --frame-label-start; Recents and archived rows start theirs at the row's padding.
 	   The values are fixed positions, so a few (10, 22) are not on the 2/4/6/8/12/16/20/24/32
 	   scale used everywhere else. */
 	--frame-header-height: 36px;
@@ -170,10 +169,6 @@
 	--frame-title-before: 22px;
 	--frame-title-after: 4px;
 	--frame-thread-height: 28px;
-	/* How far a project's conversations sit inside the guide line under its folder, and the line's colour. */
-	--sidebar-nest-inset: 2px;
-	--sidebar-nest-row-padding: 6px;
-	--sidebar-nest-line: color-mix(in srgb, var(--sidebar-border) 70%, transparent);
 	--frame-thread-space: 2px;
 	--frame-day-band: 22px;
 	--frame-day-before: 8px;
@@ -204,42 +199,50 @@
 	/* Where the window's own buttons begin when the system has not said: they end the header band. */
 	--frame-caption-fallback: 142px;
 	--frame-controls-inset: 0px;
-	/* The input box, the row under it and the column they share. The dock at rest is the box, the gap,
-	   the row and the space under the row. */
+	/* The input box, the row under it and the column they share. */
 	--frame-input-height: 44px;
 	--frame-input-radius: 12px;
 	--frame-below-gap: 8px;
 	--frame-below-height: 24px;
 	--frame-below-bottom: 8px;
 	--frame-below-inset: 10px;
-	--frame-dock-rest: calc(
-		var(--frame-input-height) +
-		var(--frame-below-gap) +
-		var(--frame-below-height) +
-		var(--frame-below-bottom)
-	);
 	--frame-column-width: 768px;
 	--frame-column-side: 32px;
 	--frame-column-side-narrow: 16px;
 	/* The turn: what the transcript is drawn on. Its text sits in a column narrower than the input box,
-	   --turn-gutter in from the pane's edges (wider than 600px; the narrow gutter below it) and never wider than
-	   --turn-column-width. Every rule that places or sizes a part of a turn reads one of these. */
+	   in from the pane's edges (--turn-gutter-narrow up to a 600px pane, growing to --turn-gutter at 640px) and
+	   never wider than --turn-column-width. Every rule that places or sizes a part of a turn reads one of these. */
 	--turn-column-width: 736px;
 	--turn-gutter: 58px;
 	--turn-gutter-narrow: 42px;
 	--turn-top: 32px;
-	--turn-message-radius: 10px;
+	--turn-message-radius: 12px;
 	--turn-message-pad-y: 12px;
 	--turn-message-pad-x: 16px;
-	--turn-message-share: 80%;
+	--turn-message-share: 85%;
 	/* From the bottom of the person's message to the top of the first row under it. */
 	--turn-message-gap: 34px;
+	/* From the last thing of a turn that ended without words to the next message. */
+	--turn-end-gap: 40px;
 	--turn-paragraph-gap: 12px;
+	/* A reply's prose (paragraphs, headings, lists) starts this far in and stops before the column's end: nothing
+	   up to a 384px column, then a share of what is over it, 56px at most (676px of prose in a 736px column).
+	   The percentage is of the box the prose is in. */
+	--turn-prose-inset: 4px;
+	--turn-prose-stop: clamp(0px, (100% - 384px) * 0.175, 56px);
 	--turn-list-marker: 5px;
+	/* The third level of a bulleted list: a smaller square than the two above it. */
+	--turn-list-marker-small: 3px;
 	--turn-list-marker-inset: 13px;
 	--turn-list-marker-top: 9px;
 	--turn-list-text-inset: 37px;
 	--turn-list-gap: 4px;
+	/* A reply's headings: the space above grows with the level, and what follows adds none to the space below. */
+	--turn-heading-1-before: 34px;
+	--turn-heading-2-before: 28px;
+	--turn-heading-3-before: 22px;
+	--turn-heading-4-before: 19px;
+	--turn-heading-after: 8px;
 	--turn-code-height: 17px;
 	--turn-code-radius: 4px;
 	--turn-code-pad: 4px;
@@ -250,9 +253,8 @@
 	--turn-chevron-gap: 7px;
 	--turn-chevron-width: 6px;
 	--turn-chevron-height: 8px;
-	/* The open block of steps. */
+	/* The open steps: indented lines, with no box and no rules between them. */
 	--turn-block-gap: 8px;
-	--turn-block-radius: 8px;
 	--turn-block-row: 36px;
 	--turn-block-inset: 12px;
 	--turn-block-after: 20px;
@@ -265,26 +267,22 @@
 	--turn-plan-gap: 20px;
 	--turn-plan-pad: 16px;
 	--turn-plan-radius: 12px;
+	/* The card of an answered question. */
+	--turn-answer-radius: 14px;
 	--turn-plan-pitch: 28px;
 	--turn-plan-mark: 16px;
 	--turn-plan-mark-gap: 8px;
 	/* Jump to latest. */
 	--turn-latest-size: 36px;
 	--turn-latest-gap: 20px;
-	/* The request for permission: a card of padding --ask-pad with a band across its top, the path in a row of
-	   its own, the preview as a framed block and a footer whose buttons are 28 high. */
+	/* The request for permission: a card of padding --ask-pad with the question and the path as plain lines,
+	   the change on a ground of its own and a footer whose buttons are 28 high. */
 	--ask-pad: 16px;
 	/* The question card is tighter than the approval: 14 at the sides, rows 6 above and below. */
 	--ask-pad-question: 14px;
 	--ask-row-air: 6px;
-	--ask-band: 48px;
-	/* The band sits inside the card's 1px ring, so its top corners are one pixel tighter than the card's. */
-	--ask-band-radius: calc(var(--radius-card) - 1px);
 	--ask-fill: color-mix(in srgb, var(--foreground) 6%, transparent);
 	--ask-path-gap: 10px;
-	--ask-path-height: 43px;
-	--ask-path-radius: 8px;
-	--ask-path-pad: 16px;
 	--ask-preview-gap: 16px;
 	--ask-preview-radius: 8px;
 	--ask-preview-air: 6px;
@@ -471,6 +469,8 @@
 	--radius-chip: 6px;
 	--radius-card: 12px;
 	--radius-panel: 16px;
+	/* The Computer Use bar's field: its close mark sits on this corner. */
+	--radius-bar: 18px;
 	--radius-composer: var(--frame-input-radius);
 	--radius-pill: 999px;
 	/* Layers: named tiers, lowest to highest. A tooltip and a toast must read over a dialog, so
@@ -489,6 +489,8 @@
 	--z-dialog: 121;
 	--z-dialog-top: 122;
 	--z-popover: 130;
+	/* A dialog opened from inside a popover: the popover stays on screen behind it. */
+	--z-popover-dialog: 131;
 	--z-tooltip: 140;
 	--z-toast: 1000;
 	--sidebar-icon-color: color-mix(
@@ -523,6 +525,8 @@
 	--input: #d4d4d8;
 	--primary: #176b29;
 	--primary-foreground: #ffffff;
+	/* The green of a mark that says something is going on. It keeps its colour in a window that lost focus. */
+	--running: #176b29;
 	--secondary: #fafafa;
 	--secondary-foreground: #27272a;
 	--muted: #fafafa;
@@ -540,6 +544,9 @@
 	--file-word: #1d4ed8;
 	--file-excel: #176b29;
 	--file-powerpoint: #bb4d00;
+	--file-web: #8a6100;
+	--file-audio: #0e7490;
+	--file-video: #a21caf;
 	--update: #176b29;
 	--update-foreground: #176b29;
 	--update-surface: #e5f5e8;
@@ -564,8 +571,6 @@
 	--terminal-foreground: #27272a;
 	--terminal-cursor: #26384e;
 	--terminal-selection: #d0d6dd;
-	--terminal-scrollbar: #d6d6d6;
-	--terminal-scrollbar-hover: #bdbdbd;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
 }
@@ -588,6 +593,7 @@
 	--input: rgb(255 255 255 / 8%);
 	--primary: #5fff5f;
 	--primary-foreground: #071207;
+	--running: #5fff5f;
 	--secondary: #111111;
 	--secondary-foreground: #f5f5f5;
 	--muted: #111111;
@@ -605,14 +611,15 @@
 	--file-word: #8db2ff;
 	--file-excel: #5fd068;
 	--file-powerpoint: #ff9a3c;
+	--file-web: #ffd54a;
+	--file-audio: #5fd3e0;
+	--file-video: #e879f9;
 	--update: #5fff5f;
 	--update-foreground: #5fff5f;
 	--update-surface: #152719;
 	--accent: #252525;
 	--accent-foreground: #f5f5f5;
 	--message-surface: #262626;
-	--app-scrollbar-thumb: rgb(255 255 255 / 8%);
-	--app-scrollbar-thumb-hover: rgb(255 255 255 / 12%);
 	--message-foreground: #f5f5f5;
 	--message-action: #5fff5f;
 	--message-action-foreground: #071207;
@@ -631,8 +638,6 @@
 	--terminal-foreground: #f5f5f5;
 	--terminal-cursor: #5fff5f;
 	--terminal-selection: #343a47;
-	--terminal-scrollbar: #222222;
-	--terminal-scrollbar-hover: #363636;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
 }
@@ -651,6 +656,9 @@
 	--ink-2: color-mix(in srgb, var(--foreground) 10%, transparent);
 	--ink-3: color-mix(in srgb, var(--foreground) 20%, transparent);
 	--ink-4: color-mix(in srgb, var(--foreground) 35%, transparent);
+	/* Every scroll area has this one thumb, strong enough to show where the reader is. */
+	--app-scrollbar-thumb: var(--ink-4);
+	--app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 50%, transparent);
 }
 .dark {
 	--shadow-1: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 8px rgb(0 0 0 / 32%);

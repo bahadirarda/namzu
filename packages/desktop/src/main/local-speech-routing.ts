@@ -1,8 +1,8 @@
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import {
-	LOCAL_SPEECH_PREVIEW_TEXT,
 	type LocalSpeechEvent,
 	type LocalSpeechSpeakInput,
+	localSpeechPreview,
 	localSpeechRequestId,
 	localSpeechText,
 } from '../shared/local-speech-protocol.js'
@@ -32,15 +32,21 @@ export class LocalSpeechRouting {
 			throw new Error('Invalid local speech request.')
 		const input = value as LocalSpeechSpeakInput
 		const requestId = localSpeechRequestId(input.requestId)
-		if (input.language !== 'tr')
-			throw new ExpectedHostAnswer('EMA Lightning supports Turkish only.')
 		if (input.sessionId !== undefined && (typeof input.sessionId !== 'string' || !input.sessionId))
 			throw new Error('Invalid speech conversation.')
 		if (this.requests.has(requestId)) throw new Error('This speech request is already in use.')
 		this.options.assertOwner(windowId, input.sessionId)
-		const text =
-			input.sessionId === undefined ? LOCAL_SPEECH_PREVIEW_TEXT : localSpeechText(input.text)
 		const state = await this.engine.state()
+		if (input.language !== state.settings.language)
+			throw new ExpectedHostAnswer(
+				state.settings.language === 'tr'
+					? 'EMA Lightning supports Turkish only.'
+					: 'Select a voice that supports this language.',
+			)
+		const text =
+			input.sessionId === undefined
+				? localSpeechPreview(state.settings.language)
+				: localSpeechText(input.text)
 		this.options.assertOwner(windowId, input.sessionId)
 		if (input.sessionId !== undefined && !state.settings.enabled)
 			throw new ExpectedHostAnswer('Enable voice before reading a reply aloud.')

@@ -5,6 +5,7 @@ import type {
 import { type ExtensionRow, brandLine } from '../shared/extensions-view.js'
 import type { ComposerPlugin } from './composer-plugins.js'
 import type { ConnectorRowModel, SkillRowModel } from './customize-model.js'
+import { pluginIsOff } from './customize-plugins-model.js'
 import { foldedIncludes } from './text-fold.js'
 
 /**
@@ -76,6 +77,8 @@ export interface PluginRow {
 	origin: string
 	enabled: boolean
 	included: IncludedItem[]
+	/** Other names a search finds the row by. */
+	aliases?: readonly string[]
 	/** How often this machine used it in the last seven days; only skills know. */
 	usage?: number
 	/** Why a connector failed or needs setup, for the badge's tooltip. */
@@ -117,6 +120,15 @@ export function shipsSubtitle(row: PluginRow, withKind = true): string {
 	if (!ships && !withKind) return row.author ? `By ${row.author}` : row.origin
 	const head = ships ? `${ships[0]?.toUpperCase()}${ships.slice(1)}` : 'Plugin'
 	return row.author ? `${head} · By ${row.author}` : `${head} · ${row.origin}`
+}
+
+/**
+ * True when the row's second line already says what its badge would, so the badge is not drawn. A
+ * plugin with an author is named by the author there, and its badge is then the one place saying it.
+ */
+export function badgeSaidByOrigin(row: PluginRow): boolean {
+	if (!row.badge || BADGE_WORDS[row.badge] !== row.origin) return false
+	return !(row.kind === 'plugin' && row.author)
 }
 
 /** "Included: a, b, c and 3 more": nothing when the row includes nothing. */
@@ -198,13 +210,23 @@ export const pluginKey = (plugin: ComposerPlugin): string => `plugin:${plugin.sc
 export function toRows(source: RowSources): PluginRow[] {
 	const rows: PluginRow[] = []
 	for (const plugin of source.plugins) {
-		const off = source.live ? plugin.status === 'disabled' : plugin.startupEnabled === false
+		const off = pluginIsOff(plugin, source.live)
 		const skills = plugin.skills ?? []
 		const servers = plugin.servers ?? []
 		const carried = plugin.extensions ?? []
+		// Its remote servers are listed as connectors, not among the ones its manifest starts.
+		const remote = (source.connectors ?? []).filter((item) => item.plugin === plugin.name)
+		const connectorNames = new Set([
+			...servers.map((item) => unprefixed(item.name, plugin.name)),
+			...remote.map((item) =>
+				item.name.startsWith(`${plugin.name}-`)
+					? item.name.slice(plugin.name.length + 1)
+					: item.name,
+			),
+		])
 		const ships: PluginShip[] = [
 			...(skills.length > 0 ? (['skills'] as const) : []),
-			...(servers.length > 0 ? (['connectors'] as const) : []),
+			...(connectorNames.size > 0 ? (['connectors'] as const) : []),
 			...(carried.length > 0 ? (['extensions'] as const) : []),
 		]
 		// A plugin that carries an extension which is not on yet asks for setup: the extension is
@@ -228,6 +250,10 @@ export function toRows(source: RowSources): PluginRow[] {
 			...(setup ? { note: 'Its extension is added and waits for you to read its notice.' } : {}),
 			ships,
 			...(plugin.author ? { author: plugin.author } : {}),
+			// The names its connectors are shown under elsewhere, so a search for one finds the plugin.
+			...(servers.length + remote.length > 0
+				? { aliases: [...servers, ...remote].map((item) => item.name) }
+				: {}),
 			origin: local ? 'Installed locally' : (plugin.marketplace ?? ''),
 			enabled: !off,
 			...(plugin.id && source.updateText?.get(plugin.id)
@@ -238,10 +264,7 @@ export function toRows(source: RowSources): PluginRow[] {
 					kind: 'skill' as const,
 					name: unprefixed(item.name, plugin.name),
 				})),
-				...servers.map((item) => ({
-					kind: 'connector' as const,
-					name: unprefixed(item.name, plugin.name),
-				})),
+				...[...connectorNames].map((name) => ({ kind: 'connector' as const, name })),
 				...carried.map((item) => ({
 					kind: 'extension' as const,
 					name: item.name,
@@ -272,14 +295,21 @@ export function toRows(source: RowSources): PluginRow[] {
 		})
 	}
 	for (const connector of source.connectors ?? []) {
-		if (connector.plugin) continue
+		// A plugin's connector is listed in that plugin's Included line. It gets a row of its own only
+		// while it wants something from the person, they turned it off, or its plugin has no row here.
+		if (
+			['connected', 'idle'].includes(connector.status.kind) &&
+			source.plugins.some((plugin) => plugin.name === connector.plugin)
+		)
+			continue
+		const off = connector.status.kind === 'off'
 		rows.push({
 			key: `connector:${connector.name}`,
 			kind: 'connector',
 			name: connector.name,
 			description: `${connector.type} connector`,
 			badge: badgeOf({
-				off: false,
+				off,
 				update: false,
 				approval: connector.status.kind === 'approve',
 				failed: connector.status.kind === 'failed',
@@ -289,10 +319,12 @@ export function toRows(source: RowSources): PluginRow[] {
 				? connector.status.reason
 					? { note: connector.status.reason }
 					: {}
-				: {}),
+				: connector.status.kind === 'unused'
+					? { note: 'Not used in this project' }
+					: {}),
 			ships: ['connectors'],
 			origin: connector.source,
-			enabled: true,
+			enabled: !off,
 			included: [],
 		})
 	}
@@ -364,6 +396,7 @@ export function matchesQuery(row: PluginRow, query: string): boolean {
 		KIND_WORDS[row.kind],
 		row.note ?? '',
 		row.included.map((item) => item.name).join(' '),
+		(row.aliases ?? []).join(' '),
 	].join(' ')
 	return foldedIncludes(text, term)
 }
@@ -425,7 +458,7 @@ export function emptyWords(filter: PluginFilter, searching: boolean): string {
 		case 'plugins':
 			return 'No plugins yet. A plugin is a package of skills, connectors and more.'
 		case 'connectors':
-			return 'No connectors yet. A connector gives Namzu a tool server to work with.'
+			return 'No connectors yet. A connector gives Namzu more tools.'
 		case 'skills':
 			return 'No skills yet. A skill is one thing Namzu knows how to do.'
 		case 'extensions':

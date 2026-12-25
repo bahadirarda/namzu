@@ -6,6 +6,7 @@ import type { ChatCompletionParams, LLMProvider, StreamChunk } from '../../types
 import { TurnCancelled } from '../../types/session/cancel-cause.js'
 import { generateSessionId, generateTurnId } from '../../utils/id.js'
 import { collectChatCompletion } from '../collect-chat-completion.js'
+import { StepStopped } from '../step-stopped.js'
 import { withTokenBudget } from '../token-budget.js'
 
 const usage = (tokens: number): TokenUsage => ({
@@ -264,6 +265,68 @@ describe('provider calls use the shared token account', () => {
 		expect(budget.summary().treeTokens).toBeGreaterThan(0)
 		expect(budget.remaining).toBeLessThan(1_000)
 		expect(budget.remaining).toBeGreaterThan(900)
+	})
+
+	it('does not count a request that never left the computer as unknown spend', async () => {
+		const budget = SessionTokenBudget.create(1_000, rootScope())
+		const offline = withTokenBudget(
+			// biome-ignore lint/correctness/useYield: it fails before producing anything
+			provider(async function* () {
+				throw Object.assign(new Error('getaddrinfo ENOTFOUND'), {
+					code: 'ENOTFOUND',
+					syscall: 'getaddrinfo',
+				})
+			}),
+			budget,
+		)
+		await expect(collectChatCompletion(offline.chatStream(params))).rejects.toThrow('ENOTFOUND')
+		expect(budget.summary()).toMatchObject({
+			poisoned: false,
+			inFlightRequests: 0,
+			unresolvedRequests: 0,
+		})
+		expect(budget.remaining).toBe(1_000)
+	})
+
+	it('closes a deliberately stopped step with its partial provider and committed usage', async () => {
+		const budget = SessionTokenBudget.create(1_000, rootScope())
+		const caller = new AbortController()
+		let enter!: () => void
+		const entered = new Promise<void>((resolve) => {
+			enter = resolve
+		})
+		const wrapped = withTokenBudget(
+			provider(async function* () {
+				yield { id: 'a', delta: { content: 'command' }, usage: usage(120) }
+				enter()
+				await new Promise<never>(() => {})
+			}),
+			budget,
+		)
+		const iterator = wrapped
+			.chatStream({ ...params, signal: caller.signal })
+			[Symbol.asyncIterator]()
+		await iterator.next()
+		const pending = iterator.next().catch((error: unknown) => error)
+		await entered
+		const stop = new StepStopped({ ...usage(0), completionTokens: 30, totalTokens: 30 })
+		caller.abort(stop)
+		expect(await pending).toBe(stop)
+		expect(budget.summary()).toMatchObject({
+			poisoned: false,
+			inFlightRequests: 0,
+			unresolvedRequests: 0,
+		})
+		expect(budget.ownTokens).toBe(150)
+
+		const next = withTokenBudget(
+			provider(async function* () {
+				yield { id: 'b', delta: { content: 'done' }, usage: usage(10), finishReason: 'stop' }
+			}),
+			budget,
+		)
+		await collectChatCompletion(next.chatStream(params))
+		expect(budget.ownTokens).toBe(160)
 	})
 
 	it('keeps the unknown-spend marker when the tree was torn down rather than stopped by the operator', async () => {

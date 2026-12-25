@@ -19,6 +19,11 @@ export const SCHEDULE_FORMAT_VERSION_SCRIPT = 2
  * structured-report jobs use v3; old jobs keep their original v1/v2 version.
  */
 export const SCHEDULE_FORMAT_VERSION = 3
+/**
+ * A job with no schedule (`manual`). Only job files carry it: a scheduler that
+ * does not know the kind refuses that one file and leaves it as it is.
+ */
+export const SCHEDULE_FORMAT_VERSION_MANUAL = 4
 
 /** What a scheduled run may do. Required on every job; there is no default. */
 export interface SchedulePermissionSet {
@@ -28,6 +33,12 @@ export interface SchedulePermissionSet {
 	readonly execution: 'host' | 'sandbox'
 	/** The expanded rules, in the `[permissions]` vocabulary, stored verbatim. */
 	readonly rules: PermissionsConfig
+	/**
+	 * Files allowed for the approved tool only, kept apart from {@link rules}: a file rule written
+	 * under `read` or `edit` covers its sibling tools too (see `path-rules.ts`), which would allow
+	 * what nobody was shown. An older Namzu ignores this and asks again.
+	 */
+	readonly exactPaths?: readonly ScheduleExactPath[]
 	/** Extra roots besides the folder, canonical. */
 	readonly additionalDirectories?: readonly string[]
 	/** Where the rules came from, for display only. */
@@ -41,6 +52,14 @@ export interface SchedulePermissionSet {
 	 * operator. No window unless `headed`.
 	 */
 	readonly browser?: ScheduleBrowserGrant
+}
+
+export interface ScheduleExactPath {
+	/** Where the allowance would stand in `rules`: the key and the pattern. */
+	readonly tool: string
+	readonly pattern: string
+	/** The tools a person approved for it. */
+	readonly calls: readonly string[]
 }
 
 export interface ScheduleBudget {
@@ -132,6 +151,21 @@ export interface ScheduleJobWatch {
 }
 
 /**
+ * A rule a person added while approving a run, so later runs of the job do not ask for the same
+ * thing. The rule itself is in `permissions.rules`; this records which rules came from an answer, so
+ * they can be listed and taken back. Kept outside the confirmation digest: an entry whose rule is no
+ * longer there is not listed.
+ */
+export interface ScheduleAllowedForLater {
+	readonly tool: string
+	/** The pattern under the tool; `*` means every call of the tool. */
+	readonly pattern: string
+	readonly at: string
+	/** What the rules said for this pattern before, put back when it is taken back. */
+	readonly previous?: 'ask'
+}
+
+/**
  * Whether a run of the job reads messages while it works. `off`: it does not. `person`: it reads the
  * ones its owner sends from their own terminal (`namzu send schedule:<job>`, `namzu schedule say`, the
  * watcher's message key). `peers`: it also reads what another session on this machine sends, as
@@ -140,7 +174,7 @@ export interface ScheduleJobWatch {
 export type JobSteering = 'off' | 'person' | 'peers'
 
 export interface ScheduleJob {
-	readonly v: 1 | 2 | 3
+	readonly v: 1 | 2 | 3 | 4
 	readonly kind: 'schedule-job'
 	readonly id: string
 	readonly name: string
@@ -196,6 +230,7 @@ export interface ScheduleJob {
 	 * still checks the main one as before.
 	 */
 	readonly steering?: JobSteering
+	readonly allowedForLater?: readonly ScheduleAllowedForLater[]
 	readonly folder: { readonly path: string; readonly canonical: string }
 	readonly trust: {
 		readonly canonical: string
@@ -239,6 +274,11 @@ export interface ScheduleJob {
 	readonly pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
 	/** How long a run may stay parked on a decision before it is abandoned. */
 	readonly approvalTtlMs: number
+	/**
+	 * `true`: the person set {@link approvalTtlMs} themselves, kept even when it equals a default.
+	 * `false`: it is the default filled in. Absent on an older job, see `approval.ts`.
+	 */
+	readonly approvalTtlChosen?: boolean
 	readonly projectDigest: ProjectDigest
 	/** Null until confirmed on a terminal or in the TUI. */
 	readonly confirmation: {
@@ -285,6 +325,7 @@ export type ScheduleRunStatus =
 
 /** v3 marks new ownership and report fields; ordinary old jobs stay v1/v2. */
 export function jobFormatVersion(job: {
+	readonly schedule?: { readonly kind: string }
 	readonly runKind?: ScheduleRunKind
 	readonly script?: { readonly report?: 'json-v1' }
 	readonly workspace?: 'none'
@@ -294,7 +335,8 @@ export function jobFormatVersion(job: {
 	readonly deliveryWaiverRunIds?: readonly string[]
 	readonly expiresAt?: string
 	readonly watch?: ScheduleJobWatch
-}): 1 | 2 | 3 {
+}): 1 | 2 | 3 | 4 {
+	if (job.schedule?.kind === 'manual') return SCHEDULE_FORMAT_VERSION_MANUAL
 	if (
 		job.script?.report === 'json-v1' ||
 		job.watch ||
@@ -357,6 +399,18 @@ export interface ActiveRun {
 	/** Pinned at dispatch: a script has no session lease during its script phase. */
 	readonly noSessionGraceMs?: number
 	readonly status: 'running' | 'awaiting-approval'
+	/** Which another try this run is (1, 2 or 3); absent for a first try. */
+	readonly retry?: number
+	/** For another try: the occurrence key of the run first tried. */
+	readonly retryOf?: string
+	/** The job revision the run was started under: a later one is not tried again for it. */
+	readonly revision?: number
+	/** The folder the run works in, kept with its record: the task may move later. */
+	readonly folder?: string
+	/** When a parked run was last started again. */
+	readonly resumedAt?: string
+	/** The task as it was when the run was started (`jobSecurityDigest`). */
+	readonly digest?: string
 	/** Source binding captured at dispatch, so later edits do not redirect this run. */
 	readonly delivery?: NonNullable<ScheduleJob['delivery']>
 	readonly sessionId?: string
@@ -372,6 +426,63 @@ export interface ActiveRun {
 	 * the person has to do.
 	 */
 	readonly handoff?: { readonly reason: string }
+	/** When the current wait for a person began being counted. */
+	readonly waitingSince?: string
+	/** The answer a park was given, until the run parks again or ends. */
+	readonly answer?: ScheduleRunAnswer
+	/** Why the last answer could not be carried out; the run still waits. */
+	readonly resumeBlocked?: string
+}
+
+/**
+ * What a parked run was told: a person's answer, or `unanswered` when its
+ * time ran out and the held calls are to be declined.
+ */
+export interface ScheduleRunAnswer {
+	readonly kind: 'approve' | 'decline' | 'continue' | 'abandon' | 'unanswered'
+	/** What the person wrote with a decline, in their own words. */
+	readonly feedback?: string
+	readonly at: string
+	/** The park the person was shown (`parkToken`); absent for `unanswered`. */
+	readonly token?: string
+	/** When the answered park began, put back if the run cannot go on after all. */
+	readonly parkedAt?: string
+}
+
+/** Why a run that did nothing failed, when trying again may succeed. */
+export type ScheduleTransientFailure = 'sign-in' | 'network' | 'tool-server' | 'provider'
+
+/**
+ * Another try owed after a run that failed before it did anything. An older
+ * Namzu keeps it without acting on it, so it is checked against `after`.
+ */
+export interface ScheduleRetry {
+	readonly attempt: number
+	readonly notBefore: string
+	/** The occurrence key and time of the run first tried. */
+	readonly key: string
+	readonly scheduledFor?: string
+	readonly trigger: ScheduleRunTrigger
+	/** When the run first tried began: a one-time job's time was used by it. */
+	readonly since: string
+	/** The run that failed last; another run since means the try is no longer owed. */
+	readonly after: string
+	readonly revision: number
+}
+
+/** An occurrence decided but not yet started. */
+export interface ScheduleQueuedOccurrence {
+	readonly key: string
+	readonly scheduledFor: string
+	readonly trigger: ScheduleRunTrigger
+	readonly queuedAt: string
+	/** Another try of a run that failed before it did anything (see `ActiveRun`). */
+	readonly retry?: number
+	readonly retryOf?: string
+	/** For another try: the job revision it is owed for. */
+	readonly retryRevision?: number
+	/** For a run a person asked for: the task as it was then (`jobSecurityDigest`). */
+	readonly digest?: string
 }
 
 export interface ScheduleJobState {
@@ -382,12 +493,14 @@ export interface ScheduleJobState {
 	readonly lastEvaluatedAt?: string
 	readonly nextFireAt?: string
 	/** An occurrence decided but not yet started (waiting for a slot or a lane). Claimed at dispatch. */
-	readonly queued?: {
-		readonly key: string
-		readonly scheduledFor: string
-		readonly trigger: ScheduleRunTrigger
-		readonly queuedAt: string
-	}
+	readonly queued?: ScheduleQueuedOccurrence
+	/**
+	 * An occurrence an older Namzu must neither start nor drop, apart from `queued`: one that waits
+	 * for `activeRun` to settle (it then becomes `queued`), and, until it is dispatched, a run a
+	 * person asked for or another try. An older Namzu starts what is queued over a waiting run,
+	 * drops a run asked for on a task that is off, and runs a try on a task edited since.
+	 */
+	readonly queuedNext?: ScheduleQueuedOccurrence
 	readonly activeRun?: ActiveRun
 	/** Finalized runs awaiting source delivery and/or a durable script-state commit. */
 	readonly deliveryPending?: readonly {
@@ -406,7 +519,13 @@ export interface ScheduleJobState {
 		readonly failedCalls?: number
 		/** For a `skipped` run: why, in plain words. */
 		readonly reason?: string
+		/** Which another try it was; absent for a first try. */
+		readonly retry?: number
+		/** A retry that failed the same passing way: the failure was already told. */
+		readonly repeat?: true
 	}
+	/** Another try waiting for its time. */
+	readonly retry?: ScheduleRetry
 	readonly counters: {
 		readonly runs: number
 		readonly failures: number
@@ -479,10 +598,15 @@ export type ScheduleHistoryRecord =
 			readonly scheduledFor?: string
 			readonly startedAt: string
 			readonly endedAt?: string
+			/** The folder the run worked in; absent on older records. */
+			readonly folder?: string
 			readonly delayedMs?: number
 			readonly delayReason?: 'concurrency-cap' | 'folder-busy'
 			readonly sessionId?: string
 			readonly status: ScheduleRunStatus
+			/** Which another try this run is, and when the next one is due after it failed. */
+			readonly retry?: number
+			readonly retryAt?: string
 			readonly reason?: string
 			readonly exitCode?: number
 			readonly summary?: string
@@ -588,6 +712,10 @@ export interface ScheduleRunResult {
 	 * run needs no approval, only that.
 	 */
 	readonly handoff?: { readonly reason: string }
+	/** An answered park that could not be carried on; the run still waits, and this says why. */
+	readonly resumeBlocked?: string
+	/** Set on a failure that came before any tool call and may not come again. */
+	readonly transient?: ScheduleTransientFailure
 	readonly credentialSource?: string
 	readonly warnings?: readonly string[]
 	/**

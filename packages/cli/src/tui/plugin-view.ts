@@ -44,7 +44,7 @@ export function pluginDetailRows(plugin: CliPluginInfo): readonly string[] {
 export function pluginDetails(plugin: CliPluginInfo): string {
 	return [
 		...pluginDetailRows(plugin),
-		choiceDisplayText('Use /plugins to remember the current state for future conversations.'),
+		choiceDisplayText('Use /plugin to remember the current state for future conversations.'),
 	].join('\n')
 }
 

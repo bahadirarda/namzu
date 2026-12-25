@@ -1,4 +1,13 @@
 import type { SelectedLineRange } from '@pierre/diffs'
+import {
+	COMMENT_HEADING,
+	PR_HEADING,
+	QUOTE_HEADING,
+	REFERENCE_BLOCK,
+	markLines,
+	unmarkLines,
+} from '../shared/composed-message.js'
+import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
 
 export type LineReference = {
 	path: string
@@ -8,6 +17,57 @@ export type LineReference = {
 	side?: 'old' | 'new'
 	comparison?: string
 	edit?: number
+	/** The whole file or folder, named by its path (`path`); it has no lines and no excerpt. */
+	live?: LiveKind
+	/** A passage of an earlier message (`excerpt`), quoted; it has no path and no lines. */
+	quote?: true
+	/** What was written on a pull request (`excerpt`); it has no path and no lines. */
+	pr?: true
+	/** What the person wrote about these lines; it goes with them. */
+	note?: string
+}
+
+/** The most of one comment, and the most comments one message takes. */
+export const NOTE_LIMIT = 2_000
+export const COMMENT_LIMIT = 30
+
+/** The most of a selection one quote carries. */
+export const QUOTE_LIMIT = 2_000
+export const QUOTE_SHORTENED = '\n… (shortened)'
+
+export function quoteReference(selected: string): LineReference {
+	const text = selected.replace(/\r\n?/g, '\n').trim()
+	const excerpt =
+		text.length > QUOTE_LIMIT
+			? // Never half of a character that takes two units.
+				`${text
+					.slice(0, QUOTE_LIMIT)
+					.replace(/[\uD800-\uDBFF]$/, '')
+					.trimEnd()}${QUOTE_SHORTENED}`
+			: text
+	return { path: '', start: 0, end: 0, excerpt, quote: true }
+}
+
+/** Kept with the draft, so it is still marked as other people's words after a restart. */
+export function prReference(written: string): LineReference {
+	return { path: '', start: 0, end: 0, excerpt: written, pr: true }
+}
+
+export function liveReference(path: string, live: LiveKind): LineReference {
+	return { path, start: 0, end: 0, excerpt: '', live }
+}
+
+/** The full path of a folder named from the project's root, in the separators the root is written in. */
+export function inProjectPath(project: string, relative: string): string {
+	const separator = project.includes('\\') ? '\\' : '/'
+	return [project.replace(/[\\/]+$/, ''), ...relative.split('/').filter(Boolean)].join(separator)
+}
+
+/** `path` as the files pane takes it, when it is inside the project's folder. */
+export function relativeToProject(path: string, project: string | undefined): string | undefined {
+	if (!project || !path.startsWith(project)) return undefined
+	const rest = path.slice(project.length)
+	return /^[\\/]./.test(rest) ? rest.slice(1).replaceAll('\\', '/') : undefined
 }
 
 export function lineReference(
@@ -40,22 +100,40 @@ export function referenceRange(reference: LineReference): SelectedLineRange {
 	}
 }
 
-export function referenceLabel({ path, start, end, side }: LineReference): string {
+export function referenceLabel(reference: LineReference): string {
+	const { path, start, end, side, live, quote, pr, excerpt } = reference
+	if (pr) return 'Pull request text'
+	if (quote) {
+		const words = excerpt.replace(/\s+/g, ' ')
+		return `“${words.length > 40 ? `${words.slice(0, 39)}…` : words}”`
+	}
+	if (live) {
+		const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path
+		return live === 'folder' ? `${name}/` : name
+	}
 	return `${path}:${start}-${end}${side ? ` (${side})` : ''}`
 }
 
-export function referenceKey({ path, start, end, side, comparison, edit }: LineReference): string {
-	return JSON.stringify([path, start, end, side, comparison, edit])
+export function referenceKey(reference: LineReference): string {
+	const { path, start, end, side, comparison, edit, live, quote, pr, excerpt } = reference
+	if (quote || pr) return JSON.stringify([pr ? 'pr' : 'quote', excerpt])
+	return JSON.stringify(live ? [path, live] : [path, start, end, side, comparison, edit])
 }
 
-function formatReference({ path, start, end, excerpt, side, comparison, edit }: LineReference) {
+function formatReference(reference: LineReference) {
+	const { path, start, end, excerpt, side, comparison, edit, live, quote, pr, note } = reference
+	if (live) return formatLiveFile(live, path)
+	if (pr) return `${PR_HEADING}\n${markLines(excerpt)}`
+	// Every line marked, so nothing in the passage reads as the person's own words or ends it.
+	if (quote) return `${QUOTE_HEADING}\n${markLines(excerpt)}`
 	let longest = 2
 	for (const [run] of excerpt.matchAll(/`+/g)) longest = Math.max(longest, run.length)
 	const fence = '`'.repeat(longest + 1)
 	const title = side
 		? `Diff excerpt (${side}, ${comparison}${edit === undefined ? '' : `, edit ${edit + 1}`})`
 		: 'File excerpt'
-	return `${title}\n${path}:${start}-${end}\n${fence}\n${excerpt}\n${fence}`
+	const comment = note ? `\n${COMMENT_HEADING}\n${markLines(note)}` : ''
+	return `${title}\n${path}:${start}-${end}\n${fence}\n${excerpt}\n${fence}${comment}`
 }
 
 /** The stored draft is also the prompt, so queueing and restoring a send use the same text. */
@@ -63,19 +141,47 @@ export function formatReferenceDraft(text: string, references: readonly LineRefe
 	return [...(text ? [text] : []), ...references.map(formatReference)].join('\n\n')
 }
 
-const BLOCK =
-	/(?:^|\n\n)(?:File excerpt|Diff excerpt \((old|new), ([^\n]+?)(?:, edit ([1-9]\d*))?\))\n([^\n]+):([1-9]\d*)-([1-9]\d*)\n(`{3,})\n([\s\S]*?)\n\7(?=\n\n|$)/g
-
 export function readReferenceDraft(draft: string): { text: string; references: LineReference[] } {
 	const references: LineReference[] = []
 	let text = draft
 	let previousEnd = -1
-	for (const match of draft.matchAll(BLOCK)) {
+	for (const match of draft.matchAll(REFERENCE_BLOCK)) {
 		if (match.index !== previousEnd) {
 			text = draft.slice(0, match.index)
 			references.length = 0
 		}
-		const [, side, comparison, edit, path, start, end, , excerpt] = match
+		const [
+			,
+			side,
+			comparison,
+			edit,
+			path,
+			start,
+			end,
+			,
+			excerpt,
+			note,
+			heading,
+			livePath,
+			quoteHeading,
+			quoted,
+		] = match
+		if (quoted !== undefined) {
+			references.push(
+				quoteHeading === PR_HEADING
+					? prReference(unmarkLines(quoted))
+					: { path: '', start: 0, end: 0, excerpt: unmarkLines(quoted), quote: true },
+			)
+			previousEnd = match.index + match[0].length
+			continue
+		}
+		if (heading !== undefined) {
+			references.push(
+				liveReference(livePath ?? '', heading === LIVE_HEADINGS.folder ? 'folder' : 'file'),
+			)
+			previousEnd = match.index + match[0].length
+			continue
+		}
 		references.push({
 			path,
 			start: Number(start),
@@ -83,6 +189,7 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			excerpt,
 			...(side && { side: side === 'old' ? 'old' : 'new', comparison }),
 			...(edit && { edit: Number(edit) - 1 }),
+			...(note !== undefined && { note: unmarkLines(note) }),
 		})
 		previousEnd = match.index + match[0].length
 	}

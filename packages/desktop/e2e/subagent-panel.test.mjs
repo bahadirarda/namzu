@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createWorld, dispose, expect, launch, openProject, send } from './harness.mjs'
+import { createWorld, dispose, expect, launch, openProjectHome, send } from './harness.mjs'
 
 const SHOTS = process.env.SUBAGENT_SHOTS
 
@@ -73,7 +73,7 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 	})
 	try {
 		await launch(world)
-		await openProject(world)
+		await openProjectHome(world)
 		await send(world, 'Summarise the folder')
 		const chip = world.page.getByRole('button', { name: '1 subagent working' })
 		await expect(chip).toBeVisible()
@@ -95,13 +95,13 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		await shot(world, '3-message-sent')
 		world.model.release('next-tool')
 		world.model.release('child-reply')
-		await expect(pane.getByText('Checked the subfolders too: none.')).toBeVisible()
+		await expect(pane.getByText('Checked the subfolders too: none.', { exact: true })).toBeVisible()
 		await expect(pane.getByText(/tool calls? · .* tokens · \d+s/)).toBeVisible()
 		await expect(pane.getByRole('textbox', { name: 'Message this agent' })).toHaveCount(0)
 		await expect(world.page.getByRole('button', { name: /subagents? working/ })).toHaveCount(0)
 		// The conversation says it once; the result's own reply is another line of the same message.
-		await expect(world.page.getByText('A subagent is counting the files.')).toHaveCount(1)
-		await expect(world.page.getByText('The subagent found one file.')).toHaveCount(1)
+		await expect(world.page.getByText('A subagent is counting the files.', { exact: true })).toHaveCount(1)
+		await expect(world.page.getByText('The subagent found one file.', { exact: true })).toHaveCount(1)
 		await expect(world.page.getByText('Delegated work')).toHaveCount(0)
 		// The launch is counted in the fold above the reply; what ended is one folded row above the reply that says so.
 		await expect(world.page.getByRole('button', { name: /^Ran a subagent/ })).toBeVisible()
@@ -138,7 +138,7 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		const width = async () => Math.round((await world.page.locator('.subagent-pane').boundingBox()).width)
 		const narrow = await width()
 		await shot(world, '6-panel-narrow')
-		const seam = world.page.getByRole('separator', { name: 'Resize session pane' })
+		const seam = world.page.getByRole('separator', { name: 'Resize details pane' })
 		await expect(seam).toBeVisible()
 		const at = await seam.boundingBox()
 		const y = at.y + at.height / 2

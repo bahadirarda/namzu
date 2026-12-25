@@ -18,7 +18,6 @@ const sidebar = (projectsLoaded: boolean) =>
 			onClose: () => {},
 			onSearch: () => {},
 			collapsed: false,
-			onOpenProject: () => {},
 			onNewConversation: () => {},
 			onProject: () => {},
 			onConversation: () => {},
@@ -33,6 +32,44 @@ it('shows a quiet placeholder, not the empty-state hint, until the projects have
 	const loaded = sidebar(true)
 	expect(loaded).toContain('Use + to add a project.')
 	expect(loaded).not.toContain('sidebar-skeleton')
+})
+
+it('lists no project’s own chat on the first frame, before the settings have been read', () => {
+	const markup = renderToStaticMarkup(
+		createElement(Sidebar, {
+			projects: [{ id: 'p', path: '/work/p', name: 'shop', trusted: true, status: 'ready' }],
+			conversations: [
+				{
+					id: 'own',
+					projectId: 'p',
+					title: 'Own chat words',
+					updatedAt: '2026-10-02T00:00:00.000Z',
+					overview: true,
+				},
+				{
+					id: 'other',
+					projectId: 'p',
+					title: 'Other words',
+					updatedAt: '2026-10-01T00:00:00.000Z',
+				},
+			],
+			projectId: '',
+			sessionId: '',
+			conversationCollection: 'projects',
+			threads: {},
+			open: false,
+			opening: false,
+			onClose: () => {},
+			onSearch: () => {},
+			collapsed: false,
+			onNewConversation: () => {},
+			onProject: () => {},
+			onConversation: () => {},
+			projectsLoaded: true,
+		}),
+	)
+	expect(markup).toContain('Other words')
+	expect(markup).not.toContain('Own chat words')
 })
 
 it('never writes "Loading…" next to an empty-state sentence in the Pals list', () => {

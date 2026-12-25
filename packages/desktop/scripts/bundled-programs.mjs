@@ -19,7 +19,7 @@ export const BUNDLED_PROGRAMS = [
 	{
 		id: 'node',
 		title: 'Node.js and npm',
-		purpose: 'Runs tool servers and plugins.',
+		purpose: 'Runs connectors and plugins.',
 		platforms: ALL,
 		files: (platform) => [
 			...(platform === 'win32' ? ['node.cmd', 'npm.cmd', 'npx.cmd', 'namzu.cmd'] : ['node', 'npm', 'npx']).map(

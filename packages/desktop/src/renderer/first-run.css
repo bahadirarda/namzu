@@ -149,7 +149,6 @@
 }
 .first-run-fold {
 	width: 100%;
-	cursor: pointer;
 	border-radius: var(--control-radius);
 }
 .first-run-fold:focus-visible {
@@ -298,7 +297,6 @@
 	height: 16px;
 	padding: 0;
 	border: 0;
-	cursor: pointer;
 	border-radius: var(--radius-pill);
 	background: color-mix(in srgb, var(--foreground) 22%, transparent);
 	transition: background-color 150ms var(--motion-ease);
@@ -377,4 +375,9 @@
 	:root:not([data-motion="full"]) .first-run-chevron {
 		transition: none;
 	}
+}
+
+/* The same steps on the Computer Use settings page, in line with the open rows around them. */
+.settings-section .settings-card > .first-try {
+	padding: var(--settings-row-padding) 0;
 }

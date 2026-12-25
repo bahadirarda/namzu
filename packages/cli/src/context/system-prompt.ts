@@ -12,15 +12,15 @@
  * |---------------------------|--------------|--------------|-----------|
  * | identity                  | yes          | yes          | no, own role |
  * | working doctrine          | yes          | yes          | yes (inside its role) |
- * | plain-reply guidance      | yes (Desktop adds a line) | yes | no |
+ * | reply rules               | yes (Desktop adds a line) | yes | no, its final report |
+ * | nobody can answer         | only with no one to ask | same | yes, inside its role |
  * | browser/desktop routing   | yes          | yes          | no        |
- * | delegation doctrine       | if the Agent tool is not withheld | same | no, a child does not delegate |
  * | pal block                 | yes          | yes          | no        |
- * | conversation evidence     | if enabled   | if enabled   | no        |
+ * | conversation evidence     | a reminder, once content was shed | same | no |
  * | where-files-go guidance  | yes          | yes          | no        |
  * | memory guidance           | if the memory tool is mounted | same | taught in its own prompt, when it holds the tool |
  * | deferred-tool guidance    | if any tool is deferred | same | no |
- * | plan doctrine             | no: the plan-mode reminder carries it (no plan file: under `plan`) | under `plan` | no |
+ * | plan doctrine             | no: a reminder carries it | no: a reminder carries it | no |
  * | environment               | yes          | yes          | child reads its own |
  * | extra system / note       | yes          | yes, the same skills prompt and note a turn gets | no |
  * | skills overflow note      | no, the skill-list reminder carries it | yes | no |
@@ -36,26 +36,44 @@ import { activeAgentName } from '../integrations/brand/active.js'
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../integrations/sessions/conversation-search.js'
 import { toolOnOffer } from '../permissions/tool-flags.js'
 import {
-	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
-	NAMZU_TALKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
-	NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING,
+	unansweredRules,
 } from './doctrine.js'
 import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
 
 /**
- * Who reads a reply, said to every session turn. The person sees the model's
- * messages and, apart from them, a list of its steps; what they need from a
- * message is the result, in their own words.
+ * How a message to the person reads, said to every session turn: progress
+ * notes, length, layout, words and the closing, each once. The person sees the
+ * model's messages and, apart from them, a list of its steps. `closing` is the
+ * `closingSummary` setting: off, finished work is not rounded off with what
+ * changed and what comes next.
  */
-export const PLAIN_REPLY_GUIDANCE =
-	'The person reads your messages and cannot see your tool calls or thinking; they see the steps you take in a separate list, so a message need not repeat that list. Before your first tool call, say in one sentence what you are about to do. After that, a response that makes tool calls contains only the calls, with no text before or after them, until you have a finding, a change of direction or a blocker to tell the person; a sentence that only announces the next step is left out. Do not narrate your deliberation or say which tool you are trying; name the goal, not the instrument. Write complete sentences in plain words, without jargon, in the language the person writes in, progress notes included. Keep code and names out of prose. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names), and leave out line numbers and code unless asked; name a file only where the person has to open or find it, at most one per sentence, and say a change by what it did ("the sum counted one item too many"), not by file, function or line. Do not list what you searched or ran. Say a missing program or library in plain words ("the helper for Excel files is not installed"), without its name or an install command. Lead with the outcome, and say first what you could not check. Report results, not mechanics. Write the closing message as a few plain sentences or a short list, with no headings or labels (no "Summary", "What I ran", "Evidence", "Technical notes"), no quoted command output or error text, and no sign-off or signature with your name. A diagnosis says the cause in words, with no pasted code; a suggested fix is one sentence, not a patch, unless asked. The rules above about showing failing output, naming checks, `path:line` and where a working file is apply when the person asks about code or a check; otherwise this paragraph wins. End with one or two sentences: what changed and what comes next. When the person asks for a command, or has to run one, give it in a code block. When the request is clear enough to act on, act rather than offering a menu of options; never close with a question that offers several things to do next: offer the one you recommend in a sentence, and never ask whether to commit or push unless they brought it up.'
+export function replyRules(options: { readonly closing?: boolean } = {}): string {
+	return [
+		'## Writing to the person',
+		"The person reads your messages, not your tool calls or thinking, and may not have seen the code. The person's instruction files can change this tone.",
+		'- Before your first tool call, say in one short sentence what you are about to do, even for a single look. After that, put no text beside tool calls until you have a finding, a change of direction or a blocker to tell.',
+		'- Answer a plain question in one to three sentences. Otherwise lead with the outcome and what you could not check, in a few plain sentences or a short list, without headings or labels.',
+		'- Use everyday words in complete sentences, in the reply language, progress notes included, and explain a needed technical term. Leave out tool names, ids, flags, error codes, internal folders and variables, line numbers, code and quoted output unless asked; name a file only where the person has to open or find it. Say a change by what it does and a cause in words, and a missing program without its name or install command. This applies over the rules above on showing output and `path:line`, unless the person asks about code or a check.',
+		'- Do not list what you searched or ran. No filler, thanks, apologies, recaps or signature.',
+		options.closing === false
+			? undefined
+			: '- Close finished work in one or two sentences: what changed, what you could not check and what comes next.',
+		'- Give a command the person has to run in a code block. Offer the one next step you recommend, not a menu, and never ask about committing or pushing unless they brought it up.',
+		'- Asked what you can do, give three to five things that fit here, each with a short example, and one request to send next.',
+	]
+		.filter(Boolean)
+		.join('\n')
+}
+
+/** {@link replyRules} with the closing on, which is the default. */
+export const PLAIN_REPLY_GUIDANCE: string = replyRules()
 
 /** Added for the Desktop application, whose person is often not a developer. */
 export const PLAIN_REPLY_GUIDANCE_DESKTOP =
-	'The person using this application may not be a developer: leave out code, your own working files and technical terms unless they ask, and when one is needed, explain it in a few words.'
+	'The person using this application may not be a developer.'
 
 /**
  * Said only where a person is typing at the session. They can run any line
@@ -65,42 +83,102 @@ export const PLAIN_REPLY_GUIDANCE_DESKTOP =
 export const SHELL_ESCAPE_GUIDANCE =
 	'When the person has to run a command themselves, give it as one exact line they can paste and tell them they can run it here by typing `!` before it. A `!` line runs in this session, in the working directory, with their own authority, and its output comes back to you. It cannot answer a prompt: for a command that asks for a password or an interactive sign-in, tell them to run it in another terminal instead. Do not suggest it for a command you can run with your own tools.'
 
-/**
- * Said only where `ask_user_question` is mounted for a host that draws it as a card.
- * It names no other tool and never suggests the shell as a way to ask.
- */
+/** The two rules of the question card that no other part of the request states. */
 export const ASK_USER_QUESTION_GUIDANCE =
-	"When a decision is the person's to make, or you need something only they know, ask with `ask_user_question` instead of guessing, and never through a shell command: the shell has no keyboard. Ask only when you are blocked on it, put the option you recommend first and mark it, and keep options short. Offer choices when the answers can be listed; when they cannot (a name, a time, a path), ask a text question with a sample in its placeholder, or a number question with its bounds. Never add Other or Skip options: the person can always type their own answer or skip. Anything they type goes to you and into the conversation record, so never ask for a password or a secret."
+	'Ask with `ask_user_question`, never through a shell command: the shell has no keyboard. What the person types goes to you and into the conversation record, so never ask for a password or a secret.'
 
 /**
- * How to go about a task on a website. Said only where the browser tools are
- * mounted and can run, so a session without them never reads it.
+ * What `ask_user_question` says of itself in this application, in place of the
+ * kernel's longer description: the rules of asking arrive with the tool, on
+ * every host and thread that holds it, and nothing about it sits in the system
+ * prompt. `planApprovalTool` is named only where it is mounted.
+ */
+export function askUserQuestionDescription(planApprovalTool?: string): string {
+	return [
+		`Ask the person when you are blocked on a decision that is theirs: one you cannot settle from their request, your tools, the files or a sensible default. Do not ask for what you can look up or already know, or whether to proceed${planApprovalTool ? ` (a plan is approved through \`${planApprovalTool}\`)` : ''}. ${ASK_USER_QUESTION_GUIDANCE}`,
+		'Put the questions in the questions array, usually one. Up to 4 related ones that all block your next step go in one call, each with a short unique header; a question that depends on another answer is asked after it.',
+		'A choice question has 2-4 distinct options drawn from the context, each a label of 1-5 words and a line on what changes if it is chosen; put the one you recommend first with recommended: true. Set multiSelect only when several can apply. Never add Other or Skip options: the person can always type their own answer or skip. When the answers cannot be listed, set kind "text" with a placeholder showing a sample, or kind "number" with its bounds.',
+		'Answers come only from the person. A question the result says was not answered stays open; if the result says they did not answer at all, do not ask again: proceed on your best judgment without assuming consent.',
+	].join(' ')
+}
+
+const MCP_ADD_GUIDANCE =
+	'To add a packaged MCP tool server, use `namzu mcp add <name> -- npx -y <package> <args>`. Prefer `-s local` for the person’s own server in this folder. Use `-s project` only when they want to share it. The person answers project server approvals.'
+
+/**
+ * The rules of a website task that stand whether or not a browser tool is
+ * loaded: which way to read a page, whose credentials are, and what needs a
+ * yes. Said in the system prompt, only where the browser tools are mounted and
+ * can run. How to work the tools is {@link BROWSER_TOOL_NOTES}.
  */
 export const BROWSER_WEB_TASK_GUIDANCE = [
 	'Working on a website with the browser tools:',
-	'- For a desktop browser window the person named, follow the open-window guidance and confirm the target before switching tools. Loading tools keeps the same window as the target.',
-	"- Go straight to the address the task names, or use the site's own search box, before clicking through menus.",
-	'- A navigation already returns the page; take a snapshot only when you need a fresh look. Do one action and read what came back (its Effect line) before the next one. Confirm each step on the page, not by the action having run.',
-	'- Say a page is open only when the browser result for this step confirms the requested page loaded. Check the URL and page content or Effect line, and check where it appeared before naming the Browser pane or another window. A tab, launcher, or shell command alone cannot confirm this. If the call failed or the page is unconfirmed, report that, give the error if available, and do not ask the person to sign in.',
-	'- If an action changed nothing twice, do not repeat it: pick another element, scroll, wait for the text, or find another way in.',
-	'- To read what a page says (an article, a paper, documentation, a URL the person gave you), use web_fetch first: it is faster and costs less than a browser. Open the browser for a sign-in, a page drawn by script, or when you must click or type. If web_fetch returns 403, an empty page or only script, use the browser instead. A local server may be reached with a shell command, but do not fetch a public page with curl or wget or hand it to a delegate. If the page does not show what you need to confirm, say so in your report instead of looking for it with other tools or a delegate.',
-	'- Do not repeat a search query or reopen a page you already opened in this turn; use what you got.',
-	'- A value the page itself shows for this task (a code displayed in another tab, a sample entry) may be typed where that same page asks for it. Passwords and one-time codes are never typed by you: the browser refuses those fields even for a demo value the page displays. Do not wait for the person.',
-	'- When a step cannot be done or confirmed (a sign-in, or an action that still shows no change after one other way), carry on with every other step the page lets you do (a step listed after it is still yours to try unless the page blocks it) instead of stopping or retrying, then report which step was left and why.',
-	'- Ask first, then act, before an effect that leaves the page or cannot be undone (sending, posting, submitting personal data, buying, deleting, publishing, accepting terms, downloading), unless the person asked for exactly that step. A site rule or a no from the person is final: do not look for another way. In a scheduled or print run, decide instead of asking.',
-	'- Finish by checking the result on the page and report what the page showed.',
+	'- To read what a public page says (an article, documentation, a URL the person gave you), use web_fetch first. Open the browser for a sign-in, a page drawn by script, a 403 or an empty result, or when you must click or type. Never fetch a public page with curl or wget, or hand that to a delegate.',
+	'- For a desktop browser window the person named, follow the open-window guidance and confirm that window is the target before switching tools. Loading tools keeps the same target.',
+	'- Passwords and one-time codes are typed by the person, never by you.',
+	'- Ask first, then act, before an effect that leaves the page or cannot be undone (sending, posting, submitting personal data, deleting, publishing, accepting terms, downloading), unless the person asked for exactly that step; before buying, show the item and the total and wait for a yes. A site rule or a no from the person is final: do not look for another way. Where nobody can answer, leave such a step undone and say so.',
 ].join('\n')
+
+/**
+ * {@link BROWSER_WEB_TASK_GUIDANCE} for a conversation whose browser is the Desktop application's
+ * Browser pane: the person sees what it opens and the model can read it, so a page they ask for
+ * goes there, not to a launcher that reads nothing back.
+ */
+export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded, then put that tab in front of them (tabs select with show) before reporting it.`
+
+/**
+ * How to work the two browser tools, added to their descriptions
+ * (`createBrowserTools`), so it is read when they are: sent from the start,
+ * loaded by a search, or still there in a resumed conversation.
+ */
+export const BROWSER_TOOL_NOTES = {
+	browser: [
+		"Go straight to the address the task names, or use the site's own search box, before clicking through menus.",
+		"Try an address directly only once and check it is the thing asked for; else use the site's own search and open the result that fits, not more guessed addresses.",
+		'Say a page is open only when a result of this step confirms the requested page loaded: check the address and content, and where it appeared before naming the Browser pane or another window; a tab, launcher or shell command alone cannot confirm it.',
+		'If the call failed or the page is unconfirmed, report that with the error and do not ask the person to sign in.',
+		'Do not repeat a search or reopen a page you already opened in this turn; use what you got.',
+	].join(' '),
+	browserAct: [
+		'Do one action and read what came back before the next; confirm each step on the page, not by the action having run.',
+		'If an action changed nothing twice, pick another element, scroll, wait for the text or find another way in.',
+		'A value the page itself shows for this task (a code in another tab, a sample entry) may be typed where that same page asks for it; password and code fields are refused even then, so do not wait there.',
+		'When a step cannot be done or confirmed, still try every other step the page allows, then report which was left and why, instead of looking for it with other tools or a delegate.',
+		'Finish by checking the result on the page and report what it showed.',
+	].join(' '),
+} as const
 
 export const DEFERRED_TOOL_GUIDANCE =
 	'A tool listed under deferred_tools has no schema until it is loaded: call search_tools with its exact name first, then call the tool. A tool whose schema you can already see needs no search. Loading does not change its permissions. When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step, even if another route would also work.'
 
 // Said under a section that names tools a deferring session lists but does not send.
-const BROWSER_DEFERRED_NOTE =
-	'The browser tools (browser, browser_act) are deferred: load them with search_tools, by exact name, before the first call.'
-const CONVERSATION_DEFERRED_NOTE =
-	'search_conversation and read_conversation are deferred: load them with search_tools, by exact name, before the first call.'
-const MEMORY_DEFERRED_NOTE =
-	'The memory tools (save_memory, update_memory, search_memory, read_memory, delete_memory) are deferred: load the one you need with search_tools, by exact name, before the first call.'
+const BROWSER_DEFERRED_NOTE = {
+	tools: ['browser', 'browser_act'],
+	all: 'The browser tools (browser, browser_act) are deferred: load them with search_tools, by exact name, before the first call.',
+}
+const CONVERSATION_DEFERRED_NOTE = {
+	tools: ['search_conversation', 'read_conversation'],
+	all: 'search_conversation and read_conversation are deferred: load them with search_tools, by exact name, before the first call.',
+}
+const MEMORY_DEFERRED_NOTE = {
+	tools: ['save_memory', 'update_memory', 'search_memory', 'read_memory', 'delete_memory'],
+	all: 'The memory tools (save_memory, update_memory, search_memory, read_memory, delete_memory) are deferred: load the one you need with search_tools, by exact name, before the first call.',
+}
+
+/** The note for the tools of a section that wait behind a search; none when all are loaded. */
+function deferredNote(
+	note: { readonly tools: readonly string[]; readonly all: string },
+	loaded: readonly string[],
+): string | undefined {
+	const waiting = note.tools.filter((name) => !loaded.includes(name))
+	if (waiting.length === note.tools.length) return note.all
+	if (waiting.length === 0) return undefined
+	if (waiting.length === 1) {
+		return `${waiting[0]} is deferred: load it with search_tools, by exact name, before the first call.`
+	}
+	const names = `${waiting.slice(0, -1).join(', ')} and ${waiting[waiting.length - 1]}`
+	return `${names} are deferred: load the one you need with search_tools, by exact name, before the first call.`
+}
 
 export interface SessionPromptInput {
 	readonly hostName?: string | undefined
@@ -115,11 +193,20 @@ export interface SessionPromptInput {
 	/** True when the Agent tool is sent to this turn. */
 	readonly delegationAvailable: boolean
 	readonly toolOffered?: (name: string) => boolean
+	/** See {@link SessionPromptFacts.mountedTools}. */
+	readonly mountedTools?: readonly string[] | undefined
+	/**
+	 * The history rules, for a session that has the two history tools. Not part
+	 * of this prompt: the reminders say it once something has left the context.
+	 */
 	readonly conversationEvidence?: string | undefined
 	/** The memory section, present only for a session that holds the tool it teaches. */
 	readonly memoryGuidance?: string | undefined
 	readonly shellEscapeGuidance?: string | undefined
-	/** {@link ASK_USER_QUESTION_GUIDANCE}, when the question tool is mounted for a card host. */
+	/**
+	 * Card rules for a host whose question tool cannot say them itself. The
+	 * application sets none: its tool's description carries them.
+	 */
 	readonly questionGuidance?: string | undefined
 	/** The "Where files go" section; constant, so it never changes mid-session. */
 	readonly filePlacementGuidance?: string | undefined
@@ -127,6 +214,12 @@ export interface SessionPromptInput {
 	readonly toolsDeferred: boolean
 	/** See {@link SessionPromptTurn.planInReminders}. */
 	readonly planInReminders?: boolean
+	/** See {@link SessionPromptTurn.settingsInReminders}. */
+	readonly settingsInReminders?: boolean
+	/** See {@link SessionPromptTurn.nobodyToAsk}. */
+	readonly nobodyToAsk?: boolean
+	/** True when this turn has `hand_back_task` and nobody to ask. */
+	readonly handBack?: boolean
 	readonly permissionMode?: string | undefined
 	/** The plan file path when the session has a plan mode. */
 	readonly planPath?: string | undefined
@@ -160,19 +253,24 @@ export interface SessionPromptFacts {
 	readonly memoryGuidance?: string | undefined
 	/** For a session with a person typing at it; see `SHELL_ESCAPE_GUIDANCE`. */
 	readonly shellEscapeGuidance?: string | undefined
-	/** See {@link SessionPromptInput.questionGuidance}. */
-	readonly questionGuidance?: string | undefined
 	/** See {@link SessionPromptInput.filePlacementGuidance}. */
 	readonly filePlacementGuidance?: string | undefined
 	readonly toolLoading?: 'eager' | 'deferred' | undefined
-	/** Tools the host lists in every request: a note that says they wait behind a search is left out for them. */
+	/** Tools sent with their schema in every request: no note says they wait behind a search. */
 	readonly eagerTools?: readonly string[] | undefined
+	/**
+	 * Every tool this session holds, deferred ones included. A line about a tool
+	 * that is not among them is left out; absent, what is not withheld counts.
+	 */
+	readonly mountedTools?: readonly string[] | undefined
 	/** True when any tool in the toolset this turn sends is deferred. */
 	readonly anyToolDeferred: boolean
 	readonly planPath?: string | undefined
 	readonly skillsOverflowNote?: string | null | undefined
-	/** `false` leaves the closing rule out of the working rules; absent keeps them whole. */
+	/** `false` leaves the closing rule out of the reply rules; absent keeps them whole. */
 	readonly closingSummary?: boolean | undefined
+	/** The session may hand a task back with `hand_back_task`. */
+	readonly handBack?: boolean | undefined
 	/** A reply-style note the person wrote; absent or empty adds nothing. */
 	readonly outputStyle?: string | undefined
 	/** Text commits and pull request descriptions end with; absent or empty adds nothing. */
@@ -182,10 +280,17 @@ export interface SessionPromptFacts {
 /** What differs between one turn and another that holds the same facts. */
 export interface SessionPromptTurn {
 	/**
-	 * The plan-mode reminder carries the plan file's instructions, so the
-	 * prefix does not hold them (and does not change when the mode does).
+	 * Reminders tell this turn about plan mode, so the prefix does not (and does
+	 * not change when the mode does).
 	 */
 	readonly planInReminders?: boolean
+	/** Reminders say the reply style, so the prefix does not. */
+	readonly settingsInReminders?: boolean
+	/**
+	 * No person can answer during this turn (no question card and no permission
+	 * prompt): a step that needs a yes is left undone and said.
+	 */
+	readonly nobodyToAsk?: boolean
 	readonly permissionMode?: string | undefined
 	readonly extraSystem?: string | undefined
 	readonly systemNote?: string | undefined
@@ -204,18 +309,22 @@ export function sessionPromptInput(
 		!facts.withheldTools?.includes(name) && toolOnOffer(facts.onlyTools, name)
 	const toolsDeferred =
 		facts.onlyTools?.length !== 0 && (facts.toolLoading === 'deferred' || facts.anyToolDeferred)
-	const withNote = <T extends string | null | undefined>(section: T, note: string): T =>
-		section && toolsDeferred ? (`${section}\n${note}` as T) : section
+	const withNote = <T extends string | null | undefined>(
+		section: T,
+		note: Parameters<typeof deferredNote>[0],
+	): T => {
+		const line = section && toolsDeferred ? deferredNote(note, facts.eagerTools ?? []) : undefined
+		return line ? (`${section}\n${line}` as T) : section
+	}
 	return {
 		hostName: facts.hostName,
 		browserDesktopRouting: facts.browserDesktopRouting,
-		browserWebTask: facts.eagerTools?.includes('browser')
-			? facts.browserWebTask
-			: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
+		browserWebTask: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
 		palBlock: facts.palBlock,
 		environment: facts.environment,
 		delegationAvailable: toolOffered(AGENT_LAUNCH_TOOL),
 		toolOffered,
+		mountedTools: facts.mountedTools,
 		systemOverride: facts.systemOverride,
 		conversationEvidence: withNote(
 			facts.conversationSessions &&
@@ -227,12 +336,14 @@ export function sessionPromptInput(
 		),
 		memoryGuidance: withNote(facts.memoryGuidance, MEMORY_DEFERRED_NOTE),
 		shellEscapeGuidance: facts.shellEscapeGuidance,
-		questionGuidance: toolOffered('ask_user_question') ? facts.questionGuidance : undefined,
 		filePlacementGuidance: ['bash', 'powershell', 'edit', 'write'].some(toolOffered)
 			? facts.filePlacementGuidance
 			: undefined,
 		toolsDeferred,
 		planInReminders: turn.planInReminders,
+		settingsInReminders: turn.settingsInReminders,
+		nobodyToAsk: turn.nobodyToAsk,
+		handBack: facts.handBack === true && toolOffered('hand_back_task'),
 		permissionMode: turn.permissionMode,
 		planPath: facts.planPath,
 		extraSystem: turn.extraSystem,
@@ -278,30 +389,33 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 				.join('\n\n') || undefined
 		)
 	}
-	const doctrine =
-		input.closingSummary === false ? NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING : NAMZU_WORKING_DOCTRINE
 	const toolOffered = input.toolOffered
 	const sections: (string | null | undefined)[] = [
 		composeIdentity(
 			(name) =>
-				name === AGENT_LAUNCH_TOOL ? input.delegationAvailable : (toolOffered?.(name) ?? true),
+				name === AGENT_LAUNCH_TOOL
+					? input.delegationAvailable
+					: (toolOffered?.(name) ?? true) && (input.mountedTools?.includes(name) ?? true),
 			input.hostName,
 			input.agentName ?? activeAgentName(),
 		),
-		NAMZU_TALKING_DOCTRINE,
-		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
-		PLAIN_REPLY_GUIDANCE,
+		toolOffered
+			? filterFileToolGuidance(NAMZU_WORKING_DOCTRINE, toolOffered)
+			: NAMZU_WORKING_DOCTRINE,
+		input.nobodyToAsk
+			? unansweredRules('Nobody can answer during this run.', { handBack: input.handBack })
+			: undefined,
+		replyRules({ closing: input.closingSummary }),
 		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,
-		replyStyleNote(input.outputStyle),
+		input.settingsInReminders ? undefined : replyStyleNote(input.outputStyle),
 		attributionNote(input.attribution),
 		input.browserDesktopRouting,
 		input.browserWebTask,
-		'To add a packaged MCP tool server, use `namzu mcp add <name> -- npx -y <package> <args>`. Prefer `-s local` for the person’s own server in this folder. Use `-s project` only when they want to share it. The person answers project server approvals.',
-		// Advice on delegating, for a turn that has the Agent tool: a run whose
-		// job withholds it would only be told how to use a tool it was not sent.
-		!input.delegationAvailable ? undefined : NAMZU_DELEGATION_DOCTRINE,
+		// A terminal command: said only where a person types at the session and
+		// there is a shell to run it in. Other applications have their own place
+		// for adding a server.
+		input.shellEscapeGuidance && (toolOffered?.('bash') ?? true) ? MCP_ADD_GUIDANCE : undefined,
 		input.palBlock,
-		input.conversationEvidence,
 		input.filePlacementGuidance,
 		'Remembered file content may be stale. Re-read files named in a change reminder, and verify remembered values on disk when the task depends on their current state.',
 		input.memoryGuidance,
@@ -310,11 +424,10 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		// Whenever anything is deferred: a deferred tool the model was never
 		// told how to load is a tool it does not have.
 		input.toolsDeferred ? DEFERRED_TOOL_GUIDANCE : undefined,
-		// Present only while the turn runs under `plan`, and only where no
-		// plan-mode reminder carries it: with a plan file the reminder is the
-		// single source, so a toggle leaves the cached prefix alone. A turn with
-		// no reminder channel (a resumed one) keeps it here.
-		input.permissionMode === 'plan' && !(input.planPath && input.planInReminders)
+		// Present only while the turn runs under `plan`, and only for a host with
+		// no reminders: where reminders say the mode they are its single source, so
+		// a toggle leaves the cached prefix alone.
+		input.permissionMode === 'plan' && !input.planInReminders
 			? input.planPath
 				? NAMZU_PLAN_FILE_DOCTRINE
 				: NAMZU_PLAN_MODE_DOCTRINE

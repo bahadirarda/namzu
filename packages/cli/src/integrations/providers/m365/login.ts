@@ -14,7 +14,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { writeStoredM365Credential } from '../../credentials/index.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from '../pending-login.js'
-import { reportStoreFailure, storeFailureSentence } from '../store-failure.js'
+import { reportStoreFailure, requireSignInStorage, storeFailureSentence } from '../store-failure.js'
 import { type StoredM365Credential, m365CredentialFolder } from './credential.js'
 import { M365_CANCELLED_TEXT, plainRefusal } from './errors.js'
 import {
@@ -147,6 +147,7 @@ function refusal(address: ReturnType<typeof parseNativeclientAddress>): M365Logi
 
 export function beginM365Login(options: M365LoginOptions = {}): M365Login {
 	options.signal?.throwIfAborted()
+	requireSignInStorage('m365-sign-in', options.home)
 	const endpoints = m365Endpoints(options.origin)
 	const cancelController = new AbortController()
 	const signal = options.signal

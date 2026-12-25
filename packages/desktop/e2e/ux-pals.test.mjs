@@ -196,7 +196,7 @@ test(
 				true,
 			);
 			await shot(world, "07b-approval-details-1440");
-			await approval.getByRole("button", { name: /Accept/ }).click();
+			await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 			// The sent line stays in the transcript even though the work folds away.
 			const receipt = page.getByRole("list", { name: "Messages sent to Pals" });
 			// With nothing here to run Işık's computer on, the line says that and why instead of the plain
@@ -206,7 +206,7 @@ test(
 			await expect(receipt.getByRole("button", { name: "See it in Işık’s messages" })).toBeVisible();
 			// Once the reply has finished nothing under it is cut off: no element in the transcript hides
 			// part of its own text behind an overflow clip.
-			await expect(page.getByText("I sent your Pal the request.")).toBeVisible({ timeout: 60000 });
+			await expect(page.getByText("I sent your Pal the request.", { exact: true })).toBeVisible({ timeout: 60000 });
 			// The box offers Send only with something to send; a finished reply leaves no Stop behind.
 			await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: 60000 });
 			const clipped = await page.evaluate(() =>
@@ -219,7 +219,11 @@ test(
 							style.overflowY !== "visible" &&
 							el.scrollHeight > el.clientHeight + 1 &&
 							el.clientHeight > 0 &&
-							style.display !== "inline"
+							style.display !== "inline" &&
+							// Words kept for a screen reader alone are no line of the transcript. A reply that did one
+							// thing draws that step's row as its line, and "Completed" there is for a screen reader alone.
+							!el.closest(".sr-only") &&
+							!(el.matches(".tool.completed .tool-status") && el.clientWidth <= 1 && el.clientHeight <= 1)
 						);
 					})
 					.map((el) => `${el.tagName}.${el.className}: ${el.textContent?.trim().slice(0, 60)}`),

@@ -12,6 +12,7 @@ import {
 } from '@namzu/sdk'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SubprocessComputerUseHost } from '../SubprocessComputerUseHost.js'
+import { MacA11yHost } from '../a11y/macos.js'
 
 const spawn = vi.hoisted(() => ({
 	commands: [] as Array<{ command: string; args: readonly string[] }>,
@@ -84,6 +85,67 @@ function context(): ToolContext {
 	}
 }
 
+describe('live panel display geometry', () => {
+	const bounds = { x: 0, y: 0, width: 3360, height: 2100 }
+	const primary = { id: '1', bounds, workArea: bounds, primary: true, scale: 2 }
+	function helper() {
+		const host = new MacA11yHost({
+			spawnHelper: () => {
+				throw new Error('unexpected native call')
+			},
+		})
+		vi.spyOn(host, 'permissions').mockResolvedValue({
+			accessibility: true,
+			screenCapture: true,
+			app: 'Test',
+			bundleId: 'test',
+			path: '',
+			steps: [],
+		})
+		const list = vi.spyOn(host, 'listDisplays')
+		return { ax: { host, prepare: async () => ({ ok: true as const }) }, list }
+	}
+	it('uses primary backing pixels before a capture without starting another process', async () => {
+		const { ax, list } = helper()
+		list.mockResolvedValue([{ ...primary, id: '2', scale: 1, primary: false }, primary])
+		const adapter = await DarwinAdapter.create({ verifyPointerOwner: true, ax })
+		const geometry = { width: 3360, height: 2100, scaleFactor: 2 }
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
+		// The adapter keeps nothing of its own: the helper's client holds what the helper announced.
+		expect(list).toHaveBeenCalledTimes(2)
+		expect(spawn.commands).toEqual([])
+	})
+	it('gives ordinary Computer Use the display of the helper too, not the system report', async () => {
+		const { ax, list } = helper()
+		list.mockResolvedValue([primary])
+		const adapter = await DarwinAdapter.create({ ax })
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual({
+			width: 3360,
+			height: 2100,
+			scaleFactor: 2,
+		})
+		expect(spawn.commands).toEqual([])
+	})
+	it.each(['missing', 'duplicate', 'invalid', 'unsupported'])(
+		'falls back on %s geometry',
+		async (kind) => {
+			const { ax, list } = helper()
+			if (kind === 'unsupported') list.mockRejectedValue(new Error('unsupported'))
+			else if (kind === 'duplicate') list.mockResolvedValue([primary, primary])
+			else if (kind === 'invalid') list.mockResolvedValue([{ ...primary, scale: 0 }])
+			else list.mockResolvedValue([])
+			const adapter = await DarwinAdapter.create({ verifyPointerOwner: true, ax })
+			await expect(adapter.getDisplayGeometry()).resolves.toEqual({
+				width: 2880,
+				height: 1800,
+				scaleFactor: 2,
+			})
+			expect(spawn.commands.map((call) => call.command)).toEqual(['system_profiler'])
+		},
+	)
+})
+
 describe('DarwinAdapter on a Retina display', () => {
 	it('reports the capture in physical pixels with its display and scale factor', async () => {
 		const adapter = await DarwinAdapter.create()
@@ -99,7 +161,8 @@ describe('DarwinAdapter on a Retina display', () => {
 	})
 
 	it('turns physical pixels into points for every input and points back for the cursor', async () => {
-		const adapter = await DarwinAdapter.create()
+		const onPointer = vi.fn()
+		const adapter = await DarwinAdapter.create({ onPointer })
 		await adapter.execute({ type: 'screenshot' })
 		spawn.commands.length = 0
 		await adapter.execute({ type: 'mouse_click', at: { x: 2000, y: 1000 }, button: 'left' })
@@ -119,6 +182,47 @@ describe('DarwinAdapter on a Retina display', () => {
 		])
 		const cursor = await adapter.execute({ type: 'cursor_position' })
 		expect(cursor).toEqual({ type: 'cursor_position', point: { x: 1400, y: 800 } })
+		expect(onPointer.mock.calls).toEqual([
+			[{ kind: 'click', x: 1000, y: 500 }],
+			[{ kind: 'click', x: 1001, y: 500 }],
+			[{ kind: 'move', x: 5, y: 10 }],
+			[{ kind: 'drag', x: 150, y: 250 }],
+		])
+	})
+
+	it('respects the live screen signal and isolates pointer observers from delivery', async () => {
+		const env: NodeJS.ProcessEnv = {}
+		let enabled = true
+		const onPointer = vi
+			.fn()
+			.mockImplementationOnce(() => {
+				throw new Error('overlay closed')
+			})
+			.mockRejectedValueOnce(new Error('overlay unavailable'))
+		const host = new SubprocessComputerUseHost({
+			platform: 'darwin',
+			a11y: false,
+			env,
+			screenSignal: () => enabled,
+			onPointer,
+		})
+		await host.initialize()
+		try {
+			const click = () =>
+				host.execute({ type: 'mouse_click', at: { x: 64, y: 40 }, button: 'left' })
+			expect(await click()).toEqual({ type: 'ok' })
+			enabled = false
+			await click()
+			enabled = true
+			env.NAMZU_COMPUTER_USE_SCREEN_SIGNAL = 'off'
+			await click()
+			expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'click', x: 32, y: 20 })
+			env.NAMZU_COMPUTER_USE_SCREEN_SIGNAL = 'on'
+			expect(await click()).toEqual({ type: 'ok' })
+			expect(onPointer).toHaveBeenCalledTimes(2)
+		} finally {
+			await host.dispose()
+		}
 	})
 
 	it('converts before any capture using the display geometry', async () => {

@@ -14,6 +14,7 @@ import {
 	consumeMcpOAuthCallbackState,
 	createMcpOAuthProvider,
 	isSecureMcpOAuthUrl,
+	requireMcpOAuthStorage,
 } from '../integrations/mcp/oauth-store.js'
 import { openInBrowser } from '../tui/open-browser.js'
 import { firstStdinLine } from './login.js'
@@ -109,6 +110,8 @@ export async function loginMcpServer(options: McpOAuthLoginOptions): Promise<voi
 	if (Object.keys(options.headers ?? {}).some((name) => name.toLowerCase() === 'authorization')) {
 		throw new Error('Remove the configured Authorization header before MCP OAuth sign-in.')
 	}
+	// Said before the browser opens, not after a sign-in that could not be kept.
+	requireMcpOAuthStorage()
 	let acceptCallback: ((value: Callback) => void) | undefined
 	const callback = new Promise<Callback>((resolve) => {
 		acceptCallback = resolve

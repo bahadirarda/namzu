@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ForegroundLadder, STOPPED_TEXT } from '../foreground/ladder.js'
 import { ScreenLease } from '../foreground/lease.js'
 import { holdForPerson } from '../foreground/quiet.js'
@@ -52,6 +52,14 @@ describe('a background action on Linux or macOS yields to the person', () => {
 		expect(ladder.paused).toMatchObject({ reason: 'using_window', app: 'Text Editor' })
 		// A second action is held at once while the pause stands, without waiting again.
 		expect((await ladder.quietFor(TARGET)).kind).toBe('deferred')
+	})
+
+	it('does not wait for the pointer to rest before a click the person just asked for', async () => {
+		const read = vi.fn(async () => inEditor(80))
+		const { ladder } = ladderOver({ start: async () => undefined, read })
+		expect(await ladder.quietFor({ ...TARGET, requested: true })).toEqual({ kind: 'go' })
+		expect(read).not.toHaveBeenCalled()
+		expect(ladder.paused).toBeUndefined()
 	})
 
 	it('goes on once the person has been still', async () => {

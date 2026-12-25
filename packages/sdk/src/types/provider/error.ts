@@ -37,6 +37,20 @@ export interface ProviderErrorInfo {
 	 * parameter, which is usually the whole diagnosis.
 	 */
 	readonly detail?: string
+	/**
+	 * What the failed attempt had already done when it was cut off, so a host
+	 * knows what sending the request again would repeat. `hosted_tool`: a tool
+	 * the service runs itself (a web search) had started, and its effect cannot
+	 * be checked from here; do not send again without the person's decision.
+	 * `shown_text`: part of the reply had been shown; sending again writes it
+	 * anew. Absent: nothing of the attempt is known to outlast it.
+	 */
+	readonly replayRisk?: 'hosted_tool' | 'shown_text'
+	/**
+	 * Part of the reply had arrived when the attempt was cut, so the service was reached. Said apart
+	 * from `replayRisk`, which names only the gravest thing a second request would repeat.
+	 */
+	readonly textShown?: true
 }
 
 export interface ProviderRequestErrorInit extends ProviderErrorInfo {
@@ -64,4 +78,11 @@ export interface ProviderRequestErrorInit extends ProviderErrorInfo {
 	 * has to survive the wrapping or no one downstream can act on it.
 	 */
 	readonly transport?: import('./errors.js').TransportCause
+	/**
+	 * The request failed before it left this computer (the name did not resolve,
+	 * no connection could be opened), so nothing was generated or billed. Data
+	 * and not a `cause`, for the same reason as `transport`. A driver that builds
+	 * its error by hand sets it only when it knows nothing was sent.
+	 */
+	readonly neverSent?: boolean
 }

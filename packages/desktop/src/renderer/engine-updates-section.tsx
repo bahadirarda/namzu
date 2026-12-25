@@ -97,7 +97,9 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 								{view.note && <p className="engine-update-note">{view.note}</p>}
 								{(view.action === 'update' || view.action === 'retry') && (
 									<p className="engine-update-command">
-										The update runs in a terminal tab you can watch.
+										{item.tabId
+											? 'The update runs in a terminal tab you can watch.'
+											: 'The update runs in the background.'}
 									</p>
 								)}
 								{view.busy && item.tabId && target?.onShowOutput && (

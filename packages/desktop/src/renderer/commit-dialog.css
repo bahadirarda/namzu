@@ -24,13 +24,36 @@
 	border: 1px solid var(--border);
 	border-radius: var(--control-radius);
 }
-.commit-files li label {
+.commit-files li label,
+.commit-staged-row {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	padding: 4px 10px;
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	min-width: 0;
+}
+.commit-scope {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 14px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: var(--text-small);
+}
+.commit-scope legend {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+.commit-scope label {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 }
 .commit-file-name {
 	flex: 1;

@@ -57,6 +57,18 @@ export class CallTally {
 		this.#withheld = new Set(withheld)
 	}
 
+	/** Start from what an earlier part of a continued run counted. */
+	carry(earlier: CallTallies): void {
+		if (earlier.refusedCalls) {
+			this.#refused = earlier.refusedCalls.count
+			this.#firstRefused = earlier.refusedCalls.first
+		}
+		if (earlier.failedCalls) {
+			this.#failed = earlier.failedCalls.count
+			this.#firstFailed = earlier.failedCalls.first
+		}
+	}
+
 	/** Count one finished call. */
 	observe(call: CallEnd): void {
 		if (!call.isError || call.cancelled) return

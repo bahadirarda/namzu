@@ -10,6 +10,7 @@ import {
 	verifyQuickFiles,
 	walkFolder,
 } from './files-list.js'
+import { isEngineProgram } from './fs.js'
 import type { KernelPublicKey } from './keys.js'
 import { scrub } from './log.js'
 import { ManifestError, bundleKey, verifyManifest } from './manifest.js'
@@ -292,6 +293,7 @@ export class KernelManager {
 				facts.desktopContract !== manifest.kernel.desktopContract
 			)
 				return no('kernel.json differs from the manifest')
+			if (this.options.platform === 'darwin') await this.allowPrograms(version, folder, list)
 			if (mode !== 'remembered') this.fullyChecked.add(version)
 			return { ok: true, engine: manifest.kernel.engine, mode, files: list.files.length }
 		} catch (error) {
@@ -307,6 +309,26 @@ export class KernelManager {
 				`unreadable (${typeof code === 'string' ? code : 'error'})`,
 				isTransient(error) ? true : undefined,
 			)
+		}
+	}
+
+	/**
+	 * An archive carries no file modes, and an engine an earlier app unpacked has its programs
+	 * without the execute bit. It is given here, each time the engine is accepted; the record of a
+	 * full check keeps sizes and times of content, which this does not change.
+	 */
+	private async allowPrograms(version: string, folder: string, list: FilesList): Promise<void> {
+		const { store } = this.options
+		for (const file of list.files) {
+			if (!isEngineProgram(file.path)) continue
+			const path = join(folder, file.path)
+			try {
+				// Only the file itself: a mode change follows a link.
+				if ((await store.fs.stat(path))?.type === 'file') await store.fs.allowExecute(path)
+			} catch (error) {
+				// The engine still works; only its terminals would not open.
+				store.log('program-mode-failed', { version, message: scrub(messageOf(error)) })
+			}
 		}
 	}
 

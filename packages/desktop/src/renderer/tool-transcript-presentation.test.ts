@@ -705,7 +705,8 @@ describe('plain row titles', () => {
 			['stop_task', 'Stopped a background task'],
 			['present_file', 'Showed a file'],
 			['wait_for_job', 'Waited for a background task'],
-			['mcp__notes__add_row', 'Used a tool'],
+			['mcp__notes__add_row', 'Used notes: add row'],
+			['notes_add_row', 'Used a tool'],
 		] as const) {
 			const row = toolTranscriptPresentation(done(id), key)
 			expect(row?.label).toBe(shown)
@@ -729,12 +730,19 @@ describe('plain row titles', () => {
 		)
 		expect(toolTranscriptPresentation(screen, key)?.label).toBe('Declined using the screen')
 		const unknown = result(
+			start({ kind: 'generic', label: 'x' }, 'some_tool'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'some_tool',
+		)
+		expect(toolTranscriptPresentation(unknown, key)?.label).toBe('Declined that action')
+		const connected = result(
 			start({ kind: 'generic', label: 'x' }, 'mcp__a__b'),
 			{ kind: 'generic', label: 'x', declined: {} },
 			'failed',
 			'mcp__a__b',
 		)
-		expect(toolTranscriptPresentation(unknown, key)?.label).toBe('Declined that action')
+		expect(toolTranscriptPresentation(connected, key)?.label).toBe('Declined a: b')
 	})
 
 	it('titles a command the model did not describe with a plain verb and keeps the command for the opened step', () => {
@@ -828,5 +836,92 @@ describe('a project chat’s thread tools', () => {
 		expect(actionRunLabel(['start_thread', 'start_thread'].map(step), true)).toBe(
 			'Starting 2 threads',
 		)
+	})
+})
+
+describe('steps that work with web pages', () => {
+	const rows = (calls: readonly (readonly [string, string, string])[]) => {
+		let thread = start({ kind: 'generic', label: calls[0]?.[1] ?? '' }, calls[0]?.[0])
+		thread = { ...thread, timeline: [], tools: {}, activeToolIds: [] }
+		for (const [index, [title, called, output]] of calls.entries()) {
+			const toolCallId = `web-${index}`
+			for (const [status, view] of [
+				['pending', { kind: 'generic', label: called, presentation: 'activity' }],
+				// What the engine sends back for a tool with no view of its own.
+				['completed', { kind: 'terminal', output }],
+			] as const)
+				thread = applyEvent(thread, {
+					kind: 'update',
+					sessionId: 'session',
+					projectId: 'project',
+					update: { kind: 'tool_call', toolCallId, title, status, view },
+				})
+		}
+		thread.running = false
+		return Object.keys(thread.tools).map((id) => toolTranscriptPresentation(thread, id)!)
+	}
+
+	it('names each by what the tool does, never as a command', () => {
+		const shown = rows([
+			['browser', 'Open https://www.example.com/watch', 'Page: https://www.example.com'],
+			['open_url', 'https://www.example.com/watch?v=1', 'Opened it'],
+			['open_url', 'https://docs.example.org/', 'Opened it'],
+			['web_fetch', 'https://example.net/a', 'The page'],
+		])
+		expect(shown.map((row) => row.label)).toEqual([
+			'Open https://www.example.com/watch',
+			'Opened example.com in your browser',
+			'Opened docs.example.org in your browser',
+			'Fetched example.net',
+		])
+		expect(actionRunLabel(shown.map(runActionOf), false)).toBe(
+			'Used the browser, opened 2 pages in your browser, fetched a page',
+		)
+	})
+
+	it('names a saved step, which keeps no call, from its tool', () => {
+		for (const [title, label] of [
+			['browser', 'Used the browser'],
+			['open_url', 'Opened a page in your browser'],
+			['web_fetch', 'Fetched a page'],
+		] as const) {
+			const thread = result(
+				start({ kind: 'terminal', output: 'The result' }, title),
+				{ kind: 'terminal', output: 'The result' },
+				'completed',
+				title,
+			)
+			thread.running = false
+			thread.tools[key] = { ...thread.tools[key]!, callView: undefined }
+			const row = toolTranscriptPresentation(thread, key)!
+			expect(row.label).toBe(label)
+			expect(actionRunLabel([runActionOf(row)], false)).toBe(label)
+		}
+	})
+
+	it('keeps the words a saved step came with, and says when one was skipped', () => {
+		for (const [title, saved, label] of [
+			['browser_act', 'Click Confirm', 'Click Confirm'],
+			['web_fetch', 'https://www.example.com/a', 'Fetched example.com'],
+			['open_url', 'https://docs.example.org/', 'Opened docs.example.org in your browser'],
+		] as const) {
+			const view = { kind: 'generic', label: saved, presentation: 'activity' } as const
+			const thread = result(start(view, title), view, 'completed', title)
+			thread.running = false
+			thread.tools[key] = { ...thread.tools[key]!, callView: undefined }
+			const row = toolTranscriptPresentation(thread, key)!
+			expect(row.label).toBe(label)
+			expect(row.detailView).toBeUndefined()
+		}
+		const view = { kind: 'generic', label: 'Skipped browser', presentation: 'activity' } as const
+		const thread = result(start(view, 'browser'), view, 'completed', 'browser')
+		thread.running = false
+		thread.tools[key] = {
+			...thread.tools[key]!,
+			callView: undefined,
+			detailUnavailable: true,
+			historicalStatus: 'skipped',
+		}
+		expect(toolTranscriptPresentation(thread, key)!.label).toBe('Skipped browser')
 	})
 })

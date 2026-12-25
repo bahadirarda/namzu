@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createWorld, desktopRoot, dispose, enableTerminalDebug, expect, launch, openModelMore, openProject, picture, relaunch, repoRoot } from "./harness.mjs";
+import { createWorld, desktopRoot, dispose, enableTerminalDebug, expect, launch, openModelMore, openProject, openProjectHome, picture, relaunch, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/terminal-20261008");
@@ -236,7 +236,8 @@ flow(
 	"the CLI side of the engine switch opens the Namzu terminal app with the composer's choices",
 	{},
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		const saved = () => readFileSync(join(w.home, "preferences.json"), "utf8");
 		const before = saved();
@@ -267,7 +268,8 @@ flow(
 	"a message typed in the Namzu CLI tab is sent and the scripted reply reaches the screen",
 	{ rules: [{ match: /hello there/, steps: [{ text: "Scripted terminal reply." }] }] },
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		await openPicker(w);
 		await w.page.getByRole("radio", { name: "OpenAI gpt-e2e-0" }).click();
@@ -289,7 +291,7 @@ flow(
 		await type(w, "hello there");
 		await expect.poll(() => screen(w), { timeout: T }).toContain("Scripted terminal reply.");
 		// Ctrl+F opens a find overlay inside the terminal; Escape closes it and returns the keyboard.
-		await w.page.keyboard.press("Control+f");
+		await w.page.keyboard.press("ControlOrMeta+f");
 		const find = pane(w).getByRole("searchbox", { name: "Find in terminal" });
 		await expect(find).toBeVisible();
 		await w.page.keyboard.press("Escape");
@@ -301,7 +303,8 @@ flow(
 	"the composer's text is the first message of the Namzu CLI tab, sent without typing in the terminal",
 	{ rules: [{ match: /test message/, steps: [{ text: "Scripted first reply." }] }] },
 	async (w) => {
-		await openProject(w);
+		// A conversation not yet started: in the project's own chat the CLI side opens the terminal at once.
+		await openProjectHome(w);
 		await enableTerminalDebug(w);
 		await openPicker(w);
 		await w.page.getByRole("radio", { name: "OpenAI gpt-e2e-0" }).click();
@@ -322,7 +325,9 @@ flow(
 		assert.match(shown, /test message/, "the first message is the first user row");
 		assert.equal(shown.split("Scripted first reply.").length, 2, "it was sent exactly once");
 		// The composer was cleared once the tab opened and the message was handed over.
-		await w.page.locator("[data-tab-id]").first().getByRole("tab").click();
+		// The strip holds the project's chat, then the conversation that was written in, then the terminal.
+		await w.page.locator("[data-tab-id]").getByRole("tab", { name: "New conversation" }).click();
+		await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("", {
 			timeout: T,
 		});
@@ -552,9 +557,17 @@ flow("Shift+F10 on + opens the same menu, and a conversation can open below", {}
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({
 		timeout: T,
 	});
-	await w.page.getByRole("button", { name: "New conversation tab" }).focus();
-	await w.page.keyboard.press("Shift+F10");
-	const menu = w.page.getByRole("menu", { name: "New tab" });
+	// Shift+F10 is how Windows and Linux ask for a right-click menu from the keyboard. A Mac has no such
+	// key, and there the arrow beside the + opens the same menu.
+	if (process.platform === "darwin") {
+		await w.page.getByRole("button", { name: "More ways to add a tab" }).focus();
+		await w.page.keyboard.press("Enter");
+	} else {
+		await w.page.getByRole("button", { name: "New conversation tab" }).focus();
+		await w.page.keyboard.press("Shift+F10");
+	}
+	// The menu opened from the arrow is named after the arrow.
+	const menu = w.page.getByRole("menu", { name: process.platform === "darwin" ? "More ways to add a tab" : "New tab" });
 	await expect(menu).toBeVisible();
 	await menu.getByRole("menuitem", { name: "New conversation below" }).click();
 	await expect(w.page.locator(".conversation-tab-list")).toHaveCount(2, { timeout: T });

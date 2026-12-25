@@ -25,6 +25,12 @@
 	font-weight: 400;
 	letter-spacing: -0.01em;
 }
+.schedule-awake {
+	margin: -16px 0 24px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: 18px;
+}
 .schedule-controls {
 	display: flex;
 	align-items: center;
@@ -52,7 +58,7 @@
 	height: 14px;
 }
 
-/* Text tabs with an underline under the open one, like the reference. */
+/* Text tabs with an underline under the open one. */
 .schedule-tabs {
 	display: flex;
 	gap: 20px;
@@ -68,7 +74,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	line-height: 28px;
-	cursor: pointer;
 	transition: color 150ms var(--motion-ease);
 }
 .schedule-tab:hover,
@@ -97,7 +102,6 @@
 	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .schedule-icon-button svg {
@@ -187,7 +191,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .schedule-tile {
 	display: grid;
@@ -331,7 +334,6 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	white-space: nowrap;
-	cursor: pointer;
 }
 .schedule-run svg {
 	width: 13px;
@@ -354,7 +356,6 @@
 	border: 0;
 	border-radius: var(--radius-pill);
 	background: var(--sidebar-row-active);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
 }
 .schedule-switch::after {
@@ -392,7 +393,6 @@
 	background: transparent;
 	color: var(--muted-foreground);
 	font: inherit;
-	cursor: pointer;
 }
 .schedule-foot-note button:hover,
 .schedule-link:hover {
@@ -402,8 +402,17 @@
 	margin-top: 10px;
 	font-size: var(--text-caption);
 }
+.schedule-history li .schedule-link {
+	flex: none;
+	margin: 0;
+}
+.schedule-link.schedule-edit-ask {
+	margin: 0;
+	margin-inline-end: auto;
+	align-self: center;
+}
 
-/* Templates: two columns, one below the other on a narrow page, like the reference. */
+/* Templates: two columns, one below the other on a narrow page. */
 .schedule-templates {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -459,7 +468,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .schedule-template:hover {
 	background: var(--sidebar-row-hover);
@@ -522,7 +530,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	cursor: pointer;
 }
 .schedule-primary:disabled {
 	opacity: 0.5;
@@ -552,7 +559,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-small);
-	cursor: pointer;
 }
 .schedule-back:hover {
 	color: var(--foreground);
@@ -592,9 +598,6 @@
 	align-items: flex-start;
 	gap: 10px;
 	margin: 0 0 20px;
-	padding: 10px 14px;
-	border-radius: var(--radius-card);
-	background: var(--error-surface);
 	color: var(--foreground);
 	font-size: var(--text-small);
 	line-height: 20px;
@@ -676,6 +679,38 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+/* A rule is read whole before it is removed: it wraps, where a history line is cut. */
+.schedule-allowed-text {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 0;
+	overflow-wrap: anywhere;
+}
+.schedule-allowed-said {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 16px;
+}
+.schedule-allowed-said:not(:empty) {
+	margin-top: 8px;
+}
+.schedule-waiting-at {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 16px;
+}
+.schedule-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.schedule-check input {
+	flex: none;
+	margin: 0;
+	accent-color: var(--primary);
 }
 .schedule-history-at {
 	flex: none;
@@ -805,7 +840,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	font-size: var(--text-interface);
-	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
 }
 .schedule-project-filter svg {

@@ -7,22 +7,28 @@ import { renameResilient } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import {
 	DEFAULT_LOCAL_SPEECH_SETTINGS,
+	LOCAL_SPEECH_LANGUAGES,
 	LOCAL_SPEECH_MODEL_BYTES,
-	LOCAL_SPEECH_PREVIEW_TEXT,
 	LOCAL_SPEECH_SAMPLE_RATE,
+	type LocalSpeechEngine,
 	type LocalSpeechEvent,
 	type LocalSpeechInstallProgress,
 	type LocalSpeechSettings,
 	type LocalSpeechState,
+	localSpeechEngine,
+	localSpeechPreview,
 	localSpeechRequestId,
 	localSpeechSettings,
 	localSpeechText,
 } from '../shared/local-speech-protocol.js'
+import type { LocalLibraryModel } from '../shared/model-library.js'
 import {
 	type LocalSpeechInstallation,
 	type LocalSpeechPython,
+	VOICE_DAMAGED,
 	VOICE_NEEDS_PYTHON,
 	VOICE_PARTIAL_FILES,
+	VOICE_RUNTIME_FAILED,
 	installLocalSpeech,
 	localSpeechRuntimePaths,
 	readLocalSpeechInstallation,
@@ -31,8 +37,12 @@ import {
 	LocalSpeechInstallShutdownError,
 	LocalSpeechInstallerProcesses,
 } from './local-speech-process.js'
+import { speechVoice } from './local-speech-voices.js'
 
+const voices = Object.keys(LOCAL_SPEECH_LANGUAGES).map(localSpeechEngine)
 const MAX_WORKER_FRAME = 32_768
+/** The chosen voice when it is not the Turkish one (`writeSettings`). */
+const VOICE_FILE = 'voice.json'
 const MAX_PCM_BYTES = (LOCAL_SPEECH_SAMPLE_RATE / 5) * 2
 const MAX_REQUEST_AUDIO_BYTES = LOCAL_SPEECH_SAMPLE_RATE * 2 * 15 * 60
 
@@ -84,9 +94,11 @@ export class LocalSpeechService {
 	private readonly listeners = new Set<(event: LocalSpeechEvent) => void>()
 	private readonly initialized: Promise<void>
 	private settingsWrites: Promise<void> = Promise.resolve()
-	private installation?: LocalSpeechInstallation
+	private readonly installed = new Map<LocalSpeechEngine, LocalSpeechInstallation>()
+	private readonly failures = new Map<LocalSpeechEngine, string>()
 	private installing?: Promise<LocalSpeechState>
-	private removing?: Promise<void>
+	private installingId?: LocalSpeechEngine
+	private changing = false
 	private installController?: AbortController
 	private readonly installerProcesses = new LocalSpeechInstallerProcesses()
 	private worker?: Worker
@@ -101,27 +113,111 @@ export class LocalSpeechService {
 		if (options.onEvent) this.listeners.add(options.onEvent)
 		this.initialized = this.initialize()
 	}
+	/** A saved preferences file read over `base`; `undefined` when there is none. */
+	private async storedSettings(
+		name: string,
+		base?: LocalSpeechSettings,
+	): Promise<LocalSpeechSettings | undefined> {
+		try {
+			const source = await readFile(join(this.options.directory, name), 'utf8')
+			if (source.length > 4_096) throw new Error('Invalid local speech preferences.')
+			return localSpeechSettings(JSON.parse(source), base)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+			throw error
+		}
+	}
+	private async readSettings(): Promise<void> {
+		const main = await this.storedSettings('settings.json')
+		if (main) this.current.settings = main
+		if (this.current.settings.engine !== 'ema-lightning') return
+		const voice = await this.storedSettings(VOICE_FILE, this.current.settings).catch(
+			() => undefined,
+		)
+		// Speech turned on in an older app, for the voice it has, stays on.
+		if (voice) this.current.settings = { ...voice, enabled: voice.enabled || !!main?.enabled }
+	}
+	/**
+	 * Desktop 0.8.105 reads only the Turkish voice in `settings.json` and refuses the whole file for
+	 * another one. Another voice is therefore kept beside it, with speech off in the file it reads.
+	 */
+	private async writeSettings(settings: LocalSpeechSettings): Promise<void> {
+		const replace = async (name: string, value: object) => {
+			const temporary = join(this.options.directory, `settings-${randomUUID()}.tmp`)
+			await writeFile(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+			await renameResilient(temporary, join(this.options.directory, name), { cleanup: true })
+		}
+		const { enabled, language, engine, idleUnloadSeconds } = settings
+		if (engine === 'ema-lightning') {
+			await rm(join(this.options.directory, VOICE_FILE), { force: true })
+			await replace('settings.json', settings)
+			return
+		}
+		await replace(VOICE_FILE, { enabled, language, engine })
+		await replace('settings.json', {
+			...DEFAULT_LOCAL_SPEECH_SETTINGS,
+			idleUnloadSeconds,
+		})
+	}
 	private async initialize(): Promise<void> {
 		try {
-			const source = await readFile(join(this.options.directory, 'settings.json'), 'utf8')
-			if (source.length > 4_096) throw new Error('Invalid local speech preferences.')
-			this.current.settings = localSpeechSettings(JSON.parse(source))
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-				this.preferencesWarning =
-					'Saved speech preferences could not be read. Speech remains disabled.'
-				this.current.error = this.preferencesWarning
-			}
-		}
-		try {
-			this.installation = await (this.options.readInstallation ?? readLocalSpeechInstallation)(
-				this.options.directory,
-			)
-			if (this.installation) this.applyInstallation(this.installation)
+			await this.readSettings()
 		} catch {
-			this.current.installation = 'failed'
-			this.current.error = 'The voice files didn’t check out. Download them again.'
+			this.preferencesWarning =
+				'Saved speech preferences could not be read. Speech remains disabled.'
+			this.current.error = this.preferencesWarning
 		}
+		await Promise.all(
+			voices.map(async (id) => {
+				try {
+					const installed = await (this.options.readInstallation ?? readLocalSpeechInstallation)(
+						this.folder(id),
+						id,
+					)
+					if (installed) this.installed.set(id, installed)
+				} catch {
+					this.failures.set(
+						id,
+						'The voice files didn’t check out. Remove this voice and download it again.',
+					)
+				}
+			}),
+		)
+	}
+
+	// Retain the original EMA folder and receipts. A second voice never overwrites its runtime.
+	private folder(id: LocalSpeechEngine): string {
+		return id === 'ema-lightning' ? this.options.directory : join(this.options.directory, id)
+	}
+	private get installation() {
+		return this.installed.get(this.current.settings.engine)
+	}
+	private model(id: LocalSpeechEngine): LocalLibraryModel {
+		const voice = speechVoice(id)
+		const language = LOCAL_SPEECH_LANGUAGES[id]
+		const installed = this.installed.get(id)
+		const installing = this.installingId === id
+		const error = this.failures.get(id)
+		return {
+			id,
+			name: voice.name,
+			repository: voice.repository,
+			description: voice.description,
+			license: voice.license,
+			languages: [language],
+			language,
+			selected: this.current.settings.engine === id,
+			installation: installing ? 'installing' : installed ? 'ready' : error ? 'failed' : 'missing',
+			downloadBytes: voice.downloadBytes,
+			diskBytes: installed?.diskBytes ?? null,
+			progress: installing ? this.current.progress : undefined,
+			error,
+			recommended: id === 'ema-lightning',
+		}
+	}
+	async models(): Promise<LocalLibraryModel[]> {
+		await this.initialized
+		return structuredClone(voices.map((id) => this.model(id)))
 	}
 	subscribe(listener: (event: LocalSpeechEvent) => void): () => void {
 		this.listeners.add(listener)
@@ -137,7 +233,15 @@ export class LocalSpeechService {
 		}
 	}
 	private snapshot(): LocalSpeechState {
-		return structuredClone(this.current)
+		const selected = this.model(this.current.settings.engine)
+		const state = structuredClone(this.current)
+		state.installation = selected.installation
+		state.error = selected.error ?? this.current.error
+		if (!selected.progress) state.progress = undefined
+		state.resources.modelDownloadBytes = selected.downloadBytes
+		state.resources.diskBytes = selected.diskBytes
+		state.resources.runtimeDownloadBytes = this.installation?.runtimeDownloadBytes ?? null
+		return state
 	}
 	/** Tells the page where the install is, but only when a whole percent or the step moved. */
 	private noteProgress(progress: LocalSpeechInstallProgress): void {
@@ -157,18 +261,22 @@ export class LocalSpeechService {
 		return this.snapshot()
 	}
 	async configure(patch: Partial<LocalSpeechSettings>): Promise<LocalSpeechState> {
+		return this.save(patch, false)
+	}
+	private async save(
+		patch: Partial<LocalSpeechSettings>,
+		selecting: boolean,
+	): Promise<LocalSpeechState> {
 		await this.initialized
 		if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
 		localSpeechSettings(patch, this.current.settings)
 		const write = this.settingsWrites.then(async () => {
 			if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
 			const settings = localSpeechSettings(patch, this.current.settings)
+			if (!selecting && settings.engine !== this.current.settings.engine)
+				throw new ExpectedHostAnswer('Choose an installed voice in Models.')
 			await mkdir(this.options.directory, { recursive: true, mode: 0o700 })
-			const temporary = join(this.options.directory, `settings-${randomUUID()}.tmp`)
-			await writeFile(temporary, JSON.stringify(settings), { flag: 'wx', mode: 0o600 })
-			await renameResilient(temporary, join(this.options.directory, 'settings.json'), {
-				cleanup: true,
-			})
+			await this.writeSettings(settings)
 			this.current.settings = settings
 			if (this.current.error === this.preferencesWarning) this.current.error = undefined
 			this.preferencesWarning = undefined
@@ -182,46 +290,88 @@ export class LocalSpeechService {
 		await write
 		return this.snapshot()
 	}
-	private applyInstallation(installation: LocalSpeechInstallation): void {
-		this.installation = installation
-		this.current.installation = 'ready'
-		this.current.resources.runtimeDownloadBytes = installation.runtimeDownloadBytes
-		this.current.resources.diskBytes = installation.diskBytes
-		this.current.error = this.preferencesWarning
-	}
-	async install(): Promise<LocalSpeechState> {
-		await this.initialized
+	private checkAvailable() {
 		if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
-		if (this.installation) return this.snapshot()
-		if (this.installing) return this.installing
-		this.current.installation = 'installing'
-		this.current.error = undefined
-		this.installController = new AbortController()
+		if (this.changing) throw new ExpectedHostAnswer('Wait for the current voice change to finish.')
+	}
+	async select(value: string, language?: string): Promise<LocalSpeechState> {
+		await this.initialized
+		this.checkAvailable()
+		const engine = localSpeechEngine(value)
+		const supported = LOCAL_SPEECH_LANGUAGES[engine]
+		if (language !== undefined && language !== supported)
+			throw new ExpectedHostAnswer('Choose a language supported by this voice.')
+		if (!this.installed.has(engine))
+			throw new ExpectedHostAnswer('Download this voice before selecting it.')
+		if (this.active || this.starting)
+			throw new ExpectedHostAnswer('Stop playback before changing voices.')
+		if (this.current.settings.engine === engine) return this.snapshot()
+		this.changing = true
+		try {
+			this.stopWorker()
+			await this.stopping
+			this.current.resources.firstAudioMs = null
+			this.current.error = this.preferencesWarning
+			return await this.save({ engine, language: supported }, true)
+		} finally {
+			this.changing = false
+		}
+	}
+	async install(value?: string): Promise<LocalSpeechState> {
+		await this.initialized
+		this.checkAvailable()
+		const id = value === undefined ? this.current.settings.engine : localSpeechEngine(value)
+		if (this.installed.has(id)) return this.snapshot()
+		if (this.installing) {
+			if (this.installingId === id) return this.installing
+			throw new ExpectedHostAnswer('Finish or cancel the current voice download first.')
+		}
+		this.installingId = id
+		this.failures.delete(id)
+		const controller = new AbortController()
+		this.installController = controller
+		this.current.progress = { step: 'preparing' }
 		this.changed()
 		this.installing = (async () => {
 			try {
 				const installation = await (this.options.install ?? installLocalSpeech)({
-					directory: this.options.directory,
+					directory: this.folder(id),
+					engine: id,
 					python: this.options.python,
 					fetch: this.options.fetch,
-					run: this.installerProcesses.run,
-					signal: this.installController?.signal,
+					run: async (...args) =>
+						this.installerProcesses.run(...args).catch((error) => {
+							if (error instanceof LocalSpeechInstallShutdownError || controller.signal.aborted)
+								throw error
+							throw new ExpectedHostAnswer(VOICE_RUNTIME_FAILED)
+						}),
+					signal: controller.signal,
 					onProgress: (progress) => this.noteProgress(progress),
 				})
-				if (!this.disposed) this.applyInstallation(installation)
+				if (!this.disposed) this.installed.set(id, installation)
 			} catch (error) {
-				if (!this.disposed) {
-					this.current.installation = 'failed'
-					this.current.error =
-						error instanceof LocalSpeechInstallShutdownError
+				if (
+					!this.disposed &&
+					(!controller.signal.aborted ||
+						error instanceof LocalSpeechInstallShutdownError ||
+						(error instanceof Error && error.message === VOICE_PARTIAL_FILES))
+				) {
+					const message =
+						error instanceof LocalSpeechInstallShutdownError ||
+						(error instanceof Error &&
+							[
+								VOICE_NEEDS_PYTHON,
+								VOICE_PARTIAL_FILES,
+								VOICE_DAMAGED,
+								VOICE_RUNTIME_FAILED,
+							].includes(error.message))
 							? error.message
-							: error instanceof Error &&
-									(error.message === VOICE_NEEDS_PYTHON || error.message === VOICE_PARTIAL_FILES)
-								? error.message
-								: 'Voice setup didn’t finish. Check your internet connection, then try again.'
+							: 'Voice setup didn’t finish. Check your internet connection and free disk space, then try again.'
+					this.failures.set(id, message)
 				}
 			} finally {
 				this.installing = undefined
+				this.installingId = undefined
 				this.installController = undefined
 				this.current.progress = undefined
 				this.changed()
@@ -230,50 +380,54 @@ export class LocalSpeechService {
 		})()
 		return this.installing
 	}
-	/**
-	 * Removes the downloaded voice engine and models. The saved preferences stay, and so does
-	 * everything outside this service's own folder. Refused while a download is running.
-	 */
-	async uninstall(): Promise<LocalSpeechState> {
+	async cancelInstall(): Promise<LocalSpeechState> {
 		await this.initialized
-		if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
+		this.installController?.abort()
+		return this.installing ?? this.snapshot()
+	}
+	async uninstall(value?: string): Promise<LocalSpeechState> {
+		await this.initialized
+		this.checkAvailable()
+		const id = value === undefined ? this.current.settings.engine : localSpeechEngine(value)
 		if (this.installing)
 			throw new ExpectedHostAnswer('Wait for the voice download to finish before removing it.')
-		const removal = (this.removing ?? Promise.resolve()).then(async () => {
-			if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
-			if (this.installing)
-				throw new ExpectedHostAnswer('Wait for the voice download to finish before removing it.')
-			this.speakRevision += 1
-			this.starting = undefined
-			if (this.active) this.cancel(this.active.id)
-			else this.stopWorker()
-			await this.stopping
-			let names: string[] = []
-			try {
-				names = await readdir(this.options.directory)
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+		this.changing = true
+		try {
+			if (this.current.settings.engine === id) {
+				this.speakRevision += 1
+				this.starting = undefined
+				if (this.active) this.cancel(this.active.id)
+				else this.stopWorker()
+				await this.stopping
+				this.current.resources.firstAudioMs = null
+				this.current.error = this.preferencesWarning
 			}
-			for (const name of names) {
-				if (name === 'settings.json' || /^settings-.*\.tmp$/.test(name)) continue
-				await rm(join(this.options.directory, name), {
-					recursive: true,
-					force: true,
-					maxRetries: 3,
-					retryDelay: 100,
+			const directory = this.folder(id)
+			const remove = (path: string) =>
+				rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+			if (id === 'ema-lightning') {
+				const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+					if (error.code !== 'ENOENT') throw error
+					return []
 				})
-			}
-			this.installation = undefined
-			this.current.installation = 'missing'
-			this.current.worker = 'unloaded'
-			this.current.resources.runtimeDownloadBytes = null
-			this.current.resources.diskBytes = null
-			this.current.error = this.preferencesWarning
+				for (const name of names) {
+					if (
+						name === 'settings.json' ||
+						name === VOICE_FILE ||
+						/^settings-.*\.tmp$/.test(name) ||
+						name.startsWith('piper-')
+					)
+						continue
+					await remove(join(directory, name))
+				}
+			} else await remove(directory)
+			this.installed.delete(id)
+			this.failures.delete(id)
 			this.changed()
-		})
-		this.removing = removal.catch(() => undefined)
-		await removal
-		return this.snapshot()
+			return this.snapshot()
+		} finally {
+			this.changing = false
+		}
 	}
 	async speak(input: { requestId: string; text: string; preview?: boolean }): Promise<{
 		requestId: string
@@ -281,40 +435,49 @@ export class LocalSpeechService {
 		const requestId = localSpeechRequestId(input.requestId)
 		const text = localSpeechText(input.text)
 		const preview = input.preview === true
-		if (preview && text !== LOCAL_SPEECH_PREVIEW_TEXT)
-			throw new Error('Voice preview uses only the fixed Turkish sample.')
+		this.checkAvailable()
 		const revision = ++this.speakRevision
 		this.starting = { id: requestId, revision }
-		await this.initialized
-		if (this.speakRevision !== revision)
-			throw new ExpectedHostAnswer('Speech request was superseded.')
-		if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
-		if (!this.current.settings.enabled && !preview)
-			throw new ExpectedHostAnswer('Enable local speech before playing audio.')
-		if (!this.installation)
-			throw new ExpectedHostAnswer('Download the voice first, then play this reply.')
-		if (this.active) this.cancel(this.active.id)
-		await this.stopping
-		if (this.speakRevision !== revision)
-			throw new ExpectedHostAnswer('Speech request was superseded.')
-		if (this.disposed || (!this.current.settings.enabled && !preview))
-			throw new ExpectedHostAnswer('Local speech is no longer enabled.')
-		if (this.idleTimer) clearTimeout(this.idleTimer)
-		this.idleTimer = undefined
-		const worker = this.worker ?? this.startWorker()
-		this.active = {
-			id: requestId,
-			sequence: 0,
-			bytes: 0,
-			pending: new Set(),
-			startedAt: performance.now(),
+		try {
+			await this.initialized
+			if (preview && text !== localSpeechPreview(this.current.settings.language))
+				throw new Error(
+					this.current.settings.language === 'tr'
+						? 'Voice preview uses only the fixed Turkish sample.'
+						: 'Use the selected voice’s fixed preview sample.',
+				)
+			if (this.speakRevision !== revision)
+				throw new ExpectedHostAnswer('Speech request was superseded.')
+			if (this.disposed) throw new ExpectedHostAnswer('Local speech service is closed.')
+			if (!this.current.settings.enabled && !preview)
+				throw new ExpectedHostAnswer('Enable local speech before playing audio.')
+			if (!this.installation)
+				throw new ExpectedHostAnswer('Download the voice first, then play this reply.')
+			if (this.active) this.cancel(this.active.id)
+			await this.stopping
+			if (this.speakRevision !== revision)
+				throw new ExpectedHostAnswer('Speech request was superseded.')
+			if (this.disposed || (!this.current.settings.enabled && !preview))
+				throw new ExpectedHostAnswer('Local speech is no longer enabled.')
+			if (this.idleTimer) clearTimeout(this.idleTimer)
+			this.idleTimer = undefined
+			const worker = this.worker ?? this.startWorker()
+			this.active = {
+				id: requestId,
+				sequence: 0,
+				bytes: 0,
+				pending: new Set(),
+				startedAt: performance.now(),
+			}
+			this.starting = undefined
+			this.current.worker = this.current.worker === 'ready' ? 'speaking' : 'loading'
+			this.current.error = this.preferencesWarning
+			this.changed()
+			this.write(worker, { type: 'speak', requestId, text })
+			return { requestId }
+		} finally {
+			if (this.starting?.revision === revision) this.starting = undefined
 		}
-		this.starting = undefined
-		this.current.worker = this.current.worker === 'ready' ? 'speaking' : 'loading'
-		this.current.error = this.preferencesWarning
-		this.changed()
-		this.write(worker, { type: 'speak', requestId, text })
-		return { requestId }
 	}
 	acknowledge(requestId: string, sequence: number): void {
 		localSpeechRequestId(requestId)
@@ -348,7 +511,7 @@ export class LocalSpeechService {
 	private startWorker(): Worker {
 		if (!this.installation) throw new ExpectedHostAnswer('Local speech engine is not installed.')
 		const paths = localSpeechRuntimePaths(
-			this.options.directory,
+			this.folder(this.current.settings.engine),
 			this.installation.runtimeDirectory,
 		)
 		const child = (this.options.spawn ?? spawn)(
@@ -497,7 +660,7 @@ export class LocalSpeechService {
 			return
 		}
 		if (frame.type === 'error') {
-			this.failWorker(worker, 'Local speech generation failed. Try a shorter Turkish sentence.')
+			this.failWorker(worker, 'Local speech generation failed. Try a shorter sentence.')
 			return
 		}
 		throw new Error('Invalid speech event.')

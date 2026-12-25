@@ -7,10 +7,18 @@
 // sits above it. Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-one-band.test.mjs
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
+// A Mac has its menu bar and draws no menu button; its traffic lights take 80 at the sidebar's left.
+// The flows about the button itself have the page draw it there too.
+const DRAWS_MENU_BUTTON = join(dirname(fileURLToPath(import.meta.url)), "page-says-no-menu-bar.cjs");
+const MENU_BUTTON = process.platform !== "darwin";
+/** The cluster's controls on this platform, in order. */
+const CLUSTER = [...(MENU_BUTTON ? ["Menu"] : []), "Toggle sidebar", "Go back", "Go forward"];
 const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
 
 async function size(w, width, height) {
@@ -84,8 +92,11 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 
 		for (const screen of ["home", "conversation"]) {
 			if (screen === "conversation") {
+				// A conversation beside the project's own, whose header names the project and not the conversation.
+				await w.page.getByRole("button", { name: "New conversation" }).first().click();
+				await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 				await send(w, "hello there");
-				await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
+				await expect(w.page.getByText("Hello there.", { exact: true }).first()).toBeVisible({ timeout: T });
 			}
 			const sidebar = await area(w, ".sidebar-chrome");
 			const main = await area(w, ".topbar");
@@ -102,18 +113,24 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 				`${screen}: no text in the band names the window`,
 			);
 
-			// The four controls: 28 by 28, 4 apart, the first 12 in from the sidebar's edge, centred in the band.
-			const [menu, toggle, back, forward] = await Promise.all(["Menu", "Toggle sidebar", "Go back", "Go forward"].map((n) => box(w, n)));
+			// The controls: 28 by 28, 4 apart, the first 12 in from the sidebar's edge, centred in the band.
+			const [toggle, back, forward] = await Promise.all(["Toggle sidebar", "Go back", "Go forward"].map((n) => box(w, n)));
+			const menu = await box(w, "Menu");
+			if (!MENU_BUTTON) assert.equal(menu, null, `${screen}: no menu button beside the system's menu bar`);
 			const edge = workspace.x;
 			assert.equal(edge, 288, `${screen}: the main area starts where the sidebar ends`);
-			for (const [name, b] of Object.entries({ menu, toggle, back, forward })) {
+			for (const [name, b] of Object.entries({ ...(MENU_BUTTON ? { menu } : {}), toggle, back, forward })) {
 				assert.ok(b, `${screen}: ${name} is drawn`);
 				assert.equal(b.w, 28, `${screen}: ${name} is 28 wide`);
 				assert.equal(b.h, 28, `${screen}: ${name} is 28 high`);
 				assert.equal(b.y - main.y, 4, `${screen}: ${name} is centred in the band`);
 			}
-			assert.equal(menu.x - edge, 12, `${screen}: the menu button is 12 in from the sidebar's edge`);
-			assert.equal(toggle.x - menu.right, 4, `${screen}: the toggle is 4 after the menu button`);
+			if (MENU_BUTTON) {
+				assert.equal(menu.x - edge, 12, `${screen}: the menu button is 12 in from the sidebar's edge`);
+				assert.equal(toggle.x - menu.right, 4, `${screen}: the toggle is 4 after the menu button`);
+			} else {
+				assert.equal(toggle.x - edge, 12, `${screen}: the toggle is 12 in from the sidebar's edge`);
+			}
 			assert.equal(back.x - toggle.right, 4, `${screen}: back is 4 after the toggle`);
 			assert.equal(forward.x - back.right, 4, `${screen}: forward is 4 after back`);
 			if (screen === "conversation") {
@@ -143,7 +160,7 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			assert.match(word.font, /^"Geist Serif"/, `${screen}: set in Geist Serif`);
 			assert.deepEqual([word.size, word.weight], ["20px", "400"], `${screen}: at 20 pixels, regular`);
 			assert.equal(word.color, word.fg, `${screen}: in the text colour, not green`);
-			assert.equal(word.ink, 18, `${screen}: on the icons' left edge (x 18)`);
+			assert.equal(word.ink, MENU_BUTTON ? 18 : 92, `${screen}: on the icons' left edge (x 18); on a Mac one gap of 12 after the traffic lights' 80`);
 			assert.equal(word.controls, 0, `${screen}: and it is not a control`);
 			assert.equal(word.face, true, `${screen}: the face is loaded`);
 			assert.equal(await w.page.locator(".beta-badge, .brand-dither, .sidebar-workspace-menu, .sidebar-brand").count(), 0, `${screen}: no pill, dither band or workspace menu`);
@@ -156,10 +173,10 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			assert.equal(opacity.forward, "0.5", `${screen}: forward is at half strength with nowhere to go`);
 			assert.equal(opacity.toggle, "1", `${screen}: the toggle is at full strength`);
 			// The band is the drag region except over its controls.
-			const regions = await w.page.evaluate(() => {
+			const regions = await w.page.evaluate((first) => {
 				const region = (s) => getComputedStyle(document.querySelector(s)).getPropertyValue("-webkit-app-region");
-				return { main: region(".window-drag-layer"), side: region(".window-drag-layer"), button: region('.window-titlebar [aria-label="Menu"]'), cluster: region(".window-titlebar-cluster") };
-			});
+				return { main: region(".window-drag-layer"), side: region(".window-drag-layer"), button: region(`.window-titlebar [aria-label="${first}"]`), cluster: region(".window-titlebar-cluster") };
+			}, CLUSTER[0]);
 			assert.equal(regions.main, "drag", `${screen}: the window's drag layer spans the main header`);
 			assert.equal(regions.side, "drag", `${screen}: the window's drag layer spans the sidebar's header`);
 			assert.equal(regions.button, "no-drag", `${screen}: a control does not`);
@@ -194,11 +211,16 @@ test("the cluster stays at the main header's left when the sidebar is collapsed 
 		assert.equal(band.h, 36, "the rail's band is 36 high");
 		assert.equal(main.y, 0);
 		assert.equal(main.x, 48, "the main header starts at the rail's edge");
-		const menu = await box(w, "Menu");
 		const toggle = await box(w, "Toggle sidebar");
-		assert.equal(menu.x - main.x, 12, "the cluster is 12 in from the rail");
-		assert.equal(toggle.x - menu.right, 4);
-		assert.equal(menu.y - main.y, 4);
+		if (MENU_BUTTON) {
+			const menu = await box(w, "Menu");
+			assert.equal(menu.x - main.x, 12, "the cluster is 12 in from the rail");
+			assert.equal(toggle.x - menu.right, 4);
+			assert.equal(menu.y - main.y, 4);
+		} else {
+			assert.equal(toggle.x, 80, "the cluster starts after the traffic lights, at x 80 of the window");
+			assert.equal(toggle.y - main.y, 4);
+		}
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -212,7 +234,7 @@ test("nothing in the header sits under the window's own buttons, and the window'
 		await launch(w);
 		await openProject(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true }).first()).toBeVisible({ timeout: T });
 		for (const width of [1280, 900]) {
 			await size(w, width, 820);
 			await settled(w);
@@ -224,9 +246,10 @@ test("nothing in the header sits under the window's own buttons, and the window'
 							const probe = document.createElement("div");
 							probe.style.cssText = "position:fixed;top:0;left:env(titlebar-area-x,0px);width:env(titlebar-area-width,0px);height:1px;pointer-events:none";
 							document.body.append(probe);
-							const right = probe.getBoundingClientRect().right;
+							const area = probe.getBoundingClientRect();
 							probe.remove();
-							return right < x;
+							// The window's buttons are at the right end, and on a Mac the traffic lights at the left.
+							return navigator.platform.startsWith("Mac") ? area.left > 0 : area.right < x;
 						}, width),
 					{ timeout: T },
 				)
@@ -239,11 +262,21 @@ test("nothing in the header sits under the window's own buttons, and the window'
 				const b = probe.getBoundingClientRect();
 				probe.remove();
 				const buttons = [...document.querySelectorAll(".topbar button, .topbar [role=button]")].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
-				return { areaRight: b.right, areaHeight: b.height, innerWidth: window.innerWidth, rightmost: Math.max(...buttons.map((r) => r.right)) };
+				// The word's box begins at the lights' inset and is empty up to its letters, so the letters are what is read.
+				const word = document.createRange();
+				word.selectNodeContents(document.querySelector(".sidebar-wordmark"));
+				const header = [...[...document.querySelectorAll(".window-titlebar button, .topbar button")].map((el) => el.getBoundingClientRect()), word.getBoundingClientRect()].filter((r) => r.width > 0);
+				return { areaLeft: b.left, areaRight: b.right, areaHeight: b.height, innerWidth: window.innerWidth, rightmost: Math.max(...buttons.map((r) => r.right)), leftmost: Math.min(...header.map((r) => r.left)) };
 			});
 			assert.equal(read.areaHeight, 36, `${width}: the window's own buttons are as high as the band`);
-			assert.ok(read.innerWidth - read.areaRight > 0, `${width}: the system reserves a width at the right end`);
-			assert.ok(read.rightmost <= read.areaRight, `${width}: no header control is under the reserved width (${read.rightmost} > ${read.areaRight})`);
+			if (MENU_BUTTON) {
+				assert.ok(read.innerWidth - read.areaRight > 0, `${width}: the system reserves a width at the right end`);
+				assert.ok(read.rightmost <= read.areaRight, `${width}: no header control is under the reserved width (${read.rightmost} > ${read.areaRight})`);
+			} else {
+				assert.ok(read.areaLeft > 0, `${width}: the system reserves a width at the left end for the traffic lights`);
+				assert.equal(read.areaRight, read.innerWidth, `${width}: nothing is reserved at the right end`);
+				assert.ok(read.leftmost >= read.areaLeft, `${width}: nothing in the header is under the traffic lights (${read.leftmost} < ${read.areaLeft})`);
+			}
 		}
 		failed = false;
 	} finally {
@@ -252,7 +285,7 @@ test("nothing in the header sits under the window's own buttons, and the window'
 });
 
 test("the menu button opens one menu with File, Edit, View and Window, and runs a command", { timeout: 280000 }, async () => {
-	const w = await createWorld({ rules: RULES, tabs: "hidden" });
+	const w = await createWorld({ rules: RULES, tabs: "hidden", mainPreload: DRAWS_MENU_BUTTON });
 	let failed = true;
 	try {
 		await launch(w);
@@ -299,7 +332,7 @@ test("the menu button opens one menu with File, Edit, View and Window, and runs 
 });
 
 test("Escape closes the menu with focus back on its button; the keyboard reaches every command", { timeout: 280000 }, async () => {
-	const w = await createWorld({ rules: RULES, tabs: "hidden" });
+	const w = await createWorld({ rules: RULES, tabs: "hidden", mainPreload: DRAWS_MENU_BUTTON });
 	let failed = true;
 	try {
 		await launch(w);
@@ -354,11 +387,25 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 		const zoom = () => w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.5));
 		assert.equal(await zoom(), 1.5);
-		// A key event sent through the window's own input path, as the system would deliver it.
-		await w.app.evaluate(({ BrowserWindow }) => {
-			const contents = BrowserWindow.getAllWindows()[0].webContents;
+		// A key event sent through the window's own input path, as the system would deliver it. A Mac's menu bar
+		// takes its keys from the system before any window does, which a sent event never passes: the menu's own
+		// command is run there instead.
+		await w.app.evaluate(({ BrowserWindow, Menu }) => {
+			const window = BrowserWindow.getAllWindows()[0];
+			const contents = window.webContents;
 			contents.focus();
-			for (const type of ["keyDown", "char", "keyUp"]) contents.sendInputEvent({ type, keyCode: "0", modifiers: ["control"] });
+			if (process.platform !== "darwin") {
+				for (const type of ["keyDown", "char", "keyUp"]) contents.sendInputEvent({ type, keyCode: "0", modifiers: ["control"] });
+				return;
+			}
+			const find = (items) => {
+				for (const item of items) {
+					if (item.role?.toLowerCase() === "resetzoom") return item;
+					const inside = item.submenu && find(item.submenu.items);
+					if (inside) return inside;
+				}
+			};
+			find(Menu.getApplicationMenu().items).click(undefined, window, contents);
 		});
 		await expect.poll(zoom, { timeout: T }).toBe(1);
 		failed = false;
@@ -397,10 +444,33 @@ test("on macOS the header keeps the system menu bar and the traffic lights' inse
 		await settled(w);
 		const collapsed = await w.page.evaluate(() => {
 			const r = (s) => document.querySelector(s).getBoundingClientRect();
-			return { toggle: r('.window-titlebar [aria-label="Toggle sidebar"]').left, home: r(".rail-band > .rail-button").top, band: r(".rail-band").bottom, main: r(".topbar").left };
+			const home = r(".rail-band > .rail-button");
+			const search = r('.rail-stack-top [data-frame-control="search"]');
+			const projects = r('.rail-stack-top [data-frame-control="projects"]');
+			return {
+				toggle: r('.window-titlebar [aria-label="Toggle sidebar"]').left,
+				band: r(".rail-band").bottom,
+				main: r(".topbar").left,
+				homeTop: home.top,
+				homeBottom: home.bottom,
+				searchTop: search.top,
+				searchBottom: search.bottom,
+				projectsTop: projects.top,
+			};
 		});
-		assert.equal(collapsed.toggle - collapsed.main, 32 + 28 + 4, "the cluster starts at x 80 of the window (after the menu button's slot here)");
-		assert.equal(collapsed.home, collapsed.band, "Home is the first row under the band the lights cover");
+		// Changing the CSS platform doesn't remove the app menu button rendered by non-Mac hosts.
+		const menuSlot = process.platform === "darwin" ? 0 : 28 + 4;
+		assert.equal(collapsed.toggle - collapsed.main, 32 + menuSlot, "the cluster starts at x 80 of the window");
+		assert.equal(collapsed.homeTop, collapsed.band, "Home is the first row under the band the lights cover");
+		assert.ok(collapsed.searchTop >= collapsed.homeBottom, "Search has a separate row below Home");
+		assert.ok(collapsed.projectsTop >= collapsed.searchBottom, "Projects has a separate row below Search");
+		await size(w, 820, 740);
+		await settled(w);
+		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
+		await rail.getByRole("button", { name: "Search", exact: true }).click();
+		await w.page.getByRole("combobox", { name: /Search conversations/ }).waitFor();
+		await w.page.keyboard.press("Escape");
+		await rail.getByRole("button", { name: "New conversation", exact: true }).click();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -414,12 +484,17 @@ test("a side panel starts under the band, so the band runs the whole width and n
 	try {
 		await launch(w);
 		await openProject(w);
+		// A project's own chat opens with its details beside it, which is not the panel measured here.
+		const details = w.page.getByTestId("session-panel-toggle");
+		await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+		await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false");
 		await size(w, 1280, 800);
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await card.getByRole("button", { name: "Accept", exact: true }).click();
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+		await card.getByRole("button", { name: "Allow once", exact: true }).click();
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 		const side = w.page.getByRole("region", { name: "Changes", exact: true });
 		await expect(side).toBeVisible({ timeout: T });
@@ -462,7 +537,7 @@ test("a side panel starts under the band, so the band runs the whole width and n
 });
 
 test("focus returns to the button when a hover-opened submenu and then the menu are closed with Escape", { timeout: 280000 }, async () => {
-	const w = await createWorld({ rules: RULES, tabs: "hidden" });
+	const w = await createWorld({ rules: RULES, tabs: "hidden", mainPreload: DRAWS_MENU_BUTTON });
 	let failed = true;
 	try {
 		await launch(w);
@@ -502,7 +577,7 @@ test("in a narrow window the sidebar overlay starts under the band, which stays 
 		assert.equal(aside.y - band.bottom, 0, "the overlay starts at the band's bottom");
 		assert.equal(scrim.y - band.bottom, 0, "so does the scrim, which leaves the band undimmed");
 		// Every control of the cluster is the topmost thing at its centre: none is under the overlay.
-		for (const label of ["Menu", "Toggle sidebar", "Go back", "Go forward"]) {
+		for (const label of CLUSTER) {
 			const b = await box(w, label);
 			const top = await w.page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest(".window-titlebar") !== null, [b.x + b.w / 2, b.y + b.h / 2]);
 			assert.equal(top, true, `${label} is reachable with the overlay open`);

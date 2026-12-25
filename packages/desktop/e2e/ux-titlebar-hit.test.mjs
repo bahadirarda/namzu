@@ -21,7 +21,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-titlebar-hit.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const write = { match: /write the file/i, steps: [{ tool: "write", args: { path: "out.txt", content: "hello\n" } }, { text: "Wrote out.txt." }] };
@@ -162,7 +162,7 @@ test("every control in the title band takes the click and empty space still drag
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		// Home.
 		await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
@@ -171,12 +171,12 @@ test("every control in the title band takes the click and empty space still drag
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await card.getByRole("button", { name: "Accept", exact: true }).click();
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+		await card.getByRole("button", { name: "Allow once", exact: true }).click();
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await everyState(w, "conversation");
 		// The Changes pane open beside the conversation.
 		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
-		await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator('.pane-tile[data-pane="changes"]')).toBeVisible({ timeout: T });
 		await settled(w);
 		await everyState(w, "conversation with the Changes pane open");
 		// Settings is a modal dialog over the whole window now (it has no band of its own to replay), so it is not a state here.
@@ -200,7 +200,7 @@ test("the conversation tab strip and split panes take the click and empty strip 
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await size(w, 1280, 820);
 		await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
 		await expect(w.page.locator(".conversation-tab").first()).toBeVisible({ timeout: T });
@@ -208,8 +208,8 @@ test("the conversation tab strip and split panes take the click and empty strip 
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await card.getByRole("button", { name: "Accept", exact: true }).click();
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+		await card.getByRole("button", { name: "Allow once", exact: true }).click();
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await everyState(w, "tabs on, conversation", true);
 		// A split: a terminal pane beside the conversation.
 		await w.page.getByRole("button", { name: "New conversation tab" }).click({ button: "right" });

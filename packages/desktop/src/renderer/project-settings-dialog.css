@@ -27,7 +27,6 @@
 	color: var(--muted-foreground);
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
 }
 .project-settings-nav-item:hover {
 	background: var(--accent);
@@ -169,7 +168,6 @@
 	border: 1px solid var(--border);
 	border-radius: var(--dialog-button-radius);
 	background: var(--surface);
-	cursor: pointer;
 }
 .project-icon-button:hover {
 	background: var(--accent);
@@ -191,7 +189,6 @@
 	border-radius: var(--dialog-button-radius);
 	background: none;
 	color: inherit;
-	cursor: pointer;
 }
 .project-icon-grid button[aria-pressed="true"] {
 	background-color: var(--focus-tint);
@@ -281,7 +278,6 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
-	cursor: pointer;
 }
 .project-schedules-main:focus-visible {
 	background-color: var(--focus-tint);

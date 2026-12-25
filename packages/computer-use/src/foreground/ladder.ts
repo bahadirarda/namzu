@@ -1,6 +1,7 @@
 import { type PauseReason, notSentText, pausedLine } from '../presence/notice.js'
 import { CallAbortedError, abortable } from '../util/call-scope.js'
 import { timeStage } from '../util/stage-timing.js'
+import { HumanIntervention, type InterventionRules } from './intervention.js'
 import { type LeaseAttempt, ScreenLease } from './lease.js'
 import {
 	type BurstContext,
@@ -243,6 +244,10 @@ export interface LadderRequest {
 	readonly settle?: () => Promise<void>
 }
 
+type MonitorAvailability =
+	| { readonly ok: true; readonly monitor: ForegroundMonitor }
+	| { readonly ok: false; readonly reason: string }
+
 /**
  * The foreground ladder. `run` takes a burst (a function that sends input
  * which can only be delivered in the foreground) through:
@@ -262,6 +267,18 @@ export class ForegroundLadder {
 	private readonly clock: LadderClock
 	private readonly lease: ScreenLease
 	private monitor: ForegroundMonitor | undefined
+	private monitorStart: Promise<MonitorAvailability> | undefined
+	private readonly intervention = new HumanIntervention(async () => {
+		const result = await this.ensureMonitor()
+		if (!result.ok) return undefined
+		const state = await result.monitor.state()
+		return {
+			idleMs: state.userIdleMs,
+			...(state.inputRevision !== undefined ? { inputRevision: state.inputRevision } : {}),
+			...(state.actionRevision !== undefined ? { actionRevision: state.actionRevision } : {}),
+			escapes: state.escapes,
+		}
+	})
 	private queue: Promise<unknown> = Promise.resolve()
 	/** The restore of a cancelled burst, which runs after its caller has been answered. */
 	private background: Promise<void> = Promise.resolve()
@@ -443,8 +460,25 @@ export class ForegroundLadder {
 		return monitor.ok ? { ok: true } : { ok: false, reason: monitor.reason }
 	}
 
+	/** Watches a turn for physical input, including while the model is thinking. */
+	watchIntervention(onIntervene: () => void, rules?: InterventionRules): () => void {
+		return this.intervention.start(onIntervene, rules)
+	}
+
+	/** Gets a fresh reading before dispatching an action that was planned this turn. */
+	checkIntervention(): Promise<void> {
+		return this.intervention.check()
+	}
+
+	/** Giving permission in a Namzu prompt is part of the current turn. */
+	duringInterventionPrompt<T>(work: () => Promise<T>): Promise<T> {
+		return this.intervention.duringPrompt(work)
+	}
+
 	/** The model's turn ended or was interrupted: nothing stays watched or held. */
 	async endTurn(): Promise<void> {
+		this.intervention.stop()
+		await this.monitorStart
 		this.denied.clear()
 		this.unanswered.clear()
 		this.refused.clear()
@@ -490,7 +524,11 @@ export class ForegroundLadder {
 			}
 		// The person is working: the screen is not taken until they stop, with no new wait.
 		const held = await this.stillPaused(monitor.monitor)
-		if (held) return { kind: 'blocked', block: BLOCKS.paused(held.app, this.canResumeByWords) }
+		if (held)
+			return {
+				kind: 'blocked',
+				block: BLOCKS.paused(held.app, this.canResumeByWords),
+			}
 
 		const leaseStart = this.clock.now()
 		const token = await this.acquireLease(signal)
@@ -716,12 +754,14 @@ export class ForegroundLadder {
 	/**
 	 * Whether a background action (a press by ref, a click or text posted to a
 	 * window) may go now. It may unless the person is working in that very
-	 * window: it then waits, bounded, for them to stop, and otherwise is held
-	 * back and Namzu pauses. It sends nothing, takes no lease and no screen.
+	 * window, or, for one that takes the front, is working anywhere: it then
+	 * waits, bounded, for them to stop, and otherwise is held back and Namzu
+	 * pauses. It sends nothing, takes no lease and no screen.
 	 * Where the person's input cannot be seen it goes (`unseen`).
 	 */
 	async quietFor(target: QuietTarget, signal?: AbortSignal): Promise<QuietOutcome> {
 		if (this.stop) return { kind: 'stopped', text: STOPPED_TEXT }
+		if (target.requested) return { kind: 'go' }
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok) return { kind: 'go', unseen: true }
 		const read = async (): Promise<MonitorState | undefined> => {
@@ -736,20 +776,22 @@ export class ForegroundLadder {
 		if (!state) return { kind: 'go', unseen: true }
 		const deferred = (): QuietOutcome => ({
 			kind: 'deferred',
-			text: notSentText(target.app, this.canResumeByWords),
+			text: notSentText(target.takesFront ? 'the computer' : target.app, this.canResumeByWords),
 		})
 		const held = this.pause
 		if (held) {
 			// A pause on this window holds the call at once. A pause on the screen as
 			// such (a burst the person interrupted) holds screen bursts, not a window they are not using.
 			const here = held.hwnd !== undefined && sameWindow(held.hwnd, target.hwnd)
-			if (here && state.userIdleMs < this.timing.idleMs) return deferred()
+			if ((here || target.takesFront) && state.userIdleMs < this.timing.idleMs) return deferred()
 			if (state.userIdleMs >= this.timing.idleMs) this.setPause(undefined)
 		}
 		const working = (now: MonitorState): boolean =>
-			now.foreground !== null &&
-			sameWindow(now.foreground.hwnd, target.hwnd) &&
-			now.userIdleMs < this.timing.focusQuietMs
+			target.takesFront
+				? now.userIdleMs < this.timing.idleMs
+				: now.foreground !== null &&
+					sameWindow(now.foreground.hwnd, target.hwnd) &&
+					now.userIdleMs < this.timing.focusQuietMs
 		if (!working(state)) return { kind: 'go' }
 		const baseEscapes = state.escapes
 		const started = this.clock.now()
@@ -761,7 +803,8 @@ export class ForegroundLadder {
 			}
 			if (!working(state)) return { kind: 'go' }
 			if (this.clock.now() - started >= this.timing.userActiveWaitMs || signal?.aborted) {
-				this.pauseOn('using_window', target.app, target.hwnd)
+				if (target.takesFront) this.pauseOn('screen_busy', 'your computer')
+				else this.pauseOn('using_window', target.app, target.hwnd)
 				return deferred()
 			}
 			await this.clock.sleep(this.timing.pollMs, signal)
@@ -786,9 +829,18 @@ export class ForegroundLadder {
 		return this.runOne(request, burst, attempt, restarted)
 	}
 
-	private async ensureMonitor(): Promise<
-		{ readonly ok: true; readonly monitor: ForegroundMonitor } | { ok: false; reason: string }
-	> {
+	private async ensureMonitor(): Promise<MonitorAvailability> {
+		if (this.monitorStart) return this.monitorStart
+		const start = this.startMonitor()
+		this.monitorStart = start
+		try {
+			return await start
+		} finally {
+			this.monitorStart = undefined
+		}
+	}
+
+	private async startMonitor(): Promise<MonitorAvailability> {
 		if (this.monitor) {
 			if (this.monitor.running !== false) return { ok: true, monitor: this.monitor }
 			// The helper ended since it was last used: it is replaced, not reported.
@@ -882,7 +934,9 @@ export class ForegroundLadder {
 							? 'allow'
 							: this.unanswered.has(key)
 								? 'unavailable'
-								: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
+								: ((await this.duringInterventionPrompt(async () =>
+										this.options.approve?.(who, signal),
+									)) ?? 'unavailable')
 					// Nobody can answer in this run: say so at once, with the approver's own words.
 					if (typeof given === 'object') {
 						this.refused.set(key, given.reason)

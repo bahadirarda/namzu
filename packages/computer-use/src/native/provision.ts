@@ -106,6 +106,8 @@ export interface ResolveNativeHelperOptions {
 	readonly downloadTimeoutMs?: number
 	/** Told once, in plain words, before the download. */
 	readonly onDownload?: (notice: string) => void
+	/** Stops the download when whoever asked for the helper gives up; the answer is then `none`. */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly fetch?: typeof fetch
 	/** For tests: another release than the shipped one. */
@@ -147,15 +149,17 @@ export async function resolveManagedNativeHelper(
 		return { kind: 'none', reason: `the native helper is not in ${dir} and downloading is off` }
 	}
 
+	if (options.signal?.aborted) return { kind: 'none', reason: 'the download was given up' }
 	const url = `${release.baseUrl}/${release.tag}/${asset.file}`
 	options.onDownload?.(
 		`Namzu is downloading its Windows helper (${release.version}, about ${Math.max(1, Math.round(asset.size / 1_000_000))} MB) once. It is checked before it is used.`,
 	)
 	let content: Buffer
 	try {
+		const timeout = AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000)
 		const response = await (options.fetch ?? fetch)(url, {
 			redirect: 'follow',
-			signal: AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000),
+			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
 		})
 		if (!response.ok) return { kind: 'none', reason: `${url} answered HTTP ${response.status}` }
 		const announced = Number(response.headers.get('content-length'))
@@ -178,6 +182,8 @@ export async function resolveManagedNativeHelper(
 			reason: `${url} did not match its pinned SHA-256; nothing was installed`,
 		}
 	}
+	// Given up meanwhile: the signature check below starts a program.
+	if (options.signal?.aborted) return { kind: 'none', reason: 'the start was given up' }
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const temporary = join(dir, `${EXE_NAME}.${process.pid}.${Date.now()}.partial`)
 	try {

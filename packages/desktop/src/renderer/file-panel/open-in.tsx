@@ -1,6 +1,7 @@
 import { Menu } from '@base-ui/react/menu'
-import { Globe } from 'lucide-react'
+import { ExternalLink, Globe } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { isTextOutput, mayOpenWithSystem } from '../../shared/output-files.js'
 import type { DesktopApi } from '../../shared/protocol.js'
 import '../conversation-actions-menu.css'
 import { ChevronDownIcon, FolderIcon, TerminalIcon } from '../icons.js'
@@ -9,7 +10,18 @@ import { FLOATING_PADDING } from '../ui/floating.js'
 import { CodeIcon, VsCodeIcon } from './file-icons.js'
 
 export type Editor = { id: 'vscode' | 'cursor'; label: string }
-export type OpenTarget = 'editor' | 'file-manager' | 'terminal'
+export type OpenTarget = 'editor' | 'file-manager' | 'terminal' | 'system'
+
+/** An outside terminal opens only on Windows; anywhere else the entry could only refuse. */
+export const terminalOpensHere = (): boolean => /Win/.test(navigator.platform)
+
+/**
+ * Where "Open" takes a file: an editor for text, and the computer's own program for a document,
+ * sheet, slides or picture, or when no editor was found. Only result kinds go to that program.
+ */
+export function preferredTarget(path: string, editors: readonly Editor[]): 'editor' | 'system' {
+	return mayOpenWithSystem(path) && (!editors[0] || !isTextOutput(path)) ? 'system' : 'editor'
+}
 
 const found = new WeakMap<object, Promise<Editor[]>>()
 const MAX_ATTEMPTS = 3
@@ -50,12 +62,18 @@ export function useEditors(api: DesktopApi, wanted = true): Editor[] {
 }
 
 /** What the menus offer. The host opens the first editor it found, so only that one is named. */
-export function openInEntries(editors: readonly Editor[]): { target: OpenTarget; label: string }[] {
+export function openInEntries(
+	path: string,
+	editors: readonly Editor[],
+): { target: OpenTarget; label: string }[] {
 	const [editor] = editors
 	return [
+		...(mayOpenWithSystem(path)
+			? [{ target: 'system' as const, label: 'Open in default app' }]
+			: []),
 		...(editor ? [{ target: 'editor' as const, label: `Open in ${editor.label}` }] : []),
 		{ target: 'file-manager', label: 'Show in folder' },
-		{ target: 'terminal', label: 'Open terminal here' },
+		...(terminalOpensHere() ? [{ target: 'terminal' as const, label: 'Open terminal here' }] : []),
 	]
 }
 
@@ -71,20 +89,24 @@ const TARGET_ICON = {
 	editor: CodeIcon,
 	'file-manager': FolderIcon,
 	terminal: TerminalIcon,
+	system: ExternalLink,
 } as const
 
-/** "Open" with the editor mark opens the file there; the arrow lists the other places. */
+/** "Open" takes the file to its preferred place; the arrow lists the other places. */
 export function OpenInButton({
+	path,
 	editors,
 	onOpen,
 	onOpenInBrowser,
 }: {
+	path: string
 	editors: readonly Editor[]
 	onOpen: (target: OpenTarget) => void
 	onOpenInBrowser?: () => void
 }) {
 	const [editor] = editors
-	const entries = openInEntries(editors)
+	const entries = openInEntries(path, editors)
+	const main = preferredTarget(path, editors)
 	return (
 		<div className="open-in" title="Open file">
 			<Button
@@ -92,11 +114,17 @@ export function OpenInButton({
 				variant="ghost"
 				size="xs"
 				className="open-in-main"
-				disabled={!editor}
-				title={editor ? `Open in ${editor.label}` : 'No editor was found on this computer.'}
-				onClick={() => onOpen('editor')}
+				disabled={main === 'editor' && !editor}
+				title={
+					main === 'system'
+						? 'Open in default app'
+						: editor
+							? `Open in ${editor.label}`
+							: 'No editor was found on this computer.'
+				}
+				onClick={() => onOpen(main)}
 			>
-				<EditorIcon editor={editor} />
+				{main === 'system' ? <ExternalLink aria-hidden="true" /> : <EditorIcon editor={editor} />}
 				Open
 			</Button>
 			<Menu.Root>

@@ -1,3 +1,4 @@
+import { readCardAllows } from './conversation-allows.js'
 import type { PermissionResponse, PermissionView, WorkflowReviewView } from './protocol.js'
 
 /** What a person can type to redirect the agent; the card keeps its own prefix inside this. */
@@ -78,12 +79,16 @@ const text = (value: unknown, max: number): string | undefined =>
 	typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined
 
 /** What the agent said about a computer call, bounded; anything else is an ordinary call. */
-function readComputerCall(
-	value: unknown,
-): { app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] } | undefined {
+function readComputerCall(value: unknown): PermissionView['calls'][number]['computer'] {
 	if (!record(value)) return undefined
 	const app = text(value.app, 120)
 	const consequence = text(value.consequence, 300)
+	// A name left out or unreadable: what is listed here is not all the call works on.
+	const short = (list: unknown) =>
+		list !== undefined &&
+		!(Array.isArray(list) && list.length <= 8 && list.every((entry) => text(entry, 120)))
+	const incomplete =
+		(value.app !== undefined && !app) || short(value.apps) || short(value.browserAsk)
 	const apps = Array.isArray(value.apps)
 		? value.apps
 				.slice(0, 8)
@@ -96,12 +101,16 @@ function readComputerCall(
 				.map((entry) => text(entry, 120))
 				.filter((entry): entry is string => Boolean(entry))
 		: []
-	return app || consequence
+	const wide = value.wide === true
+	return app || consequence || wide || incomplete
 		? {
+				...(incomplete ? { incomplete: true as const } : {}),
 				...(app ? { app } : {}),
 				...(apps.length > 1 ? { apps } : {}),
 				...(consequence ? { consequence } : {}),
 				...(browserAsk.length > 0 ? { browserAsk } : {}),
+				...(value.named === true ? { named: true as const } : {}),
+				...(value.wide === true ? { wide: true as const } : {}),
 			}
 		: undefined
 }
@@ -116,7 +125,13 @@ export function readPermissionResponse(value: unknown): PermissionResponse {
 		(value.outcome !== 'approve' && value.outcome !== 'approve_all' && value.outcome !== 'reject')
 	)
 		throw new Error('Invalid approval.')
-	if (value.feedback === undefined && value.note === undefined) return { outcome: value.outcome }
+	if (value.feedback === undefined && value.note === undefined) {
+		const always =
+			value.outcome !== 'reject' && value.always === true ? { always: true as const } : {}
+		return value.outcome === 'approve' && value.remember === true
+			? { outcome: 'approve', remember: true }
+			: ({ outcome: value.outcome, ...always } as PermissionResponse)
+	}
 	// Only a reject carries words; an approval of either kind has none.
 	if (value.outcome !== 'reject') throw new Error('Invalid approval.')
 	if (
@@ -198,6 +213,29 @@ function readSedEdit(value: unknown): PermissionView['calls'][number]['sedEdit']
 	return { files, ...(suffix ? { backupSuffix: suffix } : {}) }
 }
 
+/** Which teammate or thread asks, as the engine says it; undefined for the conversation's own calls. */
+export function readPermissionAsker(value: unknown): PermissionView['asker'] {
+	if (!record(value)) return undefined
+	const line = (entry: unknown) =>
+		typeof entry === 'string'
+			? entry
+					.replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+					.trim()
+					.slice(0, 120)
+			: ''
+	const name = line(value.title) || line(value.name)
+	if (!name) return undefined
+	const sessionId =
+		typeof value.sessionId === 'string' && value.sessionId.length <= 200
+			? value.sessionId
+			: undefined
+	return {
+		name,
+		...(sessionId ? { sessionId } : {}),
+		...(value.detached === true ? { detached: true as const } : {}),
+	}
+}
+
 /** The calls of a permission request, with a malformed or oversized preview dropped rather than shown. */
 export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 	if (!Array.isArray(value)) return []
@@ -213,7 +251,16 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(raw.alwaysAsk === true ? { alwaysAsk: true as const } : {}),
 			...(raw.personOnly === true ? { personOnly: true as const } : {}),
 			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
+			...(readCardAllows(raw.allows) ? { allows: readCardAllows(raw.allows) } : {}),
+			...(raw.firstLook === true ? { firstLook: true as const } : {}),
+			...(raw.fullAccess === true ? { fullAccess: true as const } : {}),
 		}
+		const outside = Array.isArray(raw.outsidePaths)
+			? raw.outsidePaths
+					.filter((path): path is string => typeof path === 'string' && path.length <= 4096)
+					.slice(0, 32)
+			: []
+		if (outside.length > 0) call.outsidePaths = outside
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer
 		const settingChange = readSettingChange(raw.settingChange)

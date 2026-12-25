@@ -15,6 +15,8 @@ export interface NewScreenState {
 	/** The open conversation's row, when it is known. */
 	conversation?: { title: string; replied?: boolean; palId?: string }
 	thread?: { messages: readonly unknown[]; running: boolean }
+	/** With no conversation picked, the box stands where the app put it, not where a row was opened. */
+	atHome?: boolean
 	/** The draft in front was reached by opening a project, not by pressing New. */
 	openedFromProject: boolean
 }
@@ -37,8 +39,10 @@ export function newScreenOpen(state: NewScreenState): boolean {
 		state.project?.palId
 	)
 		return false
-	// Nothing open yet: a project row that is current owns the highlight, a chat or no project does not.
-	if (!state.sessionId) return state.project ? state.project.isChat === true : true
+	// Nothing open yet: a project row the person opened owns the highlight; the app's own choice of
+	// place, a chat or no project does not.
+	if (!state.sessionId)
+		return state.project ? state.project.isChat === true || state.atHome === true : true
 	const view = state.conversation
 	if (!view || view.palId || view.replied || view.title !== EMPTY_CONVERSATION_TITLE) return false
 	return !state.thread || (state.thread.messages.length === 0 && !state.thread.running)

@@ -10,9 +10,11 @@ import {
 	isSettingsSection,
 } from '../shared/settings-protocol.js'
 import { LEGACY_SECTION_REDIRECTS } from '../shared/settings-sections.js'
+import { threadsStillWorking } from '../shared/thread-work.js'
 import type { UpdateState } from '../shared/update-protocol.js'
 import { engineDetailsLines } from './engine-delivery-model.js'
 import { foldSearchText } from './text-fold.js'
+import { waitingBody } from './update-model.js'
 
 export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 	models: 'Models',
@@ -21,6 +23,7 @@ export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 	appearance: 'Appearance',
 	'your-namzu': 'Your Namzu',
 	capabilities: 'Capabilities',
+	'computer-use': 'Computer use',
 	notifications: 'Notifications',
 	privacy: 'Privacy',
 	plugins: 'Plugins',
@@ -33,36 +36,30 @@ export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 
 /** One line under each section's title, so every page opens with the same header height. */
 export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
-	models: 'The providers and models Namzu can use, and how they answer.',
-	usage: 'What each account allows, how much of it is used, and what you let Namzu spend.',
-	general: 'How Namzu starts, and the language and time it uses.',
-	appearance: 'Choose how Namzu looks.',
-	'your-namzu': 'What Namzu knows about you, how it replies, and what it learns.',
-	capabilities:
-		'What Namzu may do for you: browse, use your computer, work in parallel, keep going.',
-	notifications: 'When Namzu tells you something while you are in another window.',
-	privacy: 'What Namzu may record on this computer, how long it keeps it, and where it may go.',
-	plugins: 'Plugins, skills, tool servers and hooks you add, and programs you add from a file.',
-	projects: 'The folders Namzu knows, what it may do in them, and when it asks you.',
-	terminal: 'The terminals in this window, the terminal app, and the command line.',
-	keyboard: 'Change shortcuts for commands inside Namzu and for the whole computer.',
-	desktop: 'How this app runs on your computer, how it stays awake, speaks and updates.',
-	about: 'Versions, your system, and where Namzu keeps its files.',
+	models: 'Connect providers and choose default models.',
+	usage: 'Account usage and spending limits.',
+	general: 'Startup, conversations and region.',
+	appearance: 'Theme, typography and accessibility.',
+	'your-namzu': 'Personal instructions, memory and learning.',
+	capabilities: 'Web browsing, tools and task automation.',
+	'computer-use': 'Choose how Namzu sees and controls your screen.',
+	notifications: 'Alerts when Namzu is in the background.',
+	privacy: 'Screen recording, history and data sharing.',
+	plugins: 'Extensions, skills, connectors and hooks.',
+	projects: 'Project folders and trust.',
+	terminal: 'The terminal tabs in this app.',
+	keyboard: 'App and system shortcuts.',
+	desktop: 'How Namzu starts, stays awake, speaks and updates.',
+	about: 'Versions, system details and data folders.',
 }
 
-/**
- * One line under the title of the sections whose rows mostly apply to new conversations, so no row
- * has to repeat it. A row that waits for a restart carries its own badge.
- */
+/** Changes that need a restart carry a separate badge on their row. */
+const NEW_CONVERSATIONS_NOTE = 'Most changes apply to new conversations.'
 export const SETTINGS_SECTION_APPLY_NOTE: Partial<Record<SettingsSection, string>> = {
-	models:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	'your-namzu':
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	capabilities:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	projects:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
+	models: NEW_CONVERSATIONS_NOTE,
+	'your-namzu': NEW_CONVERSATIONS_NOTE,
+	capabilities: NEW_CONVERSATIONS_NOTE,
+	projects: NEW_CONVERSATIONS_NOTE,
 }
 
 /** Sections whose rows all come from the engine's own description, so none is listed here. */
@@ -79,7 +76,15 @@ export const SETTINGS_SEARCH_SUBTITLE = 'Matches from every section.'
  */
 export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsSection[])[] = [
 	['models', 'usage'],
-	['general', 'appearance', 'your-namzu', 'capabilities', 'notifications', 'privacy'],
+	[
+		'general',
+		'appearance',
+		'your-namzu',
+		'capabilities',
+		'computer-use',
+		'notifications',
+		'privacy',
+	],
 	['plugins', 'projects', 'terminal', 'keyboard'],
 	['desktop', 'about'],
 ]
@@ -164,8 +169,14 @@ export interface DrawnFacts {
  */
 export const DESKTOP_ASKS_QUESTIONS = true
 
+export function supportsCameraNotch(os: OsState | null | undefined): boolean {
+	return os?.platform === 'darwin'
+}
+
 export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 	switch (id) {
+		case 'screen-task-notch':
+			return supportsCameraNotch(facts.os)
 		case 'notify-question':
 			return DESKTOP_ASKS_QUESTIONS
 		// Windows only: elsewhere the shell is the person's login shell and nothing is read.
@@ -245,7 +256,9 @@ export function lastCheckedText(at: number | undefined, now: number): string {
 export interface UpdateStatusView {
 	text: string
 	/** The one button the state calls for, if any. */
-	action?: 'check' | 'download' | 'restart'
+	action?: 'check' | 'download' | 'restart' | 'retry' | 'cancel'
+	/** Another copy of Namzu holds the update and may be closed on the person's word. */
+	closeCopies?: boolean
 	/** A check cannot start while one is running or an update is in flight. */
 	canCheck: boolean
 }
@@ -258,12 +271,16 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 	switch (state.status) {
 		case 'disabled':
 			return {
-				text: 'This copy can’t update itself. Install the latest version once to turn updates on.',
+				text: 'This copy doesn’t update itself.',
 				canCheck: false,
 			}
 		case 'idle':
 			return {
-				text: checked ? 'Up to date.' : 'Not checked yet.',
+				text: state.rolledBack
+					? `Namzu ${state.rolledBack} didn’t start, so you still have this version.`
+					: checked
+						? 'Up to date.'
+						: 'Not checked yet.',
 				action: 'check',
 				canCheck: true,
 			}
@@ -284,8 +301,21 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'ready':
+			if (state.error)
+				return {
+					text: `Update didn’t finish. ${state.error}`,
+					action: 'retry',
+					...(state.closable ? { closeCopies: true } : {}),
+					canCheck: false,
+				}
+			if (state.waiting)
+				return {
+					text: `Update waiting. ${waitingBody(state.waiting)}.`,
+					action: 'cancel',
+					canCheck: false,
+				}
 			return {
-				text: state.error ?? `Namzu ${state.version} is ready. Restart to update.`,
+				text: `Namzu ${state.version} is ready. Restart to update.`,
 				action: 'restart',
 				canCheck: false,
 			}
@@ -295,7 +325,7 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'error':
-			return { text: 'Couldn’t reach the update feed.', action: 'check', canCheck: true }
+			return { text: state.message, action: 'check', canCheck: true }
 	}
 }
 
@@ -360,18 +390,24 @@ export function projectTrustText(project: ProjectView): string {
 }
 
 /** The confirmation the spec words exactly. */
-export function projectRemovalCopy(project: Pick<ProjectView, 'name' | 'missing'>): {
+export function projectRemovalCopy(
+	project: Pick<ProjectView, 'name' | 'missing'>,
+	workingThreads = 0,
+): {
 	title: string
 	description: string
 	actionLabel: string
 	pendingLabel: string
 } {
 	const quoted = `\u201c${project.name}\u201d`
+	const stops = workingThreads
+		? ` ${threadsStillWorking(workingThreads)}; removing the project stops ${workingThreads === 1 ? 'it' : 'them'}.`
+		: ''
 	return {
 		title: `Remove ${quoted} from Namzu?`,
 		description: project.missing
 			? `Namzu can\u2019t find the folder for ${quoted}. This only removes the project from Namzu. Nothing on your computer is deleted.`
-			: `This removes ${quoted} from Namzu and takes the folder off Namzu\u2019s trusted list and forgets what this app recorded about it, so Namzu asks again if you add it back. Its open tabs close. Files on your computer and existing conversations won\u2019t be deleted.`,
+			: `This removes ${quoted} from Namzu and takes the folder off Namzu\u2019s trusted list and forgets what this app recorded about it, so Namzu asks again if you add it back. Its open tabs close. Files on your computer and existing conversations won\u2019t be deleted.${stops}`,
 		actionLabel: 'Remove project',
 		pendingLabel: 'Removing\u2026',
 	}

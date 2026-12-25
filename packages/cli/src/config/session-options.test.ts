@@ -54,6 +54,7 @@ const FULL = {
 	disableHooks: true,
 	disableSkillShellExecution: true,
 	compaction: { clearStaleResultsAfterIdle: false },
+	autoCompactByModel: { 'anthropic/a-model': 400_000 },
 	memory: { recall: false },
 	limits: {
 		maxResponseTokens: 512,
@@ -409,17 +410,27 @@ describe("what each entry point gets from the person's settings", () => {
 			const options = capabilityOptionsFromConfig({} as never, host)
 			if (host.isPal) {
 				expect(options.readComputerModel, name).toBeUndefined()
+				expect(options.readComputerFastModel, name).toBeUndefined()
+				expect(options.readComputerReasoningModel, name).toBeUndefined()
 				expect(options.readSuggestFastModel, name).toBeUndefined()
 				continue
 			}
 			expect(options.readComputerModel?.(), name).toBeUndefined()
+			expect(options.readComputerFastModel?.(), name).toBeUndefined()
+			expect(options.readComputerReasoningModel?.(), name).toBeUndefined()
 			expect(options.readSuggestFastModel?.(), name).toBe(true)
-			let current: { computerUse: { model?: string; suggestFastModel?: boolean } } = {
-				computerUse: {},
+			let current: Pick<NamzuCliConfig, 'computerUse'> = {}
+			const live = capabilityOptionsFromConfig({}, host, () => current)
+			current = {
+				computerUse: { model: 'decision', fastModel: 'small', reasoningModel: 'acme/large' },
 			}
-			const live = capabilityOptionsFromConfig({} as never, host, () => current as never)
+			expect(live.readComputerModel?.(), name).toBe('decision')
+			expect(live.readComputerFastModel?.(), name).toBe('small')
+			expect(live.readComputerReasoningModel?.(), name).toBe('acme/large')
 			current = { computerUse: { model: 'same', suggestFastModel: false } }
 			expect(live.readComputerModel?.(), name).toBe('same')
+			expect(live.readComputerFastModel?.(), name).toBeUndefined()
+			expect(live.readComputerReasoningModel?.(), name).toBeUndefined()
 			expect(live.readSuggestFastModel?.(), name).toBe(false)
 		}
 	})
@@ -461,7 +472,16 @@ describe("what each entry point gets from the person's settings", () => {
 			)
 		}
 		// And the terminal's own context reads it live, beside the one builder.
-		expect(readFileSync(join(here, '..', 'cli.ts'), 'utf8')).toContain('readComputerModel:')
+		const launch = read('../cli.ts')
+		const terminal = read('../tui/App.tsx')
+		for (const getter of [
+			'readComputerModel',
+			'readComputerFastModel',
+			'readComputerReasoningModel',
+		]) {
+			expect(launch).toContain(`${getter}:`)
+			expect(terminal).toContain(`activeCtx.${getter}()`)
+		}
 	})
 
 	it('asks the computer tool for JPEG pictures while the setting is on, and PNG when it is off', () => {

@@ -16,16 +16,22 @@ export interface SkillHooksPort {
 		readonly name: string
 		readonly dirPath: string
 		readonly hooksSource: string
+		readonly source?: string
 	}) => void
 }
 
 /** The skill, as the port takes it, when it carries hooks. */
 export function hooksOf(
-	info: Pick<SkillInfo, 'name' | 'path' | 'hooksSource'>,
-): { name: string; dirPath: string; hooksSource: string } | undefined {
+	info: Pick<SkillInfo, 'name' | 'path' | 'hooksSource'> & Partial<Pick<SkillInfo, 'source'>>,
+): { name: string; dirPath: string; hooksSource: string; source?: string } | undefined {
 	return info.hooksSource === undefined
 		? undefined
-		: { name: info.name, dirPath: dirname(info.path), hooksSource: info.hooksSource }
+		: {
+				name: info.name,
+				dirPath: dirname(info.path),
+				hooksSource: info.hooksSource,
+				...(info.source ? { source: info.source } : {}),
+			}
 }
 
 /**

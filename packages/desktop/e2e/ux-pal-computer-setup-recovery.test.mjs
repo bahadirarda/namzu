@@ -201,7 +201,7 @@ async function messageKiro(flow) {
 	await send(flow.world, "Ask Kiro to check the note");
 	const approval = page.getByRole("region", { name: "Permission to act" });
 	await expect(approval).toBeVisible({ timeout: 60000 });
-	await approval.getByRole("button", { name: /Accept/ }).click();
+	await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 	return page.getByRole("list", { name: "Messages sent to Pals" });
 }
 

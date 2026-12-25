@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { assertThinkingUnsupported } from '@namzu/sdk'
 import type {
@@ -29,10 +30,9 @@ import type { OllamaConfig } from './types.js'
 const VISION_READ_WAIT_MS = 5_000
 
 /**
- * What this DRIVER does, not what the Ollama server could do:
- * `chatStream` never reads `params.tools` (no tool schemas reach the
- * model), while pictures are mapped: a user message's image attachments and
- * the image blocks of a tool result go out as the message's `images` array.
+ * Default capabilities. Only instances explicitly created for a tool-capable
+ * model exchange function calls. A user message's image attachments and the
+ * image blocks of a tool result go out as the message's `images` array.
  * Whether a given MODEL reads them is answered per model by
  * `supportsImageInputFor`, from the server's own model information.
  */
@@ -48,6 +48,23 @@ export const OLLAMA_CAPABILITIES: ProviderCapabilities = {
 }
 
 const DEFAULT_HOST = 'http://localhost:11434'
+
+/**
+ * The signal of the chat request being sent. The vendor client connects its own
+ * abort only once the response has started; this joins the caller's to the POST
+ * from the start, so a cancelled request never leaves the server generating.
+ */
+const requestSignal = new AsyncLocalStorage<AbortSignal>()
+
+function joinRequestSignal(base: typeof fetch | undefined): typeof fetch {
+	return (input, init) => {
+		const inner = base ?? fetch
+		const caller = requestSignal.getStore()
+		if (!caller) return inner(input, init)
+		const signal = init?.signal ? AbortSignal.any([init.signal, caller]) : caller
+		return inner(input, { ...init, signal })
+	}
+}
 
 function resolveHost(config: OllamaConfig): string {
 	if (config.host) return config.host
@@ -82,8 +99,28 @@ function withMarkers(text: string, markers: string[]): string {
 export function toOllamaMessages(
 	messages: ChatCompletionParams['messages'],
 	imagesReadable = true,
+	enableTools = false,
 ): OllamaMessage[] {
+	// Older Ollama versions link a result by tool_name, newer ones also carry the call id.
+	const calls = new Map<string, string>()
 	return messages.map((msg): OllamaMessage => {
+		if (enableTools && msg.role === 'assistant' && msg.toolCalls?.length) {
+			return {
+				role: msg.role,
+				content: msg.content ?? '',
+				tool_calls: msg.toolCalls.map(({ id, function: fn }) => {
+					calls.set(id, fn.name)
+					return {
+						id,
+						function: { name: fn.name, arguments: JSON.parse(fn.arguments) },
+					}
+				}),
+			}
+		}
+		const result =
+			enableTools && msg.role === 'tool'
+				? { tool_call_id: msg.toolCallId, tool_name: calls.get(msg.toolCallId) }
+				: {}
 		if (msg.role === 'user' && msg.attachments && msg.attachments.length > 0) {
 			const images: string[] = []
 			const markers: string[] = []
@@ -118,11 +155,13 @@ export function toOllamaMessages(
 			return {
 				role: msg.role,
 				content: parts.join('\n'),
+				...result,
 				...(images.length > 0 ? { images } : {}),
 			}
 		}
 		return {
 			role: msg.role,
+			...result,
 			// A tool result can be content BLOCKS now; this wire takes text, so
 			// flatten rather than hand it an array it cannot read.
 			content: typeof msg.content === 'string' ? msg.content : toolResultToText(msg.content ?? ''),
@@ -211,16 +250,23 @@ async function awaitStreamStart(
 export class OllamaProvider implements LLMProvider {
 	readonly id = 'ollama'
 	readonly name = 'Ollama'
-	readonly capabilities = OLLAMA_CAPABILITIES
+	readonly capabilities: ProviderCapabilities
 
 	private client: Ollama
 	private config: OllamaConfig
 
 	constructor(config: OllamaConfig = {}) {
 		this.config = config
+		this.capabilities = config.enableTools
+			? {
+					...OLLAMA_CAPABILITIES,
+					supportsTools: true,
+					supportsFunctionCalling: true,
+				}
+			: OLLAMA_CAPABILITIES
 		this.client = new Ollama({
 			host: resolveHost(config),
-			fetch: withRequestTimeout(config.fetch, config.timeout),
+			fetch: joinRequestSignal(withRequestTimeout(config.fetch, config.timeout)),
 		})
 	}
 
@@ -319,7 +365,12 @@ export class OllamaProvider implements LLMProvider {
 		if (carriesImages(params.messages) && this.vision.get(model) === undefined) {
 			await this.waitForVision(model, params.signal)
 		}
-		const messages = toOllamaMessages(params.messages, this.vision.get(model) !== false)
+		const messages = toOllamaMessages(
+			params.messages,
+			this.vision.get(model) !== false,
+			this.config.enableTools,
+		)
+		const tools = this.config.enableTools && params.toolChoice !== 'none' ? params.tools : undefined
 		const options = this.buildOptions(params)
 
 		// The ollama SDK's `checkOk` promotes the response body's `error` field into
@@ -329,13 +380,16 @@ export class OllamaProvider implements LLMProvider {
 		let stream: AbortableAsyncIterator<ChatResponse>
 		try {
 			params.signal?.throwIfAborted()
-			stream = await awaitStreamStart(
+			const chat = () =>
 				this.client.chat({
 					model,
 					messages,
 					stream: true,
+					...(tools?.length ? { tools } : {}),
 					...(Object.keys(options).length > 0 ? { options } : {}),
-				}),
+				})
+			stream = await awaitStreamStart(
+				params.signal ? requestSignal.run(params.signal, chat) : chat(),
 				params.signal,
 			)
 		} catch (err) {
@@ -359,11 +413,31 @@ export class OllamaProvider implements LLMProvider {
 		// The server's final message arrived. A stream that closes without it
 		// was cut by the connection.
 		let finished = false
+		let callCount = 0
+		// A thinking model's reasoning, one block per unbroken stretch of it.
+		let thinkingBlock = 0
+		let thinkingOpen = false
 
 		try {
 			for await (const chunk of stream) {
 				signal?.throwIfAborted()
+				params.onStreamActivity?.()
 				const content = chunk.message?.content
+				const thought = chunk.message?.thinking
+				if (thought) {
+					thinkingOpen = true
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock, type: 'thinking', text: thought } },
+					}
+				}
+				if (thinkingOpen && (content || chunk.message?.tool_calls?.length || chunk.done)) {
+					thinkingOpen = false
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock++, type: 'thinking', done: true } },
+					}
+				}
 				if (content && content.length > 0) {
 					yield {
 						id,
@@ -371,6 +445,25 @@ export class OllamaProvider implements LLMProvider {
 					}
 				}
 
+				// Each native tool call is complete, even when several arrive in one chunk.
+				if (tools?.length) {
+					for (const call of chunk.message?.tool_calls ?? []) {
+						const index = callCount++
+						const callId =
+							'id' in call && typeof call.id === 'string' && call.id ? call.id : randomUUID()
+						const fn = {
+							name: call.function.name,
+							arguments: JSON.stringify(call.function.arguments),
+						}
+						yield {
+							id,
+							delta: {
+								toolCalls: [{ index, id: callId, type: 'function', function: fn }],
+							},
+						}
+						yield { id, delta: { toolCallEnd: { index, id: callId } } }
+					}
+				}
 				if (chunk.done === true) {
 					finished = true
 					const usage = buildUsage(chunk)
@@ -383,7 +476,10 @@ export class OllamaProvider implements LLMProvider {
 						// auto-continuation only fires on `finishReason === 'length'`, so it
 						// could never fire for Ollama. The field is in the vendor's own
 						// typings, so this needs no cast.
-						finishReason: mapDoneReason(chunk.done_reason),
+						finishReason:
+							callCount && chunk.done_reason !== 'length'
+								? 'tool_calls'
+								: mapDoneReason(chunk.done_reason),
 						usage,
 					}
 				}
@@ -431,7 +527,7 @@ export class OllamaProvider implements LLMProvider {
 			// `ModelInfo.inputPrice`.
 			inputPrice: 0,
 			outputPrice: 0,
-			supportsToolUse: false,
+			supportsToolUse: this.config.enableTools === true && this.config.model === m.name,
 			supportsStreaming: true,
 		}))
 	}

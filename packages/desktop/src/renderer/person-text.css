@@ -1,0 +1,37 @@
+/* A long message of the person, folded until they ask for the rest: one taller than 300px
+   (PERSON_TEXT_FOLD_AT) shows its first 200px. */
+.person-text[data-folded] {
+	max-height: 200px;
+	overflow: clip;
+	mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
+}
+/* A sent text of two or three lines shares its words between them. */
+.message-bubble .person-text[data-balanced] {
+	text-wrap: balance;
+}
+.person-text-more {
+	margin-top: 6px;
+	padding: 2px 4px;
+	margin-inline-start: -4px;
+	min-height: 24px;
+	border-radius: var(--radius-chip);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	color: var(--muted-foreground);
+}
+.person-text-more:hover {
+	color: var(--foreground);
+	background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.person-text-more:focus-visible {
+	background-color: var(--focus-tint);
+}
+@media print {
+	.person-text[data-folded] {
+		max-height: none;
+		mask-image: none;
+	}
+	.person-text-more {
+		display: none;
+	}
+}

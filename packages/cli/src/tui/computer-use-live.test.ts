@@ -12,6 +12,20 @@ function setup(initial = false) {
 }
 
 describe('computer use live switch', () => {
+	it('can read consent without starting the capture host for an application turn', async () => {
+		const { start, live } = setup(false)
+		const appOnly = vi.fn(async () => false)
+		await live.refresh(appOnly)
+		expect(appOnly).not.toHaveBeenCalled()
+		live.notify(true)
+		await live.refresh(appOnly)
+		expect(live.wanted()).toBe(true)
+		expect(live.ready()).toBe(false)
+		expect(start).not.toHaveBeenCalled()
+		live.notify(true)
+		await live.refresh()
+		expect(start).toHaveBeenCalledOnce()
+	})
 	it('does not start the host while the setting is off', async () => {
 		const { start, live } = setup(false)
 		await live.refresh()

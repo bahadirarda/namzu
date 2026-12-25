@@ -112,7 +112,6 @@ test('the CLI bundle, the browser package and a clean list pass the load rules',
 			'file:///w/packages/cli/dist/chunks/chunk-AAAA.js',
 			'file:///w/packages/cli/dist/sdk-peer.js',
 			'file:///w/packages/browser/dist/host.js',
-			'file:///w/packages/computer-use/dist/index.js',
 		]),
 		[],
 	)

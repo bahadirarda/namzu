@@ -65,6 +65,23 @@ describe('composer settings use the executing provider chain', () => {
 		expect(chat).not.toHaveBeenCalled()
 	})
 
+	it('shares only a successful primary catalogue, never the fallback catalogue', async () => {
+		const onPrimaryCatalogue = vi.fn()
+		const listed = await new MockLLMProvider({ model: 'primary' }).listModels()
+		const primary = Object.assign(provider(), {
+			listModels: vi.fn(async () => listed).mockResolvedValueOnce([]),
+		})
+		const backup = provider()
+		const members = [
+			{ provider: primary, model: 'primary' },
+			{ provider: backup, model: 'backup' },
+		]
+		await resolveProviderReasoning(members, undefined, { onPrimaryCatalogue })
+		expect(onPrimaryCatalogue).not.toHaveBeenCalled()
+		await resolveProviderReasoning(members, undefined, { onPrimaryCatalogue })
+		expect(onPrimaryCatalogue).toHaveBeenCalledExactlyOnceWith(listed)
+	})
+
 	it('answers from what the provider knows, without its listing, when told to skip', async () => {
 		const selected = Object.assign(provider(), { listModels: vi.fn(async () => []) })
 		const skipped = await resolveProviderReasoning(

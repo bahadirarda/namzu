@@ -139,7 +139,6 @@
 	font: inherit;
 	font-size: var(--text-caption);
 	font-weight: var(--weight-strong);
-	cursor: pointer;
 }
 .toast-action:hover {
 	background: var(--accent);
@@ -155,7 +154,6 @@
 	border-radius: var(--radius-chip);
 	background: transparent;
 	color: var(--muted-foreground);
-	cursor: pointer;
 }
 .toast-close:hover {
 	background: var(--accent);

@@ -1,4 +1,4 @@
-// Settings is grouped by what a row does: 14 pages in four groups, no Agent page, old names still found.
+// Settings is grouped by what a row does: 15 pages in four groups, no Agent page, old names still found.
 // Pictures go to $NAMZU_PICTURES_DIR (default e2e-pictures/settings-categories/).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/settings-categories.test.mjs
 import { test } from "node:test";
@@ -17,6 +17,7 @@ const PAGES = [
 	"Appearance",
 	"Your Namzu",
 	"Capabilities",
+	"Computer use",
 	"Notifications",
 	"Privacy",
 	"Plugins",
@@ -32,7 +33,7 @@ async function shot(w, name) {
 	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
 }
 
-test("the 14 pages open, each under its own title, without overflow, and Agent is gone", { timeout: 280000 }, async () => {
+test("the 15 pages open, each under its own title, without overflow, and Agent is gone", { timeout: 300000 }, async () => {
 	const w = await createWorld({});
 	let failed = true;
 	try {
@@ -77,6 +78,9 @@ test("rows sit where their effect is, and the old names still find them", { time
 		await expect(content.getByRole("heading", { level: 2, name: "Learning", exact: true })).toBeVisible({ timeout: T });
 		await nav.getByRole("button", { name: "Capabilities", exact: true }).click();
 		await expect(content.getByRole("heading", { level: 2, name: "Long conversations", exact: true })).toBeVisible({ timeout: T });
+		await nav.getByRole("button", { name: "Computer use", exact: true }).click();
+		await expect(content.getByRole("heading", { level: 2, name: "Computer Use bar", exact: true })).toBeVisible({ timeout: T });
+		await expect(content.getByRole("switch", { name: "Full access" })).toBeVisible({ timeout: T });
 		await nav.getByRole("button", { name: "Desktop app", exact: true }).click();
 		await expect(content.getByRole("heading", { level: 2, name: "Keep awake", exact: true })).toBeVisible({ timeout: T });
 		await expect(content.getByRole("switch", { name: "Keep computer awake while Namzu works" })).toBeVisible();
@@ -89,6 +93,7 @@ test("rows sit where their effect is, and the old names still find them", { time
 			["telemetry", "Privacy"],
 			["speech", "Desktop app"],
 			["long conversations", "Capabilities"],
+			["full access", "Computer use"],
 		]) {
 			await search.fill(word);
 			const results = w.page.locator(".settings-results li");

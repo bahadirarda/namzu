@@ -60,14 +60,14 @@ flow("choosing Turn on writes the setting, and the next message has the computer
 	);
 	await card(w).locator('[role="radio"], [role="checkbox"]').filter({ hasText: "Turn on" }).click();
 	await card(w).getByRole("button", { name: /^Send/ }).click();
-	await expect(w.page.getByText("Computer use is on. Send me a message and I will start.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Computer use is on. Send me a message and I will start.", { exact: true })).toBeVisible({ timeout: T });
 	const config = join(w.home, "config.yaml");
 	assert.ok(existsSync(config), "the person's own config file was written");
 	assert.match(readFileSync(config, "utf8"), /computerUse:\s*\n\s*enabled: true/);
 	await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 	// The next message: the computer tool is offered, and the model's use of it is not refused.
 	await send(w, "Now list the windows");
-	// Each computer action is the person's to accept; accept until the model's last words show.
+	// Each computer action is the person's to allow; allow until the model's last words show.
 	const act = w.page.getByRole("region", { name: "Permission to act" });
 	const access = w.page.getByRole("region", { name: "Use of an app" });
 	await expect
@@ -75,7 +75,7 @@ flow("choosing Turn on writes the setting, and the next message has the computer
 			async () => {
 				if (await w.page.getByText("Listed the windows.").first().isVisible()) return true;
 				if (await access.count()) await access.getByRole("button", { name: "Allow", exact: true }).click();
-				else if (await act.count()) await act.getByRole("button", { name: "Accept", exact: true }).click();
+				else if (await act.count()) await act.getByRole("button", { name: /^Allow( once)?$/ }).click();
 				return false;
 			},
 			{ timeout: T },

@@ -107,10 +107,13 @@ export function domLanding(): LandingHost {
 		rowFor(id) {
 			const row = document.getElementById(`setting-${id}`)
 			if (!row) return null
+			// A row under a folded "Advanced" heading is opened before it is landed on.
+			const fold = row.closest('details.settings-advanced')
+			if (fold && !(fold as HTMLDetailsElement).open) (fold as HTMLDetailsElement).open = true
 			return Object.assign(row, {
 				firstControl: () =>
 					row.querySelector<HTMLElement>(
-						'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), summary, [tabindex]',
+						'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled, .settings-row-help), summary, [tabindex]',
 					),
 			}) as unknown as LandingRow
 		},

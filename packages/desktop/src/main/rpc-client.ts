@@ -18,6 +18,7 @@ import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
 import { scrub } from './kernel/log.js'
+import { mainActivity } from './main-activity.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
@@ -28,8 +29,37 @@ const NOT_ANSWERING_AFTER_MS = 90_000
 
 /** Set while the engine is being woken, so the wake's own requests do not wait for the wake. */
 const waking = new AsyncLocalStorage<true>()
-/** Reads that only look at background work: they neither count as use nor wake a sleeping engine's owner. */
-const PASSIVE_METHODS: ReadonlySet<string> = new Set(['namzu/jobs/list', 'namzu/workflows/list'])
+/** The requests whose result is how a reply ended. */
+const TURN_METHODS: ReadonlySet<string> = new Set(['session/prompt', 'namzu/sessions/retry'])
+/**
+ * The engine's classification of a failed reply, as diagnostic context. An engine that sends
+ * none gives `undefined`; the diagnostics sink drops a value that is not a code word or a number.
+ */
+function stopContext(
+	detail: unknown,
+): { stopCode: string; stopStatus?: number; stopRetries?: number } | undefined {
+	if (!detail || typeof detail !== 'object') return undefined
+	const { code, status, retries } = detail as Record<string, unknown>
+	if (typeof code !== 'string') return undefined
+	return {
+		stopCode: code,
+		...(typeof status === 'number' ? { stopStatus: status } : {}),
+		...(typeof retries === 'number' ? { stopRetries: retries } : {}),
+	}
+}
+/**
+ * Reads that only look: they do not count as use. They still start a sleeping engine, like any
+ * request, so a caller that repeats one asks `isSleeping` first.
+ */
+const PASSIVE_METHODS: ReadonlySet<string> = new Set([
+	'namzu/jobs/list',
+	'namzu/workflows/list',
+	'namzu/project/threads/list',
+	// Read every few seconds by what draws threads; `keepAwake` says when it found work going on.
+	'namzu/agents/list',
+	// The branch and pull request under the box, asked again while a window is merely open.
+	'namzu/project/pr',
+])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
 export class EngineSlowError extends Error {
@@ -95,6 +125,12 @@ export class RuntimeClient extends EventEmitter {
 	private promptAttachments = false
 	private promptOptions = false
 	private promptPasted = false
+	private promptCommands = false
+	/** The engine cannot read this computer's files, so a file goes to it as a copy. */
+	noHostFiles = false
+	commandList = false
+	conversationCompaction = false
+	private promptReplaces = false
 	private retryLastTurn = false
 	supportsRetryLastTurn(): boolean {
 		return this.retryLastTurn
@@ -139,6 +175,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsQuestionAnswer(): boolean {
 		return this.questionAnswer
 	}
+	private backgroundCommands = false
+	/** The engine can move a command a reply is waiting on to the background. */
+	supportsBackgroundCommands(): boolean {
+		return this.backgroundCommands
+	}
+	private conversationAllows = false
+	/** The engine keeps the allows this application hands it for a conversation, saving nothing. */
+	supportsConversationAllows(): boolean {
+		return this.conversationAllows
+	}
 	private browserRevoke = false
 	/** The engine takes back a browser's click-and-type yes when the person revokes it here. */
 	supportsBrowserRevoke(): boolean {
@@ -152,6 +198,15 @@ export class RuntimeClient extends EventEmitter {
 	private sideChat = false
 	supportsSideChat(): boolean {
 		return this.sideChat
+	}
+	private computerSession = false
+	supportsComputerSession(): boolean {
+		return this.computerSession
+	}
+	private deniedApps = false
+	/** An older runtime sends the Denied apps list only with every other setting. */
+	supportsDeniedApps(): boolean {
+		return this.deniedApps
 	}
 	private conversationActions = false
 	supportsConversationActions(): boolean {
@@ -203,6 +258,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectContext(): boolean {
 		return this.projectContext
 	}
+	private projectThreads = false
+	/** The engine lists, pauses and stops a project's threads (`namzu/project/threads/*`). */
+	supportsProjectThreads(): boolean {
+		return this.projectThreads
+	}
+	private projectThreadsOpen = false
+	/** The engine opens a project chat's waiting threads before it replies (`…/threads/open`). */
+	supportsProjectThreadsOpen(): boolean {
+		return this.projectThreadsOpen
+	}
 	private sessionFolder = false
 	/** The engine takes the folder a conversation was set to work in (`namzu/project/session-folder`). */
 	supportsSessionFolder(): boolean {
@@ -225,6 +290,11 @@ export class RuntimeClient extends EventEmitter {
 	/** A host that predates the Settings form for tool servers lacks its three methods. */
 	supportsUserMcpServers(): boolean {
 		return this.userMcpServers
+	}
+	private mcpSwitch = false
+	/** A host that predates the tool server switch does not list `namzu/mcp/set-enabled`. */
+	supportsMcpSwitch(): boolean {
+		return this.mcpSwitch
 	}
 	private skillsList = false
 	/** A host that predates the skills list does not list `namzu/skills/list`. */
@@ -285,6 +355,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsDecisionSetup(): boolean {
 		return this.decisionSetup
 	}
+	private hooksAnswer = false
+	/** A host that predates the approvals asks nothing and offers no answer. */
+	supportsHooksAnswer(): boolean {
+		return this.hooksAnswer
+	}
 	private hooksView = false
 	/** A host that predates the hooks view does not list `namzu/hooks/list`. */
 	supportsHooksView(): boolean {
@@ -304,6 +379,25 @@ export class RuntimeClient extends EventEmitter {
 	/** A host that predates in-app confirmation does not list `namzu/schedule/confirm`. */
 	supportsScheduleConfirm(): boolean {
 		return this.scheduleConfirmation
+	}
+	private scheduleAsking = false
+	/** A host that predates answering waiting runs does not list `namzu/schedule/ask`. */
+	supportsScheduleAsk(): boolean {
+		return this.scheduleAsking
+	}
+	private scheduleAllowed = false
+	/** A host that predates rules allowed from an approval does not list their removal. */
+	supportsScheduleAllowed(): boolean {
+		return this.scheduleAllowed
+	}
+	private scheduleEditing = false
+	/** A host that predates changing a task from its form does not list `namzu/schedule/edit/*`. */
+	supportsScheduleEdit(): boolean {
+		return this.scheduleEditing
+	}
+	private scheduleResultReading = false
+	supportsScheduleResults(): boolean {
+		return this.scheduleResultReading
 	}
 	private scheduleCreation = false
 	supportsScheduleCreate(): boolean {
@@ -327,16 +421,51 @@ export class RuntimeClient extends EventEmitter {
 	supportsContextPanel(): boolean {
 		return this.contextPanel
 	}
+	private autoCompactSize = false
+	/** A host that predates picking a summary size does not list the method that keeps it. */
+	supportsAutoCompactSize(): boolean {
+		return this.autoCompactSize
+	}
 	private extensions = false
 	/** A host that predates extensions does not list their methods. */
 	supportsExtensions(): boolean {
 		return this.extensions
+	}
+	private savedFolders = false
+	/** The engine searches and exports the saved chats of folders it was not started in. */
+	supportsSavedFolders(): boolean {
+		return this.savedFolders
+	}
+	private folderDates = false
+	/** The engine says when the chats of other folders were last used. */
+	supportsFolderDates(): boolean {
+		return this.folderDates
 	}
 	private conversationSearch = false
 	supportsConversationSearch(): boolean {
 		return this.conversationSearch
 	}
 	private projectChanges = false
+	private projectStage = false
+	/** A host that predates staging from Changes lists neither half apart and writes nothing. */
+	supportsProjectStage(): boolean {
+		return this.projectStage
+	}
+	private projectPrReview = false
+	/** A host that predates the pull request panel reads no check names and no comments. */
+	supportsProjectPrReview(): boolean {
+		return this.projectPrReview
+	}
+	private projectBranches = false
+	/** A host that predates branch switching lists no branches and switches none. */
+	supportsProjectBranches(): boolean {
+		return this.projectBranches
+	}
+	private projectReview = false
+	/** A host that predates reviews from the app composes none. */
+	supportsProjectReview(): boolean {
+		return this.projectReview
+	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
 		return this.customEndpoints
@@ -386,6 +515,14 @@ export class RuntimeClient extends EventEmitter {
 	/** The engine sets pasted stretches of a prompt apart from the person's own words. */
 	supportsPromptPasted(): boolean {
 		return this.promptPasted
+	}
+	/** The engine runs the command a submitted line names. */
+	supportsPromptCommands(): boolean {
+		return this.promptCommands
+	}
+	/** A prompt may take the place of the person's last message. */
+	supportsPromptReplaces(): boolean {
+		return this.promptReplaces
 	}
 	supportsPromptAttachments(): boolean {
 		return this.promptAttachments
@@ -576,7 +713,8 @@ export class RuntimeClient extends EventEmitter {
 		this.report('cli_started')
 		const decoder = new StringDecoder('utf8')
 		child.stdout.on('data', (chunk: Buffer) => {
-			if (generation === this.generation) this.consume(decoder.write(chunk))
+			if (generation === this.generation)
+				mainActivity.run('engineMessage', () => this.consume(decoder.write(chunk)))
 		})
 		const stderrDecoder = new StringDecoder('utf8')
 		child.stderr.on('data', (chunk: Buffer) => {
@@ -624,11 +762,16 @@ export class RuntimeClient extends EventEmitter {
 			? result.promptPermissionModes.filter((mode) => mode === 'bypass' || mode === 'classify')
 			: undefined
 		this.promptPasted = result.promptPasted === true
+		this.promptCommands = result.promptCommands === true
+		this.noHostFiles = result.noHostFiles === true
+		this.promptReplaces = result.promptReplaces === true
 		const offers = (group: OptionalExtensionGroup): boolean =>
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')
 		this.palCommunication = offers('palCommunication')
 		this.sideChat = offers('sideChat')
+		this.computerSession = offers('computerSession')
+		this.deniedApps = offers('deniedApps')
 		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
 		this.conversationMove = offers('conversationMove')
@@ -641,6 +784,8 @@ export class RuntimeClient extends EventEmitter {
 		this.providerSignOut = offers('providerSignOut')
 		this.projectFolders = offers('projectFolders')
 		this.projectContext = offers('projectContext')
+		this.projectThreads = offers('projectThreads')
+		this.projectThreadsOpen = offers('projectThreadsOpen')
 		this.sessionFolder = offers('sessionFolder')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
@@ -650,6 +795,7 @@ export class RuntimeClient extends EventEmitter {
 		this.mcpActions = offers('mcpActions')
 		this.mcpServers = offers('mcpServers')
 		this.userMcpServers = offers('userMcpServers')
+		this.mcpSwitch = offers('mcpSwitch')
 		this.skillsList = offers('skillsList')
 		this.skillsCatalog = offers('skillsCatalog')
 		this.skillsManage = offers('skillsManage')
@@ -663,24 +809,38 @@ export class RuntimeClient extends EventEmitter {
 		this.decisionOffer = offers('decisionOffer')
 		this.decisionSetup = offers('decisionSetup')
 		this.hooksView = offers('hooksView')
+		this.hooksAnswer = offers('hooksAnswer')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')
 		this.scheduleServiceSwitch = offers('scheduleService')
 		this.scheduleCreation = offers('scheduleCreate')
 		this.scheduleConfirmation = offers('scheduleConfirm')
+		this.scheduleAsking = offers('scheduleAsk')
+		this.scheduleAllowed = offers('scheduleAllowed')
+		this.scheduleEditing = offers('scheduleEdit')
+		this.scheduleResultReading = offers('scheduleResults')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')
+		this.autoCompactSize = offers('autoCompactSize')
 		this.extensions = offers('extensions')
 		this.conversationSearch = offers('conversationSearch')
+		this.savedFolders = offers('savedFolders')
+		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
+		this.projectStage = offers('projectStage')
+		this.projectBranches = offers('projectBranches')
+		this.projectReview = offers('projectReview')
+		this.projectPrReview = offers('projectPrReview')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')
 		this.turnUndo = offers('turnUndo')
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
+		this.commandList = offers('commandList')
+		this.conversationCompaction = offers('conversationCompaction')
 		this.agents = offers('agents')
 		this.agentMessage = offers('agentMessage')
 		this.agentPause = offers('agentPause')
@@ -692,6 +852,8 @@ export class RuntimeClient extends EventEmitter {
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')
 		this.browserRevoke = offers('browserRevoke')
+		this.backgroundCommands = offers('backgroundCommands')
+		this.conversationAllows = offers('conversationAllows')
 		this.pals = offers('pals')
 		this.palInboxStart = offers('palInboxStart')
 		this.palComputerControl = offers('palComputerControl')
@@ -705,6 +867,23 @@ export class RuntimeClient extends EventEmitter {
 				'Update Namzu to a version that supports the desktop application.',
 			)
 		}
+	}
+	private unstarted = false
+	/**
+	 * Takes this connection without starting its engine: asleep from the start, so the first request
+	 * starts it. Until then nothing is known of what the engine can do.
+	 */
+	startAsleep(): void {
+		this.sleeping = true
+		this.unstarted = true
+	}
+	/** Never started. `ready()` before asking what the engine supports. */
+	isDormant(): boolean {
+		return this.unstarted
+	}
+	/** Resolves once the engine is up, starting it when it sleeps. */
+	ready(): Promise<void> {
+		return this.sleeping || this.wakeRun ? (this.wakeRun ?? this.wake()) : Promise.resolve()
 	}
 	/** What to do right after a woken engine has initialised, before the request that woke it goes out. */
 	onWake(waker: () => Promise<void>): void {
@@ -720,6 +899,10 @@ export class RuntimeClient extends EventEmitter {
 	/** Requests sent and not yet answered. */
 	pendingCount(): number {
 		return this.pending.size
+	}
+	/** A passive read found work going on: the engine is in use after all. */
+	keepAwake(): void {
+		this.activityAt = Date.now()
 	}
 	/** The last time the engine was asked for something that is not a passive read, or spoke. */
 	lastActivityAt(): number {
@@ -768,6 +951,7 @@ export class RuntimeClient extends EventEmitter {
 				this.sleeping = false
 				this.activityAt = Date.now()
 				await this.waker?.()
+				this.unstarted = false
 			} catch (error) {
 				const failure = error instanceof Error ? error : new Error(String(error))
 				const retired = !this.sleeping
@@ -907,6 +1091,9 @@ export class RuntimeClient extends EventEmitter {
 								// A stable code the engine attached; Desktop words the failure by it.
 								const engineCode = (frame.error as { data?: { code?: unknown } }).data?.code
 								if (typeof engineCode === 'string') Object.assign(error, { engineCode })
+								const stop = stopContext(
+									(frame.error as { data?: { stopDetail?: unknown } }).data?.stopDetail,
+								)
 								// The prompt never reached its conversation: nothing was recorded.
 								if ((frame.error as { data?: { notSent?: unknown } }).data?.notSent === true)
 									Object.assign(error, { notSent: true })
@@ -914,6 +1101,7 @@ export class RuntimeClient extends EventEmitter {
 									operation: entry.method,
 									request: frame.id,
 									error,
+									...(stop ? { stopKind: 'error', ...stop } : {}),
 									rpcCode:
 										typeof (frame.error as { code?: unknown }).code === 'number'
 											? (frame.error as { code: number }).code
@@ -922,27 +1110,33 @@ export class RuntimeClient extends EventEmitter {
 								entry.reject(error)
 							} else {
 								if (
-									entry.method === 'session/prompt' &&
+									TURN_METHODS.has(entry.method) &&
 									frame.result &&
-									typeof frame.result === 'object' &&
-									'stopReason' in frame.result &&
-									frame.result.stopReason === 'error'
-								)
-									this.report('cli_turn_failed', {
-										operation: entry.method,
-										request: frame.id,
-										reason: 'turn-failed',
-									})
-								const notice =
-									frame.result && typeof frame.result === 'object' && 'notice' in frame.result
-										? frame.result.notice
-										: undefined
-								if (typeof notice === 'string' && notice)
-									this.report('cli_notice', {
-										operation: entry.method,
-										request: frame.id,
-										error: notice,
-									})
+									typeof frame.result === 'object'
+								) {
+									const result = frame.result as {
+										stopReason?: unknown
+										reason?: unknown
+										stopDetail?: unknown
+									}
+									const stop = stopContext(result.stopDetail)
+									// A pause a failure caused answers as `cancelled`; only its detail tells.
+									const failedPause = result.reason === 'paused' && stop !== undefined
+									const failed =
+										result.stopReason === 'error' && (entry.method === 'session/prompt' || stop)
+									if (failed || failedPause)
+										this.report('cli_turn_failed', {
+											operation: entry.method,
+											request: frame.id,
+											reason: 'turn-failed',
+											...(stop
+												? {
+														stopKind: typeof result.reason === 'string' ? result.reason : 'error',
+														...stop,
+													}
+												: {}),
+										})
+								}
 								entry.resolve(frame.result)
 							}
 						}
@@ -987,11 +1181,12 @@ export class RuntimeClient extends EventEmitter {
 		}
 	}
 	close(): Promise<void> {
-		if (this.sleeping && this.shutdown && !this.wakeRun) {
+		if (this.sleeping && !this.wakeRun && (this.shutdown || !this.child)) {
 			// Closed for good while asleep: it stays down, and nothing wakes it again.
 			this.sleeping = false
 			this.expectedClose = true
-			return this.shutdown
+			if (!this.shutdown) this.closed = true
+			return this.shutdown ?? Promise.resolve()
 		}
 		if (this.shutdown) return this.shutdown
 		if (!this.closed) this.expectedClose = true

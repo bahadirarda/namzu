@@ -32,6 +32,7 @@ import {
 	descendantPathBoundary,
 	isPathRuleTool,
 	pathRule,
+	pathRuleTools,
 	readDenyWriteTools,
 } from './path-rules.js'
 import { shellPathRules } from './shell-path-rules.js'
@@ -364,6 +365,39 @@ export function bySpecificity(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
+export interface ExactPathAllowance {
+	readonly tool: string
+	readonly pattern: string
+	/** The tools the allowance holds for. */
+	readonly calls: readonly string[]
+}
+
+/** An allowance written into the table, and what the table said at its place. */
+type LaidAllowance = ExactPathAllowance & { readonly previous?: PermissionEffect }
+
+/**
+ * `config` with each exact allowance written where it holds. They are stored beside the table, not
+ * in it, so that a reader that knows nothing of them asks rather than allowing the sibling tools.
+ * Nothing is laid over a refusal written at the same place.
+ */
+function layExact(
+	config: PermissionsConfig,
+	exact: readonly ExactPathAllowance[],
+): { readonly table: PermissionsConfig; readonly laid: readonly LaidAllowance[] } {
+	const table: Record<string, ToolPermission> = { ...config }
+	const laid: LaidAllowance[] = []
+	for (const entry of exact) {
+		const at = table[entry.tool]
+		const patterns: Record<string, PermissionEffect> =
+			at === undefined ? {} : isPermissionEffect(at) ? { '*': at } : { ...at }
+		const previous = patterns[entry.pattern]
+		if (previous === 'deny') continue
+		table[entry.tool] = { ...patterns, [entry.pattern]: 'allow' }
+		laid.push({ ...entry, ...(previous ? { previous } : {}) })
+	}
+	return { table, laid }
+}
+
 /**
  * Compile a `[permissions]` table into kernel rules.
  *
@@ -374,6 +408,8 @@ export function compilePermissions(
 	config: PermissionsConfig | undefined,
 	checks?: PermissionChecksConfig,
 	context?: PathRuleContext,
+	/** File allowances beside `config` that hold for the named tools only, not their siblings. */
+	exact: readonly ExactPathAllowance[] = [],
 ): CompiledPermissions {
 	const rules: AuthorizationRule[] = []
 	const descendantDenials: AuthorizationRule[] = []
@@ -394,7 +430,8 @@ export function compilePermissions(
 	const ruleRoot = permissionRuleRoots.get(config)
 	const pathContext = ruleRoot === undefined ? context : { ...context, ruleRoot }
 
-	for (const [tool, permission] of entriesByTool(config)) {
+	const { table, laid } = layExact(config, exact)
+	for (const [tool, permission] of entriesByTool(table)) {
 		if (tool === 'sources') {
 			if (typeof permission !== 'object' || permission === null || Array.isArray(permission)) {
 				diagnostics.push({ tool, message: 'expected a table of source id globs and effects' })
@@ -475,6 +512,23 @@ export function compilePermissions(
 			// however the call spells it; the all-wildcard pattern still means
 			// "every call" and keeps the rule that says so.
 			if (isPathRuleTool(tool) && pattern.replaceAll('*', '') !== '') {
+				const only =
+					effect === 'allow'
+						? laid.find((e) => e.tool === tool && e.pattern === pattern)
+						: undefined
+				if (only) {
+					rules.push(pathRule(tool, pattern, 'allow', pathContext, only.calls))
+					if (only.previous !== 'ask') continue
+					// The rule asked before: the sibling tools and shell lines are still asked about.
+					const others = pathRuleTools(tool).filter((name) => !only.calls.includes(name))
+					rules.push(pathRule(tool, pattern, 'ask', pathContext, others))
+					const shell = shellPathRules(tool, pattern, 'ask', pathContext, commandArguments)
+					if (shell.denial !== undefined) descendantDenials.push(shell.denial)
+					if (shell.review !== undefined) descendantReviews.push(shell.review)
+					const boundary = descendantPathBoundary(tool, pattern, 'ask', pathContext)
+					if (boundary !== undefined) descendantReviews.push(boundary)
+					continue
+				}
 				rules.push(pathRule(tool, pattern, effect, pathContext))
 				if (effect !== 'allow') {
 					// The same path, named in a shell line, is the same file.

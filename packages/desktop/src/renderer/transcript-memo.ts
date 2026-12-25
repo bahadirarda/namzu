@@ -1,4 +1,4 @@
-import type { ThreadState, TimelineEntry } from '../shared/projection.js'
+import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import { isTaskEntry } from './plan-row.js'
 import type { TranscriptTurn } from './transcript-layout.js'
 
@@ -19,7 +19,6 @@ const unreadByTurns: ReadonlySet<keyof ThreadState> = new Set([
 	'retryNotice',
 	'retryClosable',
 	'retryUnknownUsage',
-	'handoff',
 	'result',
 	'partial',
 	'historyWorkPartial',
@@ -55,6 +54,13 @@ export function turnInputsUnchanged(
 	for (const key of Object.keys(before) as (keyof ThreadState)[])
 		if (!(key in after) && !unreadByTurns.has(key) && !readPerEntry.has(key)) return false
 	if (previous.group.turn !== next.group.turn) return false
+	// The running reply's work line says whether a thought is open, and a thought without words
+	// changes no row of the turn.
+	if (
+		next.group.lastTurn >= after.turn &&
+		(threadPhase(before) === 'thinking') !== (threadPhase(after) === 'thinking')
+	)
+		return false
 	// Only a turn that holds the plan draws it.
 	if (
 		before.tasks !== after.tasks &&

@@ -13,6 +13,8 @@ export interface SpawnOptions {
 	readonly stdin?: string | Buffer
 	readonly env?: NodeJS.ProcessEnv
 	readonly cwd?: string
+	/** Ends the program when it aborts; the call then rejects with an `AbortError`. */
+	readonly signal?: AbortSignal
 }
 
 export class SpawnError extends Error {
@@ -49,6 +51,7 @@ export function runCommand(
 				cwd: options.cwd,
 				shell: false,
 				stdio: ['pipe', 'pipe', 'pipe'],
+				...(options.signal ? { signal: options.signal, killSignal: 'SIGKILL' as const } : {}),
 			})
 		} catch (err) {
 			reject(err instanceof Error ? err : new Error(String(err)))

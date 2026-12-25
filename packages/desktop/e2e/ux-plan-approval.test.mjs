@@ -41,7 +41,11 @@ for (const approve of [true, false]) {
 			const card = world.page.getByRole("region", { name: "Plan approval" });
 			await expect(card.getByRole("heading", { name: "Add the welcome note" })).toBeVisible({ timeout: 90000 });
 			if (approve) {
-				await card.getByRole("button", { name: "Yes, and auto-accept edits" }).click();
+				// One button goes on, with the first way offered; the other ways are in the menu beside it.
+				await expect(card.getByRole("button", { name: "Yes, and use auto mode" })).toBeVisible();
+				await expect(card.getByRole("button", { name: "Yes, and auto-accept edits" })).toHaveCount(0);
+				await card.getByRole("button", { name: "More ways to continue" }).click();
+				await world.page.getByRole("menuitem", { name: "Yes, and auto-accept edits" }).click();
 				await expect(world.page.locator('[data-composer-permission="accept-edits"]')).toBeVisible();
 				await expect(world.page.getByText("The welcome note is ready.", { exact: true })).toBeVisible();
 				assert.equal(await readFile(join(world.project, "welcome.txt"), "utf8"), "Welcome!\n");

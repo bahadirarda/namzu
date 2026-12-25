@@ -358,6 +358,12 @@ export interface AskUserQuestionToolOptions {
 	 * mounted by name; the description then says "the plan-approval tool".
 	 */
 	planApprovalTool?: string
+	/**
+	 * The tool's description, in place of the built-in one, for a host that says
+	 * the rules of asking in its own words. It should keep that an unanswered
+	 * question is not consent; `planApprovalTool` does not change it.
+	 */
+	description?: string
 }
 
 const NO_ANSWER_TEXT =
@@ -471,17 +477,27 @@ function pickedMeanings(answers: readonly ReadAnswer[], batch: boolean): string 
 	return lines.length > 0 ? `\nWhat the picked options mean:\n${lines.join('\n')}` : ''
 }
 
+/**
+ * The longest question a host is sent back with the answers, the longest its card accepts. A longer
+ * one is cut and ends in an ellipsis.
+ */
+const MAX_FACT_QUESTION = 2_000
+
+const factQuestion = (question: string): string =>
+	question.length > MAX_FACT_QUESTION ? `${question.slice(0, MAX_FACT_QUESTION - 1)}…` : question
+
 /** What the person answered, as typed fields: the host draws its block from these, not from the receipt text. */
 function questionFacts(
-	outcome: 'answered' | 'discussed',
+	outcome: 'answered' | 'discussed' | 'unanswered',
 	answers: readonly ReadAnswer[],
 ): ToolFacts {
 	return {
 		kind: 'questions',
 		outcome,
 		questions: answers.map(({ item, selected, freeText }) => ({
-			question: item.question,
+			question: factQuestion(item.question),
 			...(item.header !== undefined ? { header: item.header } : {}),
+			...(item.kind === 'number' && item.unit !== undefined ? { unit: item.unit } : {}),
 			options: item.options.map((o) => o.label),
 			...(selected.length > 0 ? { picked: selected.map((s) => s.label) } : {}),
 			...(freeText ? { freeText } : {}),
@@ -572,9 +588,10 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 	return defineTool({
 		name: ASK_USER_QUESTION_TOOL_NAME,
 		description:
+			config.description ??
 			'Ask the user when you are blocked on a decision that is genuinely theirs to make: one you cannot resolve from their request, your tools, the files you can read, or sensible defaults. The question must be the one undecidable thing in this task. Look up anything a tool can discover (what you can read, list or search) and reuse what the conversation already answered, because asking for it wastes the user\'s time. Leave out questions like "Shall I proceed?"; plan ratification goes through ' +
-			planApproval +
-			'. When the likely answers can be listed, ask a choice question with 2-4 genuinely distinct options derived from the actual context, with concrete paths rather than generic placeholders (for example, asked to prepare a presentation, ask who the audience is, with an option for each plausible audience). Give each option a short label (1-5 words) and a one-line description of what practically changes if it is chosen; put qualifiers in the description, since a label with a trailing note reads as two choices. To recommend an option, put it first and set recommended: true on it: the host marks it for the user, so the label stays plain. Set multiSelect: true only when several options can apply at once. An option may carry a preview (plain text or markdown) that the host shows beside the list while it is focused; use it only when seeing the thing helps the choice. The person can always type their own answer or skip, so never add "Other" or "Skip" options; the options cover only the real alternatives. When the answer is open and cannot be listed (a name, a time, a path), set kind "text" with no options and a placeholder showing a sample value; for a quantity set kind "number" with min and max, and optionally step, defaultValue and unit. A text or number answer comes back as what they typed. A description adds one helper line under a question, and a title names what a batch is for. Put the questions in the questions array: one entry for a single decision. Put several entries in the same call only when they are related decisions that all block your next step and the user can answer them together (for example which account, for what purpose, which environment before a credentialed step), at most 4, each with a short unique header; the user answers them all in one card and you get one answer per question. Ask questions that depend on one another\'s answers one at a time, since the first answer changes the second. Most work needs at most 2-3 questions in all, so prefer proceeding on stated defaults over interrogating the user. Answers come only from the user, because a made-up answer or synthetic content would pass for their decision (unless they explicitly asked for a random/test scenario). The answers arrive as this tool\'s result; a question the result says was not answered stays open, and if the result says the user did not answer at all, do not ask again: proceed on your best judgment without assuming consent. Example call: {"questions":[{"header":"Scope","question":"Which part of the project should the change cover?","options":[{"label":"One module","description":"Only the module you named","recommended":true},{"label":"Whole project","description":"Every module that uses it"}]}]}.',
+				planApproval +
+				'. When the likely answers can be listed, ask a choice question with 2-4 genuinely distinct options derived from the actual context, with concrete paths rather than generic placeholders (for example, asked to prepare a presentation, ask who the audience is, with an option for each plausible audience). Give each option a short label (1-5 words) and a one-line description of what practically changes if it is chosen; put qualifiers in the description, since a label with a trailing note reads as two choices. To recommend an option, put it first and set recommended: true on it: the host marks it for the user, so the label stays plain. Set multiSelect: true only when several options can apply at once. An option may carry a preview (plain text or markdown) that the host shows beside the list while it is focused; use it only when seeing the thing helps the choice. The person can always type their own answer or skip, so never add "Other" or "Skip" options; the options cover only the real alternatives. When the answer is open and cannot be listed (a name, a time, a path), set kind "text" with no options and a placeholder showing a sample value; for a quantity set kind "number" with min and max, and optionally step, defaultValue and unit. A text or number answer comes back as what they typed. A description adds one helper line under a question, and a title names what a batch is for. Put the questions in the questions array: one entry for a single decision. Put several entries in the same call only when they are related decisions that all block your next step and the user can answer them together (for example which account, for what purpose, which environment before a credentialed step), at most 4, each with a short unique header; the user answers them all in one card and you get one answer per question. Ask questions that depend on one another\'s answers one at a time, since the first answer changes the second. Most work needs at most 2-3 questions in all, so prefer proceeding on stated defaults over interrogating the user. Answers come only from the user, because a made-up answer or synthetic content would pass for their decision (unless they explicitly asked for a random/test scenario). The answers arrive as this tool\'s result; a question the result says was not answered stays open, and if the result says the user did not answer at all, do not ask again: proceed on your best judgment without assuming consent. Example call: {"questions":[{"header":"Scope","question":"Which part of the project should the change cover?","options":[{"label":"One module","description":"Only the module you named","recommended":true},{"label":"Whole project","description":"Every module that uses it"}]}]}.',
 		inputSchema,
 		modelInputSchema: structuredClone(askUserQuestionModelInputSchema),
 		// NOT strict. The strict tools of one request share a budget of 24
@@ -716,6 +733,13 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				await questionParks.resolve(parkedAt, decision)
 			}
 
+			// Put to the person and closed with no answer: a host still shows what was asked.
+			const unanswered = (outcome: 'discussed' | 'unanswered') =>
+				questionFacts(
+					outcome,
+					items.map((item) => ({ item, selected: [], freeText: '' })),
+				)
+
 			// The no-answer sentinel (explicitly NOT consent — fixes the
 			// "empty answer reads as approval" ambiguity): used for empty
 			// answers, misdirected legacy decisions (e.g. a stale replica
@@ -724,6 +748,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 			const noAnswer = {
 				success: true,
 				output: batch ? NO_ANSWER_BATCH_TEXT : NO_ANSWER_TEXT,
+				facts: unanswered('unanswered'),
 				data: batch
 					? {
 							question: first.question,
@@ -735,7 +760,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 
 			// Answers that arrive after the call was abandoned have no one to
 			// receive them: the turn that asked has stopped.
-			if (context.abortSignal?.aborted) return gone()
+			if (context.abortSignal?.aborted) return { ...gone(), facts: unanswered('unanswered') }
 
 			if (decision.action === 'abort') {
 				// One decline ends the whole batch: there is no partial refusal.
@@ -743,6 +768,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 					success: false,
 					output:
 						'The user declined to answer and asked to stop. Acknowledge briefly and end your turn.',
+					facts: unanswered('unanswered'),
 					data: { question: first.question, answered: false, declined: true },
 				}
 			}
@@ -755,10 +781,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				return {
 					success: false,
 					output: `${batch ? DISCUSS_BATCH_TEXT : DISCUSS_TEXT}\n\nQuestions asked:\n${discussQuestions(items)}`,
-					facts: questionFacts(
-						'discussed',
-						items.map((item) => ({ item, selected: [], freeText: '' })),
-					),
+					facts: unanswered('discussed'),
 					data: {
 						question: first.question,
 						...(batch ? { questions: items.map((i) => i.question) } : {}),

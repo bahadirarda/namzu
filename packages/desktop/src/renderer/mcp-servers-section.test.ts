@@ -23,7 +23,12 @@ import type { UserMcpServersControls } from './use-user-mcp-servers.js'
 
 const view: McpServersView = {
 	servers: [
-		{ name: 'notes', origin: 'your-config', state: 'connected', detail: 'notes-server' },
+		{
+			name: 'notes',
+			origin: 'your-config',
+			state: 'connected',
+			detail: 'notes-server',
+		},
 		{
 			name: 'tickets',
 			origin: 'project-file',
@@ -31,7 +36,12 @@ const view: McpServersView = {
 			detail: 'node',
 			fingerprint: 'f1',
 		},
-		{ name: 'docs', origin: 'this-project', state: 'failed', reason: 'It did not answer.' },
+		{
+			name: 'docs',
+			origin: 'this-project',
+			state: 'failed',
+			reason: 'It did not answer.',
+		},
 		{ name: 'quiet', origin: 'your-config', state: 'idle' },
 	],
 }
@@ -64,15 +74,25 @@ it('names where each server is defined and its state in plain words', () => {
 	expect(mcpServerRowView(view.servers[3] as never).stateLabel).toBe('Not connected right now')
 })
 
-it('lists every server read-only, with the failure reason and the approval for waiting ones', () => {
+// .changeset/connectors-one-place-desktop.md: one place (the Plugins page), one name, one add dialog.
+it('draws each connector with its state and reason, and the approval for waiting ones', () => {
 	const html = markup(controls())
 	for (const text of ['notes', 'tickets', 'docs', 'quiet', 'It did not answer.', 'Connected'])
 		expect(html).toContain(text)
 	expect(html).toContain('waiting for your approval')
-	expect(html).toContain('Approve this server')
-	expect(html).not.toContain('Not set')
+	expect(html).toContain('Approve this connector')
+	expect(html).not.toContain('Not set<')
 	expect(html).not.toContain('<textarea')
-	expect(html).toContain('The tool servers for “shop”.')
+})
+
+it('draws one connector alone on its own page', () => {
+	const html = renderToStaticMarkup(
+		createElement(McpServersRows, { servers: controls(), only: 'docs' }),
+	)
+	expect(html).toContain('aria-label="docs"')
+	expect(html).toContain('It did not answer.')
+	expect(html).not.toContain('tickets')
+	expect(html).not.toContain('Approve')
 })
 
 it('shows a plugin’s remote server by the plugin, waiting for approval or needing setup', () => {
@@ -102,7 +122,7 @@ it('shows a plugin’s remote server by the plugin, waiting for approval or need
 	expect(html).toContain('Plugin ledger')
 	expect(html).toContain('Needs setup')
 	expect(html).toContain('TOKEN is not set')
-	expect(html).toContain('Approve this server')
+	expect(html).toContain('Approve this connector')
 	expect(html).toContain('installed plugin')
 })
 
@@ -110,11 +130,10 @@ it('offers no approval when nothing waits, and says so when nothing is set up', 
 	const none = markup(controls({ view: { servers: [view.servers[0] as never] } }))
 	expect(none).not.toContain('Approve')
 	const empty = markup(controls({ view: { servers: [] } }))
-	expect(empty).toContain('No servers added.')
-	// The row stays with no project open, and says why it is empty.
+	expect(empty).toContain('No connectors added.')
+	// With no project open it says why the list is empty.
 	const closed = markup(controls({ supported: false }))
-	expect(closed).toContain('Tool servers')
-	expect(closed).toContain('Open a project to see its servers.')
+	expect(closed).toContain('Open a project to see its connectors.')
 	expect(closed).not.toContain('Approve')
 })
 
@@ -124,9 +143,11 @@ it('says why the settings could not be read, and counts waiting servers for the 
 	).toContain('The .mcp.json is not valid.')
 	expect(waitingServers(view)).toEqual([{ name: 'tickets', fingerprint: 'f1' }])
 	expect(
-		waitingServers({ servers: [{ name: 'x', origin: 'project-file', state: 'waiting' }] }),
+		waitingServers({
+			servers: [{ name: 'x', origin: 'project-file', state: 'waiting' }],
+		}),
 	).toEqual([])
-	expect(approveLabel(3)).toBe('Approve these 3 servers')
+	expect(approveLabel(3)).toBe('Approve these 3 connectors')
 	expect(mcpServersNote(undefined)).toContain('the open project')
 })
 
@@ -134,8 +155,17 @@ describe('adding, changing and removing the servers in your own settings', () =>
 	const ownView = {
 		file: '/home/me/.namzu/config.yaml',
 		servers: [
-			{ name: 'notes', kind: 'command' as const, command: 'notes-server', args: ['--fast'] },
-			{ name: 'quiet', kind: 'address' as const, url: 'https://example.com/mcp?x=1' },
+			{
+				name: 'notes',
+				kind: 'command' as const,
+				command: 'notes-server',
+				args: ['--fast'],
+			},
+			{
+				name: 'quiet',
+				kind: 'address' as const,
+				url: 'https://example.com/mcp?x=1',
+			},
 			{ name: 'odd', kind: 'other' as const },
 		],
 	}
@@ -151,11 +181,19 @@ describe('adding, changing and removing the servers in your own settings', () =>
 		...over,
 	})
 	const draw = (c: McpServersControls, o?: UserMcpServersControls) =>
-		renderToStaticMarkup(createElement(McpServersRows, { servers: c, own: o, projectName: 'shop' }))
+		renderToStaticMarkup(
+			createElement(McpServersRows, {
+				servers: c,
+				own: o,
+				projectName: 'shop',
+			}),
+		)
 
-	it('offers Add server, and Edit and Remove only on the servers your own settings hold', () => {
-		const html = draw(controls(), own())
-		expect(html).toContain('Add server')
+	it('offers Edit and Remove only on the connectors your own settings hold', () => {
+		const current = controls({ view: { ...view, switchSupported: true } })
+		const html = draw(current, own())
+		// Adding is the Plugins page's one button, not one of this list's.
+		expect(html).not.toContain('Add connector')
 		expect(html).toContain('aria-label="Edit notes"')
 		expect(html).toContain('aria-label="Remove notes"')
 		expect(html).toContain('aria-label="Remove quiet"')
@@ -168,20 +206,60 @@ describe('adding, changing and removing the servers in your own settings', () =>
 		)
 	})
 
+	// .changeset/profile-connector-is-not-your-own-entry.md, and an engine that may call any of them yours.
+	it('keeps Edit and Remove off another definition of the same name, and on your own entry apart', () => {
+		const page = (over: Partial<McpServersView>, server: object) =>
+			renderToStaticMarkup(
+				createElement(McpServersRows, {
+					servers: controls({
+						view: {
+							servers: [
+								{
+									name: 'notes',
+									origin: 'your-config',
+									state: 'idle',
+									...server,
+								},
+							],
+							...over,
+						},
+					}),
+					own: own(),
+					only: 'notes',
+				}),
+			)
+		for (const [html, words] of [
+			[
+				page({ switchSupported: true }, { profile: 'work' }),
+				'your work profile’s connectors replace yours',
+			],
+			[page({}, {}), 'Update Namzu to see whether the one above is this one.'],
+		] as const) {
+			expect(html).toContain(words)
+			const mine = html.indexOf('aria-label="Your own notes"')
+			expect(mine).toBeGreaterThan(-1)
+			for (const action of ['aria-label="Edit notes"', 'aria-label="Remove notes"']) {
+				// Once, on your own entry, and never on the other definition of the name.
+				expect(html.slice(0, mine)).not.toContain(action)
+				expect(html.slice(mine).split(action)).toHaveLength(2)
+			}
+		}
+	})
+
 	it('offers nothing to change without the bridge, as before', () => {
 		const html = draw(controls())
-		expect(html).not.toContain('Add server')
+		expect(html).not.toContain('aria-label="Edit')
+		expect(html).not.toContain('aria-label="Remove')
 		expect(html).not.toContain('Variables and headers')
 	})
 
 	it('still lists and manages your own servers while no project is open', () => {
 		const html = draw(controls({ supported: false }), own())
-		expect(html).toContain('Open a project to see its servers.')
+		expect(html).toContain('Open a project to see its connectors.')
 		for (const name of ['notes', 'quiet', 'odd']) expect(html).toContain(name)
 		expect(html).toContain('notes-server')
 		expect(html).toContain('https://example.com')
 		expect(html).not.toContain('x=1')
-		expect(html).toContain('Add server')
 		// An entry the form cannot read is removed here and edited in the file.
 		expect(html).not.toContain('aria-label="Edit odd"')
 		expect(html).toContain('aria-label="Remove odd"')
@@ -216,25 +294,37 @@ describe('the server form', () => {
 		expect(html).not.toContain('Address</span>')
 		expect(html).toContain('Variables and headers are edited in the file: /h/config.yaml.')
 		expect(serverDialogCopy(emptyDraft())).toEqual({
-			title: 'Add a tool server',
-			submit: 'Add server',
+			title: 'Add a connector',
+			submit: 'Add connector',
 		})
 		// Nothing about variables or headers is a field.
 		expect(html).not.toMatch(/placeholder="[^"]*(token|key|secret)/i)
 	})
 
 	it('shows the address field for an address, and fixes the name while editing', () => {
-		const draft = draftFor({ name: 'quiet', kind: 'address', url: 'https://example.com/mcp' })
+		const draft = draftFor({
+			name: 'quiet',
+			kind: 'address',
+			url: 'https://example.com/mcp',
+		})
 		const html = draw(draft)
 		expect(html).toContain('value="https://example.com/mcp"')
 		expect(html).toContain('readOnly')
-		expect(serverDialogCopy(draft).submit).toBe('Save server')
+		expect(serverDialogCopy(draft).submit).toBe('Save connector')
 		expect(html).not.toContain('Arguments')
+		// A header is asked only while adding; a saved one is edited in the file.
+		expect(html).not.toContain('Header (optional)')
+		expect(draw({ ...emptyDraft(), kind: 'address' })).toContain('Header (optional)')
 	})
 
 	it('prefills a command and its arguments for an edit', () => {
 		const html = draw(
-			draftFor({ name: 'notes', kind: 'command', command: 'run', args: ['--fast'] }),
+			draftFor({
+				name: 'notes',
+				kind: 'command',
+				command: 'run',
+				args: ['--fast'],
+			}),
 		)
 		expect(html).toContain('value="run"')
 		expect(html).toContain('--fast')
@@ -273,19 +363,34 @@ describe('what the form sends', () => {
 	})
 
 	it('says what is missing before anything is sent', () => {
-		expect(draftMissing(emptyDraft())).toBe('Name the server.')
+		expect(draftMissing(emptyDraft())).toBe('Name the connector.')
 		expect(draftMissing({ ...emptyDraft(), name: 'n' })).toBe('Enter the command to run.')
 		expect(draftMissing({ ...emptyDraft(), name: 'n', kind: 'address' })).toBe(
 			'Enter the server’s address.',
 		)
 		expect(draftMissing({ ...emptyDraft(), name: 'n', command: 'x' })).toBeUndefined()
+		// A header names an environment variable; a secret typed there is not sent.
+		const address = {
+			...emptyDraft(),
+			name: 'n',
+			kind: 'address' as const,
+			url: 'https://e.com',
+		}
+		const header = (value: string) =>
+			draftMissing({ ...address, header: { name: 'Authorization', value } })
+		expect(header('Bearer sk-typed-secret')).toContain('environment reference')
+		expect(header('Bearer ${EXAMPLE_TOKEN}')).toBeUndefined()
 	})
 
 	it('words the detail of a server and the question about its command', () => {
 		expect(userServerDetail({ name: 'a', kind: 'command', command: 'run' })).toBe('run')
-		expect(userServerDetail({ name: 'a', kind: 'address', url: 'https://e.com/p?t=1' })).toBe(
-			'https://e.com',
-		)
+		expect(
+			userServerDetail({
+				name: 'a',
+				kind: 'address',
+				url: 'https://e.com/p?t=1',
+			}),
+		).toBe('https://e.com')
 		expect(userServerDetail({ name: 'a', kind: 'other' })).toBeUndefined()
 		expect(serverConfirmationCopy('Q').description).toBe('Q')
 		expect(variablesNote(undefined)).toBe('Variables and headers are edited in the file.')
@@ -315,7 +420,12 @@ describe('the approval notes of plugin servers', () => {
 					fingerprint: 'f',
 					sends: ['LEDGER_TOKEN'],
 				},
-				{ name: 'tickets', origin: 'project-file', state: 'waiting', fingerprint: 'g' },
+				{
+					name: 'tickets',
+					origin: 'project-file',
+					state: 'waiting',
+					fingerprint: 'g',
+				},
 			],
 		}
 		expect(pluginWaitingNotes(plugins)).toEqual([
@@ -327,9 +437,24 @@ describe('the approval notes of plugin servers', () => {
 it('shows sign-in, test and retry for an authorization failure and sign-out for saved credentials', () => {
 	const current: McpServersView = {
 		servers: [
-			{ name: 'calendar', origin: 'your-config', state: 'failed', needsAuthorization: true },
-			{ name: 'mail', origin: 'your-config', state: 'connected', hasSignIn: true },
-			{ name: 'project', origin: 'project-file', state: 'waiting', needsAuthorization: true },
+			{
+				name: 'calendar',
+				origin: 'your-config',
+				state: 'failed',
+				needsAuthorization: true,
+			},
+			{
+				name: 'mail',
+				origin: 'your-config',
+				state: 'connected',
+				hasSignIn: true,
+			},
+			{
+				name: 'project',
+				origin: 'project-file',
+				state: 'waiting',
+				needsAuthorization: true,
+			},
 		],
 	}
 	const rows = markup(
@@ -344,9 +469,14 @@ it('shows sign-in, test and retry for an authorization failure and sign-out for 
 			},
 		}),
 	)
-	expect(rows).toContain('Needs authorization')
-	for (const label of ['Sign in', 'Test', 'Retry', 'Sign out']) {
-		expect(rows.split(`>${label}</button>`)).toHaveLength(2)
+	expect(rows).toContain('Needs sign-in')
+	// Test is also how a broken one is tried again; nothing waiting is contacted.
+	for (const [label, count] of [
+		['Sign in', 1],
+		['Test', 2],
+		['Sign out', 1],
+	] as const) {
+		expect(rows.split(`>${label}</button>`)).toHaveLength(count + 1)
 		expect(markup(controls({ view: current }))).not.toContain(`>${label}</button>`)
 	}
 })
@@ -363,7 +493,7 @@ describe('logs, the settings file and variable names', () => {
 	it('offers Edit config in the header and in the empty state, and no terminal command', () => {
 		const html = markup(controls({ editConfig: vi.fn(async () => {}), view: { servers: [] } }))
 		expect(html).toContain('Edit config')
-		expect(html).toContain('No servers added.')
+		expect(html).toContain('No connectors added.')
 		expect(html).not.toMatch(/namzu mcp|npx |\$ /)
 		expect(markup(controls())).not.toContain('Edit config')
 	})
@@ -376,9 +506,12 @@ describe('logs, the settings file and variable names', () => {
 		}
 		expect(mcpServerRowView(named).variables).toBe('API_KEY, REGION')
 		const html = markup(controls({ view: { servers: [named] } }))
-		expect(html).toContain('Variables: API_KEY, REGION')
+		expect(html).toContain('<dt>Variables</dt><dd>API_KEY, REGION</dd>')
 		expect(
-			mcpServerRowView({ ...named, variables: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] }).variables,
+			mcpServerRowView({
+				...named,
+				variables: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+			}).variables,
 		).toBe('A, B, C, D, E, F and 2 more')
 	})
 })

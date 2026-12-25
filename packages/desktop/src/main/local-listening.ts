@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import {
@@ -6,8 +7,14 @@ import {
 	type LocalListeningInstallProgress,
 	type LocalListeningState,
 } from '../shared/local-listening-protocol.js'
+import type { LocalLibraryModel } from '../shared/model-library.js'
 import { plainErrorText } from '../shared/plain-error.js'
-import { LISTENING_DOWNLOAD_BYTES } from './local-listening-assets.js'
+import {
+	DEFAULT_LISTENING_MODEL,
+	LISTENING_LANGUAGE,
+	LISTENING_MODELS,
+	type ListeningModel,
+} from './local-listening-assets.js'
 import {
 	type ListeningEngine,
 	type ListeningVadStream,
@@ -23,6 +30,7 @@ import {
 	readLocalListeningInstallation,
 	uninstallLocalListening,
 } from './local-listening-install.js'
+import { readListeningSelection, saveListeningSelection } from './local-listening-selection.js'
 import {
 	AsyncChannel,
 	FEED_SAMPLES,
@@ -45,7 +53,7 @@ export interface LocalListeningOptions {
 	/** Zero keeps a loaded model in memory. */
 	idleUnloadMs?: number
 	/** Dependency seams allow deterministic install, ownership and unload tests without models. */
-	createEngine?(paths: LocalListeningModelPaths): ListeningEngine
+	createEngine?(paths: LocalListeningModelPaths, language: string): ListeningEngine
 	install?: typeof installLocalListening
 	readInstallation?: typeof readLocalListeningInstallation
 	uninstall?: typeof uninstallLocalListening
@@ -59,19 +67,24 @@ export function defaultListeningWorkerUrl(): URL {
 
 const NOT_INSTALLED = 'Listening isn’t downloaded yet. Download it in Settings first.'
 
-/** The optional on-device listening engine: download, state, and the shared inference workers. */
+interface Entry {
+	model: ListeningModel
+	directory: string
+	state: LocalListeningState
+}
+
+const CHANGING = 'Wait for the current voice input change to finish.'
+const IN_USE = 'Stop voice input or recording before changing the listening model.'
+
+/** Keeps downloaded models independent while sharing a single active pair of inference workers. */
 export class LocalListeningService {
-	private current: LocalListeningState = {
-		installation: 'missing',
-		engine: 'unloaded',
-		device: 'cpu',
-		downloadBytes: LISTENING_DOWNLOAD_BYTES,
-		diskBytes: null,
-	}
+	private readonly entries: Entry[]
+	private modelId: string = DEFAULT_LISTENING_MODEL
+	private languageCode: string = LISTENING_LANGUAGE
+	private changing?: 'active' | 'other'
 	private readonly listeners = new Set<(event: LocalListeningEvent) => void>()
 	private readonly initialized: Promise<void>
-	private installation?: LocalListeningInstallation
-	private installing?: Promise<LocalListeningState>
+	private installing?: { entry: Entry; promise: Promise<LocalListeningState> }
 	private installController?: AbortController
 	private engine?: ListeningEngine
 	private openStreams = 0
@@ -79,21 +92,49 @@ export class LocalListeningService {
 	private engineTimer?: ReturnType<typeof setTimeout>
 	private recognizerTimer?: ReturnType<typeof setTimeout>
 	private recognizerLoaded = false
+	private warming?: symbol
 	private disposed = false
 	constructor(private readonly options: LocalListeningOptions) {
+		this.entries = LISTENING_MODELS.map((model) => ({
+			model,
+			// Never move or overwrite an existing Turbo installation.
+			directory:
+				model.id === DEFAULT_LISTENING_MODEL
+					? options.directory
+					: join(options.directory, 'library', model.id),
+			state: {
+				installation: 'missing',
+				engine: 'unloaded',
+				device: 'cpu',
+				downloadBytes: model.assets.reduce((total, file) => total + file.bytes, 0),
+				diskBytes: null,
+			},
+		}))
 		if (options.onEvent) this.listeners.add(options.onEvent)
 		this.initialized = this.initialize()
 	}
+	private entry(id = this.modelId): Entry {
+		const entry = this.entries.find(({ model }) => model.id === id)
+		if (!entry) throw new ExpectedHostAnswer('Choose a voice input model from the library.')
+		return entry
+	}
+
 	private async initialize(): Promise<void> {
-		try {
-			this.installation = await (this.options.readInstallation ?? readLocalListeningInstallation)(
-				this.options.directory,
-			)
-			if (this.installation) this.applyInstallation(this.installation)
-		} catch (error) {
-			this.current.installation = 'failed'
-			this.current.error = error instanceof Error ? error.message : 'Listening is unavailable.'
-		}
+		const read = this.options.readInstallation ?? readLocalListeningInstallation
+		const { modelId, language } = await readListeningSelection(this.options.directory)
+		this.modelId = modelId
+		this.languageCode = language
+		await Promise.all(
+			this.entries.map(async (entry) => {
+				try {
+					const installation = await read(entry.directory, entry.model.assets, entry.model.revision)
+					if (installation) this.applyInstallation(entry, installation)
+				} catch (error) {
+					entry.state.installation = 'failed'
+					entry.state.error = error instanceof Error ? error.message : 'Listening is unavailable.'
+				}
+			}),
+		)
 	}
 	subscribe(listener: (event: LocalListeningEvent) => void): () => void {
 		this.listeners.add(listener)
@@ -110,103 +151,192 @@ export class LocalListeningService {
 			}
 		}
 	}
-	private snapshot(): LocalListeningState {
+	get language(): string {
+		return this.languageCode
+	}
+
+	private languageFor(model: ListeningModel): string {
+		return model.languages.includes(this.languageCode) ? this.languageCode : LISTENING_LANGUAGE
+	}
+	private snapshot(entry = this.entry()): LocalListeningState {
 		return structuredClone({
-			...this.current,
-			engine: !this.engine ? 'unloaded' : this.working > 0 ? 'working' : 'ready',
+			...entry.state,
+			modelId: entry.model.id,
+			language: this.languageFor(entry.model),
+			engine:
+				entry.model.id !== this.modelId || !this.engine
+					? 'unloaded'
+					: this.working > 0
+						? 'working'
+						: 'ready',
 		})
 	}
 	async state(): Promise<LocalListeningState> {
 		await this.initialized
 		return this.snapshot()
 	}
-	private applyInstallation(installation: LocalListeningInstallation): void {
-		this.installation = installation
-		this.current.installation = 'ready'
-		this.current.diskBytes = installation.diskBytes
-		this.current.progress = undefined
-		this.current.error = undefined
+	async models(): Promise<LocalLibraryModel[]> {
+		await this.initialized
+		return structuredClone(
+			this.entries.map(({ model, state }) => ({
+				id: model.id,
+				name: model.name,
+				description: model.description,
+				repository: model.repository,
+				license: model.license,
+				languages: model.languages,
+				language: this.languageFor(model),
+				selected: model.id === this.modelId,
+				recommended: model.id === DEFAULT_LISTENING_MODEL,
+				installation: state.installation,
+				downloadBytes: state.downloadBytes,
+				diskBytes: state.diskBytes,
+				progress: state.progress,
+				error: state.error,
+			})),
+		)
 	}
-	private noteProgress(progress: LocalListeningInstallProgress): void {
-		const before = this.current.progress
+	private applyInstallation(entry: Entry, installation: LocalListeningInstallation): void {
+		entry.state.installation = 'ready'
+		entry.state.diskBytes = installation.diskBytes
+		entry.state.progress = undefined
+		entry.state.error = undefined
+	}
+	private noteProgress(entry: Entry, progress: LocalListeningInstallProgress): void {
+		const before = entry.state.progress
 		const percent = (value: LocalListeningInstallProgress | undefined) =>
 			value?.downloadedBytes === undefined || !value.totalBytes
 				? -1
 				: Math.floor((100 * value.downloadedBytes) / value.totalBytes)
-		this.current.progress = progress
+		entry.state.progress = progress
 		if (before?.step !== progress.step || percent(before) !== percent(progress)) this.emit()
 	}
 
-	/** Explicit action only; nothing downloads unless the person asked for it. */
-	async install(): Promise<LocalListeningState> {
-		await this.initialized
+	private checkAvailable(reading = false): void {
 		if (this.disposed) throw new ExpectedHostAnswer('Listening is closed.')
-		if (this.installation) return this.snapshot()
-		if (this.installing) return this.installing
-		this.current.installation = 'installing'
-		this.current.error = undefined
-		this.current.progress = { step: 'preparing' }
+		if (this.changing && (!reading || this.changing === 'active'))
+			throw new ExpectedHostAnswer(CHANGING)
+	}
+
+	/** Explicit action only. A new download never displaces the selected model. */
+	async install(id?: string): Promise<LocalListeningState> {
+		await this.initialized
+		this.checkAvailable()
+		const entry = this.entry(id)
+		if (entry.state.installation === 'ready') return this.snapshot(entry)
+		if (this.installing) {
+			if (this.installing.entry === entry) return this.installing.promise
+			throw new ExpectedHostAnswer(CHANGING)
+		}
+		entry.state.installation = 'installing'
+		entry.state.error = undefined
+		entry.state.progress = { step: 'preparing' }
 		const controller = new AbortController()
 		this.installController = controller
+		const promise = Promise.resolve().then(() => this.download(entry, controller.signal))
+		this.installing = { entry, promise }
 		this.emit()
-		const run = (async () => {
-			try {
-				const installation = await (this.options.install ?? installLocalListening)({
-					directory: this.options.directory,
-					fetch: this.options.fetch,
-					signal: controller.signal,
-					onProgress: (progress) => this.noteProgress(progress),
-				})
-				this.applyInstallation(installation)
-			} catch (error) {
-				this.current.progress = undefined
-				if (error instanceof LocalListeningInstallCancelled || controller.signal.aborted) {
-					this.current.installation = 'missing'
-					this.current.error = undefined
-				} else {
-					this.current.installation = 'failed'
-					this.current.error = plainErrorText(error, 'download voice input')
-				}
-			} finally {
-				this.installController = undefined
-				this.installing = undefined
-				this.emit()
-			}
-			return this.snapshot()
-		})()
-		this.installing = run
-		return run
+		return promise
 	}
-	/** Stops a running download and deletes what it had written. */
+
+	private async download(entry: Entry, signal: AbortSignal): Promise<LocalListeningState> {
+		try {
+			const installation = await (this.options.install ?? installLocalListening)({
+				directory: entry.directory,
+				assets: entry.model.assets,
+				revision: entry.model.revision,
+				fetch: this.options.fetch,
+				signal,
+				onProgress: (progress) => this.noteProgress(entry, progress),
+			})
+			this.applyInstallation(entry, installation)
+		} catch (error) {
+			entry.state.progress = undefined
+			if (error instanceof LocalListeningInstallCancelled || signal.aborted) {
+				entry.state.installation = 'missing'
+				entry.state.error = undefined
+			} else {
+				entry.state.installation = 'failed'
+				entry.state.error = plainErrorText(error, 'download voice input')
+			}
+		} finally {
+			this.installController = undefined
+			this.installing = undefined
+			this.emit()
+		}
+		return this.snapshot(entry)
+	}
+
 	async cancelInstall(): Promise<LocalListeningState> {
+		await this.initialized
 		this.installController?.abort()
-		if (this.installing) await this.installing
+		if (this.installing) await this.installing.promise
 		return this.snapshot()
 	}
-	async uninstall(): Promise<LocalListeningState> {
+
+	/** Save only validated ids and codes. No file fetch, model load or recording happens here. */
+	async select(id: string, language?: string): Promise<LocalListeningState> {
 		await this.initialized
-		await this.cancelInstall()
-		await this.stopEngine()
-		await (this.options.uninstall ?? uninstallLocalListening)(this.options.directory)
-		this.installation = undefined
-		this.current.installation = 'missing'
-		this.current.diskBytes = null
-		this.current.progress = undefined
-		this.current.error = undefined
+		this.checkAvailable()
+		const { model, state } = this.entry(id)
+		const code = language === undefined ? this.languageFor(model) : language
+		if (!model.languages.includes(code))
+			throw new ExpectedHostAnswer('Choose a language supported by the voice input model.')
+		if (state.installation !== 'ready') throw new ExpectedHostAnswer(NOT_INSTALLED)
+		if (id === this.modelId && code === this.languageCode) return this.snapshot()
+		if (this.installing) throw new ExpectedHostAnswer(CHANGING)
+		if (this.openStreams || this.working) throw new ExpectedHostAnswer(IN_USE)
+		this.changing = 'active'
+		try {
+			await saveListeningSelection(this.options.directory, { modelId: model.id, language: code })
+			await this.stopEngine()
+			this.modelId = model.id
+			this.languageCode = code
+		} finally {
+			this.changing = undefined
+		}
 		this.emit()
 		return this.snapshot()
 	}
 
-	private async readyEngine(): Promise<ListeningEngine> {
+	async uninstall(id?: string): Promise<LocalListeningState> {
 		await this.initialized
-		if (this.disposed) throw new ExpectedHostAnswer('Listening is closed.')
-		if (!this.installation || this.current.installation !== 'ready')
-			throw new ExpectedHostAnswer(NOT_INSTALLED)
+		this.checkAvailable()
+		const entry = this.entry(id)
+		const active = entry.model.id === this.modelId
+		if (active && (this.openStreams || this.working)) throw new ExpectedHostAnswer(IN_USE)
+		if (this.installing && this.installing.entry !== entry) throw new ExpectedHostAnswer(CHANGING)
+		this.changing = active ? 'active' : 'other'
+		try {
+			if (this.installing) await this.cancelInstall()
+			if (active) await this.stopEngine()
+			const remove = this.options.uninstall ?? uninstallLocalListening
+			if (entry.model.id === DEFAULT_LISTENING_MODEL) await remove(entry.directory)
+			else await remove(entry.directory, entry.model.assets)
+			entry.state.installation = 'missing'
+			entry.state.diskBytes = null
+			entry.state.progress = undefined
+			entry.state.error = undefined
+		} finally {
+			this.changing = undefined
+		}
+		this.emit()
+		return this.snapshot(entry)
+	}
+
+	private readyEngine(): ListeningEngine {
+		this.checkAvailable(true)
+		const entry = this.entry()
+		if (entry.state.installation !== 'ready') throw new ExpectedHostAnswer(NOT_INSTALLED)
 		if (!this.engine) {
-			const paths = localListeningModelPaths(this.options.directory)
+			const paths = localListeningModelPaths(entry.directory, entry.model.assets)
 			this.engine =
-				this.options.createEngine?.(paths) ??
-				new WorkerListeningEngine({ paths, workerUrl: defaultListeningWorkerUrl() })
+				this.options.createEngine?.(paths, this.languageCode) ??
+				new WorkerListeningEngine({
+					paths,
+					language: this.languageCode,
+					workerUrl: defaultListeningWorkerUrl(),
+				})
 			this.emit()
 		}
 		return this.engine
@@ -246,6 +376,7 @@ export class LocalListeningService {
 		this.engineTimer = this.recognizerTimer = undefined
 		const engine = this.engine
 		this.engine = undefined
+		this.warming = undefined
 		this.recognizerLoaded = false
 		if (engine) {
 			this.emit()
@@ -255,7 +386,8 @@ export class LocalListeningService {
 
 	/** Used by the adapters: a voice-activity stream held for as long as the audio is open. */
 	async openVad(): Promise<ListeningVadStream> {
-		const engine = await this.readyEngine()
+		await this.initialized
+		const engine = this.readyEngine()
 		clearTimeout(this.engineTimer)
 		this.openStreams++
 		let stream: ListeningVadStream
@@ -279,11 +411,50 @@ export class LocalListeningService {
 			},
 		}
 	}
+
+	/** Only an explicit local dictation request opts into this, in parallel with voice detection. */
+	async warmRecognizer(signal: AbortSignal): Promise<void> {
+		await this.initialized
+		if (signal.aborted || this.disposed || this.warming || this.working) return
+		const engine = this.readyEngine()
+		if (!engine.warmRecognizer || this.recognizerLoaded) {
+			this.armRecognizerTimer()
+			this.armEngineTimer()
+			return
+		}
+		clearTimeout(this.engineTimer)
+		const token = Symbol()
+		this.warming = token
+		const cancel = () => {
+			if (this.warming !== token) return
+			this.warming = undefined
+			void engine.unloadRecognizer().catch(() => undefined)
+			this.armEngineTimer()
+		}
+		signal.addEventListener('abort', cancel, { once: true })
+		try {
+			await engine.warmRecognizer()
+			if (this.warming !== token) return
+			this.warming = undefined
+			this.recognizerLoaded = true
+			this.armRecognizerTimer()
+			this.armEngineTimer()
+		} catch {
+			// The first real transcription can still load the model on demand.
+			cancel()
+		} finally {
+			signal.removeEventListener('abort', cancel)
+		}
+	}
+
 	/** Used by the adapters: one recognition on the shared worker. */
 	async transcribe(samples: Float32Array, signal: AbortSignal): Promise<string> {
-		const engine = await this.readyEngine()
+		await this.initialized
+		const engine = this.readyEngine()
 		clearTimeout(this.engineTimer)
 		clearTimeout(this.recognizerTimer)
+		// A queued decode owns the worker now. A pending warmup's abort must not kill it.
+		this.warming = undefined
 		this.working++
 		this.recognizerLoaded = true
 		this.emit()
@@ -345,7 +516,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | und
  * both see exactly the same boundaries.
  */
 export async function pumpFrames(
-	service: LocalListeningService,
+	service: Pick<LocalListeningService, 'openVad'>,
 	frames: AsyncIterable<ListeningFrame>,
 	signal: AbortSignal,
 	handlers: {
@@ -384,7 +555,7 @@ export async function pumpFrames(
 
 /** Structural @namzu/live VoiceActivityDetector adapter without introducing a Desktop dependency. */
 export class LocalVoiceActivityDetector {
-	constructor(private readonly service: LocalListeningService) {}
+	constructor(private readonly service: Pick<LocalListeningService, 'openVad'>) {}
 	async *detect(
 		frames: AsyncIterable<ListeningFrame>,
 		context: MediaContext,
@@ -408,7 +579,11 @@ export class LocalVoiceActivityDetector {
 
 /** Structural @namzu/live SpeechRecognizer adapter: one final transcript per voice-activity segment. */
 export class LocalSpeechRecognizer {
-	constructor(private readonly service: LocalListeningService) {}
+	constructor(
+		private readonly service: Pick<LocalListeningService, 'openVad' | 'transcribe'> & {
+			readonly language?: string
+		},
+	) {}
 	async *transcribe(
 		frames: AsyncIterable<ListeningFrame>,
 		context: MediaContext,
@@ -430,7 +605,7 @@ export class LocalSpeechRecognizer {
 				out.push({
 					type: 'final_transcript',
 					text,
-					language: 'tr',
+					language: this.service.language === 'auto' ? undefined : this.service.language,
 					// The middle of the segment cannot fall outside the interval the detector reports.
 					timestampMs: (startMs + endMs) / 2,
 				})

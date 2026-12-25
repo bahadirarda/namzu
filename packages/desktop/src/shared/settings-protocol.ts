@@ -25,6 +25,8 @@ export type BrowserCookieScope = 'quit' | 'restarts' | 'conversation'
 /** Where the agent's own browser work happens: a tab of the Browser pane, or a browser window of its own. */
 export type AgentBrowserPlace = 'pane' | 'window'
 export type MotionChoice = 'system' | 'reduce' | 'full'
+/** The drawing behind a new conversation; `off` leaves it empty. */
+export type HomeScene = 'observatory' | 'snow' | 'moon' | 'sprout' | 'frost' | 'exposure' | 'off'
 /** `badge` is the count on the app icon only; `banner` is a system notification (and the count, while the icon count is on). */
 export type NoticeLevel = 'off' | 'badge' | 'banner'
 export type BannerLevel = 'off' | 'banner'
@@ -48,8 +50,6 @@ export interface DesktopSettings {
 	terminalShell: ShellChoice
 	/** Restore terminal tabs after a restart, as ended terminals showing their last screen. */
 	restoreTerminals: boolean
-	/** The person agreed to voice input once: the microphone may be opened by Namzu's own windows. */
-	voiceInputAccepted: boolean
 	/**
 	 * Scheduled tasks run in the background, even when Namzu is closed. On by default: the first task
 	 * created turns it on by itself. Turning it off on the Schedule page keeps it off.
@@ -59,6 +59,22 @@ export interface DesktopSettings {
 	screenRecording: boolean
 	/** The last recording had voice narration on; the chooser starts with it. */
 	screenRecordingVoice: boolean
+	/** Briefly show a short, settled screen task answer over other applications. */
+	screenTaskReplies: boolean
+	/** Dock the Computer Use bar and task indicator below the built-in Mac camera. */
+	screenTaskNotch: boolean
+	/** Allow the Computer Use bar to act without per-action approval. */
+	screenTaskFullAccess: boolean
+	/** After an explicit mic click, send on pauses and keep listening until muted. */
+	screenTaskContinuousVoice: boolean
+	/** A short sound tells when the Computer Use bar starts and stops listening. */
+	screenTaskVoiceSounds?: boolean
+	/** The voice source last started in the Computer Use bar; `ask` until one was. It starts nothing. */
+	screenTaskVoiceSource?: 'ask' | 'plan' | 'local'
+	/** Subscription voice was last chosen with screen sharing. Absent means the microphone alone. */
+	screenTaskVoiceShares?: boolean
+	/** Whether a live screen session is sent the other screens too; `ask` until the person said. */
+	screenTaskVoiceScreens?: 'ask' | 'all' | 'one'
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.
@@ -97,6 +113,8 @@ export interface DesktopSettings {
 	transcriptWidth: TranscriptWidth
 	/** `system` follows the device's reduce-motion flag; `reduce` and `full` decide on their own. */
 	motion: MotionChoice
+	/** The drawing behind a new conversation. */
+	homeScene: HomeScene
 	/** Notices leave by themselves after a few seconds. Off, each stays until it is closed. */
 	autoDismissPopups: boolean
 	/** Conversations and the conversation list leave what is off screen undrawn. */
@@ -127,7 +145,17 @@ export interface DesktopSettings {
 	dictationShortcut: string
 	/** Global keys that bring Namzu forward and start voice input; empty is off. */
 	voiceShortcut: string
-	/** Open a page or picture a turn writes in the built-in browser, and a document in Files, as it is written. */
+	/** Global keys that open the Computer Use bar, or end its live session; empty is off. macOS. */
+	controlBarShortcut?: string
+	/** Global keys that stop what the bar runs, held only while it runs something; empty is off. */
+	controlStopShortcut?: string
+	/** Global keys that open the Computer Use bar listening, or end its voice; empty is off. macOS. */
+	controlVoiceShortcut?: string
+	/** The name of the microphone voice listens with; empty is the system default. */
+	microphone?: string
+	/** Send a short summary of recent voice sessions when subscription voice starts. Off when absent. */
+	voiceHistoryRecall?: boolean
+	/** Open beside the conversation a page, picture or PDF a reply wrote, when it ends, and a file it hands over. */
 	autoOpenFiles: boolean
 	/**
 	 * How long the built-in browser keeps sign-ins: one shared set until the app quits, a set kept

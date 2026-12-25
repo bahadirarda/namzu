@@ -5,6 +5,7 @@ import type { AuthorizationGate } from '../../authorization/gate.js'
 import { unknownProgramInLine } from '../../authorization/program.js'
 import { withShellSession } from '../../authorization/shell-session-state.js'
 import { type SkillGrantSet, compileSkillGrant } from '../../authorization/skill-grant.js'
+import { toolInputForDisplay } from '../../bridge/acp/connector-call.js'
 import { extractFromToolCall, extractFromToolResult } from '../../compaction/extractor.js'
 import type { WorkingStateManager } from '../../compaction/manager.js'
 import { recordRestorable } from '../../compaction/restore.js'
@@ -61,6 +62,7 @@ import {
 	type ToolResultOutcome,
 	type ToolRevealReceipt,
 	createToolMessage,
+	escapeNoticeFrame,
 } from '../../types/message/index.js'
 import {
 	PLAN_MODE_REFUSAL,
@@ -151,6 +153,7 @@ import { ToolCallBudget, assertMaxToolCalls } from './tool-call-budget.js'
 import {
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS,
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS_PER_MESSAGE,
+	RICH_WITHHELD_MARKER,
 	type RetainedOutputRoutes,
 	type ToolOutputBudgetResult,
 	applyToolOutputBudget,
@@ -455,6 +458,8 @@ export interface ToolExecutorConfig {
 	sandboxExcludedCommands?: readonly string[]
 	/** See `QueryParams.outsideRootRefusal`. */
 	outsideRootRefusal?: string
+	/** See `QueryParams.outsideRootRefused`. */
+	outsideRootRefused?: () => boolean
 	/**
 	 * Read LIVE, not frozen at turn start.
 	 *
@@ -711,7 +716,11 @@ export interface ToolCallOutcome {
 	 * (`toolsets/manager.ts`) can derive activation from history instead of
 	 * a mutable map.
 	 */
+	/** The model is given less than the tool returned; see `BaseMessage.contentShed`. */
+	contentShed?: true
 	revealedTools?: readonly ToolRevealReceipt[]
+	/** See {@link ToolResult.revealNote}; present only with `revealedTools`. */
+	revealNote?: string
 	/**
 	 * Why the call did not simply run, as the executor knows it where it made
 	 * this result; carried onto `ToolMessage.outcome`. Absent: it ran.
@@ -1899,8 +1908,10 @@ export class ToolExecutor {
 		const path = inputPathOf(prepared)
 		if (path !== undefined) earlierPaths.push(path)
 		this.admitScratchpad(beforeReview)
-		const call = await this.refusedOutsideRoot(beforeReview)
-		const escalation = this.withRetryOffer(toolCall, await this.escalationOrUnfinished(call))
+		const rooted = await this.refusedOutsideRoot(beforeReview)
+		const found = await this.escalationOrUnfinished(rooted)
+		const call = this.withoutRefusedReach(rooted, found)
+		const escalation = call === rooted ? this.withRetryOffer(toolCall, found) : undefined
 		const scratchpadWrite = await this.writesScratchpad(call, escalation)
 		return { toolCall, call, ...(escalation ? { escalation } : {}), scratchpadWrite }
 	}
@@ -2085,6 +2096,34 @@ export class ToolExecutor {
 				...toolCall.function,
 				arguments: JSON.stringify({ ...given, [argument]: true }),
 			},
+		}
+	}
+
+	/**
+	 * Why a call that reaches outside the roots no longer may: the person refused that after the
+	 * turn began (`QueryParams.outsideRootRefused`). Asked when the call is prepared and again
+	 * when it is about to run, since a review can stand between the two.
+	 */
+	private refusedReach(escalation: ToolCallEscalation | undefined): string | undefined {
+		const paths = escalation?.outsidePaths
+		if (!paths?.length || this.config.outsideRootRefused?.() !== true) return undefined
+		return `${paths.join(', ')} is outside the working directory. ${this.config.outsideRootRefusal ?? 'Files outside it are now refused.'}`
+	}
+
+	/** A ready call answered with that refusal, so that no reviewer is asked about it. */
+	private withoutRefusedReach(
+		call: PreparedDirectCall,
+		escalation: ToolCallEscalation | undefined,
+	): PreparedDirectCall {
+		const why = call.kind === 'ready' ? this.refusedReach(escalation) : undefined
+		if (call.kind !== 'ready' || why === undefined) return call
+		return {
+			kind: 'synthetic',
+			toolCall: call.toolCall,
+			toolName: call.toolName,
+			input: call.input,
+			message: formatFailedToolOutput(undefined, why),
+			isError: true,
 		}
 	}
 
@@ -2405,9 +2444,11 @@ export class ToolExecutor {
 					earlierPaths,
 				)
 				this.admitScratchpad(beforeReview)
-				const call = await this.refusedOutsideRoot(beforeReview)
+				const rooted = await this.refusedOutsideRoot(beforeReview)
+				const found = await this.escalationOrUnfinished(rooted)
+				const call = this.withoutRefusedReach(rooted, found)
 				calls.set(toolCall.id, call)
-				const escalation = await this.escalationOrUnfinished(call)
+				const escalation = call === rooted ? found : undefined
 				if (escalation) escalations.set(toolCall.id, escalation)
 				else escalations.delete(toolCall.id)
 				if (await this.writesScratchpad(call, escalation)) scratchpadWrites.add(toolCall.id)
@@ -2734,21 +2775,24 @@ export class ToolExecutor {
 						this.reviewedScripts.delete(toolCall.id)
 						const moved =
 							reviewedScripts === undefined ? undefined : await changedSinceRead(reviewedScripts)
+						const withdrawn = this.refusedReach(escalation)
 						outcome =
-							moved !== undefined
-								? {
-										toolCallId: toolCall.id,
-										toolName: toolCall.function.name,
-										output: `Error: ${moved} changed after the safety check read it, so the command was not run. Run it again and it will be checked against the new text.`,
-										isError: true,
-									}
-								: await this.executeSingle(
-										toolCall,
-										ctx,
-										recordObservation,
-										() => progress.close(),
-										preparedCall,
-									)
+							withdrawn !== undefined
+								? await this.recordDenial(toolCall, withdrawn, preparedCall)
+								: moved !== undefined
+									? {
+											toolCallId: toolCall.id,
+											toolName: toolCall.function.name,
+											output: `Error: ${moved} changed after the safety check read it, so the command was not run. Run it again and it will be checked against the new text.`,
+											isError: true,
+										}
+									: await this.executeSingle(
+											toolCall,
+											ctx,
+											recordObservation,
+											() => progress.close(),
+											preparedCall,
+										)
 					} catch (error) {
 						// A call already answered with the placeholder has no batch
 						// left to fail; its failure is its outcome.
@@ -2870,9 +2914,20 @@ export class ToolExecutor {
 		// tuple narrowed to {toolCallId, output} BEFORE the message was built,
 		// so the failure signal and any image block were structurally lost at
 		// the last possible moment.
-		const messages: Message[] = results.map((r) =>
-			createToolMessage(r.content ?? r.output, r.toolCallId, r.isError, r.revealedTools, r.outcome),
-		)
+		const messages: Message[] = results.map((r) => {
+			const message = createToolMessage(
+				r.content ?? r.output,
+				r.toolCallId,
+				r.isError,
+				r.revealedTools,
+				r.outcome,
+			)
+			const kept = r.contentShed ? { ...message, contentShed: true as const } : message
+			// The note reaches a model outside the result it came with.
+			return r.revealNote === undefined
+				? kept
+				: { ...kept, revealNote: escapeNoticeFrame(r.revealNote) }
+		})
 
 		return { messages, results, observations }
 	}
@@ -3006,7 +3061,7 @@ export class ToolExecutor {
 		for (const [i, r] of results.entries()) {
 			const replacement = replacements.get(r.toolCallId)
 			if (replacement === undefined) continue
-			results[i] = { ...r, output: replacement.output }
+			results[i] = { ...r, output: replacement.output, contentShed: true }
 		}
 		this.log.warn("Tool results exceeded the message's combined budget", {
 			[NAMZU.TURN_ID]: this.config.turnId,
@@ -3463,9 +3518,10 @@ export class ToolExecutor {
 							outcome: 'cancelled',
 						} as const,
 					}
+				const shown = toolInputForDisplay(name, input) ?? input
 				const saved = savedPresentation(
-					input,
-					this.config.tools.get(name)?.presentCall?.(input),
+					shown,
+					this.config.tools.get(name)?.presentCall?.(shown),
 					undefined,
 				)
 				return saved ? { savedPresentation: saved } : {}
@@ -3476,7 +3532,9 @@ export class ToolExecutor {
 			if (savedOnly || !liveView) {
 				// Journal-only: the live event keeps drawing the real result.
 				const tool = this.config.tools.get(name)
-				const saved = savedPresentation(input, tool?.presentCall?.(input), view)
+				// A connected server's saved label is made from its hidden copy, never the raw call.
+				const shown = toolInputForDisplay(name, input) ?? input
+				const saved = savedPresentation(shown, tool?.presentCall?.(shown), view)
 				return saved ? { savedPresentation: saved } : {}
 			}
 			const serialized = JSON.stringify(view)
@@ -3957,6 +4015,10 @@ export class ToolExecutor {
 						sourceOutput,
 						budgeted,
 					})
+		// Asked before hook notes are added: whether the model's copy, rich or
+		// text, is less than what there was.
+		const contentShed =
+			selectedContent === undefined ? budgeted.truncated : modelContent !== selectedContent
 		// What hooks said about this call rides with its result, in the model's
 		// receipt and the host's alike, framed as a hook's words. Added after
 		// the output budget so a bounded result is never trimmed to make room
@@ -4136,6 +4198,16 @@ export class ToolExecutor {
 				: {}),
 			...(result.launched === true && !effectiveIsError ? { launched: true as const } : {}),
 			...(revealedTools !== undefined ? { revealedTools } : {}),
+			// A hook that replaced the output, or added to it, made it something
+			// other than a listing of what was loaded: it is sent as it reads, so
+			// what the hook said reaches the model. Hook words stay in the result.
+			...(revealedTools !== undefined &&
+			result.revealNote !== undefined &&
+			!postOverride &&
+			hookTexts.length === 0
+				? { revealNote: result.revealNote }
+				: {}),
+			...(contentShed ? { contentShed: true as const } : {}),
 			...(result.facts !== undefined && !postOverride ? { facts: result.facts } : {}),
 			// A call that failed while the turn was being stopped was cut short, not
 			// a tool that failed on its own.
@@ -4879,7 +4951,7 @@ export class ToolExecutor {
 				? content
 				: content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 		const notice = richWithheld
-			? `[rich content withheld: ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
+			? `${RICH_WITHHELD_MARKER} ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
 			: undefined
 		if (richWithheld) {
 			this.log.warn('Tool result content exceeded the rich-content budget', {

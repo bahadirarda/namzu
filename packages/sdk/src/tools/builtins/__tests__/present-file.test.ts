@@ -157,10 +157,11 @@ describe('present_file', () => {
 
 	it('is a read-only tool with a description that says when not to use it', () => {
 		expect(PresentFileTool.isReadOnly?.({ paths: ['a'] })).toBe(true)
-		expect(PresentFileTool.description).toContain('already there')
-		// The deferred catalogue shows only the first sentence, so the rule has to be in it.
-		expect(PresentFileTool.description.split('. ')[0]).toContain('already there')
+		expect(PresentFileTool.description).toContain('already there and need no card')
+		// The deferred catalogue shows only the first sentence, so it says what is handed over.
+		expect(PresentFileTool.description.split('. ')[0]).toContain('finished document')
 		expect(PresentFileTool.description).toContain('scratch folder')
+		expect(PresentFileTool.description).toContain('without its path')
 	})
 })
 

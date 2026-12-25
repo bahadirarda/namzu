@@ -162,3 +162,104 @@ it('refuses cached mode, unknown models and proxy routes before network dispatch
 	)
 	expect(create).not.toHaveBeenCalled()
 })
+
+function answering(events: unknown[]) {
+	const create = vi.fn(async () =>
+		(async function* () {
+			for (const event of events) yield event
+		})(),
+	)
+	const provider = new AnthropicProvider({ apiKey: 'fixture' })
+	;(provider as unknown as { client: unknown }).client = { messages: { create } }
+	return { provider, create }
+}
+const textBlock = (index: number, ...pieces: string[]) => [
+	{ type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+	...pieces.map((text) => ({
+		type: 'content_block_delta',
+		index,
+		delta: { type: 'text_delta', text },
+	})),
+	{ type: 'content_block_stop', index },
+]
+const searchBlock = (index: number) => [
+	{ type: 'content_block_start', index, content_block: blocks[0] },
+	{ type: 'content_block_stop', index },
+	{ type: 'content_block_start', index: index + 1, content_block: blocks[1] },
+	{ type: 'content_block_stop', index: index + 1 },
+]
+const ending = [
+	{ type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+	{ type: 'message_stop' },
+]
+
+it.each([
+	['a sentence that ended', 'I will look first.', 'The draft is ready.', '\n\n'],
+	['text with no space at the seam', 'Looking', 'Ready', '\n\n'],
+	['a line that already ended', 'Looking:\n', 'Ready', '\n'],
+	['a sentence that runs on', 'The answer is ', 'forty two', ''],
+	['a second text that begins its own line', 'Looking.', '\nReady', '\n'],
+])('keeps texts around a search apart: %s', async (_name, before, after, seam) => {
+	const { provider, create } = answering([
+		{ type: 'message_start', message: { id: 'm' } },
+		...textBlock(0, before),
+		...searchBlock(1),
+		...textBlock(3, after.slice(0, 2), after.slice(2)),
+		...ending,
+	])
+	const chunks = await collect(provider, request)
+	const text = chunks.map((c) => (c.delta.contentOrigin ? '' : (c.delta.content ?? ''))).join('')
+	expect(text).toBe(`${before}${seam}${after}`)
+	// The record of the response reads as the reply does, so the blocks are sent back.
+	const content = chunks.map((c) => c.delta.content ?? '').join('')
+	const replayState = chunks.find((c) => c.replayState)?.replayState
+	await collect(provider, {
+		...request,
+		messages: [
+			...request.messages,
+			{
+				role: 'assistant',
+				content,
+				source: {
+					type: 'model',
+					providerId: 'anthropic',
+					model: request.model,
+					chainIndex: 0,
+					replayState,
+				},
+			},
+			{ role: 'user', content: 'Continue' },
+		],
+	})
+	const sent = JSON.stringify((create.mock.calls[1] as unknown as [unknown])[0])
+	expect(sent).toContain('opaque-result')
+})
+
+it.each([
+	['a space in a delta of its own', 'The answer is', [' ', '42.'], 'The answer is 42.'],
+	['inside a code block', "```js\nconst a = 'he", ["llo'"], "```js\nconst a = 'hello'"],
+	['a blank line split over two deltas', 'Look.', ['\n', '\nDone.'], 'Look.\n\nDone.'],
+])('adds no break where none belongs: %s', async (_name, before, pieces, expected) => {
+	const { provider } = answering([
+		{ type: 'message_start', message: { id: 'm' } },
+		...textBlock(0, before),
+		...searchBlock(1),
+		...textBlock(3, ...pieces),
+		...ending,
+	])
+	const chunks = await collect(provider, request)
+	expect(chunks.map((c) => (c.delta.contentOrigin ? '' : (c.delta.content ?? ''))).join('')).toBe(
+		expected,
+	)
+})
+
+it('does not part two text blocks with nothing between them', async () => {
+	const { provider } = answering([
+		{ type: 'message_start', message: { id: 'm' } },
+		...textBlock(0, 'The report says '),
+		...textBlock(1, 'revenue rose.'),
+		...ending,
+	])
+	const chunks = await collect(provider, request)
+	expect(chunks.map((c) => c.delta.content ?? '').join('')).toBe('The report says revenue rose.')
+})

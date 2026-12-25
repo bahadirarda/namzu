@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { render } from 'ink-testing-library'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { MarkdownMemoryStore, type Message } from '@namzu/sdk'
 import {
@@ -542,7 +542,7 @@ describe('first-run signed-in subscriptions', () => {
 		harness.stdin.write('\r')
 		await vi.waitFor(() => expect(constructed).toEqual(['anthropic']))
 		expect(harness.lastFrame()).toContain('Choose a signed-in subscription')
-		expect(harness.lastFrame()).not.toContain('l create a Namzu sign-in')
+		expect(harness.lastFrame()).toContain('l create a Namzu sign-in')
 		candidate.resolve(sessionFixture('claude-device-session'))
 		await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
 
@@ -1397,7 +1397,7 @@ describe('publishing a picker selection', () => {
 	})
 
 	it.each([
-		['#STAGING_IS_READ_ONLY', undefined],
+		['/memory add STAGING_IS_READ_ONLY', undefined],
 		['/memory add --type feedback STAGING_IS_READ_ONLY', 'feedback'],
 	] as const)(
 		'writes %s as a typed memory through the session, not the curated file',
@@ -1577,7 +1577,30 @@ describe('publishing a picker selection', () => {
 		})
 	})
 
-	it.each(['/memory add NEW_NOTE', '#NEW_NOTE', '/memory add --type feedback NEW_NOTE'])(
+	it('sends a line that starts with # to the model as written, and says once where notes go', async () => {
+		const remember = vi.spyOn(memoryStore, 'appendMemoryWithStatus')
+		const rememberNote = vi.fn(async () => ({ saved: false }) as never)
+		const sent: unknown[] = []
+		createSession = async () => ({
+			...sessionFixture(),
+			rememberNote,
+			send: async function* (messages): AsyncIterable<AgentEvent> {
+				sent.push(messages.at(-1)?.content)
+				yield { kind: 'done', stopReason: 'end_turn' }
+			},
+		})
+		const harness = render(<App ctx={ctx} />)
+		mounted.push(harness)
+		await frameShows(harness.lastFrame, 'Type a message')
+		await tick(80)
+		await submit(harness, '# NEW_NOTE')
+		await frameShows(harness.lastFrame, '# no longer saves a note · /memory add')
+		await vi.waitFor(() => expect(sent).toEqual(['# NEW_NOTE']))
+		expect(rememberNote).not.toHaveBeenCalled()
+		expect(remember).not.toHaveBeenCalled()
+	})
+
+	it.each(['/memory add NEW_NOTE', '/memory add --type feedback NEW_NOTE'])(
 		'never writes %s into the repository file when the session has no stored memory',
 		async (command) => {
 			const remember = vi.spyOn(memoryStore, 'appendMemoryWithStatus')
@@ -2527,12 +2550,17 @@ describe('subscription selection from the ready TUI', () => {
 
 			await vi.waitFor(() => expect(completeWithPastedCode).toHaveBeenCalledWith('copied-code'))
 			await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
-			await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
+			await frameShows(harness.lastFrame, 'Signed in to Claude. Using a-model.')
 			expect(harness.lastFrame()).not.toContain('copied-code')
 		},
 	)
 
 	it('routes /login through the Claude-or-Codex picker and starts the chosen device flow', async () => {
+		// The one-time code is the way over SSH; a local terminal signs in through the browser.
+		vi.stubEnv('SSH_CONNECTION', 'client server')
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
 		const cancel = vi.fn()
 		let ownedSignal: AbortSignal | undefined
 		beginCodexLogin = async (options = {}) => {

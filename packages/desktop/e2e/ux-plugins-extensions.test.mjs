@@ -148,7 +148,7 @@ const rowOf = (w, name) => page(w).locator(".plugins-item", { has: w.page.getByR
 flow("Plugins and extensions are one list: the Extensions chip, the kind tag, the extension's own screen and Settings", async (w) => {
 	await openProject(w);
 	await send(w, "Please greet me politely");
-	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
 	await w.page.getByRole("button", { name: "Plugins", exact: true }).click();
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
@@ -206,7 +206,8 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 
 flow("The old Extensions link and the search words open Plugins on the Extensions chip", async (w) => {
 	await openProject(w);
-	await w.page.keyboard.press("Control+,");
+	// The settings shortcut: Command on a Mac, Control elsewhere.
+	await w.page.keyboard.press("ControlOrMeta+,");
 	await expect(settings(w)).toBeVisible({ timeout: T });
 	await settings(w).getByRole("searchbox").fill("eklenti");
 	await settings(w).getByRole("button", { name: /Extensions/ }).first().click();

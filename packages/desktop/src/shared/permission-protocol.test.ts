@@ -135,9 +135,32 @@ it('keeps every application a computer batch names, and drops a list of one', ()
 			isDestructive: false,
 			computer: { app: 'Notepad', apps: ['Notepad'] },
 		},
+		{
+			id: 'c',
+			name: 'computer_use',
+			input: {},
+			isDestructive: false,
+			computer: { app: 'Notepad', apps: ['Notepad', 'Edge'] },
+		},
+		{
+			id: 'd',
+			name: 'computer_use',
+			input: {},
+			isDestructive: false,
+			computer: { apps: Array.from({ length: 9 }, (_, index) => `App ${index}`) },
+		},
 	])
-	expect(calls[0]?.computer).toEqual({ app: 'Notepad', apps: ['Notepad', 'Edge'] })
+	// A name that cannot be read, or more names than one yes can cover, marks the list as not all
+	// of it (d8a1b2c2), so that it is asked about instead of covered.
+	expect(calls[0]?.computer).toEqual({
+		app: 'Notepad',
+		apps: ['Notepad', 'Edge'],
+		incomplete: true,
+	})
 	expect(calls[1]?.computer).toEqual({ app: 'Notepad' })
+	expect(calls[2]?.computer).toEqual({ app: 'Notepad', apps: ['Notepad', 'Edge'] })
+	expect(calls[3]?.computer).toMatchObject({ incomplete: true })
+	expect(calls[3]?.computer?.apps).toHaveLength(8)
 })
 
 it('reads the words of a settings change and drops a malformed set', () => {

@@ -72,6 +72,18 @@ export interface DecisionLocalModelView {
 	caveat?: string
 }
 
+/** A screen operator has to understand both pictures and function calls. */
+export interface ComputerLocalModelView {
+	id: string
+	label: string
+	provider: 'ollama'
+	model: string
+	installed: boolean
+	sizeBytes?: number
+	sizeNote?: string
+	downloadOn?: string
+}
+
 export interface DecisionLocalView {
 	gpuGb?: number
 	/** What was found about this computer, in one plain line; empty when nothing could be read. */
@@ -82,6 +94,7 @@ export interface DecisionLocalView {
 	noLocal?: boolean
 	servers: DecisionLocalServerView[]
 	models: DecisionLocalModelView[]
+	computerModels?: ComputerLocalModelView[]
 }
 
 export interface DecisionModelView {
@@ -139,6 +152,45 @@ export interface DecisionModelGetResult {
 }
 
 const MODES: readonly DecisionPointMode[] = ['off', 'shadow', 'on']
+
+function readComputerModels(items: unknown[]): ComputerLocalModelView[] {
+	const models: ComputerLocalModelView[] = []
+	for (const item of items.slice(0, 203)) {
+		const row = record(item)
+		const id = modelName(row?.id, 220)
+		const label = modelName(row?.label, 200)
+		const model = modelName(row?.model, 200)
+		if (
+			!row ||
+			row.provider !== 'ollama' ||
+			!id?.startsWith('computer-') ||
+			!label ||
+			!model ||
+			!/^[\w][\w./:-]*$/u.test(model) ||
+			/(?:^|[-:])cloud$/iu.test(model) ||
+			typeof row.installed !== 'boolean'
+		)
+			continue
+		const sizeNote = modelName(row.sizeNote, 60)
+		models.push({
+			id,
+			label,
+			model,
+			provider: 'ollama',
+			installed: row.installed,
+			...(typeof row.sizeBytes === 'number' &&
+			Number.isSafeInteger(row.sizeBytes) &&
+			row.sizeBytes > 0
+				? { sizeBytes: row.sizeBytes }
+				: {}),
+			...(sizeNote ? { sizeNote } : {}),
+			...(!row.installed && row.downloadOn === 'http://127.0.0.1:11434'
+				? { downloadOn: row.downloadOn }
+				: {}),
+		})
+	}
+	return models
+}
 
 function readLocal(value: unknown): DecisionLocalView | undefined {
 	const row = record(value)
@@ -199,6 +251,9 @@ function readLocal(value: unknown): DecisionLocalView | undefined {
 		noLocal: row.noLocal === true,
 		servers,
 		models,
+		...(Array.isArray(row.computerModels)
+			? { computerModels: readComputerModels(row.computerModels) }
+			: {}),
 	}
 }
 

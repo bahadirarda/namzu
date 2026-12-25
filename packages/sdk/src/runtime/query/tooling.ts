@@ -41,6 +41,8 @@ export interface ToolingBootstrapConfig {
 	outsideRootAccess?: 'refuse' | 'review'
 	/** See `QueryParams.outsideRootRefusal`. */
 	outsideRootRefusal?: string
+	/** See `QueryParams.outsideRootRefused`. */
+	outsideRootRefused?: () => boolean
 	/** See `QueryParams.sandboxEscape`. */
 	sandboxEscape?: 'refuse' | 'review'
 	/** See `QueryParams.sandboxExcludedCommands`. */
@@ -121,13 +123,16 @@ export class ToolingBootstrap {
 				sessionId: config.sessionId,
 				turnId: config.turnId,
 				workingDirectory: config.workingDirectory,
-				...(config.additionalDirectories?.length
+				// The caller's own list, empty or not: a folder it adds or takes out while the turn
+				// runs counts at the next call.
+				...(config.additionalDirectories
 					? { additionalDirectories: config.additionalDirectories }
 					: {}),
 				...(config.allowedFiles?.length ? { allowedFiles: config.allowedFiles } : {}),
 				...(config.scratchpadDirectory ? { scratchpadDirectory: config.scratchpadDirectory } : {}),
 				...(config.outsideRootAccess ? { outsideRootAccess: config.outsideRootAccess } : {}),
 				...(config.outsideRootRefusal ? { outsideRootRefusal: config.outsideRootRefusal } : {}),
+				...(config.outsideRootRefused ? { outsideRootRefused: config.outsideRootRefused } : {}),
 				...(config.sandboxEscape ? { sandboxEscape: config.sandboxEscape } : {}),
 				...(config.sandboxExcludedCommands?.length
 					? { sandboxExcludedCommands: config.sandboxExcludedCommands }

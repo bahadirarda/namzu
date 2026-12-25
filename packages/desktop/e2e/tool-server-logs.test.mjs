@@ -1,9 +1,9 @@
-// Settings, Plugins, Tool servers: "View logs" on every row, "Edit config" in the header and the empty state,
+// The Plugins page, a connector's page: "View logs" and "Edit config", with
 // variable names (never values), against the real Electron app and the real CLI host with a scripted model.
 // Pictures go to TOOL_SERVER_SHOTS when it is set.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/tool-server-logs.test.mjs
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, pictureDir, picture, send } from "./harness.mjs";
@@ -26,28 +26,24 @@ async function size(w, width, height) {
 		.toBeLessThanOrEqual(4);
 }
 
-/** What the page spills past the dialog: nothing may run wider than the content column. */
+/** What the page spills past its column: nothing may run wider than the Plugins page. */
 const overflow = (w) =>
 	w.page.evaluate(() => {
-		const content = document.querySelector("#settings-content");
+		const content = document.querySelector(".customize-page");
 		const box = content.getBoundingClientRect();
 		const out = [];
-		for (const el of content.querySelectorAll(".mcp-server, .mcp-server *")) {
+		for (const el of content.querySelectorAll(".mcp-connector, .mcp-connector *")) {
 			const r = el.getBoundingClientRect();
 			if (r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1)) out.push(`${el.className} ${Math.round(r.right - box.right)}`);
 		}
 		return out;
 	});
 
-/** The tool servers open from Settings' search, as a link to them does. */
+/** The connectors, where they are handled now: the Plugins page, showing connectors. */
 async function openTools(w) {
-	const nav = w.page.getByRole("navigation", { name: "Settings sections" });
-	if ((await nav.count()) === 0) await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-	await expect(nav).toBeVisible({ timeout: T });
-	const search = w.page.getByPlaceholder("Search").first();
-	await search.fill("tool servers");
-	await w.page.locator("#settings-content").getByText(/^The servers that give Namzu more tools/).first().click();
-	await expect(w.page.getByRole("button", { name: "Back to plugin settings" })).toBeVisible({ timeout: T });
+	await w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
+	const chips = w.page.locator(".customize-page").getByRole("group", { name: "Show" });
+	await chips.getByRole("button", { name: "Connectors" }).click();
 }
 
 /** The system's open and reveal calls, recorded instead of launching anything on the machine. */
@@ -74,7 +70,7 @@ mcpServers:
       X-Fixture-Key: ${SECRET}
 `;
 
-test("every tool server row opens its log, and the settings file opens from the header", { timeout: 240000 }, async () => {
+test("a connector's page opens its log and the settings file", { timeout: 240000 }, async () => {
 	if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 	const world = await createWorld({
 		answerHistory: true,
@@ -87,12 +83,14 @@ test("every tool server row opens its log, and the settings file opens from the 
 		await stubShell(world);
 		await openProject(world);
 		await openTools(world);
-		const list = world.page.getByRole("list", { name: "Tool server list" });
-		const row = list.getByRole("listitem").filter({ hasText: "broken" });
+		const pluginsPage = world.page.locator(".customize-page");
+		const openBroken = () => pluginsPage.getByRole("button", { name: "Open broken", exact: true }).click();
+		await openBroken();
+		const row = pluginsPage.getByRole("region", { name: "broken", exact: true });
 		await expect(row).toBeVisible({ timeout: T });
 		// Names of the variables, never a value.
-		await expect(row.getByText("Variables: X-Fixture-Key", { exact: true })).toBeVisible();
-		assert.ok(!(await world.page.locator("#settings-content").textContent()).includes(SECRET));
+		await expect(row.locator("dt", { hasText: "Variables" }).locator("+ dd")).toHaveText("X-Fixture-Key");
+		assert.ok(!(await pluginsPage.textContent()).includes(SECRET));
 
 		// Not started yet: there is no log, and the row says so in plain words.
 		await row.getByRole("button", { name: "View logs for broken" }).click();
@@ -100,13 +98,16 @@ test("every tool server row opens its log, and the settings file opens from the 
 		assert.deepEqual(await world.app.evaluate(() => globalThis.__opened), []);
 		await shot(world, "1-no-log-yet");
 
-		// Close Settings, let the server start (and fail) with the first message, come back.
-		await world.page.getByRole("button", { name: "Close settings" }).click();
+		// Let the server start (and fail) with the first message, then come back to its page.
+		await world.page.locator("aside.sidebar").getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(world, "hello");
-		// The message starts the project's servers; this one cannot be reached, so the reply may not finish. The row is the point here.
-		await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
+		// The message starts the project's servers, and the reply comes once this one has been given up
+		// on. The page reads the list when it is opened, so it is opened after that.
+		await expect(world.page.getByText("Hi.", { exact: true })).toBeVisible({ timeout: T });
 		await openTools(world);
-		await expect(row.getByText("Failed", { exact: true })).toBeVisible({ timeout: T });
+		await openBroken();
+		// The state stands in the Status row, with the reason under it.
+		await expect(row.locator("dt", { hasText: "Status" }).locator("+ dd")).toHaveText(/^Failed\s*MCP connection or tool discovery failed/, { timeout: T });
 		await shot(world, "2-failed-with-buttons");
 		await row.getByRole("button", { name: "View logs for broken" }).click();
 		await expect.poll(() => world.app.evaluate(() => globalThis.__opened.length), { timeout: T }).toBe(1);
@@ -115,7 +116,7 @@ test("every tool server row opens its log, and the settings file opens from the 
 		const text = readFileSync(opened, "utf8");
 		assert.match(text, /MCP (connection failed|server failed)/);
 		assert.ok(!text.includes(SECRET), "the log never holds a variable value");
-		assert.ok(!(await world.page.locator("#settings-content").textContent()).includes(SECRET));
+		assert.ok(!(await pluginsPage.textContent()).includes(SECRET));
 
 		// Edit config shows the settings file in the file manager.
 		await world.page.getByRole("button", { name: "Edit config", exact: true }).click();
@@ -133,7 +134,7 @@ test("every tool server row opens its log, and the settings file opens from the 
 	}
 });
 
-test("a name that is not a plain file name has no log, and an empty list offers Edit config", { timeout: 240000 }, async () => {
+test("a name that is not a plain file name has no log, and an empty list says so", { timeout: 240000 }, async () => {
 	if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 	const world = await createWorld({
 		seed: (w) => writeFileSync(join(w.home, "config.yaml"), "network: { enabled: false }\n"),
@@ -145,7 +146,7 @@ test("a name that is not a plain file name has no log, and an empty list offers 
 		await stubShell(world);
 		await openProject(world);
 		await openTools(world);
-		await expect(world.page.getByText(/No servers added\./)).toBeVisible({ timeout: T });
+		await expect(world.page.locator(".customize-page").getByText("No connectors yet. A connector gives Namzu more tools.", { exact: true })).toBeVisible({ timeout: T });
 		await shot(world, "4-empty-state");
 		// The window cannot ask for a path: names outside the plain set are refused in main.
 		const refusals = await world.page.evaluate(async () => {
@@ -162,9 +163,6 @@ test("a name that is not a plain file name has no log, and an empty list offers 
 		});
 		for (const message of refusals) assert.match(message, /has no log/);
 		assert.deepEqual(await world.app.evaluate(() => globalThis.__opened), []);
-		await world.page.getByRole("button", { name: "Edit config", exact: true }).first().click();
-		await expect.poll(() => world.app.evaluate(() => globalThis.__shown.length), { timeout: T }).toBe(1);
-		assert.ok(existsSync(join(world.home, "config.yaml")));
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {

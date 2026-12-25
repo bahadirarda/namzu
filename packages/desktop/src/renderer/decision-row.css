@@ -1,0 +1,100 @@
+/* What the person approved, or was asked and did not answer: a tool row's line with the words under it, no box.
+   Answered questions are the card below. */
+.decision-row > .decision-answers,
+.decision-row .decision-body {
+	margin: 0 0 6px var(--tool-indent, 20px);
+	overflow-wrap: anywhere;
+}
+.decision-answers > div + div {
+	margin-top: 6px;
+}
+.decision-answers dt,
+.decision-answers dd.decision-note,
+.decision-note {
+	color: var(--muted-foreground);
+}
+.decision-answers dd {
+	margin: 0;
+	color: var(--foreground);
+	white-space: pre-wrap;
+}
+.decision-card {
+	display: flex;
+	box-sizing: border-box;
+	flex-direction: column;
+	gap: 10px;
+	width: 100%;
+	max-width: 480px;
+	margin: var(--turn-paragraph-gap) 0;
+	padding: 12px 6px;
+	border: 1px solid var(--turn-edge);
+	border-radius: var(--turn-answer-radius);
+	overflow-wrap: anywhere;
+}
+/* A card that opens the reply takes the person's message gap and none of its own. */
+.normal-transcript .reply-column > .tool-list:first-child .decision-card,
+.normal-transcript .reply-column > [data-turn-heading] + .tool-list .decision-card {
+	margin-top: 0;
+}
+.decision-card:not([data-several]) {
+	padding-bottom: 6px;
+}
+.decision-card > div {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.decision-card[data-several] > div {
+	gap: 2px;
+}
+.decision-card dt,
+.decision-card dd {
+	margin: 0;
+	padding-inline: 10px;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.decision-card dt {
+	color: var(--muted-foreground);
+}
+.decision-card[data-several] dt {
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.decision-card dd {
+	color: var(--foreground);
+	white-space: pre-wrap;
+}
+.decision-card dd.decision-note {
+	color: var(--muted-foreground);
+}
+/* The one choice of a single question: the fill the question card at the box draws under a chosen row. */
+.decision-card dd.decision-choice {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 44px;
+	padding-block: 6px;
+	border-radius: var(--radius-card);
+	background: var(--ask-fill);
+}
+.decision-choice > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--muted-foreground);
+}
+.decision-row .person-text {
+	font-size: inherit;
+	line-height: inherit;
+	color: var(--foreground);
+}
+.decision-row .decision-plan {
+	margin-top: 8px;
+	color: var(--foreground);
+}
+/* The plan opens from this line, unlike the other rows of the person's decisions: it says so at rest. */
+.normal-transcript .tool.decision-row[data-decision] .tool-trigger > .disclosure-chevron {
+	opacity: 1;
+}

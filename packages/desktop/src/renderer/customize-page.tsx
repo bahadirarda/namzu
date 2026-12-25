@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { skillsDisabledValue } from '../shared/config-lists-values.js'
-import type { DesktopApi } from '../shared/protocol.js'
+import type { DesktopApi, McpServerView } from '../shared/protocol.js'
 import {
 	type ComposerPlugin,
 	type PluginInventoryProps,
@@ -10,12 +10,19 @@ import { stateFor } from './config-settings-model.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import { removeBody, removeTitle } from './customize-actions-model.js'
 import {
-	AddConnectorDialog,
+	AddConnectorForm,
 	ChangeSkillDialog,
 	CreateSkillDialog,
 	UploadSkillPage,
 } from './customize-actions.js'
-import { type SkillRowModel, connectorRows, withSwitchLocks } from './customize-model.js'
+import { ConnectorDetail } from './customize-connector.js'
+import {
+	type SkillRowModel,
+	addedConnectorNotice,
+	connectorRows,
+	shownServers,
+	withSwitchLocks,
+} from './customize-model.js'
 import { EmptyState, type MenuEntry } from './customize-parts.js'
 import {
 	AddMarketplaceDialog,
@@ -26,12 +33,7 @@ import {
 	UpdateSheet,
 	UploadPluginPage,
 } from './customize-plugin-parts.js'
-import {
-	TURN_OFF_BODY,
-	installedFrom,
-	turnOffTitle,
-	updateWords,
-} from './customize-plugins-model.js'
+import { installedFrom, updateWords } from './customize-plugins-model.js'
 import {
 	PluginDetail,
 	type PluginDetailTab,
@@ -99,10 +101,11 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	onLoadPlugins: () => void
 	onChooseSpace: () => void
 	onCreateSkill: () => void
-	onTryInChat: (name: string) => void
-	/** Opens the connector's settings, on the named one when there is one. */
-	onOpenConnector: (name?: string) => void
-	onAddConnector: () => void
+	/** `description` tells a skill from another of the same name; a plugin's name already does. */
+	onTryInChat: (name: string, description?: string) => void
+	/** A connector to show on arrival: the composer's menu and the line over it lead here. */
+	connectorFocus?: string
+	onConnectorFocused?: () => void
 	/** Opens the screen of a program added from a file; where the list is the page, Settings shows it. */
 	onOpenExtension?: () => void
 	/** Given only where Record your screen is offered; the Add menu then lists it. */
@@ -125,8 +128,8 @@ export function CustomizePage({
 	onChooseSpace,
 	onCreateSkill,
 	onTryInChat,
-	onOpenConnector,
-	onAddConnector,
+	connectorFocus,
+	onConnectorFocused,
 	onOpenExtension,
 	onRecordScreen,
 	...plugins
@@ -136,6 +139,8 @@ export function CustomizePage({
 	const [expanded, setExpanded] = useState<PageSectionId>()
 	const [skillName, setSkillName] = useState<string>()
 	const [skillTab, setSkillTab] = useState<SkillDetailTab>('overview')
+	const [connectorName, setConnectorName] = useState<string>()
+	const [switching, setSwitching] = useState<{ name: string; on: boolean }>()
 	const [pluginKey, setPluginKey] = useState<string>()
 	const [pluginTab, setPluginTab] = useState<PluginDetailTab>('overview')
 	const [now, setNow] = useState(() => Date.now())
@@ -156,7 +161,6 @@ export function CustomizePage({
 		| { change: { name: string; tier: 'user' | 'project'; action: 'edit' | 'copy' } }
 		| { removePlugin: ComposerPlugin }
 		| { removeMarketplace: string }
-		| { turnOff: ComposerPlugin }
 		| { install: { id: string; name: string } }
 		| { update: true }
 	>()
@@ -236,11 +240,9 @@ export function CustomizePage({
 		return () => window.removeEventListener(PLUGINS_CHANGED_EVENT, again)
 	}, [disabled, onLoadPlugins])
 	const turnPlugin = (entry: ComposerPlugin, on: boolean) => {
-		if (on)
-			void pluginActions
-				.setSaved(entry, true)
-				.catch((failure) => notify(plainErrorText(failure, 'change the plugin'), { tone: 'error' }))
-		else openDialog({ turnOff: entry })
+		void pluginActions
+			.setSaved(entry, on)
+			.catch((failure) => notify(plainErrorText(failure, 'change the plugin'), { tone: 'error' }))
 	}
 	const rowActions: PluginRowActions | undefined = canManagePlugins
 		? {
@@ -264,6 +266,87 @@ export function CustomizePage({
 		[servers.view, own?.view?.servers],
 	)
 	const extensions = useExtensionsSnapshot()
+	useEffect(() => {
+		if (!connectorFocus) return
+		setSkillName(undefined)
+		setPluginKey(undefined)
+		setUpload(false)
+		setUploadPlugin(false)
+		setConnectorName(connectorFocus)
+		onConnectorFocused?.()
+	}, [connectorFocus, onConnectorFocused])
+	const connector = connectorName
+		? connectors.find((item) => item.name === connectorName)
+		: undefined
+	// A connector that was removed has no page any more.
+	const listed = Boolean(servers.view ?? own?.view) && !servers.loading
+	useEffect(() => {
+		if (connectorName && listed && !connector) setConnectorName(undefined)
+	}, [connectorName, listed, connector])
+	const addable = Boolean(own)
+	const canSwitch = Boolean(
+		api.setMcpServerEnabled &&
+			(servers.view ? servers.view.switchSupported : own?.view?.switchSupported),
+	)
+	/** The server behind a row, as the switch needs it: where it is defined, and whether it has one. */
+	const switchOf = (
+		name: string,
+	): { origin: McpServerView['origin']; on: boolean; own?: true } | undefined => {
+		if (!canSwitch) return undefined
+		const server = shownServers(servers.view).get(name)
+		// One of the person's own that the project's list leaves out has its switch too.
+		const mine = server ? undefined : own?.view?.servers.find((item) => item.name === name)
+		if (server?.fixed || (!server && !mine)) return undefined
+		return {
+			origin: server?.origin ?? 'your-config',
+			on: switching?.name === name ? switching.on : !(server ?? mine)?.off,
+			// Also while the project's list is still being read: its row of this name may be a profile's.
+			...(server ? {} : { own: true as const }),
+		}
+	}
+	const switchConnector = (name: string, on: boolean) => {
+		const target = switchOf(name)
+		if (!target || !api.setMcpServerEnabled) return
+		const server = shownServers(servers.view).get(name)
+		const reach = (server ? server.everywhere : true) ? ' in every project' : ''
+		const next = !on
+			? 'Conversations stop using it at their next message.'
+			: server?.state === 'waiting'
+				? 'It starts once you approve it.'
+				: !server && servers.view
+					? 'This project doesn’t use it.'
+					: 'Conversations use it from their next message.'
+		setSwitching({ name, on })
+		void api
+			.setMcpServerEnabled(projectId, name, target.origin, on, target.own)
+			.then(() => {
+				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, { tone: 'success' })
+			})
+			.catch((failure) =>
+				notify(plainErrorText(failure, 'change the connector'), { tone: 'error' }),
+			)
+			.finally(async () => {
+				// The switch holds what was asked until the lists that draw it have answered.
+				await Promise.all([servers.reload?.(), own?.reload?.()])
+				setSwitching(undefined)
+			})
+	}
+	const testConnector = (name: string) => {
+		void servers.rowActions
+			?.run(name, 'test')
+			.then((result) => {
+				const checked = result?.tested ?? result?.servers.find((server) => server.name === name)
+				const passed = checked?.state === 'connected'
+				notify(
+					passed
+						? `${name}: the connection test passed.`
+						: `${name}: ${checked?.reason ?? 'the server did not connect.'}`,
+					{ tone: passed ? 'success' : 'error' },
+				)
+			})
+			.catch((failure) => notify(plainErrorText(failure, 'test the connector'), { tone: 'error' }))
+			.finally(() => servers.reload?.())
+	}
 
 	// An engine that cannot stage or make skills hides the entries it cannot serve.
 	const canManage = Boolean(rows) && !skills.basic && skills.canManage && Boolean(api.stageSkills)
@@ -323,7 +406,7 @@ export function CustomizePage({
 		} else if (row.kind === 'skill') {
 			setSkillTab('overview')
 			setSkillName(name)
-		} else if (row.kind === 'connector') onOpenConnector(name)
+		} else if (row.kind === 'connector') setConnectorName(name)
 		else {
 			selectExtension(name)
 			onOpenExtension?.()
@@ -352,9 +435,27 @@ export function CustomizePage({
 		}
 		if (row.kind === 'connector') {
 			const entry = connectors.find((item) => item.name === name)
+			const target = switchOf(name)
+			const server = shownServers(servers.view).get(name)
+			const testable = server && server.state !== 'waiting' && server.state !== 'needs-setup'
+			// A switch that is not one project's says so before it is pressed.
+			const reach = (server ? server.everywhere : true) ? ' in every project' : ''
 			return [
-				...(entry?.status.kind === 'approve' && !servers.approving
-					? [{ label: 'Approve', onSelect: () => void servers.approve() }]
+				...(target
+					? [
+							{
+								label: target.on ? `Turn off${reach}` : 'Turn on',
+								disabled: switching !== undefined,
+								onSelect: () => switchConnector(name, !target.on),
+							},
+						]
+					: []),
+				// The page shows what would run before anything is approved.
+				...(entry?.status.kind === 'approve'
+					? [{ label: 'Review and approve', onSelect: () => openRow(row) }]
+					: []),
+				...(servers.rowActions && testable
+					? [{ label: 'Test', onSelect: () => testConnector(name) }]
 					: []),
 				details,
 			]
@@ -408,11 +509,18 @@ export function CustomizePage({
 		...(onRecordScreen
 			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
 			: []),
-		{
-			label: 'Add custom connector',
-			icon: PlusIcon,
-			onSelect: () => (own ? openDialog('connector') : onAddConnector()),
-		},
+		...(addable
+			? [
+					{
+						label: 'Add connector',
+						icon: PlusIcon,
+						onSelect: () => {
+							own?.clearError()
+							openDialog('connector')
+						},
+					},
+				]
+			: []),
 	]
 	// The ⋯ at the end of the title line: reading the list again, and the marketplaces' own way in.
 	const headEntries: MenuEntry[] = [
@@ -438,6 +546,23 @@ export function CustomizePage({
 	}
 
 	const detail = (() => {
+		if (connector) {
+			const target = switchOf(connector.name)
+			const server = shownServers(servers.view).get(connector.name)
+			return (
+				<ConnectorDetail
+					connector={connector}
+					servers={servers}
+					own={own}
+					on={target?.on ?? connector.status.kind !== 'off'}
+					onSwitch={target ? (on) => switchConnector(connector.name, on) : undefined}
+					switchDisabled={switching !== undefined}
+					fixed={server?.fixed === true}
+					everywhere={server ? server.everywhere === true : true}
+					onBack={() => setConnectorName(undefined)}
+				/>
+			)
+		}
 		if (skill)
 			return (
 				<SkillDetail
@@ -447,7 +572,7 @@ export function CustomizePage({
 					onTab={setSkillTab}
 					onBack={() => setSkillName(undefined)}
 					onToggle={(on) => void toggleSkill(skill, on)}
-					onTry={() => onTryInChat(skill.name)}
+					onTry={() => onTryInChat(skill.name, skill.plugin ? undefined : skill.description)}
 					onRemove={canManage ? (row) => openDialog({ remove: row }) : undefined}
 					onChange={onChangeSkill}
 					switchDisabled={
@@ -479,6 +604,11 @@ export function CustomizePage({
 					onTab={setPluginTab}
 					onBack={() => setPluginKey(undefined)}
 					row={rowActions}
+					connectors={connectors.filter((item) => item.plugin === plugin.name)}
+					onOpenConnector={(name) => {
+						setPluginKey(undefined)
+						setConnectorName(name)
+					}}
 				/>
 			)
 		return undefined
@@ -516,13 +646,27 @@ export function CustomizePage({
 				/>
 			)}
 			{dialog === 'connector' && own && (
-				<AddConnectorDialog
+				<AddConnectorForm
 					returnFocus={returnFocus}
-					onClose={() => setDialog(undefined)}
-					save={(change) => own.save(change)}
+					onClose={() => {
+						own.dismiss()
+						own.clearError()
+						setDialog(undefined)
+					}}
+					save={own.save}
+					confirmation={own.confirmation}
+					confirm={own.confirm}
+					dismiss={own.dismiss}
+					saveError={own.error}
+					busy={own.busy}
+					file={own.view?.file}
+					onChanged={own.clearError}
 					onSaved={(name) => {
 						setDialog(undefined)
-						notify(`Added ${name}. It loads in new conversations.`, { tone: 'success' })
+						// A project with its own connector table does not use the person's: said as it is.
+						void Promise.resolve(servers.reload?.()).then((read) => {
+							notify(addedConnectorNotice(name, read as typeof servers.view), { tone: 'success' })
+						})
 					}}
 				/>
 			)}
@@ -560,20 +704,6 @@ export function CustomizePage({
 					onRemove={() =>
 						pluginActions.removeMarket((dialog as { removeMarketplace: string }).removeMarketplace)
 					}
-				/>
-			)}
-			{typeof dialog === 'object' && 'turnOff' in dialog && (
-				<ConfirmRemovalDialog
-					title={turnOffTitle(dialog.turnOff.name)}
-					description={TURN_OFF_BODY}
-					actionLabel="Turn off"
-					pendingLabel="Turning off…"
-					tone="default"
-					returnFocus={returnFocus}
-					onConfirm={() =>
-						pluginActions.setSaved((dialog as { turnOff: ComposerPlugin }).turnOff, false)
-					}
-					onClose={() => setDialog(undefined)}
 				/>
 			)}
 			{typeof dialog === 'object' && 'install' in dialog && (
@@ -669,6 +799,11 @@ export function CustomizePage({
 			)}
 			{skills.error && !rows && <p className="customize-error">{skills.error}</p>}
 			{servers.error && <p className="customize-error">{servers.error}</p>}
+			{servers.view?.error && (
+				<p className="customize-error" role="alert">
+					{servers.view.error}
+				</p>
+			)}
 		</>
 	)
 
@@ -680,18 +815,13 @@ export function CustomizePage({
 						Choose a space
 					</Button>
 				) : (
-					<div className="customize-empty-actions">
-						{canManagePlugins && (
-							<Button variant="outline" size="sm" onClick={() => openDialog('marketplace')}>
-								Add marketplace
-							</Button>
-						)}
-						{canManagePlugins && (
-							<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
-								Upload plugin
-							</Button>
-						)}
-					</div>
+					// No "Add marketplace" here. With no marketplace yet, the section right below offers it;
+					// after that, the page's + and ⋯ menus do.
+					canManagePlugins && (
+						<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
+							Upload plugin
+						</Button>
+					)
 				)
 			}
 		>

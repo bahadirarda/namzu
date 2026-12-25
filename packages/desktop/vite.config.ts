@@ -45,6 +45,10 @@ function localDevelopment(): Plugin {
 export default defineConfig({
 	plugins: [tailwindcss(), localDevelopment()],
 	base: './',
-	build: { outDir: 'dist/renderer', emptyOutDir: true },
+	build: {
+		outDir: 'dist/renderer',
+		emptyOutDir: true,
+		rolldownOptions: { input: ['index.html', 'control-bar.html', 'voice-history.html'] },
+	},
 	server: { host: '127.0.0.1', port: 5173, strictPort: true },
 })

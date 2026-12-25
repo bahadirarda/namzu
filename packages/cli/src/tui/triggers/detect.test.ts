@@ -69,7 +69,8 @@ describe('the review cases, with the result they should have', () => {
 		['re-save it as a skill template', 'save-skill', 'suggested'],
 		['  !echo hypermode', 'hypermode', 'none'],
 		['  /skills save', 'save-skill', 'none'],
-		['#hypermode note', 'hypermode', 'none'],
+		// A line that starts with `#` is a message like any other now, not a command.
+		['#hypermode note', 'hypermode', 'armed'],
 	] as const)('%s → %s %s', (text, id, expected) => {
 		expect(stateOf(text, id)).toBe(expected)
 	})

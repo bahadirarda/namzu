@@ -1,4 +1,8 @@
-import type { AcpFileChangePreview, AcpSedEditPreview } from '../../types/acp/index.js'
+import type {
+	AcpFileChangePreview,
+	AcpPermissionTeammate,
+	AcpSedEditPreview,
+} from '../../types/acp/index.js'
 import type {
 	HITLResumeDecision,
 	ToolCallDeclined,
@@ -19,7 +23,7 @@ export interface AcpPermissionRequest {
 	 * Set when a teammate of the session's team is the one asking. The client shows the member's
 	 * name with the question; the answer goes back to that teammate's call only.
 	 */
-	readonly teammate?: { readonly name: string; readonly team: string }
+	readonly teammate?: AcpPermissionTeammate
 	/**
 	 * Aborts when the question stops being open on the agent's side: the person wrote a message
 	 * instead of answering, or the turn was stopped. The client is told to take the question off
@@ -61,7 +65,8 @@ export interface AcpPermissionRequest {
  * where a bare denial only ends it.
  */
 export type AcpPermissionOutcome =
-	| { readonly kind: 'approve' }
+	/** `screenOnce`: see `ToolReviewAnswer`; this yes is no consent to later screen captures. */
+	| { readonly kind: 'approve'; readonly screenOnce?: true }
 	| { readonly kind: 'approve_all' }
 	| {
 			readonly kind: 'reject'

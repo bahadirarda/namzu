@@ -1,14 +1,28 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { WholeMessage } from './earlier-messages.js'
 import { providerWaitText } from './friendly-errors.js'
 import { Message, MessageContent, MessageFooter, MessageTime, timeRoleOf } from './message.js'
 import { messageStatus } from './pal-communication-dialog.js'
 import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messages.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
-import { transcriptTurns, turnNotice } from './transcript-layout.js'
+import { PersonText } from './person-text.js'
+import { ReplyAnnouncement } from './reply-announcement.js'
+import { cutOffNote, elapsedLabel, transcriptTurns, turnNotice } from './transcript-layout.js'
+import {
+	SHOWN_ELAPSED_MS,
+	liveIndicator,
+	sendingSince,
+	transcriptEntryKey,
+	turnActiveMs,
+	useSlowReply,
+	useTranscriptEntryMotion,
+} from './transcript-motion.js'
+import { TurnHeading, TurnHeadingContext, sentWho } from './turn-heading.js'
+import { refusalNote, savingNote } from './turn-note-text.js'
 import './pal-chat-transcript.css'
 
 export interface PalChatRow {
@@ -88,8 +102,14 @@ export function PalChatTranscript({
 	pendingActions,
 	pendingEditing = null,
 	onPendingEditingChange,
+	past = false,
+	stopping = false,
 }: {
 	thread: ThreadState
+	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
+	past?: boolean
+	/** The person asked the running reply to stop; no thought is said while it ends. */
+	stopping?: boolean
 	name: string
 	/** The product name of the provider answering, for the wait line. */
 	providerName?: string
@@ -103,22 +123,52 @@ export function PalChatTranscript({
 	pendingEditing?: string | null
 	onPendingEditingChange?: (id: string | null) => void
 }) {
-	const waiting = thread.running && thread.stopReason === undefined && thread.providerWait
+	const sentAt = past ? undefined : sendingSince(thread)
+	const sending = sentAt !== undefined
+	const ticking = !past && ((thread.running && thread.stopReason === undefined) || sending)
 	const [now, setNow] = useState(Date.now)
 	useEffect(() => {
-		if (!waiting) return
+		if (!ticking) return
 		setNow(Date.now())
 		const timer = window.setInterval(() => setNow(Date.now()), 1000)
 		return () => window.clearInterval(timer)
-	}, [waiting])
+	}, [ticking])
+	const slow = useSlowReply(thread, !past)
+	const indicator = liveIndicator(thread, { slow, now, provider: providerName, stopping })
 	const status = palChatStatus(thread, { now, provider: providerName })
-	const notice = !thread.running ? turnNotice(thread) : undefined
+	// The dots say that the Pal is at work, and one word beside them says at what, before the time.
+	const busy = sending || status === 'Typing…' || status === 'Working…'
+	// A retry's countdown changes every second: it is seen, and a screen reader hears the wait once.
+	const counting = !busy && thread.providerWait !== undefined
+	const words = busy ? indicator.words : status
+	const total = sending ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
+	const elapsed =
+		busy && indicator.clock && total !== undefined && total >= SHOWN_ELAPSED_MS
+			? elapsedLabel(total)
+			: undefined
+	const notice = !past && !thread.running && !sending ? turnNotice(thread) : undefined
+	const refusal = past ? undefined : refusalNote(thread.turns[thread.turn] ?? {}, thread.running)
+	const rows = palChatRows(thread)
+	const turnOf = (index: number) =>
+		thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn ?? 0
+	const ref = useRef<HTMLDivElement>(null)
+	const headings = useId()
+	// The conversation as far as the chat draws it: a reply appears once it is whole.
+	const drawn = new Set(rows.map((row) => row.index))
+	const visible: ThreadState = {
+		...thread,
+		timeline: thread.timeline.filter((entry) => entry.kind === 'message' && drawn.has(entry.index)),
+	}
+	useTranscriptEntryMotion(ref, visible, !past)
 	return (
+		// As in every conversation, a reply is not read out as it arrives: its heading says how it
+		// begins, and one sentence says it ended.
 		<div
+			ref={ref}
 			className="pal-chat-transcript"
 			role="log"
 			aria-label={`${name} messages`}
-			aria-relevant="additions"
+			aria-live="off"
 		>
 			{intro && (
 				<Message
@@ -127,10 +177,11 @@ export function PalChatTranscript({
 					className="pal-chat-message assistant"
 					data-pal-chat-intro={intro.id}
 				>
+					<TurnHeading id={`${headings}intro`} who={`${name} said`} text={intro.text} />
 					<MessageContent className="pal-chat-bubble" text={intro.text} />
 				</Message>
 			)}
-			{interleavePalChat(palChatRows(thread), received).map((item) => {
+			{interleavePalChat(rows, received).map((item) => {
 				if (item.kind === 'operator')
 					return (
 						<Message
@@ -140,8 +191,13 @@ export function PalChatTranscript({
 							data-pal-incoming={item.message.id}
 							data-delivery-status={item.message.status}
 						>
+							<TurnHeading
+								id={`${headings}${item.message.id}`}
+								who="You said"
+								text={item.message.text}
+							/>
 							<blockquote className="pal-chat-bubble pal-chat-quote">
-								{item.message.text}
+								<PersonText text={item.message.text} />
 							</blockquote>
 							<p className="pal-chat-delivery">
 								<MessageTime
@@ -157,38 +213,55 @@ export function PalChatTranscript({
 						</Message>
 					)
 				const { message, index } = item.row
+				const headingId = `${headings}${index}`
 				return (
 					<Message
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
 						from={message.role}
-						className={`pal-chat-message ${message.role}`}
+						className={`pal-chat-message ${message.role}${message.sending ? ' sending' : ''}`}
+						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
-						<MessageContent
-							className="pal-chat-bubble"
+						<TurnHeading
+							id={headingId}
+							who={message.role === 'user' ? sentWho(message) : `${name} replied`}
 							text={message.text}
-							markdown={message.role === 'assistant'}
 						/>
+						{message.role === 'user' ? (
+							<MessageContent className="pal-chat-bubble">
+								<PersonText text={message.text} />
+							</MessageContent>
+						) : (
+							<MessageContent className="pal-chat-bubble" text={message.text} markdown />
+						)}
+						{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
+						{message.cutOff && (
+							<p className="pal-chat-notice">
+								{cutOffNote(visible, { kind: 'message', index, turn: turnOf(index) })}
+							</p>
+						)}
 						{message.attachments && message.attachments.length > 0 && (
 							<div className="pal-chat-attachments">
-								<AttachmentList attachments={message.attachments} />
+								<AttachmentList attachments={message.attachments} delivering={message.sending} />
 							</div>
 						)}
-						<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
-							{message.role === 'assistant' &&
-								(!thread.running ||
-									thread.timeline.some(
-										(entry) =>
-											entry.kind === 'message' &&
-											entry.index === index &&
-											(entry.turn !== thread.turn ||
-												thread.turns[entry.turn]?.stopReason !== undefined),
-									)) &&
-								renderMessageAction?.(
-									message,
-									`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
-								)}
-						</MessageFooter>
+						<TurnHeadingContext.Provider value={headingId}>
+							<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
+								{message.role === 'assistant' &&
+									(!thread.running ||
+										thread.timeline.some(
+											(entry) =>
+												entry.kind === 'message' &&
+												entry.index === index &&
+												(entry.turn !== thread.turn ||
+													thread.turns[entry.turn]?.stopReason !== undefined),
+										)) &&
+									renderMessageAction?.(
+										message,
+										`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`,
+									)}
+							</MessageFooter>
+						</TurnHeadingContext.Provider>
 					</Message>
 				)
 			})}
@@ -200,22 +273,36 @@ export function PalChatTranscript({
 					onEditingChange={onPendingEditingChange ?? (() => {})}
 				/>
 			)}
-			{status && (
+			{(status || sending) && (
 				<output
 					className="pal-chat-status"
 					aria-live="polite"
-					data-pal-chat-phase={threadPhase(thread)}
+					data-pal-chat-phase={sending ? 'working' : threadPhase(thread)}
 				>
-					{status === 'Typing…' && (
-						<span className="pal-chat-typing" aria-hidden="true">
+					{busy && (
+						<span
+							className="pal-chat-typing"
+							data-still={indicator.mark === 'waiting' ? '' : undefined}
+							aria-hidden="true"
+						>
 							<span />
 							<span />
 							<span />
 						</span>
 					)}
-					<span>{status}</span>
+					{busy && <span className="sr-only">{words}</span>}
+					{counting && <span className="sr-only">{indicator.spoken}</span>}
+					{words && <span aria-hidden={busy || counting ? true : undefined}>{words}</span>}
+					{elapsed && (
+						<span className="pal-chat-elapsed" aria-hidden="true">
+							· {elapsed}
+						</span>
+					)}
 				</output>
 			)}
+			{!past && <ReplyAnnouncement thread={thread} name={name} />}
+			{refusal && <p className="pal-chat-notice">{refusal}</p>}
+			{thread.saving && <output className="pal-chat-notice">{savingNote(thread.saving)}</output>}
 			{notice && <p className="pal-chat-notice">{notice}</p>}
 		</div>
 	)

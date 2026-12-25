@@ -18,6 +18,8 @@ interface PageBlock {
 	ids?: readonly string[]
 	/** Engine config paths, in drawing order. */
 	paths?: readonly string[]
+	/** Inner workings few people change: drawn folded under "Advanced". */
+	advanced?: true
 }
 
 const GENERAL_WHEN: readonly string[] = ['startup', 'last-settings-section']
@@ -42,12 +44,12 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			ids: ['new-conversation-model'],
 			paths: ['model', 'routing', 'smallModel', 'modelCatalogueRefresh'],
 		},
+		{ heading: 'Local model library', ids: ['model-library'] },
 		{ heading: 'Decision model', paths: ['decision'] },
 		{
 			heading: 'Reasoning and length',
 			paths: [
 				'effort',
-				'fast',
 				'limits.maxResponseTokens',
 				'limits.maxReasoningTokens',
 				'limits.waitForProviderMs',
@@ -65,7 +67,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [
-		{ heading: 'Theme and fonts', ids: ['theme', 'interface-font', 'response-font'] },
+		{
+			heading: 'Theme and fonts',
+			ids: ['theme', 'home-scene', 'interface-font', 'response-font'],
+		},
 		{
 			heading: 'Conversation',
 			ids: ['transcript-text-size', 'transcript-width', 'conversation-tabs'],
@@ -96,14 +101,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Replies', paths: ['outputStyle', 'closingSummary', 'promptSuggestions'] },
 		{
 			heading: 'Learning',
-			paths: [
-				'learningObservations',
-				'learningGenerator.enabled',
-				'learningGenerator.cycleTokens',
-				'learningGenerator.dailyTokens',
-				'skills.suggest',
-				'skills.suggestMinToolCalls',
-			],
+			paths: ['learningObservations', 'skills.suggest', 'skills.suggestMinToolCalls'],
 		},
 	],
 	capabilities: [
@@ -131,35 +129,14 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Computer use',
-			paths: [
-				'computerUse.enabled',
-				'computerUse.timings',
-				'computerUse.screenSignal',
-				'computerUse.smallScreenshots',
-				'computerUse.model',
-				'computerUse.suggestFastModel',
-				'computerUse.offerLocalDecision',
-				'computerUse.browserWindows',
-				'computerUse.foreground',
-				'computerUse.trail',
-				'computerUse.deniedApps',
-			],
-		},
-		{
 			heading: 'Code tools',
-			paths: [
-				'codeAnalysis.enabled',
-				'semanticSearch.mode',
-				'imageGeneration.enabled',
-				'tools.powershell',
-			],
+			paths: ['codeAnalysis.enabled', 'semanticSearch.mode', 'tools.powershell'],
 		},
+		{ heading: 'Image generation', paths: ['imageGeneration.enabled'] },
 		{
 			heading: 'Helpers and teammates',
 			paths: [
 				'workflow.enabled',
-				'workflow.keywordTrigger',
 				'workflow.sizeGuideline',
 				'workflow.sizeWarningTokens',
 				'workflow.maxConcurrency',
@@ -169,23 +146,19 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'teams.maxTeammates',
 				'teams.idleExitMinutes',
 				'teams.shutdownGraceSeconds',
-				'handBack.enabled',
 			],
 		},
 		{
-			heading: 'Goals',
+			heading: 'Scheduled tasks',
+			// The two keep-awake paths are not drawn: this app's own sleep switches set them.
+			// Handing a task back acts in scheduled runs; a conversation here never offers it.
 			paths: [
-				'goal.confirmedBy',
-				'goal.maxRounds',
-				'goal.checkInEvery',
-				'goal.tokenBudget',
-				'goal.stallRounds',
-				'goal.judgeModel',
-				'goal.gates',
-				'goal.gateMaxFailures',
+				'schedule.maxConcurrentRuns',
+				'handBack.enabled',
+				'keepAwake.scheduledRuns',
+				'keepAwake.onBattery',
 			],
 		},
-		{ heading: 'Scheduled tasks', paths: ['schedule.maxConcurrentRuns'] },
 		{
 			heading: 'How far Namzu goes',
 			paths: [
@@ -202,6 +175,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Long conversations',
+			advanced: true,
 			paths: [
 				'compaction.strategy',
 				'compaction.softTargetHeadroom',
@@ -233,9 +207,50 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 	],
+	'computer-use': [
+		{
+			heading: 'Computer Use bar',
+			ids: [
+				'screen-task-replies',
+				'screen-task-notch',
+				'screen-task-full-access',
+				'screen-task-continuous-voice',
+				'screen-task-voice-sounds',
+				'screen-task-voice-source',
+				'screen-task-voice-shares',
+				'screen-task-voice-screens',
+				'voice-history-recall',
+			],
+		},
+		{
+			heading: 'App permissions',
+			ids: ['computer-allowed-apps'],
+			paths: [
+				'computerUse.enabled',
+				'computerUse.browserWindows',
+				'computerUse.foreground',
+				'computerUse.deniedApps',
+				'computerUse.screenSignal',
+			],
+		},
+		{
+			heading: 'Models and diagnostics',
+			advanced: true,
+			paths: [
+				'computerUse.timings',
+				'computerUse.smallScreenshots',
+				'computerUse.model',
+				'computerUse.fastModel',
+				'computerUse.reasoningModel',
+				'computerUse.suggestFastModel',
+				'computerUse.offerLocalDecision',
+				'computerUse.trail',
+			],
+		},
+	],
 	notifications: [
 		{
-			heading: 'Where Namzu works',
+			heading: 'Conversations',
 			ids: [
 				'attention-signals',
 				'notify-permission',
@@ -247,10 +262,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{ heading: 'Scheduled tasks', paths: ['schedule.notifications'] },
-		{
-			heading: 'In the terminal app',
-			paths: ['tui.notifications', 'tui.notificationMethod', 'tui.sound'],
-		},
 	],
 	privacy: [
 		{ heading: 'Privacy controls', ids: ['screen-recording', 'screen-recording-voice'] },
@@ -277,7 +288,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Tool servers',
+			heading: 'Connectors',
 			ids: ['mcpServers'],
 			paths: ['mcpServers', 'env', 'disableMcpSkills'],
 		},
@@ -296,7 +307,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{
 			heading: 'Permissions',
 			paths: [
-				'permissions.defaultMode',
 				'permissions.allowBypassMode',
 				'permissions.disableAutoMode',
 				'permissions.outsideRoot',
@@ -318,7 +328,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Folders',
+			heading: 'Files',
 			paths: [
 				'additionalDirectories',
 				'respectGitignore',
@@ -338,61 +348,27 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 	],
-	terminal: [
-		{
-			heading: 'Terminal app',
-			paths: [
-				'tui.theme',
-				'tui.reducedMotion',
-				'tui.showExpandedTodos',
-				'tui.agentCalls',
-				'tui.fullscreen',
-				'tui.leftArrowOpensAgents',
-				'tui.recap',
-				'tui.syntaxHighlight',
-				'tui.maxProseWidth',
-				'tui.terminalProgressBar',
-				'tui.spinnerTips',
-				'tui.showTurnDuration',
-				'tui.respondToShellCommands',
-				'tui.workspacesScreen',
-			],
-		},
-		{
-			heading: 'Mouse',
-			paths: ['tui.wheelAccel', 'tui.wheelRows', 'tui.mouse', 'tui.copyOnSelect'],
-		},
-		{
-			heading: 'Message box',
-			paths: [
-				'tui.editorMode',
-				'tui.workspacesPrefix',
-				'composerTriggers.enabled',
-				'composerTriggers.suggest',
-				'composerTriggers.languages',
-				'composerTriggers.builtin',
-				'statusLine',
-			],
-		},
-		{ heading: 'Command line', paths: ['format', 'quiet', 'profiles'] },
-		{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] },
-	],
+	// This app's own terminal tabs. The terminal app's rows are not drawn here (see below).
+	terminal: [{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] }],
 	keyboard: [
 		{ heading: 'Command shortcuts', ids: ['command-shortcuts'] },
 		{
 			heading: 'Global shortcuts',
-			ids: ['quick-entry-shortcut', 'dictation-shortcut', 'voice-shortcut'],
+			ids: [
+				'quick-entry-shortcut',
+				'dictation-shortcut',
+				'voice-shortcut',
+				'control-bar-shortcut',
+				'control-voice-shortcut',
+				'control-stop-shortcut',
+			],
 		},
 	],
 	desktop: [
-		{
-			heading: 'Updates',
-			ids: ['version', 'auto-download', 'pause-on-metered'],
-			paths: ['updates.channel', 'updates.auto', 'updates.check'],
-		},
+		{ heading: 'Updates', ids: ['version', 'auto-download', 'pause-on-metered'] },
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
-		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
+		{ heading: 'Voice', ids: ['microphone', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
 			ids: [
@@ -412,6 +388,39 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'About Namzu', ids: ['about'] },
 		{ heading: 'Data folders', ids: ['folders'] },
 	],
+}
+
+/**
+ * Engine settings that change only the terminal app or the command line, so this app draws no row
+ * for them and its search offers none. They stay in the terminal's own settings screens and the
+ * config file, and a saved value is left as it is. A trailing dot names every key under it.
+ */
+const TERMINAL_ONLY_PATHS: readonly string[] = [
+	'tui.',
+	'composerTriggers.',
+	'updates.',
+	'statusLine',
+	'format',
+	'quiet',
+	'profiles',
+	'fast',
+	'workflow.keywordTrigger',
+	// The terminal app's starting mode; this app starts in the mode last picked for the project.
+	'permissions.defaultMode',
+	// Goal rounds and learning by itself run only where the terminal app drives the conversation.
+	'goal.',
+	'learningGenerator.',
+]
+
+export function actsOnlyInTerminal(path: string): boolean {
+	return TERMINAL_ONLY_PATHS.some((entry) =>
+		entry.endsWith('.') ? path.startsWith(entry) : path === entry,
+	)
+}
+
+/** Whether a page's heading is drawn folded under "Advanced". */
+export function isAdvancedHeading(section: SettingsSection, heading: string): boolean {
+	return SETTINGS_PAGES[section].some((block) => block.heading === heading && block.advanced)
 }
 
 export interface Placement {
@@ -486,7 +495,6 @@ export const ENGINE_SECTION_OLD_NAME: Readonly<Record<string, string>> = {
 
 /** Old section names for Desktop rows that moved, kept as search words (`Agent`, `Tools`, `Speech`, `Updates`). */
 export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
-	'voice-consent': ['Speech'],
 	voice: ['Speech'],
 	'voice-input': ['Speech'],
 	standingInstructions: ['Agent'],
@@ -512,4 +520,8 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'quick-entry-shortcut': ['Desktop app'],
 	'dictation-shortcut': ['Desktop app'],
 	'voice-shortcut': ['Desktop app'],
+	'control-bar-shortcut': ['Desktop app'],
+	'control-voice-shortcut': ['Desktop app'],
+	'control-stop-shortcut': ['Desktop app'],
+	microphone: ['Speech'],
 }

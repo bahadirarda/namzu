@@ -37,9 +37,15 @@ export interface MCPReconnectOptions {
 	 * subscription the host made through `onNotification` was made against a
 	 * transport that no longer exists. The supervisor cannot know what a host
 	 * needs to redo, so it says when rather than guessing what.
+	 *
+	 * A call that rejects is made again, with the same backoff and bound as a
+	 * reconnect, for as long as the client stays connected.
 	 */
 	readonly onReconnected?: () => void | Promise<void>
-	/** Called when the attempts are exhausted. */
+	/**
+	 * Called when the attempts are exhausted: the connection did not come back,
+	 * or `onReconnected` never succeeded on it.
+	 */
 	readonly onGaveUp?: (attempts: number) => void
 }
 
@@ -81,6 +87,12 @@ export class MCPReconnectSupervisor {
 	private readonly readPolicy: MCPReconnectPolicySource
 	private unsubscribe?: () => void
 	private stopped = false
+	/** A drop whose connection has not come back yet. */
+	private lost = false
+	/** The connection came back and `onReconnected` has not succeeded on it yet. */
+	private stale = false
+	/** This loop's own `connect()` is running. */
+	private connecting = false
 	private inFlight = false
 	private timer?: ReturnType<typeof setTimeout>
 	private finishWait?: () => void
@@ -109,7 +121,19 @@ export class MCPReconnectSupervisor {
 	start(): void {
 		if (this.stopped || this.unsubscribe || !this.policy().enabled) return
 		this.unsubscribe = this.client.onLifecycle((event) => {
+			if (event.type === 'mcp_client_connected') {
+				// Brought back by someone else, after this loop gave up or while it waited:
+				// what the server offers is read again all the same.
+				if (!this.lost || this.connecting) return
+				this.lost = false
+				this.stale = true
+				// A loop that is waiting looks now; with none, one starts without a first wait.
+				if (this.inFlight) this.finishWait?.()
+				else void this.recover(0)
+				return
+			}
 			if (event.type !== 'mcp_client_disconnected' && event.type !== 'mcp_client_error') return
+			this.lost = true
 			void this.recover()
 		})
 	}
@@ -130,7 +154,7 @@ export class MCPReconnectSupervisor {
 		this.finishWait?.()
 	}
 
-	private async recover(): Promise<void> {
+	private async recover(firstDelayMs?: number): Promise<void> {
 		// One recovery at a time. A transport can emit `error` and then
 		// `close` for the same failure, and two overlapping loops would both
 		// call `connect()` — the second landing on the "already connected"
@@ -139,44 +163,60 @@ export class MCPReconnectSupervisor {
 		this.inFlight = true
 
 		try {
-			let delay = this.policy().initialDelayMs
+			let delay = firstDelayMs ?? this.policy().initialDelayMs
 			// The bound is re-read on EVERY iteration, not captured once. An
 			// operator raising `maxAttempts` mid-outage is doing it because the
 			// attempts in flight are about to run out, and a loop that had
 			// already fixed its ceiling would give up anyway.
 			for (let attempt = 1; attempt <= this.policy().maxAttempts; attempt++) {
 				if (this.stopped) return
-				await this.wait(delay)
+				if (delay > 0) await this.wait(delay)
 				if (this.stopped) return
 				// Something else may have reconnected it while this waited —
 				// a host retrying by hand, or a previous loop that had not yet
 				// been observed. `connect()` throws when already connected, so
 				// this asks rather than finding out by exception.
-				if (this.client.isConnected()) return
+				const connected = this.client.isConnected()
+				if (connected && !this.stale) return
 
 				try {
-					await this.client.connect()
-					// A host may stop the supervisor and dispose its live policy
-					// while connect() is still settling. Do not read that policy or
-					// publish a reconnect callback after teardown. A successful
-					// late connect also needs a second close: the host may have
-					// finished its own disconnect before this connect settled.
-					if (this.stopped) {
-						this.closeLateConnection()
-						return
+					if (!connected) {
+						this.connecting = true
+						try {
+							await this.client.connect()
+						} finally {
+							this.connecting = false
+						}
+						this.lost = false
+						this.stale = true
+						// A host may stop the supervisor and dispose its live policy
+						// while connect() is still settling. Do not read that policy or
+						// publish a reconnect callback after teardown. A successful
+						// late connect also needs a second close: the host may have
+						// finished its own disconnect before this connect settled.
+						if (this.stopped) {
+							this.closeLateConnection()
+							return
+						}
 					}
 					await this.policy().onReconnected?.()
-					return
+					this.stale = false
+					// It can have dropped again while that ran.
+					if (!this.lost || this.client.isConnected()) return
+					delay ||= this.policy().initialDelayMs
 				} catch {
 					if (this.stopped) {
-						this.closeLateConnection()
+						if (!connected) this.closeLateConnection()
 						return
 					}
 					// Deliberately swallowed: a failed attempt is the normal
 					// case here and the client has already logged and emitted
 					// its own error. Re-raising would surface a routine retry
 					// as an unhandled rejection from a timer.
-					delay = Math.min(delay * 2, this.policy().maxDelayMs)
+					delay = Math.min(
+						Math.max(delay * 2, this.policy().initialDelayMs),
+						this.policy().maxDelayMs,
+					)
 				}
 			}
 			if (this.stopped) return

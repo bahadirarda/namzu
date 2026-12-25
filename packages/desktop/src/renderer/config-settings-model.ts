@@ -8,6 +8,7 @@ import { listControlWords } from '../shared/config-settings-values.js'
 import {
 	ENGINE_SECTION_OLD_NAME,
 	ENGINE_SECTION_SUCCESSOR,
+	actsOnlyInTerminal,
 	placementOfPath,
 } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
@@ -38,6 +39,9 @@ export function configPlacement(d: ConfigSettingDescriptor): {
 	}
 }
 
+/** Engine settings this app's own switches write (the two sleep switches), so no second row. */
+const SET_BY_APP_SWITCH: readonly string[] = ['keepAwake.scheduledRuns', 'keepAwake.onBattery']
+
 /** The engine rows of a page, in the order the page draws them. */
 export function configSettingsFor(
 	view: ConfigSettingsView | undefined,
@@ -45,11 +49,22 @@ export function configSettingsFor(
 ): ConfigSettingDescriptor[] {
 	if (!view) return []
 	return view.descriptors
-		.filter((d) => configPlacement(d).section === section && isShown(d, view))
+		.filter(
+			(d) =>
+				configPlacement(d).section === section &&
+				!SET_BY_APP_SWITCH.includes(d.path) &&
+				isShown(d, view),
+		)
 		.map((d, index) => ({ d, index }))
 		.sort((a, b) => configPlacement(a.d).order - configPlacement(b.d).order || a.index - b.index)
 		.map((item) => item.d)
 }
+
+/**
+ * Rows this app has no use for: it writes its own welcome into a project's chat and never asks the
+ * model for a first message. A value already in the file is left as it is.
+ */
+const UNUSED_HERE: ReadonlySet<string> = new Set(['coordinator.firstTurn'])
 
 /**
  * Whether a row is drawn: a row with `shownWhen` waits for the setting it names to be in that
@@ -57,6 +72,7 @@ export function configSettingsFor(
  * as the value in force.
  */
 export function isShown(descriptor: ConfigSettingDescriptor, view: ConfigSettingsView): boolean {
+	if (UNUSED_HERE.has(descriptor.path) || actsOnlyInTerminal(descriptor.path)) return false
 	const need = descriptor.shownWhen
 	if (!need) return true
 	const state = stateFor(view, need.path)
@@ -139,6 +155,17 @@ export function defaultToggle(
 	if (typeof value === 'boolean') return value
 	// An engine older than the typed default: the words are all there is.
 	return descriptor.defaultText?.trim().toLowerCase().startsWith('on') ?? false
+}
+
+/** Computer Use follows the effective setting, including any project or administrator override. */
+export function computerUseEnabled(view?: ConfigSettingsView): boolean {
+	if (!view) return false
+	const path = 'computerUse.enabled'
+	const state = stateFor(view, path)
+	if (state?.effective !== undefined) return state.effective === true
+	if (state?.set) return state.value === true
+	const descriptor = view.descriptors.find((item) => item.path === path)
+	return descriptor ? defaultToggle(descriptor, view) : false
 }
 
 /** The default as a person reads it: On, Off, a number with its unit, an option's label. */
@@ -372,6 +399,7 @@ export const CONFIG_GROUP_SECTIONS: readonly SettingsSection[] = [
 	'appearance',
 	'your-namzu',
 	'capabilities',
+	'computer-use',
 	'notifications',
 	'privacy',
 	'plugins',
@@ -395,6 +423,7 @@ export function configSearchEntries(view: ConfigSettingsView | undefined): Setti
 			(d) =>
 				CONFIG_GROUP_SECTIONS.includes(configPlacement(d).section) &&
 				!OWN_ROW_CONFIG_PATHS.includes(d.path) &&
+				!SET_BY_APP_SWITCH.includes(d.path) &&
 				isShown(d, view),
 		)
 		.map((d) => {

@@ -6,6 +6,7 @@ import { formatSpan, localEndpoint, productName } from './person-terms.js'
 import { terminalDisplayText } from './terminal-display.js'
 import {
 	type Interruption,
+	NOT_ASKED_AGAIN,
 	describeTurnInterruption,
 	detailLabel,
 	retryAfterMs,
@@ -184,11 +185,51 @@ function refusedCertificate(event: Interruption): boolean {
 /**
  * A pause that passes by itself: the provider could not be reached or had
  * trouble on its side, and nothing about the failure says another try meets
- * the same refusal. A refused certificate is not one of these.
+ * the same refusal. A refused certificate is not one of these, and neither is
+ * a reply the service had already run a tool in: only the person sends it again.
  */
 export function isSelfMending(event: Interruption): boolean {
+	if (event.providerError?.replayRisk === 'hosted_tool') return false
 	const kind = classifyInterruption(event)
 	return (kind === 'network' || kind === 'server') && !refusedCertificate(event)
+}
+
+/** What the reply ran under: a sign-in, a key, or the key a helper command printed. */
+export type CredentialKind = 'sign-in' | 'key' | 'helper'
+
+/** A 401, in the words of what was refused and with the one action that replaces it. */
+function refusedCredential(
+	name: string,
+	providerId: string | undefined,
+	credential: CredentialKind | undefined,
+): Copy {
+	// This route has no key: it only signs in.
+	const kind = credential ?? (providerId === 'codex' ? 'sign-in' : 'key')
+	if (kind === 'helper') {
+		return {
+			what: `${name} did not accept the key from your apiKeyHelper.`,
+			next: 'Check what that command prints, then send again.',
+		}
+	}
+	if (kind === 'key') {
+		return {
+			what: `${name} did not accept your API key.`,
+			next: 'Run /model, press p, then k to enter a new one.',
+		}
+	}
+	if (providerId === 'anthropic' || providerId === 'codex') {
+		return {
+			what: `${providerId === 'anthropic' ? 'Claude' : 'ChatGPT'} did not accept your sign-in.`,
+			next: 'Run /login to sign in again.',
+		}
+	}
+	return {
+		what: `${name} did not accept your sign-in.`,
+		next:
+			providerId === 'm365copilot'
+				? 'Run namzu auth login m365 in a shell to sign in again.'
+				: 'Sign in again with the program that made it, or pick another provider with /model.',
+	}
 }
 
 function copyFor(
@@ -197,13 +238,13 @@ function copyFor(
 	event: Interruption,
 	modelId: string | undefined,
 	localAt?: string,
+	credential?: CredentialKind,
 ): Copy {
+	// The same name where it does not open the sentence.
+	const service = name === 'The provider' ? 'the provider' : name
 	switch (kind) {
 		case 'auth':
-			return {
-				what: `${name} did not accept your API key.`,
-				next: 'Check it in /setup, or pick another provider with /model.',
-			}
+			return refusedCredential(name, providerIdOf(event), credential)
 		case 'permission':
 			return {
 				what: `${name} does not allow this account to use that model.`,
@@ -240,21 +281,39 @@ function copyFor(
 				next: 'Try again in a minute.',
 			}
 		case 'network':
+			// Connected, then silent too long: nothing was unreachable.
+			if (event.providerError?.providerCode === 'stream_stalled') {
+				return {
+					what: `No data arrived from ${service} in time, so the reply did not finish.`,
+					next: localAt
+						? 'Check that it is still running, then try again.'
+						: 'Check your internet connection, then try again.',
+				}
+			}
 			// The server answered, but its certificate does not check out: the
 			// connection is fine, and trying again meets the same refusal.
 			if (refusedCertificate(event)) {
 				return {
-					what: `Namzu could not verify the security certificate of ${name}.`,
+					what: `Namzu could not verify the security certificate of ${service}.`,
 					next: 'Check the date on this computer and any proxy or custom certificate settings, then try again.',
+				}
+			}
+			// Part of the reply arrived, so the service was reached: the line broke under it.
+			if (event.providerError?.textShown || event.providerError?.replayRisk === 'shown_text') {
+				return {
+					what: `The connection to ${service} was lost, so the reply did not finish.`,
+					next: localAt
+						? 'Check that it is still running, then try again.'
+						: 'Check your internet connection, then try again.',
 				}
 			}
 			return localAt
 				? {
-						what: `Namzu could not reach ${name} at ${localAt}.`,
+						what: `Namzu could not reach ${service} at ${localAt}.`,
 						next: 'Start it, then try again.',
 					}
 				: {
-						what: `Namzu could not reach ${name}.`,
+						what: `Namzu could not reach ${service}.`,
 						next: 'Check your internet connection, then try again.',
 					}
 		case 'model_not_found':
@@ -350,6 +409,8 @@ export interface PlainInterruptionOptions {
 	readonly model?: string
 	/** The provider's configured base URL, so a local server is named as one. */
 	readonly baseUrl?: string
+	/** What the conversation's own provider authenticates with; another provider's is not known. */
+	readonly credential?: { readonly providerId: string; readonly kind: CredentialKind }
 	/**
 	 * Where the person answers a paused reply: `keys` (default) is the
 	 * terminal, where Enter continues and a typed message answers it;
@@ -407,6 +468,7 @@ export function describePlainInterruption(
 		event,
 		kind === 'model_not_found' ? (options.model ?? modelOf(event)) : undefined,
 		kind === 'network' ? localEndpoint(providerIdOf(event), options.baseUrl) : undefined,
+		options.credential?.providerId === providerIdOf(event) ? options.credential?.kind : undefined,
 	)
 	const rawReason = event.kind === 'paused' ? event.reason : event.message
 	// The provider's own sentence: its detail field, or a message inside a JSON
@@ -430,7 +492,10 @@ export function describePlainInterruption(
 			isSelfMending(event)
 				? selfMendingPause(what)
 				: pauseSentence(
-						wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
+						[
+							wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
+							...(event.providerError?.replayRisk === 'hosted_tool' ? [NOT_ASKED_AGAIN] : []),
+						].join('. '),
 					),
 		)
 	} else if (kind === 'unknown' && vendor) {
@@ -463,6 +528,10 @@ export interface ProviderWaitNotice {
 	readonly retryAt?: number
 	readonly attempt?: number
 	readonly maxRetries?: number
+	/** There is no connection: the row is in the waiting colour and counts no attempts. */
+	readonly offline?: true
+	/** With {@link offline}: what the row says once the next try has begun. */
+	readonly trying?: string
 }
 
 export function describeProviderWait(
@@ -472,23 +541,41 @@ export function describeProviderWait(
 		readonly maxRetries: number
 		readonly code: string
 		readonly status?: number
+		/** The attempt was ended because the service stopped sending data. */
+		readonly stalled?: boolean
+		/** Nothing left this computer; the turn waits for a connection. */
+		readonly waiting?: 'connection'
 	},
 	providerId?: string,
 	baseUrl?: string,
 	now: number = Date.now(),
 ): ProviderWaitNotice {
 	const name = productName(providerId) ?? 'The provider'
+	// The same name where it does not open the sentence.
+	const service = productName(providerId) ?? 'the provider'
 	const localAt = localEndpoint(providerId, baseUrl)
+	if (event.waiting) {
+		return {
+			what: `Cannot reach ${service}${localAt ? ` at ${localAt}` : ''}`,
+			retryAt: now + event.delayMs,
+			offline: true,
+			// A try under way may have reached the service already, which only its answer
+			// would say: the row no longer claims that it cannot be reached.
+			trying: `Trying ${service} again`,
+		}
+	}
 	const limited = event.code === 'rate_limit' || event.status === 429
 	const offline = event.code === 'network' || event.code === 'timeout'
 	const plain = limited || offline || event.attempt >= Math.min(3, event.maxRetries)
-	const what = !plain
-		? 'The request failed.'
-		: limited
-			? `${name} is limiting requests.`
-			: offline
-				? `Namzu could not reach ${name}${localAt ? ` at ${localAt}` : ''}.`
-				: `${name} is having problems on its side.`
+	const what = event.stalled
+		? `No data arrived from ${service} in time.`
+		: !plain
+			? 'The request failed.'
+			: limited
+				? `${name} is limiting requests.`
+				: offline
+					? `Namzu could not reach ${service}${localAt ? ` at ${localAt}` : ''}.`
+					: `${name} is having problems on its side.`
 	return {
 		what,
 		retryAt: now + event.delayMs,
@@ -497,9 +584,16 @@ export function describeProviderWait(
 	}
 }
 
-/** The dim half of the row: ` Retrying in 5s · attempt 2/10`, recomputed against the clock. */
+/**
+ * The dim half of the row, recomputed against the clock: `Retrying in 5s ·
+ * attempt 2/10`, and `Trying again · attempt 2/10` once the wait is over.
+ */
 export function describeProviderWaitClock(notice: ProviderWaitNotice, now: number): string {
 	if (notice.retryAt === undefined) return ''
 	const left = Math.max(0, Math.ceil((notice.retryAt - now) / 1000)) * 1000
-	return `Retrying in ${formatSpan(left)} · attempt ${notice.attempt}/${notice.maxRetries}`
+	if (notice.offline) {
+		return left === 0 ? 'esc to stop' : `next try in ${formatSpan(left)} · esc to stop`
+	}
+	const attempt = `attempt ${notice.attempt}/${notice.maxRetries}`
+	return left === 0 ? `Trying again · ${attempt}` : `Retrying in ${formatSpan(left)} · ${attempt}`
 }

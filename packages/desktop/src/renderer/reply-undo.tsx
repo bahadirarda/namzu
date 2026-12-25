@@ -20,7 +20,9 @@ export function ReplyUndo({ rows }: { rows: ReplyUndoRow[] }) {
 						data-reply-undo={row.turn}
 						data-undo={row.undo.kind}
 					>
-						<span className="reply-undo-name">{row.label}</span>
+						<span className="reply-undo-name" title={row.label}>
+							{row.label}
+						</span>
 						<span className="reply-undo-size">{replyUndoSize(row)}</span>
 						{note && (
 							<span className="reply-undo-note" data-state={row.undo.kind}>

@@ -29,8 +29,19 @@ export function engineCap(memoryBytes: number = totalmem()): number {
 	return Math.max(6, Math.floor(memoryBytes / 3 / 1024 ** 3))
 }
 
-/** True when less than a twelfth of the computer's memory is free. */
-export function lowOnMemory(free: number = freemem(), total: number = totalmem()): boolean {
+/**
+ * True when less than a twelfth of the computer's memory is free.
+ *
+ * Never on macOS: the free count Node reads there leaves out the memory the system hands back on
+ * demand (cached files, purgeable and inactive pages), so a Mac with room to spare reads as full.
+ * There only the idle time and the cap put an engine to sleep.
+ */
+export function lowOnMemory(
+	free: number = freemem(),
+	total: number = totalmem(),
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	if (platform === 'darwin') return false
 	return total > 0 && free / total < 1 / 12
 }
 

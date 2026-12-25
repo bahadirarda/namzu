@@ -3,6 +3,7 @@ import type { DesktopApi } from '../shared/protocol.js'
 import type {
 	ScheduleActionName,
 	ScheduleCreateRequest,
+	ScheduleEditSource,
 	ScheduleJobsView,
 	ScheduleServiceAnswer,
 } from '../shared/schedule-protocol.js'
@@ -26,6 +27,12 @@ type Bridge = Pick<
 	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
+	| 'scheduleAsk'
+	| 'scheduleAnswer'
+	| 'scheduleEditReview'
+	| 'scheduleEditSave'
+	| 'scheduleEditDrop'
+	| 'scheduleBackgroundAnswer'
 >
 
 export interface ScheduleSnapshot {
@@ -72,8 +79,22 @@ const set = (next: Partial<ScheduleSnapshot>) => {
 }
 
 let latest = 0
+/** The read on its way for each engine bridge, so a poll that falls due meanwhile joins it. */
+const reading = new WeakMap<object, Promise<void>>()
+
 /** Reads the list and the service again; only the newest read may answer. */
-export async function refreshSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
+export function refreshSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
+	const read = readSchedule(bridge)
+	const key = bridge?.scheduleJobs
+	if (!key) return read
+	reading.set(key, read)
+	void read.finally(() => {
+		if (reading.get(key) === read) reading.delete(key)
+	})
+	return read
+}
+
+async function readSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
 	if (!bridge?.scheduleJobs) return set({ supported: false, loaded: true })
 	const mine = ++latest
 	try {
@@ -225,6 +246,68 @@ export async function confirmScheduleJob(
 	}
 }
 
+export type EditReview =
+	| { ok: true; review: string; token: string; at: string }
+	/** `unsupported`: this engine cannot change a task from here at all. */
+	| { ok: false; message: string; unsupported?: true }
+
+const CANNOT_EDIT = 'This version of Namzu cannot change a task from here.'
+
+/** What saving a change would confirm. Nothing is written. */
+export async function reviewScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+): Promise<EditReview> {
+	const unsupported = { ok: false as const, message: CANNOT_EDIT, unsupported: true as const }
+	if (!bridge?.scheduleEditReview) return unsupported
+	try {
+		const answer = await bridge.scheduleEditReview(id, source)
+		if (!answer) return unsupported
+		if (!answer.ok || !answer.review || !answer.token || !answer.at)
+			return { ok: false, message: answer.message || 'This change cannot be saved.' }
+		return { ok: true, review: answer.review, token: answer.token, at: answer.at }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'read this change') }
+	}
+}
+
+/** Saves the reviewed change, then reads again. A refusal is a result. */
+export async function saveScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+	token: string,
+	at: string,
+): Promise<ActionResult> {
+	if (!bridge?.scheduleEditSave) return { ok: false, message: CANNOT_EDIT }
+	try {
+		const answer = await bridge.scheduleEditSave(id, source, token, at)
+		if (!answer) return { ok: false, message: CANNOT_EDIT }
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'save this change') }
+	}
+}
+
+/** Discards a suggested or waiting change. The task itself stays as it is. */
+export async function dropScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+): Promise<ActionResult> {
+	if (!bridge?.scheduleEditDrop) return { ok: false, message: CANNOT_EDIT }
+	try {
+		const answer = await bridge.scheduleEditDrop(id, source)
+		if (!answer) return { ok: false, message: CANNOT_EDIT }
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'discard this change') }
+	}
+}
+
 const subscribe = (l: () => void) => {
 	listeners.add(l)
 	return () => listeners.delete(l)
@@ -235,22 +318,62 @@ const read = () => snapshot
 const IDLE_MS = 30_000
 const OPEN_MS = 5_000
 
+/** One timer and one focus listener for everything that shows the schedule of one bridge. */
+interface Poller {
+	bridge: Partial<Bridge>
+	/** How often each user needs it read. */
+	users: Map<symbol, number>
+	every?: number
+	timer?: ReturnType<typeof setInterval>
+	focus: () => void
+}
+const pollers = new Map<object, Poller>()
+
+function poll(bridge: Partial<Bridge> | undefined): void {
+	const key = bridge?.scheduleJobs
+	if (!key || !reading.has(key)) void refreshSchedule(bridge)
+}
+
+/** Sets the timer to the quickest pace any user asks for. */
+function pace(poller: Poller): void {
+	const every = Math.min(...poller.users.values())
+	if (every === poller.every) return
+	clearInterval(poller.timer)
+	poller.every = every
+	poller.timer = setInterval(() => poll(poller.bridge), every)
+}
+
+function watchSchedule(bridge: Partial<Bridge> | undefined, every: number): () => void {
+	const key = bridge?.scheduleJobs
+	poll(bridge)
+	if (!bridge || !key) return () => undefined
+	let poller = pollers.get(key)
+	if (!poller) {
+		const made: Poller = { bridge, users: new Map(), focus: () => poll(made.bridge) }
+		poller = made
+		pollers.set(key, made)
+		window.addEventListener('focus', made.focus)
+	}
+	const mine = poller
+	const user = Symbol('schedule user')
+	mine.users.set(user, every)
+	pace(mine)
+	return () => {
+		mine.users.delete(user)
+		if (mine.users.size > 0) return pace(mine)
+		clearInterval(mine.timer)
+		window.removeEventListener('focus', mine.focus)
+		pollers.delete(key)
+	}
+}
+
 /**
- * The snapshot, kept fresh while a component uses it. The first user reads at once, and the window
+ * The snapshot, kept fresh while a component uses it. A new user reads at once, and the window
  * coming back into focus reads again.
  */
 export function useSchedule(bridge: Partial<Bridge> | undefined, open = false): ScheduleSnapshot {
 	const value = useSyncExternalStore(subscribe, read, read)
-	useEffect(() => {
-		void refreshSchedule(bridge)
-		const timer = setInterval(() => void refreshSchedule(bridge), open ? OPEN_MS : IDLE_MS)
-		const focus = () => void refreshSchedule(bridge)
-		window.addEventListener('focus', focus)
-		return () => {
-			clearInterval(timer)
-			window.removeEventListener('focus', focus)
-		}
-	}, [bridge, open])
+	useEffect(() => watchSchedule(bridge, open ? OPEN_MS : IDLE_MS), [bridge, open])
 	return value
 }
 

@@ -26,7 +26,7 @@ const TONE_ORDER: Record<LimitTone, number> = { normal: 0, high: 1, full: 2 }
 export const worseTone = (a: LimitTone, b: LimitTone): LimitTone =>
 	TONE_ORDER[a] >= TONE_ORDER[b] ? a : b
 
-/** What a window that has not begun says: the reference's own wording for it. */
+/** What a window that has not begun says. */
 export const FRESH_WINDOW = 'Starts with your first message'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -326,16 +326,20 @@ export function createLimitsRefresher<T>(options: {
 	request: () => Promise<T>
 	now: () => number
 	minMs?: number
-}): { refresh(): Promise<T> | undefined } {
+}): { refresh(): Promise<T> | undefined; latest(): Promise<T> | undefined } {
 	const minimum = options.minMs ?? LIMITS_REFRESH_MS
 	let last: number | undefined
+	let asked: Promise<T> | undefined
 	return {
 		refresh() {
 			const now = options.now()
 			if (last !== undefined && now - last < minimum) return undefined
 			last = now
-			return options.request()
+			asked = options.request()
+			return asked
 		},
+		/** The last request made, still in flight or answered. */
+		latest: () => asked,
 	}
 }
 

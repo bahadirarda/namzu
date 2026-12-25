@@ -67,7 +67,12 @@ export type NativeOp =
 
 export type NativeRequest =
 	| { readonly op: 'hello'; readonly protocol: string; readonly cliVersion: string }
-	| { readonly op: 'windows'; readonly includeOwned?: boolean }
+	| {
+			readonly op: 'windows'
+			readonly includeOwned?: boolean
+			/** Floating tool windows too, and in the Mac helper every layer. An older helper ignores it. */
+			readonly surfaces?: boolean
+	  }
 	| { readonly op: 'displays' }
 	| {
 			readonly op: 'snapshot'

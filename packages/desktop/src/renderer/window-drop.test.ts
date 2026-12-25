@@ -4,6 +4,7 @@ import {
 	DROP_PROMPT,
 	carriesFiles,
 	installWindowDrop,
+	waitingDropsFor,
 	windowDrop,
 } from './window-drop.js'
 
@@ -160,4 +161,15 @@ it('shows the reason in the middle instead of the invitation, and leaves a pane 
 	win.fire('drop', { ...drag(['Files'], [new File(['x'], 'a.txt')]), defaultPrevented: true })
 	expect(onFiles).not.toHaveBeenCalled()
 	again()
+})
+
+it('gives waiting files to their own conversation and says so when another took its place', () => {
+	vi.useFakeTimers()
+	const waiting = { sessionId: 'a', files: [{ name: 'notes.txt' } as File] }
+	expect(waitingDropsFor(waiting, 'a')).toEqual(waiting.files)
+	expect(windowDrop.snapshot().refusal).toBeUndefined()
+	expect(waitingDropsFor(waiting, 'b')).toEqual([])
+	expect(windowDrop.snapshot().refusal).toContain('weren’t added')
+	vi.runAllTimers()
+	vi.useRealTimers()
 })

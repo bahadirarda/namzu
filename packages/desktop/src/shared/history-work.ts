@@ -1,4 +1,6 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
+import { connectorInput } from './connector-call.js'
+import { QUESTION_TOOL } from './conversation-status.js'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
 	type ProjectedToolCall,
@@ -6,10 +8,13 @@ import {
 	type ThreadUsage,
 	type TimelineEntry,
 	type TurnState,
-	restoreMessages,
+	restoreRows,
+	withTextParts,
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
-import { publicFacts } from './tool-facts.js'
+import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
+import { type TurnFailure, readTurnFailure } from './turn-failure.js'
+import { type RefusalStep, type TurnRefusal, foldRefusal, readRefusalStep } from './turn-notices.js'
 
 /** Public display metadata from the same owned, strict journal snapshot as its messages. */
 export interface HistoryMessageAnchor {
@@ -29,6 +34,8 @@ export interface HistoryTurn {
 	reason?: string
 	/** Display text from the saved failure. */
 	error?: string
+	/** The saved failure's typed cause, when a model provider stopped the reply. */
+	failure?: TurnFailure
 	/** Recorded runtime duration; not the desktop host's admission clock. */
 	durationMs?: number
 	startedAt?: number
@@ -37,6 +44,8 @@ export interface HistoryTurn {
 	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: TurnOutcomeSummary
+	/** Each time a model declined in this turn and what was done then, in order. */
+	refusals?: RefusalStep[]
 }
 export interface HistoryTool {
 	outputClipped?: true
@@ -48,6 +57,10 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	/** What a connected server's tool was asked; an older engine sends none. */
+	input?: Readonly<Record<string, unknown>>
+	/** What a question call asked, when it left no record of the answers. */
+	asked?: AskedQuestion[]
 	attachments?: ProjectedToolCall['attachments']
 	durationMs?: number
 	detailUnavailable?: true
@@ -55,12 +68,25 @@ export interface HistoryTool {
 	startedAt?: number
 	endedAt?: number
 }
+/** One place the stored conversation was shortened; an older engine sends none. */
+export interface HistoryShortening {
+	/** How many of the sent messages stand before it. */
+	index: number
+	order: number
+	tokensBefore: number
+	tokensAfter: number
+	/** Questions and plans it took out of view with their turns; only what the person decided. */
+	decisions?: HistoryTool[]
+}
 export interface HistoryWorkSnapshot {
 	v: 1
 	partial: boolean
 	messages: HistoryMessageAnchor[]
 	turns: HistoryTurn[]
 	tools: HistoryTool[]
+	/** Question and plan calls older than the ones in `tools`; an older engine sends none. */
+	decisions?: HistoryTool[]
+	shortenings?: HistoryShortening[]
 }
 
 const reasons = new Set([
@@ -221,6 +247,22 @@ function publicView(value: unknown): ToolCallView | undefined {
 
 export const unfinishedReply = 'This reply could not finish.'
 
+/** The shortenings that read; a damaged one is left out rather than put somewhere. */
+function readShortenings(value: unknown, rows: number): HistoryShortening[] {
+	if (!Array.isArray(value) || value.length > 100) return []
+	return value
+		.filter(
+			(item): item is HistoryShortening =>
+				record(item) &&
+				count(item.index) &&
+				item.index <= rows &&
+				count(item.order) &&
+				count(item.tokensBefore) &&
+				count(item.tokensAfter),
+		)
+		.sort((a, b) => a.order - b.order)
+}
+
 /**
  * Restore display receipts only. Live projections win; no permission, retry,
  * reasoning body or execution authority is recovered from this snapshot.
@@ -234,13 +276,15 @@ export function restoreHistoryWork(
 	// A stopped partial reply is the same completed, cancelled message the live projection keeps.
 	const messages = rows.map((message): ChatMessage => {
 		const { stopReason, ...rest } = message
+		if (message.cutOff && message.role === 'assistant') return { ...rest, status: 'completed' }
 		return stopReason === 'cancelled' && message.role === 'assistant'
 			? { ...rest, status: 'completed', stopReason }
 			: rest
 	})
 	// A hidden starter holds a place for its turn's work; it is neither shown nor kept as a message.
 	const visible = messages.filter((message) => message.hidden !== true)
-	const restored = restoreMessages(thread, visible)
+	// Placed by the rows as they were sent; a reply's text parts are spread out last.
+	const restored = restoreRows(thread, visible)
 	if (
 		!work ||
 		work.v !== 1 ||
@@ -252,7 +296,7 @@ export function restoreHistoryWork(
 		work.turns.length > 200 ||
 		work.tools.length > 100
 	)
-		return restored
+		return withTextParts(restored)
 	const turns = new Map<string, HistoryTurn>()
 	for (const turn of work.turns) {
 		if (
@@ -265,7 +309,7 @@ export function restoreHistoryWork(
 			!['completed', 'failed', 'cancelled', 'paused', 'interrupted'].includes(turn.status) ||
 			turns.has(turn.turnId)
 		)
-			return restored
+			return withTextParts(restored)
 		turns.set(turn.turnId, turn)
 	}
 	const anchors = new Map<number, HistoryMessageAnchor>()
@@ -282,7 +326,7 @@ export function restoreHistoryWork(
 			anchors.has(anchor.index) ||
 			messageIds.has(anchor.messageId)
 		)
-			return restored
+			return withTextParts(restored)
 		anchors.set(anchor.index, anchor)
 		messageIds.add(anchor.messageId)
 	}
@@ -306,7 +350,7 @@ export function restoreHistoryWork(
 					(index > 0 && anchor.order <= (own[index - 1]?.order ?? Number.POSITIVE_INFINITY)),
 			)
 		)
-			return restored
+			return withTextParts(restored)
 		if (
 			own.some(
 				(anchor, index) =>
@@ -319,7 +363,7 @@ export function restoreHistoryWork(
 					),
 			)
 		)
-			return restored
+			return withTextParts(restored)
 		if (
 			own.some((anchor, index) => {
 				const previous = own[index - 1]
@@ -335,7 +379,7 @@ export function restoreHistoryWork(
 				)
 			})
 		)
-			return restored
+			return withTextParts(restored)
 	}
 	let nextTurn = 0
 	let currentTurn = 0
@@ -359,28 +403,25 @@ export function restoreHistoryWork(
 		return shown === undefined ? undefined : { kind: 'message', index: shown, turn: currentTurn }
 	})
 	const toolEntries = new Map<number, TimelineEntry[]>()
+	const orders = new Map<string, number>()
 	const tools: ThreadState['tools'] = {}
 	let viewBytes = 0
-	for (const tool of work.tools
-		.filter((tool) => record(tool) && count(tool.order))
-		.sort((a, b) => a.order - b.order)) {
-		if (
-			!record(tool) ||
-			!id(tool.turnId) ||
-			!id(tool.toolUseId) ||
-			!id(tool.name) ||
-			!tool.name.trim() ||
-			bytes(tool.name) > 512 ||
-			!count(tool.order) ||
-			!['completed', 'failed', 'cancelled', 'interrupted', 'skipped'].includes(tool.status) ||
-			(tool.hosted !== undefined && tool.hosted !== true)
-		)
-			continue
-		const turn = numbered.get(tool.turnId)
-		const savedTurn = turns.get(tool.turnId)
-		if (turn === undefined || !savedTurn || tool.order <= savedTurn.order) continue
-		const key = `${turn}:${tool.toolUseId}`
-		if (tools[key]) return restored
+	// Counted apart, so the arguments of a call never cost another row its result.
+	let inputBytes = 0
+	const asked: NonNullable<ThreadState['asked']> = {}
+	/** Whether a saved call has the shape of one. */
+	const readable = (tool: HistoryTool) =>
+		record(tool) &&
+		id(tool.turnId) &&
+		id(tool.toolUseId) &&
+		id(tool.name) &&
+		Boolean(tool.name.trim()) &&
+		bytes(tool.name) <= 512 &&
+		count(tool.order) &&
+		['completed', 'failed', 'cancelled', 'interrupted', 'skipped'].includes(tool.status) &&
+		(tool.hosted === undefined || tool.hosted === true)
+	/** One saved call as the row a live one would have been, kept under `key`. */
+	const keep = (tool: HistoryTool, key: string) => {
 		let view =
 			tool.status === 'skipped' || tool.status === 'interrupted'
 				? undefined
@@ -396,6 +437,12 @@ export function restoreHistoryWork(
 			else viewBytes += size
 		}
 		const unsaved = !view
+		let input = connectorInput(tool.name, tool.input)
+		if (input) {
+			const size = bytes(JSON.stringify(input))
+			if (size > 64 * 1024 || inputBytes + size > 128 * 1024) input = undefined
+			else inputBytes += size
+		}
 		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
 		if (!view)
 			view = {
@@ -408,10 +455,14 @@ export function restoreHistoryWork(
 				presentation: 'activity',
 				...(tool.status === 'cancelled' ? { outcome: 'cancelled' } : {}),
 			}
+		const questions = publicAsked(tool.asked)
+		if (questions) asked[key] = questions
+		// A question's or a plan's row is named from its tool and its fields, not from a saved label.
+		const named = tool.name === QUESTION_TOOL || tool.name === 'exit_plan_mode'
 		tools[key] = {
 			kind: 'tool_call',
 			toolCallId: tool.toolUseId,
-			title: view.kind === 'generic' && !view.label.trim() ? 'Saved action' : tool.name,
+			title: !named && view.kind === 'generic' && !view.label.trim() ? 'Saved action' : tool.name,
 			...(tool.status === 'skipped' ? { historicalStatus: 'skipped' as const } : {}),
 			status:
 				tool.status === 'interrupted'
@@ -421,6 +472,7 @@ export function restoreHistoryWork(
 						: 'completed',
 			view,
 			...(facts ? { facts } : {}),
+			...(input ? { input } : {}),
 			...(Array.isArray(tool.attachments) && tool.attachments.length
 				? { attachments: tool.attachments.slice(0, 4) }
 				: {}),
@@ -430,6 +482,19 @@ export function restoreHistoryWork(
 			...(journalTime(tool.startedAt) ? { startedTime: journalTime(tool.startedAt) } : {}),
 			...(journalTime(tool.endedAt) ? { endedTime: journalTime(tool.endedAt) } : {}),
 		}
+	}
+	const decisions =
+		Array.isArray(work.decisions) && work.decisions.length <= 50 ? work.decisions : []
+	for (const tool of [...decisions, ...work.tools]
+		.filter((tool) => record(tool) && count(tool.order))
+		.sort((a, b) => a.order - b.order)) {
+		if (!readable(tool)) continue
+		const turn = numbered.get(tool.turnId)
+		const savedTurn = turns.get(tool.turnId)
+		if (turn === undefined || !savedTurn || tool.order <= savedTurn.order) continue
+		const key = `${turn}:${tool.toolUseId}`
+		if (tools[key]) return withTextParts(restored)
+		keep(tool, key)
 		const own = [...anchors.values()]
 			.filter((anchor) => anchor.turnId === tool.turnId)
 			.sort((a, b) => a.index - b.index)
@@ -437,6 +502,7 @@ export function restoreHistoryWork(
 		const position = later?.index ?? Math.max(...own.map((anchor) => anchor.index)) + 1
 		const entries = toolEntries.get(position) ?? []
 		entries.push({ kind: 'tool', id: key, turn })
+		orders.set(key, tool.order)
 		toolEntries.set(position, entries)
 	}
 	// A turn that thought keeps its work line after a relaunch: a thought with no text stands where
@@ -456,12 +522,52 @@ export function restoreHistoryWork(
 		entries.unshift({ kind: 'reasoning', id: key, turn })
 		toolEntries.set(first.index + 1, entries)
 	}
+	for (const saved of readShortenings(work.shortenings, messages.length)) {
+		const entries = toolEntries.get(saved.index) ?? []
+		const after = entries.findIndex(
+			(entry) => entry.kind === 'tool' && (orders.get(entry.id) ?? 0) > saved.order,
+		)
+		// What the person decided before this, where the turn it was asked in is no longer shown. It
+		// stands above the line as a turn of its own, numbered below every turn a message can open.
+		// Where the line falls inside a turn that is still shown, it and what it kept stay in that
+		// turn: a turn of their own there would be drawn below the whole of it.
+		const around = timeline[saved.index - 1]?.turn
+		const inside = around !== undefined && around === timeline[saved.index]?.turn
+		const turn = -(saved.order + 1)
+		const kept: TimelineEntry[] = (
+			Array.isArray(saved.decisions) ? saved.decisions.slice(0, 50) : []
+		).flatMap((tool): TimelineEntry[] => {
+			if (!readable(tool) || (tool.name !== QUESTION_TOOL && tool.name !== 'exit_plan_mode'))
+				return []
+			// A provider may reuse a call id in another turn: the turn it was made in is part of
+			// the receipt's name.
+			const key = `${turn}:${tool.turnId}:${tool.toolUseId}`
+			if (tools[key]) return []
+			keep(tool, key)
+			return [{ kind: 'tool', id: key, turn: inside ? around : turn }]
+		})
+		entries.splice(after < 0 ? entries.length : after, 0, ...kept, {
+			kind: 'shortened',
+			id: `saved:${saved.order}`,
+			turn: 0,
+			tokensBefore: saved.tokensBefore,
+			tokensAfter: saved.tokensAfter,
+		})
+		toolEntries.set(saved.index, entries)
+	}
 	const ordered: TimelineEntry[] = []
 	for (let index = 0; index <= timeline.length; index++) {
 		ordered.push(...(toolEntries.get(index) ?? []))
 		const entry = timeline[index]
 		if (entry) ordered.push(entry)
 	}
+	// A shortening belongs to the turn it follows, or to the first one when nothing is before it.
+	for (const [index, entry] of ordered.entries())
+		if (entry.kind === 'shortened')
+			entry.turn =
+				ordered[index - 1]?.turn ??
+				ordered.find((other) => other.kind !== 'shortened')?.turn ??
+				currentTurn
 	const turnStates: Record<number, TurnState> = {}
 	for (const [turnId, turn] of numbered) {
 		const saved = turns.get(turnId)
@@ -480,16 +586,27 @@ export function restoreHistoryWork(
 							: saved.reason && reasons.has(saved.reason)
 								? saved.reason
 								: undefined
+		let refusal: TurnRefusal | undefined
+		for (const value of Array.isArray(saved.refusals) ? saved.refusals : []) {
+			const step = readRefusalStep(value)
+			if (step) refusal = foldRefusal(refusal, step)
+		}
 		const outcome = readOutcomeSummary(saved.outcome)
 		const error =
 			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
 				? saved.error.slice(0, 4000).trim()
 				: undefined
+		const failure =
+			saved.status === 'failed' || saved.status === 'paused'
+				? readTurnFailure(saved.failure)
+				: undefined
 		turnStates[turn] = {
 			turnId,
 			...(reason ? { stopReason: reason, reason } : {}),
 			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
+			...(failure ? { failure } : {}),
 			...(outcome ? { outcome } : {}),
+			...(refusal ? { refusal } : {}),
 			...(wakeTurns.has(turnId) ? { wake: true as const } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),
@@ -497,20 +614,21 @@ export function restoreHistoryWork(
 		}
 	}
 	const last = turnStates[currentTurn]
-	return {
+	return withTextParts({
 		...restored,
 		timeline: ordered,
 		turn: currentTurn,
 		turns: turnStates,
 		reasoning,
 		tools,
+		...(Object.keys(asked).length ? { asked } : {}),
 		permissions: [],
 		stopReason: last?.stopReason,
 		reason: last?.reason,
 		error: last?.reason === 'abandoned' ? undefined : last?.error,
 		partial: restored.partial,
 		historyWorkPartial: work.partial,
-	}
+	})
 }
 
 /**

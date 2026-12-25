@@ -132,7 +132,7 @@ export function resolutionsFor(
 
 export function queuedWarning(queued: number): string | undefined {
 	if (queued <= 0) return undefined
-	return `${queued} waiting ${queued === 1 ? 'message was' : 'messages were'} written for the files as they are now. ${queued === 1 ? 'It runs' : 'They run'} after the undo.`
+	return `${queued} waiting ${queued === 1 ? 'message was' : 'messages were'} written for the files as they are now. Check ${queued === 1 ? 'it' : 'them'} before you run ${queued === 1 ? 'it' : 'them'}.`
 }
 
 export const SHELL_WARNING = 'Undo could not track all changes made by commands or delegated work.'

@@ -9,6 +9,7 @@ import { explainFailure } from '../plain-failure.js'
  * `/resume` of its conversation in its folder.
  */
 
+import { homedir } from 'node:os'
 import { isAbsolute, relative, resolve } from 'node:path'
 import {
 	type ScheduleJobPreview,
@@ -19,6 +20,7 @@ import {
 } from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
+import { stopOf } from '../../schedule/blocked.js'
 import {
 	JobRequestError,
 	buildJob,
@@ -26,8 +28,29 @@ import {
 	previewLines,
 	runsPerDay,
 } from '../../schedule/build.js'
-import { changesBlock, changesSinceConfirmed } from '../../schedule/changes.js'
-import { displayState } from '../../schedule/commands/list.js'
+import { changesBlock, changesSinceConfirmed, permissionsChanged } from '../../schedule/changes.js'
+import {
+	ADD_FLAGS,
+	EDIT_BOOLEANS,
+	buildEdit,
+	confirmationSections,
+	editChanges,
+	saveEdit,
+} from '../../schedule/commands/add.js'
+import {
+	type ParsedArgs,
+	ScheduleUsageError,
+	parseArgs,
+	parseCount,
+} from '../../schedule/commands/args.js'
+import {
+	blockedWords,
+	displayState,
+	historyText,
+	showText,
+	waitEndWords,
+} from '../../schedule/commands/list.js'
+import { dropPendingEdit, keepPendingEdit, stagedArgv } from '../../schedule/commands/pending.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
 import { gateLines, gateRefusal } from '../../schedule/gate.js'
@@ -61,13 +84,25 @@ import {
 	listJobs,
 	updateJob,
 } from '../../schedule/store/jobs.js'
-import { nextFireOf, readState, restartFailureStreak } from '../../schedule/store/state.js'
+import { readPendingEdit } from '../../schedule/store/pending-edit.js'
+import {
+	TIME_OVER_NOTE,
+	nextFireOf,
+	readState,
+	restartFailureStreak,
+} from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob, SourceConversationDelivery } from '../../schedule/types.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
+import { movedWatchPin } from '../../schedule/watch/connector.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn } from '../agent.js'
 import { type SessionLoopScheduler, describeLoops } from './loop-host.js'
+import { openRunWords, serviceHomeNote } from './open-run.js'
+import { splitWords } from './split-words.js'
+
+/** The scheduler's own steps, loaded when one is taken: no first screen needs them. */
+const lifecycle = () => import('../../schedule/commands/lifecycle.js')
 
 export interface ScheduleCommandContext {
 	readonly home: string
@@ -84,10 +119,36 @@ export interface ScheduleCommandContext {
 	) => Promise<ScheduleReviewAnswer>
 }
 
-const LOOKUP_VERBS = new Set(['confirm', 'pause', 'resume', 'run', 'remove', 'show', 'history'])
+const LOOKUP_VERBS = new Set([
+	'confirm',
+	'pause',
+	'resume',
+	'run',
+	'remove',
+	'show',
+	'history',
+	'edit',
+	'pending',
+	'disallow',
+])
+/** Verbs whose words may be quoted: `--when "every 2h"`. */
+const QUOTED_VERBS = new Set(['show', 'history', 'edit', 'pending'])
+
+/** The edit flags most often wanted; `namzu schedule help` lists them all. */
+const EDIT_USAGE = [
+	'/schedule edit <job> --when "every 2h" | --prompt "new instructions" | --prompt-file <file>',
+	'    --expires "in 7d"|never · --permissions read-only|edit-in-folder · --model <provider>/<model>',
+	'    --pending holds the change until the run in progress ends',
+]
 
 const USAGE = [
-	'/schedule                          jobs, and what needs you',
+	'/schedule                          the task screen: move through your jobs and act on them',
+	'/schedule list                     jobs, and what needs you, as text',
+	'/schedule show <job>               what it does, when, under which permissions',
+	'/schedule history <job> [--limit 20]   its runs, with the command that opens each',
+	...EDIT_USAGE,
+	'/schedule pending show|apply|drop <job>   a change held while a run was in progress',
+	'/schedule disallow <job> [<number>]  what approvals allowed for later runs; a number takes one back',
 	'/schedule confirm <job>            confirm a job created without a terminal, or held after an edit',
 	'/schedule pause|resume <job>',
 	'/schedule run <job>                run it now through the scheduler',
@@ -97,7 +158,7 @@ const USAGE = [
 	'A run waiting for approval: /resume its conversation (Scheduled: <job> · <time>) in its folder.',
 ].join('\n')
 
-async function schedulerLine(home: string): Promise<string> {
+export async function schedulerLine(home: string): Promise<string> {
 	const paths = schedulePaths(home)
 	const endpoint = readEndpoint(paths.endpoint)
 	if (endpoint && (await callEndpoint(endpoint, 'status', {}, 500))) return 'Scheduler: running.'
@@ -126,11 +187,11 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 	for (const job of jobs) {
 		const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
 		const state = readState(paths, job.id)
+		const stop = stopOf(job, state)
+		const ends = waitEndWords(job, state, tz)
 		const mark =
 			state.activeRun?.status === 'awaiting-approval'
-				? state.activeRun.handoff
-					? `  [${parkedRunWords(state.activeRun)}]`
-					: '  [waiting for your approval]'
+				? `  [${state.activeRun.handoff ? parkedRunWords(state.activeRun) : 'waiting for your approval'}${ends ? `, ${ends}` : ''}]`
 				: state.activeRun?.status === 'running'
 					? '  [running]'
 					: ''
@@ -146,8 +207,9 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 						? '  [gate]'
 						: ''
 		lines.push(
-			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · next ${when(nextFireOf(job, state), tz)}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
+			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : job.schedule.kind === 'manual' ? `run it with /schedule run ${job.name}` : `next ${when(stop?.kind === 'settings' ? undefined : nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
 		)
+		if (stop) lines.push(`    Blocked: ${blockedWords(job, stop, `/schedule confirm ${job.name}`)}`)
 		for (const waiting of pendingLines(paths, job.id, job.name)) lines.push(`    ${waiting}`)
 		if (job.delivery?.kind === 'source-conversation')
 			lines.push(`    Results return to source conversation ${job.delivery.sessionId}`)
@@ -199,6 +261,72 @@ export async function listScheduleJobs(ctx: ScheduleCommandContext): Promise<str
 		)
 	}
 	return visibleScheduleMessage(sections.join('\n\n'))
+}
+
+/** The fixed facts the review overlay shows above the whole proposal. */
+function previewOf(
+	ctx: ScheduleCommandContext,
+	job: ScheduleJob,
+	policy: ReturnType<typeof compileJobPolicy>,
+	now: Date,
+): ScheduleJobPreview {
+	const runKind = job.runKind ?? 'agent'
+	const roots = [ctx.cwd, ...(ctx.extraRoots ?? [])]
+	const outside =
+		job.workspace !== 'none' &&
+		!roots.some((root) => {
+			const rel = relative(root, job.folder.canonical)
+			return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+		})
+	const hasScript = runKind !== 'agent'
+	const networkCapable =
+		policy.network ||
+		(job.permissions.execution === 'host' && (hasScript || allowsCommands(job.permissions)))
+	const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
+	return {
+		name: job.name,
+		folder: job.folder.canonical,
+		...(job.workspace === 'none' ? { workspace: 'none' as const } : {}),
+		...(job.delivery ? { delivery: job.delivery } : {}),
+		outsideSessionRoots: outside,
+		prompt: job.prompt,
+		...(hasScript ? { runKind } : {}),
+		...(job.script ? { script: job.script } : {}),
+		...(job.gate ? { gate: job.gate } : {}),
+		schedule: describeSchedule(job.schedule, { tz }),
+		...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
+		nextFireTimes: upcomingFireTimes(job.schedule, now, 3).map((fire) => fire.toISOString()),
+		rules: policy.lines,
+		unmatched: job.permissions.unmatched,
+		execution: job.permissions.execution,
+		networkAccess: networkCapable,
+		networkGrantAccess: policy.network,
+		budget:
+			hasScript && runKind === 'script' && job.script
+				? { maxIterations: 0, tokenBudget: 0, timeoutMs: job.script.timeoutMs }
+				: job.budget,
+		notifyOnFinish: job.notify.finished,
+		...(runKind === 'script' ||
+		job.schedule.kind === 'at' ||
+		job.schedule.kind === 'manual' ||
+		job.budget.tokenBudget === 0
+			? {}
+			: { dailyTokenCeiling: runsPerDay(job.schedule, now) * job.budget.tokenBudget }),
+		...(runKind === 'script' || !job.model
+			? {}
+			: { model: `${job.model.provider}${job.model.model ? `/${job.model.model}` : ''}` }),
+		warnings: [
+			...(outside
+				? ['The folder is outside this conversation’s working directory and added directories.']
+				: []),
+			...(networkCapable ? ['This run can reach the network.'] : []),
+			...(job.permissions.browser && runKind !== 'script'
+				? [
+						`This run drives the browser signed in as you (profile ${job.permissions.browser.profile}) on ${Object.keys(job.permissions.browser.sites).join(', ')}.`,
+					]
+				: []),
+		],
+	}
 }
 
 async function confirmInTui(
@@ -289,59 +417,7 @@ async function confirmInTui(
 		].join('\n'),
 	)
 	if (ctx.review) {
-		const roots = [ctx.cwd, ...(ctx.extraRoots ?? [])]
-		const outside =
-			job.workspace !== 'none' &&
-			!roots.some((root) => {
-				const rel = relative(root, job.folder.canonical)
-				return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-			})
-		const hasScript = runKind !== 'agent'
-		const networkCapable =
-			policy.network ||
-			(job.permissions.execution === 'host' && (hasScript || allowsCommands(job.permissions)))
-		const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
-		const preview: ScheduleJobPreview = {
-			name: job.name,
-			folder: job.folder.canonical,
-			...(job.workspace === 'none' ? { workspace: 'none' as const } : {}),
-			...(job.delivery ? { delivery: job.delivery } : {}),
-			outsideSessionRoots: outside,
-			prompt: job.prompt,
-			...(hasScript ? { runKind } : {}),
-			...(job.script ? { script: job.script } : {}),
-			...(job.gate ? { gate: job.gate } : {}),
-			schedule: describeSchedule(job.schedule, { tz }),
-			...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
-			nextFireTimes: upcomingFireTimes(job.schedule, now, 3).map((fire) => fire.toISOString()),
-			rules: policy.lines,
-			unmatched: job.permissions.unmatched,
-			execution: job.permissions.execution,
-			networkAccess: networkCapable,
-			networkGrantAccess: policy.network,
-			budget:
-				hasScript && runKind === 'script' && job.script
-					? { maxIterations: 0, tokenBudget: 0, timeoutMs: job.script.timeoutMs }
-					: job.budget,
-			notifyOnFinish: job.notify.finished,
-			...(runKind === 'script' || job.schedule.kind === 'at' || job.budget.tokenBudget === 0
-				? {}
-				: { dailyTokenCeiling: runsPerDay(job.schedule, now) * job.budget.tokenBudget }),
-			...(runKind === 'script' || !job.model
-				? {}
-				: { model: `${job.model.provider}${job.model.model ? `/${job.model.model}` : ''}` }),
-			warnings: [
-				...(outside
-					? ['The folder is outside this conversation’s working directory and added directories.']
-					: []),
-				...(networkCapable ? ['This run can reach the network.'] : []),
-				...(job.permissions.browser && runKind !== 'script'
-					? [
-							`This run drives the browser signed in as you (profile ${job.permissions.browser.profile}) on ${Object.keys(job.permissions.browser.sites).join(', ')}.`,
-						]
-					: []),
-			],
-		}
+		const preview = previewOf(ctx, job, policy, now)
 		const reviewed = await ctx.review({
 			action: verb === 'Create' ? 'create' : 'confirm',
 			proposedByModel: false,
@@ -375,6 +451,240 @@ async function confirmInTui(
 	return id === 'create' || id === 'create-paused' ? id : 'cancel'
 }
 
+/** The flags of a typed edit, paths made absolute against the conversation's folder. */
+function editFlags(ctx: ScheduleCommandContext, args: ParsedArgs): string[] {
+	if (args.unknown.length > 0)
+		throw new JobRequestError(`unknown option: ${args.unknown.join(', ')}`)
+	const extra = args.positionals[1]
+	if (extra !== undefined)
+		throw new JobRequestError(
+			`unexpected argument ${extra}; put a value with spaces in quotes, e.g. --when "every 2h"`,
+		)
+	for (const name of ['yes', 'allow-unattended-host']) {
+		if (args.flags.has(name))
+			throw new JobRequestError(
+				`--${name} is for a terminal: namzu schedule edit ${args.positionals[0] ?? '<job>'} …`,
+			)
+	}
+	// No shell stands between the composer and these words: `~` is expanded here.
+	const flags = new Map(
+		[...args.flags].map(([name, values]) => [
+			name,
+			PATH_WORDS.has(name)
+				? values.map((value) => value.replace(/^~(?=$|[\\/])/, homedir()))
+				: values,
+		]),
+	)
+	return stagedArgv({ ...args, flags }, EDIT_BOOLEANS, ctx.cwd)
+}
+
+/** Edit flags whose value may name a file or a folder. */
+const PATH_WORDS = new Set([
+	'prompt-file',
+	'script-file',
+	'gate-file',
+	'folder',
+	'add-dir',
+	'permissions',
+])
+
+const EDIT_SPEC = [...ADD_FLAGS, 'pending!', 'expect-revision']
+
+/**
+ * Review an edit on the same overlay a new task is reviewed on, and save it. `stay` is what the
+ * person is told when they cancel.
+ */
+async function reviewAndSave(
+	ctx: ScheduleCommandContext,
+	job: ScheduleJob,
+	paths: SchedulePaths,
+	argv: readonly string[],
+	service: string | undefined,
+	stay: string,
+): Promise<boolean> {
+	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
+	const now = new Date()
+	const args = parseArgs(argv, EDIT_SPEC)
+	const built = await buildEdit(paths, ctx.config, job, args, now)
+	const changes = editChanges(paths, job, built.candidate, now)
+	const shown = confirmationSections(paths, built.candidate, changes)
+	const policy = compileJobPolicy(built.candidate.permissions, {
+		layers: readPermissionLayers({
+			cwd: built.candidate.folder.canonical,
+			env: { ...process.env, NAMZU_HOME: paths.home },
+			...(built.candidate.workspace === 'none' ? { includeProject: false } : {}),
+		}),
+		namzuHome: paths.home,
+		folder: built.candidate.folder,
+	})
+	// Confirming an unconfirmed task switches it on; the person picks that or not, as for a new one.
+	const unconfirmed = job.state === 'pending-confirmation'
+	const fullText = [
+		...(job.state === 'paused' ? ['This task is switched off and stays off.'] : []),
+		...(readState(paths, job.id).activeRun
+			? [
+					'A run is in progress; this applies from the next run. To hold the change until it ends, cancel and add --pending.',
+				]
+			: []),
+		...shown.sections,
+		...(shown.warning ? [shown.warning] : []),
+	].join('\n\n')
+	let answer: ScheduleReviewAnswer = 'cancel'
+	if (ctx.review) {
+		answer = await ctx.review({
+			action: unconfirmed ? 'confirm' : 'update',
+			proposedByModel: false,
+			preview: previewOf(ctx, built.candidate, policy, now),
+			fullText,
+			permissionsChange: permissionsChanged(job, built.candidate),
+			changes,
+			...(service ? { service } : {}),
+		})
+	} else {
+		ctx.say(fullText)
+		const asked = await ctx.ask({
+			questionId: `schedule-edit:${job.id}`,
+			question: visibleScheduleMessage(
+				`Save this change to the scheduled job "${job.name}"? (details above)`,
+			),
+			header: 'Scheduled job',
+			options: [
+				{ id: 'cancel', label: 'Cancel', description: 'Change nothing' },
+				{ id: 'save', label: 'Save', description: 'It runs as shown above' },
+			],
+			multiSelect: false,
+			allowFreeText: false,
+		})
+		if (asked.kind === 'answer' && asked.selectedOptionIds[0] === 'save')
+			answer = unconfirmed ? 'create' : 'save'
+	}
+	const accepted = unconfirmed
+		? answer === 'create' || answer === 'create-paused'
+		: answer === 'save'
+	if (!accepted) {
+		say(stay)
+		return false
+	}
+	const next = saveEdit(
+		paths,
+		job,
+		built,
+		changes,
+		'tui',
+		now,
+		unconfirmed ? { paused: answer === 'create-paused' } : {},
+	)
+	say(`Saved ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`)
+	return true
+}
+
+/** `/schedule edit`: the flags `namzu schedule edit` takes, reviewed here before anything is saved. */
+async function editInTui(
+	ctx: ScheduleCommandContext,
+	job: ScheduleJob,
+	paths: SchedulePaths,
+	args: ParsedArgs,
+	service: string | undefined,
+): Promise<void> {
+	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
+	const argv = editFlags(ctx, args)
+	if (argv.length === 0) {
+		say(['Say what to change:', ...EDIT_USAGE].join('\n'))
+		return
+	}
+	if (args.flags.has('pending')) {
+		const now = new Date()
+		// Built once now, so an edit that cannot apply is refused while the person is here.
+		await buildEdit(paths, ctx.config, job, parseArgs([...argv, '--pending'], EDIT_SPEC), now)
+		keepPendingEdit(paths, job, argv, now, 'tui')
+		say(
+			`Held the change to ${job.name} until its run ends. Then confirm it with /schedule pending apply ${job.name}.`,
+		)
+		return
+	}
+	await reviewAndSave(ctx, job, paths, argv, service, `Not changed: ${job.name} stays as it was.`)
+}
+
+/**
+ * The same edit from flags already split into words, for the task screen: a typed value keeps its
+ * spaces and lines.
+ */
+export async function editScheduledJob(
+	ctx: ScheduleCommandContext,
+	at: { readonly id: string; readonly paths: SchedulePaths; readonly service?: string },
+	flags: readonly string[],
+): Promise<void> {
+	try {
+		const job = findJob(at.paths, at.id)
+		await editInTui(ctx, job, at.paths, parseArgs([job.id, ...flags], EDIT_SPEC), at.service)
+	} catch (error) {
+		ctx.say(visibleScheduleMessage(refusal(error)))
+	}
+}
+
+function refusal(error: unknown): string {
+	return error instanceof JobRequestError || error instanceof ScheduleUsageError
+		? error.message
+		: explainFailure(error, 'That schedule command did not work.')
+}
+
+/** `/schedule pending`: look at a held change, confirm it, or throw it away. */
+async function pendingInTui(
+	ctx: ScheduleCommandContext,
+	verb: string,
+	job: ScheduleJob,
+	paths: SchedulePaths,
+	service: string | undefined,
+): Promise<void> {
+	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
+	const staged = readPendingEdit(paths, job.id)
+	if (!staged) {
+		say(`${job.name} has no held change.`)
+		return
+	}
+	if (verb === 'drop') {
+		dropPendingEdit(paths, job, 'dropped by the person', 'edit-staged-dropped', 'tui')
+		say(`Dropped the held change to ${job.name}.`)
+		return
+	}
+	const stale = staged.baseRevision !== job.revision
+	if (verb === 'show') {
+		say(
+			[
+				`Held change to ${job.name}, typed ${staged.at}${stale ? ' (the job was edited since, so it no longer applies)' : ''}:`,
+				`  /schedule edit ${job.name} ${staged.argv.join(' ')}`,
+			].join('\n'),
+		)
+		return
+	}
+	if (readState(paths, job.id).activeRun) {
+		say(`${job.name} still has a run in progress; apply the held change when it ends.`)
+		return
+	}
+	if (stale) {
+		const why = `the job was edited since (revision ${staged.baseRevision} to ${job.revision}), so the staged edit no longer applies`
+		dropPendingEdit(paths, job, why, 'edit-staged-dropped', 'tui')
+		say(`The held change to ${job.name} was dropped: the job was edited since. Type it again.`)
+		return
+	}
+	const still = `The change is still held; /schedule pending drop ${job.name} throws it away.`
+	let saved: boolean
+	try {
+		saved = await reviewAndSave(ctx, job, paths, staged.argv, service, `Not changed. ${still}`)
+	} catch (error) {
+		say(`${refusal(error)}\n${still}`)
+		return
+	}
+	if (saved)
+		dropPendingEdit(
+			paths,
+			job,
+			'confirmed and applied after the run ended',
+			'edit-staged-applied',
+			'tui',
+		)
+}
+
 /** Split `add` arguments: name, a quoted when, a preset, and the prompt. */
 export function parseAddArgs(
 	args: readonly string[],
@@ -393,10 +703,23 @@ export function parseAddArgs(
 export async function runScheduleCommand(
 	args: readonly string[],
 	ctx: ScheduleCommandContext,
+	/** What followed `/schedule` as written, when `args` no longer says that. */
+	text?: string,
 ): Promise<void> {
 	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
 	const paths = schedulePaths(ctx.home)
-	const [verb, ...restAll] = args
+	const [verb, ...typed] = args
+	const written =
+		verb !== undefined && text !== undefined ? text.slice(verb.length).trimStart() : undefined
+	let restAll: string[] = typed
+	if (verb !== undefined && QUOTED_VERBS.has(verb)) {
+		try {
+			restAll = splitWords(written ?? typed.join(' '))
+		} catch (error) {
+			say(error instanceof Error ? error.message : String(error))
+			return
+		}
+	}
 	// `--service <name>` / `--home <this home>` after the verb name where an
 	// existing job is looked up. `add` keeps every word: they are the prompt.
 	let service: string | null | undefined
@@ -446,11 +769,59 @@ export async function runScheduleCommand(
 			case 'help':
 				say(USAGE)
 				return
+			case 'show':
+			case 'history': {
+				const parsed = parseArgs(rest, verb === 'history' ? ['limit'] : [])
+				const [ref, extra] = parsed.positionals
+				if (!ref || extra !== undefined || parsed.unknown.length > 0) {
+					say(`Usage: /schedule ${verb} <job>${verb === 'history' ? ' [--limit 20]' : ''}`)
+					return
+				}
+				const limit = parseCount('--limit', parsed.flags.get('limit')?.at(-1)) ?? 20
+				const where = locate(ref)
+				if (!where) return
+				const { job } = where
+				const open = openRunWords(job, readState(where.at.paths, job.id))
+				const text =
+					verb === 'show'
+						? showText(where.at.paths, job, open)
+						: historyText(where.at.paths, job, limit, open)
+				const note = serviceHomeNote(where.at)
+				// Already made safe to print; a second pass would double its backslashes.
+				ctx.say(note && / resume /.test(text) ? `${text}\n${note}` : text)
+				return
+			}
+			case 'edit': {
+				const parsed = parseArgs(rest, EDIT_SPEC)
+				const ref = parsed.positionals[0]
+				if (!ref) {
+					say(['Usage:', ...EDIT_USAGE].join('\n'))
+					return
+				}
+				const where = locate(ref)
+				if (!where) return
+				await editInTui(ctx, where.job, where.at.paths, parsed, where.at.service)
+				return
+			}
+			case 'pending': {
+				const [sub, ref, extra] = rest
+				if (!ref || extra !== undefined || !['show', 'apply', 'drop'].includes(sub ?? '')) {
+					say('Usage: /schedule pending show|apply|drop <job>')
+					return
+				}
+				const where = locate(ref)
+				if (!where) return
+				await pendingInTui(ctx, sub as string, where.job, where.at.paths, where.at.service)
+				return
+			}
 			case 'confirm': {
 				const where = locate(rest[0] ?? '')
 				if (!where) return
-				const { job } = where
 				const paths = where.at.paths
+				// A watched server whose definition changed is shown, and pinned, as it is now:
+				// confirming with the old pin would leave the watch on hold.
+				const watch = movedWatchPin(where.job)
+				const job = watch ? { ...where.job, watch } : where.job
 				const answer = await confirmInTui(ctx, job, 'Confirm', paths, where.at.service)
 				if (answer === 'cancel') {
 					say(`Not confirmed; ${job.name} stays ${job.state}.`)
@@ -458,7 +829,10 @@ export async function runScheduleCommand(
 				}
 				const now = new Date()
 				const next = updateJob(paths, job.id, job.revision, (j) =>
-					confirmJob(j, 'tui', now, { paused: answer === 'create-paused', paths }),
+					confirmJob(watch ? { ...j, watch } : j, 'tui', now, {
+						paused: answer === 'create-paused',
+						paths,
+					}),
 				)
 				restartFailureStreak(paths, job.id)
 				appendHistory(paths, job.id, {
@@ -468,7 +842,9 @@ export async function runScheduleCommand(
 					action: 'confirmed',
 					by: 'tui',
 				})
-				say(`Confirmed ${next.name} (${next.state}).`)
+				say(
+					`Confirmed ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
+				)
 				return
 			}
 			case 'pause':
@@ -477,25 +853,23 @@ export async function runScheduleCommand(
 				if (!where) return
 				const { job } = where
 				const paths = where.at.paths
-				if (verb === 'resume' && !confirmationHolds(job)) {
+				if (verb === 'resume' && job.state === 'paused' && !confirmationHolds(job)) {
 					say(`${job.name} changed since it was confirmed: /schedule confirm ${job.name}`)
 					return
 				}
-				const now = new Date()
-				updateJob(paths, job.id, job.revision, (j) =>
-					verb === 'pause'
-						? { ...j, state: 'paused', pausedAt: now.toISOString(), pausedBy: 'operator' }
-						: { ...j, state: 'active', pausedAt: undefined, pausedBy: undefined },
-				)
-				if (verb === 'resume') restartFailureStreak(paths, job.id)
-				appendHistory(paths, job.id, {
-					v: 1,
-					kind: 'job',
-					at: now.toISOString(),
-					action: verb === 'pause' ? 'paused' : 'resumed',
-					by: 'operator',
-				})
-				say(`${job.name} ${verb === 'pause' ? 'paused' : 'resumed'}.`)
+				const answer = (await lifecycle()).pauseJob(paths, job, verb === 'resume')
+				say(answer.message)
+				return
+			}
+			case 'disallow': {
+				const [ref, number, extra] = rest
+				if (!ref || extra !== undefined) {
+					say('Usage: /schedule disallow <job> [<number>]')
+					return
+				}
+				const where = locate(ref)
+				if (!where) return
+				say((await lifecycle()).disallow(where.at.paths, where.job.id, number, 'tui').message)
 				return
 			}
 			case 'run': {
@@ -503,18 +877,15 @@ export async function runScheduleCommand(
 				if (!where) return
 				const { job } = where
 				const paths = where.at.paths
-				const endpoint = readEndpoint(paths.endpoint)
-				const answer = endpoint
-					? await callEndpoint(endpoint, 'run-now', { jobId: job.id })
-					: undefined
+				const asked = await (await lifecycle()).askRunNow(paths, job.id)
 				say(
-					answer
-						? answer.ok
+					asked.kind === 'answered'
+						? asked.ok
 							? `${job.name} queued; /schedule shows it running.`
-							: typeof answer.message === 'string' && answer.message.length > 0
-								? answer.message
-								: 'The scheduler did not accept that. Run namzu schedule service status for details.'
-						: `The scheduler is not running; run it here with: namzu schedule run ${job.name}`,
+							: asked.message
+						: asked.kind === 'unknown'
+							? (await lifecycle()).runNowUnknown(job.name)
+							: `The scheduler is not running; run it here with: namzu schedule run ${job.name}`,
 				)
 				return
 			}
@@ -558,7 +929,7 @@ export async function runScheduleCommand(
 				return
 			}
 			case 'add': {
-				const parsed = parseAddArgs(rest)
+				const parsed = parseAddArgs(written === undefined ? rest : [written])
 				if (!parsed || !isPresetName(parsed.preset)) {
 					say(
 						`Usage: /schedule add <name> "<when>" <read-only|edit-in-folder> <prompt…>\nFor anything else: namzu schedule add --help`,
@@ -599,18 +970,16 @@ export async function runScheduleCommand(
 					action: 'created',
 					by: 'tui',
 				})
-				say(`Created ${created.name} (${created.state}).`)
+				say(
+					`Created ${created.name} (${created.state}).${created.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
+				)
 				return
 			}
 			default:
 				say(USAGE)
 		}
 	} catch (error) {
-		say(
-			error instanceof JobRequestError
-				? error.message
-				: explainFailure(error, 'That schedule command did not work.'),
-		)
+		say(refusal(error))
 	}
 }
 

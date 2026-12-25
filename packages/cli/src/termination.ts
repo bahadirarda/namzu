@@ -21,7 +21,8 @@
  * 2. runs the command's own cleanup, bounded: stop the turn, close the
  *    session (tool servers, background jobs, the `session_end` hook) and, for
  *    the TUI, hand the terminal back;
- * 3. dies of the signal it was sent, so the parent sees the conventional
+ * 3. waits for a sign-in renewal that was sent to be saved (`renewal-state.ts`);
+ * 4. dies of the signal it was sent, so the parent sees the conventional
  *    status (a shell reports 143 for SIGTERM, 129 for SIGHUP, 130 for SIGINT).
  *
  * A second signal while that is under way exits at once. SIGKILL runs no code
@@ -34,6 +35,7 @@ import { releaseHeldSessionLeases } from '@namzu/sdk'
 
 import type { UpdatesConfig } from './config/schema.js'
 import { launchPendingApply } from './integrations/auto-update/deferred-apply.js'
+import { renewalsSaved } from './renewal-state.js'
 
 import {
 	TERMINATION_SIGNALS,
@@ -162,6 +164,8 @@ export function handleTerminationSignals(
 			})(),
 			options.cleanupMs ?? CLEANUP_MS,
 		)
+		// Outside the bound: a renewal has its own limit, and cutting it short signs the person out.
+		await renewalsSaved()
 		finish(signal)
 	}
 

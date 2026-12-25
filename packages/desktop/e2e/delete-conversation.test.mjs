@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_DELETE_SHOTS, "e2e-pictures/delete-conversation");
@@ -61,9 +61,13 @@ async function audit(w, tag) {
 	assert.deepEqual(found, [], tag);
 }
 
+/** A conversation's row under its project; Recents lists the same conversation again, on its own. */
+const IN_PROJECT = `[data-project-group] ${CONVERSATION_ITEM}`;
+const IN_RECENTS = ".sidebar-recents li[data-thread-item]";
+
 /** The sidebar may be folded away in a narrow window; open it when the row is not there to be seen. */
 async function showRow(page, id) {
-	const row = page.locator(`${CONVERSATION_ITEM}[data-session-id="${id}"] .sidebar-conversation-button`);
+	const row = page.locator(`${IN_PROJECT}[data-session-id="${id}"] .sidebar-conversation-button`);
 	if (!(await row.isVisible())) await page.getByRole("button", { name: "Toggle sidebar" }).click();
 	await expect(row).toBeVisible({ timeout: T });
 }
@@ -71,10 +75,10 @@ async function openSidebar(page) {
 	if (!(await page.locator("nav.conversations").first().isVisible())) await page.getByRole("button", { name: "Toggle sidebar" }).click();
 	await expect(page.locator("nav.conversations").first()).toBeVisible({ timeout: T });
 }
-const rowIn = (scope, title) => scope.locator(CONVERSATION_ITEM).filter({ hasText: title });
-const rowOf = (scope, id) => scope.locator(`${CONVERSATION_ITEM}[data-session-id="${id}"] .sidebar-conversation-button`);
+const rowIn = (scope, title) => scope.locator(IN_PROJECT).filter({ hasText: title });
+const rowOf = (scope, id) => scope.locator(`${IN_PROJECT}[data-session-id="${id}"] .sidebar-conversation-button`);
 const rowButton = (scope, title) => rowIn(scope, title).locator(".sidebar-conversation-button");
-const ids = (page) => page.locator(CONVERSATION_ITEM).evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-id")));
+const ids = (page) => page.locator(IN_PROJECT).evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-id")));
 /** Every journal file under the Namzu home, by name. */
 const journals = (w) => readdirSync(w.home, { recursive: true }).filter((name) => String(name).endsWith(".jsonl")).map((name) => String(name));
 const hasJournal = (w, id) => journals(w).some((name) => name.endsWith(`${id}.jsonl`));
@@ -85,18 +89,19 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const { page } = w;
 		await size(w, 1280);
 		for (const [i, name] of ["alpha chat", "beta chat"].entries()) {
 			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
 			await send(w, name);
-			await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(i + 1, { timeout: T });
+			await expect(page.locator(IN_PROJECT)).toHaveCount(i + 1, { timeout: T });
+			await expect(page.locator(IN_RECENTS)).toHaveCount(i + 1, { timeout: T });
 		}
-		await expect(page.getByText("Noted.").first()).toBeVisible({ timeout: T });
+		await expect(page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const before = await ids(page);
 		assert.equal(before.length, 2);
-		const alphaId = await page.locator(CONVERSATION_ITEM).evaluateAll((rows) => rows.find((row) => /alpha chat/.test(row.textContent ?? ""))?.getAttribute("data-session-id"));
+		const alphaId = await page.locator(IN_PROJECT).evaluateAll((rows) => rows.find((row) => /alpha chat/.test(row.textContent ?? ""))?.getAttribute("data-session-id"));
 		assert.ok(alphaId);
 
 		// A fork of alpha: a conversation of its own that must outlive alpha.
@@ -105,7 +110,8 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await rowOf(page, alphaId).click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Fork" }).click();
 		await page.getByRole("menuitem", { name: "Into a new conversation" }).click();
-		await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(3, { timeout: T });
+		await expect(page.locator(IN_PROJECT)).toHaveCount(3, { timeout: T });
+		await expect(page.locator(IN_RECENTS)).toHaveCount(3, { timeout: T });
 		const forkId = (await ids(page)).find((id) => !before.includes(id));
 		assert.ok(forkId, "the fork has an id of its own");
 		assert.notEqual(alphaId, forkId);
@@ -166,7 +172,8 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await expect(page.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
 		await settle(page);
 		await picture(page, { path: join(shots, "3-toast-after-delete-1280.png") });
-		await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
+		await expect(page.locator(IN_PROJECT)).toHaveCount(2, { timeout: T });
+		await expect(page.locator(IN_RECENTS)).toHaveCount(2, { timeout: T });
 		assert.equal((await ids(page)).includes(alphaId), false);
 		assert.equal(hasJournal(w, alphaId), false, "alpha's journal is gone");
 		assert.equal(hasFolder(w, alphaId), false, "alpha's own folder is gone");
@@ -189,12 +196,13 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await expect(dialog).toHaveCount(0);
 
-		// A reply in progress is never deleted mid-turn: the question offers Stop, and Delete follows.
+		// A reply in progress is never deleted mid-turn: one question says Namzu stops the reply first.
 		await size(w, 1280);
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "slow reply chat");
 		await openSidebar(page);
-		await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(3, { timeout: T });
+		await expect(page.locator(IN_PROJECT)).toHaveCount(3, { timeout: T });
+		await expect(page.locator(IN_RECENTS)).toHaveCount(3, { timeout: T });
 		await expect(page.getByRole("button", { name: "Stop" }).first()).toBeVisible({ timeout: T });
 		const slowId = (await ids(page)).find((id) => ![alphaId, forkId, betaId].includes(id));
 		assert.ok(slowId);
@@ -202,8 +210,9 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const running = page.getByRole("menuitem", { name: "Delete", exact: true });
 		await expect(running).toBeEnabled();
 		await running.click();
-		const working = page.getByRole("alertdialog", { name: "This conversation is still working" });
-		await expect(working.getByText("“slow reply chat” is still working. Stop it, then delete it.")).toBeVisible();
+		const working = page.getByRole("alertdialog", { name: "Stop and delete?" });
+		await expect(working.getByText("“slow reply chat” is still working. Namzu stops the reply first.")).toBeVisible();
+		await expect(working.getByText(/will be deleted from this computer for good/)).toBeVisible();
 		await expect(working.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 		await settle(page);
 		await audit(w, "running question at 1280");
@@ -214,16 +223,16 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await picture(page, { path: join(shots, "6-question-running-760.png") });
 		await size(w, 1280);
 		await settle(page);
-		await working.getByRole("button", { name: "Stop", exact: true }).click();
-		await expect(working).toHaveCount(0, { timeout: T });
-		assert.ok(hasJournal(w, slowId), "stopping alone deletes nothing");
-		await expect(rowIn(page, "slow reply chat")).toHaveCount(1);
-		await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
+		// Cancel stops nothing and deletes nothing.
+		await working.getByRole("button", { name: "Cancel" }).click();
+		await expect(working).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Stop" }).first()).toBeVisible();
+		assert.ok(hasJournal(w, slowId), "Cancel keeps the journal");
 		await rowButton(page, "slow reply chat").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-		await expect(dialog.getByText(/will be deleted from this computer for good/)).toBeVisible();
-		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-		await expect(dialog).toHaveCount(0, { timeout: T });
+		await working.getByRole("button", { name: "Stop and delete", exact: true }).click();
+		await expect(working).toHaveCount(0, { timeout: T });
+		await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		await expect(rowIn(page, "slow reply chat")).toHaveCount(0, { timeout: T });
 		assert.equal(hasJournal(w, slowId), false, "the stopped conversation's journal is gone");
 		w.model.release("slow");
@@ -231,7 +240,8 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		// A restart does not bring any of them back.
 		await relaunch(w);
 		await openSidebar(w.page);
-		await expect(w.page.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
+		await expect(w.page.locator(IN_PROJECT)).toHaveCount(2, { timeout: T });
+		await expect(w.page.locator(IN_RECENTS)).toHaveCount(2, { timeout: T });
 		const after = await ids(w.page);
 		assert.deepEqual([...after].sort(), [forkId, betaId].sort());
 		assert.equal(hasJournal(w, alphaId), false);
@@ -247,12 +257,13 @@ test("Delete from the archived list: asks first, removes the journal, and a rest
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const { page } = w;
 		await size(w, 1280);
 		await send(w, "alpha chat");
-		await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(1, { timeout: T });
-		await expect(page.getByText("Noted.").first()).toBeVisible({ timeout: T });
+		await expect(page.locator(IN_PROJECT)).toHaveCount(1, { timeout: T });
+		await expect(page.locator(IN_RECENTS)).toHaveCount(1, { timeout: T });
+		await expect(page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const id = (await ids(page))[0];
 		assert.ok(id && hasJournal(w, id));
 		await rowButton(page, "alpha chat").click({ button: "right" });

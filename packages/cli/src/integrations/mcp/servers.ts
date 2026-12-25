@@ -36,13 +36,6 @@ import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-	UnauthorizedError,
-	auth,
-	extractWWWAuthenticateParams,
-	withOAuth,
-} from '@modelcontextprotocol/client'
-
-import {
 	MCPClient,
 	type MCPClientConfig,
 	type MCPFetchLike,
@@ -346,6 +339,16 @@ export interface McpConnection {
 	addServer?(name: string, spec: McpServerSpec): readonly Toolset[]
 	/** Connect again a server that failed at startup; returns its new roster entries, or none when it is not a failed one. */
 	retryServer?(name: string, spec: McpServerSpec): readonly Toolset[]
+	/**
+	 * Connect again a server that started and later dropped; its tools are the ones already in the
+	 * roster. False when `name` is not such a server.
+	 */
+	reconnect?(name: string, spec: McpServerSpec): Promise<boolean>
+	/**
+	 * Close one server and forget it, so that it can be added again. Returns the roster entries it
+	 * held, for the caller to take out, or undefined when there is no server of that name.
+	 */
+	removeServer?(name: string): readonly Toolset[] | undefined
 	/** Current definitions from every connected server, read from its live toolsets. */
 	readonly tools: readonly ToolDefinition[]
 	/**
@@ -385,8 +388,15 @@ export interface McpConnection {
 	/**
 	 * The text of one resource that {@link listResources} would list, or null
 	 * when the server is not connected, does not list it, or it holds no text.
+	 * `refused` is asked after the listing, so that a caller who may no longer use
+	 * the server sends no request for its contents.
 	 */
-	readResource(server: string, uri: string, signal?: AbortSignal): Promise<string | null>
+	readResource(
+		server: string,
+		uri: string,
+		signal?: AbortSignal,
+		refused?: () => string | undefined,
+	): Promise<string | null>
 	/**
 	 * Calls one tool on one connected server, by the name that server itself
 	 * reports (no `mcp__` prefix), and returns the text of its answer.
@@ -417,6 +427,8 @@ export interface McpConnection {
 			readonly onLost?: (reason: string) => void
 		},
 		signal?: AbortSignal,
+		/** Asked after the listing: with a reason, nothing is subscribed. */
+		refused?: () => string | undefined,
 	): Promise<{ readonly ok: true; stop(): Promise<void> } | { readonly ok: false; reason: string }>
 	/**
 	 * The skills the servers that were opted in (`skills: true`) offer, named
@@ -574,7 +586,7 @@ function mcpOAuthUnauthorized(): MCPHttpStatusError {
 	return new MCPHttpStatusError(
 		'MCP OAuth',
 		401,
-		'authorization required; run `namzu mcp login <server>`',
+		'authorization required; run `/mcp login <server>` in a conversation, or `namzu mcp login <server>`',
 		'',
 	)
 }
@@ -618,89 +630,100 @@ function withSavedMcpOAuth(
 		return rawFetch(input, { ...init, redirect: 'manual' })
 	}
 	const credentialKey = mcpOAuthPath(transport.url)
-	const authenticatedFetch = withOAuth(
-		provider,
-		transport.url,
-	)(async (input, init) => {
-		if (input.toString() !== transport.url) {
-			throw new Error('MCP OAuth refused a request to a different endpoint')
-		}
-		// The bearer token is attached by `withOAuth` before this call. Never
-		// auto-follow a redirect with it, including to another path on the
-		// same origin, even if an SDK transport changes its own redirect mode.
-		const response = await rawFetch(input, { ...init, redirect: 'manual' })
-		// The official transport (2.3 and later) follows a same-origin redirect
-		// itself by calling this fetch again with the same headers, so refuse it.
-		if (response.status >= 300 && response.status < 400) {
+	// The official OAuth library is loaded by the first request that carries a saved
+	// sign-in, never by the start.
+	const withSignIn = ({
+		auth,
+		extractWWWAuthenticateParams,
+		withOAuth,
+	}: typeof import('@modelcontextprotocol/client')) =>
+		withOAuth(
+			provider,
+			transport.url,
+		)(async (input, init) => {
+			if (input.toString() !== transport.url) {
+				throw new Error('MCP OAuth refused a request to a different endpoint')
+			}
+			// Signed out between the check before and the middleware's own read: never ask anonymously.
+			if (!new Headers(init?.headers).has('authorization')) throw new McpOAuthLoginRequiredError()
+			// The bearer token is attached by `withOAuth` before this call. Never
+			// auto-follow a redirect with it, including to another path on the
+			// same origin, even if an SDK transport changes its own redirect mode.
+			const response = await rawFetch(input, { ...init, redirect: 'manual' })
+			// The official transport (2.3 and later) follows a same-origin redirect
+			// itself by calling this fetch again with the same headers, so refuse it.
+			if (response.status >= 300 && response.status < 400) {
+				void response.body?.cancel().catch(() => undefined)
+				throw new Error(
+					'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
+				)
+			}
+			if (response.status !== 401) return response
+			// Intercept the challenge before `withOAuth` can start an independent
+			// refresh for every simultaneous request. Its token attachment remains
+			// authoritative; the official `auth()` performs the refresh once.
+			const attemptedAuthorization = new Headers(init?.headers).get('authorization')
+			const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
 			void response.body?.cancel().catch(() => undefined)
-			throw new Error(
-				'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
-			)
-		}
-		if (response.status !== 401) return response
-		// Intercept the challenge before `withOAuth` can start an independent
-		// refresh for every simultaneous request. Its token attachment remains
-		// authoritative; the official `auth()` performs the refresh once.
-		const attemptedAuthorization = new Headers(init?.headers).get('authorization')
-		const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
-		void response.body?.cancel().catch(() => undefined)
-		let refresh = mcpOAuthRefreshes.get(credentialKey)
-		if (!refresh) {
-			refresh = (async () => {
-				const current = await provider.tokens()
-				if (!current) throw new McpOAuthLoginRequiredError()
-				// Another connection or process may have renewed this grant while
-				// the old request was in flight. Its new access token is enough.
-				if (attemptedAuthorization !== `Bearer ${current.access_token}`) return
-				const result = await auth(provider, {
-					serverUrl: transport.url,
-					resourceMetadataUrl,
-					scope,
-					fetchFn: oauthNetworkFetch,
-				})
-				if (result !== 'AUTHORIZED') throw new McpOAuthLoginRequiredError()
-			})()
-			mcpOAuthRefreshes.set(credentialKey, refresh)
-			const ownedRefresh = refresh
-			void ownedRefresh.then(
-				() => {
-					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
-					}
-				},
-				() => {
-					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
-					}
-				},
-			)
-		}
-		try {
-			await refresh
-		} catch {
-			// A second process may have won a rotating-token refresh while
-			// this one failed. The store's issuer/endpoint binding still holds;
-			// one retry with its new token is safe and avoids a false failure.
-			const latest = await provider.tokens()
-			if (!latest || attemptedAuthorization === `Bearer ${latest.access_token}`) {
+			let refresh = mcpOAuthRefreshes.get(credentialKey)
+			if (!refresh) {
+				refresh = (async () => {
+					const current = await provider.tokens()
+					if (!current) throw new McpOAuthLoginRequiredError()
+					// Another connection or process may have renewed this grant while
+					// the old request was in flight. Its new access token is enough.
+					if (attemptedAuthorization !== `Bearer ${current.access_token}`) return
+					const result = await auth(provider, {
+						serverUrl: transport.url,
+						resourceMetadataUrl,
+						scope,
+						fetchFn: oauthNetworkFetch,
+					})
+					if (result !== 'AUTHORIZED') throw new McpOAuthLoginRequiredError()
+				})()
+				mcpOAuthRefreshes.set(credentialKey, refresh)
+				const ownedRefresh = refresh
+				void ownedRefresh.then(
+					() => {
+						if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
+							mcpOAuthRefreshes.delete(credentialKey)
+						}
+					},
+					() => {
+						if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
+							mcpOAuthRefreshes.delete(credentialKey)
+						}
+					},
+				)
+			}
+			try {
+				await refresh
+			} catch {
+				// A second process may have won a rotating-token refresh while
+				// this one failed. The store's issuer/endpoint binding still holds;
+				// one retry with its new token is safe and avoids a false failure.
+				const latest = await provider.tokens()
+				if (!latest || attemptedAuthorization === `Bearer ${latest.access_token}`) {
+					throw mcpOAuthUnauthorized()
+				}
+			}
+			const current = await provider.tokens()
+			if (!current) throw mcpOAuthUnauthorized()
+			const headers = new Headers(init?.headers)
+			headers.set('Authorization', `Bearer ${current.access_token}`)
+			const retried = await rawFetch(input, {
+				...init,
+				headers,
+				redirect: 'manual',
+			})
+			if (retried.status === 401) {
+				void retried.body?.cancel().catch(() => undefined)
 				throw mcpOAuthUnauthorized()
 			}
-		}
-		const current = await provider.tokens()
-		if (!current) throw mcpOAuthUnauthorized()
-		const headers = new Headers(init?.headers)
-		headers.set('Authorization', `Bearer ${current.access_token}`)
-		const retried = await rawFetch(input, {
-			...init,
-			headers,
-			redirect: 'manual',
+			return retried
 		})
-		if (retried.status === 401) {
-			void retried.body?.cancel().catch(() => undefined)
-			throw mcpOAuthUnauthorized()
-		}
-		return retried
-	})
+	let library: typeof import('@modelcontextprotocol/client') | undefined
+	let authenticatedFetch: ReturnType<typeof withSignIn> | undefined
 	const oauthFetch: MCPFetchLike = async (input, init) => {
 		// `withOAuth` authenticates any URL handed to it. Our Streamable HTTP
 		// transport sends the configured URL exactly; reject any other target
@@ -709,11 +732,14 @@ function withSavedMcpOAuth(
 			throw new Error('MCP OAuth refused a request to a different endpoint')
 		}
 		try {
+			// Before the sign-in is read, so that a sign-out while it loads is seen.
+			library ??= await import('@modelcontextprotocol/client')
 			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError()
+			authenticatedFetch ??= withSignIn(library)
 			return await authenticatedFetch(input, init)
 		} catch (error) {
 			if (
-				error instanceof UnauthorizedError ||
+				(library !== undefined && error instanceof library.UnauthorizedError) ||
 				error instanceof McpOAuthLoginRequiredError ||
 				error instanceof McpOAuthStoreError
 			) {
@@ -1069,7 +1095,11 @@ type LiveServer = {
 	readonly prompts?: ReturnType<typeof promptsOf>
 	readonly resources?: {
 		list(signal?: AbortSignal): Promise<readonly McpResourceListing[]>
-		read(uri: string, signal?: AbortSignal): Promise<string | null>
+		read(
+			uri: string,
+			signal?: AbortSignal,
+			refused?: () => string | undefined,
+		): Promise<string | null>
 	}
 	readonly admittedTools: ReadonlySet<string>
 	readonly nameWarnings: readonly string[]
@@ -1114,8 +1144,9 @@ function resourcesOf(
 	}
 	return {
 		list,
-		read: async (uri, signal) => {
+		read: async (uri, signal, refused) => {
 			if (!(await list(signal)).some((resource) => resource.uri === uri)) return null
+			if (refused?.() !== undefined) return null
 			try {
 				const blocks = await client.readResource(uri, signal ? { signal } : undefined)
 				// A server answers `resources/read` with plain resource contents
@@ -1223,6 +1254,12 @@ export function startMcpServers(
 		readonly run: () => Promise<void>
 	}> = []
 	const names = new Set(entries.map(([name]) => name))
+	// What each server holds, so that one can be taken out. A position is never used twice.
+	const held = new Map<
+		string,
+		{ readonly index: number; client?: MCPClient; slots?: readonly Toolset[] }
+	>()
+	const removed = new Set<number>()
 
 	const finish = (name: string): void => {
 		pending.delete(name)
@@ -1236,6 +1273,10 @@ export function startMcpServers(
 	}
 
 	const prepare = (name: string, spec: McpServerSpec, index: number) => {
+		const own: { readonly index: number; client?: MCPClient; slots?: readonly Toolset[] } = {
+			index,
+		}
+		held.set(name, own)
 		// What a server could not start with is written to its own log as well, so "View logs" has
 		// the reason even when no connection was ever tried.
 		const hidden = [
@@ -1351,12 +1392,16 @@ export function startMcpServers(
 		const changeListeners = new Set<() => void>()
 		const placeholders = placeholderToolsets(name, spec, () => mounted, changeListeners)
 		slots.push(...placeholders)
+		own.slots = placeholders
+		own.client = client
 		pending.add(name)
 		// Every client, connected or not yet: a session closed while a server is
 		// still being reached must not leave its child process behind.
 		clients.push(client)
 
 		const run = async (): Promise<void> => {
+			// Removed while it waited its turn: it was reported gone then, and is not started.
+			if (removed.has(index)) return
 			if (closed) {
 				finish(name)
 				return
@@ -1416,8 +1461,8 @@ export function startMcpServers(
 						})().catch(() => {})
 					},
 				)
-				if (closed) {
-					// The session ended while this server was still being reached. Its
+				if (closed || removed.has(index)) {
+					// The session ended, or the server was removed, while this server was still being reached. Its
 					// tools are not mounted; what it opened is closed.
 					await Promise.all(
 						discovered.map((entry) =>
@@ -1482,6 +1527,7 @@ export function startMcpServers(
 						`server "${name}" listing its skills`,
 					).catch(() => {})
 				}
+				if (removed.has(index)) return
 				live[index] = {
 					client,
 					name,
@@ -1500,8 +1546,10 @@ export function startMcpServers(
 				}
 				for (const listener of [...changeListeners]) listener()
 			} catch (err) {
-				serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
-				startupFailed.push({ name, reason: reasonOf(err) })
+				if (!removed.has(index)) {
+					serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
+					startupFailed.push({ name, reason: reasonOf(err) })
+				}
 				// A half-connected client still owns a child process. Tearing it down
 				// here is the difference between a failed server and a leaked one.
 				//
@@ -1518,7 +1566,8 @@ export function startMcpServers(
 					// already recorded and there is nothing further to do about it.
 				}
 			} finally {
-				finish(name)
+				// A server added again under this name is a new one, still being reached.
+				if (!removed.has(index)) finish(name)
 			}
 		}
 		return { remote: transport.type !== 'stdio', run }
@@ -1658,6 +1707,51 @@ export function startMcpServers(
 			else finish(name)
 			return slots.slice(previous)
 		},
+		async reconnect(name, spec) {
+			const server = live.find((entry) => entry?.name === name)
+			if (closed || !server || server.client.getState().status === 'connected') return false
+			// One that does not answer stays listed as failed, with the reason the client holds.
+			await server.client
+				.disconnect()
+				.then(() => withDeadline(server.client.connect(), Number(connectDeadlineFor(spec)), name))
+				.catch(() => {})
+			return true
+		},
+		removeServer(name) {
+			const own = held.get(name)
+			if (closed || !own || !names.delete(name)) return undefined
+			held.delete(name)
+			removed.add(own.index)
+			const server = live[own.index]
+			live[own.index] = undefined
+			const mine = [...(own.slots ?? []), ...(server?.toolsets ?? [])]
+			// Its tool names are free again, so it gets the same ones if it is added back.
+			for (const entry of server?.toolsets ?? [])
+				for (const tool of entry.tools()) reservedToolNames.delete(tool.name)
+			for (let at = slots.length - 1; at >= 0; at--)
+				if (mine.includes(slots[at] as Toolset)) slots.splice(at, 1)
+			for (let at = startupFailed.length - 1; at >= 0; at--)
+				if (startupFailed[at]?.name === name) startupFailed.splice(at, 1)
+			const skills = skillSources.get(name)
+			if (skills) {
+				skillSources.delete(name)
+				skills.dispose()
+				for (const listener of [...skillListeners]) listener()
+			}
+			// Its toolsets are closed first: that stops the watch that reconnects a dropped server,
+			// which would otherwise take the disconnect below for a drop and start this one again.
+			for (const entry of mine) void Promise.resolve(entry.close?.()).catch(() => {})
+			const { client } = own
+			if (client) {
+				const at = clients.indexOf(client)
+				if (at >= 0) clients.splice(at, 1)
+				void withDeadline(client.disconnect(), CLOSE_TIMEOUT_MS, `closing "${name}"`).catch(
+					() => {},
+				)
+			}
+			finish(name)
+			return mine
+		},
 		skills: skillsView,
 		get tools() {
 			return roster().flatMap((entry) => entry.tools())
@@ -1722,11 +1816,11 @@ export function startMcpServers(
 			)
 			return lists.flat()
 		},
-		readResource: async (server, uri, signal) => {
+		readResource: async (server, uri, signal, refused) => {
 			const found = closed ? undefined : live.find((entry) => entry?.name === server)
-			return found?.resources ? found.resources.read(uri, signal) : null
+			return found?.resources ? found.resources.read(uri, signal, refused) : null
 		},
-		watchResource: async (server, uri, listener, signal) => {
+		watchResource: async (server, uri, listener, signal, refused) => {
 			const found = closed ? undefined : live.find((entry) => entry?.name === server)
 			if (!found)
 				return {
@@ -1751,6 +1845,8 @@ export function startMcpServers(
 					reason: `the tool server "${server}" does not list the resource ${uri}`,
 				}
 			}
+			const stopped = refused?.()
+			if (stopped !== undefined) return { ok: false as const, reason: stopped }
 			const client = found.client
 			let live_ = true
 			const offNotification = client.onNotification((method, params) => {

@@ -1,7 +1,20 @@
 import {
+	LIVE_DRAG_MAX_LEG_MS,
+	LIVE_DRAG_MAX_TOTAL_MS,
+	LIVE_HOTKEYS,
+	type LiveHotkey,
+	type LivePersonActivity,
+	liveDragShape,
+	liveTextWindowShape,
+} from '@namzu/computer-use'
+import {
 	ACPServer,
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
+	type AcpPermissionAsker,
+	type BackgroundJob,
+	type BackgroundJobOutput,
+	CompactionRefusedError,
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
@@ -11,11 +24,13 @@ import {
 	type MustAskCall,
 	type Origin,
 	type PalEnvironmentLease,
+	type ReplacedUserMessage,
 	ServerStdioTransport,
 	type SessionEvent,
 	type SessionId,
 	type ToolPresenter,
 	type TurnId,
+	type UserMessage,
 	abandonTurn,
 	asSessionId,
 	asTurnId,
@@ -24,20 +39,60 @@ import {
 	generateTurnId,
 	genericLabel,
 	isEntityId,
+	isTurnInProgressError,
+	mustAskPerson,
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	stripModelWindowSuffix,
+	subscriptionAccountScope,
+	turnsReplacedByEdits,
+	typedTextOf,
 } from '@namzu/sdk'
+import { redactSecrets } from '../agents-screen/redact.js'
+import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
+import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
+import {
+	explicitPanelLaunch,
+	panelSearchTarget,
+} from '../integrations/computer-use/panel-launch.js'
+import {
+	type EarlierSessions,
+	type LiveContext,
+	type ScreenMemory,
+	type ScreenMemoryOffer,
+	type ScreenResume,
+	isScreenVoiceOffer,
+	liveScreenContext,
+	liveVoiceInstructions,
+	screenQuestionInstructions,
+	screenResumeBrief,
+	screenStandingInstructions,
+	screenVoicePlans,
+} from '../integrations/computer-use/screen-voice.js'
+import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
+import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
+import { closeToolServersTurnedOff, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
+import {
+	CodexSignInExpiredError,
+	readCurrentCodexCredential,
+} from '../integrations/providers/codex-current.js'
+import { codexAccountEmail, codexPlanType } from '../integrations/providers/harness-credentials.js'
+import {
+	CredentialRefreshRejectedError,
+	CredentialWithdrawnError,
+} from '../integrations/providers/oauth.js'
 import {
 	THREAD_ONLY_PREFIX,
 	type ThreadRowFields,
 	savedThreadViews,
 	threadOnlyRow,
 } from '../integrations/threads/controller.js'
+import { type ThreadCopyReport, describeThreadCopy } from '../integrations/threads/copies.js'
 import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
@@ -48,29 +103,42 @@ import {
 	overviewFirstTurnGate,
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
+import { readLeadNews, writeLeadNews } from '../integrations/threads/lead-news.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
+import { historyBeforeReplaced } from './acp-replace.js'
+import { readRetrySettings, retrySettingsFile, writeRetrySettings } from './acp-retry-settings.js'
+import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	HOSTS,
 	advertisedPromptModes,
 	bypassOptedIn,
 	capabilityOptionsFromConfig,
+	computerUseEnabled,
 	hypermodeRefusal,
 	sessionOptionsFromConfig,
 	toolOptionsFromConfig,
 	turnOptionsFromConfig,
 	waitOptionsFromHost,
 } from '../config/session-options.js'
+import { setUserConfigValue } from '../config/user-config.js'
+import {
+	AUTO_COMPACT_BY_MODEL_KEY,
+	type AutoCompactChoice,
+	autoCompactModelKey,
+} from '../integrations/compaction/auto-compact-choice.js'
 import {
 	IdleCompactor,
 	type IdleCompactorDeps,
@@ -82,21 +150,29 @@ import { flushCompileCacheWhenIdle } from '../compile-cache.js'
 import { SET_SETTING_TOOL } from '../config/agent-settings-tools.js'
 import type { AgentSettingsContext, DesktopPreferences } from '../config/agent-settings.js'
 import { describeAgentChange } from '../config/agent-settings.js'
+import { conversationStamp } from '../config/conversation-stamp.js'
 import type { NamzuCliConfig, SkillsConfig } from '../config/schema.js'
 import {
 	refreshTrustedProjectContext,
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
+import { liveIdentity } from '../context/identity.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
+import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
-import { activeProductName } from '../integrations/brand/active.js'
+import { activeAgentName, activeProductName } from '../integrations/brand/active.js'
+import { panelTools } from '../integrations/computer-use/panel-intent.js'
 import {
 	inspectStoredCodexCredential,
 	inspectStoredSubscriptionCredential,
+	readStoredApiKeys,
+	readStoredGeminiApiKey,
 } from '../integrations/credentials/index.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
+import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
+import { pluginIdentity } from '../integrations/plugins/settings.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
 	type ComposerModelSettings,
@@ -131,6 +207,7 @@ import {
 	setTitle,
 	titlesOf,
 } from '../integrations/sessions/store.js'
+import { storedContext } from '../integrations/sessions/stored-context.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { localUserActor } from '../integrations/state/local-user.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
@@ -141,6 +218,7 @@ import {
 	WORKFLOW_WAKE_PREFIX,
 	WORK_ENDED_NOTIFICATION,
 	WORK_WAKE_PREFIX,
+	type WorkNewsEvent,
 } from '../integrations/workflows/desktop.js'
 import { completionNotice } from '../integrations/workflows/notice.js'
 import type { OrphanNotice } from '../integrations/workflows/orphans.js'
@@ -153,6 +231,7 @@ import { palAtWorkspace } from '../pals/store.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { compileBrowserSites, withBrowserSiteRules } from '../permissions/browser-sites.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
+import { unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { launchRefusal } from '../permissions/launch.js'
 import type { PermissionMode } from '../permissions/mode.js'
@@ -161,8 +240,11 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import type { SessionAllow } from '../permissions/session-allow.js'
 import type { PermissionSettings } from '../permissions/settings.js'
+import { heldForTheTurn } from '../permissions/turn-policy.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { waitingRunOf } from '../schedule/park.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { SCHEDULE_CARD_CAPABILITY } from '../schedule/review-card.js'
 import { readRunModel } from '../schedule/store/run-model.js'
@@ -171,7 +253,10 @@ import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
 import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
+	type AgentEvent,
 	type AgentSession,
+	type LiveSessionInput,
+	type PermissionFn,
 	type SendOptions,
 	createAgentSession,
 	describeProviderModels,
@@ -179,6 +264,7 @@ import {
 	probeAgentSession,
 	verifyCredential,
 } from '../tui/agent.js'
+import { estimateHistoryTokens } from '../tui/compaction-rows.js'
 import { displayPath } from '../tui/display-path.js'
 import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
 import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
@@ -198,10 +284,18 @@ import {
 import { withCliHarnesses } from './acp-harness.js'
 import {
 	type ProviderRetryStatus,
+	SCHEDULED_RUN_WAITS,
 	readProviderRetryStatus,
 	settleTurnOfGoneHost,
 } from './acp-provider-retry.js'
 import { questionsOverPermission } from './acp-screen-question.js'
+import {
+	type CompactOutcome,
+	type DesktopCommandRow,
+	commandRows,
+	conversationCommands,
+	runTypedCommand,
+} from './desktop-commands.js'
 import {
 	COMMIT_MESSAGE_INSTRUCTION,
 	type CommitMessageRequest,
@@ -212,13 +306,18 @@ import {
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_JPEG_CAPABILITY,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_ICON_PREVIEW,
+	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
 import {
+	type ContextAutoCompactSetting,
 	type ContextDetail,
+	type ContextLimits,
 	type ContextReport,
 	buildContextReport,
 	createContextTracker,
+	limitedWindow,
 } from './desktop-context.js'
 import {
 	createExtensionsRpc,
@@ -230,10 +329,30 @@ import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
-import { type ProjectContext, createProjectContextHolder } from './desktop-project-context.js'
-import { projectFoldersFor } from './desktop-project-folders.js'
+import {
+	type ProjectContext,
+	THREADS_APART_CAPABILITY,
+	createProjectContextHolder,
+} from './desktop-project-context.js'
+import {
+	onProjectFoldersSent,
+	projectFoldersFor,
+	sentProjectFolders,
+} from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
-import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
+import {
+	TOOL_SERVERS_CAPABILITY,
+	TOOL_SERVERS_NOTIFICATION,
+	missingToolServers,
+	missingToolServersNote,
+} from './desktop-tool-servers.js'
+import { TURN_NOTICE_NOTIFICATION, turnNoticeOf } from './desktop-turn-notices.js'
+import {
+	USAGE_NOTIFICATION,
+	type UsageFeed,
+	createUsageFeed,
+	readDesktopSavedCost,
+} from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
 	buildWorkflowReview,
@@ -252,6 +371,14 @@ import type { CommandContext, CommandDef } from './types.js'
  */
 function engineFailure(code: string, message: string): Error {
 	return Object.assign(new Error(message), { data: { code } })
+}
+
+/** A failed reply's classification, for the bridge to put in a client's log. Never its words. */
+function classOf(event: Extract<AgentEvent, { kind: 'error' }>): object {
+	return {
+		...(event.failure ? { failure: event.failure } : {}),
+		...(event.providerError ? { providerError: event.providerError } : {}),
+	}
 }
 
 /**
@@ -299,6 +426,49 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 				subagents: { active: [] },
 			}
 		: null
+}
+
+/** The function keys a live screen session's native commands press on macOS. */
+/** A live screen session, or why no attempt to open one can succeed now. */
+export type ScreenVoiceConnection =
+	/** `account`: the sign-in the session runs under, as a name that holds no address. */
+	| {
+			id: string
+			sdp: string
+			terminalDraft?: true
+			account?: string
+			/** Which memory the session was offered, and the sign-in it was offered under. */
+			memory?: 'offered' | 'fresh' | 'unsupported'
+			owner?: string
+			/** How long the session's context is, and whether it had to be shortened. */
+			context?: { bytes: number; trimmed?: true; over?: true }
+			refused?: never
+	  }
+	/** `resetsAt`: when a used-up allowance comes back, in ms, where the refusal said so. */
+	| {
+			id?: never
+			sdp?: never
+			terminalDraft?: never
+			refused: 'signin' | 'allowance'
+			resetsAt?: number
+	  }
+
+function screenVoiceRefusal(error: unknown): 'signin' | 'allowance' | undefined {
+	if (
+		error instanceof CodexSignInExpiredError ||
+		error instanceof CredentialWithdrawnError ||
+		error instanceof CredentialRefreshRejectedError
+	)
+		return 'signin'
+	const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+	if (status === 401 || status === 403) return 'signin'
+	return status === 402 || status === 429 ? 'allowance' : undefined
+}
+
+function liveScreenKeys(): string[] {
+	return process.platform === 'darwin'
+		? [...Array.from({ length: 20 }, (_, index) => `f${index + 1}`), 'help']
+		: []
 }
 
 function waitForOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -397,6 +567,7 @@ async function lookupInIndex(
 
 type AcpLiveSession = Pick<
 	AgentSession,
+	| 'autoCompactReading'
 	| 'hasProvider'
 	| 'errorHint'
 	| 'mcpFailed'
@@ -404,21 +575,36 @@ type AcpLiveSession = Pick<
 	| 'startApprovedProjectServer'
 	| 'syncPluginServers'
 	| 'retryPluginMcpServer'
+	| 'autoRouteOf'
 	| 'retryMcpServer'
+	| 'toolServerDefinitions'
+	| 'applyToolServerSwitches'
 	| 'pluginRemoteStatus'
 	| 'send'
 	| 'close'
 	| 'presenter'
+	| 'lifecycleHooks'
+	| 'pluginCommandDirs'
+	| 'pluginSkillDirs'
+	| 'pluginsSettled'
+	| 'skillHooks'
+	| 'skillShell'
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
 	| 'threadsWithoutConversation'
+	| 'directories'
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
+	| 'threadViewId'
+	| 'messageThread'
 	| 'messageSubagent'
 	| 'onSubagentMessage'
+	| 'onSubagentCompletion'
+	| 'openThreads'
 	| 'subagents'
 	| 'workflows'
 	| 'monitors'
@@ -432,22 +618,30 @@ type AcpLiveSession = Pick<
 	| 'autoMode'
 	| 'sideModel'
 	| 'clearStaleResultsAfterIdle'
-> & {
-	readonly speedTiersFor?: AgentSession['speedTiersFor']
-	readonly reasoningSettled?: AgentSession['reasoningSettled']
-	/** Records a mode change on the turn running now (the log and the model's one-time notice). */
-	readonly setPermissionMode?: AgentSession['setPermissionMode']
-	readonly resumePaused?: AgentSession['resumePaused']
-	readonly abandonTurn?: AgentSession['abandonTurn']
-	/** The agent's browser, when this conversation has one; a fake session leaves it out. */
-	readonly browser?: AgentSession['browser']
-	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
-	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
-	readonly teammateAsking?: AgentSession['teammateAsking']
-	/** What the context panel sizes; a fake session may leave them out. */
-	readonly contextInventory?: AgentSession['contextInventory']
-	readonly instructionFiles?: AgentSession['instructionFiles']
-}
+> &
+	// Absent on a session that keeps no history of its own to summarise.
+	Partial<Pick<AgentSession, 'compact'>> & {
+		readonly speedTiersFor?: AgentSession['speedTiersFor']
+		readonly reasoningSettled?: AgentSession['reasoningSettled']
+		/** Records a mode change on the turn running now (the log and the model's one-time notice). */
+		readonly setPermissionMode?: AgentSession['setPermissionMode']
+		readonly resumePaused?: AgentSession['resumePaused']
+		readonly abandonTurn?: AgentSession['abandonTurn']
+		/** The agent's browser, when this conversation has one; a fake session leaves it out. */
+		readonly browser?: AgentSession['browser']
+		/** A live voice session's key or wheel input; absent without computer use. */
+		readonly liveInput?: AgentSession['liveInput']
+		readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
+		readonly noteComputerAnswer?: AgentSession['noteComputerAnswer']
+		readonly liveEscapes?: AgentSession['liveEscapes']
+		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
+		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
+		readonly holdAllows?: AgentSession['holdAllows']
+		readonly teammateAsking?: AgentSession['teammateAsking']
+		/** What the context panel sizes; a fake session may leave them out. */
+		readonly contextInventory?: AgentSession['contextInventory']
+		readonly instructionFiles?: AgentSession['instructionFiles']
+	}
 
 export interface AcpRuntimeDependencies {
 	readonly palBinding?: typeof palConversationBinding
@@ -459,6 +653,11 @@ export interface AcpRuntimeDependencies {
 	 * zeros, so the retries cost no time.
 	 */
 	readonly probeRetryDelaysMs?: readonly number[]
+	/**
+	 * The sign-ins as they stand now, read from their files alone: no server or keychain is asked.
+	 * Absent: what was first discovered is kept.
+	 */
+	readonly signIns?: () => Promise<readonly DetectedProvider[]>
 	readonly describeModels?: typeof describeProviderModels
 	readonly verifyKey?: typeof verifyCredential
 	readonly describeReasoning?: typeof describeProviderReasoning
@@ -513,7 +712,28 @@ function personOf(record: AcpRuntimeRecord) {
 		: localUserActor(conversations.root, conversations.tenantId)
 }
 
+/** Every folder the conversation's tools reach, its own first: what a preview is read from. */
+function rootsOf(record: AcpRuntimeRecord): string[] {
+	return [record.workspace, ...(record.session.directories?.list() ?? [])]
+}
+
+/**
+ * The same for a teammate or thread that asks: one with a checkout of its own reads and writes
+ * there, so a preview read from the conversation's folder would show another file. An unknown
+ * checkout leaves no folder, and so no preview.
+ */
+function askerRootsOf(
+	record: AcpRuntimeRecord,
+	teammate: { readonly checkout?: string | null } | undefined,
+): string[] {
+	if (teammate?.checkout === undefined) return rootsOf(record)
+	if (teammate.checkout === null) return []
+	return [teammate.checkout, ...(record.session.directories?.list() ?? [])]
+}
+
 interface AcpRuntimeRecord {
+	/** The command and skill folders read again after the person turned a plugin on. */
+	pluginFolders?: Pick<AgentSession, 'pluginCommandDirs' | 'pluginSkillDirs'>
 	pluginMcpRetries?: Set<string>
 	mcpRetries?: Map<string, McpServerSpec>
 	stopProjectMcpReview?: () => void
@@ -525,7 +745,19 @@ interface AcpRuntimeRecord {
 	readonly ownedPal: boolean
 	readonly palId?: string
 	readonly readyComputer?: () => PalEnvironmentLease | undefined
+	readonly searchApp?: (text: string, signal: AbortSignal) => Promise<string | undefined>
 	readonly provider: string
+	/** The saved settings this conversation was built from; see `conversationStamp`. */
+	readonly settingsStamp: string
+	/** The saved API keys as they stood when it was built; see `savedKeysStamp`. */
+	readonly keysStamp: string
+	/**
+	 * Which sign-in it was built on. `changes` is `providerChanges` when that was last checked;
+	 * `unresolved` says a sign-in saved in Namzu could not be read, so a borrowed one stood in.
+	 */
+	readonly signIn: { changes: number; readonly identity: string; unresolved: boolean }
+	/** Holds the computer's live settings for the reply that is running, so it only sees them tighten. */
+	readonly turnPolicy?: { begin(): void; end(): void }
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
 	/**
@@ -550,6 +782,8 @@ interface AcpRuntimeRecord {
 	 * turn runs and cleared when it ends; a change made meanwhile writes `mode`.
 	 */
 	liveMode?: { mode: PermissionMode }
+	/** The mode the person last set for this conversation: what a thread's ask is decided under between replies. */
+	lastMode?: PermissionMode
 	/**
 	 * What a workflow run that outlives its turn asks through: the latest turn's own asker and
 	 * mode, kept after that turn ends. A turn stopped or ended makes the asker refuse, and the
@@ -571,13 +805,23 @@ interface AcpRuntimeRecord {
 	stopJobNews?: () => void
 	/** What threads and teammates said to this conversation, kept until a turn has had it. */
 	leadNews?: Array<{ readonly id: number; readonly text: string }>
+	/** Writes `leadNews` beside the conversation, so closing the engine loses none of it. */
+	saveLeadNews?: () => void
 	/** Stops the listener that collects them. */
 	stopLeadNews?: () => void
+	/** The client takes thread results as they come, so a thread's question is not tied to a reply. */
+	threadsApart?: boolean
+	/** Askers the person said "allow for this thread" to (`TeammateAsking.instance`), while this engine runs. */
+	threadAllows?: Set<string>
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
 		settings: ReturnType<typeof validateComposerSendSettings>
 		computer?: { generation: number; environmentId: string }
+		/** What the host set for this reply beyond the composer's settings; a retry keeps it. */
+		asSent?: Pick<SendOptions, 'onlyTools' | 'smallModel' | 'typedInput'>
+		/** Where Auto sent this reply, for a retry after the engine was restarted. */
+		routed?: { provider: string; model: string }
 	}
 	route: ((event: SessionEvent) => void) | undefined
 }
@@ -614,6 +858,14 @@ function workflowReviewerOf(
 		currentPermissionMode: () => record.workflowReview?.turn.mode ?? 'prompt',
 	}
 }
+
+/** What a thread hears when its question could not be put to the person. */
+const NOBODY_ASKED_FEEDBACK =
+	'Nobody could be asked for this approval. Do what needs no approval, then stop and say what needs the person’s yes.'
+
+/** A yes that was for one request only is handed on as that, not as consent to later captures. */
+const screenScope = (outcome: { readonly screenOnce?: true }) =>
+	outcome.screenOnce === true ? { screenOnce: true as const } : {}
 
 /** The run a wake prompt names, or undefined for any other prompt. */
 function wakeRunOf(prompt: string): string | undefined {
@@ -735,6 +987,57 @@ export interface CliTurnUndo {
 export interface CliAcpRuntime {
 	readonly gateway: AcpAgentGateway
 	readonly repeatFailedPrompt?: AcpAgentGateway['prompt']
+	computerLiveSelect?(
+		request: Parameters<AcpAgentGateway['prompt']>[0],
+		screenId: string,
+		livePoint: unknown,
+	): ReturnType<AcpAgentGateway['prompt']>
+	/**
+	 * One key, text, click, wheel input or drag from the live screen session of a conversation the
+	 * desktop opened with Full access, outside any turn. Throws only before anything was sent, and then
+	 * with `data.notSent`, so a front end can answer the input as one that did not run.
+	 */
+	computerLiveInput?(
+		sessionId: string,
+		screenId: string,
+		input: unknown,
+		cwd: string,
+	): Promise<
+		/** A click that went out names the window it went to and that window's process, when known. */
+		| { status: 'sent'; hwnd?: number; pid?: number; lost?: string }
+		| { status: 'refused'; cause: string; check?: string }
+		| { status: 'uncertain'; cause?: string }
+	>
+	/**
+	 * Stops the live drag of that live screen session whose expiry is `expiresAt`, as the desktop sent
+	 * it: one not yet sent is not sent, and one that is running has its button lifted where it is. It
+	 * still answers its own request. A stop can overtake its drag, so one for a drag that has not
+	 * arrived waits for it until that expiry has passed. Nothing else is stopped.
+	 */
+	computerLiveStop?(sessionId: string, screenId: string, expiresAt: number): Promise<void>
+	/**
+	 * The desktop ended that live screen session, or lost its connection. Later turns of the
+	 * conversation are ordinary ones. A screen already replaced is left as it is.
+	 */
+	computerLiveEnd?(sessionId: string, screenId: string): Promise<void>
+	/**
+	 * The person answered a card of this computer session by hand. It takes effect at once, so that an
+	 * answer read after this call finds it done. Nothing for a session in Full access, which never asks.
+	 */
+	computerAnswered?(sessionId: string): void
+	/**
+	 * How many times the person pressed Escape on the keyboard, for the live screen session of a
+	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
+	 * the conversation's computer use is ready; it never builds the conversation.
+	 */
+	computerLiveEscapes?(
+		sessionId: string,
+		screenId: string,
+		/** Also gets the person's own keys, buttons and wheel, from the same reading. */
+		onPerson?: (activity: LivePersonActivity) => void,
+		/** The lease of what the session holds down: this read renews it. */
+		renew?: number,
+	): Promise<number | undefined>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -761,11 +1064,34 @@ export interface CliAcpRuntime {
 		signal: AbortSignal,
 	): Promise<string | undefined>
 	/**
-	 * Keeps a name a person chose for a conversation whose reply is running: the conversation's log
-	 * belongs to the turn until it ends, so the name is written when the turn does. Returns whether it
-	 * was kept; false means no turn is running and the caller writes the name itself.
+	 * Keeps a name a person chose for a conversation whose log cannot take it now: a reply is running
+	 * and the log belongs to it, or, with `unwrittenIn` (the project folder), nothing of the
+	 * conversation is written yet. The name is written when a reply ends. Returns whether it was kept;
+	 * false means the caller writes the name itself.
 	 */
-	holdName?(sessionId: string, title: string): boolean
+	holdName?(sessionId: string, title: string, unwrittenIn?: string): boolean
+	/** A dedicated Desktop computer session lives only on this connection. */
+	computerSession?(
+		sessionId: string,
+		action: 'open' | 'close',
+		fullAccess?: boolean,
+	): Promise<'full' | undefined>
+	computerScreenVoice?(
+		sessionId: string,
+		sdp: string,
+		question?: string,
+		/** The conversation's folder. With it, a live session opens the conversation at once, so that
+		 * its first command does not wait for that. */
+		cwd?: string,
+		/** For a live session that replaces a lost one: what it is told about that one. */
+		resume?: ScreenResume,
+		/** What the app says it can draw. Only that is offered to the service. */
+		draws?: { readonly ink?: true },
+		/** Records of earlier voice sessions, offered where the person allows it. */
+		earlier?: readonly EarlierSessions[],
+		/** What the app keeps of the service's own memory of the work. */
+		memory?: ScreenMemory,
+	): Promise<ScreenVoiceConnection | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -776,7 +1102,13 @@ export interface CliAcpRuntime {
 	): Promise<CliLiveInputStatus>
 	liveInput?(
 		sessionId: string,
-		input: { scopeId: string; inputId: string; prompt: string },
+		input: {
+			scopeId: string
+			inputId: string
+			prompt: string
+			/** Ranges of `prompt` that were pasted, already checked against it. */
+			pasted?: readonly { start: number; end: number }[]
+		},
 		scope?: CliSessionScope,
 	): Promise<{ accepted: true; scopeId: string; inputId: string }>
 	providerStatus(sessionId?: string): Promise<unknown>
@@ -786,13 +1118,22 @@ export interface CliAcpRuntime {
 	saveProviderKey(provider: string, apiKey: string): Promise<{ saved: true }>
 	removeProviderKey(provider: string): Promise<{ removed: true }>
 	/** A cheap authenticated call; never a model turn. */
-	/** Forget the cached provider list so the next read sees keys saved by another connection. */
-	refreshProviders(): Promise<{ refreshed: true }>
+	/**
+	 * Forget the cached provider list so the next read sees keys saved by another connection.
+	 * `signedIn`: someone may have signed in or out, so an open conversation is built again at its
+	 * next message.
+	 */
+	refreshProviders(signedIn?: boolean): Promise<{ refreshed: true }>
 	testProvider(provider: string): Promise<{
 		status: 'ok' | 'rejected' | 'unchecked' | 'missing'
 		/** Why an unchecked key learned nothing, when the provider's answer says. */
 		cause?: 'quota' | 'busy' | 'down' | 'no-answer'
 	}>
+	/**
+	 * Whether this turn still waits for the network, taking it off the list: a continuation the app
+	 * starts on its own happens at most once, and never after a Stop or anything else the person did.
+	 */
+	claimOutageRetry?(sessionId: string, turnId: string): boolean
 	/** The optional scope is a host-authenticated handoff, never a wire-supplied ownership claim. */
 	providerRetryStatus?(
 		sessionId: string,
@@ -813,6 +1154,13 @@ export interface CliAcpRuntime {
 		options?: { readonly withdrawMessages?: boolean },
 	): Promise<{ closed: true }>
 	modelSettings(provider: string, model: string, sessionId?: string): Promise<ComposerModelSettings>
+	/** The person's own commands and skills in `cwd`, as `/` lists them. */
+	listCommands?(cwd: string, sessionId?: string): Promise<DesktopCommandRow[]>
+	/** `/compact` for one conversation; `history` is what the next message goes after. */
+	compactConversation?(
+		request: Parameters<AcpAgentGateway['prompt']>[0],
+		instructions?: string,
+	): Promise<{ outcome: CompactOutcome; history?: readonly Message[] }>
 	plugins(cwd: string, sessionId?: string): Promise<PluginInventoryView>
 	/**
 	 * Which tool servers the conversations open in this project have connected, and which one
@@ -820,6 +1168,8 @@ export interface CliAcpRuntime {
 	 */
 	mcpStatus?(cwd: string): {
 		readonly connected: readonly string[]
+		/** The definition each connected server was started from, one entry per open conversation. */
+		readonly connectedAs?: readonly { readonly name: string; readonly spec: McpServerSpec }[]
 		readonly failed: readonly {
 			readonly name: string
 			readonly reason: string
@@ -832,11 +1182,16 @@ export interface CliAcpRuntime {
 	retryPluginMcpServer?(cwd: string, name: string): void
 	/** A tool server of the person's own configuration that failed at start: connect it again before the next turn. */
 	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec): void
+	/**
+	 * Turns a loaded plugin on or off in this conversation. `save` keeps the choice for later
+	 * conversations too; without it, as every app before this one asks, nothing is saved.
+	 */
 	setPluginEnabled(
 		sessionId: string,
 		name: string,
 		enabled: boolean,
 		cwd?: string,
+		save?: boolean,
 	): Promise<PluginInventoryView>
 	models(
 		provider: string,
@@ -857,6 +1212,27 @@ export interface CliAcpRuntime {
 	 * engine has reported a window. `full` also lists the tool server tools, skills, agents and notes.
 	 */
 	contextUsage?(sessionId: string, detail: ContextDetail): Promise<ContextReport | null>
+	/**
+	 * What limits an open conversation's window of `modelWindow` tokens, and the sizes a person
+	 * may pick for its model. `storedModelKey` names the model a figure read from the log belongs
+	 * to; no pick is offered for another. Undefined for a conversation no engine holds.
+	 */
+	autoCompactOf?(
+		sessionId: string,
+		modelWindow: number,
+		storedModelKey?: string,
+	): { readonly limits: ContextLimits; readonly setting?: ContextAutoCompactSetting } | undefined
+	/**
+	 * Keeps the summary size for the model this conversation runs, and tells the app the new
+	 * window of every open conversation of that model. Throws, and writes nothing, when the
+	 * conversation no longer runs `model` of `provider`.
+	 */
+	setAutoCompact?(
+		sessionId: string,
+		provider: string,
+		model: string,
+		value: AutoCompactChoice,
+	): Promise<void>
 	/**
 	 * Changes the mode of the conversation's running turn now, so the next call it makes is decided
 	 * under `mode`. Refuses a mode the settings close, in plain words. With no turn running it only
@@ -880,6 +1256,11 @@ export interface CliAcpRuntime {
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	/**
+	 * What the person chose in the desktop to stop being asked about in this conversation. The
+	 * desktop keeps the list; this replaces what the engine held, and writes nothing to disk.
+	 */
+	holdAllows?(sessionId: string, allows: readonly SessionAllow[]): void
 	/** One saved thread of a project's Overview, for a thread that has no conversation of its own. */
 	savedThread?(
 		sessionId: string,
@@ -898,6 +1279,14 @@ export interface CliAcpRuntime {
 				tokens: number
 		  }
 		| undefined
+	/**
+	 * What a thread did in the Git worktrees it was given, oldest first; undefined for a thread that
+	 * had none, or an agent that is not a thread.
+	 */
+	threadCopies?(
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined>
 	liveAgents?(sessionId: string): readonly {
 		sessionId?: string
 		status: string
@@ -912,6 +1301,8 @@ export interface CliAcpRuntime {
 		tokens?: number
 		toolCalls?: number
 		stoppedBy?: 'user' | 'parent'
+		/** Why its turn paused: a failed row that kept its work. */
+		paused?: string
 		/** Set on a project thread: the fields the app's Threads tab reads. */
 		threadFields?: ThreadRowFields
 		/** A thread with no conversation to open (waiting, or from before a restart). */
@@ -920,6 +1311,11 @@ export interface CliAcpRuntime {
 	stopAgent?(sessionId: string, childSessionId: string): boolean
 	/** Pauses or resumes one project thread of a conversation; false when the child is not a thread. */
 	setThreadPaused?(sessionId: string, childSessionId: string, paused: boolean): Promise<boolean>
+	/**
+	 * Opens the project chat's conversation, when no reply has in this process, so that its waiting
+	 * threads can start. False when the conversation coordinates no project.
+	 */
+	openThreads?(sessionId: string, cwd: string, mode?: PermissionMode): Promise<boolean>
 	/**
 	 * The workflow runs of one conversation, newest first: those going now, then the saved rest,
 	 * as the app draws them. `interrupted` names runs an earlier app left unfinished, read once
@@ -939,9 +1335,11 @@ export interface CliAcpRuntime {
 		childSessionId: string,
 		message: string,
 	): Promise<{ kind: 'queued' | 'started' }>
-	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
+	jobs(sessionId: string): readonly BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
+	/** Moves the commands a conversation is waiting on to the background; how many moved. */
+	backgroundForeground?(sessionId: string): number
 	/**
 	 * Delegates to whichever session's own event is being rendered RIGHT NOW
 	 * — never "whichever session's `prompt` call is live", which two
@@ -967,12 +1365,21 @@ export interface CliLiveInputStatus {
 	available: boolean
 	scopeId?: string
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
+	/** This host takes the ranges of pasted text with a live message. */
+	pasted?: true
 }
 
 /** A bounded, turn-local mailbox; closing retains receipts, never carries input forward. */
 class LivePromptInbox {
-	readonly scopeId = randomUUID()
-	private readonly entries = new Map<string, { prompt: string; status: 'pending' | 'delivered' }>()
+	readonly scopeId: string
+	private readonly entries = new Map<
+		string,
+		{
+			prompt: string
+			pasted?: readonly { start: number; end: number }[]
+			status: 'pending' | 'delivered'
+		}
+	>()
 	private readonly waiters = new Set<{ wake: () => void; close: () => void }>()
 	private chars = 0
 	private open = true
@@ -981,7 +1388,15 @@ class LivePromptInbox {
 		readonly record: AcpRuntimeRecord,
 		readonly root: string,
 		private readonly active: () => boolean,
-	) {}
+		/** The request this inbox is for: its automatic segments are one reply to the person. */
+		readonly request: AbortSignal,
+		previous?: LivePromptInbox,
+	) {
+		const same = previous?.request === request ? previous : undefined
+		this.scopeId = same?.scopeId ?? randomUUID()
+		for (const [id, entry] of same?.entries ?? []) this.entries.set(id, entry)
+		this.chars = same?.chars ?? 0
+	}
 
 	get available(): boolean {
 		return this.open && this.active()
@@ -994,9 +1409,15 @@ class LivePromptInbox {
 				id,
 				status: entry.status,
 			})),
+			pasted: true,
 		}
 	}
-	accept(input: { scopeId: string; inputId: string; prompt: string }) {
+	accept(input: {
+		scopeId: string
+		inputId: string
+		prompt: string
+		pasted?: readonly { start: number; end: number }[]
+	}) {
 		if (!this.available || input.scopeId !== this.scopeId)
 			throw engineFailure('message-not-sent', 'Your message wasn’t sent. Send it again.')
 		if (
@@ -1019,6 +1440,7 @@ class LivePromptInbox {
 				)
 			this.entries.set(input.inputId, {
 				prompt: input.prompt,
+				...(input.pasted?.length ? { pasted: input.pasted } : {}),
 				status: 'pending',
 			})
 			this.chars += input.prompt.length
@@ -1035,7 +1457,19 @@ class LivePromptInbox {
 		const messages: Message[] = []
 		for (const entry of this.entries.values()) {
 			if (entry.status !== 'pending') continue
-			messages.push(createUserMessage(entry.prompt))
+			const message = createUserMessage(entry.prompt)
+			// Framed as a sent message's pasted text is, each range with its own nonce.
+			messages.push(
+				entry.pasted
+					? {
+							...message,
+							pasted: entry.pasted.map((range) => ({
+								...range,
+								nonce: newPasteNonce(entry.prompt),
+							})),
+						}
+					: message,
+			)
 			entry.status = 'delivered'
 		}
 		return messages
@@ -1080,6 +1514,7 @@ const DEFAULT_RUNTIME_DEPS: AcpRuntimeDependencies = {
 	openSessions,
 	openSessionScope,
 	probe: probeAgentSession,
+	signIns: () => discoverProviders({ skipProbes: true, skipKeychain: true }),
 	createSession: createAgentSession,
 	decideTrust: decideHeadlessTrust,
 	resolveProjectContext: resolveTrustedProjectContext,
@@ -1115,6 +1550,11 @@ export interface CliAcpRuntimeOptions {
 	 */
 	readonly observeEvent?: (sessionId: string, event: SessionEvent, logPath?: string) => void
 	/**
+	 * A conversation's window changed between events, because a summary size was picked. What an
+	 * observer still holds of the old one is out of date.
+	 */
+	readonly observeWindow?: (sessionId: string, contextWindowTokens: number) => void
+	/**
 	 * Sees what the model saw after a `computer_use` call, made small, with its wire
 	 * session id. The desktop host shows it beside the call. It must not throw or wait.
 	 */
@@ -1126,6 +1566,13 @@ export interface CliAcpRuntimeOptions {
 	readonly announce?: (method: string, params: Record<string, unknown>) => void
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	readonly clientOffers?: (capability: string) => boolean
+	/** Asks the person of a conversation outside any reply; a thread's question goes this way. */
+	readonly askSession?: AcpPermissionAsker
+	readonly previewApplicationIcon?: (
+		sessionId: string,
+		point: { x: number; y: number },
+		signal: AbortSignal,
+	) => Promise<boolean>
 	/** How the desktop app's own preferences are reached; absent when the app did not say. */
 	readonly desktopPreferences?: DesktopPreferences
 	/**
@@ -1144,12 +1591,93 @@ export interface CliAcpRuntimeOptions {
 	readonly sessionFolder?: (sessionId: string) => string | undefined
 }
 
+// Computer routing offers the appropriate one of these two tools on each turn.
+const COMPUTER_SESSION_TOOLS = ['computer_use', 'computer_task'] as const
+/** Named at `initialize` by an app that settles the messages written during a retried reply. */
+export const RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
+
 export function createCliAcpRuntime(
 	bootstrapCtx: CommandContext,
 	deps: AcpRuntimeDependencies = DEFAULT_RUNTIME_DEPS,
 	runtimeOptions: CliAcpRuntimeOptions = {},
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
+	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
+	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
+	/** The mode the person chose since a conversation's last request arrived. A reply still being
+	 * made ready, or one resumed by itself, goes under it rather than under what the request named. */
+	const personModes = new Map<string, PermissionMode>()
+	/** Sign-ins made since this connection started. A sign-in kept here names no account to compare. */
+	let signIns = 0
+	/** The saved API keys and sign-ins, hashed: a conversation built under other ones is built again. */
+	const savedKeysStamp = (): string =>
+		createHash('sha256')
+			.update(JSON.stringify([signIns, readStoredApiKeys(), readStoredGeminiApiKey()]))
+			.digest('hex')
+	/** The saved keys and sign-ins as of the last change this connection was told of. */
+	let savedKeys: string | undefined
+	/** How many times this connection was told to look at providers and sign-ins again. */
+	let providerChanges = 0
+	const screenVoiceCalls = new Map<string, AbortController>()
+	const CLAIMED_INPUT_MS = 1_000
+	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
+	const LIVE_DRAG_GRACE_MS = 4_000
+	/** A text's expiry bounds only when its typing may start. Once out, it has as long as the helper gives an
+	 * input, so that it is not left half typed. */
+	const LIVE_TEXT_GRACE_MS = 12_000
+	/** The stop of each live input under way, or stopped before it arrived, by conversation and by the
+	 * expiry the desktop gave it, which names it: one input of a session at a time is out. */
+	const liveInputStops = new Map<string, Map<number, AbortController>>()
+	/** The stop for that input, made if there is none. Stops of inputs that can no longer start go. */
+	function liveInputStop(sessionId: string, expiresAt: number): AbortController {
+		const stops = liveInputStops.get(sessionId) ?? new Map<number, AbortController>()
+		liveInputStops.set(sessionId, stops)
+		const now = Date.now()
+		for (const [at, stop] of stops)
+			if (stop.signal.aborted && at + CLAIMED_INPUT_MS < now) stops.delete(at)
+		const stop = stops.get(expiresAt) ?? new AbortController()
+		stops.set(expiresAt, stop)
+		return stop
+	}
+	// Only a successful two-way negotiation can authorize a point. Never cache a target
+	// or a coordinate, and invalidate in-flight requests on replacement or close.
+	const liveScreens = new Map<
+		string,
+		{ id: string; accountId: string; lastExpiry: number; stop: AbortController; drafts: boolean }
+	>()
+	// The last screen cleared, for Escape to be read while its replacement is being opened.
+	const clearedScreens = new Map<string, string>()
+	// The account a conversation's voice session began on: a replacement resumes it on no other.
+	const voiceAccounts = new Map<string, string>()
+	function clearLiveScreen(id: string) {
+		const screen = liveScreens.get(id)
+		if (screen) clearedScreens.set(id, screen.id)
+		screen?.stop.abort()
+		liveScreens.delete(id)
+		// What the last session clicked or typed into says nothing to the next.
+		records.get(id)?.session.forgetLiveTargets?.()
+		// An input under way stops with its screen; a stop kept for one that never came goes too.
+		liveInputStops.delete(id)
+	}
+	// Only the trusted desktop can offer an insertion preview. No terminal
+	// typing capability is added to ordinary ACP sessions or model tools.
+	function canPreviewDraft(id: string): boolean {
+		if (process.platform !== 'darwin' || !computerSessions.has(id)) return false
+		try {
+			const folder = runtimeOptions.sessionFolder?.(id) ?? bootstrapCtx.launchCwd ?? process.cwd()
+			const { config } = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+				bootstrapCtx,
+				folder,
+			)
+			return (
+				computerUseEnabled(config) &&
+				config.computerUse?.foreground !== 'never' &&
+				!config.computerUse?.deniedApps?.length
+			)
+		} catch {
+			return false
+		}
+	}
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
 	 * its threads: they are read from the saved records, and nothing is started. A thread that was
@@ -1158,8 +1686,9 @@ export function createCliAcpRuntime(
 	const savedThreadEntriesOf = (sessionId: string) => {
 		const chosen = runtimeOptions.projectContext?.().overview
 		if (!chosen || chosen.sessionId !== sessionId) return undefined
-		const folder =
-			runtimeOptions.sessionFolder?.(sessionId) ?? bootstrapCtx.launchCwd ?? process.cwd()
+		// The folder the threads are stored under is the conversation's own, not the granted folder it
+		// was told to work in.
+		const folder = records.get(sessionId)?.cwd ?? bootstrapCtx.launchCwd ?? process.cwd()
 		const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 			bootstrapCtx,
 			folder,
@@ -1167,8 +1696,36 @@ export function createCliAcpRuntime(
 		if (!coordinatorOn(config)) return undefined
 		return {
 			projectId: chosen.projectId,
+			folder,
 			entries: fileThreadStore(threadsFileFor(folder)).load(),
 		}
+	}
+	// An open panel reads its thread every second: what Git says about a copy is kept for a few.
+	const copyReads = new Map<string, { at: number; report: Promise<ThreadCopyReport> }>()
+	const readThreadCopies = async (
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined> => {
+		const saved = savedThreadEntriesOf(sessionId)
+		const named = childSessionId.startsWith(THREAD_ONLY_PREFIX)
+			? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+			: undefined
+		const entry = saved?.entries.find(
+			(item) =>
+				item.projectId === saved.projectId &&
+				(named === undefined ? item.sessionId === childSessionId : item.name === named),
+		)
+		if (!saved || !entry?.copies?.length) return undefined
+		const now = Date.now()
+		return Promise.all(
+			entry.copies.map((copy) => {
+				const held = copyReads.get(copy.path)
+				if (held && now - held.at < 4_000) return held.report
+				const report = describeThreadCopy(copy, saved.folder)
+				copyReads.set(copy.path, { at: now, report })
+				return report
+			}),
+		)
 	}
 	const savedThreadRowsOf = (sessionId: string) => {
 		const saved = savedThreadEntriesOf(sessionId)
@@ -1194,18 +1751,27 @@ export function createCliAcpRuntime(
 			]
 		})
 	}
-	/** Whether the conversation's project has a thread at work or waiting to go on: closing the engine cuts it short. */
-	const workingThreadsOf = (session: {
+	/**
+	 * Whether the conversation has an agent at work, a project's thread or not, or a thread waiting
+	 * to go on: closing the engine cuts it short.
+	 */
+	const workingAgentsOf = (session: {
 		subagents?: { getSnapshot(): readonly { viewId: string; status: string; replayed?: boolean }[] }
 		threadFields?(viewId: string): ThreadRowFields | undefined
 		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
 	}): boolean =>
-		(session.subagents?.getSnapshot() ?? []).some(
-			(child) =>
-				!child.replayed &&
-				child.status === 'running' &&
-				session.threadFields?.(child.viewId) !== undefined,
-		) ||
+		(session.subagents?.getSnapshot() ?? []).some((child) => {
+			if (child.replayed) return false
+			const thread = session.threadFields?.(child.viewId)
+			if (thread?.paused) return false
+			// One that waits for a limit has no turn going, and continues by itself.
+			return (
+				thread?.waitingForLimit === true ||
+				child.status === 'starting' ||
+				child.status === 'queued' ||
+				child.status === 'working'
+			)
+		}) ||
 		(session.threadsWithoutConversation?.() ?? []).some(
 			(row) =>
 				row.status !== 'completed' &&
@@ -1226,6 +1792,8 @@ export function createCliAcpRuntime(
 	// The tool servers that stopped the last conversation from starting in a folder. A session whose
 	// server failed never exists, so this is the only place the reason survives for a settings page.
 	const mcpFailures = new Map<string, readonly { name: string; reason: string; config: string }[]>()
+	// Kept by session id, so a conversation loaded after the desktop sent its list still gets it.
+	const heldAllows = new Map<string, readonly SessionAllow[]>()
 	const mcpKey = (dir: string): string => {
 		try {
 			return canonicalProjectPath(dir)
@@ -1240,6 +1808,8 @@ export function createCliAcpRuntime(
 	})
 	const liveInputs = new Map<string, LivePromptInbox>()
 	const constructing = new Map<string, string>()
+	/** A conversation a live screen session began to open before any command needed it. */
+	const prepared = new Map<string, Promise<AcpRuntimeRecord>>()
 	const selections = new Map<string, Preferences>()
 	// Auto is available when the user config has a `routing` block and the default when it also says
 	// `model: auto`. This holds the person's choice per conversation: true after choosing Auto, false
@@ -1254,8 +1824,8 @@ export function createCliAcpRuntime(
 	) =>
 		autoAvailable(config, pal) &&
 		((sessionId ? autoChoices.get(sessionId) : undefined) ?? config.model === 'auto')
-	// Explicit changes belong to the wire conversation, including when a model
-	// change reconstructs its runtime. Never persist these into startup config.
+	// A switch that was not asked to be saved stays with its conversation, also when the
+	// conversation is built again. Kept by installation, not by name (`pluginIdentity`).
 	const pluginOverrides = new Map<string, Map<string, boolean>>()
 	const selecting = new Set<string>()
 	/**
@@ -1265,6 +1835,10 @@ export function createCliAcpRuntime(
 	/** The provider and model each paused turn was last retried on, for naming what stopped it again. */
 	const retriedOn = new Map<string, { provider: string; model: string }>()
 	const retryCarry = new Map<string, AcpRuntimeRecord['retrySettings']>()
+	/** Ends of workflows a conversation had not yet told the model when it was closed to be rebuilt. */
+	const newsCarry = new Map<string, Map<string, string>>()
+	/** The same for ends of background commands: the next message carries what they said. */
+	const jobNotesCarry = new Map<string, string>()
 	// Conversations an undo is writing into right now: no prompt may start under it.
 	const undoing = new Set<string>()
 	// What an undo changed, for the model's next turn in that conversation. Keyed
@@ -1275,7 +1849,13 @@ export function createCliAcpRuntime(
 	const undoTails = new Map<string, Promise<void>>()
 	const announceActivity = (
 		sessionId: string,
-		phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing',
+		phase:
+			| 'model'
+			| 'computer-start'
+			| 'computer-paused'
+			| 'preparing'
+			| 'tool-input'
+			| 'attempt-dropped',
 		line?: string,
 	) => {
 		if (runtimeOptions.computerUse === true)
@@ -1286,14 +1866,26 @@ export function createCliAcpRuntime(
 			})
 	}
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
+		// Only the conversation's own steps: a delegated agent's say nothing of what this reply does.
+		if (event.lineage) return
+		const notice = turnNoticeOf(event)
+		if (notice) runtimeOptions.announce?.(TURN_NOTICE_NOTIFICATION, { sessionId, ...notice })
 		if (event.type === 'message_started') announceActivity(sessionId, 'model')
 		if (event.type === 'message_completed') announceActivity(sessionId, 'preparing')
+		// Two ends of a thought that no session update carries: a tool call has begun to be
+		// written, and the attempt that was thinking has been thrown away.
+		if (event.type === 'tool_input_started') announceActivity(sessionId, 'tool-input')
+		if (event.type === 'provider_fallback' && event.restart)
+			announceActivity(sessionId, 'attempt-dropped')
 	}
 	// The questions the agent puts to the person, for the desktop only: said to the app as a
 	// notification, answered by an extension call (`answerQuestion`), closed when the turn stops.
 	const questionRelay = runtimeOptions.announce
 		? createQuestionRelay(runtimeOptions.announce)
 		: undefined
+	/** The mode a question raised now is judged by: the running reply's, or the last one's. */
+	const reviewModeOf = (record: AcpRuntimeRecord | undefined) =>
+		record?.liveMode?.mode ?? record?.lastMode
 	const onQuestionOf = (
 		sessionId: string,
 		ask: Parameters<typeof questionsOverPermission>[1],
@@ -1301,11 +1893,94 @@ export function createCliAcpRuntime(
 	) => {
 		const onQuestion = routeQuestions(
 			runtimeOptions.computerUse === true
-				? questionsOverPermission(sessionId, ask, signal)
+				? questionsOverPermission(sessionId, ask, signal, () => {
+						const mode = reviewModeOf(records.get(sessionId))
+						return mode === 'bypass' || mode === 'auto'
+					})
 				: undefined,
 			questionRelay?.forTurn(sessionId, signal),
 		)
 		return onQuestion ? { onQuestion } : {}
+	}
+	/**
+	 * A thread's question for the person, on a client that runs threads apart from the reply. It is
+	 * put through the conversation, not through a reply's asker: it stays open when that reply ends
+	 * or is stopped, a thread that waited or was resumed can ask too, and a standing yes given to it
+	 * covers that thread alone. Undefined when this is not such a question.
+	 */
+	const threadAskOf = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		request: {
+			readonly sessionId?: unknown
+			readonly toolCalls: readonly (MustAskCall & {
+				id: string
+				name: string
+				input: unknown
+				isDestructive: boolean
+			})[]
+			readonly screenConsent?: true
+			readonly reason?: string
+			readonly signal?: AbortSignal
+		},
+	): (() => ReturnType<PermissionFn>) | undefined => {
+		const put = runtimeOptions.askSession
+		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
+		if (!put || !teammate) return undefined
+		return async () => {
+			const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+			if (unasked) return unasked
+			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
+				askEveryCall: request.screenConsent === true,
+				...(request.reason ? { reason: request.reason } : {}),
+				computer: (call) =>
+					record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
+					Promise.resolve(undefined),
+				settingChange: (call) =>
+					call.name === SET_SETTING_TOOL
+						? describeAgentChange(settingsContext(record.cwd), call.input)
+						: undefined,
+			})
+			// The same calls the chat's own standing yes leaves to the person are left to them here.
+			if (
+				record.threadAllows?.has(teammate.instance) &&
+				!toolCalls.some((call) => call.alwaysAsk === true)
+			)
+				return { kind: 'approve' }
+			const closes = [request.signal, teammate.signal].filter((entry) => entry !== undefined)
+			let outcome: Awaited<ReturnType<typeof put>>
+			try {
+				outcome = await put({
+					sessionId,
+					teammate: {
+						name: teammate.name,
+						team: teammate.team,
+						...(teammate.title ? { title: teammate.title } : {}),
+						...(request.sessionId ? { sessionId: String(request.sessionId) } : {}),
+						detached: true,
+					},
+					...(closes.length ? { signal: AbortSignal.any(closes) } : {}),
+					toolCalls,
+				})
+			} catch {
+				// Taken back, or no connection to ask over. The call is not run.
+				return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			if (outcome.kind === 'approve') return { kind: 'approve', ...screenScope(outcome), ...by }
+			if (outcome.kind === 'approve_all') {
+				record.threadAllows ??= new Set()
+				record.threadAllows.add(teammate.instance)
+				return { kind: 'approve', ...by }
+			}
+			return {
+				kind: 'reject',
+				...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+				...(outcome.declined ? { declined: outcome.declined } : {}),
+				...by,
+			}
+		}
 	}
 	const offersPlanApproval = () =>
 		questionRelay !== undefined && runtimeOptions.clientOffers?.(PLAN_APPROVAL_CAPABILITY) === true
@@ -1331,6 +2006,7 @@ export function createCliAcpRuntime(
 				if (record.liveMode !== turn || turn.mode !== 'plan')
 					throw new Error('This conversation is no longer planning.')
 				await applyPermissionMode(record, turn, mode)
+				personModes.set(sessionId, mode)
 			})(
 				{
 					...request,
@@ -1397,6 +2073,13 @@ export function createCliAcpRuntime(
 	const catalogueController = new AbortController()
 	const catalogueRequests = new Map<string, ReturnType<typeof describeProviderModels>>()
 	let probePromise: ReturnType<typeof probeAgentSession> | undefined
+	/** A key, sign-in or endpoint changed: what was discovered is read again. */
+	const providersChanged = (): void => {
+		probePromise = undefined
+		catalogueRequests.clear()
+		savedKeys = savedKeysStamp()
+		providerChanges++
+	}
 	let closed = false
 	// The record whose event `toAcpSessionUpdate` is presenting RIGHT NOW —
 	// set only for the synchronous span of one `record.route(event)` call
@@ -1451,8 +2134,24 @@ export function createCliAcpRuntime(
 		}
 		return probePromise
 	}
+	/** Which account sign-in a discovery chose, or `undefined` when it found none. */
+	const chosenSignIn = (detected: readonly DetectedProvider[]): string | undefined => {
+		const codex = detected.find(({ entry }) => entry.id === 'codex')?.codex
+		return codex ? `${codex.origin}:${codex.accountId}` : undefined
+	}
 	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
 		probe.detected.some(({ entry }) => entry.id === provider)
+	/** Which credential discovery gives a provider: its source, and the account where one is named. */
+	const signInOf = (detected: readonly DetectedProvider[], provider: string): string => {
+		const found = detected.find(({ entry }) => entry.id === provider)
+		if (!found) return 'missing'
+		const file = found.source?.kind === 'codex-file' ? found.source.path : undefined
+		return JSON.stringify([
+			found.source?.kind,
+			found.codex ? [found.codex.origin, found.codex.accountId, file] : null,
+			found.oauth ? [found.oauth.origin, found.oauth.sourcePath] : null,
+		])
+	}
 	/** The saved default's provider, when discovery has other services but not that one. */
 	const savedProviderGone = (
 		probe: Awaited<ReturnType<typeof probeAgentSession>>,
@@ -1474,6 +2173,47 @@ export function createCliAcpRuntime(
 			: provider === 'codex'
 				? inspectStoredCodexCredential()
 				: 'absent'
+	/** A borrowed sign-in chosen while the one saved in Namzu is there but cannot be read. */
+	const standsIn = (
+		probe: Awaited<ReturnType<typeof probeAgentSession>>,
+		provider: string,
+	): boolean => {
+		const found = probe.detected.find(({ entry }) => entry.id === provider)
+		const borrowed =
+			found?.codex?.origin === 'codex-file' ||
+			found?.oauth?.origin === 'keychain' ||
+			found?.oauth?.origin === 'claude-file'
+		return borrowed && storedSignInState(provider) === 'unreadable'
+	}
+	/**
+	 * Whether a conversation's client holds another key or sign-in than would be used for it now.
+	 * Discovery is made again only after this connection was told something changed, or while a
+	 * saved sign-in stays unread; one that cannot be established counts as changed.
+	 */
+	const signInBehind = async (record: AcpRuntimeRecord): Promise<boolean> => {
+		if (savedKeys !== undefined && record.keysStamp !== savedKeys) return true
+		const at = record.signIn
+		const changes = providerChanges
+		if (at.changes === changes && !at.unresolved) return false
+		if (at.unresolved) probePromise = undefined
+		let probe: Awaited<ReturnType<typeof probeAgentSession>>
+		try {
+			probe = await sharedProbe()
+		} catch {
+			return true
+		}
+		if (signInOf(probe.detected, record.provider) !== at.identity) return true
+		at.changes = changes
+		at.unresolved &&= standsIn(probe, record.provider)
+		return false
+	}
+	const signInRefusal = (computerSession = false): Error =>
+		engineFailure(
+			'sign-in-changed',
+			computerSession
+				? 'You signed in again, and computer use here is still on the sign-in before it. Start it again to go on.'
+				: 'You signed in again, and this conversation still has work running under the sign-in before it. Stop that work or let it finish, then send again.',
+		)
 	const probeFor = async (provider: string) => {
 		let probe = await sharedProbe()
 		if (hasProvider(probe, provider)) return probe
@@ -1602,6 +2342,7 @@ export function createCliAcpRuntime(
 		sessionId: string,
 		requestedCwd: string,
 		signal: AbortSignal,
+		localTurn?: 'selection' | 'launch',
 	): Promise<AcpRuntimeRecord> => {
 		signal.throwIfAborted()
 		if (closed)
@@ -1626,6 +2367,8 @@ export function createCliAcpRuntime(
 		// released before a live one is opened over it.
 		await undoTails.get(sessionId)
 		if (undoing.has(sessionId)) throw new Error('Wait for the undo to finish.')
+		const computer = computerSessions.get(sessionId)
+		if (computer === 'closed') throw new Error('This computer session has ended.')
 		const existing = records.get(sessionId)
 		if (existing) {
 			if (existing.cwd !== cwd) {
@@ -1634,7 +2377,28 @@ export function createCliAcpRuntime(
 					'This conversation is already open in another folder. Open it again from the sidebar.',
 				)
 			}
-			return existing
+			// A reply that is running keeps what it began with.
+			if (existing.route || !(await signInBehind(existing))) return existing
+			// Nothing new goes out on the old sign-in: built again, or refused while work runs.
+			if (records.get(sessionId) === existing) {
+				if (computer || hasRunningWork(existing)) throw signInRefusal(Boolean(computer))
+				if (selecting.has(sessionId) || undoing.has(sessionId))
+					throw new Error('Wait for the model change to finish.')
+				await retireToRebuild(sessionId, existing)
+			}
+			return ensureSession(sessionId, requestedCwd, signal, localTurn)
+		}
+		// The first command of a live screen session waits for the opening that session began, rather
+		// than failing; should that opening fail, the command opens the conversation itself.
+		const opening = prepared.get(sessionId)
+		if (opening && constructing.get(sessionId) === cwd) {
+			try {
+				return await waitForOperation(opening, signal)
+			} catch (error) {
+				signal.throwIfAborted()
+				if (records.has(sessionId) || constructing.has(sessionId)) throw error
+				return ensureSession(sessionId, requestedCwd, signal, localTurn)
+			}
 		}
 		if (constructing.has(sessionId)) {
 			throw engineFailure(
@@ -1659,6 +2423,8 @@ export function createCliAcpRuntime(
 				}
 			}
 			try {
+				// Read before the provider is made: a key replaced meanwhile still rebuilds.
+				const keysStamp = savedKeysStamp()
 				const projectCtx = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 					bootstrapCtx,
 					cwd,
@@ -1689,6 +2455,7 @@ export function createCliAcpRuntime(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
+				const changesSeen = providerChanges
 				let prefs = await preferencesFor(sessionId, probe, cwd)
 				let primary = prefs?.providers[0]
 				// The saved choice names a provider the first discovery did not find: look again
@@ -1706,6 +2473,25 @@ export function createCliAcpRuntime(
 					)
 				}
 
+				// A sign-in saved here that cannot be read looks like none, and a borrowed one takes
+				// its place. Just after a sign-in that would send through the account before it.
+				let unresolved = !primary.account && standsIn(probe, primary.id)
+				if (unresolved && changesSeen > 0) {
+					for (const wait of deps.probeRetryDelaysMs ?? [250, 750]) {
+						if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+						probePromise = undefined
+						probe = await sharedProbe()
+						unresolved = standsIn(probe, primary.id)
+						if (!unresolved) break
+					}
+					signal.throwIfAborted()
+					if (unresolved)
+						throw engineFailure(
+							'sign-in-unreadable',
+							'The sign-in saved in Namzu could not be read just now, so nothing was sent with another one. Send again.',
+						)
+				}
+
 				const target = await deps.resolveSession(sessionId)
 				signal.throwIfAborted()
 				if (closed)
@@ -1713,11 +2499,19 @@ export function createCliAcpRuntime(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
-				conversationState = await deps.openSessions?.(cwd)
+				if (!computer) conversationState = await deps.openSessions?.(cwd)
 				const palRuntime = palBinding ? await deps.palRuntime?.() : undefined
 				if (palBinding && !palRuntime) throw new Error('This Pal runtime is unavailable.')
 				signal.throwIfAborted()
 				const routeOwner: { current?: AcpRuntimeRecord } = {}
+				// A reply paused before the engine restarted is retried as it was sent.
+				const keptRetry =
+					carriedRetry ??
+					(conversationState
+						? readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+								retrySettingsFile(conversationState.paths, target.sessionId),
+							)
+						: undefined)
 				const palEnvironment =
 					palBinding && palRuntime
 						? palSessionEnvironment(palRuntime, palBinding.definition, sessionId)
@@ -1741,6 +2535,32 @@ export function createCliAcpRuntime(
 						: HOSTS.acpBare
 				const liveConfig = () =>
 					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd).config
+				const capabilityOptions = capabilityOptionsFromConfig(projectCtx.config, host, liveConfig)
+				const heldForeground =
+					capabilityOptions.readForegroundPolicy &&
+					heldForTheTurn(capabilityOptions.readForegroundPolicy, ['never', 'ask', 'allow'])
+				const heldBrowserWindows =
+					capabilityOptions.readBrowserWindows &&
+					heldForTheTurn(capabilityOptions.readBrowserWindows, ['look', 'ask', 'act'])
+				const heldOutsideRoot = heldForTheTurn<'refuse' | 'ask'>(() => {
+					try {
+						return liveConfig().permissionSettings?.outsideRoot === 'refuse' ? 'refuse' : 'ask'
+					} catch {
+						// A config file that cannot be read just now changes nothing.
+						return 'ask'
+					}
+				}, ['refuse', 'ask'])
+				// The denied applications of the reply that is running: a name added applies at once, one
+				// taken off from the next message, also for a conversation that is never built again.
+				const savedDeniedApps = (): readonly string[] | undefined => {
+					try {
+						return liveConfig().computerUse?.deniedApps ?? []
+					} catch {
+						// A config file that cannot be read just now takes no name off the list.
+						return undefined
+					}
+				}
+				let deniedApps: readonly string[] = projectCtx.config.computerUse?.deniedApps ?? []
 				// The project this conversation is the Overview of, as the app last said, or nothing.
 				const overviewProjectOf = () => {
 					const context = runtimeOptions.projectContext?.()
@@ -1770,8 +2590,30 @@ export function createCliAcpRuntime(
 							})
 						: undefined
 				const workspace = chatScope?.workspace ?? cwd
+				// The app launches the host with the project's folders and sends the list again
+				// whenever it changes. Once sent, that list is the whole of it, so a folder taken
+				// away does not come back from the launch arguments.
+				const launchFolders = [
+					...new Set(
+						sentProjectFolders(cwd) ??
+							(runtimeOptions.addDirs ?? []).flatMap((dir) => {
+								const found = resolveAddDirs([dir], cwd, '/')
+								return 'dirs' in found ? found.dirs : []
+							}),
+					),
+				]
+				const threadsApart = Boolean(
+					runtimeOptions.clientOffers?.(THREADS_APART_CAPABILITY) &&
+						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY),
+				)
+				// The whole set as the files have it now, absent keys included: a language or a time
+				// zone the person cleared stops being asked for. A session keeps what it is given only
+				// when that names something.
+				applyPromptSettings(promptSettingsFromOptions(projectCtx.config))
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
+					// Said as a chat: what to suggest for reaching another folder has no project page.
+					...(!palBinding && (chatScope || isDesktopChatFolder(cwd)) ? { desktopChat: true } : {}),
 					// What the project's settings in the app say: the brief every request carries and
 					// the model of the agents this conversation starts. A Pal and a chat have no project.
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
@@ -1779,11 +2621,24 @@ export function createCliAcpRuntime(
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
 								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
-								projectFolders: () => projectFoldersFor(cwd),
+								projectFolders: () => sentProjectFolders(cwd),
+								appFolders: launchFolders,
+								onProjectFoldersSent: (listener) => onProjectFoldersSent(cwd, listener),
 								// The project's Overview is the one conversation the app named, and the only one offered
 								// the thread tools; the setting is read at every call, so turning it off in Settings stops
 								// them (and the running threads) at the next one.
 								overview: {
+									...(threadsApart ? { attended: true } : {}),
+									// A thread's own question reaches the person as a card under its name.
+									...(threadsApart && questionRelay
+										? {
+												askThreadQuestion: ((asker, question, signal) =>
+													questionRelay.forThread(sessionId, asker)(
+														question,
+														signal,
+													)) satisfies ThreadQuestioner,
+											}
+										: {}),
 									// Threads wait out the provider's limit by themselves unless the project says not to.
 									threads: {
 										autoContinue: () => runtimeOptions.projectContext?.().autoContinue !== false,
@@ -1831,6 +2686,7 @@ export function createCliAcpRuntime(
 												relay: questionRelay,
 												sessionId: target.sessionId,
 												cwd: () => cwd,
+												extraRoots: () => sentProjectFolders(cwd) ?? launchFolders,
 												config: liveConfig,
 												model: () => ({
 													provider: primary.id,
@@ -1870,7 +2726,24 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
-					...(browserSites
+					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
+					readCurrentRules: () => {
+						try {
+							const config = liveConfig()
+							const fresh = compilePermissionLayers(
+								permissionLayersOf(config),
+								config.permissionChecks,
+							).rules
+							return browserSites
+								? withBrowserSiteRules(fresh, compileBrowserSites(config.browser?.sites).rules)
+								: fresh
+						} catch {
+							return undefined
+						}
+					},
+					// The private bar offers only COMPUTER_SESSION_TOOLS. Keep the site
+					// rules and live browser-window policy, but don't load the browser driver.
+					...(browserSites && !computer
 						? {
 								browser: {
 									...(browserConfig?.defaultProfile
@@ -1907,25 +2780,78 @@ export function createCliAcpRuntime(
 					// `exec` reads them with: this host cannot miss one the terminal honours.
 					...sessionOptionsFromConfig(projectCtx.config, {
 						cwd,
-						additionalDirectories: [
-							...new Set([
-								...projectFoldersFor(cwd),
-								...(runtimeOptions.addDirs ?? []).flatMap((dir) => {
-									const found = resolveAddDirs([dir], cwd, '/')
-									return 'dirs' in found ? found.dirs : []
-								}),
-							]),
-						],
+						additionalDirectories: [...launchFolders],
 					}),
+					// A size is picked while the conversation is open; the next reply follows it.
+					// A file that does not load leaves the picks last read, never a failed turn.
+					readAutoCompactByModel: () => liveConfig().autoCompactByModel ?? {},
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
+					// Decided before any plugin is turned on, so one switched off here does not start.
+					...(pluginOverrides.get(sessionId)?.size
+						? { pluginChoices: new Map(pluginOverrides.get(sessionId)) }
+						: {}),
 					// ACP has no place to report a hand-back (no exit status, no outcome line), so the
 					// tool stays off here whatever the saved setting says.
 					handBack: undefined,
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
-					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
+					...capabilityOptions,
+					...(heldForeground ? { readForegroundPolicy: heldForeground.read } : {}),
+					...(heldBrowserWindows ? { readBrowserWindows: heldBrowserWindows.read } : {}),
+					// After the capability options: a name taken off applies from the next message here.
+					readDeniedComputerApps: () => {
+						deniedApps = [...new Set([...deniedApps, ...(savedDeniedApps() ?? [])])]
+						return [...deniedApps]
+					},
+					...(computer
+						? {
+								ephemeral: true,
+								standaloneComputer: true,
+								// Let a local turn start alongside the catalogue. A launch candidate
+								// may fall back to a model, so preserve any saved effort selection.
+								...(primary.id === 'codex' &&
+								(localTurn === 'selection' ||
+									(localTurn === 'launch' &&
+										liveScreens.has(sessionId) &&
+										!projectCtx.config.effort))
+									? { deferEffortCatalogue: true }
+									: {}),
+								// A private task must not feed the project's long-term memory
+								// or trigger a separate model call to select old records.
+								memory: {
+									...projectCtx.config.memory,
+									recall: false,
+									fromConversations: false,
+									searchPastConversations: false,
+								},
+								...(computer === 'full' ? { computerFullAccess: true } : {}),
+								...(runtimeOptions.previewApplicationIcon &&
+								runtimeOptions.clientOffers?.(COMPUTER_ICON_PREVIEW)
+									? {
+											previewApplicationIcon: async (
+												point: { x: number; y: number },
+												signal: AbortSignal,
+											) =>
+												(await runtimeOptions.previewApplicationIcon?.(
+													sessionId,
+													point,
+													signal,
+												)) === true,
+										}
+									: {}),
+								onComputerPointer: ({ x, y, kind }) =>
+									runtimeOptions.announce?.(COMPUTER_POINTER_NOTIFICATION, {
+										sessionId,
+										x,
+										y,
+										kind,
+									}),
+								toolLoading: 'eager' as const,
+								onlyTools: COMPUTER_SESSION_TOOLS,
+							}
+						: {}),
 					...(host === HOSTS.acpDesktop && runtimeOptions.announce
 						? {
 								onComputerStartup: (sessionId, starting) =>
@@ -1991,7 +2917,10 @@ export function createCliAcpRuntime(
 					await closeCandidate()
 					throw new Error(hint)
 				}
-				if (candidate.mcpFailed.length > 0) {
+				// An app that shows which server is missing goes on without it. Every other client, and a
+				// Pal, which works with nobody reading, is refused rather than run short unseen.
+				const goesOnWithout = !palBinding && showsMissingToolServers()
+				if (candidate.mcpFailed.length > 0 && !goesOnWithout) {
 					mcpFailures.set(
 						mcpKey(cwd),
 						candidate.mcpFailed.map(({ name, reason }) => ({
@@ -2007,22 +2936,26 @@ export function createCliAcpRuntime(
 					throw new Error(failure)
 				}
 				mcpFailures.delete(mcpKey(cwd))
-				for (const [name, enabled] of pluginOverrides.get(sessionId) ?? []) {
-					if (!candidate.plugins?.list().some((plugin) => plugin.name === name)) {
-						throw new Error(
-							'A previously selected plugin is no longer available in this conversation.',
-						)
-					}
-					await candidate.plugins.setEnabled(name, enabled)
-					signal.throwIfAborted()
-					if (closed) throw new Error('The connection closed while restoring plugin choices.')
+				// A choice about an installation that is gone goes with it.
+				const kept = pluginOverrides.get(sessionId)
+				if (kept && candidate.plugins) {
+					const loaded = new Set(candidate.plugins.list().map(pluginIdentity))
+					for (const identity of [...kept.keys()]) if (!loaded.has(identity)) kept.delete(identity)
 				}
-
 				const record: AcpRuntimeRecord = {
 					cwd,
 					workspace,
 					session: candidate,
 					ownedPal: !!palBinding,
+					...(computer && process.platform === 'darwin' && runtimeOptions.computerUse
+						? {
+								searchApp: async (text: string, signal: AbortSignal) => {
+									const config = liveConfig()
+									if (!computerUseEnabled(config)) return
+									return panelSearchTarget(text, signal, config.computerUse?.deniedApps ?? [])
+								},
+							}
+						: {}),
 					...(palBinding
 						? { palId: palBinding.pal.id, readyComputer: palEnvironment?.readyComputer }
 						: {}),
@@ -2031,6 +2964,26 @@ export function createCliAcpRuntime(
 					...(projectCtx.config.permissionSettings
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
+					settingsStamp: builtFrom(projectCtx.config),
+					keysStamp,
+					signIn: {
+						changes: changesSeen,
+						identity: signInOf(probe.detected, primary.id),
+						unresolved,
+					},
+					turnPolicy: {
+						begin: () => {
+							heldForeground?.begin()
+							heldBrowserWindows?.begin()
+							heldOutsideRoot.begin()
+							deniedApps = savedDeniedApps() ?? deniedApps
+						},
+						end: () => {
+							heldForeground?.end()
+							heldBrowserWindows?.end()
+							heldOutsideRoot.end()
+						},
+					},
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
 						? {
@@ -2049,21 +3002,25 @@ export function createCliAcpRuntime(
 						primary.model ??
 						probe.detected.find(({ entry }) => entry.id === primary.id)?.entry.defaultModel ??
 						'',
-					...(carriedRetry ? { retrySettings: carriedRetry } : {}),
+					...(keptRetry ? { retrySettings: keptRetry } : {}),
 					conversations: conversationState,
 					route: undefined,
 				}
 				routeOwner.current = record
+				if (computerSessions.get(sessionId) === 'closed')
+					throw new Error('This computer session has ended.')
 				if (records.has(sessionId)) {
 					await closeCandidate()
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
 				}
 				records.set(sessionId, record)
+				record.session.holdAllows?.(heldAllows.get(sessionId) ?? [])
 				// Runs an earlier app left going are stopped and named now, so the first list the app
 				// reads already says so and the model hears of them with the first message.
 				const recoverable = record.session.workflows
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)) {
-					const news = new Map<string, string>()
+					const news = new Map<string, string>(newsCarry.get(sessionId))
+					newsCarry.delete(sessionId)
 					record.workflowNews = news
 					// A run's end is told to the model once, with the turn that has it, and to the app at
 					// once so it can start one for an idle conversation.
@@ -2092,15 +3049,62 @@ export function createCliAcpRuntime(
 					const mail: NonNullable<AcpRuntimeRecord['leadNews']> = []
 					let mailNumber = 0
 					record.leadNews = mail
-					record.stopLeadNews = record.session.onSubagentMessage((message) => {
-						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+					record.threadsApart = threadsApart
+					// A client that takes thread results as they come may not start a reply for one (the
+					// person pressed Stop): the words wait for their next message, through a restart too.
+					const mailFile =
+						threadsApart && conversationState
+							? join(
+									conversationState.paths.sessionDir({ sessionId: target.sessionId }),
+									'thread-news.json',
+								)
+							: undefined
+					if (mailFile) {
+						for (const text of readLeadNews(mailFile)) mail.push({ id: ++mailNumber, text })
+						record.saveLeadNews = () =>
+							writeLeadNews(
+								mailFile,
+								mail.map((entry) => entry.text),
+							)
+					}
+					const tellApp = (news: { title: string; event: WorkNewsEvent; paused?: true }) => {
 						if (
 							!closed &&
 							records.get(sessionId) === record &&
 							runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
 						)
-							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId, news })
+					}
+					const titleOf = (viewId: string | undefined) =>
+						record.session.subagents?.getSnapshot().find((row) => row.viewId === viewId)
+							?.description
+					const stopMessages = record.session.onSubagentMessage((message) => {
+						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+						record.saveLeadNews?.()
+						tellApp({ title: titleOf(message.viewId) ?? message.agentId, event: 'note' })
 					})
+					// With threads apart from the reply, what a thread ends with comes here and nowhere
+					// else. Without that the open reply takes it, and listening would claim it away.
+					const stopResults = threadsApart
+						? record.session.onSubagentCompletion?.((completion) => {
+								// A stop or a pause somebody chose, and the app closing, are not news.
+								if (completion.state === 'cancelled' || completion.stoppedBy === 'user') return
+								// A thread held by the provider's limit goes on by itself and has said so.
+								if (completion.heldForLimit) return
+								mail.push({ id: ++mailNumber, text: completion.text })
+								record.saveLeadNews?.()
+								tellApp({
+									title: completion.description,
+									event: completion.state === 'completed' ? 'finished' : 'failed',
+									// Beside the event, so an older application still shows its line.
+									...(completion.paused ? { paused: true as const } : {}),
+								})
+							})
+						: undefined
+					record.stopLeadNews = () => {
+						stopMessages()
+						stopResults?.()
+					}
 				}
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.workflowRecovery = recoverable
@@ -2116,7 +3120,6 @@ export function createCliAcpRuntime(
 						cwd,
 						profile: projectCtx.selectedProfile,
 						ask: questionRelay.hostQuestion(sessionId),
-						isShadowed: (name) => Object.hasOwn(projectCtx.config.mcpServers ?? {}, name),
 						canAsk: () =>
 							!record.route &&
 							isTrustedAtStateRoot(cwd, record.conversations?.root ?? resolveNamzuHome()),
@@ -2139,20 +3142,633 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
+	/**
+	 * What a conversation is built from: its settings, and the switches of plugins' tool servers,
+	 * which no setting carries (a switched-off server of the files is already left out of them).
+	 */
+	const builtFrom = (config: CommandContext['config']): string =>
+		`${conversationStamp(config)}\n${readMcpSwitches(resolveNamzuHome()).pluginStamp}`
+
+	/**
+	 * Whether a conversation holds a tool server that is no longer set up, or is now switched off.
+	 * One approved or tried again while it was open is not in what it was built from, so turning
+	 * that one off leaves the stamp equal: the servers it holds are read as well.
+	 */
+	const holdsRemovedServer = (
+		record: AcpRuntimeRecord,
+		config: CommandContext['config'],
+	): boolean => {
+		const held = record.session.mcpStatus?.()
+		if (!held) return false
+		const names = [...held.connected, ...held.failed].map((server) => server.name)
+		return [...names, ...(held.pending ?? [])].some(
+			(name) => !Object.hasOwn(config.mcpServers ?? {}, name),
+		)
+	}
+
+	/**
+	 * A conversation kept open past a change (a reply taken up again, or work still going) stops
+	 * using the tool servers turned off or removed since, before the model works again.
+	 */
+	const holdToToolServers = (record: AcpRuntimeRecord): void => {
+		if (record.ownedPal) return
+		try {
+			const refresh = deps.refreshProjectContext ?? deps.resolveProjectContext
+			closeToolServersTurnedOff(record.session, refresh(bootstrapCtx, record.cwd).config.mcpServers)
+		} catch {
+			// A config file that cannot be read just now leaves the conversation as it is.
+		}
+	}
+
+	/** The finished background commands of conversations closed to be built again, and what each
+	 * printed: the session built next never held them. */
+	const retiredJobs = new Map<
+		string,
+		Map<string, { job: BackgroundJob; output: BackgroundJobOutput }>
+	>()
+
+	const keepFinishedJobs = (sessionId: string, session: AcpLiveSession): void => {
+		for (const job of session.jobs?.() ?? []) {
+			if (job.status === 'running' || !session.readJob) continue
+			const kept = retiredJobs.get(sessionId) ?? new Map()
+			retiredJobs.set(sessionId, kept.set(job.id, { job, output: session.readJob(job.id) }))
+		}
+	}
+
+	const keepRetrySettings = async (record: AcpRuntimeRecord, sessionId: string): Promise<void> => {
+		if (!record.conversations) return
+		const target = await deps.resolveSession(sessionId)
+		writeRetrySettings(
+			retrySettingsFile(record.conversations.paths, target.sessionId),
+			record.retrySettings,
+		)
+	}
+
+	/** Close an idle conversation; its next message builds it again. */
+	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
+		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
+		keepFinishedJobs(sessionId, record.session)
+		records.delete(sessionId)
+		contextReads.delete(sessionId)
+		contextTracker.forget(sessionId)
+		try {
+			record.stopProjectMcpReview?.()
+			record.stopJobNews?.()
+			record.stopLeadNews?.()
+			await record.session.close()
+		} finally {
+			if (record.conversations) closeSessions(record.conversations)
+		}
+	}
+
+	/** What closing the conversation now would cut short. */
+	const hasRunningWork = (record: AcpRuntimeRecord): boolean => {
+		const watched = record.session.monitors?.jobs()
+		return (
+			(record.session.jobs?.().some((job) => job.status === 'running') ?? false) ||
+			(watched !== undefined && watched.commands + watched.monitors > 0) ||
+			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
+			workingAgentsOf(record.session)
+		)
+	}
+
+	/** What closing the conversation now would cut short or forget before it was said. */
+	const hasUnfinishedWork = (record: AcpRuntimeRecord): boolean =>
+		hasRunningWork(record) ||
+		(record.session.monitors?.peek().ids.length ?? 0) > 0 ||
+		(record.workflowNews?.size ?? 0) > 0 ||
+		(record.orphanNotices?.length ?? 0) > 0
+
+	/**
+	 * A saved setting reaches an open conversation at its next message: when what it was built from
+	 * has changed, it is closed before the message and built again for it. A reply that is running
+	 * keeps what it has, and so does a conversation with work still going, until that work ends:
+	 * `waiting` says a change is held back for that reason, so the person can be told.
+	 */
+	const takeChangedSettings = async (sessionId: string): Promise<'waiting' | undefined> => {
+		const record = records.get(sessionId)
+		if (
+			!record ||
+			closed ||
+			record.route ||
+			computerSessions.has(sessionId) ||
+			constructing.has(sessionId) ||
+			selecting.has(sessionId) ||
+			undoing.has(sessionId)
+		)
+			return
+		// A replaced or removed key, or another sign-in: this conversation's client still has the old
+		// one. That does not wait for work that only has something left to say.
+		const behind = await signInBehind(record)
+		if (records.get(sessionId) !== record || record.route || selecting.has(sessionId)) return
+		if (!behind) {
+			try {
+				const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+					bootstrapCtx,
+					record.cwd,
+				).config
+				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config)) {
+					// A plugin's server can be left closed with everything saved as it was: its switch and
+					// then its plugin turned off and on again between two messages.
+					record.session.syncPluginServers?.()
+					return
+				}
+			} catch {
+				// A config file that cannot be read just now leaves the conversation as it is.
+				return
+			}
+			if (hasUnfinishedWork(record)) return 'waiting'
+		} else if (hasRunningWork(record)) {
+			// `ensureSession` refuses what would be sent on the old sign-in meanwhile.
+			return
+		}
+		await retireToRebuild(sessionId, record)
+	}
+
+	/** Close a conversation that is to be built again, keeping the model it runs on. */
+	const retireToRebuild = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
+		selecting.add(sessionId)
+		try {
+			// The conversation keeps the model it runs on: rebuilding it is not a model change.
+			if (!record.ownedPal && !autoIsActive(sessionId, bootstrapCtx.config, false)) {
+				const preferences = await preferencesFor(sessionId, await sharedProbe(), record.cwd)
+				const choice = preferences?.providers[0]
+				if (
+					choice &&
+					(choice.id !== record.provider || (choice.model && choice.model !== record.model))
+				)
+					selections.set(sessionId, {
+						...(preferences as Preferences),
+						providers: [
+							{
+								id: record.provider as Preferences['providers'][number]['id'],
+								...(record.model ? { model: record.model } : {}),
+								...accountPin(preferences, record.provider),
+							},
+							...(preferences?.providers.slice(1).filter((item) => item.id !== record.provider) ??
+								[]),
+						],
+					})
+			}
+			if (record.workflowNews?.size) newsCarry.set(sessionId, record.workflowNews)
+			const unsaid = record.session.monitors?.peek().text
+			if (unsaid)
+				jobNotesCarry.set(
+					sessionId,
+					[jobNotesCarry.get(sessionId), unsaid].filter(Boolean).join('\n\n'),
+				)
+			await retireRecord(sessionId, record)
+		} finally {
+			selecting.delete(sessionId)
+		}
+	}
+
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
+
+	/** The plugins' command and skill folders a conversation still has on. */
+	function pluginSourcesOn(
+		session: Partial<Pick<AgentSession, 'plugins' | 'pluginCommandDirs' | 'pluginSkillDirs'>>,
+		later?: AcpRuntimeRecord['pluginFolders'],
+	) {
+		const off = new Set<string>()
+		for (const plugin of session.plugins?.list() ?? [])
+			if (plugin.status !== 'enabled') off.add(plugin.name)
+		const on = (source: { readonly plugin: string }) => !off.has(source.plugin)
+		// A plugin that was off when the conversation started is only in what was read later.
+		const once = <T extends { readonly plugin: string; readonly dir: string; only?: string }>(
+			first: readonly T[] = [],
+			then: readonly T[] = [],
+		) => [
+			...new Map(
+				[...first, ...then].map((item) => [`${item.plugin}\n${item.dir}\n${item.only}`, item]),
+			).values(),
+		]
+		return {
+			pluginCommandDirs: once(session.pluginCommandDirs, later?.pluginCommandDirs).filter(on),
+			pluginSkillDirs: once(session.pluginSkillDirs, later?.pluginSkillDirs).filter(on),
+		}
+	}
+
+	function showsMissingToolServers(): boolean {
+		return (
+			runtimeOptions.announce !== undefined &&
+			runtimeOptions.clientOffers?.(TOOL_SERVERS_CAPABILITY) === true
+		)
+	}
+
+	/** Tells the app what this reply runs without and returns the words the model gets about it. */
+	function reportMissingToolServers(
+		sessionId: string,
+		record: AcpRuntimeRecord,
+	): string | undefined {
+		if (record.ownedPal || !showsMissingToolServers()) return undefined
+		const missing = missingToolServers(record.session)
+		runtimeOptions.announce?.(TOOL_SERVERS_NOTIFICATION, { sessionId, missing })
+		return missingToolServersNote(missing)
+	}
 
 	async function retryPluginMcpServers(record: AcpRuntimeRecord): Promise<void> {
 		const pending = record.pluginMcpRetries
 		const own = record.mcpRetries
 		record.pluginMcpRetries = undefined
 		record.mcpRetries = undefined
+		// A try was queued for a definition; one turned off, removed or changed since is not made. Asked
+		// here, where every reply takes them up, a report of finished work included.
+		let now: CommandContext['config']['mcpServers']
+		if (own) {
+			try {
+				now = (deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, record.cwd)
+					.config.mcpServers
+			} catch {
+				// Settings that cannot be read start nothing.
+			}
+		}
 		await Promise.all([
 			...[...(pending ?? [])].map((name) => record.session.retryPluginMcpServer?.(name)),
-			...[...(own ?? [])].map(([name, spec]) => record.session.retryMcpServer?.(name, spec)),
+			...[...(own ?? [])]
+				.filter(([name, spec]) => isDeepStrictEqual(now?.[name], spec))
+				.map(([name, spec]) => record.session.retryMcpServer?.(name, spec)),
 		])
 	}
 
+	/**
+	 * What happened while no reply ran: told with the next one, new or repeated, and marked told
+	 * once it ends. `carried` is what a wake turn brings as its own message, not said twice.
+	 */
+	const heldNewsOf = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		carried?: readonly { readonly id: number }[],
+	) => {
+		// ACP starts no turn of its own, so what a monitor said while nobody was prompting waits
+		// here; what the kernel delivered during an earlier turn was acknowledged and is not here.
+		const monitors = record.session.monitors?.peek() ?? { ids: [] }
+		// Runs the last app left unfinished, told to the model once with this message.
+		await record.workflowRecovery
+		const orphans = record.orphanNotices ?? []
+		const notes = [
+			...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
+			...(monitors.text && !carried ? [monitors.text] : []),
+			// What a thread or teammate said to this conversation.
+			...(carried ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
+			...orphans.map((notice) => notice.text),
+			// A run that ended while the model was busy.
+			...[...(record.workflowNews?.values() ?? [])],
+		]
+		const runs = [...(record.workflowNews?.keys() ?? [])]
+		const mail = new Set((carried ?? record.leadNews ?? []).map((entry) => entry.id))
+		const told = (): void => {
+			if (monitors.ids.length > 0) record.session.monitors?.acknowledge(monitors.ids)
+			for (const run of runs) record.workflowNews?.delete(run)
+			jobNotesCarry.delete(sessionId)
+			if (record.leadNews && mail.size > 0) {
+				for (let at = record.leadNews.length - 1; at >= 0; at--)
+					if (mail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+				record.saveLeadNews?.()
+			}
+			if (orphans.length > 0 && record.orphanNotices === orphans) {
+				record.orphanNotices = undefined
+				void record.session.workflows
+					?.noticesDelivered(orphans.flatMap((notice) => notice.runIds))
+					.catch(() => {})
+			}
+		}
+		return { notes, told }
+	}
+	/** What arrived in the tail of a turn, which it did not carry: said now that it is idle. */
+	const announceTailNews = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		turn: { readonly settled: boolean; readonly signal: AbortSignal },
+	): void => {
+		if (closed || records.get(sessionId) !== record) return
+		// A run that ended during this turn and was not told yet is said again, so the app can
+		// start the turn that reports it.
+		for (const runId of record.workflowNews?.keys() ?? [])
+			runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
+		// Background commands that ended in the tail of this turn.
+		if (
+			record.stopJobNews &&
+			turn.settled &&
+			!turn.signal.aborted &&
+			record.session.monitors?.wakes()
+		)
+			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+		// A thread's message that arrived in the tail of this turn.
+		else if (
+			record.leadNews?.length &&
+			turn.settled &&
+			!turn.signal.aborted &&
+			runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+		)
+			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+	}
+	/** How a turn of this conversation asks the person, for a new message and a repeated one. */
+	const personAskOf = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		{
+			ask,
+			signal,
+			access,
+			livePoint,
+		}: {
+			readonly ask: Parameters<AcpAgentGateway['retry'] & {}>[0]['ask']
+			readonly signal: AbortSignal
+			/** What a computer conversation may do: absent for any other. */
+			readonly access?: 'open' | 'full' | 'closed' | undefined
+			readonly livePoint?: unknown
+		},
+	) => {
+		return async (request: {
+			sessionId?: unknown
+			toolCalls: readonly (MustAskCall & {
+				id: string
+				name: string
+				input: unknown
+				isDestructive: boolean
+			})[]
+			screenConsent?: true
+			/** Why the question is asked when auto mode's check could not run; shown on the card. */
+			reason?: string
+			/** Aborts when the person wrote instead of answering: the card comes down. */
+			signal?: AbortSignal
+		}) => {
+			if (
+				access === 'full' &&
+				request.toolCalls.some(
+					(call) =>
+						(call.name !== 'computer_use' && call.name !== 'computer_task') ||
+						call.authorization?.personOnly !== undefined ||
+						mustAskPerson(call, 'bypass'),
+				)
+			)
+				return {
+					kind: 'reject' as const,
+					feedback: 'This action requires personal review. Turn off Full access to review it.',
+					endTurn: true as const,
+				}
+			const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+			if (unasked) return unasked
+			const thread = threadAskOf(sessionId, record, request)
+			if (thread) return thread()
+			// A teammate's ask is put to the person with the member's name on it.
+			const teammate = record.session.teammateAsking?.(request)
+			const asked = ask({
+				sessionId,
+				...(teammate ? { teammate } : {}),
+				...(livePoint
+					? { signal: request.signal ? AbortSignal.any([request.signal, signal]) : signal }
+					: request.signal
+						? { signal: request.signal }
+						: {}),
+				toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
+					askEveryCall: request.screenConsent === true,
+					...(request.reason ? { reason: request.reason } : {}),
+					computer: (call) =>
+						record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
+						Promise.resolve(undefined),
+					settingChange: (call) =>
+						call.name === SET_SETTING_TOOL
+							? describeAgentChange(settingsContext(record.cwd), call.input)
+							: undefined,
+					workflow: (call) => {
+						const workflows = record.session.workflows
+						if (!workflows) return undefined
+						return buildWorkflowReview(call.input, {
+							readScript: workflows.readScript,
+							describeResume: workflows.describeResume,
+							limits: record.workflowLimits,
+						})
+					},
+				}),
+			})
+			let outcome: Awaited<typeof asked>
+			try {
+				outcome = await asked
+			} catch (error) {
+				// A thread outlives the reply it asks through; once that reply stopped, its asker
+				// refuses. The call is not run, and the thread is told nobody was asked.
+				if (!teammate || !signal.aborted) throw error
+				return { kind: 'reject' as const, feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			// The person who answered the card is the one the journal names.
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			switch (outcome.kind) {
+				case 'approve':
+					return { kind: 'approve' as const, ...screenScope(outcome), ...by }
+				case 'approve_all':
+					return { kind: 'approve-all' as const, ...by }
+				case 'reject':
+					return {
+						kind: 'reject' as const,
+						...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+						...(outcome.declined ? { declined: outcome.declined } : {}),
+						...by,
+					}
+			}
+		}
+	}
+	/**
+	 * A run of answers with no verdict ends the turn in the kernel, and the refusal on each
+	 * held-back call's card says the turn was stopped (the app has no other place for a sentence
+	 * from here). Only a run of blocks hands the rest of the turn to the person.
+	 */
+	const onAutoModeLimitOf =
+		(
+			record: AcpRuntimeRecord,
+			turn: { mode: PermissionMode },
+		): NonNullable<SendOptions['onAutoModeLimit']> =>
+		(event) => {
+			if (event.limit !== 'unavailable' && event.limit !== 'failed') {
+				turn.mode = 'prompt'
+				record.lastMode = 'prompt'
+			}
+		}
+	const assertSpeedAvailable = async (
+		record: AcpRuntimeRecord,
+		speed: SendOptions['speed'],
+	): Promise<void> => {
+		if (!speed) return
+		const verdict = await fastModeVerdict(
+			record.provider,
+			record.model,
+			await fastModeOptionsFor(
+				{
+					providerId: record.provider,
+					modelSummary: record.model,
+					speedTiersFor: record.session.speedTiersFor,
+					reasoningSettled: record.session.reasoningSettled,
+				},
+				speed,
+			),
+		)
+		if (!verdict.ok)
+			throw new Error('This speed is unavailable for the selected model. Choose Standard speed.')
+	}
+	/** Where the person writes to a running turn. */
+	const openLiveInbox = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		route: (event: SessionEvent) => void,
+		signal: AbortSignal,
+	): LivePromptInbox => {
+		const previous = liveInputs.get(sessionId)
+		previous?.close()
+		const inbox = new LivePromptInbox(
+			record,
+			record.conversations?.root ?? resolveNamzuHome(),
+			() =>
+				!closed &&
+				records.get(sessionId) === record &&
+				record.route === route &&
+				!signal.aborted &&
+				!selecting.has(sessionId),
+			signal,
+			previous,
+		)
+		liveInputs.set(sessionId, inbox)
+		return inbox
+	}
+	const liveInputOptionsOf = (sessionId: string, inbox: LivePromptInbox) => ({
+		inboundMessages: () => {
+			assertLiveOwner(sessionId, inbox)
+			return inbox.drain()
+		},
+		waitForInbound: inbox.wait,
+		// A message written while a question is open closes the question, as the person writing
+		// instead of answering; the running calls are not answered for them (the Desktop keeps
+		// its own pace there).
+		waitForOperator: inbox.wait,
+		answerWhileCallsRun: false,
+	})
+	const autoCompactOf = (sessionId: string, modelWindow: number, storedModelKey?: string) => {
+		const record = records.get(sessionId)
+		const read = record?.session.autoCompactReading
+		if (!record || !read) return undefined
+		const auto = autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal)
+		// Under Auto the size is that of the model the last reply went to.
+		const modelKey = auto ? undefined : autoCompactModelKey(record.provider, record.model)
+		const reading = read({ modelWindow, ...(modelKey ? { modelKey } : {}) })
+		const limits: ContextLimits = {
+			enabled: reading.enabled,
+			...(reading.percent !== undefined ? { percent: reading.percent } : {}),
+			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+			...(reading.maxOutputTokens !== undefined
+				? { maxOutputTokens: reading.maxOutputTokens }
+				: {}),
+		}
+		const offered =
+			reading.offered &&
+			!auto &&
+			!record.ownedPal &&
+			(storedModelKey === undefined || storedModelKey === modelKey)
+		return {
+			limits,
+			...(offered
+				? {
+						setting: {
+							choice: reading.choice,
+							autoTokens: modelWindow,
+							sizes: reading.sizes,
+							provider: record.provider,
+							model: record.model,
+						},
+					}
+				: {}),
+		}
+	}
+	/** The window the app is told of is the one the conversation is summarised against. */
+	const withLimitedWindow = (record: AcpRuntimeRecord, event: SessionEvent): SessionEvent => {
+		if (event.type !== 'token_usage_updated' && event.type !== 'compaction_started') return event
+		const window = event.contextWindowTokens
+		if (!window) return event
+		const size = record.session.autoCompactReading?.().sizeTokens
+		return size !== undefined && size < window ? { ...event, contextWindowTokens: size } : event
+	}
+	/** The last figures of an open conversation; before its first reply, those its log holds. */
+	const figuresOf = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+	): Promise<{
+		readonly tokens?: number
+		readonly windowTokens?: number
+		readonly measuredBy?: 'provider' | 'estimate'
+		readonly sizeOutOfDate?: boolean
+	} | null> => {
+		const figures = contextTracker.figures(sessionId)
+		if (figures?.windowTokens || !record.conversations) return figures ?? null
+		const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+		return storedContext(saved.records, saved.messages)
+	}
+	/** Says a conversation's usage again, outside a reply: its window or its size changed. */
+	const announceUsage = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		modelKey: string | undefined,
+	): Promise<void> => {
+		try {
+			const figures = await figuresOf(sessionId, record)
+			if (!figures?.windowTokens) return
+			const size = record.session.autoCompactReading?.(modelKey ? { modelKey } : {}).sizeTokens
+			const window = limitedWindow(figures.windowTokens, size)
+			runtimeOptions.observeWindow?.(sessionId, window)
+			const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
+			const cost = log ? await readDesktopSavedCost(log).catch(() => undefined) : undefined
+			runtimeOptions.announce?.(USAGE_NOTIFICATION, {
+				sessionId,
+				...(figures.tokens !== undefined ? { contextTokens: figures.tokens } : {}),
+				contextWindowTokens: window,
+				// A size out of date is no longer the provider's count, whatever first measured it.
+				...(figures.measuredBy
+					? { contextMeasuredBy: figures.sizeOutOfDate ? 'estimate' : figures.measuredBy }
+					: {}),
+				...cost,
+			})
+		} catch {
+			// What changed is saved; a ring that could not be redrawn follows at the next reply.
+		}
+	}
+	/** Says the usage again for every open conversation of a model whose size just changed. */
+	const announceWindows = async (key: string): Promise<void> => {
+		for (const [sessionId, record] of records) {
+			const read = record.session.autoCompactReading
+			if (!read || record.ownedPal) continue
+			const used = autoIsActive(sessionId, bootstrapCtx.config, false)
+				? read().modelKey
+				: autoCompactModelKey(record.provider, record.model)
+			if (used === key) await announceUsage(sessionId, record, key)
+		}
+	}
+	/**
+	 * A summary made by hand reports no usage: the size now is the last count less what the summary
+	 * shed, and the app is told so before the answer.
+	 */
+	const announceSummarised = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		tokensBefore: number,
+		tokensAfter: number,
+	): Promise<void> => {
+		contextTracker.shed(sessionId, tokensBefore - tokensAfter, tokensAfter)
+		await announceUsage(sessionId, record, undefined)
+	}
+	/** The views a turn's events feed, new or retried. */
+	const observeViews = (sessionId: string, record: AcpRuntimeRecord, event: SessionEvent): void => {
+		try {
+			contextTracker.observe(sessionId, event)
+			runtimeOptions.observeEvent?.(
+				sessionId,
+				withLimitedWindow(record, event),
+				record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
+			)
+			titleFeed?.observe(sessionId, event)
+		} catch {
+			/* An observer is a view of the turn, never part of it. */
+		}
+	}
 	const prompts = {
 		load: async (sessionId: string, requestedCwd?: string) => {
 			if (!requestedCwd) throw new Error('A project is required to load a conversation.')
@@ -2169,12 +3785,21 @@ export function createCliAcpRuntime(
 				reading.close()
 			}
 		},
-		run: async (request: Parameters<AcpAgentGateway['prompt']>[0], repeatFailed = false) => {
+		run: async (
+			request: Parameters<AcpAgentGateway['prompt']>[0],
+			repeatFailed = false,
+			livePoint?: SendOptions['livePoint'],
+		) => {
 			const began = { turn: false }
 			try {
-				return await prompts.runTurn(request, repeatFailed, began)
+				const outcome = await prompts.runTurn(request, repeatFailed, began, livePoint)
+				// Stopped while the session was still being made ready: no turn holds the message.
+				const notSent: true | undefined =
+					!began.turn && !repeatFailed && outcome.stopReason === 'cancelled' ? true : undefined
+				return { ...outcome, notSent }
 			} catch (error) {
-				if (began.turn || repeatFailed || request.signal.aborted) throw error
+				if (began.turn || repeatFailed) throw error
+				if (request.signal.aborted) return { stopReason: 'cancelled', notSent: true as const }
 				throw markNotSent(error)
 			}
 		},
@@ -2185,14 +3810,17 @@ export function createCliAcpRuntime(
 				attachments,
 				options,
 				pasted,
+				command,
+				replaces,
 				cwd,
 				onEvent,
 				signal,
 				ask,
-				history,
+				history: cached,
 			}: Parameters<AcpAgentGateway['prompt']>[0],
 			repeatFailed: boolean,
 			began: { turn: boolean },
+			livePoint?: SendOptions['livePoint'],
 		) => {
 			let record: AcpRuntimeRecord
 			try {
@@ -2204,14 +3832,47 @@ export function createCliAcpRuntime(
 						'run-service-signed-out',
 						`This task ran on ${serviceLabel(ran.provider)}, which needs signing in. Sign in to ${serviceLabel(ran.provider)} in Settings, or choose another model, then send again.`,
 					)
-				record = await ensureSession(sessionId, cwd, signal)
+				const launch =
+					!livePoint &&
+					!repeatFailed &&
+					!attachments?.length &&
+					!pasted?.length &&
+					liveScreens.has(sessionId) &&
+					explicitPanelLaunch(prompt) &&
+					panelTools(prompt).includes('computer_task')
+				// A turn that only reports background work is left with the session that ran it.
+				// A change held back by background work is said, as one more thing the engine waits on. An
+				// older app ignores a phase it does not know.
+				if (prompt !== WORK_WAKE_PREFIX && (await takeChangedSettings(sessionId)) === 'waiting')
+					runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, {
+						sessionId,
+						phase: 'settings-waiting',
+					})
+				record = await ensureSession(
+					sessionId,
+					cwd,
+					signal,
+					livePoint ? 'selection' : launch ? 'launch' : undefined,
+				)
 			} catch (error) {
 				if (signal.aborted) return { stopReason: 'cancelled' }
 				throw error
 			}
 			// The Overview's first turn: the app asks for it with a sentinel prompt, and only a conversation
 			// that is the Overview of a project, with the setting on, may run it.
-			const overviewFirst = !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
+			const access = computerSessions.get(sessionId)
+			const standalone = access === 'open' || access === 'full'
+			if (livePoint && (!standalone || repeatFailed || signal.aborted))
+				throw new Error('This screen selection is no longer available.')
+			// Full access is a grant held by the desktop for its screen tools only.
+			// It does not enable the general bypass mode or override managed restrictions.
+			if (access === 'full') {
+				const refusal = launchRefusal('bypass', {
+					settings: record.permissionSettings,
+				})
+				if (refusal) throw new Error(refusal)
+			}
+			const overviewFirst = !standalone && !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
 			let overviewFirstText: string | undefined
 			let overviewNoFolders = false
 			if (overviewFirst) {
@@ -2227,6 +3888,7 @@ export function createCliAcpRuntime(
 				)
 			}
 			let repeatedMessageId: string | undefined
+			let repeatedPasted: UserMessage['pasted']
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
 			if (repeatFailed) {
 				const reading = await openReadScope(record.cwd, resolveNamzuHome())
@@ -2264,6 +3926,7 @@ export function createCliAcpRuntime(
 						throw new Error('There is no saved failed message to try again.')
 					repeatedMessageId = messageId
 					prompt = last.content ?? ''
+					repeatedPasted = last.pasted
 					requiredAttachments = last.attachments
 				} finally {
 					reading.close()
@@ -2291,11 +3954,14 @@ export function createCliAcpRuntime(
 			// `record.route` never holds `onEvent` itself anymore.
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
+			// A skill the person ran keeps its hooks only when its line went on.
+			let commandHooks: { readonly remove: () => void } | undefined
 			// A wake turn that did not reach its end (Stop, an error) does not ask for another at once:
 			// that would start the same turn again the moment the person stopped it.
 			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
 			// A conversation with no name is asked for one beside each turn until it has one.
 			if (
+				!livePoint &&
 				!repeatFailed &&
 				prompt.trim().length > 0 &&
 				wakeRunOf(prompt) === undefined &&
@@ -2322,83 +3988,24 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
-				try {
-					contextTracker.observe(sessionId, event)
-					runtimeOptions.observeEvent?.(
-						sessionId,
-						event,
-						record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
-					)
-					titleFeed?.observe(sessionId, event)
-				} catch {
-					/* An observer is a view of the turn, never part of it. */
-				}
+				observeViews(sessionId, record, event)
 			}
 			record.route = routedEvent
+			record.turnPolicy?.begin()
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
+				// A plugin's server may still be answering: the reply says what is missing only once it has.
+				if (!record.ownedPal && showsMissingToolServers())
+					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
+				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
+				let pausedReply = false
 				let failureMessage: string | undefined
+				let failureClass: object | undefined
 				let settledHistory: readonly Message[] | undefined
-				const onPermission = async (request: {
-					sessionId?: unknown
-					toolCalls: readonly (MustAskCall & {
-						id: string
-						name: string
-						input: unknown
-						isDestructive: boolean
-					})[]
-					screenConsent?: true
-					/** Why the question is asked when auto mode's check could not run; shown on the card. */
-					reason?: string
-					/** Aborts when the person wrote instead of answering: the card comes down. */
-					signal?: AbortSignal
-				}) => {
-					// A teammate's ask is put to the person with the member's name on it.
-					const teammate = record.session.teammateAsking?.(request)
-					const outcome = await ask({
-						sessionId,
-						...(teammate ? { teammate } : {}),
-						...(request.signal ? { signal: request.signal } : {}),
-						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
-							askEveryCall: request.screenConsent === true,
-							...(request.reason ? { reason: request.reason } : {}),
-							computer: (call) =>
-								record.session.describeComputerUseCall?.(call.name, call.input) ??
-								Promise.resolve(undefined),
-							settingChange: (call) =>
-								call.name === SET_SETTING_TOOL
-									? describeAgentChange(settingsContext(record.cwd), call.input)
-									: undefined,
-							workflow: (call) => {
-								const workflows = record.session.workflows
-								if (!workflows) return undefined
-								return buildWorkflowReview(call.input, {
-									readScript: workflows.readScript,
-									describeResume: workflows.describeResume,
-									limits: record.workflowLimits,
-								})
-							},
-						}),
-					})
-					// The person who answered the card is the one the journal names.
-					const answeredBy = personOf(record)
-					const by = answeredBy ? { answeredBy } : {}
-					switch (outcome.kind) {
-						case 'approve':
-							return { kind: 'approve' as const, ...by }
-						case 'approve_all':
-							return { kind: 'approve-all' as const, ...by }
-						case 'reject':
-							return {
-								kind: 'reject' as const,
-								...(outcome.feedback ? { feedback: outcome.feedback } : {}),
-								...(outcome.declined ? { declined: outcome.declined } : {}),
-								...by,
-							}
-					}
-				}
+				const onPermission = personAskOf(sessionId, record, { ask, signal, access, livePoint })
 				// A turn the app starts for a run that ended carries the run's end as its message, written
 				// here, never the person's words; the app drew no message of theirs for it.
 				const waking = wakeRunOf(prompt)
@@ -2409,9 +4016,9 @@ export function createCliAcpRuntime(
 				// prepared is not marked as told, so it waits for the next turn.
 				const wakeMailEntries = jobWake ? [...(record.leadNews ?? [])] : []
 				const wakeMail = wakeMailEntries.map((entry) => entry.text).join('\n\n')
+				const wakeMonitors = jobWake ? record.session.monitors?.peek() : undefined
 				const jobWoken = jobWake
-					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
-						undefined
+					? [wakeMonitors?.text, wakeMail].filter(Boolean).join('\n\n') || undefined
 					: undefined
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
@@ -2442,92 +4049,87 @@ export function createCliAcpRuntime(
 							pasted: pasted.map((range) => ({ ...range, nonce: newPasteNonce(prompt) })),
 						}
 					: typed
+				// A message that replaces the last one starts from the conversation before it.
+				let history = cached as Message[]
+				const replaced = replaces as ReplacedUserMessage | undefined
+				let replaceFrom: ReplacedUserMessage | undefined
+				if (replaced) {
+					if (record.ownedPal || standalone || repeatFailed || woken !== undefined || overviewFirst)
+						throw new Error('This message can’t be replaced here.')
+					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
+					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+					history = historyBeforeReplaced(saved.messages, saved.records, replaced)
+					replaceFrom = replaced
+				}
 				// When the person sent it, and how long after their last message.
 				const timeNote = messageTimeNote({
 					now: typed.timestamp ?? Date.now(),
-					previous: previousSentAt(history as Message[]),
+					previous: previousSentAt(history),
 				})
 				const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 				// The kernel already reads the durable conversation for a fresh turn.
-				const messages = repeatFailed ? [] : [...(history as Message[]), userMessage]
+				const messages = repeatFailed ? [] : [...history, userMessage]
 				const settings = validateComposerSendSettings(
 					// A short turn: a low effort when the model has that level, and nothing else of the composer's.
 					overviewFirst
 						? record.session.reasoningEffortLevels?.includes(OVERVIEW_FIRST_TURN_EFFORT)
 							? { effort: OVERVIEW_FIRST_TURN_EFFORT }
 							: undefined
-						: options,
+						: standalone
+							? { permissionMode: 'prompt' }
+							: options,
 					record.session,
 					record.ownedPal ? 'auto' : 'prompt',
 				)
-				if (settings.speed) {
-					const speed = await fastModeVerdict(
-						record.provider,
-						record.model,
-						await fastModeOptionsFor(
-							{
-								providerId: record.provider,
-								modelSummary: record.model,
-								speedTiersFor: record.session.speedTiersFor,
-								reasoningSettled: record.session.reasoningSettled,
-							},
-							settings.speed,
-						),
-					)
-					if (!speed.ok)
-						throw new Error(
-							'This speed is unavailable for the selected model. Choose Standard speed.',
-						)
-				}
-				assertModeAllowed(record, settings.permissionMode)
+				await assertSpeedAvailable(record, settings.speed)
+				// The mode the person chose while this was being made ready is the one it goes under.
+				const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
+				assertModeAllowed(record, turn.mode)
 				// A classifier that stops being trusted drops the rest of this turn to
 				// asking, which the person sees as the approval prompts they now get.
-				const turn = { mode: settings.permissionMode }
 				liveTurn = turn
 				record.liveMode = turn
+				record.lastMode = turn.mode
 				record.workflowReview = { ask: onPermission, turn }
-				if (!record.ownedPal) {
-					liveInputs.get(sessionId)?.close()
-					liveInbox = new LivePromptInbox(
-						record,
-						record.conversations?.root ?? resolveNamzuHome(),
-						() =>
-							!closed &&
-							records.get(sessionId) === record &&
-							record.route === routedEvent &&
-							!signal.aborted &&
-							!selecting.has(sessionId),
-					)
-					liveInputs.set(sessionId, liveInbox)
+				// The line the person submitted names one of their commands: run it now, in the mode
+				// this message goes under. Nothing else that starts with `/` is read as a command.
+				if (
+					command !== undefined &&
+					userMessage.role === 'user' &&
+					!livePoint &&
+					!repeatFailed &&
+					woken === undefined &&
+					overviewFirstText === undefined &&
+					!record.ownedPal &&
+					!standalone
+				) {
+					const run = await runTypedCommand({
+						line: command,
+						commands: await conversationCommands({
+							cwd: record.cwd,
+							skills: record.skillsConfig,
+							...pluginSourcesOn(record.session, record.pluginFolders),
+						}),
+						session: record.session,
+						mode: () => turn.mode,
+						signal,
+					})
+					commandHooks = run.hooks
+					signal.throwIfAborted()
+					messages[messages.length - 1] = { ...userMessage, commandText: run.commandText }
 				}
+				if (!record.ownedPal && !standalone)
+					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
 				// Snapshot before admission; a later/current lease is never historical proof.
 				const computer = readyComputerPin(record)
 				const original = {
 					turnId: '',
-					settings,
+					settings: { ...settings, permissionMode: turn.mode },
 					...(computer ? { computer } : {}),
 				}
 				const inputInbox = liveInbox
-				// ACP starts no turn of its own, so what a monitor said while nobody
-				// was prompting waits here and rides with this prompt; what the kernel
-				// delivered during an earlier turn was acknowledged and is not here.
-				const monitorSnapshot = record.session.monitors?.peek() ?? { ids: [] }
-				// Runs the last app left unfinished, told to the model once with this message.
-				await record.workflowRecovery
-				const orphans = record.orphanNotices ?? []
-				const hostNotes = [
-					// The text a wake turn carries as its message is not said twice.
-					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
-					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
-					...(jobWake ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
-					...orphans.map((notice) => notice.text),
-					// A run that ended while the model was busy, told with this turn.
-					...[...(record.workflowNews?.values() ?? [])],
-				]
-				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
-				const toldMail = new Set(
-					(jobWake ? wakeMailEntries : (record.leadNews ?? [])).map((entry) => entry.id),
-				)
+				const news = await heldNewsOf(sessionId, record, jobWake ? wakeMailEntries : undefined)
+				const hostNotes = [...(toolServerNote ? [toolServerNote] : []), ...news.notes]
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -2542,20 +4144,41 @@ export function createCliAcpRuntime(
 				const staleResults = record.session.clearStaleResultsAfterIdle
 					? record.staleResults.staleResultsRequest()
 					: undefined
-				for await (const event of record.session.send(messages, {
-					...settings,
-					// The configuration's per-turn choices: hypermode, refusal fallback.
-					...record.turnOptions,
-					// The composer's own choice for this conversation wins over the saved one, and is
-					// never sent while dynamic workflows are off.
-					...(record.workflowsOff
-						? { hypermode: undefined }
-						: settings.hypermode !== undefined
-							? { hypermode: settings.hypermode }
-							: {}),
-					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
-					// The words the person sent: a target such as +500k is read from these only.
-					typedInput: woken !== undefined || overviewFirst ? '' : prompt,
+				// Short app references in a typed search need local resolution. Keep
+				// the entire original goal on the normal permissioned operator path.
+				// A live point carries its own validated request. The words of a label decide nothing.
+				// In a live voice session the voice model has already decided that the request is a task
+				// for this screen, so the engine does not look for a verb it knows in it.
+				let panelScope: readonly string[] | undefined = !standalone
+					? undefined
+					: livePoint || liveScreens.has(sessionId)
+						? ['computer_use', 'computer_task']
+						: panelTools(prompt)
+				if (
+					panelScope?.length === 0 &&
+					!livePoint &&
+					!repeatFailed &&
+					!pasted?.length &&
+					!attachments?.length &&
+					(await record.searchApp?.(prompt, signal))
+				) {
+					signal.throwIfAborted()
+					if (computerSessions.get(sessionId) !== access)
+						throw new Error('The computer session ended.')
+					panelScope = ['computer_use', 'computer_task']
+				}
+				// What this host sets for the reply itself, kept for a retry of it.
+				const asSent = {
+					...(panelScope ? { onlyTools: panelScope } : {}),
+					// The words the person sent: a target such as +500k is read from these only, never
+					// from what they pasted or quoted.
+					typedInput:
+						woken !== undefined || overviewFirst
+							? ''
+							: typedTextOf({
+									...(userMessage as UserMessage),
+									...(repeatedPasted ? { pasted: repeatedPasted } : {}),
+								}),
 					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
 					// or run a command, and runs on the small model when one is set aside.
 					...(overviewFirst
@@ -2566,17 +4189,30 @@ export function createCliAcpRuntime(
 								smallModel: true as const,
 							}
 						: {}),
+				}
+				for await (const event of record.session.send(messages, {
+					...settings,
+					permissionMode: turn.mode,
+					// The configuration's per-turn choices: hypermode, refusal fallback.
+					...record.turnOptions,
+					...(panelScope ? { permissionMode: 'prompt' as const } : {}),
+					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					...(replaceFrom ? { replaceFrom } : {}),
+					// The composer's own choice for this conversation wins over the saved one, and is
+					// never sent while dynamic workflows are off.
+					...(record.workflowsOff || livePoint
+						? { hypermode: undefined }
+						: settings.hypermode !== undefined
+							? { hypermode: settings.hypermode }
+							: {}),
+					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+					...asSent,
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
-					currentPermissionMode: () => turn.mode,
-					// A run of answers with no verdict ends the turn in the kernel, and the
-					// refusal on each held-back call's card says the turn was stopped (the
-					// app has no other place for a sentence from here). Only a run of
-					// blocks hands the rest of the turn to the person.
-					onAutoModeLimit: (event) => {
-						if (event.limit !== 'unavailable' && event.limit !== 'failed') turn.mode = 'prompt'
-					},
+					// A thread outlives this reply and keeps this asker: it reads the person's latest mode.
+					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
+					onAutoModeLimit: onAutoModeLimitOf(record, turn),
 					...(undoNote ? { systemNote: undoNote } : {}),
 					...(computer
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
@@ -2595,22 +4231,13 @@ export function createCliAcpRuntime(
 					// The screen question is the person's yes on its own card, never a standing one;
 					// every other question goes to the app as a card of its own.
 					...onQuestionOf(sessionId, ask, signal),
+					// Asked after the turn: a card that holds no reply and no message back.
+					...(questionRelay && !record.ownedPal
+						? { onHostQuestion: questionRelay.hostQuestion(sessionId) }
+						: {}),
 					...planOptionsOf(sessionId, record, signal),
 					...(hostNotes.length > 0 ? { hostContext: () => hostNotes } : {}),
-					...(inputInbox
-						? {
-								inboundMessages: () => {
-									assertLiveOwner(sessionId, inputInbox)
-									return inputInbox.drain()
-								},
-								waitForInbound: inputInbox.wait,
-								// A message written while a question is open closes the question,
-								// as the person writing instead of answering; the running calls
-								// are not answered for them (the Desktop keeps its own pace there).
-								waitForOperator: inputInbox.wait,
-								answerWhileCallsRun: false,
-							}
-						: {}),
+					...(inputInbox ? liveInputOptionsOf(sessionId, inputInbox) : {}),
 					onConversationMessages: (messages) => {
 						settledHistory = [...messages]
 					},
@@ -2621,13 +4248,21 @@ export function createCliAcpRuntime(
 					if (event.kind === 'done') stopReason = event.stopReason
 					else if (event.kind === 'error' || event.kind === 'paused') {
 						stopReason = signal.aborted ? 'cancelled' : 'error'
-						if (event.kind === 'error' && !signal.aborted) failureMessage = event.message
+						if (event.kind === 'error' && !signal.aborted) {
+							failureMessage = event.message
+							failureClass = classOf(event)
+						}
 						if (event.kind === 'paused') {
+							pausedReply = true
+							const routed = record.session.autoRouteOf?.(event.turnId)
 							record.retrySettings = {
 								...original,
 								turnId: event.turnId,
 								settings: { ...settings, permissionMode: turn.mode },
+								asSent,
+								...(routed ? { routed } : {}),
 							}
+							await keepRetrySettings(record, sessionId)
 							// A browser with no window is closed so `namzu browser login` can take its profile.
 							const browser = record.session.browser
 							if (event.handoff && browser?.status().headless && browser.status().where !== 'pane')
@@ -2637,50 +4272,33 @@ export function createCliAcpRuntime(
 				}
 				if (signal.aborted) stopReason = 'cancelled'
 				if (stopReason === 'end_turn') jobWakeSettled = true
-				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
-					record.session.monitors?.acknowledge(monitorSnapshot.ids)
-				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
-				if (stopReason === 'end_turn' && record.leadNews)
-					for (let at = record.leadNews.length - 1; at >= 0; at--)
-						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
-				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
-					record.orphanNotices = undefined
-					void record.session.workflows
-						?.noticesDelivered(orphans.flatMap((notice) => notice.runIds))
-						.catch(() => {})
+				if (stopReason === 'end_turn') news.told()
+				// A paused wake's notices are in the conversation, as its message: they are told, and
+				// a retry of it does not say them again.
+				else if (jobWake && pausedReply) {
+					if (wakeMonitors?.ids.length) record.session.monitors?.acknowledge(wakeMonitors.ids)
+					if (record.leadNews && wakeMailEntries.length > 0) {
+						const said = new Set(wakeMailEntries.map((entry) => entry.id))
+						for (let at = record.leadNews.length - 1; at >= 0; at--)
+							if (said.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+						record.saveLeadNews?.()
+					}
 				}
 				if (stopReason === 'error' && settledHistory === undefined && failureMessage)
-					throw new Error(failureMessage)
+					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
 					...(stopReason === undefined ? {} : { stopReason }),
 					...(settledHistory === undefined ? {} : { history: settledHistory }),
 				}
 			} finally {
 				liveInbox?.close()
+				if (!began.turn) commandHooks?.remove()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
-				if (record.route === routedEvent) record.route = undefined
-				// A run that ended during this turn and was not told yet is said again now that the
-				// conversation is idle, so the app can start the turn that reports it.
-				if (!closed && records.get(sessionId) === record) {
-					for (const runId of record.workflowNews?.keys() ?? [])
-						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
-					// Background commands that ended in the tail of this turn, which it did not carry.
-					if (
-						record.stopJobNews &&
-						jobWakeSettled &&
-						!signal.aborted &&
-						record.session.monitors?.wakes()
-					)
-						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
-					// A thread's message that arrived in the tail of this turn, which it did not carry.
-					else if (
-						record.leadNews?.length &&
-						jobWakeSettled &&
-						!signal.aborted &&
-						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
-					)
-						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
 				}
+				announceTailNews(sessionId, record, { settled: jobWakeSettled, signal })
 				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
@@ -2718,12 +4336,17 @@ export function createCliAcpRuntime(
 					'permission-mode-needed',
 					'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 				)
+			// A computer conversation asks, whatever the composer says.
+			const access = computerSessions.get(sessionId)
 			const settings = validateComposerSendSettings(
-				{ ...previous, ...options },
+				{
+					...previous,
+					...options,
+					...(access === 'open' || access === 'full' ? { permissionMode: 'prompt' as const } : {}),
+				},
 				record.session,
 				'prompt',
 			)
-			assertModeAllowed(record, settings.permissionMode)
 			const facts = await readConversationFacts(record.conversations, target.sessionId)
 			const started = facts?.startedTurn(turnId)
 			const pause = facts?.latestPause(turnId)
@@ -2744,73 +4367,115 @@ export function createCliAcpRuntime(
 				} finally {
 					activeRecord = outer
 				}
+				observeViews(sessionId, record, event)
 			}
+			await assertSpeedAvailable(record, settings.speed)
+			const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
+			assertModeAllowed(record, turn.mode)
 			record.route = routedEvent
-			const turn = { mode: settings.permissionMode }
+			record.turnPolicy?.begin()
 			record.liveMode = turn
-			if (!handoff)
+			record.lastMode = turn.mode
+			// Under Auto nobody chose a model: the reply goes on where Auto sent it, as the session
+			// keeps it, and naming the session's primary one would move it.
+			const auto = autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal)
+			if (!handoff && !auto)
 				retriedOn.set(turnId, {
 					provider: record.provider,
 					model: record.model,
 				})
+			let stopReason: string | undefined
+			let liveInbox: LivePromptInbox | undefined
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
-				let stopReason: string | undefined
+				// As on a message: what is missing is said once a plugin's server has had its say.
+				if (!record.ownedPal && showsMissingToolServers())
+					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				let failureMessage: string | undefined
+				let failureClass: object | undefined
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
 				undoNotes.delete(sessionId)
 				// The turn's last result is the tool saying it needed someone; read alone it looks final.
-				const note = [undoNote, handoff ? handoffContinuationNote(handoff.reason) : undefined]
+				const note = [
+					undoNote,
+					handoff ? handoffContinuationNote(handoff.reason) : undefined,
+					reportMissingToolServers(sessionId, record),
+				]
 					.filter(Boolean)
 					.join('\n\n')
+				const news = await heldNewsOf(sessionId, record)
+				// The conversation's name, as beside a message: asked for while it has none, and no
+				// save of one under way while the reply claims the log.
+				const asked = original?.asSent?.typedInput
+				if (asked?.trim()) titleFeed?.expect(sessionId, asked)
+				await titleFeed?.saved(sessionId)
+				await heldNames.settled(sessionId)
+				// Only for an app that keeps a message the retried reply never read.
+				if (
+					!record.ownedPal &&
+					access !== 'open' &&
+					access !== 'full' &&
+					runtimeOptions.clientOffers?.(RETRY_LIVE_INPUT_CAPABILITY)
+				)
+					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
+				record.workflowReview = {
+					ask: personAskOf(sessionId, record, { ask, signal, access }),
+					turn,
+				}
+				const staleResults = record.session.clearStaleResultsAfterIdle
+					? record.staleResults.staleResultsRequest()
+					: undefined
 				for await (const event of record.session.resumePaused({
 					turnId,
 					checkpointId,
+					// What a new message carries from the composer and the configuration.
+					...settings,
+					...record.turnOptions,
+					...original?.asSent,
+					...(record.workflowsOff
+						? { hypermode: undefined }
+						: settings.hypermode !== undefined
+							? { hypermode: settings.hypermode }
+							: {}),
 					...(note ? { systemNote: note } : {}),
 					signal,
-					permissionMode: settings.permissionMode,
-					currentPermissionMode: () => turn.mode,
+					permissionMode: turn.mode,
+					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
-					model: {
-						provider: record.provider,
-						// The model selected now, which is the failed one unless the person changed it.
-						model: record.model,
-						...(settings.effort ? { effort: settings.effort } : {}),
-					},
-					...onQuestionOf(sessionId, ask, signal),
-					...planOptionsOf(sessionId, record, signal),
-					onPermission: async (request) => {
-						const teammate = record.session.teammateAsking?.(request)
-						const outcome = await ask({
-							sessionId,
-							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
-								askEveryCall: request.screenConsent === true,
-								...(request.reason ? { reason: request.reason } : {}),
-								computer: (call) =>
-									record.session.describeComputerUseCall?.(call.name, call.input) ??
-									Promise.resolve(undefined),
-								settingChange: (call) =>
-									call.name === SET_SETTING_TOOL
-										? describeAgentChange(settingsContext(record.cwd), call.input)
-										: undefined,
+					...(auto
+						? { ...(original?.routed ? { routed: original.routed } : {}) }
+						: {
+								model: {
+									provider: record.provider,
+									// The model selected now, which is the failed one unless the person
+									// changed it.
+									model: record.model,
+									...(settings.effort ? { effort: settings.effort } : {}),
+								},
 							}),
-						})
-						const answeredBy = personOf(record)
-						const by = answeredBy ? { answeredBy } : {}
-						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
-						if (outcome.kind === 'approve') return { kind: 'approve', ...by }
-						return {
-							kind: 'reject',
-							...(outcome.feedback ? { feedback: outcome.feedback } : {}),
-							...(outcome.declined ? { declined: outcome.declined } : {}),
-							...by,
-						}
-					},
+					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
+					onAutoModeLimit: onAutoModeLimitOf(record, turn),
+					onPermission: personAskOf(sessionId, record, { ask, signal, access }),
+					...(runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+						? {
+								workflowReview: workflowReviewerOf(record, () => records.get(sessionId) === record),
+							}
+						: {}),
+					...onQuestionOf(sessionId, ask, signal),
+					...(questionRelay && !record.ownedPal
+						? { onHostQuestion: questionRelay.hostQuestion(sessionId) }
+						: {}),
+					...planOptionsOf(sessionId, record, signal),
+					...(news.notes.length > 0 ? { hostContext: () => news.notes } : {}),
+					...(liveInbox ? liveInputOptionsOf(sessionId, liveInbox) : {}),
 				})) {
+					if (event.kind === 'usage') record.staleResults.recordCall(event.cache)
+					if (event.kind === 'done' || event.kind === 'error' || event.kind === 'paused')
+						liveInbox?.close()
 					if (event.kind === 'done') stopReason = event.stopReason
 					if (event.kind === 'paused') {
 						stopReason = 'paused'
@@ -2819,21 +4484,31 @@ export function createCliAcpRuntime(
 							turnId: event.turnId,
 							settings: { ...settings, permissionMode: turn.mode },
 						}
+						await keepRetrySettings(record, sessionId)
 					}
 					if (event.kind === 'error') {
 						stopReason = 'error'
 						failureMessage = event.message
+						failureClass = classOf(event)
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
-				if (failureMessage && !signal.aborted) throw new Error(failureMessage)
+				if (stopReason === 'end_turn') news.told()
+				if (failureMessage && !signal.aborted)
+					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
 					...(stopReason ? { stopReason } : {}),
 					history: await loadConversation(record.conversations, target.sessionId),
 				}
 			} finally {
-				if (record.route === routedEvent) record.route = undefined
+				liveInbox?.close()
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
+				}
 				if (record.liveMode === turn) record.liveMode = undefined
+				announceTailNews(sessionId, record, { settled: stopReason === 'end_turn', signal })
+				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
 	}
@@ -2872,15 +4547,29 @@ export function createCliAcpRuntime(
 			if (set.size === 0) personWatchers.delete(sessionId)
 		}
 	}
+	// The replies an outage stopped for good, by conversation: the app is told, and tries them again
+	// when the network is back. Anything the person does in the conversation takes it off the list.
+	const awaitingNetwork = new Map<string, string>()
 	const personActed = (sessionId: string): void => {
+		awaitingNetwork.delete(sessionId)
 		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
+	}
+	// A Stop takes it off as well, also one that lands after the pause was reported and while the
+	// request is still finishing, or after it has.
+	const onOutageOf = (sessionId: string, signal: AbortSignal) => (turnId: string) => {
+		if (runtimeOptions.projectContext?.().autoContinue === false) return
+		awaitingNetwork.set(sessionId, turnId)
+		signal.addEventListener('abort', () => awaitingNetwork.delete(sessionId), { once: true })
 	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
 		prompt: (request) => {
 			personActed(request.sessionId)
+			// The request names the mode chosen up to now.
+			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
+				onOutage: onOutageOf(request.sessionId, request.signal),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
@@ -2891,9 +4580,15 @@ export function createCliAcpRuntime(
 		},
 		retry: (request) => {
 			personActed(request.sessionId)
+			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
-				run: (onEvent) => resumePausedRun.call(singleRun, { ...request, onEvent }),
+				onOutage: onOutageOf(request.sessionId, request.signal),
+				run: async (onEvent) => {
+					// Tried again by the person: a changed setting or key is taken up first.
+					await takeChangedSettings(request.sessionId)
+					return resumePausedRun.call(singleRun, { ...request, onEvent })
+				},
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
@@ -3049,12 +4744,13 @@ export function createCliAcpRuntime(
 				if (current.binding) throw new Error('A Pal conversation cannot be rewound here.')
 				if ((await readConversationFacts(scope, asSessionId(sessionId)))?.activeTurn)
 					throw new Error('Wait for the current reply to finish before restoring files.')
-				const history = await loadConversation(scope, asSessionId(sessionId))
+				const saved = await loadConversationSnapshot(scope, asSessionId(sessionId))
+				const history = saved.messages
 				const prompt = history.filter((message) => message.role === 'user')[userOrdinal]
 				if (!prompt || prompt.content !== expectedText)
 					throw new Error('The selected prompt has changed. Open the conversation again.')
 				const turns = store.list({ includeSkipped: true, includeUnavailable: true })
-				const placed = placeTurns(turns, durableUsers(history))
+				const placed = placeTurns(turns, durableUsers(history), turnsReplacedByEdits(saved.records))
 				const index = restoreStart(userOrdinal, turns, placed)
 				if (turns.some((turn) => !placed.has(turn.turnId)))
 					throw new Error('Some file changes could not be matched to a prompt.')
@@ -3096,20 +4792,532 @@ export function createCliAcpRuntime(
 			}),
 	}
 
+	const openThreadsOf = async (
+		sessionId: string,
+		cwd: string,
+		mode?: PermissionMode,
+	): Promise<boolean> => {
+		if (closed) throw new Error('The connection is closed.')
+		if (computerSessions.has(sessionId)) return false
+		const record =
+			records.get(sessionId) ?? (await ensureSession(sessionId, cwd, new AbortController().signal))
+		if (mode) {
+			assertModeAllowed(record, mode)
+			record.lastMode = mode
+		}
+		const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+		return (
+			(await record.session.openThreads?.({
+				permissionMode: current(),
+				currentPermissionMode: current,
+				// No reply is running: only a thread's own question can reach the person.
+				onPermission: async (request) =>
+					threadAskOf(sessionId, record, request)?.() ?? {
+						kind: 'reject' as const,
+						feedback: NOBODY_ASKED_FEEDBACK,
+					},
+			})) ?? false
+		)
+	}
+
 	return {
 		gateway,
-		repeatFailedPrompt: (request) => prompts.run(request, true),
+		repeatFailedPrompt: (request) => {
+			personModes.delete(request.sessionId)
+			return prompts.run(request, true)
+		},
 		presenter,
 		turnUndo,
-		holdName: (sessionId, title) => {
+		async computerLiveSelect(request, screenId, point) {
+			const { sessionId, prompt } = request
+			const screen = liveScreens.get(sessionId)
+			const draft =
+				prompt === draftPrompt && point && typeof point === 'object' && 'draft' in point
+					? fieldDraft(point.draft)
+					: undefined
+			// One positioned click in a session the desktop opened with Full access.
+			// The grant comes from that session, never from this request.
+			const fullAccess =
+				!draft &&
+				computerSessions.get(sessionId) === 'full' &&
+				typeof prompt === 'string' &&
+				!prompt.includes('\n')
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				!screen ||
+				screen.id !== screenId ||
+				request.signal.aborted ||
+				request.attachments?.length ||
+				request.pasted?.length ||
+				typeof prompt !== 'string' ||
+				!(draft
+					? screen.drafts && canPreviewDraft(sessionId)
+					: liveSelectionPrompt(prompt, true)) ||
+				!point ||
+				typeof point !== 'object' ||
+				Array.isArray(point) ||
+				('draft' in point && !draft) ||
+				('named' in point && (point.named !== true || draft || 'following' in point)) ||
+				Object.keys(point).length !== ('following' in point || 'named' in point || draft ? 4 : 3)
+			)
+				throw new Error('Invalid live screen selection.')
+			const { x, y, expiresAt, following: rest } = point as Record<string, unknown>
+			const count = prompt.split('\n').length
+			if (count === 1 ? 'following' in point : !Array.isArray(rest) || rest.length !== count - 1)
+				throw new Error('Invalid live screen selection.')
+			const now = Date.now()
+			if (
+				typeof x !== 'number' ||
+				typeof y !== 'number' ||
+				!Number.isFinite(x) ||
+				!Number.isFinite(y) ||
+				Math.max(Math.abs(x), Math.abs(y)) > 131072 ||
+				typeof expiresAt !== 'number' ||
+				!Number.isSafeInteger(expiresAt) ||
+				expiresAt <= now ||
+				expiresAt > now + 5000 ||
+				expiresAt <= screen.lastExpiry
+			)
+				throw new Error('Invalid or expired live screen selection.')
+			// Copy and validate the entire plan before admitting the first action.
+			const following: { x: number; y: number }[] = []
+			const seen = new Set([`${x},${y}`])
+			if (Array.isArray(rest)) {
+				for (const p of rest) {
+					if (
+						!p ||
+						typeof p !== 'object' ||
+						Array.isArray(p) ||
+						Object.keys(p).length !== 2 ||
+						!Number.isFinite(p.x) ||
+						!Number.isFinite(p.y) ||
+						Math.max(Math.abs(p.x), Math.abs(p.y)) > 131072 ||
+						seen.has(`${p.x},${p.y}`)
+					)
+						throw new Error('Invalid live screen selection.')
+					seen.add(`${p.x},${p.y}`)
+					following.push({ x: p.x, y: p.y })
+				}
+			}
+			// Consume before admission to the turn so even a failed attempt cannot be replayed.
+			screen.lastExpiry = expiresAt
+			const remaining = expiresAt - now
+			const deadline = performance.now() + remaining
+			const expiry = AbortSignal.timeout(remaining)
+			// The adapter can claim one draft or one exact click right before it is sent.
+			// Only claimed input can outlive the picture, so that its outcome is not lost.
+			const exactClick = fullAccess && !draft && !following.length
+			let claimed = false
+			let finished = false
+			const unclaimed = draft || exactClick ? new AbortController() : undefined
+			if (unclaimed) {
+				expiry.addEventListener(
+					'abort',
+					() => {
+						if (!claimed) unclaimed.abort(expiry.reason)
+					},
+					{ once: true },
+				)
+			}
+			const signal = AbortSignal.any([
+				request.signal,
+				screen.stop.signal,
+				...(unclaimed
+					? [unclaimed.signal, AbortSignal.timeout(remaining + CLAIMED_INPUT_MS)]
+					: [expiry]),
+			])
+			const current = (account: string | undefined) =>
+				!claimed &&
+				!signal.aborted &&
+				!expiry.aborted &&
+				account === screen.accountId &&
+				liveScreens.get(sessionId) === screen &&
+				screen.lastExpiry === expiresAt &&
+				Date.now() < expiresAt &&
+				(!unclaimed || performance.now() < deadline)
+			const turn = prompts.run({ ...request, signal }, false, (account) => {
+				if (!current(account) || (fullAccess && computerSessions.get(sessionId) !== 'full'))
+					throw new Error('This screen selection is no longer available.')
+				const claim = () => {
+					if (finished || !current(account)) return false
+					claimed = true
+					return true
+				}
+				return {
+					x,
+					y,
+					expiresAt,
+					...(fullAccess ? { fullAccess: true as const } : {}),
+					...(exactClick ? { claimPress: claim } : {}),
+					...('named' in point ? { named: true as const } : {}),
+					...(draft ? { draft, claimDraftWrite: claim } : {}),
+					...(following.length ? { following } : {}),
+				}
+			})
+			try {
+				return await turn
+			} finally {
+				finished = true
+			}
+		},
+		async computerLiveInput(sessionId, screenId, input, cwd) {
+			const screen = liveScreens.get(sessionId)
+			const parsed = liveInputOf(input)
+			const now = Date.now()
+			// Letting go is always right: a release asks for no live screen, grant or time. The screen it
+			// held under may be gone.
+			if (parsed?.kind === 'release') {
+				const send = records.get(sessionId)?.session.liveInput
+				// Nothing here can say what became of it.
+				if (!send) return { status: 'uncertain' }
+				try {
+					return await send(parsed as LiveSessionInput, AbortSignal.timeout(CLAIMED_INPUT_MS))
+				} catch {
+					return { status: 'uncertain' }
+				}
+			}
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				computerSessions.get(sessionId) !== 'full' ||
+				!screen ||
+				screen.id !== screenId ||
+				!parsed ||
+				parsed.expiresAt <= now ||
+				parsed.expiresAt > now + 5000
+			)
+				// Every refusal before the send carries `data.notSent`, so the desktop answers it as an input
+				// that did not run. The send's own failure is `uncertain`, below.
+				throw markNotSent(new Error('Invalid or expired live input.'))
+			// The desktop can stop any input. A drag's expiry bounds only when it may start: once out, it runs
+			// for its legs, and its signal ending then stops it partway, so its limit leaves room for its legs.
+			// A text is stopped partway the same way, so its limit leaves room for its characters.
+			// Any other input is only kept from going out; one that went out is answered as it comes.
+			const stopper = liveInputStop(sessionId, parsed.expiresAt)
+			const drag = parsed.kind === 'drag' || (parsed.kind === 'move' && parsed.lease !== undefined)
+			const signal = AbortSignal.any([
+				screen.stop.signal,
+				AbortSignal.timeout(
+					parsed.expiresAt -
+						now +
+						CLAIMED_INPUT_MS +
+						(drag ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0) +
+						(parsed.kind === 'text' ? LIVE_TEXT_GRACE_MS : 0),
+				),
+				...(drag ? [stopper.signal] : []),
+			])
+			try {
+				// The first command of a voice session can come before any task built the conversation.
+				const record =
+					records.get(sessionId) ?? (await ensureSession(sessionId, cwd, signal, 'selection'))
+				const send = record.session.liveInput
+				if (!send || liveScreens.get(sessionId) !== screen) throw new Error('Invalid live input.')
+				if (Date.now() >= parsed.expiresAt) return { status: 'refused', cause: 'frame' }
+				// Full access is a grant held by the desktop for its screen tools only; a managed
+				// restriction on bypass still applies, as for a Full access turn.
+				const refusal = launchRefusal('bypass', { settings: record.permissionSettings })
+				if (refusal) throw new Error(refusal)
+				try {
+					return await send(
+						{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
+						signal,
+						...(parsed.kind === 'drag' ? [] : [stopper.signal]),
+					)
+				} catch {
+					return { status: 'uncertain' }
+				}
+			} catch (error) {
+				// Only a refusal before the send reaches here: the send's own failure is answered above.
+				throw markNotSent(error)
+			} finally {
+				const stops = liveInputStops.get(sessionId)
+				if (stops?.get(parsed.expiresAt) === stopper) {
+					stops.delete(parsed.expiresAt)
+					if (stops.size === 0) liveInputStops.delete(sessionId)
+				}
+			}
+		},
+		async computerLiveStop(sessionId, screenId, expiresAt) {
+			const screen = liveScreens.get(sessionId)
+			if (closed || !screen || screen.id !== screenId || !Number.isSafeInteger(expiresAt)) return
+			// Too late to start, or later than any live input may expire: nothing to stop, and nothing kept.
+			const now = Date.now()
+			if (
+				(expiresAt + CLAIMED_INPUT_MS < now || expiresAt > now + 5000 + CLAIMED_INPUT_MS) &&
+				!liveInputStops.get(sessionId)?.has(expiresAt)
+			)
+				return
+			liveInputStop(sessionId, expiresAt).abort()
+		},
+		async computerLiveEnd(sessionId, screenId) {
+			if (liveScreens.get(sessionId)?.id === screenId) clearLiveScreen(sessionId)
+		},
+		computerAnswered(sessionId) {
+			if (closed || computerSessions.get(sessionId) !== 'open') return
+			records.get(sessionId)?.session.noteComputerAnswer?.()
+		},
+		async computerLiveEscapes(sessionId, screenId, onPerson, renew) {
+			const screen = liveScreens.get(sessionId)
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				(screen ? screen.id : clearedScreens.get(sessionId)) !== screenId
+			)
+				throw new Error('Invalid live screen.')
+			const read = records.get(sessionId)?.session.liveEscapes
+			if (!read) return
+			const deadline = AbortSignal.timeout(1_500)
+			// Only the screen that is shared now keeps anything held. For one that is gone only Escape is
+			// read, which starts no listening for the person's keys again.
+			return (
+				screen
+					? read(AbortSignal.any([screen.stop.signal, deadline]), onPerson, renew)
+					: read(deadline, undefined, undefined, true)
+			).catch(() => undefined)
+		},
+		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws, earlier, memory) {
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				!isScreenVoiceOffer(sdp) ||
+				(question !== undefined &&
+					(typeof question !== 'string' ||
+						!question.trim() ||
+						question.length > 4000 ||
+						question.includes('\0'))) ||
+				screenVoiceCalls.has(sessionId)
+			)
+				return
+			// A replacement that finds the sign-in gone must not be tried again.
+			const noSignIn = resume ? ({ refused: 'signin' } as const) : undefined
+			const controller = new AbortController()
+			clearLiveScreen(sessionId)
+			screenVoiceCalls.set(sessionId, controller)
+			const timer = setTimeout(() => controller.abort(), 12_000)
+			const stopped = new Promise<never>((_, reject) =>
+				controller.signal.addEventListener(
+					'abort',
+					() => reject(new Error('Screen voice ended.')),
+					{ once: true },
+				),
+			)
+			try {
+				let probe = await Promise.race([sharedProbe(), stopped])
+				// Discovery is kept for the engine's life, and a new call must not stay on a sign-in
+				// somebody has replaced since. A reconnect keeps the account it started with.
+				if (!resume && deps.signIns) {
+					const now = chosenSignIn(await Promise.race([deps.signIns().catch(() => []), stopped]))
+					if (now !== undefined && now !== chosenSignIn(probe.detected)) {
+						probePromise = undefined
+						probe = await Promise.race([sharedProbe(), stopped])
+					}
+				}
+				const found = probe.detected.find(
+					(item) => item.entry.id === 'codex' && usesChatGPTService(item),
+				)
+				const expected = found?.codex?.accountId
+				if (!found || !expected) return noSignIn
+				// What was said and done under one account is not handed to another: that takes a new start.
+				if (resume && (voiceAccounts.get(sessionId) ?? expected) !== expected) return noSignIn
+				const credential = await Promise.race([
+					readCurrentCodexCredential(found, controller.signal),
+					stopped,
+				])
+				const plan = credential && codexPlanType(credential.accessToken)
+				if (controller.signal.aborted) return
+				if (
+					!credential ||
+					credential.accountId !== expected ||
+					!plan ||
+					!screenVoicePlans.has(plan)
+				)
+					return noSignIn
+				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
+				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
+				const email = codexAccountEmail(credential.accessToken)
+				const account = email
+					? subscriptionAccountScope(email, plan, credential.accountId)
+					: undefined
+				const recalled = earlier?.find((record) => record.account === account)?.text
+				let standing: string | undefined
+				try {
+					standing = screenStandingInstructions(readStandingInstructions().text)
+				} catch {
+					// A file that cannot be read keeps nobody from talking.
+				}
+				// What the app keeps is of one sign-in; another gets the empty memory sent with it, and
+				// nothing of the record of the lost session.
+				const owner = createHash('sha256')
+					.update(`${credential.accountId}\n${email ?? ''}`)
+					.digest('base64url')
+				const switched = memory?.owner !== undefined && memory.owner !== owner
+				const carried = switched ? undefined : resume
+				// Told at the head of every live text, under the name of this run.
+				const identity = liveIdentity(activeAgentName())
+				const direct = computerSessions.get(sessionId) === 'full'
+				const context =
+					question === undefined
+						? liveScreenContext({
+								head: [
+									identity,
+									liveVoiceInstructions(terminalDraft, direct, draws?.ink),
+									...(standing ? [standing] : []),
+								],
+								recalled,
+								resume: carried,
+								direct,
+							})
+						: undefined
+				let remembered: 'offered' | 'fresh' | 'unsupported' | undefined =
+					memory && context ? (switched ? 'fresh' : 'offered') : undefined
+				const open = (offer: ScreenMemoryOffer | undefined) =>
+					signalScreenSession(
+						credential,
+						sdp,
+						controller.signal,
+						(context as LiveContext).context,
+						carried?.unfinished ? screenResumeBrief : undefined,
+						// Every session opens at this level, and lists the function keys it can press.
+						{
+							inspect: true,
+							reasoningEffort: 'xhigh',
+							keys: liveScreenKeys(),
+							extensions: ['hangup'],
+							drawing: draws?.ink ? ['ink', 'annotations.clear'] : ['annotations.clear'],
+							previews: ['label_text'],
+							...(direct && process.platform === 'darwin'
+								? { hotkeys: ['space_left', 'space_right'] as const }
+								: {}),
+							...(offer ? { memory: offer } : {}),
+						},
+					)
+				const signalled = async () => {
+					if (question !== undefined)
+						return signalScreenSession(
+							credential,
+							sdp,
+							controller.signal,
+							`${identity}\n${screenQuestionInstructions}`,
+							question,
+							{ inspect: true },
+						)
+					const offer =
+						remembered === 'offered'
+							? memory?.offer
+							: remembered === 'fresh'
+								? memory?.fresh
+								: undefined
+					try {
+						return await open(offer)
+					} catch (error) {
+						// A service that takes no history is asked again without it.
+						if (!offer || !(error && typeof error === 'object' && 'unsupportedHistory' in error))
+							throw error
+						remembered = 'unsupported'
+						return open(undefined)
+					}
+				}
+				const result = await Promise.race([signalled(), stopped])
+				if (
+					!controller.signal.aborted &&
+					['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
+				) {
+					if (question === undefined && result?.id) {
+						const screen = {
+							id: result.id,
+							drafts: terminalDraft,
+							accountId: expected,
+							lastExpiry: 0,
+							stop: new AbortController(),
+						}
+						liveScreens.set(sessionId, screen)
+						voiceAccounts.set(sessionId, expected)
+						// Open the conversation now, while the person speaks. A live selection has only a
+						// few seconds to act, and the first one must not spend them opening it.
+						if (cwd && !records.has(sessionId) && !constructing.has(sessionId)) {
+							// Opening runs to its end even when its caller stops waiting, so this one never stops
+							// waiting: a command that comes later finds it done or waits for it, never half-open.
+							const opening = ensureSession(sessionId, cwd, new AbortController().signal, 'launch')
+							prepared.set(sessionId, opening)
+							void opening
+								.catch(() => undefined)
+								.finally(() => {
+									if (prepared.get(sessionId) === opening) prepared.delete(sessionId)
+								})
+						}
+					}
+					if (!result || question !== undefined) return result
+					const { context: _context, ...measured } = context as LiveContext
+					return {
+						...result,
+						...(terminalDraft ? { terminalDraft: true as const } : {}),
+						...(account ? { account } : {}),
+						...(remembered ? { memory: remembered, owner } : {}),
+						context: measured,
+					}
+				}
+			} catch (error) {
+				// Only what another attempt cannot change is named; anything else may pass.
+				const refused = screenVoiceRefusal(error)
+				if (!refused) return undefined
+				const resetsAt =
+					refused === 'allowance' && error && typeof error === 'object' && 'resetsAt' in error
+						? error.resetsAt
+						: undefined
+				return { refused, ...(typeof resetsAt === 'number' ? { resetsAt } : {}) }
+			} finally {
+				clearTimeout(timer)
+				screenVoiceCalls.delete(sessionId)
+			}
+		},
+		async computerSession(sessionId, action, fullAccess) {
+			if (closed || !runtimeOptions.computerUse)
+				throw new Error('Computer sessions require the Desktop engine.')
 			const record = records.get(sessionId)
-			if (!record?.conversations || record.route === undefined) return false
-			heldNames.hold(sessionId, { title, cwd: record.cwd })
+			if (action === 'open') {
+				if (record || constructing.has(sessionId) || computerSessions.has(sessionId))
+					throw new Error('A computer session needs a new conversation.')
+				computerSessions.set(sessionId, fullAccess === true ? 'full' : 'open')
+				// The trusted desktop has reserved an ephemeral session. Discover
+				// providers while the person is speaking or typing. No prompt,
+				// screen tool or model request runs until the first actual send.
+				void sharedProbe().catch(() => undefined)
+				return fullAccess === true ? 'full' : undefined
+			}
+			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')
+			if (record?.route) throw new Error('Stop this computer session before closing it.')
+			computerSessions.set(sessionId, 'closed')
+			clearLiveScreen(sessionId)
+			screenVoiceCalls.get(sessionId)?.abort()
+			records.delete(sessionId)
+			selections.delete(sessionId)
+			autoChoices.delete(sessionId)
+			liveInputs.get(sessionId)?.close()
+			liveInputs.delete(sessionId)
+			contextReads.delete(sessionId)
+			contextTracker.forget(sessionId)
+			record?.stopProjectMcpReview?.()
+			record?.stopJobNews?.()
+			record?.stopLeadNews?.()
+			await record?.session.close()
+			return undefined
+		},
+		holdName: (sessionId, title, unwrittenIn) => {
+			const record = records.get(sessionId)
+			const running = record?.conversations !== undefined && record.route !== undefined
+			const cwd = running ? record.cwd : unwrittenIn
+			if (cwd === undefined) return false
+			heldNames.hold(sessionId, { title, cwd })
 			return true
 		},
 		suggestCommitMessage: async (sessionId, request, signal) => {
-			const side = records.get(sessionId)?.session.sideModel
-			if (!side) return undefined
+			const record = records.get(sessionId)
+			const side = record?.session.sideModel
+			if (!record || !side || (await signInBehind(record))) return undefined
 			return side.ask({
 				sessionId: sessionId as SessionId,
 				turnId: generateTurnId(),
@@ -3121,8 +5329,9 @@ export function createCliAcpRuntime(
 			})
 		},
 		suggestPrompt: async (sessionId, turns, signal) => {
-			const sideModel = records.get(sessionId)?.session.sideModel
-			if (!sideModel || signal.aborted) return undefined
+			const record = records.get(sessionId)
+			const sideModel = record?.session.sideModel
+			if (!record || !sideModel || signal.aborted || (await signInBehind(record))) return undefined
 			try {
 				return await generatePromptSuggestion({
 					sideModel,
@@ -3137,7 +5346,12 @@ export function createCliAcpRuntime(
 			}
 		},
 		askSideChat: async (sessionId, question, turns, history, signal) => {
-			const record = records.get(sessionId)
+			let record = records.get(sessionId)
+			// The question and what comes with it never go out on a sign-in that was replaced.
+			if (record && (await signInBehind(record))) {
+				if (record.route) throw signInRefusal()
+				record = await ensureSession(sessionId, record.cwd, signal)
+			}
 			const sideModel = record?.session.sideModel
 			if (!record || !sideModel || signal.aborted) return undefined
 			record.lastTurnId ??= generateTurnId()
@@ -3163,13 +5377,24 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			return records.get(sessionId)?.session.revokeComputerBrowser?.(app) ?? false
 		},
+		holdAllows: (sessionId, allows) => {
+			if (closed) throw new Error('The connection is closed.')
+			heldAllows.set(sessionId, allows)
+			records.get(sessionId)?.session.holdAllows?.(allows)
+		},
 		setPermissionMode: async (sessionId, mode) => {
 			if (closed) throw new Error('The connection is closed.')
+			if (computerSessions.has(sessionId) && mode !== 'prompt')
+				throw new Error('Computer sessions always ask for permission.')
 			const record = records.get(sessionId)
+			if (record) assertModeAllowed(record, mode)
+			// Kept for a reply that is still being made ready, or that resumes by itself.
+			personModes.set(sessionId, mode)
 			if (!record) return { mode, applied: 'next-message' }
-			assertModeAllowed(record, mode)
+			record.lastMode = mode
 			const turn = record.liveMode
-			if (!turn) return { mode, applied: 'next-message' }
+			// A reply being made ready has no mode yet, and takes this one when it gets one.
+			if (!turn) return { mode, applied: record.route ? 'now' : 'next-message' }
 			// The turn reads its mode at every decision; the log and the model hear of the change
 			// before a call is decided under it.
 			await applyPermissionMode(record, turn, mode)
@@ -3193,6 +5418,8 @@ export function createCliAcpRuntime(
 			assertLiveOwner(sessionId, inbox, scope)
 			return inbox.accept(input)
 		},
+		claimOutageRetry: (sessionId, turnId) =>
+			awaitingNetwork.get(sessionId) === turnId && awaitingNetwork.delete(sessionId),
 		providerRetryStatus: async (sessionId, requestedCwd, authenticatedScope) => {
 			if (closed) throw new Error('The connection is closed.')
 			const root = authenticatedScope?.root ?? resolveNamzuHome()
@@ -3261,6 +5488,12 @@ export function createCliAcpRuntime(
 					notice,
 					...(status.closable ? { closable: true as const } : {}),
 				})
+				const sent =
+					record?.retrySettings ??
+					retryCarry.get(sessionId) ??
+					readRetrySettings<NonNullable<AcpRuntimeRecord['retrySettings']>>(
+						retrySettingsFile(state.paths, target.sessionId),
+					)
 				if (binding) {
 					if (!record) return blocked(MISSING_RETRY_COMPUTER)
 					try {
@@ -3278,7 +5511,7 @@ export function createCliAcpRuntime(
 					return blocked(
 						'Wait for this Pal’s current work to settle before retrying another conversation.',
 					)
-				if ((record?.retrySettings ?? retryCarry.get(sessionId))?.turnId !== status.retry.turnId)
+				if (sent?.turnId !== status.retry.turnId)
 					return blocked(
 						'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 					)
@@ -3290,16 +5523,28 @@ export function createCliAcpRuntime(
 					)
 				// A turn already retried stopped again on the model it was retried on.
 				const lastRun = retriedOn.get(status.retry.turnId)
-				return lastRun && !status.retry.original
-					? { ...status, retry: { ...status.retry, original: lastRun } }
-					: status
+				return {
+					...status,
+					retry: {
+						...status.retry,
+						...(lastRun && !status.retry.original ? { original: lastRun } : {}),
+						...(awaitingNetwork.get(sessionId) === status.retry.turnId
+							? { awaitsNetwork: true as const }
+							: {}),
+					},
+				}
 			} finally {
 				reading.close()
 			}
 		},
 		abandonPausedTurn: async (sessionId, requestedCwd, turnId, options) => {
 			personActed(sessionId)
-			const record = await ensureSession(sessionId, requestedCwd, new AbortController().signal)
+			// Closing a reply asks no provider, so one already open here serves whatever its sign-in is.
+			const held = records.get(sessionId)
+			const record =
+				held?.cwd === requestedCwd
+					? held
+					: await ensureSession(sessionId, requestedCwd, new AbortController().signal)
 			// Closing a reply is one append to the conversation's own log; it needs no provider and no
 			// live-session method, so a session that does not carry one is closed through the log.
 			if (!record.conversations)
@@ -3311,6 +5556,9 @@ export function createCliAcpRuntime(
 			if (!active?.paused || (turnId !== undefined && active.turnId !== turnId))
 				throw new Error('This conversation has no paused turn to close. Open it again.')
 			const pausedTurn = active.turnId
+			// Stopping a scheduled run's wait is an answer to the run, given on its card.
+			if (waitingRunOf(record.conversations.paths.home, target.sessionId))
+				throw new Error(SCHEDULED_RUN_WAITS)
 			const pause = facts?.latestPause(pausedTurn)
 			const handoff = pause?.handoff !== undefined
 			if (!pause || (!handoff && !pause.providerError))
@@ -3357,6 +5605,13 @@ export function createCliAcpRuntime(
 					? { hypermodeDefault: true as const }
 					: {}
 			const live = record?.provider === provider && record.model === model ? record : undefined
+			// An explicit settings request still gets the settled effort and tier menus.
+			const pending = live?.session.reasoningSettled
+			if (sessionId && computerSessions.has(sessionId) && pending) {
+				await pending
+				if (closed || records.get(sessionId) !== live)
+					throw new Error('This computer session has ended.')
+			}
 			let advertised = live?.session.speedTiersFor?.(model)
 			// Subscription tiers are confirmed by the account's model listing.
 			if (provider === 'codex' && advertised === undefined) {
@@ -3407,6 +5662,63 @@ export function createCliAcpRuntime(
 					: {}),
 			}
 		},
+		listCommands: async (requestedCwd, sessionId) => {
+			if (closed) throw new Error('The connection is closed.')
+			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
+			if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
+			if (sessionId && (await deps.palBinding?.(trust.cwd, sessionId))) return []
+			const record = sessionId ? records.get(sessionId) : undefined
+			if (record && record.cwd !== trust.cwd)
+				throw new Error('This conversation belongs to another project.')
+			const { config } = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			const files = record
+				? undefined
+				: await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })
+			return commandRows(
+				await conversationCommands({
+					cwd: trust.cwd,
+					skills: record?.skillsConfig ?? config.skills,
+					...pluginSourcesOn(
+						record?.session ?? {
+							pluginCommandDirs: files?.commands ?? [],
+							pluginSkillDirs: files?.skills ?? [],
+						},
+						record?.pluginFolders,
+					),
+				}),
+			)
+		},
+		compactConversation: async ({ sessionId, cwd, signal, history }, instructions) => {
+			const record = await ensureSession(sessionId, cwd, signal)
+			// A name being saved holds the conversation's log for a moment; the summary goes after it.
+			await titleFeed?.saved(sessionId)
+			await heldNames.settled(sessionId)
+			try {
+				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
+				const result = await record.session.compact(history as Message[], instructions)
+				if (!result) return { outcome: { outcome: 'nothing' } }
+				const tokensBefore = estimateHistoryTokens(history as Message[])
+				const tokensAfter = estimateHistoryTokens(result.messages)
+				await announceSummarised(sessionId, record, tokensBefore, tokensAfter)
+				return {
+					outcome: { outcome: 'done', tokensBefore, tokensAfter },
+					history: result.messages,
+				}
+			} catch (error) {
+				if (isTurnInProgressError(error))
+					throw new Error(
+						'The last reply is paused. Choose Try again or Continue without this reply, then summarise.',
+					)
+				if (!(error instanceof CompactionRefusedError)) throw error
+				// Redacted before it is shortened: a hook's words can hold what it was checking.
+				return {
+					outcome: {
+						outcome: 'refused',
+						reason: redactSecrets(error.reason).split('\n')[0]?.trim() ?? '',
+					},
+				}
+			}
+		},
 		plugins: async (requestedCwd, sessionId) => {
 			if (closed) throw new Error('The connection is closed.')
 			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
@@ -3438,10 +5750,17 @@ export function createCliAcpRuntime(
 			const connected = new Set<string>()
 			const key = mcpKey(requestedCwd)
 			const pluginFailed = new Map<string, string>()
+			const ownFailed = new Map<string, string>()
+			const connectedAs: { name: string; spec: McpServerSpec }[] = []
 			for (const record of records.values()) {
 				if (mcpKey(record.cwd) !== key) continue
-				for (const server of record.session.mcpStatus?.().connected ?? [])
+				for (const item of record.session.mcpFailed) ownFailed.set(item.name, item.reason)
+				const definitions = record.session.toolServerDefinitions?.()
+				for (const server of record.session.mcpStatus?.().connected ?? []) {
 					connected.add(server.name)
+					const spec = definitions?.[server.name]
+					if (spec) connectedAs.push({ name: server.name, spec })
+				}
 				// A plugin's remote server that did not answer: shown as failed, and it never
 				// refuses the conversation (it is not in `mcpFailed`).
 				const remote = record.session.pluginRemoteStatus?.()
@@ -3450,8 +5769,12 @@ export function createCliAcpRuntime(
 			}
 			return {
 				connected: [...connected],
+				...(connectedAs.length > 0 ? { connectedAs } : {}),
 				failed: [
 					...(mcpFailures.get(key) ?? []),
+					...[...ownFailed]
+						.filter(([name]) => !mcpFailures.get(key)?.some((item) => item.name === name))
+						.map(([name, reason]) => ({ name, reason })),
 					...[...pluginFailed].map(([name, reason]) => ({ name, reason })),
 				],
 			}
@@ -3478,7 +5801,7 @@ export function createCliAcpRuntime(
 				if (mcpKey(record.cwd) === key) record.session.syncPluginServers?.()
 			}
 		},
-		setPluginEnabled: async (sessionId, name, enabled, cwd) => {
+		setPluginEnabled: async (sessionId, name, enabled, cwd, save) => {
 			if (
 				!isEntityId(sessionId, 'session') ||
 				typeof name !== 'string' ||
@@ -3504,43 +5827,72 @@ export function createCliAcpRuntime(
 				record.session.jobs?.().some((job) => job.status === 'running')
 			)
 				throw new Error('Stop this conversation’s active work before changing plugins.')
-			if (!record.session.plugins.list().some((plugin) => plugin.name === name))
-				throw new Error('This plugin is not loaded in this conversation.')
+			const plugins = record.session.plugins
+			const loaded = () => plugins.list().find((plugin) => plugin.name === name)
+			const before = loaded()
+			if (!before) throw new Error('This plugin is not loaded in this conversation.')
 			selecting.add(sessionId)
 			try {
-				await record.session.plugins.setEnabled(name, enabled)
+				await plugins.setEnabled(name, enabled)
 				if (closed) throw new Error('The connection is closed.')
 				let overrides = pluginOverrides.get(sessionId)
 				if (!overrides) {
 					overrides = new Map()
 					pluginOverrides.set(sessionId, overrides)
 				}
-				overrides.set(name, enabled)
+				// A saved switch is what the next conversation, this one after a restart and the Plugins
+				// page read.
+				if (!save) overrides.set(pluginIdentity(before), enabled)
+				else if (loaded()?.startupEnabled !== enabled) {
+					try {
+						await plugins.rememberState(name)
+					} catch (error) {
+						// Nothing is left changed that was not kept.
+						await plugins.setEnabled(name, before.status === 'enabled').catch(() => {})
+						throw new Error(
+							'The plugin was not changed because the choice could not be saved. Check that Namzu’s settings files can be read and written.',
+							{ cause: error },
+						)
+					}
+				}
+				// Saved: the saved value decides from here on.
+				if (save) overrides.delete(pluginIdentity(before))
+				if (enabled) {
+					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
+					const files = await readPluginFileSources({
+						config: config.plugins,
+						cwd: record.cwd,
+						choices: overrides,
+					}).catch(() => undefined)
+					if (files)
+						record.pluginFolders = {
+							pluginCommandDirs: files.commands,
+							pluginSkillDirs: files.skills,
+						}
+				}
 				return await (deps.readPlugins ?? readPluginInventory)({
 					cwd: record.cwd,
-					runtime: record.session.plugins,
+					runtime: plugins,
 					canChange: true,
 				})
 			} finally {
 				selecting.delete(sessionId)
 			}
 		},
-		refreshProviders: async () => {
-			probePromise = undefined
-			catalogueRequests.clear()
+		refreshProviders: async (signedIn) => {
+			if (signedIn) signIns++
+			providersChanged()
 			return { refreshed: true }
 		},
 		providerConnections: async () => ({ providers: await listProviderConnections() }),
 		saveProviderKey: async (provider, apiKey) => {
 			saveProviderKey(provider, apiKey)
-			probePromise = undefined
-			catalogueRequests.clear()
+			providersChanged()
 			return { saved: true }
 		},
 		removeProviderKey: async (provider) => {
 			removeProviderKey(provider)
-			probePromise = undefined
-			catalogueRequests.clear()
+			providersChanged()
 			return { removed: true }
 		},
 		testProvider: async (provider) => {
@@ -3557,10 +5909,15 @@ export function createCliAcpRuntime(
 		providerStatus: async (sessionId) => {
 			const probe = await sharedProbe()
 			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
+			const ran = !(sessionId && selections.has(sessionId))
+				? scheduledRunModel(sessionId)
+				: undefined
 			const replacedId =
 				probe.preferences &&
 				runtimeOptions.computerUse === true &&
-				!(sessionId && selections.has(sessionId))
+				!(sessionId && selections.has(sessionId)) &&
+				// A scheduled run that goes on with its own model has had nothing replaced.
+				!(ran && hasProvider(probe, ran.provider))
 					? savedProviderGone(probe, probe.preferences)
 					: undefined
 			const replaced = replacedId
@@ -3583,9 +5940,6 @@ export function createCliAcpRuntime(
 				: false
 			const auto = autoAvailable(bootstrapCtx.config, pal)
 				? { active: autoIsActive(sessionId, bootstrapCtx.config, pal) }
-				: undefined
-			const ran = !(sessionId && selections.has(sessionId))
-				? scheduledRunModel(sessionId)
 				: undefined
 			const runSignedOut =
 				ran && !hasProvider(probe, ran.provider)
@@ -3682,24 +6036,11 @@ export function createCliAcpRuntime(
 				const existing = records.get(sessionId)
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
-				if (existing && workingThreadsOf(existing.session))
+				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
-						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				if (closed) throw new Error('The connection is closed.')
 				// A model picked by hand turns Auto off for this conversation until Auto is chosen again.
 				if (wasAuto) autoChoices.set(sessionId, false)
@@ -3742,24 +6083,11 @@ export function createCliAcpRuntime(
 				if (autoIsActive(sessionId, bootstrapCtx.config, false)) return
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
-				if (existing && workingThreadsOf(existing.session))
+				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
-						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				autoChoices.set(sessionId, true)
 			} finally {
 				selecting.delete(sessionId)
@@ -3783,6 +6111,8 @@ export function createCliAcpRuntime(
 			}
 			const files = reads.files
 			const inventory = record.session.contextInventory?.()
+			const held = autoCompactOf(sessionId, figures.windowTokens)
+			const limits = held?.limits ?? { enabled: true }
 			const gathering = await gatherContext({
 				context: {
 					tokens: figures.tokens ?? 0,
@@ -3790,7 +6120,7 @@ export function createCliAcpRuntime(
 					measured: figures.measuredBy === 'provider',
 					...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
 				},
-				autoCompact: true,
+				autoCompact: limits.enabled,
 				...(inventory?.systemPrompt ? { systemPrompt: inventory.systemPrompt } : {}),
 				tools: inventory?.tools ?? [],
 				...(inventory?.deferredTools ? { deferredTools: inventory.deferredTools } : {}),
@@ -3815,9 +6145,37 @@ export function createCliAcpRuntime(
 				sessionId,
 				detail,
 				figures,
-				autoCompact: true,
+				limits,
+				...(held?.setting ? { setting: held.setting } : {}),
 				gathering,
 			})
+		},
+		autoCompactOf,
+		setAutoCompact: async (sessionId, provider, model, value) => {
+			const record = records.get(sessionId)
+			if (!record?.session.autoCompactReading)
+				throw new Error('This conversation is not open. Send it a message first.')
+			if (record.ownedPal || autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal))
+				throw new Error('This conversation has no summary size to pick.')
+			const key = autoCompactModelKey(record.provider, record.model)
+			// Two providers can carry a model of one name; the offer named both.
+			if (
+				!key ||
+				provider !== record.provider ||
+				stripModelWindowSuffix(model) !== stripModelWindowSuffix(record.model)
+			)
+				throw new Error('This conversation no longer runs that model.')
+			// What may be written is what would be offered now, not what an earlier report listed.
+			const figures = await figuresOf(sessionId, record).catch(() => null)
+			const offer = figures?.windowTokens
+				? autoCompactOf(sessionId, figures.windowTokens)?.setting
+				: undefined
+			if (!offer || (value !== 'auto' && !offer.sizes.includes(value)))
+				throw new Error('This conversation has no summary size to pick.')
+			setUserConfigValue([AUTO_COMPACT_BY_MODEL_KEY, key], value)
+			// The pick is kept. Redrawing the rings reads each conversation's saved cost, which the
+			// answer to the person does not wait for: a slow log would read as a failed save.
+			void announceWindows(key).catch(() => {})
 		},
 		savedThread: (sessionId, name) => {
 			const saved = savedThreadEntriesOf(sessionId)
@@ -3853,6 +6211,7 @@ export function createCliAcpRuntime(
 					}
 				: undefined
 		},
+		threadCopies: readThreadCopies,
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
 			if (!session) return savedThreadRowsOf(sessionId)
@@ -3878,6 +6237,7 @@ export function createCliAcpRuntime(
 			}))
 			return [...children, ...unopened]
 		},
+		openThreads: openThreadsOf,
 		setThreadPaused: async (sessionId, childSessionId, paused) => {
 			const session = records.get(sessionId)?.session
 			if (childSessionId.startsWith(THREAD_ONLY_PREFIX))
@@ -3911,14 +6271,57 @@ export function createCliAcpRuntime(
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)
-			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+			if (!child) return false
+			// A thread is stopped by name, so a paused or waiting one is stopped for good too. One that
+			// has ended and was woken again is stopped like any other agent.
+			const thread = session?.threadFields?.(child.viewId)?.threadName
+			if (thread !== undefined && session?.stopThreadNamed?.(thread)) return true
+			return session?.stopSubagent?.(child.viewId) ?? false
 		},
 		messageAgent: async (sessionId, childSessionId, message) => {
-			const record = records.get(sessionId)
+			let record = records.get(sessionId)
+			// A message to an agent is a new request: not on a sign-in that was replaced.
+			if (record && (await signInBehind(record)))
+				record = await ensureSession(sessionId, record.cwd, new AbortController().signal)
 			const session = record?.session
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((row) => row.sessionId === childSessionId)
+			// A thread of a project is addressed as itself: it may be asked for approvals in the
+			// project chat, and after a restart it has no conversation until the message makes one.
+			const thread = !record?.threadsApart
+				? undefined
+				: childSessionId.startsWith(THREAD_ONLY_PREFIX)
+					? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+					: child
+						? session?.threadFields?.(child.viewId)?.threadName
+						: savedThreadEntriesOf(sessionId)?.entries.find(
+								(entry) => entry.sessionId === childSessionId,
+							)?.name
+			if (record && thread !== undefined) {
+				await openThreadsOf(sessionId, record.cwd)
+				const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+				const viewId = child?.viewId ?? record.session.threadViewId?.(thread)
+				if (viewId === undefined) {
+					if (!record.session.messageThread)
+						throw new Error('This thread cannot take a message here.')
+					await record.session.messageThread(thread, message)
+					return { kind: 'started' as const }
+				}
+				if (!record.session.messageSubagent)
+					throw new Error('This thread cannot take a message here.')
+				const receipt = await record.session.messageSubagent(viewId, message, {
+					signal: new AbortController().signal,
+					permissionMode: current(),
+					currentPermissionMode: current,
+					onPermission: async (request) =>
+						threadAskOf(sessionId, record, request)?.() ?? {
+							kind: 'reject' as const,
+							feedback: NOBODY_ASKED_FEEDBACK,
+						},
+				})
+				return { kind: receipt.kind }
+			}
 			if (!record || !session?.messageSubagent || !child)
 				throw new Error('This agent is not part of the open conversation.')
 			if (child.replayed)
@@ -3939,8 +6342,13 @@ export function createCliAcpRuntime(
 			})
 			return { kind: receipt.kind }
 		},
-		jobs: (sessionId) => records.get(sessionId)?.session.jobs?.() ?? [],
+		jobs: (sessionId) => [
+			...Array.from(retiredJobs.get(sessionId)?.values() ?? [], (kept) => kept.job),
+			...(records.get(sessionId)?.session.jobs?.() ?? []),
+		],
 		readJob: (sessionId, jobId) => {
+			const kept = retiredJobs.get(sessionId)?.get(jobId)
+			if (kept) return kept.output
 			const session = records.get(sessionId)?.session
 			if (!session?.readJob) throw new Error('This conversation has no background shell.')
 			return session.readJob(jobId)
@@ -3950,8 +6358,12 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
+		backgroundForeground: (sessionId) =>
+			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {
 			closed = true
+			for (const controller of screenVoiceCalls.values()) controller.abort()
+			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
 			pluginOverrides.clear()
@@ -4063,6 +6475,7 @@ export function desktopServerExtensions(
 				? (id, options) => runHostPrompt(id, options, repeatFailedPrompt)
 				: undefined,
 			(capability) => server.clientOffers?.(capability) ?? false,
+			runHostPrompt,
 		),
 		...terminals?.extensions,
 		...(projectContext ?? createProjectContextHolder()).extensions,
@@ -4081,6 +6494,7 @@ async function mountScheduleTool(input: {
 	relay: QuestionRelay
 	sessionId: string
 	cwd: () => string
+	extraRoots: () => readonly string[]
 	config: () => Pick<NamzuCliConfig, 'limits'>
 	model: () => { provider: string; model?: string | undefined }
 	sessions: () =>
@@ -4101,6 +6515,7 @@ async function mountScheduleTool(input: {
 		sessionId: input.sessionId,
 		home: () => input.sessions()?.root ?? resolveNamzuHome(),
 		cwd: input.cwd,
+		extraRoots: input.extraRoots,
 		model: () => {
 			const { provider, model } = input.model()
 			return model ? { provider, model } : { provider }
@@ -4175,7 +6590,7 @@ export async function runAcpCommand(
 				sources: limitsSources,
 				spend: localSpendEstimate,
 				// Opening Settings, Usage asks each signed-in subscription for its current usage.
-				probe: () => probeAccounts(),
+				probe: (provider, ask) => probeAccounts({ ...ask, ...(provider ? { provider } : {}) }),
 				notify: announce,
 				now: () => Date.now(),
 			})
@@ -4199,6 +6614,23 @@ export async function runAcpCommand(
 				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
+			...(desktop ? { askSession: (request) => server.askSessionPermission(request) } : {}),
+			...(desktop
+				? {
+						previewApplicationIcon: async (
+							sessionId: string,
+							{ x, y }: { x: number; y: number },
+							signal: AbortSignal,
+						) => {
+							const receipt = await server.askClient<{ painted?: unknown }>(
+								COMPUTER_ICON_PREVIEW,
+								{ sessionId, kind: 'move', x, y },
+								AbortSignal.any([signal, AbortSignal.timeout(1200)]),
+							)
+							return receipt?.painted === true && !signal.aborted
+						},
+					}
+				: {}),
 			...(paneLink ? { browserPane: paneLink } : {}),
 			...(desktop
 				? {
@@ -4221,6 +6653,7 @@ export async function runAcpCommand(
 								void limitsFeed?.noteTurnEnd()
 							announceOutcome(id, event, announce)
 						},
+						observeWindow: (id, tokens) => usageFeed.window(id, tokens),
 					}
 				: {}),
 		}),
@@ -4252,6 +6685,10 @@ export async function runAcpCommand(
 		supportsPromptAttachments: true,
 		supportsPromptOptions: true,
 		supportsPromptPasted: true,
+		supportsPromptCommands: true,
+		// An ephemeral sandbox holds none of the person's files, so a client attaches copies.
+		...(hostConfig.sandbox?.workspace === 'ephemeral' ? { noHostFiles: true } : {}),
+		supportsPromptReplaces: true,
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per
@@ -4381,4 +6818,342 @@ export const acpCommand: CommandDef = {
 		const parsed = parseAcpArgs(rawArgs)
 		return runAcpCommand(ctx, parsed.desktop, process.env, parsed.addDirs)
 	},
+}
+
+/** A live key, system shortcut, text, click, wheel input, drag, hold, pointer move or release exactly
+ * as the desktop sends it, or undefined. */
+function liveInputOf(value: unknown):
+	| (
+			| {
+					kind: 'hotkey'
+					name: LiveHotkey
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'key'
+					key: string
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+					/** The rest of a text: only for the window that took the part before it. */
+					continues?: true
+					/** Only for the system search that a shortcut of the session opened. */
+					search?: true
+					holding?: number
+			  }
+			| {
+					kind: 'hold'
+					key: string
+					lease: number
+					/** The first thing held under its lease. */
+					opens?: true
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'hold'
+					button: 'left' | 'right' | 'middle'
+					x: number
+					y: number
+					lease: number
+					opens?: true
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'move'
+					x: number
+					y: number
+					ms?: number
+					lease?: number
+					/** A hover without `lease`: the held modifiers it carries rely on this one. */
+					holding?: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'release'
+					lease: number
+					/** Asked for as such: a dragged button comes up where it is. */
+					drop?: true
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'scroll'
+					holding?: number
+					x: number
+					y: number
+					dy: number
+					dx: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'text'
+					text: string
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+					/** The only window the text may go to, as the click before it named it. */
+					window?: { hwnd: number; pid: number; app: string }
+					continues?: true
+					search?: true
+			  }
+			| {
+					kind: 'click'
+					x: number
+					y: number
+					button?: 'right' | 'middle'
+					holding?: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'drag'
+					path: { x: number; y: number }[]
+					durations: number[]
+					button?: 'right' | 'middle'
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+	  )
+	| undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	const input = value as Record<string, unknown>
+	const { kind, modifiers, expiresAt, exclude, continues, search, holding, opens, drop } = input
+	/** A mark that only some kinds carry, and only as `true`. */
+	const marked = (name: 'continues' | 'search' | 'opens' | 'drop', ...kinds: string[]) =>
+		!(name in input) || (input[name] === true && kinds.includes(kind as string))
+	/** The name of what is held, a whole number from 1. */
+	const lease = (value: unknown): value is number =>
+		Number.isSafeInteger(value) && Number(value) > 0
+	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift', 'fn']
+	if (
+		!Array.isArray(modifiers) ||
+		modifiers.length > names.length ||
+		new Set(modifiers).size !== modifiers.length ||
+		!modifiers.every((m) => names.includes(m)) ||
+		typeof expiresAt !== 'number' ||
+		!Number.isSafeInteger(expiresAt) ||
+		!Array.isArray(exclude) ||
+		exclude.length > 4 ||
+		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) ||
+		!marked('continues', 'key', 'text') ||
+		!marked('search', 'key', 'text') ||
+		!marked('opens', 'hold') ||
+		!marked('drop', 'release') ||
+		// Only a key, a click or a wheel input says what it relies on being held.
+		('holding' in input &&
+			!(
+				lease(holding) &&
+				(kind === 'key' ||
+					kind === 'click' ||
+					kind === 'scroll' ||
+					(kind === 'move' && !('lease' in input)))
+			))
+	)
+		return
+	const common = {
+		modifiers: modifiers as LiveModifierName[],
+		expiresAt,
+		exclude: exclude as number[],
+		...(lease(holding) ? { holding } : {}),
+	}
+	const marks = {
+		...(continues ? { continues: true as const } : {}),
+		...(search ? { search: true as const } : {}),
+	}
+	const keys = Object.keys(input)
+		.filter((name) => !['continues', 'search', 'holding', 'opens', 'drop'].includes(name))
+		.sort()
+		.join(',')
+	const point = (x: unknown, y: unknown): boolean =>
+		typeof x === 'number' &&
+		typeof y === 'number' &&
+		Number.isFinite(x) &&
+		Number.isFinite(y) &&
+		Math.max(Math.abs(x), Math.abs(y)) <= 131072
+	const liveKeyName = (key: unknown): key is string =>
+		typeof key === 'string' && (/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
+	if (kind === 'release') {
+		return !modifiers.length &&
+			keys === 'exclude,expiresAt,kind,lease,modifiers' &&
+			lease(input.lease)
+			? {
+					kind,
+					lease: input.lease,
+					...(drop ? { drop: true as const } : {}),
+					modifiers: [],
+					expiresAt,
+					exclude: exclude as number[],
+				}
+			: undefined
+	}
+	if (kind === 'hold') {
+		if (!lease(input.lease)) return
+		const first = opens ? { opens: true as const } : {}
+		if (keys === 'exclude,expiresAt,key,kind,lease,modifiers')
+			return liveKeyName(input.key)
+				? { kind, key: input.key, lease: input.lease, ...first, ...common }
+				: undefined
+		const { button, x, y } = input
+		return keys === 'button,exclude,expiresAt,kind,lease,modifiers,x,y' &&
+			(button === 'left' || button === 'right' || button === 'middle') &&
+			point(x, y)
+			? { kind, button, x: x as number, y: y as number, lease: input.lease, ...first, ...common }
+			: undefined
+	}
+	if (kind === 'move') {
+		const { x, y, ms } = input
+		const known = keys
+			.split(',')
+			.filter((name) => name !== 'ms' && name !== 'lease')
+			.join(',')
+		if (
+			known !== 'exclude,expiresAt,kind,modifiers,x,y' ||
+			!point(x, y) ||
+			('lease' in input && !lease(input.lease)) ||
+			('ms' in input &&
+				!(Number.isSafeInteger(ms) && Number(ms) >= 0 && Number(ms) <= LIVE_DRAG_MAX_LEG_MS))
+		)
+			return
+		return {
+			kind,
+			x: x as number,
+			y: y as number,
+			...(typeof ms === 'number' ? { ms } : {}),
+			...(lease(input.lease) ? { lease: input.lease } : {}),
+			...common,
+		}
+	}
+	if (kind === 'hotkey') {
+		const name = LIVE_HOTKEYS.find((known) => known === input.name)
+		if (keys !== 'exclude,expiresAt,kind,modifiers,name' || modifiers.length || !name) return
+		return { kind, name, modifiers: [], expiresAt, exclude: exclude as number[] }
+	}
+	if (kind === 'key') {
+		const { key } = input
+		if (
+			keys !== 'exclude,expiresAt,key,kind,modifiers' ||
+			typeof key !== 'string' ||
+			!(/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
+		)
+			return
+		return { kind, key, ...common, ...marks }
+	}
+	if (kind === 'text') {
+		const { text, window } = input
+		// Return, Tab and other controls are keys that submit or move focus, never text.
+		if (
+			(keys !== 'exclude,expiresAt,kind,modifiers,text' &&
+				keys !== 'exclude,expiresAt,kind,modifiers,text,window') ||
+			modifiers.length ||
+			typeof text !== 'string' ||
+			!text ||
+			text.length > 2000 ||
+			/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
+		)
+			return
+		// A window is exactly its number, its process and the app's name, each within the helper's bounds.
+		const target =
+			window &&
+			typeof window === 'object' &&
+			!Array.isArray(window) &&
+			Object.keys(window).sort().join(',') === 'app,hwnd,pid' &&
+			liveTextWindowShape(window)
+				? { hwnd: window.hwnd, pid: window.pid, app: window.app }
+				: undefined
+		if (window !== undefined && !target) return
+		return {
+			kind,
+			text,
+			modifiers: [],
+			expiresAt,
+			exclude: exclude as number[],
+			...(target ? { window: target } : {}),
+			...marks,
+		}
+	}
+	if (kind === 'click') {
+		const { x, y, button } = input
+		if (
+			(keys !== 'exclude,expiresAt,kind,modifiers,x,y' &&
+				keys !== 'button,exclude,expiresAt,kind,modifiers,x,y') ||
+			(button !== undefined && button !== 'right' && button !== 'middle') ||
+			typeof x !== 'number' ||
+			typeof y !== 'number' ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			Math.max(Math.abs(x), Math.abs(y)) > 131072
+		)
+			return
+		return { kind, x, y, ...(button ? { button } : {}), ...common }
+	}
+	if (kind === 'drag') {
+		// Every point and leg as the helper takes them: 2 to 32 points of exactly x and y, one whole
+		// number of milliseconds per leg. The whole drag goes to the helper as one request.
+		const { path, durations, button } = input
+		if (
+			(keys !== 'durations,exclude,expiresAt,kind,modifiers,path' &&
+				keys !== 'button,durations,exclude,expiresAt,kind,modifiers,path') ||
+			(button !== undefined && button !== 'right' && button !== 'middle') ||
+			!Array.isArray(path) ||
+			!Array.isArray(durations) ||
+			!liveDragShape(path, durations) ||
+			!path.every(
+				(point: unknown) =>
+					!!point &&
+					typeof point === 'object' &&
+					!Array.isArray(point) &&
+					Object.keys(point).sort().join(',') === 'x,y',
+			)
+		)
+			return
+		return {
+			kind,
+			path: (path as { x: number; y: number }[]).map(({ x, y }) => ({ x, y })),
+			durations: [...(durations as number[])],
+			...(button ? { button } : {}),
+			...common,
+		}
+	}
+	if (kind === 'scroll') {
+		const { x, y, dy, dx } = input
+		if (
+			keys !== 'dx,dy,exclude,expiresAt,kind,modifiers,x,y' ||
+			typeof x !== 'number' ||
+			typeof y !== 'number' ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			Math.max(Math.abs(x), Math.abs(y)) > 131072 ||
+			!Number.isSafeInteger(dy) ||
+			!Number.isSafeInteger(dx) ||
+			Math.max(Math.abs(dy as number), Math.abs(dx as number)) > 10_000 ||
+			(dy === 0 && dx === 0)
+		)
+			return
+		return { kind, x, y, dy: dy as number, dx: dx as number, ...common }
+	}
+}
+
+type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
+
+const liveGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** One character for the helper to find on the person's layout: one grapheme, no control. */
+function oneLiveCharacter(key: string): boolean {
+	if (!key || key.length > 16 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(key)) return false
+	let count = 0
+	for (const _ of liveGraphemes.segment(key)) if (++count > 1) return false
+	return true
 }

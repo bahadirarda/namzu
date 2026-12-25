@@ -54,6 +54,7 @@ import {
 	type ProviderRegistryEntry,
 	replaceCustomProviderEntries,
 } from './registry.js'
+import { isDeadGrant } from './sign-in-renewal.js'
 import { windowsHomeForDiscovery } from './windows-home.js'
 import { type WslLookup, noteWslPath, sharedWslHomes } from './wsl-credentials.js'
 
@@ -97,6 +98,8 @@ export type DetectionSource =
 export interface DetectedProvider {
 	readonly entry: ProviderRegistryEntry
 	readonly customEndpoint?: CustomEndpoint
+	/** The account a session is bound to, when it is not the usual sign-in. */
+	readonly account?: string
 	/** First positive source (used by default). */
 	readonly source: DetectionSource
 	/** Resolved API key, if the source carried one. */
@@ -139,6 +142,10 @@ export interface DetectedProvider {
 		readonly accountId: string
 		readonly expiresAt?: number
 		readonly origin: 'codex-file' | 'stored'
+		/** Set for an `/auth` account: its current token, from its own folder. */
+		readonly reread?: (
+			signal: AbortSignal,
+		) => Promise<{ readonly accessToken: string; readonly accountId?: string }>
 	}
 	/** Exact owner file and optional Google Cloud billing project, never a Namzu project ID. */
 	readonly gemini?: {
@@ -166,6 +173,8 @@ export interface DiscoverOptions {
 	readonly probeTimeoutMs?: number
 	/** Skip network probes entirely (tests, offline mode). */
 	readonly skipProbes?: boolean
+	/** A question about this provider alone: no other provider's sign-in is opened. */
+	readonly only?: string
 	/** Skip the macOS Keychain read (tests, non-darwin runs). */
 	readonly skipKeychain?: boolean
 	/** Skip Namzu-owned credential stores (test and embedding option). */
@@ -219,6 +228,23 @@ export function signedInSubscriptionProviders(
 
 const DEFAULT_PROBE_TIMEOUT_MS = 300
 
+/**
+ * Whether a sign-in Namzu stored can still be used: it has not ended, or it can be renewed with a
+ * grant the service has not refused.
+ */
+function canStillSignIn(
+	kind: 'claude' | 'chatgpt',
+	credential: { readonly expiresAt?: number; readonly refreshToken?: string } | null,
+	home: string | undefined,
+): boolean {
+	return (
+		credential !== null &&
+		(credential.expiresAt === undefined ||
+			credential.expiresAt - Date.now() > 60_000 ||
+			(credential.refreshToken !== undefined && !isDeadGrant(kind, credential.refreshToken, home)))
+	)
+}
+
 function storedSource(
 	location: ReturnType<typeof locateStoredSubscriptionCredential>,
 	home: string | undefined,
@@ -250,7 +276,11 @@ export async function discoverProviders(
 				? await startupTime('discovery.windows_home', () => windowsHomeForDiscovery(env))
 				: null
 	const credentialReadsAt = startupNow()
-	const geminiCredentials = readGeminiFileCredentialCandidates(opts.home, env, windowsHome)
+	const reads = (...ids: readonly string[]): boolean =>
+		opts.only === undefined || ids.includes(opts.only)
+	const geminiCredentials = reads('google')
+		? readGeminiFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
 
 	// Read both credential sources once, up front, so the loop body stays
 	// uniform. Only anthropic consumes either.
@@ -278,31 +308,51 @@ export async function discoverProviders(
 	// A second lookup is not a gap to be closed; it is the only way to reach a
 	// credential namzu did not write. What must stay single is the store each
 	// credential is read from and written to, and that is `origin`'s job.
-	const storedCredential = opts.skipStored
-		? null
-		: readStoredSubscriptionCredential(...(opts.home === undefined ? [] : [opts.home]))
-	const storedCodexCredential = opts.skipStored
-		? null
-		: readStoredCodexCredential(...(opts.home === undefined ? [] : [opts.home]))
+	const storedCredential =
+		opts.skipStored || !reads('anthropic')
+			? null
+			: readStoredSubscriptionCredential(...(opts.home === undefined ? [] : [opts.home]))
+	const storedCodexCredential =
+		opts.skipStored || !reads('codex')
+			? null
+			: readStoredCodexCredential(...(opts.home === undefined ? [] : [opts.home]))
+	// A sign-in the person made in Namzu comes before one borrowed from Claude Code or Codex: it
+	// is the newer choice. Two exceptions keep the borrowed one first: a stored sign-in that has
+	// ended and cannot be renewed, and Namzu Desktop's sign-in on the Windows side, which this
+	// terminal only reads and which nobody signed in to here.
+	const storedClaudeAt = storedCredential ? locateStoredSubscriptionCredential(opts.home) : null
+	const storedClaudeFirst =
+		canStillSignIn('claude', storedCredential, opts.home) && !storedClaudeAt?.shared
+	const storedCodexAt = storedCodexCredential ? locateStoredCodexCredential(opts.home) : null
+	const storedCodexFirst =
+		canStillSignIn('chatgpt', storedCodexCredential, opts.home) && !storedCodexAt?.shared
 	// One read for every provider that accepts a typed key, not one per provider.
 	const storedApiKeys: Readonly<Record<string, string>> = opts.skipStored
 		? {}
 		: readStoredApiKeys(...(opts.home === undefined ? [] : [opts.home]))
-	const storedGeminiApiKey = opts.skipStored
-		? null
-		: readStoredGeminiApiKey(...(opts.home === undefined ? [] : [opts.home]))
+	const storedGeminiApiKey =
+		opts.skipStored || !reads('google')
+			? null
+			: readStoredGeminiApiKey(...(opts.home === undefined ? [] : [opts.home]))
 	// macOS-only: the OAuth credential a co-installed tool keeps in the login
 	// Keychain.
 	// A custom Claude profile has its own Keychain service. This reader only
 	// knows the default service, so it must not supply a different account.
 	const keychainCredential =
-		opts.skipKeychain || env.CLAUDE_CONFIG_DIR ? null : readAgentKeychainCredential()
-	const windowsClaude = readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
-	const windowsCodex = readCodexFileCredentialCandidates(opts.home, env, windowsHome)
+		opts.skipKeychain || env.CLAUDE_CONFIG_DIR || !reads('anthropic')
+			? null
+			: readAgentKeychainCredential()
+	const windowsClaude = reads('anthropic')
+		? readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
+	const windowsCodex = reads('codex')
+		? readCodexFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
 	// The Windows sign-in wins whenever it is usable; only a missing or blank one sends the search
 	// into the running WSL distributions (never a stopped one).
 	const wslHomes =
-		(windowsClaude.length === 0 || windowsCodex.length === 0) &&
+		((reads('anthropic') && windowsClaude.length === 0) ||
+			(reads('codex') && windowsCodex.length === 0)) &&
 		(opts.wslLookup || (opts.home === undefined && process.platform === 'win32'))
 			? await startupTime('discovery.wsl_homes', async () => {
 					try {
@@ -318,12 +368,14 @@ export async function discoverProviders(
 	}
 	const wslHomePaths = wslHomes.map((entry) => entry.home)
 	const claudeFileCredentials =
-		windowsClaude.length > 0
+		windowsClaude.length > 0 || !reads('anthropic')
 			? windowsClaude
 			: readClaudeFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
-	const openCodeCredentials = readOpenCodeApiCredentialCandidates(opts.home, env, windowsHome)
+	const openCodeCredentials = reads('zen', 'zen-go')
+		? readOpenCodeApiCredentialCandidates(opts.home, env, windowsHome)
+		: []
 	const codexFileCredentials = (
-		windowsCodex.length > 0
+		windowsCodex.length > 0 || !reads('codex')
 			? windowsCodex
 			: readCodexFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
 	).filter(
@@ -375,6 +427,7 @@ export async function discoverProviders(
 	}
 
 	for (const id of Object.keys(PROVIDER_REGISTRY) as readonly ProviderId[]) {
+		if (!reads(id)) continue
 		const entry = PROVIDER_REGISTRY[id]
 		const sources: DetectionSource[] = []
 		let apiKey: string | undefined
@@ -415,7 +468,23 @@ export async function discoverProviders(
 				})),
 			)
 			const borrowed = ranked?.ordered[0] ?? null
-			if (ranked && borrowed) {
+			const useStored = () => {
+				if (!storedCredential || apiKey !== undefined) return
+				apiKey = storedCredential.accessToken
+				oauth = {
+					refreshToken: storedCredential.refreshToken,
+					expiresAt: storedCredential.expiresAt,
+					origin: 'stored',
+				}
+			}
+			const storedAt = storedCredential ? storedSource(storedClaudeAt, opts.home) : null
+			if (storedClaudeFirst && storedAt) {
+				useStored()
+				sources.push(storedAt)
+			}
+			// The borrowed sessions replace each other after a refusal. With Namzu's own sign-in in
+			// use they are only listed: a refusal of it must not move to another account unasked.
+			if (!storedClaudeFirst && ranked && borrowed) {
 				sessionPick = {
 					reason: ranked.reason,
 					chosen: borrowed.label,
@@ -437,40 +506,28 @@ export async function discoverProviders(
 			for (const candidate of ranked?.ordered ?? []) {
 				if (candidate !== borrowed) sources.push(candidate.source)
 			}
-			if (storedCredential) {
-				if (apiKey === undefined) {
-					apiKey = storedCredential.accessToken
-					oauth = {
-						refreshToken: storedCredential.refreshToken,
-						expiresAt: storedCredential.expiresAt,
-						origin: 'stored',
-					}
-				}
-				sources.push(storedSource(locateStoredSubscriptionCredential(opts.home), opts.home))
+			if (!storedClaudeFirst && storedAt) {
+				useStored()
+				sources.push(storedAt)
 			}
 		}
 
 		if (id === 'codex' && (storedCodexCredential || usableCodexFileCredential)) {
-			const credential = usableCodexFileCredential?.credential ?? storedCodexCredential
+			const file = storedCodexFirst ? null : usableCodexFileCredential
+			const credential = file?.credential ?? storedCodexCredential
 			if (!credential) throw new Error('unreachable')
 			apiKey = credential.accessToken
-			sources.push(
-				usableCodexFileCredential
-					? { kind: 'codex-file', path: usableCodexFileCredential.path }
-					: storedSource(locateStoredCodexCredential(opts.home), opts.home),
-			)
 			codex = {
 				accountId: credential.accountId,
 				expiresAt: credential.expiresAt,
-				origin: usableCodexFileCredential ? 'codex-file' : 'stored',
+				origin: file ? 'codex-file' : 'stored',
 			}
-			if (storedCodexCredential && usableCodexFileCredential) {
-				sources.push(storedSource(locateStoredCodexCredential(opts.home), opts.home))
-			}
+			sources.push(
+				file ? { kind: 'codex-file', path: file.path } : storedSource(storedCodexAt, opts.home),
+			)
+			if (file && storedCodexCredential) sources.push(storedSource(storedCodexAt, opts.home))
 			for (const candidate of codexFileCredentials) {
-				if (candidate !== usableCodexFileCredential) {
-					sources.push({ kind: 'codex-file', path: candidate.path })
-				}
+				if (candidate !== file) sources.push({ kind: 'codex-file', path: candidate.path })
 			}
 		}
 

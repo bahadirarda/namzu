@@ -118,14 +118,25 @@ describe('shell mode in the composer', () => {
 		expect(sent).toEqual(['a!'])
 	})
 
-	it('enters on a paste that begins with "!"', async () => {
-		const { app, sent, modes } = mount()
+	it.each([
+		['a bracketed paste', '\x1b[200~!echo hi\x1b[201~'],
+		['a chunk from a terminal without paste markers', '!echo hi'],
+	])('keeps a "!" line that arrives in %s as text that runs nothing', async (_how, chunk) => {
+		const literal: (boolean | undefined)[] = []
+		const sent: string[] = []
+		const { app, modes } = mount({
+			onSubmit: (value, _attachments, _mode, meta) => {
+				sent.push(value)
+				literal.push(meta?.source === 'composer' ? meta.literal : undefined)
+			},
+		})
 		await tick()
-		await press(app, '\x1b[200~!echo hi\x1b[201~')
-		expect(modes).toEqual([true])
-		expect(app.lastFrame()).toContain('echo hi')
+		await press(app, chunk)
+		expect(modes).toEqual([])
+		expect(app.lastFrame()).toContain('!echo hi')
 		await press(app, '\r')
 		expect(sent).toEqual(['!echo hi'])
+		expect(literal).toEqual([true])
 	})
 
 	it('does not read a slash as a command inside a shell line', async () => {

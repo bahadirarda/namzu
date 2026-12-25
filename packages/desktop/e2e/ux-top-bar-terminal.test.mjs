@@ -3,7 +3,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-top-bar-terminal.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const ONE = "Explain the first thing in the project";
@@ -16,7 +16,7 @@ test("with a terminal in front the chords can return to the conversation", { tim
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, ONE);
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		// The Terminal pane button opens a shell in the pane; the conversation stays in front.
@@ -33,7 +33,7 @@ test("with a terminal in front the chords can return to the conversation", { tim
 		// Ctrl+1 from a terminal reaches the conversation as well.
 		await w.page.keyboard.press("Control+Tab");
 		await expect(frontTitle(w)).not.toContainText("Explain the first thing", { timeout: T });
-		await w.page.keyboard.press("Control+1");
+		await w.page.keyboard.press("ControlOrMeta+1");
 		await expect(frontTitle(w)).toContainText("Explain the first thing", { timeout: T });
 		assert.ok(second.length > 0);
 		failed = false;

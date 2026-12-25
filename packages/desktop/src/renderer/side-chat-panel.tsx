@@ -1,14 +1,20 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 
 import type { ChatMessage, DesktopApi, SideChatRequest } from '../shared/protocol.js'
 import { ComposerSurface } from './composer-surface.js'
 import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
+import { PersonText } from './person-text.js'
+import { finishedSentence } from './reply-announcement.js'
+import { elapsedLabel } from './transcript-layout.js'
+import { SHOWN_ELAPSED_MS, SLOW_REPLY, useStillSame } from './transcript-motion.js'
 import { WorkMark } from './transcript.js'
+import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
 import { Button } from './ui/button.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useUnsavedWork } from './unsaved-work.js'
 
 type SideMessage = Pick<ChatMessage, 'role' | 'text'>
 
@@ -34,9 +40,15 @@ export function SideChatPanel({
 	const [draft, setDraft] = useState('')
 	const [pending, setPending] = useState(false)
 	const [failure, setFailure] = useState('')
+	// Nothing here is saved: the whole exchange, its question and a reply on the way go with the app.
+	useUnsavedWork(
+		messages.length > 0 || pending || draft.trim() !== '',
+		'A side chat, which isn’t saved',
+	)
 	const request = useRef<string | null>(null)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const transcript = useRef<HTMLDivElement>(null)
+	const headings = useId()
 
 	const send = async (value: string) => {
 		const text = value.trim()
@@ -87,6 +99,21 @@ export function SideChatPanel({
 		}
 	}, [api, sessionId])
 
+	// The same mark, clock and slow line as in a conversation. Nothing arrives before the whole
+	// reply, so the wait is counted from the send.
+	const [since, setSince] = useState(0)
+	const [now, setNow] = useState(Date.now)
+	useEffect(() => {
+		if (!pending) return
+		const began = Date.now()
+		setSince(began)
+		setNow(began)
+		const timer = window.setInterval(() => setNow(Date.now()), 1000)
+		return () => window.clearInterval(timer)
+	}, [pending])
+	const slow = useStillSame(pending ? `${since}` : undefined)
+	const waited = since ? now - since : 0
+
 	useEffect(() => {
 		if (messages.length > 0 && transcript.current)
 			transcript.current.scrollTop = transcript.current.scrollHeight
@@ -95,7 +122,7 @@ export function SideChatPanel({
 	return (
 		<section
 			className="temporary-side-chat"
-			aria-label="Temporary side chat"
+			aria-label="Temporary side conversation"
 			onKeyDown={(event) => {
 				if (event.key === 'Escape') {
 					event.stopPropagation()
@@ -104,13 +131,13 @@ export function SideChatPanel({
 			}}
 		>
 			<header className="temporary-side-chat-head">
-				<h2>Temporary side chat</h2>
+				<h2>Side conversation</h2>
 				<Button
 					type="button"
 					variant="ghost-muted"
 					size="icon-xs"
 					className="pane-control"
-					aria-label="Close the side chat"
+					aria-label="Close the side conversation"
 					title="Close"
 					onClick={onClose}
 				>
@@ -119,7 +146,7 @@ export function SideChatPanel({
 			</header>
 			<p className="temporary-side-chat-note">Not saved. Closing it discards the messages.</p>
 			<div className="temporary-side-chat-scroll" ref={transcript}>
-				<div className="normal-transcript temporary-side-chat-column" role="log" aria-live="polite">
+				<div className="normal-transcript temporary-side-chat-column" role="log" aria-live="off">
 					{messages.length === 0 && !pending && (
 						<p className="temporary-side-chat-empty">Ask something without leaving this work.</p>
 					)}
@@ -130,25 +157,47 @@ export function SideChatPanel({
 							from={role}
 							className={`message ${role}`}
 						>
-							<MessageContent
-								className={role === 'user' ? 'message-bubble' : 'message-body'}
+							<TurnHeading
+								id={`${headings}${index}`}
+								who={role === 'user' ? 'You said' : 'Namzu replied'}
 								text={text}
-								markdown={role === 'assistant'}
-								settled={role === 'assistant'}
 							/>
+							{role === 'user' ? (
+								<MessageContent className="message-bubble">
+									<PersonText text={text} />
+								</MessageContent>
+							) : (
+								<MessageContent className="message-body" text={text} markdown settled />
+							)}
 							{role === 'assistant' && (
-								<MessageFooter direction="received" focusable>
-									<MessageActions text={text} />
-								</MessageFooter>
+								<TurnHeadingContext.Provider value={`${headings}${index}`}>
+									<MessageFooter direction="received" focusable>
+										<MessageActions text={text} />
+									</MessageFooter>
+								</TurnHeadingContext.Provider>
 							)}
 						</Message>
 					))}
 					{pending && (
-						<output className="working" aria-live="polite">
+						<output className="working" aria-live="polite" data-words="">
 							<WorkMark state="running" />
-							<span className="working-label">Thinking</span>
+							<span className="sr-only">{slow ? SLOW_REPLY : 'Working'}</span>
+							<span className="working-label" aria-hidden="true">
+								{slow ? SLOW_REPLY : 'Working'}
+							</span>
+							{waited >= SHOWN_ELAPSED_MS && (
+								<span className="working-elapsed" aria-hidden="true">
+									{elapsedLabel(waited)}
+								</span>
+							)}
 						</output>
 					)}
+					{/* A failure is an alert of its own. */}
+					<output className="sr-only" aria-live="polite" data-reply-announcement="">
+						{!pending && messages.at(-1)?.role === 'assistant'
+							? finishedSentence(messages.at(-1)?.text)
+							: ''}
+					</output>
 					{failure && (
 						<p role="alert" className="temporary-side-chat-failure">
 							{failure}
@@ -172,7 +221,7 @@ export function SideChatPanel({
 										unstyled
 										ref={input}
 										className="composer-input"
-										aria-label="Message the side chat"
+										aria-label="Message the side conversation"
 										placeholder="Send a message"
 										rows={1}
 										maxLength={2000}

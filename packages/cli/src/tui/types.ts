@@ -189,6 +189,11 @@ export interface TranscriptMessage {
 }
 
 export interface TuiContext {
+	/**
+	 * How this process loads a folder's configuration (profile and launch layers). Present when the
+	 * screen should ask about a folder's new or changed hooks and tool servers before a session.
+	 */
+	readonly configOptions?: import('../config/load.js').LoadConfigOptions
 	readonly structuredOutput?: import('@namzu/sdk').StructuredOutputConfig
 	readonly cwd: string
 	readonly version: string
@@ -272,6 +277,8 @@ export interface TuiContext {
 	 * they declared has to be there whichever way they started namzu.
 	 */
 	readonly mcpServers?: McpServersConfig
+	/** The servers `--mcp-config` named: they stand over the files and switches all launch long. */
+	readonly launchMcpServers?: McpServersConfig
 	/** Project tools are excluded by --strict-mcp-config. */
 	readonly strictMcpConfig?: boolean
 	/** Executable plugins from the trusted, project-aware config. */
@@ -319,6 +326,8 @@ export interface TuiContext {
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
 	/** `computerUse.foreground` as the settings files say it now, read at every computer use action. */
 	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
+	/** `computerUse.deniedApps` as the settings files say it now, read at every computer use action. */
+	readonly readDeniedComputerApps?: () => readonly string[]
 	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
 	readonly readComputerScreenSignal?: () => boolean
 	/** `computerUse.offerLocalDecision` as the settings files say it now, read when the offer is due. Absent means on. */
@@ -327,6 +336,9 @@ export interface TuiContext {
 	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
 	/** `computerUse.model` as the settings files say it now, read at every turn. */
 	readonly readComputerModel?: () => string | undefined
+	/** Live model overrides for routine and more demanding computer tasks in decision mode. */
+	readonly readComputerFastModel?: () => string | undefined
+	readonly readComputerReasoningModel?: () => string | undefined
 	/** `computerUse.suggestFastModel` as the settings files say it now. */
 	readonly readSuggestFastModel?: () => boolean
 	/** See `NamzuCliConfig.codeAnalysis`. */

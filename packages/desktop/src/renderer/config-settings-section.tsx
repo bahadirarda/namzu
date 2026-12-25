@@ -5,7 +5,7 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { environmentNote, layerNote, turnedOffNote } from '../shared/config-settings-values.js'
-import { pageHeadings } from '../shared/settings-placement.js'
+import { isAdvancedHeading, pageHeadings, placementOfPath } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import {
 	AutoModeEditor,
@@ -47,6 +47,7 @@ import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { TextSummary } from './settings-dialog.js'
 import { Row, SettingsCard, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 
 /**
@@ -116,44 +117,40 @@ export function ConfigSettingsGroup({
 				{block?.after}
 			</>
 		)
+		const body = block?.card === false ? content : <SettingsCard>{content}</SettingsCard>
+		if (isAdvancedHeading(section, heading))
+			return (
+				<details key={heading} className="settings-advanced">
+					<summary>
+						<h2 className="settings-section-title">{heading}</h2>
+						<span className="settings-note">Advanced</span>
+					</summary>
+					{body}
+				</details>
+			)
 		return (
 			<Fragment key={heading}>
 				{showHeading && <h2 className="settings-section-title">{heading}</h2>}
-				{block?.card === false ? content : <SettingsCard>{content}</SettingsCard>}
+				{body}
 			</Fragment>
 		)
 	}
 	const visible = headings.filter((heading) => hasEngine(heading) || hasBlock(heading))
-	// Every page with engine rows says when the list could not be read or is still being read.
-	if (config.loadError)
-		return (
-			<div className="settings-config-state">
-				{visible.filter(hasBlock).map(drawn)}
-				<p role="alert" className="settings-error">
-					{config.loadError}
-				</p>
-				<Button variant="outline" size="sm" onClick={config.reload}>
-					Try again
-				</Button>
-			</div>
-		)
-	if (config.loading)
-		return (
-			<>
-				{visible.filter(hasBlock).map(drawn)}
-				<p className="settings-note">Reading your settings…</p>
-			</>
-		)
+	// Every page with engine rows says when the list could not be read or is still being read. The
+	// page's own blocks keep their place in the tree through that: a block that moved would start
+	// over, dropping a dialog that is open in it and what it has just said.
+	const ready = !config.loadError && !config.loading
+	const shown = ready ? visible : visible.filter(hasBlock)
 	return (
 		<>
-			{config.confirmation && (
+			{ready && config.confirmation && (
 				<SettingsConfirmDialog
 					onConfirm={config.confirm}
 					onCancel={config.dismiss}
 					copy={confirmationCopy(config.confirmation.message)}
 				/>
 			)}
-			{unheaded && (
+			{ready && unheaded && (
 				<SettingsCard>
 					{unheaded.rows.map((descriptor) => (
 						<ConfigRow
@@ -165,7 +162,19 @@ export function ConfigSettingsGroup({
 					))}
 				</SettingsCard>
 			)}
-			{visible.map(drawn)}
+			{shown.map(drawn)}
+			{config.loadError ? (
+				<div className="settings-config-state">
+					<p role="alert" className="settings-error">
+						{config.loadError}
+					</p>
+					<Button variant="outline" size="sm" onClick={config.reload}>
+						Try again
+					</Button>
+				</div>
+			) : (
+				config.loading && <p className="settings-note">Reading your settings…</p>
+			)}
 		</>
 	)
 }
@@ -182,6 +191,48 @@ const STACKED_KINDS: readonly string[] = [
 	'permission-checks',
 	'sites',
 ]
+
+/** Only collapse familiar controls. An unknown engine row can include a warning in its copy. */
+function optionalConfigHelp(descriptor: ConfigSettingDescriptor): boolean {
+	if (descriptor.confirm) return false
+	const section = placementOfPath(descriptor.path)?.section
+	const kind = descriptor.control.kind
+	if (section === 'general') return kind === 'text' || kind === 'select'
+	if (section === 'notifications') return kind === 'toggle' || kind === 'select'
+	// The selected policy and any unmet requirements stay visible in the row.
+	if (
+		kind === 'select' &&
+		[
+			'computerUse.browserWindows',
+			'computerUse.foreground',
+			'computerUse.trail',
+			'browser.engine',
+		].includes(descriptor.path)
+	)
+		return true
+	if (kind !== 'toggle') return false
+	return (
+		section === 'appearance' ||
+		[
+			'modelCatalogueRefresh',
+			'closingSummary',
+			'computerUse.timings',
+			'computerUse.smallScreenshots',
+			'computerUse.screenSignal',
+			'computerUse.suggestFastModel',
+			'computerUse.offerLocalDecision',
+			'browser.enabled',
+			'browser.keepOpen',
+			'codeAnalysis.enabled',
+			'memory.recall',
+			'memory.identifierGrounding',
+			'compaction.autoCompact',
+			'compaction.clearStaleResultsAfterIdle',
+			'compaction.deduplicateObservations',
+			'skills.builtin',
+		].includes(descriptor.path)
+	)
+}
 
 function ConfigRow({
 	descriptor,
@@ -255,6 +306,7 @@ function ConfigRow({
 			id={configSettingId(descriptor.path)}
 			label={descriptor.label}
 			description={descriptor.description}
+			helpOnDemand={optionalConfigHelp(descriptor)}
 			meta={meta}
 			badge={restartBadge(descriptor)}
 			stacked={stacked}
@@ -518,6 +570,7 @@ function NumberInput({
 	const [draft, setDraft] = useState<string>()
 	const [local, setLocal] = useState('')
 	const text = draft ?? saved
+	useUnsavedWork(draft !== undefined && draft !== saved, 'An unsaved setting')
 	const commit = async () => {
 		if (draft === undefined || draft === saved) return setDraft(undefined)
 		const parsed = numberFromText(draft, control)
@@ -582,6 +635,7 @@ function TextInput({
 	const saved = typeof value === 'string' ? value : ''
 	const [draft, setDraft] = useState<string>()
 	const [pickError, setPickError] = useState('')
+	useUnsavedWork(draft !== undefined && draft !== saved, 'An unsaved setting')
 	const pick = folderPicker ? config.tools?.pickFolder : undefined
 	const commit = async () => {
 		const action = textCommitAction(draft, saved)

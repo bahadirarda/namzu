@@ -8,6 +8,7 @@ import {
 import { assertSessionLogAttribution } from '../../manager/session/attribution.js'
 import {
 	type RecordedMessage,
+	type TurnBeginDraft,
 	readEverRecordedMessageIndex,
 	readFoldedHistory,
 } from '../../manager/session/turn-recorder.js'
@@ -19,10 +20,21 @@ import {
 	withProviderFallback,
 } from '../../provider/fallback.js'
 import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../../provider/idle-timeout.js'
-import { withProviderRetry } from '../../provider/retry.js'
+import { showsWait, withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
-import { resolveAttachments } from '../../store/attachment/index.js'
+import {
+	AttachmentMediaTypeMismatchError,
+	AttachmentNotFoundError,
+	NoAttachmentStoreError,
+	isStoredAttachment,
+	resolveAttachments,
+} from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
+import {
+	blockerOfReplacement,
+	indexOfReplacedMessage,
+	replacingPrefix,
+} from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import type { SessionLog } from '../../store/session-log/index.js'
 import { NAMZU } from '../../telemetry/attributes.js'
@@ -32,12 +44,14 @@ import { NamzuError } from '../../types/errors/index.js'
 import { autoApproveHandler } from '../../types/hitl/index.js'
 import type { SessionApprovalPolicy } from '../../types/hitl/policy.js'
 import type { CheckpointId, MessageId, PlanId, TurnId } from '../../types/ids/index.js'
-import type { Message, UserMessage } from '../../types/message/index.js'
+import type { Message, MessageAttachment, UserMessage } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { TurnConfig } from '../../types/session/index.js'
+import type { SessionRecord } from '../../types/session/records.js'
 import type { TurnState } from '../../types/session/turn-state.js'
 import { TurnInProgressError } from '../../types/session/turn.js'
+import { StaleTopicStateError } from '../../types/topic/state.js'
 import type { ModelPricing } from '../../utils/cost.js'
 import { toErrorMessage } from '../../utils/error.js'
 import { generateCheckpointId, generateTurnId } from '../../utils/id.js'
@@ -45,6 +59,7 @@ import { errorAttributes } from '../../utils/log/exception.js'
 import type { Logger } from '../../utils/logger.js'
 import { AUTO_APPROVE_POLICY_NAME, createSessionApprovalPolicy } from './approval-policy.js'
 import { readCallsThatNeverStarted } from './calls-that-never-started.js'
+import { type CarriedPrompt, readCarriedPrompt } from './carried-prompt.js'
 import { type TurnContext, TurnContextFactory } from './context.js'
 import { EventTranslator } from './events.js'
 import type { QueryParams } from './index.js'
@@ -110,7 +125,16 @@ export interface PreparedTurn {
 	 * and is recorded when the turn begins.
 	 */
 	readonly historyIds: ReadonlyMap<Message, MessageId>
-	readonly queuedForThisRun: readonly Message[]
+	/** The last turn's count of this history, where a size is asked for and the log holds one. */
+	readonly carriedPrompt: CarriedPrompt | undefined
+	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
+	readonly replacing: TurnBeginDraft['replacing']
+	/** What was taken from the topic queue, its stored attachments resolved, in queue order. */
+	readonly queuedResolved: readonly Message[]
+	/** The project's instructions as a resume reads them, before anything runs. */
+	readonly resumedSnapshot: UserMessage | null | undefined
+	/** What the caller's messages add to what the log holds; empty on a resume. */
+	readonly callerInput: readonly Message[]
 	readonly selectedResumeState: SelectedResumeState | undefined
 	readonly attachmentResolutionCancelled: boolean
 	readonly streamIdleTimeoutMs: number
@@ -446,6 +470,15 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		const withRecovery = (provider: LLMProvider, hasSuccessor: boolean): LLMProvider => {
 			const withIdleBound = withStreamIdleTimeout(provider, {
 				idleTimeoutMs: streamIdleTimeoutMs,
+				countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
+				// A turn that waits for the network has one to lose. A chain does not
+				// wait, so none of its members is watched, a local one among them.
+				// Nor is a request the driver may not send twice.
+				watchLink:
+					params.retry !== false &&
+					params.retry?.connectionWait !== undefined &&
+					chain.length === 1 &&
+					provider.capabilities?.requestsAreCounted !== true,
 				log,
 			})
 			const metered = withTokenBudget(withIdleBound, budget)
@@ -457,8 +490,11 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 							overloadedFallOverAfter: hasSuccessor
 								? (params.retry?.overloadedFallOverAfter ?? 0)
 								: 0,
+							// Another member is somewhere else to go; only a lone provider waits.
+							...(chain.length > 1 ? { connectionWait: undefined } : {}),
 						},
 						log,
+						waitsFor: showsWait,
 						canRetry: () => budget.remaining > 0,
 					})
 		}
@@ -612,9 +648,52 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		// from its folded history, and `params.messages` is what this turn adds.
 		// A host that still passes the whole conversation is tolerated: the part
 		// of it the log already holds is not added a second time.
-		const history: RecordedMessage[] = params.resumeFromCheckpoint
+		let history: RecordedMessage[] = params.resumeFromCheckpoint
 			? []
 			: await readFoldedHistory(storage.log)
+		let replacing: TurnBeginDraft['replacing']
+		// A size the host asked for holds for the first request too: the history may already be past
+		// it by the last turn's count while an estimate of its text reads far under. Not for a turn
+		// that replaces or goes on from part of the history, which the count does not describe.
+		const sizeAsked = (
+			params.compactionConfigForModel?.(turnConfig.model) ?? params.compactionConfig
+		)?.autoCompactWindowTokens
+		const carriedPrompt =
+			sizeAsked !== undefined &&
+			!params.resumeFromCheckpoint &&
+			!params.continuationMode &&
+			!params.replaceFrom
+				? await readCarriedPrompt(storage.log)
+				: undefined
+		if (params.replaceFrom && !params.resumeFromCheckpoint) {
+			// Another window or terminal may have written since the host chose the message. This turn
+			// holds the writer lease, so what is read now is what gets replaced.
+			const messages = history.map((entry) => entry.message)
+			const from = indexOfReplacedMessage(messages, params.replaceFrom)
+			if (from < 0)
+				throw new NamzuError({
+					code: 'invalid_config',
+					message: 'The message to replace is no longer in this conversation.',
+					details: { sessionId: params.sessionId },
+				})
+			const records: SessionRecord[] = []
+			for await (const { record } of storage.log.read({ mode: 'tolerant' }))
+				if (
+					record.type === 'turn_started' ||
+					record.type === 'message' ||
+					record.type === 'compaction'
+				)
+					records.push(record as SessionRecord)
+			if (blockerOfReplacement(messages, records, from))
+				throw new NamzuError({
+					code: 'invalid_config',
+					message:
+						'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
+					details: { sessionId: params.sessionId },
+				})
+			history = history.slice(0, from)
+			replacing = replacingPrefix(history)
+		}
 		const input = params.resumeFromCheckpoint
 			? []
 			: await reconcileCallerMessages(
@@ -624,6 +703,41 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 					params.continuationMode === true,
 				)
 		const seeded: Message[] = queuedForThisRun.length > 0 ? [...queuedForThisRun, ...input] : input
+		// A turn that cannot start hands the queued messages back, ahead of what was
+		// queued since: they are still to be sent, in the order they were written.
+		// A message whose stored attachment can never be read is left out: it would
+		// stop every turn after this one.
+		const requeue = async (unreadable?: string): Promise<void> => {
+			const store = params.topicStateStore
+			const again = queuedForThisRun.filter(
+				(message) =>
+					!(message as { attachments?: readonly MessageAttachment[] }).attachments?.some(
+						(attachment) => isStoredAttachment(attachment) && attachment.ref === unreadable,
+					),
+			)
+			if (!store || again.length === 0) return
+			// A write that loses to another one reads the queue again.
+			for (let attempt = 1; ; attempt++) {
+				try {
+					const state = await store.getState(params.topicId, params.tenantId)
+					await store.setQueuedMessages(
+						params.topicId,
+						params.tenantId,
+						[...again, ...(state?.queuedMessages ?? [])],
+						{ revision: state?.revision ?? 0 },
+					)
+					return
+				} catch (error) {
+					// Only a refused write is sent again: any other may have landed.
+					if (error instanceof StaleTopicStateError && attempt < 5) continue
+					log.warn('Could not put the queued messages back', {
+						'namzu.topic.id': params.topicId,
+						'namzu.error.message': toErrorMessage(error),
+					})
+					return
+				}
+			}
+		}
 		let resolvedInitialMessages: Message[]
 		let attachmentResolutionCancelled = false
 		try {
@@ -640,10 +754,24 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			// to that turn: preserve the exact input refs, build the context below, and
 			// let its normal terminal path classify/persist a cancelled turn. Every
 			// other store failure remains a pre-turn refusal.
-			if (!params.signal?.aborted || error !== params.signal.reason) throw error
+			if (!params.signal?.aborted || error !== params.signal.reason) {
+				await requeue(
+					error instanceof AttachmentNotFoundError ||
+						error instanceof NoAttachmentStoreError ||
+						error instanceof AttachmentMediaTypeMismatchError
+						? error.details.ref
+						: undefined,
+				)
+				throw error
+			}
 			resolvedInitialMessages = [...seeded]
 			attachmentResolutionCancelled = true
 		}
+		// Before anything is placed among them: the queue's messages lead the list.
+		const queuedResolved = resolvedInitialMessages.slice(0, queuedForThisRun.length)
+		// A resumed turn's history is its checkpoint: what is read here is added to that,
+		// by the resume. It is read now all the same, before any hook hears of a queued message.
+		let resumedSnapshot: UserMessage | null | undefined
 		if (
 			!attachmentResolutionCancelled &&
 			params.projectInstructionContext?.prepareInitialSnapshot
@@ -659,9 +787,10 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				// host that discovers a nested scope from a tool call could never
 				// re-derive which files to re-read on the next turn, once the
 				// message that named them was reconciled away as already durable.
+				const held = params.resumeFromCheckpoint ? await readFoldedHistory(storage.log) : history
 				const prepared = await awaitProjectInstructionCallback(preparationSignal, () =>
 					params.projectInstructionContext?.prepareInitialSnapshot?.({
-						messages: [...history.map((entry) => entry.message), ...resolvedInitialMessages],
+						messages: [...held.map((entry) => entry.message), ...resolvedInitialMessages],
 						signal: preparationSignal,
 					}),
 				)
@@ -676,8 +805,12 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				// snapshot and let the context below settle the normal cancelled turn.
 				// Compare the exact reason: a callback failure that won first must not
 				// be erased merely because cancellation arrived before this catch ran.
-				if (!preparationSignal.aborted || error !== preparationSignal.reason) throw error
+				if (!preparationSignal.aborted || error !== preparationSignal.reason) {
+					await requeue()
+					throw error
+				}
 			}
+			if (params.resumeFromCheckpoint) resumedSnapshot = snapshot
 			// The snapshot a conversation already holds stays where it is. Moving an
 			// unchanged copy to this turn's front would rewrite everything after its
 			// old position on every request, so the provider's cache would reuse
@@ -692,7 +825,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				snapshot !== null &&
 				standing !== undefined &&
 				sameProjectInstructionSnapshot(standing, snapshot)
-			if (snapshot !== undefined && !unchanged) {
+			if (!params.resumeFromCheckpoint && snapshot !== undefined && !unchanged) {
 				resolvedInitialMessages = replaceProjectInstructionSnapshot(
 					resolvedInitialMessages,
 					snapshot,
@@ -907,7 +1040,11 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			pendingHistoryRepairs,
 			initialMessages,
 			historyIds,
-			queuedForThisRun,
+			carriedPrompt,
+			replacing,
+			queuedResolved,
+			resumedSnapshot,
+			callerInput: input,
 			selectedResumeState,
 			attachmentResolutionCancelled,
 			streamIdleTimeoutMs,

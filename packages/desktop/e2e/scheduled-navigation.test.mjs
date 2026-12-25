@@ -10,12 +10,19 @@ test("title-bar history goes back to a new conversation and forward to Scheduled
 		const sidebar = page.locator("#namzu-sidebar");
 		const back = page.getByRole("button", { name: "Go back" });
 		const forward = page.getByRole("button", { name: "Go forward" });
-		const draft = page.getByRole("heading", { name: "New conversation", exact: true });
+		// The app opens on a new conversation that needs no project.
+		const draft = page.getByRole("heading", { name: "Start a conversation", exact: true });
+		const box = page.locator("[data-composer-home]");
 		const scheduled = page.getByRole("heading", { name: "Scheduled tasks" });
 
 		await expect(sidebar.getByRole("button", { name: "New project", exact: true })).toBeVisible();
+		await expect(draft).toBeVisible();
+		await expect(box).toBeVisible();
+		await expect(back).toBeDisabled();
+		// Asking for a new conversation while on one is no step in the history.
 		await sidebar.getByRole("button", { name: "New conversation", exact: true }).click();
 		await expect(draft).toBeVisible();
+		await expect(back).toBeDisabled();
 		await sidebar.getByRole("button", { name: "Scheduled", exact: true }).click();
 		await expect(scheduled).toBeVisible();
 		await expect(back).toBeEnabled();
@@ -23,17 +30,11 @@ test("title-bar history goes back to a new conversation and forward to Scheduled
 
 		await back.click();
 		await expect(draft).toBeVisible();
-		await expect(back).toBeEnabled();
-		await expect(forward).toBeEnabled();
-
-		await back.click();
-		await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+		await expect(box).toBeVisible();
+		await expect(scheduled).toHaveCount(0);
 		await expect(back).toBeDisabled();
 		await expect(forward).toBeEnabled();
 
-		await forward.click();
-		await expect(draft).toBeVisible();
-		await expect(forward).toBeEnabled();
 		await forward.click();
 		await expect(scheduled).toBeVisible();
 		await expect(back).toBeEnabled();

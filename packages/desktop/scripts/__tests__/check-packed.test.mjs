@@ -172,6 +172,7 @@ test('specifiers: every import form is found, and quoted prose and comments are 
 			"/* require('i') */",
 			'const note = \'an import such as import { name } from "./file.js"\'',
 			'const text = `import x from "y"`',
+			'const script = \'ObjC.import("Framework")\'',
 		].join('\n'),
 	)
 	assert.deepEqual(found.map((f) => f.spec), ['a', 'b', 'c', 'd', 'e', 'f', './g.js'])

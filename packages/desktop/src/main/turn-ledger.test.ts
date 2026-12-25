@@ -163,7 +163,7 @@ describe('the turn ledger', () => {
 		expect(ledger.requeueSteer(receipt, false)).toBe(false)
 	})
 
-	it('retains uncertain steers in predecessor order and blocks replay at the head', () => {
+	it('retains uncertain steers in predecessor order and never replays one', () => {
 		const ledger = new TurnLedger()
 		ledger.submit()
 		const receipt = steer('uncertain', ['first'])
@@ -180,8 +180,33 @@ describe('the turn ledger', () => {
 		ledger.endTurn(settlement, 'end_turn')
 		ledger.releaseAdmission(settlement)
 		expect(ledger.takeNextQueued()?.id).toBe('first')
+		// What may already have arrived is held: it does not hold the one behind it, and neither
+		// its turn, its name nor Resume starts it.
+		expect(ledger.takeNextQueued()?.id).toBe('last')
 		expect(ledger.takeNextQueued()).toBeUndefined()
+		expect(ledger.takeNextQueued('uncertain')).toBeUndefined()
+		ledger.resume('prompt')
+		expect(ledger.takeNextQueued()).toBeUndefined()
+		expect(ledger.queue.map(({ id }) => id)).toEqual(['uncertain'])
 		expect(ledger.editQueued('uncertain', 'replacement')).toBe(false)
+	})
+
+	it('starts a held message only once the person resumes it, under the mode chosen then', () => {
+		const ledger = new TurnLedger()
+		ledger.restore([message('kept'), { ...message('gone'), lost: ['notes.txt'] }])
+		expect(ledger.takeNextQueued()).toBeUndefined()
+		ledger.resume('plan')
+		const started = ledger.takeNextQueued()
+		expect([started?.id, started?.options?.permissionMode]).toEqual(['kept', 'plan'])
+		// One whose file could not be kept never goes as it is.
+		expect(ledger.takeNextQueued()).toBeUndefined()
+		ledger.submit()
+		ledger.enqueue(message('next'))
+		ledger.halt()
+		expect(ledger.queue.map(({ id, state }) => [id, state])).toEqual([
+			['gone', 'parked'],
+			['next', 'parked'],
+		])
 	})
 
 	it('refuses transitions with no matching active turn, prompt or receipt', () => {

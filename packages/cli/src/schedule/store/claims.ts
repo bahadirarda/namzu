@@ -11,7 +11,7 @@
 import { readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SchedulePaths } from '../paths.js'
-import { publishExclusive, readVersioned } from './atomic.js'
+import { publishExclusive, readVersioned, writeJsonAtomic } from './atomic.js'
 
 export interface ScheduleClaim {
 	readonly v: 1
@@ -57,6 +57,30 @@ export function isClaimed(paths: SchedulePaths, jobId: string, key: string): boo
 	}
 }
 
+/** How long a taken answer keeps others out: long enough for the run to take its session. */
+const ANSWER_HOLD_MS = 2 * 60_000
+
+/**
+ * Take the one answer a wait can have. The scheduler and a terminal answer the same run from
+ * different processes: whoever writes this first answers, and `false` tells the other it lost.
+ * `by` may take its own again, and anyone may once the run has had time to go on and did not.
+ */
+export function claimAnswer(
+	paths: SchedulePaths,
+	jobId: string,
+	wait: string,
+	by: string,
+	now = Date.now(),
+): boolean {
+	const path = join(paths.claimsOf(jobId), `answer-${wait}.json`)
+	const claim = { v: 1, kind: 'schedule-answer', by, at: new Date(now).toISOString() }
+	if (publishExclusive(path, claim)) return true
+	const held = readVersioned<typeof claim>(path, 'schedule-answer', 1)
+	if (held && held.by !== by && now - Date.parse(held.at) < ANSWER_HOLD_MS) return false
+	writeJsonAtomic(path, claim)
+	return true
+}
+
 /** Remove claims older than `maxAgeMs` (nothing that old can be due again). */
 export function pruneClaims(
 	paths: SchedulePaths,
@@ -72,10 +96,19 @@ export function pruneClaims(
 		return 0
 	}
 	for (const name of names) {
+		const path = join(paths.claimsOf(jobId), name)
 		const match = /^(\d{1,16})\.json$/.exec(name)
-		if (!match) continue
-		if (now - Number(match[1]) > maxAgeMs) {
-			rmSync(join(paths.claimsOf(jobId), name), { force: true })
+		let since: number
+		if (match) since = Number(match[1])
+		else if (name.startsWith('answer-')) {
+			try {
+				since = statSync(path).mtimeMs
+			} catch {
+				continue
+			}
+		} else continue
+		if (now - since > maxAgeMs) {
+			rmSync(path, { force: true })
 			removed++
 		}
 	}

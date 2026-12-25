@@ -48,8 +48,8 @@ test('a finished background command leaves no row under the composer and its lin
 		await openProject(world)
 		await send(world, 'Start the background command')
 		const page = world.page
-		await page.getByRole('button', { name: 'Allow for this conversation' }).click({ timeout: T })
-		await expect(page.getByText('It is running in the background.')).toBeVisible({ timeout: T })
+		await page.getByRole('button', { name: 'Allow once', exact: true }).click({ timeout: T })
+		await expect(page.getByText('It is running in the background.', { exact: true })).toBeVisible({ timeout: T })
 		// While it runs the composer footer carries no count either.
 		await expect(page.locator('[data-composer-tasks]')).toHaveCount(0)
 

@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.DRAFT_SHOTS;
@@ -19,7 +19,7 @@ const box = (w) => w.page.getByRole("textbox", { name: "Message Namzu" });
 const chip = (w) => w.page.getByText("notes.txt", { exact: true });
 const newConversation = (w) => w.page.getByRole("button", { name: "New conversation" }).first();
 const pastRow = (w) =>
-	w.page.locator("nav.conversations").getByRole("button", { name: "Drafts", exact: true });
+	w.page.locator("nav.conversations").getByRole("button", { name: "Drafts", exact: true }).first();
 
 for (const tabs of ["shown", "hidden"])
 test(
@@ -38,9 +38,9 @@ test(
 		let failed = true;
 		try {
 			await launch(world);
-			await openProject(world);
+			await openProjectHome(world);
 			await send(world, "first question");
-			await expect(world.page.getByText("First answer.")).toBeVisible({ timeout: T });
+			await expect(world.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 			await newConversation(world).click();
 			await expect(box(world)).toBeEnabled({ timeout: T });
 			await box(world).click();
@@ -54,7 +54,7 @@ test(
 			await expect(chip(world)).toBeVisible({ timeout: T });
 			await shot(world, "1-new-typed");
 			await pastRow(world).click();
-			await expect(world.page.getByText("First answer.")).toBeVisible({ timeout: T });
+			await expect(world.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 			await expect(box(world)).toHaveValue("");
 			await expect(chip(world)).toHaveCount(0);
 			await box(world).click();

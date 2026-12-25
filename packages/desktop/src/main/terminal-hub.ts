@@ -10,6 +10,7 @@ import type {
 } from '../shared/terminal-protocol.js'
 import {
 	type EngineHost,
+	PROMPT_NOT_PASSED,
 	type ShellEnvironment,
 	type TerminalEngine,
 	type TerminalLaunch,
@@ -143,6 +144,16 @@ interface Entry {
 	viewers: Map<string, string>
 	/** Set for a command terminal whose owner wants to be told how it ended. */
 	watched?: { tail: string }
+	/** The person typed here, or Namzu started work here: ending it could lose that. */
+	used?: boolean
+	/** A sign-in: it writes nothing of the project. */
+	signIn?: true
+	/** Whether a turn is under way, as Namzu's own terminal interface says; unset until it says. */
+	turn?: boolean
+	/** Started with a message: what is said before its turn begins is not its end. */
+	awaitsTurn?: boolean
+	/** The end of the last output, in case a turn mark was cut in two. */
+	cut?: string
 	/** Gives back the engine folder this tab's program runs from; called once. */
 	release?: () => void
 }
@@ -158,6 +169,10 @@ const OBSERVER = 'desktop'
 const SAVE_QUIET_MS = 3_000
 /** A terminal that never goes quiet is still saved this often. */
 const SAVE_MAX_MS = 12_000
+/** The progress mark Namzu's terminal interface writes: 3 working, 4 waiting on an answer, 0 settled. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the mark is a terminal control sequence
+const TURN_MARK = /\u001b\]9;4;([034])/g
+const TURN_MARK_CUT = 6
 /** Output this soon after typing or a resize is the program echoing, not working. */
 const ECHO_MS = 150
 const TICK_MS = 1_000
@@ -198,6 +213,25 @@ export class TerminalHub {
 		return [...this.entries.values()]
 			.map((entry) => ({ ...entry.view }))
 			.sort((a, b) => a.createdAt - b.createdAt)
+	}
+
+	/**
+	 * A running terminal that a restart would cut off in the middle of something: one the person
+	 * typed or pasted into, or one Namzu started with a command, a message or a sign-in. A shell
+	 * nobody has typed into is not one. Busy and idle cannot be told apart, so a used terminal counts
+	 * either way. `projectId` asks about one project's.
+	 */
+	inUse(projectId?: string): boolean {
+		for (const entry of this.entries.values())
+			if (
+				entry.used &&
+				entry.view.status === 'running' &&
+				(projectId === undefined || entry.view.projectId === projectId)
+			)
+				return true
+		return [...this.launching.values()].some(
+			(starting) => projectId === undefined || starting === projectId,
+		)
 	}
 
 	has(tabId: string): boolean {
@@ -302,6 +336,12 @@ export class TerminalHub {
 				cols,
 				rows,
 				...(release ? { release } : {}),
+				// A message on the command line starts the work by itself, with no Enter in the tab.
+				...(request.kind === 'engine' &&
+				(request.signIn || (request.prompt?.trim() && !omitted.includes(PROMPT_NOT_PASSED)))
+					? { used: true }
+					: {}),
+				...(request.kind === 'engine' && request.signIn ? { signIn: true } : {}),
 			})
 		} catch (error) {
 			release?.()
@@ -336,7 +376,21 @@ export class TerminalHub {
 		})
 	}
 
-	private async spawn(input: {
+	/** Commands and messages being started, by project: in use before they have a tab. */
+	private readonly launching = new Map<symbol, string>()
+
+	private async spawn(input: Parameters<TerminalHub['start']>[0]): Promise<TerminalOpenResult> {
+		if (!input.watched && !input.used) return this.start(input)
+		const launch = Symbol('terminal launch')
+		this.launching.set(launch, input.project.id)
+		try {
+			return await this.start(input)
+		} finally {
+			this.launching.delete(launch)
+		}
+	}
+
+	private async start(input: {
 		project: HubProject
 		connection: HubConnection
 		kind: 'shell' | 'engine'
@@ -346,6 +400,8 @@ export class TerminalHub {
 		cols: number
 		rows: number
 		watched?: boolean
+		used?: boolean
+		signIn?: boolean
 		release?: () => void
 	}): Promise<TerminalOpenResult> {
 		const { project, connection, launch, omitted, cols, rows } = input
@@ -389,6 +445,9 @@ export class TerminalHub {
 			screen: '',
 			viewers: new Map(),
 			...(input.watched ? { watched: { tail: '' } } : {}),
+			...(input.watched || input.used ? { used: true } : {}),
+			...(input.signIn ? { signIn: true as const } : {}),
+			...(input.used && !input.signIn ? { awaitsTurn: true } : {}),
 			...(input.release ? { release: input.release } : {}),
 		}
 		try {
@@ -496,6 +555,9 @@ export class TerminalHub {
 			throw new Error('Invalid terminal input.')
 		if (!entry.client || !entry.hostId) throw new ExpectedHostAnswer(ENDED_TERMINAL)
 		entry.lastInputAt = this.options.clock.now()
+		// An unfinished line counts too. The emulator's own replies to the program begin with Escape;
+		// a bracketed paste does as well, and is the person's.
+		if (!data.startsWith('\u001b') || data.startsWith('\u001b[200~')) entry.used = true
 		await entry.client.write(entry.hostId, id, data)
 	}
 
@@ -603,10 +665,39 @@ export class TerminalHub {
 		const now = this.options.clock.now()
 		if (entry.lastInputAt === undefined || now - entry.lastInputAt >= ECHO_MS)
 			entry.lastOutputAt = now
+		if (entry.view.engine === 'namzu') this.readTurn(entry, note.data)
 		if (entry.watched) entry.watched.tail = `${entry.watched.tail}${note.data}`.slice(-TAIL_CHARS)
 		this.send(entry, { kind: 'data', tabId: entry.view.id, offset: note.offset, data: note.data })
 		this.scheduleSave()
 		if (entry.view.kind === 'engine') this.refreshActivity()
+	}
+
+	private readTurn(entry: Entry, data: string): void {
+		const read = `${entry.cut ?? ''}${data}`
+		entry.cut = read.slice(-TURN_MARK_CUT)
+		for (const [, state] of read.matchAll(TURN_MARK)) {
+			if (state !== '0') {
+				entry.turn = true
+				entry.awaitsTurn = false
+			} else if (!entry.awaitsTurn) entry.turn = false
+		}
+	}
+
+	/**
+	 * The projects with an engine at work in a terminal. Namzu says when its turn begins and settles,
+	 * so a wait for an approval counts and an open prompt does not. Another engine says nothing: one
+	 * that was given something to do counts until it has been quiet for a minute.
+	 */
+	working(): string[] {
+		return [...this.entries.values()]
+			.filter(
+				(entry) =>
+					entry.view.kind === 'engine' &&
+					entry.view.status === 'running' &&
+					!entry.signIn &&
+					(entry.turn ?? (entry.used === true && entry.view.activity !== 'idle')),
+			)
+			.map((entry) => entry.view.projectId)
 	}
 
 	private onExit(note: TerminalExitNotification): void {

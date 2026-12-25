@@ -1,6 +1,7 @@
 @import "./theme.css";
 @import "./subagent-pane.css";
 @import "./appearance-prefs.css";
+@import "./window-inactive.css";
 @import "./menu.css";
 @import "./dialog.css";
 
@@ -9,6 +10,57 @@
 :focus,
 :focus-visible {
 	outline: none;
+}
+
+/* Controls keep the arrow; the hand is for links. Unlayered, so it stands over a utility class, and
+   `:where` keeps it under any rule that asks for another cursor (a grip, a resize edge). Text that
+   acts as a link (`.link-button`, `.underline`) is left to its own rules. */
+:where(
+		button:not(.link-button, .underline),
+		[role="button"]:not(a[href]),
+		[role="tab"]:not(a[href]),
+		[role^="menuitem"]:not(a[href]),
+		[role="option"],
+		[role="switch"],
+		[role="checkbox"],
+		[role="radio"],
+		[role="combobox"]:not(input),
+		select,
+		input[type="checkbox"],
+		input[type="radio"],
+		label:has(input[type="checkbox"], input[type="radio"])
+	) {
+	cursor: default;
+}
+/* The sidebar, message box, search and plugin rows ask for the hand by class; here they keep the
+   arrow too. */
+:root
+	:is(
+		.command-palette-close,
+		.command-palette-item,
+		.command-palette-status button,
+		.approval-button,
+		.approval-more-button,
+		.composer-effort-model,
+		.composer-effort-control,
+		.question-step,
+		.question-row,
+		.question-skip,
+		.question-send,
+		.composer-permission-option,
+		.composer-project-row,
+		.composer-send,
+		.composer-stop,
+		.plugins-item-main,
+		.plugins-included-toggle,
+		.plugins-show-all,
+		.plugins-card-main,
+		.plugins-included-open,
+		.sidebar-search-row,
+		.sidebar-list-disclosure > button,
+		.sidebar-section-toggle
+	):where(:not(:disabled)) {
+	cursor: default;
 }
 
 html,
@@ -55,6 +107,7 @@ pre {
 /* Scrollbar styling */
 ::-webkit-scrollbar {
 	width: var(--app-scrollbar-width);
+	height: var(--app-scrollbar-width);
 }
 
 ::-webkit-scrollbar-track {
@@ -195,6 +248,16 @@ pre {
 .window-titlebar-button[aria-expanded="true"] {
 	color: var(--foreground);
 }
+/* The sidebar's own dot for a row that needs the person, on the button that brings it back. */
+.window-titlebar-waiting {
+	position: absolute;
+	top: 3px;
+	inset-inline-end: 3px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--warning-foreground, currentColor);
+}
 :root[data-chrome-platform="darwin"] .sidebar-chrome {
 	padding-inline-start: var(--frame-lights-inset);
 }
@@ -262,6 +325,10 @@ pre {
 }
 .rail-band {
 	height: var(--frame-header-height);
+}
+:root[data-chrome-platform="darwin"] .rail-band {
+	/* Reserve Home's row below the traffic lights before laying out the rest of the stack. */
+	margin-block-end: var(--frame-foot-button);
 }
 :root[data-chrome-platform="darwin"] .rail-band > .rail-button {
 	/* The traffic lights are drawn over the band: the button moves to the first row under it. */
@@ -379,8 +446,8 @@ pre {
 	   left edge of the rows' icon slot. */
 	margin: 0;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	letter-spacing: 0.01em;
 	font-weight: var(--weight-control);
 }
@@ -399,10 +466,9 @@ pre {
 	padding: 0 var(--frame-row-padding);
 	border-radius: var(--frame-row-radius);
 	text-align: left;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
-	cursor: pointer;
 }
 .sidebar-new-conversation {
 	/* The first row clears the header band by the frame's first-row offset. */
@@ -438,6 +504,7 @@ pre {
 	background-color: var(--focus-tint);
 }
 .conversation-row {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--frame-row-gap);
@@ -445,7 +512,8 @@ pre {
 	padding: 0 var(--frame-row-padding);
 	height: var(--frame-row-height);
 }
-/* The icon slot of a conversation row: the state mark sits centred in it, and an idle row leaves it empty. */
+/* A conversation's state mark, or a terminal's glyph. An idle conversation has none, and no room is kept
+   for one: where the mark stands is each list's own (sidebar-navigation.css). */
 .conversation-row-mark {
 	display: grid;
 	place-items: center;
@@ -459,8 +527,8 @@ pre {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 }
 .conversation-row-state {
@@ -471,14 +539,6 @@ pre {
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-}
-.conversation-age {
-	opacity: 0;
-	transition: opacity var(--dur-quick);
-}
-.conversations button:hover .conversation-age,
-.conversations button:focus-visible .conversation-age {
-	opacity: 1;
 }
 /* The three starters: a centred group of 320 by 40 rows, 12 apart, 24 under the heading. Each has a hairline
    edge, no fill at rest and a faint one under the pointer, its icon 12 in and its label 8 after the icon. A
@@ -524,7 +584,6 @@ pre {
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 	text-align: left;
-	cursor: pointer;
 	transition: background-color 120ms var(--motion-ease);
 }
 .starter-actions button > span {
@@ -634,7 +693,7 @@ pre {
 /* The same expression the pane grid's rule uses, so the pane grid appearing (it sets data-pane-mode as it
    mounts) changes nothing here: a different value would start a width transition from the width the
    conversation had a moment ago, and a window shrinking at that moment drew the old width for frames. */
-.workspace > :is(.connection-error, .welcome, .chat-stage, .project-thread-main) {
+.workspace > :is(.connection-error, .welcome, .chat-stage) {
 	width: calc(100% - var(--pane-reserved, 0px));
 	transition: width var(--dur-base) var(--ease-out);
 }
@@ -704,22 +763,16 @@ pre {
 	min-width: 0;
 	min-height: 0;
 }
-/* The reading column (the transcript, the box and what is docked with it) is as wide as 48rem and keeps
-   at least 32px on each side; a pane narrower than 560px closes that to 16px. */
-@container conversation-lane (max-width: 559.98px) {
-	.transcript,
-	.composer-wrap {
-		--frame-column-side: var(--frame-column-side-narrow);
-	}
-}
-/* The transcript's text column keeps 58px on each side of a pane that is 600px wide or wider, 42px in a narrower one. */
+/* The transcript's text column keeps 42px on each side of a pane up to 600px, and the gutter grows from there to
+   58px at 640px, so a wider pane never gives a narrower column. */
 .transcript {
-	--turn-side: var(--turn-gutter);
-}
-@container conversation-lane (max-width: 599.98px) {
-	.transcript {
-		--turn-side: var(--turn-gutter-narrow);
-	}
+	--turn-side: clamp(
+		var(--turn-gutter-narrow),
+		var(--turn-gutter-narrow) +
+		(100cqw - 600px) *
+		0.4,
+		var(--turn-gutter)
+	);
 }
 .chat-stage[data-pal-context="true"] {
 	/* Keep the profile beside the conversation, including narrower desktop panes.
@@ -772,7 +825,26 @@ pre {
 	left: 50%;
 	z-index: 3;
 	translate: -50% 0;
-	animation: content-arrive var(--dur-quick) var(--ease-out);
+	/* It fades both ways (`FADE_MS`). */
+	transition: opacity 200ms var(--ease-out);
+}
+@starting-style {
+	.transcript-latest {
+		opacity: 0;
+	}
+}
+.transcript-latest[data-leaving],
+.transcript-latest[data-yields]:not(:hover) {
+	opacity: 0;
+}
+.transcript-latest[data-leaving] {
+	pointer-events: none;
+}
+/* While the reply is worked on the button holds the working mark; the arrow is back under the pointer
+   and the keyboard. */
+.transcript-latest[data-working]:not(:hover, :focus-visible) > svg,
+.transcript-latest:is(:hover, :focus-visible) > .working-mark {
+	display: none;
 }
 .transcript-latest {
 	/* Opaque enough that the line of text behind it does not read through the arrow. */
@@ -780,7 +852,7 @@ pre {
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .transcript-latest {
-		animation: none;
+		transition: none;
 	}
 }
 .message {
@@ -789,15 +861,61 @@ pre {
 .message-text {
 	overflow-wrap: anywhere;
 }
+/* A language written right to left reads its own way. Every box a person types in, their own
+   words, the text of a reply and the names given to things take the direction of their first
+   letter, line by line. A box that states its direction keeps it, and code is left to right. */
+:where(textarea, input):not([dir], .font-mono *, .xterm *),
+.message-text:not(.chat-markdown),
+:where(
+		.conversation-row-title,
+		.sidebar-project-name,
+		.conversation-bar-title,
+		.fitted-title,
+		.pane-title,
+		.thread-row-title
+	),
+.chat-markdown :where(p, h1, h2, h3, h4, h5, h6, th, td) {
+	unicode-bidi: plaintext;
+}
+.chat-markdown :where(pre, code, .chat-markdown-codeblock) {
+	direction: ltr;
+	unicode-bidi: isolate;
+}
+/* A name is aligned by its own direction, though the row that holds it reads from the left. */
+:where(
+		.conversation-row-title,
+		.sidebar-project-name,
+		.conversation-bar-title,
+		.conversation-bar-title-text,
+		.thread-row-title,
+		.conversation-row-project
+	) {
+	text-align: start;
+}
+/* A list item that reads the other way than its list keeps room for its marker on its own side. */
+.chat-markdown :is(ul, ol):dir(ltr) > li:dir(rtl),
+.chat-markdown :is(ul, ol):dir(rtl) > li:dir(ltr) {
+	margin-inline-start: var(--list-gutter);
+}
 .composer-input {
 	display: block;
+}
+/* While a card is above the box the draft stops much sooner, so the card stays in the window. */
+[data-box-holds] {
+	--box-text-cap: calc(25vh - 4rem);
 }
 .composer-input textarea {
 	display: block;
 	field-sizing: content;
 	width: 100%;
 	min-height: 40px;
-	max-height: min(208px, 30vh);
+	/* A long draft grows to two fifths of the window, no further than 24rem, and ends on a whole
+	   line: the height counts lines and then adds the text's own inset. */
+	max-height: calc(
+		round(down, max(1lh, min(24rem, var(--box-text-cap, 40vh))), 1lh) +
+		2 *
+		var(--box-text-inset, 4px)
+	);
 	margin: -4px;
 	padding: 4px;
 	resize: none;
@@ -856,19 +974,32 @@ pre {
 .stopped-continue .notice {
 	margin: 0;
 }
-.conversation-refresh {
-	position: absolute;
-	top: 8px;
-	left: 50%;
-	z-index: 2;
+.thread-news {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 12px 0;
+}
+.thread-news .notice {
 	margin: 0;
-	padding: 4px 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-pill);
-	background: var(--background);
-	white-space: nowrap;
-	transform: translateX(-50%);
+}
+/* Opening a conversation is a spinner where it will be, after a moment; a failed one is said there too.
+   Both sit in the room above the box. */
+.conversation-loading,
+.conversation-failed {
+	position: absolute;
+	inset: 0 0 var(--composer-height, 200px);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	margin: 0;
+	padding-inline: var(--turn-gutter-narrow);
+	color: var(--muted-foreground);
+	text-align: center;
 	pointer-events: none;
+}
+.conversation-loading {
+	animation: content-arrive var(--dur-quick) 300ms both;
 }
 .eyebrow {
 	color: var(--muted-foreground);
@@ -880,7 +1011,7 @@ pre {
 	height: 6px;
 	flex: none;
 	border-radius: 50%;
-	background: var(--primary);
+	background: var(--running);
 	animation: status-pulse 1.5s ease-in-out infinite;
 }
 .working {
@@ -1011,7 +1142,7 @@ pre {
 	min-width: 0;
 	min-height: 24px;
 	padding: 2px 0;
-	cursor: pointer;
+	cursor: default;
 	text-align: left;
 	line-height: var(--leading-interface);
 	transition: background-color var(--dur-quick);
@@ -1031,9 +1162,6 @@ pre {
 }
 .tool-kind-delegate .tool-delegate-title {
 	color: var(--foreground);
-}
-.tool-kind-delegate button.tool-trigger {
-	cursor: pointer;
 }
 .tool-kind-delegate .tool-trigger:hover {
 	background: none;
@@ -1085,7 +1213,6 @@ pre {
 	border-radius: var(--radius-control);
 	background: none;
 	color: var(--muted-foreground);
-	cursor: pointer;
 	opacity: 0;
 	transition: opacity var(--dur-quick), background-color var(--dur-quick);
 }
@@ -1199,7 +1326,18 @@ pre {
 	   covers the first row of the transcript at any width. */
 	position: relative;
 	flex: none;
-	padding: 12px 20px 4px;
+	padding: 12px var(--turn-gutter) 4px;
+}
+/* What stands up there stands on the conversation's column, never against the pane's edge. */
+.connection-error > * {
+	width: 100%;
+	max-width: var(--turn-column-width);
+	margin-inline: auto;
+}
+@container workspace (max-width: 599.98px) {
+	.connection-error {
+		padding-inline: var(--turn-gutter-narrow);
+	}
 }
 .section-heading {
 	display: flex;
@@ -1372,6 +1510,11 @@ pre {
 	margin-bottom: 0;
 }
 
+/* A rule between parts is a divider like any other, not a line in the text's own colour. */
+.chat-markdown hr {
+	border-top-color: var(--border);
+}
+
 .chat-markdown p,
 .chat-markdown ul,
 .chat-markdown ol,
@@ -1426,7 +1569,7 @@ pre {
      custom property, so without this a task-list under a multi-digit ordered
      list would inherit the outer gutter instead of its own default. */
 	--list-gutter: 1.25rem;
-	padding-left: 1.25rem;
+	padding-inline-start: 1.25rem;
 	list-style-type: disc;
 }
 
@@ -1437,7 +1580,7 @@ pre {
    nested ol without its own widened marker doesn't inherit the outer one. */
 .chat-markdown ol {
 	--list-gutter: 1.25rem;
-	padding-left: var(--list-gutter, 1.25rem);
+	padding-inline-start: var(--list-gutter, 1.25rem);
 	list-style-type: decimal;
 }
 
@@ -1471,7 +1614,8 @@ pre {
 }
 
 .chat-markdown li.task-list-item input[type="checkbox"] {
-	margin: 0 0.35em 0.15em calc(-1 * var(--list-gutter, 1.25rem));
+	margin-block: 0 0.15em;
+	margin-inline: calc(-1 * var(--list-gutter, 1.25rem)) 0.35em;
 	vertical-align: middle;
 }
 
@@ -1499,8 +1643,8 @@ pre {
 }
 
 .chat-markdown blockquote {
-	border-left: 2px solid var(--border);
-	padding-left: 0.8rem;
+	border-inline-start: 2px solid var(--border);
+	padding-inline-start: 0.8rem;
 	color: var(--contrast-muted-foreground);
 }
 
@@ -1542,6 +1686,10 @@ pre {
 	font-size: 0.9em;
 	line-height: 1;
 }
+/* A path that wraps keeps its fill round each line's words, not round the column. */
+.chat-markdown :not(pre) > code:has(.message-file-link) {
+	box-decoration-break: clone;
+}
 /* A chip that opens a file has no border to say so: it keeps its underline on hover and takes a deeper fill. */
 .chat-markdown :not(pre) > code:has(.message-file-link:hover),
 .chat-markdown :not(pre) > code:has(.message-file-link:focus-visible) {
@@ -1555,8 +1703,6 @@ pre {
 	border-radius: var(--radius-card);
 	background: var(--muted);
 	padding: 0.8rem 0.9rem;
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 
 .chat-markdown pre code {
@@ -1567,27 +1713,18 @@ pre {
 	padding: 0;
 }
 
-.chat-markdown pre::-webkit-scrollbar {
-	height: 7px;
-}
-
-.chat-markdown pre::-webkit-scrollbar-thumb {
-	border-radius: var(--radius-pill);
-	background: color-mix(in srgb, var(--border) 78%, transparent);
-}
-
+/* The row that names a block's language: quiet, with no rule under it. */
 .chat-markdown .chat-markdown-codeblock-header {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	min-height: 36px;
-	padding: 4px 8px 4px 14px;
-	border-bottom: 1px solid var(--border);
-	background: color-mix(in srgb, var(--foreground) 3%, transparent);
-	color: color-mix(in srgb, var(--contrast-foreground) 72%, transparent);
+	min-height: 33px;
+	padding: 5px 8px 0 14px;
+	color: var(--muted-foreground);
 }
 .chat-markdown .chat-markdown-codeblock {
+	position: relative;
 	min-width: 0;
 	max-width: 100%;
 	margin: 0.65rem 0;
@@ -1599,14 +1736,18 @@ pre {
 /* Every block sits on the surface of diffs and file views, whose colours are chosen for it in either
    window mode. A block still plain (the open end of a streaming reply, an unknown language) uses the
    same surface, so nothing jumps when its colours arrive. */
+/* One line box for the block and the code in it, whatever size the text around them reads at. */
 .chat-markdown .chat-markdown-codeblock pre {
+	padding: 12px 14px;
 	color: var(--code-foreground);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
 }
 
 .chat-markdown .chat-markdown-codeblock-language {
 	min-width: 0;
 	overflow: hidden;
-	font-family: var(--font-mono);
+	font-family: var(--font-sans);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-overflow: ellipsis;
@@ -1624,25 +1765,31 @@ pre {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+.chat-markdown-codeblock-actions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+/* With no name row the buttons stand over the top end of the code, and the code stops before them: the
+   block scrolls or wraps short of them, so they never lie on a letter. */
+.chat-markdown-codeblock > .chat-markdown-codeblock-actions {
+	position: absolute;
+	top: 7px;
+	inset-inline-end: 7px;
+}
+.chat-markdown .chat-markdown-codeblock:has(> .chat-markdown-codeblock-actions) pre {
+	margin-inline-end: 60px;
+	padding-inline-end: 0;
+}
+/* Wrapping is on unless turned off, so at rest the toggle is as quiet as Copy beside it; what it is
+   set to is filled in under the pointer or the keyboard. */
+.chat-markdown-codeblock-actions > [aria-pressed="true"]:is(:hover, :focus-visible) {
+	background: color-mix(in srgb, var(--foreground) 10%, transparent);
+	color: var(--foreground);
+}
 
 .chat-markdown .chat-markdown-shiki .shiki {
 	background: transparent !important;
-}
-
-/* Paragraphs and code blocks arrive in chunks while a response streams. Fade
-   each new block in so the chunk does not pop. @starting-style only applies
-   when an element is first inserted, and the rule is gated on data-streaming,
-   so opening a finished thread never replays the fade. Opacity only, one
-   shot, no layout change. */
-@media (prefers-reduced-motion: no-preference) {
-	.chat-markdown[data-streaming] > *,
-	.chat-markdown[data-streaming] .chat-markdown-shiki {
-		transition: opacity var(--dur-sheet) var(--ease-out);
-
-		@starting-style {
-			opacity: 0;
-		}
-	}
 }
 
 /* Keep wide tables inside their message and retain native horizontal reading.
@@ -1657,8 +1804,6 @@ pre {
 	overscroll-behavior-x: contain;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 .chat-markdown .table-scroll:focus-visible {
 	background-color: var(--focus-tint);
@@ -1676,7 +1821,8 @@ pre {
 .chat-markdown th,
 .chat-markdown td {
 	padding: 0.45rem 0.75rem;
-	text-align: left;
+	/* Aligned with its table's side, even where the cell's own text reads the other way. */
+	text-align: -webkit-match-parent;
 }
 
 .chat-markdown thead th {

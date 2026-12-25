@@ -18,7 +18,14 @@ export interface OsState {
 	/** Whether the tray icon is up; `problem` says why not when it was asked for. */
 	tray: { shown: boolean; problem?: string }
 	/** Whether each global shortcut is held; `problem` says why not when it was asked for. */
-	shortcuts?: { quickEntry: ShortcutState; voice: ShortcutState }
+	shortcuts?: {
+		quickEntry: ShortcutState
+		voice: ShortcutState
+		/** The Computer Use bar: opening it, and stopping what it runs. macOS only. */
+		controlBar?: ShortcutState
+		controlStop?: ShortcutState
+		controlVoice?: ShortcutState
+	}
 	/** Absent where Namzu cannot read the connection's cost. */
 	metered?: { state: MeteredState }
 }

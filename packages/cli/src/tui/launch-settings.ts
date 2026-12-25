@@ -34,8 +34,29 @@ export interface TuiLaunchSettings {
 	 * or a reload.
 	 */
 	readonly message?: string
+	/** What was piped into this launch (`git diff | namzu`); it goes after the message. */
+	readonly piped?: string
+	/** Piped input was given up on before it arrived, so the message is not sent by itself. */
+	readonly pipedLate?: boolean
 	/** `--name`: the name this launch's conversation is listed under, applied once the composer is ready. */
 	readonly name?: string
+}
+
+/**
+ * The first message of this launch: what was typed on the command line, then
+ * what was piped in, marked as pasted text so nothing in it is read as a
+ * command or an `@` mention.
+ */
+export function launchMessageOf(
+	settings: TuiLaunchSettings | undefined,
+):
+	| { readonly text: string; readonly pasted?: readonly { start: number; end: number }[] }
+	| undefined {
+	const typed = settings?.message?.trim() ?? ''
+	const piped = settings?.piped?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd() ?? ''
+	if (!piped) return typed ? { text: typed } : undefined
+	const text = typed ? `${typed}\n\n${piped}` : piped
+	return { text, pasted: [{ start: text.length - piped.length, end: text.length }] }
 }
 
 /** Whether any flag changes which providers or models the session starts on. */

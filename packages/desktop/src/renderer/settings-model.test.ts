@@ -74,7 +74,7 @@ describe('search', () => {
 		const found = searchSettings('  THEME!! ').map((e) => e.id)
 		expect(found.slice(0, 3)).toEqual(['theme', 'code-theme-light', 'code-theme-dark'])
 		// The rows under the heading "Theme and fonts" follow the three that have it in their label.
-		expect(found.slice(3).sort()).toEqual(['interface-font', 'response-font'])
+		expect(found.slice(3).sort()).toEqual(['home-scene', 'interface-font', 'response-font'])
 	})
 
 	it('finds a Turkish word typed with a capital İ or a dotless ı, and a lone İ is not a word', () => {
@@ -88,7 +88,7 @@ describe('search', () => {
 		expect(searchSettings('ŞEKİL', entries).map((e) => e.id)).toEqual(['a'])
 	})
 
-	it('finds rows by the reference words as well as Namzu\u2019s own', () => {
+	it('finds rows by other common words as well as Namzu\u2019s own', () => {
 		expect(searchSettings('chat font')[0]?.id).toBe('interface-font')
 		expect(searchSettings('ui font')[0]?.id).toBe('interface-font')
 		expect(searchSettings('text size').map((e) => e.id)).toContain('interface-font')
@@ -158,19 +158,33 @@ describe('where the Desktop rows sit', () => {
 			expect(searchSettings(query).map((entry) => entry.section)).toContain('usage')
 	})
 
-	it('lists Your Namzu and Capabilities between Appearance and Notifications', () => {
+	it('lists Computer use beside Capabilities', () => {
 		expect(SETTINGS_NAV_GROUPS[1]).toEqual([
 			'general',
 			'appearance',
 			'your-namzu',
 			'capabilities',
+			'computer-use',
 			'notifications',
 			'privacy',
 		])
 		expect(SETTINGS_SECTION_TITLES['your-namzu']).toBe('Your Namzu')
+		expect(SETTINGS_SECTION_TITLES['computer-use']).toBe('Computer use')
 		expect(Object.values(SETTINGS_SECTION_TITLES)).not.toContain('Agent')
 		expect(SETTINGS_SECTION_TITLES.notifications).toBe('Notifications')
 		expect(parseSettingsRoute('settings/notifications')).toBe('notifications')
+	})
+
+	it('search and deep links put computer controls on their own page', () => {
+		expect(parseSettingsRoute('settings/computer-use')).toBe('computer-use')
+		for (const id of [
+			'screen-task-full-access',
+			'screen-task-notch',
+			'screen-task-replies',
+			'screen-task-continuous-voice',
+		])
+			expect(SETTINGS_ENTRIES.find((entry) => entry.id === id)?.section).toBe('computer-use')
+		expect(searchSettings('computer use').map((entry) => entry.section)).toContain('computer-use')
 	})
 
 	it('has a Desktop app section in the fourth group, first, and it is a valid stored section', () => {
@@ -266,7 +280,7 @@ describe('updates', () => {
 	it('offers one button per state and a check only when one is useful', () => {
 		expect(updateStatusView({ status: 'disabled' })).toMatchObject({
 			canCheck: false,
-			text: 'This copy can’t update itself. Install the latest version once to turn updates on.',
+			text: 'This copy doesn’t update itself.',
 		})
 		expect(updateStatusView({ status: 'idle' })).toMatchObject({ action: 'check', canCheck: true })
 		expect(updateStatusView({ status: 'checking' })).toMatchObject({ canCheck: false })
@@ -284,7 +298,8 @@ describe('updates', () => {
 		expect(updateStatusView({ status: 'error', message: 'x' })).toMatchObject({
 			action: 'check',
 			canCheck: true,
-			text: 'Couldn’t reach the update feed.',
+			// .changeset/desktop-check-for-updates-by-hand.md: what could not be checked is said as it was.
+			text: 'x',
 		})
 	})
 

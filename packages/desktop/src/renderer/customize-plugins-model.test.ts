@@ -227,10 +227,10 @@ describe('the consent sections', () => {
 		expect(runs).toContain('Prompt hook: When a conversation starts: say hi')
 		expect(runs).toContain('needs setup: not started until its variables are set')
 		expect(runs).toContain('Module (runs in a worker with your permissions; network): m1.js')
-		expect(runs).toContain('Module (JavaScript that runs inside the session')
+		expect(runs).toContain('Module (JavaScript that runs inside a conversation')
 		expect(runs).toContain('Module (not run: no manifest): m3.js')
 		expect(runs).toContain(
-			'Tools module (JavaScript that runs inside the session when the plugin is turned on): m4.js',
+			'Tools module (JavaScript that runs inside a conversation when the plugin is turned on): m4.js',
 		)
 		expect(sections.find((s) => s.id === 'left')?.lines).toEqual([
 			'hooks.json entry 2 was left out.',

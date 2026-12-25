@@ -14,6 +14,8 @@ export interface OllamaConfig {
 	fetch?: typeof fetch
 	/** Default model to use when none specified in chat params. */
 	model?: string
+	/** Send function schemas and translate native tool calls for a tool-capable model. */
+	enableTools?: boolean
 	/**
 	 * Deadline for each request, in milliseconds. Absent means none, which
 	 * is what this has always done regardless of what was set here.

@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { LivePersonActivity } from '@namzu/computer-use'
 import {
+	type ACPServer,
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
+	type AcpTurnFailure,
+	type AssistantTextPart,
 	type Citation,
-	DiskTaskStore,
-	MESSAGES_WITHDRAWN_DETAIL,
+	EDIT_COMPACTION_STRATEGY,
 	type MessageId,
 	type PalComputerInput,
 	SessionEvidenceOffsetError,
@@ -17,21 +20,34 @@ import {
 	admitToolFacts,
 	admitToolImageReferences,
 	asSessionId,
+	builtinCommandArguments,
 	createSessionTextEvidenceSource,
 	isEntityId,
+	selectAssistantText,
+	toAcpTurnFailure,
 	toolImageAt,
+	toolInputForDisplay,
 } from '@namzu/sdk'
+import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
 import {
+	readEarlierSessions,
+	readScreenMemory,
+	readScreenResume,
+} from '../integrations/computer-use/screen-voice.js'
+import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
 	pluginConfigFor,
+	switchListedMcpServer,
 } from '../integrations/mcp/all-servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
+	addressWithoutSecrets,
 	checkUserMcpServerSave,
 	listEntryForUserMcpServer,
 	readUserMcpServerForms,
@@ -44,9 +60,15 @@ import {
 	archiveIdleConversations,
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
-import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
+import { deleteConversationForGood } from '../integrations/sessions/delete.js'
+import { titleFromMessages } from '../integrations/sessions/display-title.js'
+import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
-import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
+import {
+	foldSearchText,
+	searchExcerpt,
+	searchHitExcerpt,
+} from '../integrations/sessions/search-excerpt.js'
 import {
 	SIDE_QUESTION_MAX_CHARS,
 	SIDE_QUESTION_TURNS,
@@ -54,10 +76,10 @@ import {
 import {
 	type CliSessionScope,
 	FORK_PROMPT_CHANGED,
+	LISTING_DEPTH_MAX,
 	archiveConversation,
 	closeSessions,
 	conversationLogPath,
-	deleteIdleConversation,
 	discardConversation,
 	displayTitleOf,
 	forkConversation,
@@ -66,6 +88,7 @@ import {
 	hasReply,
 	listArchived,
 	listRecent,
+	listRecentUpTo,
 	loadConversation,
 	loadConversationSnapshot,
 	openSessionScope,
@@ -76,20 +99,30 @@ import {
 	setTitle,
 	storedAssistantPhase,
 	unarchiveConversation,
+	withdrawnTurns,
 } from '../integrations/sessions/store.js'
 import {
 	historyUsage,
+	lastStoredModelKey,
 	lastTurnStatus,
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
+import { loadWholeConversation } from '../integrations/sessions/whole-conversation.js'
 import { systemClock } from '../integrations/spend/day.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
+import { readConversationTasks } from '../integrations/teams/conversation-tasks.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { linkedThreadSession } from '../integrations/threads/link.js'
+import {
+	AFRESH_NOTICE,
+	STARTED_AFRESH,
+	carriedWords,
+	typedWords,
+} from '../integrations/threads/person.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -121,17 +154,22 @@ import { palPublicAssistantText } from '../pals/public-transcript.js'
 import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
+import { readHeldAllows } from '../permissions/session-allow.js'
 import { schedulePaths } from '../schedule/paths.js'
+import { readRunModel } from '../schedule/store/run-model.js'
 import {
 	type CatalogPlugin,
 	buildSkillCatalog,
 	readSkillFile,
 	skillFiles,
 } from '../skills/desktop-catalog.js'
+import type { ReviewTarget } from '../tui/review-request.js'
+import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
+import type { CompactOutcome } from './desktop-commands.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
 	COMMIT_METHOD,
@@ -140,9 +178,21 @@ import {
 	type ProjectCommit,
 	createProjectCommit,
 } from './desktop-commit.js'
-import { readContextRequest } from './desktop-context.js'
+import {
+	type ContextDetail,
+	SET_AUTO_COMPACT_REQUEST,
+	limitedWindow,
+	readContextRequest,
+	readSetAutoCompactRequest,
+} from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
+import {
+	BRANCHES_METHOD,
+	SWITCH_BRANCH_METHOD,
+	projectBranches,
+	switchProjectBranch,
+} from './desktop-host-branch.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { createDecisionMethods } from './desktop-host-decision.js'
@@ -150,8 +200,10 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
-import { projectPr } from './desktop-host-pr.js'
+import { PR_REVIEW_METHOD, projectBranchPr, projectPrReview } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
+import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
+import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
 import { migrateLegacyScheduleTask } from './desktop-host-schedule-service.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
 import {
@@ -160,13 +212,23 @@ import {
 	createProviderSignInMethods,
 } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
+import {
+	CHANGE_METHOD,
+	INDEX_CHANGES_METHOD,
+	INDEX_DIFF_METHOD,
+	changeProjectFile,
+	indexChanges,
+	indexDiff,
+} from './desktop-host-stage.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
-import { setProjectFolders } from './desktop-project-folders.js'
-import { storedContextReport } from './desktop-stored-context.js'
+import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
+import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
+import { savedContextLimits, storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
 import { projectWorkflowRun } from './desktop-workflows.js'
+import { providerSignOutDrivers } from './login.js'
 
 /** What a damaged trusted folders list refusal tells a Desktop user to do. */
 const DESKTOP_NEW_TRUST_LIST =
@@ -180,20 +242,57 @@ const SEARCH_QUERY_MIN = 2
 const SEARCH_QUERY_MAX = 200
 /** The index returns many parts per conversation; a window this size still finds one hit for each of many. */
 
+/** Entries a client names with the fingerprint it was shown; an answer holds for nothing else. */
+function shownEntries(value: unknown): { key: string; fingerprint: string }[] {
+	if (!Array.isArray(value) || value.length > 500) throw new Error('Invalid hooks answer.')
+	return value.map((entry: unknown) => {
+		const { key, fingerprint } = (entry ?? {}) as { key?: unknown; fingerprint?: unknown }
+		if (typeof key !== 'string' || !/^(hook|server):.{1,200}$/s.test(key))
+			throw new Error('Invalid hooks answer.')
+		if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint))
+			throw new Error('Invalid hooks answer.')
+		return { key, fingerprint }
+	})
+}
+
 export { searchExcerpt, searchHitExcerpt }
+
+/** The evidence sources a conversation shows as message text. */
+const DRAWN_EVIDENCE: ReadonlySet<string> = new Set([
+	'message_completed',
+	'compaction_shed:assistant',
+	'compaction_shed:user',
+])
 
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
 function userServersAnswer(name?: string) {
 	const forms = readUserMcpServerForms()
+	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
 		file: userConfigPath(),
 		// The list carries no arguments and no address path (either may hold a key); the one entry
 		// being edited is read whole, by name.
 		servers:
 			name === undefined
-				? forms.map(listEntryForUserMcpServer)
-				: forms.filter((f) => f.name === name),
+				? forms.map((form) => ({
+						...listEntryForUserMcpServer(form),
+						...(switches.isOff({ origin: 'your-config' }, form.name) ? { off: true } : {}),
+					}))
+				: forms
+						.filter((f) => f.name === name)
+						.map((f) => (f.url ? { ...f, url: addressWithoutSecrets(f.url) } : f)),
 	}
+}
+
+/**
+ * A live input refused before anything was sent keeps its words and adds `data.notSent`, the mark a
+ * failed prompt carries for the same reason, so the desktop can answer it as one that did not run.
+ */
+function liveInputNotSent(error: unknown): Error {
+	const failure = error instanceof Error ? error : new Error('Invalid live input.')
+	const data = (failure as { data?: unknown }).data
+	const known = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+	return Object.assign(failure, { data: { ...known, notSent: true } })
 }
 
 function text(params: Record<string, unknown>, key: string, max = 400): string {
@@ -367,29 +466,21 @@ interface CancelledReply {
 	seq: number
 	content: string
 	phase?: 'commentary' | 'final_answer'
+	textParts?: AssistantTextPart[]
 	time?: { at: number; source: 'journal' }
+	/** The connection cut it, rather than the person stopping it. */
+	cutOff?: true
 }
 
 /**
- * Ordinary conversations: the partial answer of a stopped turn lives only on its
+ * Ordinary conversations: the partial answer of a stopped or cut turn lives only on its
  * `message_completed` record (the SDK commits no `message` for it). Same guards as
  * `cancelledPalReplies`: one start in the same turn before the completion, no committed
- * message, no later replacement. `turnOf`/`seqOf` locate committed rows by turn and seq.
+ * message, no later replacement. A cut one completed as refused and its turn then paused,
+ * or failed, saying what sending again would repeat. `turnOf`/`seqOf` locate committed rows
+ * by turn and seq.
  */
-/** Turns closed with `messagesWithdrawn`: the fold leaves their messages out of the history. */
-function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
-	const turns = new Set<string>()
-	for (const record of records)
-		if (
-			record.type === 'turn_failed' &&
-			record.failure?.code === 'abandoned' &&
-			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
-		)
-			turns.add(record.turnId)
-	return turns
-}
-
-function cancelledAssistantReplies(records: readonly SessionRecord[]) {
+function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	const committed = new Map<string, { turnId: string; seq: number; ambiguous: boolean }>()
 	const starts = new Map<string, { turnId: string; seq: number; ts: string; ambiguous: boolean }>()
 	const completions = new Map<
@@ -400,13 +491,20 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 			stopReason: string
 			content?: string
 			phase?: 'commentary' | 'final_answer'
+			textParts?: AssistantTextPart[]
 			ambiguous: boolean
 		}
 	>()
 	const replacements = new Map<string, number>()
 	const promptTurns = new Map<string, string>()
+	// Per turn, the reply that just completed as refused; and those its turn showed were cut.
+	const refused = new Map<string, string>()
+	const cut = new Set<string>()
 	for (const record of records) {
-		if (record.type === 'message') {
+		if (record.type === 'turn_paused' || record.type === 'turn_failed') {
+			const id = refused.get(record.turnId)
+			if (id && record.providerError?.replayRisk) cut.add(id)
+		} else if (record.type === 'message') {
 			const previous = committed.get(record.messageId)
 			committed.set(record.messageId, {
 				turnId: previous?.turnId ?? record.turnId,
@@ -416,6 +514,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 		} else if (record.type === 'turn_started') {
 			promptTurns.set(record.userMessageId, record.turnId)
 		} else if (record.type === 'message_started') {
+			refused.delete(record.turnId)
 			const previous = starts.get(record.messageId)
 			starts.set(record.messageId, {
 				turnId: previous?.turnId ?? record.turnId,
@@ -424,14 +523,20 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
 		} else if (record.type === 'message_completed') {
+			if (record.stopReason === 'refusal') refused.set(record.turnId, record.messageId)
 			const previous = completions.get(record.messageId)
 			const phase = record.textParts?.at(-1)?.phase
+			const textParts = storedTextParts({
+				content: record.content ?? null,
+				...(record.textParts ? { textParts: record.textParts } : {}),
+			})
 			completions.set(record.messageId, {
 				turnId: record.turnId,
 				seq: record.seq,
 				stopReason: record.stopReason,
 				...(record.content === undefined ? {} : { content: record.content }),
 				...(phase === 'commentary' || phase === 'final_answer' ? { phase } : {}),
+				...(textParts ? { textParts } : {}),
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
 		} else if (record.type === 'message_replaced') {
@@ -442,7 +547,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 	for (const [id, completion] of completions) {
 		const start = starts.get(id)
 		if (
-			completion.stopReason !== 'cancelled' ||
+			(completion.stopReason !== 'cancelled' && !cut.has(id)) ||
 			completion.ambiguous ||
 			typeof completion.content !== 'string' ||
 			!completion.content.trim() ||
@@ -463,7 +568,9 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 			seq: completion.seq,
 			content: completion.content,
 			...(completion.phase ? { phase: completion.phase } : {}),
+			...(completion.textParts ? { textParts: completion.textParts } : {}),
 			...(Number.isFinite(at) && at >= 0 ? { time: { at, source: 'journal' as const } } : {}),
+			...(cut.has(id) ? { cutOff: true as const } : {}),
 		})
 	}
 	replies.sort((a, b) => a.seq - b.seq)
@@ -477,6 +584,19 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 	return { replies, turnOf, seqOf }
 }
 
+/**
+ * The public text items of a saved reply that had several, when the stored text is the answer
+ * selected from them: a reader then shows what was said as it was said, not the selection alone.
+ */
+function storedTextParts(message: {
+	content: string | null
+	textParts?: readonly AssistantTextPart[]
+}): AssistantTextPart[] | undefined {
+	const parts = message.textParts
+	if (!parts || parts.length < 2 || selectAssistantText(parts) !== message.content) return undefined
+	return parts.map(({ id, text, phase }) => ({ id, text, ...(phase ? { phase } : {}) }))
+}
+
 // Additive display-only history wire. Keep this closed shape aligned with Desktop
 // shared/history-work.ts; it carries no execution, permission or recovery authority.
 interface HistoryTurnView {
@@ -487,6 +607,8 @@ interface HistoryTurnView {
 	status: 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted'
 	reason?: string
 	error?: string
+	/** Why the provider stopped the turn, as the live event carried it. */
+	failure?: AcpTurnFailure
 	durationMs?: number
 	startedAt?: number
 	endedAt?: number
@@ -494,6 +616,8 @@ interface HistoryTurnView {
 	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: SavedTurnOutcome | undefined
+	/** Each time a model declined in this turn and what was done then, in order. */
+	refusals?: { outcome: string; model: string; fallbackModel?: string }[]
 }
 interface HistoryToolView {
 	outputClipped?: true
@@ -504,6 +628,10 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
+	/** What a connected server's tool was asked, bounded and with secrets hidden. */
+	input?: Readonly<Record<string, unknown>>
+	/** What a question call asked, when it left no record of the answers. */
+	asked?: { question: string; header?: string }[]
 	attachments?: Extract<SessionRecord, { type: 'tool_completed' }>['attachments']
 	durationMs?: number
 	detailUnavailable?: true
@@ -540,6 +668,30 @@ const historyId = (value: unknown): value is string =>
 	value.length > 0 &&
 	Buffer.byteLength(value) <= 512 &&
 	[...value].every((char) => char.charCodeAt(0) >= 32)
+
+/**
+ * The calls that hold what the person answered or approved. They stay in the history however much
+ * work came after them, so the record can be read again.
+ */
+const DECISION_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'exit_plan_mode'])
+const MAX_OLDER_DECISIONS = 50
+
+/** What a question call asked, from its input in either of the shapes the tool accepts. */
+function askedQuestions(input: unknown): { question: string; header?: string }[] | undefined {
+	if (!input || typeof input !== 'object') return undefined
+	const list = (input as { questions?: unknown }).questions
+	const asked = (Array.isArray(list) ? list : [input]).slice(0, 8).flatMap((entry) => {
+		const item = entry as { question?: unknown; header?: unknown } | null
+		if (typeof item?.question !== 'string' || !item.question.trim()) return []
+		return [
+			{
+				question: item.question.slice(0, 2000),
+				...(typeof item.header === 'string' ? { header: item.header.slice(0, 120) } : {}),
+			},
+		]
+	})
+	return asked.length ? asked : undefined
+}
 
 interface HostedHistoryActivity {
 	id: string
@@ -663,6 +815,28 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 }
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
+/** The settings list as this host answers it, with what an open conversation takes up saying so. */
+function hostSettings(): ReturnType<typeof readSettings> {
+	const snapshot = readSettings()
+	return {
+		...snapshot,
+		descriptors: snapshot.descriptors.map(asTheDesktopReads),
+	}
+}
+
+/**
+ * The Denied apps list as the loader merges it: a project's own files add to it, and no row of the
+ * snapshot shows those. Desktop keeps these applications out of a shared screen. Null where the
+ * files cannot be read.
+ */
+function deniedComputerApps(): readonly string[] | null {
+	try {
+		return loadConfig().computerUse?.deniedApps ?? []
+	} catch {
+		return null
+	}
+}
+
 export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
 	const calls = new Set<string>()
 	let durationMs = 0
@@ -674,9 +848,118 @@ export function threadStatsOf(records: readonly SessionRecord[], tokens: number)
 	return { toolCalls: calls.size, tokens, durationMs }
 }
 
+/** One history answer's bounds; the rows before it are asked for with `before`. */
+const HISTORY_PAGE_ROWS = 200
+const HISTORY_PAGE_CHARS = 200_000
+const HISTORY_ROW_CHARS = 32_000
+/** The most `namzu/conversations/message` sends of one message. */
+const HISTORY_MESSAGE_CHARS = 1_000_000
+
+/** One row as a page sends it, with what it costs of the page. */
+function historyRow(
+	message: {
+		displayId?: string
+		userOrdinal?: number
+		messageId?: string
+		hidden?: true
+		starts?: true
+		shortened?: true
+		role: 'user' | 'assistant'
+		content: string | null
+		phase?: 'commentary' | 'final_answer'
+		textParts?: AssistantTextPart[]
+		time?: { at: number; source: 'journal' }
+		stopReason?: 'cancelled'
+		cutOff?: true
+		attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+		citations?: Citation[]
+		command?: true
+		pasted?: { start: number; end: number }[]
+	},
+	whole = false,
+) {
+	const content = typeof message.content === 'string' ? message.content : '[Media message]'
+	const value = whole ? content : content.slice(0, HISTORY_ROW_CHARS)
+	// The parts hold more than the selected answer and are sent only whole.
+	const partsLength = message.textParts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
+	const textParts = partsLength <= HISTORY_ROW_CHARS ? message.textParts : undefined
+	const clipped = value.length < content.length || (message.textParts && !textParts)
+	const messageId = message.messageId ?? message.displayId
+	return {
+		messageId: message.messageId,
+		starts: message.starts,
+		size: textParts ? partsLength : value.length,
+		wire: {
+			...(historyId(messageId) ? { messageId } : {}),
+			role: message.role,
+			text: value,
+			...(clipped ? { clipped: true as const } : {}),
+			...(whole ? { whole: true as const } : {}),
+			...(message.shortened ? { shortened: true as const } : {}),
+			...(message.hidden ? { hidden: true as const } : {}),
+			...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
+			...(message.phase ? { phase: message.phase } : {}),
+			...(textParts ? { textParts } : {}),
+			...(message.time ? { time: message.time } : {}),
+			...(message.stopReason ? { stopReason: message.stopReason } : {}),
+			...(message.cutOff ? { cutOff: true as const } : {}),
+			...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
+			...(message.citations ? { citations: message.citations } : {}),
+			...(message.command ? { command: true as const } : {}),
+			...(message.pasted ? { pasted: message.pasted } : {}),
+		},
+	}
+}
+
+/**
+ * Where the stored records say the conversation was shortened, each placed by how many of `rows`
+ * stand before it. A fork's copied history and a rewrite that measured nothing are not shortenings.
+ * For one page of a longer list, `page` gives the whole list and where the page starts.
+ */
+function historyShortenings(
+	records: readonly SessionRecord[],
+	rows: readonly { messageId?: string }[],
+	page?: { all: readonly { messageId?: string }[]; start: number },
+) {
+	const passes = records.flatMap((record) =>
+		record.type === 'compaction' && record.strategy !== 'fork' && record.tokensBefore > 0
+			? [record]
+			: [],
+	)
+	if (passes.length === 0) return []
+	const orders = new Map<string, number>()
+	for (const record of records)
+		if (
+			(record.type === 'message' || record.type === 'message_started') &&
+			!orders.has(record.messageId)
+		)
+			orders.set(record.messageId, record.seq)
+	const all = page?.all ?? rows
+	const start = page?.start ?? 0
+	const last = start + rows.length >= all.length
+	const placed = passes.flatMap((record) => {
+		const next = all.findIndex((row) => (orders.get(row.messageId ?? '') ?? 0) > record.seq)
+		const index = (next < 0 ? all.length : next) - start
+		if (index < 0 || index > rows.length || (index === rows.length && !last)) return []
+		return [
+			{
+				index,
+				order: record.seq,
+				tokensBefore: record.tokensBefore,
+				tokensAfter: record.tokensAfter,
+			},
+		]
+	})
+	// Several before everything that is shown say one thing: the newest stands for them.
+	return placed.filter((item, at) => item.index > 0 || placed[at + 1]?.index !== 0).slice(-20)
+}
+
 function historyWork(
 	records: readonly SessionRecord[],
 	rows: readonly { messageId?: string; role: 'user' | 'assistant' }[],
+	page?: { all: readonly { messageId?: string }[]; start: number },
+	/** The rows hold every message, shortenings included, so nothing they took is missing. */
+	whole = false,
 ) {
 	const retainedIds = new Set(rows.flatMap((row) => (row.messageId ? [row.messageId] : [])))
 	const owners = new Map<
@@ -732,29 +1015,54 @@ function historyWork(
 			if (record.type === 'turn_outcome_recorded') {
 				// A body that does not read leaves the turn with no outcome, never a guess.
 				turn.outcome = savedTurnOutcome(record.outcome)
+			} else if (record.type === 'model_refusal') {
+				turn.refusals = [
+					...(turn.refusals ?? []).slice(-7),
+					{
+						outcome: record.outcome,
+						model: record.model,
+						...(record.fallbackModel === undefined ? {} : { fallbackModel: record.fallbackModel }),
+					},
+				]
 			} else if (record.type === 'reasoning_completed') {
 				if (record.text?.trim()) turn.thought = true
 			} else if (record.type === 'turn_paused') {
 				turn.status = 'paused'
 				turn.reason = 'paused'
-				turn.error = (record.failure?.message || (record.providerError ? record.reason : undefined))
+				turn.failure = toAcpTurnFailure(record)
+				const words = (
+					record.failure?.message || (record.providerError ? record.reason : undefined)
+				)
 					?.trim()
-					.slice(0, 4000)
+					.slice(0, 3900)
+				turn.error = words && pausedWords(words, record.providerError?.replayRisk)
 			} else if (record.type === 'turn_resuming') {
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
+				turn.failure = undefined
+				// A new attempt: a refusal in the one before says nothing about who answers this one.
+				turn.refusals = undefined
 			} else if (record.type === 'turn_failed') {
-				turn.status = 'failed'
-				if (record.failure?.code === 'abandoned') {
+				// Only a turn that paused can be left behind by choice. One closed before it paused or
+				// ended lost the process that ran it.
+				const lost =
+					turn.status === 'interrupted' &&
+					(record.failure?.code === 'abandoned' || record.failure?.code === 'interrupted')
+				turn.status = lost ? 'interrupted' : 'failed'
+				if (lost) {
+					turn.reason = 'interrupted'
+				} else if (record.failure?.code === 'abandoned') {
 					turn.reason = 'abandoned'
 				} else {
 					turn.reason = 'error'
 					turn.error = (record.error?.trim() || record.failure?.message?.trim())?.slice(0, 4000)
+					turn.failure = toAcpTurnFailure(record)
 				}
 				turn.durationMs = record.settlement.durationMs
 				turn.endedAt = recordedAt(record)
 			} else if (record.type === 'turn_completed') {
 				turn.error = undefined
+				turn.failure = undefined
 				turn.status = record.settlement.status === 'cancelled' ? 'cancelled' : 'completed'
 				turn.reason =
 					record.settlement.status === 'cancelled'
@@ -836,9 +1144,36 @@ function historyWork(
 	// Select only a bounded set of latest identities before collecting their boundaries.
 	const wanted = new Set<string>()
 	const hostedWanted = new Set<string>()
+	const olderDecisions = new Set<string>()
+	// A shortening can take a turn's own message away while the log still holds what the person
+	// decided in it. That receipt is kept by itself and sent beside the line for the shortening.
+	const removedDecisions = new Set<string>()
+	const shortenedTo = records.reduce(
+		(last, record) =>
+			!whole &&
+			record.type === 'compaction' &&
+			record.strategy !== 'fork' &&
+			record.strategy !== EDIT_COMPACTION_STRATEGY
+				? Math.max(last, record.replacesSeqRange[1])
+				: last,
+		0,
+	)
+	const withdrawn = withdrawnTurns(records)
+	let full = false
 	for (let index = records.length - 1; index >= 0; index--) {
 		const record = records[index]
 		if (!record) continue
+		if (
+			record.type === 'tool_completed' &&
+			record.seq <= shortenedTo &&
+			removedDecisions.size < MAX_OLDER_DECISIONS &&
+			DECISION_TOOLS.has(record.toolName) &&
+			(record.facts?.kind === 'questions' || record.facts?.kind === 'plan') &&
+			historyId(record.toolUseId) &&
+			!turns.has(record.turnId) &&
+			!withdrawn.has(record.turnId)
+		)
+			removedDecisions.add(JSON.stringify([record.turnId, record.toolUseId]))
 		if (typeof record.turnId !== 'string' || !accepted.has(record.turnId)) continue
 		let key: string
 		let selected: Set<string>
@@ -858,12 +1193,18 @@ function historyWork(
 			key = JSON.stringify([record.turnId, record.iteration, hosted.id])
 			selected = hostedWanted
 		} else continue
-		if (selected.has(key)) continue
-		if (wanted.size + hostedWanted.size >= 100) {
+		if (selected.has(key) || olderDecisions.has(key)) continue
+		if (!full && wanted.size + hostedWanted.size >= 100) {
 			partial = true
-			break
+			full = true
 		}
-		selected.add(key)
+		if (!full) selected.add(key)
+		else if (
+			record.type !== 'hosted_tool' &&
+			olderDecisions.size < MAX_OLDER_DECISIONS &&
+			DECISION_TOOLS.has(record.toolName)
+		)
+			olderDecisions.add(key)
 	}
 	const calls = new Map<
 		string,
@@ -872,13 +1213,14 @@ function historyWork(
 			startedAt?: number
 			name: string
 			ambiguous: boolean
+			input?: unknown
 			latest: Extract<SessionRecord, { type: 'tool_executing' | 'tool_completed' }>
 		}
 	>()
 	for (const record of records) {
 		if (record.type !== 'tool_executing' && record.type !== 'tool_completed') continue
 		const key = JSON.stringify([record.turnId, record.toolUseId])
-		if (!wanted.has(key)) continue
+		if (!wanted.has(key) && !olderDecisions.has(key) && !removedDecisions.has(key)) continue
 		const previous = calls.get(key)
 		calls.set(key, {
 			firstOrder: previous?.firstOrder ?? record.seq,
@@ -886,6 +1228,7 @@ function historyWork(
 				previous?.startedAt ?? (record.type === 'tool_executing' ? recordedAt(record) : undefined),
 			name: record.toolName,
 			ambiguous: Boolean(previous && (previous.ambiguous || previous.name !== record.toolName)),
+			input: record.type === 'tool_executing' ? record.input : previous?.input,
 			latest: record,
 		})
 	}
@@ -896,18 +1239,32 @@ function historyWork(
 			childSpawns.set(`${record.turnId}:${record.toolCallId}`, record)
 		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
 	}
-	const compacted = records.filter((record) => record.type === 'compaction')
+	// A replaced last message shortens nothing: the work of the turns before it stays shown.
+	const compacted = whole
+		? []
+		: records.filter(
+				(record): record is Extract<SessionRecord, { type: 'compaction' }> =>
+					record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
+			)
 	let presentationBytes = 0
+	// What a connected server's tools were asked, given room after every row has its own.
+	const inputs: { view: HistoryToolView; input: Readonly<Record<string, unknown>> }[] = []
 	const tools: HistoryToolView[] = []
-	for (const call of [...calls.values()].sort((a, b) => a.firstOrder - b.firstOrder)) {
+	const decisions: HistoryToolView[] = []
+	const receipts: HistoryToolView[] = []
+	for (const [key, call] of [...calls].sort(([, a], [, b]) => a.firstOrder - b.firstOrder)) {
 		const latest = call.latest
 		const turn = turns.get(latest.turnId)
+		const removed = removedDecisions.has(key)
 		if (
 			call.ambiguous ||
 			!historyId(call.name) ||
-			!turn ||
-			call.firstOrder <= turn.order ||
-			compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1])
+			(!removed &&
+				(!turn ||
+					call.firstOrder <= turn.order ||
+					// A decision whose turn is still shown is kept through a shortening.
+					(!DECISION_TOOLS.has(call.name) &&
+						compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1]))))
 		) {
 			partial = true
 			continue
@@ -967,11 +1324,18 @@ function historyWork(
 					childSessionId: child.childSessionId,
 					description: facts?.description ?? child.description.slice(0, 240),
 					childStatus: status === 'cancelled' ? 'canceled' : (status ?? facts?.childStatus),
+					// An ending recorded since then is how it stands now.
+					paused: status === undefined ? facts?.paused : undefined,
 				})
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
-		tools.push({
+		const input = toolInputForDisplay(call.name, call.input)
+		const asked =
+			call.name === 'ask_user_question' && facts?.kind !== 'questions'
+				? askedQuestions(call.input)
+				: undefined
+		const view: HistoryToolView = {
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -979,6 +1343,7 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
+			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
 				: {}),
@@ -992,7 +1357,16 @@ function historyWork(
 			...(latest.type !== 'tool_completed' || recordedAt(latest) === undefined
 				? {}
 				: { endedAt: recordedAt(latest) }),
-		})
+		}
+		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push(view)
+		if (input) inputs.push({ view, input })
+	}
+	// The same room as the presentations, so the arguments never cost a row its result.
+	for (const { view, input } of inputs) {
+		const size = Buffer.byteLength(JSON.stringify(input))
+		if (presentationBytes + size > 128 * 1024) continue
+		presentationBytes += size
+		view.input = input
 	}
 	const hostedCalls = new Map<
 		string,
@@ -1064,12 +1438,22 @@ function historyWork(
 		})
 	}
 	tools.sort((a, b) => a.order - b.order)
+	// Each receipt goes with the first shortening after it.
+	let after = 0
+	const shortenings = historyShortenings(records, rows, page).map((item) => {
+		const own = receipts.filter((receipt) => receipt.order > after && receipt.order < item.order)
+		after = item.order
+		return own.length ? { ...item, decisions: own } : item
+	})
 	return {
 		v: 1 as const,
 		partial,
 		messages: anchors.filter((anchor) => accepted.has(anchor.turnId)),
 		turns: selectedTurns,
 		tools,
+		// A field of its own: an application that predates it refuses a longer `tools` list.
+		...(decisions.length ? { decisions } : {}),
+		...(shortenings.length ? { shortenings } : {}),
 	}
 }
 
@@ -1078,6 +1462,32 @@ function workflowRunId(params: Record<string, unknown>): string {
 	const id = params.runId
 	if (typeof id !== 'string' || !/^w[0-9a-z]{8}$/.test(id)) throw new Error('Invalid workflow run.')
 	return id
+}
+
+/** Folders of saved chats read side by side for one request. */
+const FOLDERS_AT_ONCE = 8
+
+/** The pasted ranges of a live message, held to the same rule as a sent message's. */
+function livePastedRanges(value: unknown, prompt: string) {
+	if (value === undefined) return undefined
+	if (!Array.isArray(value) || value.length > 64) throw new Error('Invalid pasted ranges.')
+	let floor = 0
+	const ranges = value.map((item) => {
+		const range = item as { start?: unknown; end?: unknown } | null
+		const start = range?.start
+		const end = range?.end
+		if (
+			!Number.isInteger(start) ||
+			!Number.isInteger(end) ||
+			(start as number) < floor ||
+			(end as number) <= (start as number) ||
+			(end as number) > prompt.length
+		)
+			throw new Error('Invalid pasted ranges.')
+		floor = end as number
+		return { start: start as number, end: end as number }
+	})
+	return ranges.length ? ranges : undefined
 }
 
 export function createDesktopHostExtensions(
@@ -1109,6 +1519,7 @@ export function createDesktopHostExtensions(
 	) => Promise<AcpSessionPromptResult>,
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	clientOffers: (capability: string) => boolean = () => false,
+	runHostPrompt?: ACPServer['runHostPrompt'],
 ) {
 	const cwd = canonicalProjectPath(directory)
 	const pal = () => palAtWorkspace(cwd)
@@ -1120,6 +1531,11 @@ export function createDesktopHostExtensions(
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
 	if (!pal()) void migrateLegacyScheduleTask(schedulePaths(namzuHomePath())).catch(() => {})
+	const scheduleAsk = createDesktopScheduleAsk({ pal: () => Boolean(pal()) })
+	const scheduleEdit = createDesktopScheduleEdit({
+		pal: () => Boolean(pal()),
+		config: () => loadConfig({ cwd }),
+	})
 	const scheduleActions = createDesktopScheduleActions({
 		pal: () => Boolean(pal()),
 		config: () => loadConfig({ cwd }),
@@ -1166,6 +1582,12 @@ export function createDesktopHostExtensions(
 					state: view.state,
 				})),
 	})
+	/** A plugin list as the app draws it, after a read and after a switch alike. */
+	// `saves` tells the app that a switch can be kept: it asks with `save` on the switch.
+	const shownPlugins = async (view: Awaited<ReturnType<typeof runtime.plugins>>) => ({
+		...(await pluginActions.enrichList(await pluginActions.withInstalled(view))),
+		saves: true as const,
+	})
 	const skillActions = createDesktopSkillActions({
 		cwd,
 		pal: () => Boolean(pal()),
@@ -1206,8 +1628,178 @@ export function createDesktopHostExtensions(
 			closeSessions(state)
 		}
 	}
+	/** Reads another folder's saved conversations, under that folder's own trust. */
+	const openFolder = async (
+		folder: string,
+		index?: Parameters<typeof closeSessions>[0]['index'],
+	) => {
+		const directory = canonicalProjectPath(folder)
+		if (palAtWorkspace(directory) || !isTrusted(directory))
+			throw new Error('Trust this folder before opening its conversations.')
+		return openSessions(directory, index ? { index } : {})
+	}
+	const withFolder = async <T>(
+		folder: string,
+		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+	): Promise<T> => {
+		const state = await openFolder(folder)
+		try {
+			return await run(state)
+		} finally {
+			closeSessions(state)
+		}
+	}
+	/**
+	 * The same read over many folders, a few at a time and answered in the order asked. One that
+	 * cannot be read is named.
+	 */
+	const inFolders = async <T>(
+		folders: readonly string[],
+		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+	): Promise<{ read: { folder: string; value: T }[]; failed: string[] }> => {
+		const answers: ({ value: T } | undefined)[] = []
+		let next = 0
+		// One installation index serves every folder: it reads the logs once for the whole batch.
+		let shared: Awaited<ReturnType<typeof openSessions>> | undefined
+		const readNext = async () => {
+			const at = next++
+			try {
+				const state = await openFolder(folders[at] as string, shared?.index)
+				shared ??= state
+				answers[at] = { value: await run(state) }
+			} catch {
+				answers[at] = undefined
+			}
+		}
+		const one = async () => {
+			while (next < folders.length) await readNext()
+		}
+		try {
+			// The first folder that opens brings the index; the others wait for it, not open their own.
+			while (!shared && next < folders.length) await readNext()
+			await Promise.all(Array.from({ length: Math.min(FOLDERS_AT_ONCE, folders.length) }, one))
+		} finally {
+			if (shared) closeSessions(shared)
+		}
+		const read: { folder: string; value: T }[] = []
+		const failed: string[] = []
+		folders.forEach((folder, at) => {
+			const answer = answers[at]
+			if (answer) read.push({ folder, value: answer.value })
+			else failed.push(folder)
+		})
+		return { read, failed }
+	}
+	const searchRequest = (params: Record<string, unknown>, keys: readonly string[]) => {
+		if (
+			!params ||
+			typeof params !== 'object' ||
+			Array.isArray(params) ||
+			Object.keys(params).some((key) => !keys.includes(key))
+		)
+			throw new Error('Invalid conversation search request.')
+		const query = text(params, 'query', SEARCH_QUERY_MAX).trim()
+		const limit = params.limit === undefined ? 20 : params.limit
+		if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50)
+			throw new Error('A search returns between 1 and 50 conversations.')
+		const offset = pageOffset(params)
+		const archived = params.archived === undefined ? false : params.archived
+		if (archived !== true && archived !== false && archived !== 'both')
+			throw new Error('Invalid archive filter.')
+		return { query, limit, offset, archived: archived as boolean | 'both' }
+	}
+	/** Search names, the person's own words and indexed evidence of one project's conversations. */
+	const searchSaved = async (
+		state: Awaited<ReturnType<typeof openSessions>>,
+		{ query, limit, offset, archived }: ReturnType<typeof searchRequest>,
+	) => {
+		const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
+		rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+		const folded = foldSearchText(query)
+		const includes = (value: string | undefined) =>
+			value !== undefined && foldSearchText(value.replace(/\s+/g, ' ')).includes(folded)
+		const hits: {
+			sessionId: string
+			excerpt: string
+			archived: boolean
+			title: string
+			updatedAt: string
+			/** Whether the words are in a message the conversation draws, so find can reach them. */
+			findable: boolean
+		}[] = []
+		let skipped = 0
+		for (const row of rows) {
+			if (row.projectId !== state.projectId || (archived !== 'both' && row.archived !== archived))
+				continue
+			// The person's own words first: they remember what they asked, and it is what they
+			// recognise in the list. Then what the engine indexed, then the name.
+			const said = await readPersonWords(row.logPath, row.headSha256)
+			const own = said.words.find(includes)
+			// A match in a message is preferred to one in a tool's output, which find cannot show.
+			// The index keeps what the conversation no longer shows, so those turns are dropped.
+			type Sought = Omit<Parameters<typeof state.index.searchEvidence>[0], 'sessionId' | 'limit'>
+			const search = async (options: Sought) =>
+				(await state.index.searchEvidence({ ...options, sessionId: row.id, limit: 8 })).filter(
+					(hit) => !hit.turnId || !said.gone?.has(hit.turnId),
+				)
+			const indexed = own ? [] : await search({ query, caseSensitive: false })
+			let drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+			// What the conversation draws is matched as find matches it, accents and all. The index
+			// cannot narrow that, so only its replies are read again.
+			if (!own && !drawn)
+				drawn = (
+					await search({
+						query,
+						caseSensitive: false,
+						foldText: true,
+						sources: [...DRAWN_EVIDENCE],
+					})
+				)[0]
+			const evidence = drawn ?? indexed[0]
+			const titleOf = (stored: string | undefined, named: boolean) =>
+				stored && (named || stored !== 'Conversation')
+					? stored
+					: said.first
+						? titleFromMessages([said.first], true)
+						: 'Conversation'
+			if (!own && !evidence && !includes(titleOf(row.title, false))) continue
+			const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
+			if (
+				!facts ||
+				facts.started.projectId !== state.projectId ||
+				(facts.started.tenantId !== undefined && facts.started.tenantId !== state.tenantId) ||
+				(archived !== 'both' && facts.archived !== archived)
+			)
+				continue
+			const title = titleOf(facts.title, facts.named)
+			if (!own && !evidence && !includes(title)) continue
+			if (skipped < offset) {
+				skipped++
+				continue
+			}
+			hits.push({
+				sessionId: row.id,
+				excerpt: own
+					? searchExcerpt(own, query)
+					: evidence
+						? searchHitExcerpt(evidence, query)
+						: title.slice(0, 240),
+				archived: facts.archived,
+				title: title.slice(0, 240),
+				updatedAt: facts.updatedAt,
+				findable: own ? !said.undrawn?.has(own) : drawn !== undefined,
+			})
+			if (hits.length >= limit) break
+		}
+		return { hits }
+	}
 	const savedHarness = (engine: string | undefined) =>
 		engine === 'codex' ? 'codex-cli' : engine === 'claude' ? 'claude-code' : undefined
+	// A scheduled run's conversation: the schedule keeps the model it ran on by its id, and a run
+	// from before that is known by the title every run is given.
+	const isScheduledRun = (id: string, title: string | undefined): boolean =>
+		readRunModel(schedulePaths(namzuHomePath()), id) !== undefined ||
+		/^(?:Scheduled: |⏲ ).+ · .+$/u.test(title ?? '')
 	const conversationRows = (
 		state: Awaited<ReturnType<typeof openSessions>>,
 		rows: Awaited<ReturnType<typeof listRecent>>,
@@ -1216,7 +1808,11 @@ export function createDesktopHostExtensions(
 			rows.map(async (row) => {
 				const engine = (await readConversationFacts(state, row.id))?.started.harness?.engineId
 				const harness = savedHarness(engine)
-				return { ...row, ...(harness ? { harness } : {}) }
+				return {
+					...row,
+					...(harness ? { harness } : {}),
+					...(isScheduledRun(row.id, row.title) ? { scheduled: true as const } : {}),
+				}
 			}),
 		)
 	const DIFFERENT_IDENTITY_MESSAGE = 'This conversation was saved by a different Namzu identity.'
@@ -1255,10 +1851,225 @@ export function createDesktopHostExtensions(
 		}
 		return id
 	}
+	/** The conversation as rows, oldest first: all of them, before a page is cut from them. */
+	const shownConversation = async (
+		state: CliSessionScope,
+		id: string,
+		includeForkPositions: boolean,
+		snapshot: Awaited<ReturnType<typeof loadConversationSnapshot>>,
+		ownedPal: boolean,
+	) => {
+		// What the person saw, which after a shortening is more than the model holds.
+		const whole = await loadWholeConversation(state, asSessionId(id), snapshot.records)
+		const messages = whole?.messages ?? snapshot.messages
+		// A fork or a rewind counts the messages the model still holds.
+		const held = whole
+			? new Map(
+					snapshot.messages
+						.filter((message) => message.role === 'user')
+						.flatMap((message, ordinal) =>
+							message.id ? [[message.id as string, ordinal] as const] : [],
+						),
+				)
+			: undefined
+		const cancelled = ownedPal ? cancelledPalReplies(snapshot.records) : undefined
+		const messageTime = recordedMessageTimes(snapshot.records)
+		let userOrdinal = -1
+		// A turn the app or the engine opened with context of its own (the project chat's
+		// opening, a report from a thread or a finished background command) has no message of
+		// the person's. Its starter is kept as a hidden row so the turn's work has an anchor.
+		const startedByMessage = new Set(
+			snapshot.records.flatMap((record) =>
+				record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
+			),
+		)
+		const shown = messages.flatMap<{
+			displayId?: string
+			userOrdinal?: number
+			messageId?: string
+			hidden?: true
+			/** A turn begins here: a page of history starts at one of these where it can. */
+			starts?: true
+			/** The model no longer holds it, so it cannot be forked or rewound from. */
+			shortened?: true
+			role: 'user' | 'assistant'
+			content: string | null
+			phase?: 'commentary' | 'final_answer'
+			textParts?: AssistantTextPart[]
+			time?: { at: number; source: 'journal' }
+			stopReason?: 'cancelled'
+			cutOff?: true
+			turnId?: string
+			seq?: number
+			attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+			citations?: Citation[]
+			command?: true
+			pasted?: { start: number; end: number }[]
+		}>((message) => {
+			if (message.role === 'assistant') {
+				if (!ownedPal) {
+					// A tool-only assistant has no public message body or media.
+					if (message.content === null && message.toolCalls?.length) return []
+					// Words said before a tool ran are narration of the work, folded with it as they
+					// were live; a message that stored no phase of its own is read that way.
+					const phase =
+						storedAssistantPhase(message) ??
+						(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
+					const textParts = storedTextParts(message)
+					return [
+						{
+							messageId: message.id,
+							role: message.role,
+							content: message.content,
+							...(phase ? { phase } : {}),
+							...(textParts ? { textParts } : {}),
+							...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
+							...(messageTime(message.id, message.role)
+								? { time: messageTime(message.id, message.role) }
+								: {}),
+						},
+					]
+				}
+				if (message.id && cancelled?.get(message.id) === message.content) return []
+				const content = palPublicAssistantText(message)
+				return content === undefined
+					? []
+					: [
+							{
+								messageId: message.id,
+								role: message.role,
+								content,
+								...(messageTime(message.id, message.role)
+									? { time: messageTime(message.id, message.role) }
+									: {}),
+							},
+						]
+			}
+			if (message.role === 'user') userOrdinal += 1
+			if (
+				!ownedPal &&
+				message.role === 'user' &&
+				message.id &&
+				message.source?.type === 'runtime-context' &&
+				(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
+				startedByMessage.has(message.id)
+			)
+				return [
+					{
+						messageId: message.id,
+						role: message.role,
+						content: '',
+						hidden: true,
+						starts: true,
+					},
+				]
+			const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
+			const position =
+				!held || message.role !== 'user'
+					? userOrdinal
+					: message.id
+						? held.get(whole?.aliases.get(message.id) ?? message.id)
+						: undefined
+			return message.role === 'user' &&
+				(!message.source ||
+					(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
+				? [
+						{
+							// Fork seeds have no journal message ids. Use a stable display identity
+							// for their prompt actions, while keeping journal anchors separate.
+							messageId: message.id,
+							...(!ownedPal && !message.id
+								? {
+										displayId: `summary:${userOrdinal}:${createHash('sha256').update(message.content).digest('hex')}`,
+									}
+								: {}),
+							...(includeForkPositions && position !== undefined ? { userOrdinal: position } : {}),
+							...(position === undefined ? { shortened: true as const } : {}),
+							...(!message.source ? { starts: true as const } : {}),
+							...(attachmentRefs.length ? { attachmentRefs } : {}),
+							...(message.commandText ? { command: true as const } : {}),
+							...(message.pasted?.length
+								? { pasted: message.pasted.map(({ start, end }) => ({ start, end })) }
+								: {}),
+							role: message.role,
+							content: message.content,
+							...(messageTime(message.id, message.role)
+								? { time: messageTime(message.id, message.role) }
+								: {}),
+						},
+					]
+				: []
+		})
+		if (!ownedPal) {
+			// Display-only: a stopped or cut partial reply has no committed message to fold.
+			const stopped = unfinishedAssistantReplies(snapshot.records)
+			// A turn whose message went back to the person leaves nothing behind, partial reply included.
+			const withdrawn = withdrawnTurns(snapshot.records)
+			for (const reply of stopped.replies) {
+				if (withdrawn.has(reply.turnId)) continue
+				let at = -1
+				// A stopped reply ends its turn. A cut one may have been written again
+				// since, so it stands where it happened.
+				if (!reply.cutOff)
+					for (let index = 0; index < shown.length; index++)
+						if ((shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId)
+							at = index
+				if (at < 0)
+					for (let index = 0; index < shown.length; index++) {
+						const seq = shown[index]?.seq ?? stopped.seqOf(shown[index]?.messageId)
+						if (seq !== undefined && seq < reply.startSeq) at = index
+					}
+				shown.splice(at + 1, 0, {
+					messageId: reply.messageId,
+					role: 'assistant',
+					content: reply.content,
+					...(reply.phase ? { phase: reply.phase } : {}),
+					...(reply.textParts ? { textParts: reply.textParts } : {}),
+					...(reply.time ? { time: reply.time } : {}),
+					...(reply.cutOff ? { cutOff: true as const } : { stopReason: 'cancelled' as const }),
+					turnId: reply.turnId,
+					seq: reply.startSeq,
+				})
+			}
+		}
+		return { shown, messages: snapshot.messages }
+	}
 	const ownedSession = (params: Record<string, unknown>) =>
 		withState((state) => ownedSessionIn(params, state))
 	const ownedReadSession = (params: Record<string, unknown>) =>
 		withReadScope((state) => ownedSessionIn(params, state))
+	/**
+	 * What limits a conversation's window when the figure comes from its log: the open engine's
+	 * own answer where one holds it, else the saved settings.
+	 */
+	const storedLimits = (id: string, modelKey: string | undefined, modelWindow: number) =>
+		runtime.autoCompactOf?.(id, modelWindow, modelKey) ?? {
+			limits: savedContextLimits({ cwd, modelKey, modelWindow }),
+			setting: undefined,
+		}
+	const contextReport = async (id: string, detail: ContextDetail) => {
+		const live = runtime.contextUsage ? await runtime.contextUsage(id, detail) : null
+		if (live || pal()) return live
+		// No engine holds this conversation (it was reopened, not resumed): the log's last
+		// count answers, read without starting one.
+		return withReadScope(async (state) => {
+			try {
+				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
+				const modelKey = lastStoredModelKey(snapshot.records, snapshot.messages)
+				return await storedContextReport({
+					sessionId: id,
+					detail,
+					records: snapshot.records,
+					messages: snapshot.messages,
+					limitsAt: (modelWindow) => storedLimits(id, modelKey, modelWindow),
+				})
+			} catch {
+				return null
+			}
+		})
+	}
+	/** The newest allowance list received for each conversation, by what the request named. */
+	const latestAllows = new Map<unknown, symbol>()
 	const withAgents = <T>(
 		params: Record<string, unknown>,
 		method: 'list' | 'read' | 'stop' | 'send' | 'pause',
@@ -1327,8 +2138,17 @@ export function createDesktopHostExtensions(
 	const turnUndo = runtime.turnUndo
 	const retryStatus = runtime.providerRetryStatus?.bind(runtime)
 	const abandonPaused = runtime.abandonPausedTurn?.bind(runtime)
+	const claimOutageRetry = runtime.claimOutageRetry?.bind(runtime)
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
+	const computerSession = runtime.computerSession?.bind(runtime)
+	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
+	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
+	const computerLiveInput = runtime.computerLiveInput?.bind(runtime)
+	const computerLiveEscapes = runtime.computerLiveEscapes?.bind(runtime)
+	const computerLiveStop = runtime.computerLiveStop?.bind(runtime)
+	const computerLiveEnd = runtime.computerLiveEnd?.bind(runtime)
+	const computerAnswered = runtime.computerAnswered?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1419,6 +2239,223 @@ export function createDesktopHostExtensions(
 	}
 	return {
 		...createMemoryHost(cwd, pal),
+		...(computerScreenVoice && publishedSessionCwd
+			? {
+					'namzu/computer/screen_voice': async (params: Record<string, unknown>) =>
+						withReadScope(async (state) => {
+							const id = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(id), state.tenantId))
+								throw new Error('A saved conversation cannot use this request.')
+							if (typeof params.sdp !== 'string') throw new Error('Invalid screen voice offer.')
+							if (params.question !== undefined) {
+								if (
+									typeof params.question !== 'string' ||
+									!params.question.trim() ||
+									params.question.length > 4000
+								)
+									throw new Error('Invalid screen question.')
+								return (await computerScreenVoice(id, params.sdp, params.question)) ?? {}
+							}
+							const resume = readScreenResume(params.resume)
+							const cwd = publishedSessionCwd(id)
+							// An older app names nothing it draws, and is offered nothing new.
+							const draws =
+								Array.isArray(params.draws) && params.draws.includes('ink')
+									? ({ ink: true } as const)
+									: undefined
+							// Offered only where the person turned it on; only the one kept under the
+							// sign-in this session uses is sent on.
+							const earlier = readEarlierSessions(params.recall)
+							// An older app offers nothing of the service's memory.
+							const memory = readScreenMemory(params.memory)
+							if (memory)
+								return (
+									(await computerScreenVoice(
+										id,
+										params.sdp,
+										undefined,
+										cwd,
+										resume,
+										draws,
+										earlier,
+										memory,
+									)) ?? {}
+								)
+							if (earlier)
+								return (
+									(await computerScreenVoice(
+										id,
+										params.sdp,
+										undefined,
+										cwd,
+										resume,
+										draws,
+										earlier,
+									)) ?? {}
+								)
+							return (
+								(draws
+									? await computerScreenVoice(id, params.sdp, undefined, cwd, resume, draws)
+									: resume
+										? await computerScreenVoice(id, params.sdp, undefined, cwd, resume)
+										: await computerScreenVoice(id, params.sdp, undefined, cwd)) ?? {}
+							)
+						}),
+				}
+			: {}),
+		...(computerLiveSelect && runHostPrompt && publishedSessionCwd
+			? {
+					'namzu/computer/live-select': async (params: Record<string, unknown>) => {
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'prompt', 'livePoint'].includes(key),
+							)
+						)
+							throw new Error('Invalid live screen selection.')
+						const screenId = text(params, 'screenId', 256)
+						const prompt = text(params, 'prompt', 6 * 241)
+						const id = await withReadScope(async (state) => {
+							const owner = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(owner), state.tenantId))
+								throw new Error('A saved conversation cannot use this request.')
+							return owner
+						})
+						// Same permission, cancellation and single-turn admission as a normal host
+						// prompt, without adding a coordinate field to general ACP prompts.
+						return runHostPrompt(id, { permissionMode: 'prompt' }, (request) =>
+							computerLiveSelect({ ...request, prompt }, screenId, params.livePoint),
+						)
+					},
+				}
+			: {}),
+		...(computerLiveInput && publishedSessionCwd
+			? {
+					'namzu/computer/live-input': async (params: Record<string, unknown>) => {
+						try {
+							if (
+								Object.keys(params).some((key) => !['sessionId', 'screenId', 'input'].includes(key))
+							)
+								throw new Error('Invalid live input.')
+							const screenId = text(params, 'screenId', 256)
+							const id = await withReadScope(async (state) => {
+								const owner = await liveOwner(params, state)
+								if (await state.store.getSession(asSessionId(owner), state.tenantId))
+									throw new Error('A saved conversation cannot use this request.')
+								return owner
+							})
+							const cwd = publishedSessionCwd(id)
+							if (!cwd) throw new Error('Invalid live input.')
+							return await computerLiveInput(id, screenId, params.input, cwd)
+						} catch (error) {
+							// These checks, and the live input itself, throw only before anything was sent. The
+							// send's own failure is an `uncertain` answer, never a throw.
+							throw liveInputNotSent(error)
+						}
+					},
+				}
+			: {}),
+		...(computerLiveEscapes
+			? {
+					// Asked several times a second while a voice session is live. The live screen's own id is
+					// the gate, so no conversation is read for it; the answer is only counts and an age.
+					'namzu/computer/live-escapes': async (params: Record<string, unknown>) => {
+						const { renew } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'renew'].includes(key),
+							) ||
+							(renew !== undefined && !(Number.isSafeInteger(renew) && Number(renew) > 0))
+						)
+							throw new Error('Invalid live screen.')
+						let person: LivePersonActivity | undefined
+						const escapes = await computerLiveEscapes(
+							text(params, 'sessionId', 256),
+							text(params, 'screenId', 256),
+							(activity) => {
+								person = activity
+							},
+							renew as number | undefined,
+						)
+						return {
+							...(escapes === undefined ? {} : { escapes }),
+							...(person ? { person } : {}),
+						}
+					},
+				}
+			: {}),
+		...(computerLiveStop
+			? {
+					// Stops a live drag under way, named by the expiry it was sent with, as when the voice reply
+					// it belongs to is interrupted. The live screen's own id is the gate; the drag still answers
+					// its own request.
+					'namzu/computer/live-stop': async (params: Record<string, unknown>) => {
+						const { expiresAt } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'expiresAt'].includes(key),
+							) ||
+							typeof expiresAt !== 'number' ||
+							!Number.isSafeInteger(expiresAt)
+						)
+							throw new Error('Invalid live screen.')
+						await computerLiveStop(
+							text(params, 'sessionId', 256),
+							text(params, 'screenId', 256),
+							expiresAt,
+						)
+						return {}
+					},
+				}
+			: {}),
+		...(computerLiveEnd
+			? {
+					// The live voice session of this screen is over: what is typed into the conversation
+					// afterwards is an ordinary turn.
+					'namzu/computer/live-end': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
+							throw new Error('Invalid live screen.')
+						await computerLiveEnd(text(params, 'sessionId', 256), text(params, 'screenId', 256))
+						return {}
+					},
+				}
+			: {}),
+		...(computerAnswered
+			? {
+					// The person pressed an answer on a card of a computer session. Nothing is awaited
+					// here: the client sends the answer itself right after, and this has to come first.
+					'namzu/computer/answered': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId'))
+							throw new Error('Invalid computer answer.')
+						computerAnswered(text(params, 'sessionId', 256))
+						return {}
+					},
+				}
+			: {}),
+		...(computerSession && publishedSessionCwd
+			? {
+					'namzu/computer/session': async (params: Record<string, unknown>) => {
+						const { action } = params
+						if (action !== 'open' && action !== 'close')
+							throw new Error('Invalid computer session action.')
+						return withReadScope(async (state) => {
+							const id = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(id), state.tenantId))
+								throw new Error('A saved conversation cannot become a computer session.')
+							if (
+								params.fullAccess !== undefined &&
+								(action !== 'open' || params.fullAccess !== true)
+							)
+								throw new Error('Invalid computer session access.')
+							const access = await computerSession(id, action, params.fullAccess === true)
+							return {
+								sessionId: id,
+								ephemeral: true,
+								...(access === 'full' ? { fullAccess: true } : {}),
+							}
+						})
+					},
+				}
+			: {}),
 		...(liveInputStatus && liveInput && publishedSessionCwd
 			? {
 					'namzu/conversations/input/status': async (params: Record<string, unknown>) => {
@@ -1432,14 +2469,19 @@ export function createDesktopHostExtensions(
 					'namzu/conversations/input': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt'].includes(key),
+								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt', 'pasted'].includes(key),
 							)
 						)
-							throw new Error('Live input accepts only sessionId, scopeId, inputId and prompt.')
+							throw new Error(
+								'Live input accepts only sessionId, scopeId, inputId, prompt and pasted.',
+							)
+						const prompt = text(params, 'prompt', 1_000_000)
+						const pasted = livePastedRanges(params.pasted, prompt)
 						const input = {
 							scopeId: text(params, 'scopeId'),
 							inputId: text(params, 'inputId'),
-							prompt: text(params, 'prompt', 1_000_000),
+							prompt,
+							...(pasted ? { pasted } : {}),
 						}
 						return withReadScope(async (state) =>
 							liveInput(await liveOwner(params, state), input, state),
@@ -1559,8 +2601,10 @@ export function createDesktopHostExtensions(
 					'namzu/sessions/retry': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'turnId', 'checkpointId', 'options'].includes(key),
-							)
+								(key) =>
+									!['sessionId', 'turnId', 'checkpointId', 'options', 'afterOutage'].includes(key),
+							) ||
+							(params.afterOutage !== undefined && params.afterOutage !== true)
 						)
 							throw new Error(
 								'Retry accepts only the original turn, checkpoint and explicit settings; send a new message after the turn settles.',
@@ -1570,6 +2614,9 @@ export function createDesktopHostExtensions(
 						const checkpointId = text(params, 'checkpointId')
 						if (!isEntityId(turnId, 'turn') || !isEntityId(checkpointId, 'checkpoint'))
 							throw new Error('Invalid retry turn or checkpoint.')
+						// Asked for by the network coming back, not by the person.
+						if (params.afterOutage && !claimOutageRetry?.(id, turnId))
+							return { stopReason: 'cancelled' as const, reason: 'paused' }
 						return retrySession(
 							id,
 							turnId,
@@ -1740,9 +2787,12 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/pals/conversations/list': (params: Record<string, unknown>) =>
 			listPalConversations(cwd, text(params, 'palId')),
-		'namzu/project/trust': (params: Record<string, unknown>) => {
+		'namzu/project/trust': async (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)
 				throw new Error('Folder confirmation does not match this project.')
+			// The hooks and tool servers the folder's own files declare that the person was shown:
+			// trusting approves those, and every other one waits for its own yes.
+			const shown = params.approve === undefined ? [] : shownEntries(params.approve)
 			try {
 				trustDir(cwd)
 			} catch (error) {
@@ -1751,14 +2801,23 @@ export function createDesktopHostExtensions(
 					throw error.withRemedy(DESKTOP_NEW_TRUST_LIST)
 				throw error
 			}
+			if (shown.length > 0) {
+				const { approveEntriesOnTrust } = await import('../config/folder-entries.js')
+				approveEntriesOnTrust({ cwd }, shown)
+			}
 			return { cwd, trusted: true }
 		},
-		'namzu/project/folders': (params: Record<string, unknown>) => {
+		'namzu/project/folders': async (params: Record<string, unknown>) => {
 			if (text(params, 'cwd', 32768) !== cwd)
 				throw new Error('Folder list does not match this project.')
 			if (!Array.isArray(params.folders)) throw new Error('Invalid folders.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
-			return { cwd, folders: setProjectFolders(cwd, params.folders) }
+			const folders = setProjectFolders(cwd, params.folders)
+			// Answered once a removed folder is out of reach: the threads paused, their commands over.
+			await projectFoldersSettled(cwd)
+			// `whole`: this list replaces the one the engine was launched with and reaches open
+			// conversations, so the app need not restart it.
+			return { cwd, folders, whole: true }
 		},
 		'namzu/project/untrust': (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)
@@ -1771,18 +2830,30 @@ export function createDesktopHostExtensions(
 				const currentPal = pal()
 				if (currentPal) return listPalConversations(cwd, currentPal.id)
 				const afterMs = archiveAfterMs(readArchiveInactive())
+				// An app that asks whether there is more says how many rows it shows; one more is read
+				// to answer. Without the question the answer is the 100 it always was.
+				const asked = params?.moreRow === true
+				const wanted =
+					asked && Number.isSafeInteger(params.limit)
+						? Math.min(Math.max(params.limit as number, 100), LISTING_DEPTH_MAX)
+						: 100
 				// The sweep looks past the 100 shown rows: the longest idle are the oldest.
-				const pool = await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
+				const pool = asked
+					? await listRecentUpTo(state, wanted + 1)
+					: await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
 				const archived = await archiveIdleConversations({
-					candidates: pool,
+					candidates: asked ? pool.slice(0, 100) : pool,
 					afterMs,
 					now: Date.now(),
 					archive: archiveConversationById,
 					refused: refusedIdleArchives,
 					protect: new Set(Array.isArray(params?.protect) ? params.protect : []),
 				})
-				const kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
-				const rows = await conversationRows(state, kept.slice(0, 100))
+				let kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
+				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
+				if (asked && archived.length > 0 && pool.length > wanted)
+					kept = await listRecentUpTo(state, wanted + 1)
+				const rows = await conversationRows(state, kept.slice(0, wanted))
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
@@ -1806,83 +2877,71 @@ export function createDesktopHostExtensions(
 						? archived.map((id) => ({ id, idleArchived: true as const }))
 						: []),
 					...missingDrafts,
+					// Not a conversation: older ones exist beyond those listed.
+					...(asked && kept.length > wanted ? [{ id: '', more: true as const }] : []),
 				]
 			}),
-		/** Search titles and indexed evidence. Queries and excerpts never enter logs. */
+		/** Search names, the person's own words and indexed evidence. Queries and excerpts never enter logs. */
 		'namzu/conversations/search': async (params: Record<string, unknown> = {}) => {
+			const asked = searchRequest(params, ['query', 'limit', 'offset', 'archived'])
+			if (asked.query.length < SEARCH_QUERY_MIN) return { hits: [] }
+			return withState(async (state) => (pal() ? { hits: [] } : searchSaved(state, asked)))
+		},
+		/**
+		 * The same search over the saved chats of other folders, for an application that lists a
+		 * chat without starting an engine in its folder. Each folder answers under the same trust
+		 * rule as its own engine would; one that cannot is named as failed.
+		 */
+		'namzu/folders/search': async (params: Record<string, unknown> = {}) => {
+			const asked = searchRequest(params, ['query', 'limit', 'archived', 'folders'])
+			const { folders } = params
+			if (
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to search.')
+			if (asked.query.length < SEARCH_QUERY_MIN) return { folders: [], failed: [] }
+			const { read, failed } = await inFolders(folders as string[], (state) =>
+				searchSaved(state, asked),
+			)
+			return {
+				folders: read.flatMap(({ folder, value }) =>
+					value.hits.length ? [{ folder, hits: value.hits }] : [],
+				),
+				failed,
+			}
+		},
+		/** When the saved chats of other folders were last used, for a list drawn without them. */
+		'namzu/folders/dates': async (params: Record<string, unknown> = {}) => {
+			const folders = params?.folders
+			if (
+				Object.keys(params ?? {}).some((key) => key !== 'folders') ||
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to read.')
+			const { read } = await inFolders(folders as string[], async (state) =>
+				(await state.index.listSessions({ slug: state.slug, rootsOnly: true }))
+					.filter((row) => row.projectId === state.projectId)
+					.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+			)
+			return { folders: read.map(({ folder, value }) => ({ folder, rows: value })) }
+		},
+		'namzu/folders/markdown': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => !['query', 'limit', 'offset', 'archived'].includes(key))
+				Object.keys(params).some((key) => key !== 'folder' && key !== 'sessionId')
 			)
-				throw new Error('Invalid conversation search request.')
-			const query = text(params, 'query', SEARCH_QUERY_MAX).trim()
-			const limit = params.limit === undefined ? 20 : params.limit
-			if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50)
-				throw new Error('A search returns between 1 and 50 conversations.')
-			const offset = pageOffset(params)
-			const archived = params.archived === undefined ? false : params.archived
-			if (archived !== true && archived !== false && archived !== 'both')
-				throw new Error('Invalid archive filter.')
-			if (query.length < SEARCH_QUERY_MIN) return { hits: [] }
-			return withState(async (state) => {
-				if (pal()) return { hits: [] }
-				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
-				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-				const titleIncludes = (value: string | undefined) =>
-					value?.replace(/\s+/g, ' ').toLowerCase().includes(query.toLowerCase())
-				const hits: { sessionId: string; excerpt: string; archived: boolean }[] = []
-				let skipped = 0
-				for (const row of rows) {
-					if (
-						row.projectId !== state.projectId ||
-						(archived !== 'both' && row.archived !== archived)
-					)
-						continue
-					const [hit] = await state.index.searchEvidence({
-						sessionId: row.id,
-						query,
-						caseSensitive: false,
-						limit: 1,
-					})
-					let title: string | undefined
-					if (!hit) {
-						const preview =
-							!row.title || row.title === 'Conversation'
-								? (await state.index.listTurns(row.id)).find((turn) => turn.userPreview)
-										?.userPreview
-								: undefined
-						if (!titleIncludes(row.title) && !titleIncludes(preview)) continue
-						const journal = await readConversationRecords(state, row.id, 'tolerant').catch(
-							() => null,
-						)
-						if (journal) {
-							const candidate = displayTitleOf(journal)
-							if (titleIncludes(candidate)) title = candidate
-						}
-						if (!title) continue
-					}
-					const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
-					if (
-						!facts ||
-						facts.started.projectId !== state.projectId ||
-						(facts.started.tenantId !== undefined && facts.started.tenantId !== state.tenantId) ||
-						(archived !== 'both' && facts.archived !== archived)
-					)
-						continue
-					if (skipped < offset) {
-						skipped++
-						continue
-					}
-					hits.push({
-						sessionId: row.id,
-						excerpt: hit ? searchHitExcerpt(hit, query) : (title ?? '').slice(0, 240),
-						archived: facts.archived,
-					})
-					if (hits.length >= limit) break
-				}
-				return { hits }
+				throw new Error('Invalid conversation markdown request.')
+			return withFolder(text(params, 'folder', 8_192), async (state) => {
+				const id = asSessionId(session(params))
+				if (!(await state.store.getSession(id, state.tenantId)))
+					throw new Error('This conversation does not belong to this project.')
+				return capMarkdown((await conversationMarkdown(state, id)).markdown)
 			})
 		},
 		'namzu/conversations/archived': async (params: Record<string, unknown> = {}) => {
@@ -1913,17 +2972,6 @@ export function createDesktopHostExtensions(
 				if (palAtWorkspace(cwd, state.root))
 					throw new Error('A Pal conversation cannot be deleted here.')
 				const id = asSessionId(await ownedSessionIn(params, state))
-				const facts = await readConversationFacts(state, id)
-				if (facts?.started.projectId !== state.projectId)
-					throw new Error('This conversation does not belong to this project.')
-				if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
-				if (facts.activeTurn)
-					throw new Error('This conversation is still working. Stop it first, then delete it.')
-				// A scheduled task that returns its results here would be left with nowhere to put them.
-				if (scheduleBoundSessions(namzuHomePath()).has(id))
-					throw new Error(
-						'A scheduled task returns its results to this conversation. Change or remove the task first.',
-					)
 				const assertJobsIdle = (sessionId: string) => {
 					const jobs = runtime.jobs(sessionId)
 					if (
@@ -1932,16 +2980,21 @@ export function createDesktopHostExtensions(
 					)
 						throw new Error('Stop this conversation’s background work first, then delete it.')
 				}
-				const remove = async () => {
-					if (!isTrustedAtStateRoot(cwd, state.root))
-						throw new Error('Trust this folder before deleting its conversations.')
-					await deleteIdleConversation(state, id, assertJobsIdle)
-					return { sessionId: id, deleted: true as const }
-				}
 				const harness = runtime as Partial<CliHarnessRuntime>
-				return harness.withIdleConversationForArchive
-					? await harness.withIdleConversationForArchive(id, state, remove)
-					: await remove()
+				await deleteConversationForGood(state, id, {
+					assertJobsIdle,
+					guard: async (remove) => {
+						const trusted = async () => {
+							if (!isTrustedAtStateRoot(cwd, state.root))
+								throw new Error('Trust this folder before deleting its conversations.')
+							await remove()
+						}
+						await (harness.withIdleConversationForArchive
+							? harness.withIdleConversationForArchive(id, state, trusted)
+							: trusted())
+					},
+				})
+				return { sessionId: id, deleted: true as const }
 			})
 		},
 		'namzu/conversations/unarchive': async (params: Record<string, unknown>) => {
@@ -2107,188 +3160,69 @@ export function createDesktopHostExtensions(
 				const ownedPal = Boolean(palAtWorkspace(cwd, state.root))
 				if (params.archived !== undefined && typeof params.archived !== 'boolean')
 					throw new Error('Invalid archive flag.')
+				const before = params.before
+				if (
+					before !== undefined &&
+					(typeof before !== 'number' || !Number.isSafeInteger(before) || before < 0)
+				)
+					throw new Error('Invalid history position.')
 				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
 				const verifyArchive = params.archived !== undefined
 				if (verifyArchive && (ownedPal || params.archived !== snapshot.facts.archived))
 					throw new Error('This conversation’s archive status changed. Search again.')
-				const messages = snapshot.messages
-				const cancelled = ownedPal ? cancelledPalReplies(snapshot.records) : undefined
-				const messageTime = recordedMessageTimes(snapshot.records)
-				const includeForkPositions = !ownedPal && params.includeForkPositions === true
-				let userOrdinal = -1
-				// A turn the app or the engine opened with context of its own (the project chat's
-				// opening, a report from a thread or a finished background command) has no message of
-				// the person's. Its starter is kept as a hidden row so the turn's work has an anchor.
-				const startedByMessage = new Set(
-					snapshot.records.flatMap((record) =>
-						record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
-					),
+				const { shown, messages } = await shownConversation(
+					state,
+					id,
+					!ownedPal && params.includeForkPositions === true,
+					snapshot,
+					ownedPal,
 				)
-				const shown = messages.flatMap<{
-					displayId?: string
-					userOrdinal?: number
-					messageId?: string
-					hidden?: true
-					role: 'user' | 'assistant'
-					content: string | null
-					phase?: 'commentary' | 'final_answer'
-					time?: { at: number; source: 'journal' }
-					stopReason?: 'cancelled'
-					turnId?: string
-					seq?: number
-					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
-					citations?: Citation[]
-				}>((message) => {
-					if (message.role === 'assistant') {
-						if (!ownedPal) {
-							// A tool-only assistant has no public message body or media.
-							if (message.content === null && message.toolCalls?.length) return []
-							// Words said before a tool ran are narration of the work, folded with it as they
-							// were live; a message that stored no phase of its own is read that way.
-							const phase =
-								storedAssistantPhase(message) ??
-								(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
-							return [
-								{
-									messageId: message.id,
-									role: message.role,
-									content: message.content,
-									...(phase ? { phase } : {}),
-									...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
-									...(messageTime(message.id, message.role)
-										? { time: messageTime(message.id, message.role) }
-										: {}),
-								},
-							]
-						}
-						if (message.id && cancelled?.get(message.id) === message.content) return []
-						const content = palPublicAssistantText(message)
-						return content === undefined
-							? []
-							: [
-									{
-										messageId: message.id,
-										role: message.role,
-										content,
-										...(messageTime(message.id, message.role)
-											? { time: messageTime(message.id, message.role) }
-											: {}),
-									},
-								]
-					}
-					if (message.role === 'user') userOrdinal += 1
-					if (
-						!ownedPal &&
-						message.role === 'user' &&
-						message.id &&
-						message.source?.type === 'runtime-context' &&
-						(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
-						startedByMessage.has(message.id)
-					)
-						return [{ messageId: message.id, role: message.role, content: '', hidden: true }]
-					const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
-					return message.role === 'user' &&
-						(!message.source ||
-							(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
-						? [
-								{
-									// Fork seeds have no journal message ids. Use a stable display identity
-									// for their prompt actions, while keeping journal anchors separate.
-									messageId: message.id,
-									...(!ownedPal && !message.id
-										? {
-												displayId: `summary:${userOrdinal}:${createHash('sha256').update(message.content).digest('hex')}`,
-											}
-										: {}),
-									...(includeForkPositions ? { userOrdinal } : {}),
-									...(attachmentRefs.length ? { attachmentRefs } : {}),
-									role: message.role,
-									content: message.content,
-									...(messageTime(message.id, message.role)
-										? { time: messageTime(message.id, message.role) }
-										: {}),
-								},
-							]
-						: []
-				})
-				if (!ownedPal) {
-					// Display-only: a stopped partial reply has no committed message to fold.
-					const stopped = cancelledAssistantReplies(snapshot.records)
-					// A turn whose message went back to the person leaves nothing behind, partial reply included.
-					const withdrawn = withdrawnTurns(snapshot.records)
-					for (const reply of stopped.replies) {
-						if (withdrawn.has(reply.turnId)) continue
-						let at = -1
-						for (let index = 0; index < shown.length; index++)
-							if (
-								(shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId
-							)
-								at = index
-						if (at < 0)
-							for (let index = 0; index < shown.length; index++) {
-								const seq = shown[index]?.seq ?? stopped.seqOf(shown[index]?.messageId)
-								if (seq !== undefined && seq < reply.startSeq) at = index
-							}
-						shown.splice(at + 1, 0, {
-							messageId: reply.messageId,
-							role: 'assistant',
-							content: reply.content,
-							...(reply.phase ? { phase: reply.phase } : {}),
-							...(reply.time ? { time: reply.time } : {}),
-							stopReason: 'cancelled',
-							turnId: reply.turnId,
-							seq: reply.startSeq,
-						})
+				// One bounded page, the newest or the one that ends before `before`. No row is cut to
+				// fit the page: what does not fit is on the page before it.
+				const end = before === undefined ? shown.length : Math.min(before, shown.length)
+				const page: ReturnType<typeof historyRow>[] = []
+				// Asked for by an edit: cut, the person's last message would be saved without its end.
+				let lastPrompt = -1
+				if (params.fullLastPrompt === true)
+					for (let index = shown.length - 1; index >= 0 && lastPrompt < 0; index--)
+						if (shown[index]?.role === 'user' && !shown[index]?.hidden) lastPrompt = index
+				let start = end
+				let remaining = HISTORY_PAGE_CHARS
+				while (start > 0 && end - start < HISTORY_PAGE_ROWS) {
+					const whole = start - 1 === lastPrompt
+					const row = historyRow(shown[start - 1] as (typeof shown)[number], whole)
+					// The whole last prompt is taken while the page has any room, however long it is.
+					if (row.size > remaining && start < end && !(whole && remaining > 0)) break
+					remaining -= row.size
+					page.unshift(row)
+					start -= 1
+				}
+				if (start > 0) {
+					// A turn split between two pages would lose its work on both.
+					const first = page.findIndex((row) => row.starts)
+					if (first > 0) {
+						page.splice(0, first)
+						start += first
 					}
 				}
-				const retained: { messageId?: string; role: 'user' | 'assistant' }[] = []
-				let remaining = 200_000
-				let partial = false
-				const rows: {
-					userOrdinal?: number
-					messageId?: string
-					hidden?: true
-					role: 'user' | 'assistant'
-					text: string
-					phase?: 'commentary' | 'final_answer'
-					time?: { at: number; source: 'journal' }
-					stopReason?: 'cancelled'
-					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
-					citations?: Citation[]
-				}[] = []
-				for (const message of shown.slice(-200).reverse()) {
-					if (remaining <= 0) break
-					const content = typeof message.content === 'string' ? message.content : '[Media message]'
-					const value = content.slice(0, Math.min(32_000, remaining))
-					partial ||= value.length < content.length
-					remaining -= value.length
-					retained.unshift({
-						messageId: message.messageId,
-						role: message.role,
-					})
-					rows.unshift({
-						...(historyId(message.messageId ?? message.displayId)
-							? { messageId: message.messageId ?? message.displayId }
-							: {}),
-						role: message.role as 'user' | 'assistant',
-						text: value,
-						...(message.hidden ? { hidden: true as const } : {}),
-						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
-						...(message.phase ? { phase: message.phase } : {}),
-						...(message.time ? { time: message.time } : {}),
-						...(message.stopReason ? { stopReason: message.stopReason } : {}),
-						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
-						...(message.citations ? { citations: message.citations } : {}),
-					})
-				}
-				const stored = ownedPal ? null : storedContext(snapshot.records, messages)
+				const retained = page.map((row) => ({
+					messageId: row.messageId,
+					role: row.wire.role,
+				}))
+				const rows = page.map((row) => row.wire)
+				const partial = start > 0 || page.some((row) => row.wire.clipped)
+				// What holds for the conversation now goes with its newest page only.
+				const latest = before === undefined
+				const stored = ownedPal || !latest ? null : storedContext(snapshot.records, messages)
 				const cost = stored
 					? await readDesktopSavedCost(
 							state.paths.sessionLog({ sessionId: asSessionId(id) }),
 						).catch(() => undefined)
 					: undefined
-				const lastTurn = lastTurnStatus(snapshot.records)
-				const started = snapshot.records.find((record) => record.type === 'session_started')
+				const lastTurn = latest ? lastTurnStatus(snapshot.records) : undefined
+				const started = latest
+					? snapshot.records.find((record) => record.type === 'session_started')
+					: undefined
 				return {
 					...(verifyArchive
 						? {
@@ -2300,15 +3234,77 @@ export function createDesktopHostExtensions(
 							}
 						: {}),
 					messages: rows,
-					partial: partial || rows.length < shown.length || remaining <= 0,
-					...(!ownedPal ? { work: historyWork(snapshot.records, retained) } : {}),
+					partial,
+					// How many rows stand before these: 0 means the conversation starts here.
+					start,
+					...(!ownedPal
+						? {
+								work: historyWork(
+									snapshot.records,
+									retained,
+									{ all: shown, start },
+									snapshot.records.some(
+										(record) =>
+											(record.type === 'compaction' &&
+												record.strategy !== 'fork' &&
+												record.strategy !== EDIT_COMPACTION_STRATEGY) ||
+											record.type === 'message_edited',
+									),
+								),
+							}
+						: {}),
 					// Display reads from the log: no engine is started to answer them.
-					...(stored ? { usage: { ...historyUsage(stored), ...cost } } : {}),
+					...(stored
+						? {
+								usage: {
+									...historyUsage(stored),
+									// The ring is measured against the window the conversation is summarised at.
+									contextWindowTokens: limitedWindow(
+										stored.windowTokens,
+										storedLimits(
+											id,
+											lastStoredModelKey(snapshot.records, messages),
+											stored.windowTokens,
+										).limits.sizeTokens,
+									),
+									...cost,
+								},
+							}
+						: {}),
 					...(lastTurn ? { lastTurn } : {}),
 					...(started?.type === 'session_started' ? { environment: { cwd: started.cwd } } : {}),
 				}
 			})
 		},
+		/** One message in full: a page sends only the start of a very long one. */
+		'namzu/conversations/message': async (params: Record<string, unknown>) =>
+			withReadScope(async (state) => {
+				const id = await ownedSessionIn(params, state)
+				const messageId = text(params, 'messageId', 512)
+				const { shown } = await shownConversation(
+					state,
+					id,
+					false,
+					await loadConversationSnapshot(state, asSessionId(id)),
+					Boolean(palAtWorkspace(cwd, state.root)),
+				)
+				const found = shown.find(
+					(message) => (message.messageId ?? message.displayId) === messageId,
+				)
+				if (!found || typeof found.content !== 'string')
+					throw new Error('This message is no longer in the conversation.')
+				const parts = found.textParts
+				const size = parts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
+				return {
+					messageId,
+					role: found.role,
+					text: found.content.slice(0, HISTORY_MESSAGE_CHARS),
+					...(parts && size <= HISTORY_MESSAGE_CHARS ? { textParts: parts } : {}),
+					...(found.content.length > HISTORY_MESSAGE_CHARS || size > HISTORY_MESSAGE_CHARS
+						? { clipped: true as const }
+						: {}),
+				}
+			}),
 		'namzu/conversations/archive': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
@@ -2332,8 +3328,10 @@ export function createDesktopHostExtensions(
 			const title = params.title
 			return withState(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				// A running reply holds the conversation's log; the name is kept and written when it ends.
-				const held = runtime.holdName?.(id, title) === true
+				// A running reply holds the conversation's log, and before the first reply there is no log
+				// yet: either way the name is kept and written when a reply ends.
+				const unwritten = !(await state.store.getSession(id, state.tenantId))
+				const held = runtime.holdName?.(id, title, unwritten ? cwd : undefined) === true
 				if (!held) await setTitle(state, id, title)
 				const facts = await readConversationRecords(state, id)
 				if (held && title.trim() !== '') return { title: title.trim() }
@@ -2350,7 +3348,7 @@ export function createDesktopHostExtensions(
 						const turns = sideChatTurns(params.turns)
 						const history = sideChatTurns(params.history)
 						const key = JSON.stringify([id, requestId])
-						if (sideChats.has(key)) throw new Error('This side-chat request is already running.')
+						if (sideChats.has(key)) throw new Error('This side conversation is already answering.')
 						const controller = new AbortController()
 						sideChats.set(key, controller)
 						try {
@@ -2526,7 +3524,7 @@ export function createDesktopHostExtensions(
 			if (!request) throw new Error('Invalid usage report request.')
 			return buildUsageReport(request, { home: resolveNamzuHome(), clock: systemClock() })
 		},
-		/** What one conversation's changes would commit, and a suggested message; reads, writes nothing. */
+		/** What could be committed here, with one conversation's changes told apart; reads, writes nothing. */
 		[COMMIT_PREVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
 			const sessionId = params?.sessionId
 			if (
@@ -2538,9 +3536,9 @@ export function createDesktopHostExtensions(
 				params.paths.length > 5000
 			)
 				throw new Error('Invalid commit preview request.')
-			return commit.preview(cwd, params.paths, sessionId)
+			return commit.preview(cwd, params.paths, sessionId, { others: params.others === true })
 		},
-		/** Commits the confirmed files of one conversation, never pushing. */
+		/** Commits the confirmed files, writing a blank message first; never pushes. */
 		[COMMIT_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (!params || typeof params !== 'object' || Array.isArray(params))
 				throw new Error('Invalid commit request.')
@@ -2551,6 +3549,9 @@ export function createDesktopHostExtensions(
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
+						head: params.head,
+						staged: params.staged,
+						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}
 			} catch (failure) {
@@ -2580,7 +3581,7 @@ export function createDesktopHostExtensions(
 				Array.isArray(params) ||
 				Object.keys(params).length > 0
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			// A folder nobody trusted reads none of its own files.
 			if (!isTrusted(cwd) || pal()) return { servers: [] }
 			return listAllMcpServers({
@@ -2589,6 +3590,35 @@ export function createDesktopHostExtensions(
 				plugins: pluginConfigFor(cwd),
 				decorate: mcpActions.row,
 			})
+		},
+		/**
+		 * The person's switch for one listed server. It writes the list of switched-off servers and
+		 * nothing else: no server is started or contacted. An open conversation is built again for it
+		 * at its next message, once it has no background work.
+		 */
+		'namzu/mcp/set-enabled': async (params: Record<string, unknown>) => {
+			if (pal()) throw new Error('Pals do not change the host settings.')
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Object.keys(params).some((key) => !['name', 'origin', 'enabled', 'own'].includes(key)) ||
+				typeof params.enabled !== 'boolean' ||
+				(params.own !== undefined && typeof params.own !== 'boolean')
+			)
+				throw new Error('Choose the connector to turn on or off.')
+			const origin = (['your-config', 'this-project', 'project-file', 'plugin'] as const).find(
+				(item) => item === params.origin,
+			)
+			if (!origin) throw new Error('Choose the connector to turn on or off.')
+			await switchListedMcpServer({
+				// A folder nobody trusted reads none of its own files.
+				cwd: isTrusted(cwd) ? cwd : undefined,
+				name: text(params, 'name', 64),
+				origin,
+				on: params.enabled,
+				...(params.own === true ? { own: true } : {}),
+			})
+			return { saved: true }
 		},
 		/** Which browser the engine would drive here, for the Connected browsers table; launches nothing. */
 		'namzu/browser/status': async (params: Record<string, unknown> = {}) => {
@@ -2618,8 +3648,43 @@ export function createDesktopHostExtensions(
 		...scheduleView.methods,
 		/** Pause, resume, run now and delete for the Scheduled screen, through the terminal's own lifecycle functions. */
 		...scheduleActions.methods,
+		/** What a waiting scheduled run asks, and the person's answer to it. */
+		...scheduleAsk.methods,
+		...scheduleEdit.methods,
 		/** Marketplaces and plugins for the Customize page: read, show, install, update, remove. */
 		...pluginActions.methods,
+		/** The person's own commands and skills, as `/` lists them; reads files, runs nothing. */
+		'namzu/commands/list': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => key !== 'sessionId'))
+				throw new Error('Invalid commands request.')
+			const id = params.sessionId === undefined ? undefined : await ownedReadSession(params)
+			if (pal() || !runtime.listCommands) return { commands: [] }
+			return { commands: await runtime.listCommands(cwd, id) }
+		},
+		/** `/compact`: summarise the conversation now, holding it as a turn does. */
+		...(runHostPrompt && runtime.compactConversation
+			? {
+					'namzu/conversations/compact': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId' && key !== 'instructions'))
+							throw new Error('Invalid summary request.')
+						const instructions =
+							params.instructions === undefined ? undefined : text(params, 'instructions', 4_000)
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const id = await ownedSession(params)
+						let outcome: CompactOutcome = { outcome: 'nothing' }
+						const settled = await runHostPrompt(id, undefined, async (request) => {
+							const result = await runtime.compactConversation?.(request, instructions)
+							if (result) outcome = result.outcome
+							return {
+								stopReason: 'end_turn',
+								...(result?.history ? { history: result.history } : {}),
+							}
+						})
+						if (settled.stopReason === 'cancelled') throw new Error('The summary was stopped.')
+						return outcome
+					},
+				}
+			: {}),
 		/** The skills this folder's engine finds, names and tiers only; reads files, runs nothing. */
 		'namzu/skills/list': async (params: Record<string, unknown> = {}) => {
 			if (
@@ -2680,7 +3745,7 @@ export function createDesktopHostExtensions(
 				(params.name !== undefined &&
 					(typeof params.name !== 'string' || params.name.length === 0 || params.name.length > 64))
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			if (pal()) throw new Error('Pals do not read the host settings.')
 			return userServersAnswer(params.name as string | undefined)
 		},
@@ -2694,9 +3759,9 @@ export function createDesktopHostExtensions(
 					(key) => !['mode', 'name', 'command', 'args', 'url', 'headers', 'dryRun'].includes(key),
 				)
 			)
-				throw new Error('Saving a tool server names only the server and what it runs or reaches.')
+				throw new Error('Saving a connector names only the connector and what it runs or reaches.')
 			if (params.mode !== 'add' && params.mode !== 'edit')
-				throw new Error('Choose to add or to edit a tool server.')
+				throw new Error('Choose to add or to edit a connector.')
 			const args = params.args
 			if (
 				args !== undefined &&
@@ -2734,7 +3799,7 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'name')
 			)
-				throw new Error('Removing a tool server names only the server.')
+				throw new Error('Removing a connector names only the connector.')
 			removeUserMcpServer(text(params, 'name', 64))
 			return userServersAnswer()
 		},
@@ -2755,6 +3820,19 @@ export function createDesktopHostExtensions(
 			const { describeFolderHooks } = await import('../config/hooks-report.js')
 			return describeFolderHooks({ cwd, trusted: isTrusted(cwd) })
 		},
+		/**
+		 * The person's answer for entries of the folder's own files, as `namzu/hooks/list` showed
+		 * them: `run` approves, `off` turns off. Conversations started from now on follow it.
+		 */
+		'namzu/hooks/answer': async (params: Record<string, unknown> = {}) => {
+			const answer = params.answer
+			if (params.confirmed !== true || (answer !== 'run' && answer !== 'off'))
+				throw new Error('Invalid hooks answer.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			const { answerFolderEntries } = await import('../config/folder-entries.js')
+			answerFolderEntries({ cwd }, answer, shownEntries(params.entries))
+			return { answered: true }
+		},
 		/** Approves servers `.mcp.json` declared, as they were listed, the way `namzu mcp approve` does. */
 		'namzu/mcp/approve': async (params: Record<string, unknown>) => {
 			if (
@@ -2762,11 +3840,11 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'servers')
 			)
-				throw new Error('Approving tool servers names only the servers.')
+				throw new Error('Approving connectors names only the connectors.')
 			if (!isTrusted(cwd) || pal()) throw new Error('Trust this folder first.')
 			const shown = params.servers
 			if (!Array.isArray(shown) || shown.length === 0 || shown.length > 64)
-				throw new Error('Choose the tool servers to approve.')
+				throw new Error('Choose the connectors to approve.')
 			const checked = shown.map((item) => {
 				const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
 				return { name: text(row, 'name', 64), fingerprint: text(row, 'fingerprint', 128) }
@@ -2790,7 +3868,76 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid project pull request request.')
 			// gh runs git, and repository config can execute code in a folder nobody trusted.
 			if (!isTrusted(cwd)) return { pr: null }
-			return { pr: await projectPr(cwd) }
+			return projectBranchPr(cwd)
+		},
+		/** The local branches, for the branch menu under the message box. */
+		[BRANCHES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid branches request.')
+			if (!isTrusted(cwd)) return null
+			return projectBranches(cwd)
+		},
+		/** Switch to a branch, or create one and switch: only from the state the person was shown. */
+		[SWITCH_BRANCH_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const from = params?.from as Record<string, unknown> | undefined
+			const named = (value: unknown) => value === null || typeof value === 'string'
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => !['branch', 'create', 'from'].includes(key)) ||
+				typeof params.branch !== 'string' ||
+				params.branch.length === 0 ||
+				params.branch.length > 255 ||
+				typeof params.create !== 'boolean' ||
+				!from ||
+				!named(from.branch) ||
+				!named(from.commit) ||
+				(from.changes !== undefined && typeof from.changes !== 'string')
+			)
+				throw new Error('Invalid switch request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return switchProjectBranch(
+				cwd,
+				params as unknown as Parameters<typeof switchProjectBranch>[1],
+			)
+		},
+		/** The failing checks and unresolved review comments, read when the person asks. */
+		[PR_REVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid pull request review request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return projectPrReview(cwd)
+		},
+		/** What a review of the chosen target sends: the terminal's `/review`, asked from Desktop. */
+		'namzu/project/review': async (params: Record<string, unknown> = {}) => {
+			const target = params?.target as Record<string, unknown> | undefined
+			if (
+				!target ||
+				Object.keys(params).length > 1 ||
+				!(
+					target.kind === 'uncommitted' ||
+					(target.kind === 'branch' &&
+						typeof target.branch === 'string' &&
+						target.branch.length > 0 &&
+						target.branch.length <= 255) ||
+					(target.kind === 'commit' && typeof target.sha === 'string')
+				)
+			)
+				throw new Error('Invalid review request.')
+			if (!isTrusted(cwd)) return { reason: 'Trust this folder first.' }
+			const { reviewRequest } = await import('../tui/review-request.js')
+			return reviewRequest(cwd, target as unknown as ReviewTarget)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (
@@ -2816,30 +3963,70 @@ export function createDesktopHostExtensions(
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
 			return projectChanges.diff(cwd, params.path)
 		},
+		/** The staged and the unstaged changes apart, each file with what a write would check. */
+		[INDEX_CHANGES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged changes request.')
+			if (!isTrusted(cwd)) return null
+			return indexChanges(cwd, params.scope)
+		},
+		[INDEX_DIFF_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'scope' && key !== 'path') ||
+				(params.scope !== 'staged' && params.scope !== 'unstaged')
+			)
+				throw new Error('Invalid staged diff request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
+			return indexDiff(cwd, params.scope, params.path)
+		},
+		/** Stage, unstage, revert or take a revert back: one file or one block, as the person saw it. */
+		[CHANGE_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const action = params?.action
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some(
+					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo'].includes(key),
+				) ||
+				(action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo') ||
+				(params.hunk !== undefined && !Number.isSafeInteger(params.hunk))
+			)
+				throw new Error('Invalid change request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return changeProjectFile(cwd, params as unknown as Parameters<typeof changeProjectFile>[1])
+		},
 		'namzu/tasks/list': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				const store = new DiskTaskStore({
-					paths: state.paths,
-					session: { sessionId: id },
-					tenantId: state.tenantId,
-				})
-				let records: Awaited<ReturnType<DiskTaskStore['listStrict']>>
+				let records: Awaited<ReturnType<typeof readConversationTasks>>
 				try {
-					records = await store.listStrict({ sessionId: id })
+					records = await readConversationTasks({
+						root: state.root,
+						paths: state.paths,
+						tenantId: state.tenantId,
+						sessionId: id,
+					})
 				} catch {
 					throw new Error('Task list unavailable; its records could not be read completely.')
 				}
-				const tasks = records
-					.filter((task) => task.sessionId === id && task.tenantId === state.tenantId)
-					.map((task) => ({
-						taskId: task.id,
-						subject: task.subject,
-						status: task.status,
-						blockedBy: [...task.blockedBy],
-						...(task.owner === undefined ? {} : { owner: task.owner }),
-						...(task.activeForm ? { activeForm: task.activeForm } : {}),
-					}))
+				const tasks = records.map((task) => ({
+					taskId: task.id,
+					subject: task.subject,
+					status: task.status,
+					blockedBy: [...task.blockedBy],
+					...(task.owner === undefined ? {} : { owner: task.owner }),
+					...(task.activeForm ? { activeForm: task.activeForm } : {}),
+				}))
 				return { tasks }
 			})
 		},
@@ -2880,18 +4067,19 @@ export function createDesktopHostExtensions(
 					canChange: false,
 					notice: 'Host plugins are not inherited by Pals.',
 				}
-			return pluginActions.enrichList(
-				await pluginActions.withInstalled(await runtime.plugins(cwd, id)),
-			)
+			return shownPlugins(await runtime.plugins(cwd, id))
 		},
 		'namzu/plugins/set_enabled': async (params: Record<string, unknown>) => {
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
 			if (typeof params.enabled !== 'boolean') throw new Error('Invalid plugin choice.')
-			return runtime.setPluginEnabled(
-				await ownedSession(params),
-				text(params, 'name'),
-				params.enabled,
-				cwd,
+			return shownPlugins(
+				await runtime.setPluginEnabled(
+					await ownedSession(params),
+					text(params, 'name'),
+					params.enabled,
+					cwd,
+					params.save === true,
+				),
 			)
 		},
 		'namzu/providers/select': async (params: Record<string, unknown>) => {
@@ -2912,7 +4100,21 @@ export function createDesktopHostExtensions(
 		...(pal()
 			? {}
 			: {
-					...createProviderSignInMethods(undefined, undefined, clientOffers),
+					...createProviderSignInMethods(
+						undefined,
+						// An open conversation may hold the account just signed out of. The sign-ins
+						// changed, so it is built again at its next message.
+						Object.fromEntries(
+							Object.entries(providerSignOutDrivers).map(([provider, signOut]) => [
+								provider,
+								() => {
+									signOut()
+									void runtime.refreshProviders(true).catch(() => undefined)
+								},
+							]),
+						),
+						clientOffers,
+					),
 					...createCustomEndpointMethods(() => runtime.refreshProviders()),
 					...createDecisionMethods({ ...(notify ? { notify } : {}) }),
 				}),
@@ -2937,7 +4139,13 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/config/get': () => {
 			if (pal()) throw new Error('Pals do not read the host settings.')
-			return readSettings()
+			// Only a read carries the merged list: it loads the settings files again.
+			return { ...hostSettings(), deniedComputerApps: deniedComputerApps() }
+		},
+		// The merged list alone, for an app that shares or records the screen.
+		'namzu/computer/denied-apps': () => {
+			if (pal()) throw new Error('Pals do not read the host settings.')
+			return { file: userConfigPath(), deniedComputerApps: deniedComputerApps() }
 		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')
@@ -2947,12 +4155,15 @@ export function createDesktopHostExtensions(
 				throw new Error('dryRun is true or false.')
 			if (params.dryRun === true) {
 				checkSetting({ path: text(params, 'path'), value: params.value })
-				return readSettings()
+				return hostSettings()
 			}
 			writeSetting({ path: text(params, 'path'), value: params.value })
-			return readSettings()
+			return hostSettings()
 		},
-		'namzu/providers/refresh': () => runtime.refreshProviders(),
+		// An app that says nothing, as every app before this one, refreshes after a sign-in and for
+		// other reasons alike: what each open conversation would use now is compared instead.
+		'namzu/providers/refresh': (params: Record<string, unknown>) =>
+			runtime.refreshProviders(typeof params?.signedIn === 'boolean' ? params.signedIn : undefined),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>
 			runtime.removeProviderKey(text(params, 'provider')),
 		'namzu/providers/test': async (params: Record<string, unknown>) =>
@@ -2961,24 +4172,20 @@ export function createDesktopHostExtensions(
 		'namzu/session/context': async (params: Record<string, unknown>) => {
 			const request = readContextRequest(params)
 			const id = await ownedReadSession({ sessionId: request.sessionId })
-			const live = runtime.contextUsage ? await runtime.contextUsage(id, request.detail) : null
-			if (live || pal()) return live
-			// No engine holds this conversation (it was reopened, not resumed): the log's last
-			// count answers, read without starting one.
-			return withReadScope(async (state) => {
-				try {
-					const snapshot = await loadConversationSnapshot(state, asSessionId(id))
-					return await storedContextReport({
-						sessionId: id,
-						detail: request.detail,
-						records: snapshot.records,
-						messages: snapshot.messages,
-					})
-				} catch {
-					return null
-				}
-			})
+			return contextReport(id, request.detail)
 		},
+		/** Keeps the size the conversation's model is summarised at, and answers with the new report. */
+		...(runtime.setAutoCompact
+			? {
+					[SET_AUTO_COMPACT_REQUEST]: async (params: Record<string, unknown>) => {
+						const request = readSetAutoCompactRequest(params)
+						if (pal()) throw new Error('This conversation has no summary size to pick.')
+						const id = await ownedSession({ sessionId: request.sessionId })
+						await runtime.setAutoCompact?.(id, request.provider, request.model, request.value)
+						return contextReport(id, 'full')
+					},
+				}
+			: {}),
 		/**
 		 * The mode of the conversation's running turn, changed now: the next call it makes is
 		 * decided under the new mode. A mode the settings close is refused with its reason.
@@ -2994,6 +4201,22 @@ export function createDesktopHostExtensions(
 							await ownedSession(params),
 							mode,
 						)
+					},
+				}
+			: {}),
+		...(runtime.openThreads
+			? {
+					[THREADS_OPEN_METHOD]: async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'permissionMode'].includes(key)))
+							throw new Error('Opening threads accepts only sessionId and permissionMode.')
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const mode =
+							params.permissionMode === undefined ? undefined : text(params, 'permissionMode')
+						if (mode !== undefined && !isPermissionMode(mode))
+							throw new Error('Invalid permission mode.')
+						return {
+							opened: await runtime.openThreads?.(await ownedSession(params), cwd, mode),
+						}
 					},
 				}
 			: {}),
@@ -3031,6 +4254,25 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		/** What the desktop keeps as allowed for this conversation; the whole list, every time. */
+		...(runtime.holdAllows
+			? {
+					'namzu/session/conversation-allows': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'allows'].includes(key)))
+							throw new Error('Keeping allowances accepts only sessionId and allows.')
+						const allows = readHeldAllows(params.allows, builtinCommandArguments())
+						// Each request carries the whole list, so only the last one received may land:
+						// finding the session takes a while, and a slow older list would bring back
+						// what a newer one took away.
+						const order = Symbol()
+						latestAllows.set(params.sessionId, order)
+						const sessionId = await ownedSession(params)
+						if (latestAllows.get(params.sessionId) === order)
+							(runtime.holdAllows as NonNullable<CliAcpRuntime['holdAllows']>)(sessionId, allows)
+						return { held: allows.length }
+					},
+				}
+			: {}),
 		'namzu/agents/list': (params: Record<string, unknown>) =>
 			withAgents(params, 'list', async (id, history) => {
 				const saved = await history.list()
@@ -3053,6 +4295,8 @@ export function createDesktopHostExtensions(
 										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
 										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
+										// Failed rows that only paused: the agent kept what it did.
+										...(child.paused !== undefined ? { pausedCause: child.paused } : {}),
 										...(child.unopened ? { unopened: true } : {}),
 										...child.threadFields,
 									},
@@ -3088,9 +4332,14 @@ export function createDesktopHostExtensions(
 					savedThread && linkedId && isEntityId(linkedId, 'session')
 						? await history.transcript(asSessionId(linkedId)).catch(() => undefined)
 						: undefined
+				// What the thread did in a worktree of its own, shown beside its transcript.
+				const copies = (params.cursor as number | undefined)
+					? undefined
+					: await runtime.threadCopies?.(id, childText)
 				if (savedThread && !linkedTranscript) {
 					const saved = savedThread
 					return {
+						...(copies ? { copies } : {}),
 						messages: [
 							{
 								role: 'user' as const,
@@ -3134,15 +4383,20 @@ export function createDesktopHostExtensions(
 						return []
 					const phase = message.role === 'assistant' ? storedAssistantPhase(message) : undefined
 					const time = messageTime(message.id, message.role)
+					// The reply's public parts, sent only whole and within this view's budget.
+					const textParts = message.role === 'assistant' ? storedTextParts(message) : undefined
+					const whole =
+						textParts && textParts.reduce((sum, part) => sum + part.text.length, 0) <= 4_000
 					return [
 						{
 							role: message.role,
 							text:
 								typeof message.content === 'string'
-									? message.content.slice(0, 4_000)
+									? typedWords(message.content).slice(0, 4_000)
 									: '[Media message]',
 							messageId: message.id,
 							...(phase ? { phase } : {}),
+							...(whole ? { textParts } : {}),
 							...(time ? { time } : {}),
 						},
 					]
@@ -3156,9 +4410,6 @@ export function createDesktopHostExtensions(
 						text: left,
 						messageId: 'thread-result' as MessageId,
 					})
-				const start = (params.cursor as number | undefined) ?? 0
-				const rows = display.slice(start, start + 50)
-				const end = start + rows.length
 				const live = runtime.liveAgents?.(id)?.find((row) => row.sessionId === child)
 				// The task the child was given: its first message, which the list above leaves out.
 				const first = messages.find((message) => message.role === 'user' && !message.source)
@@ -3166,17 +4417,33 @@ export function createDesktopHostExtensions(
 					first && typeof first.content === 'string' ? first.content.slice(0, 16_000) : undefined
 				// A thread's first message holds Namzu's framing around what the project chat wrote: the
 				// marked task is sent on its own, from the whole message, so a long goal cannot cut it off.
-				const threadTask =
-					first && typeof first.content === 'string'
-						? threadTaskOf(first.content)?.slice(0, 16_000)
-						: undefined
+				const whole =
+					first && typeof first.content === 'string' ? threadTaskOf(first.content) : undefined
+				// A closed thread the person wrote to carries their words in its brief: they are sent
+				// apart and shown under the task. No row is added to the list, whose messages the
+				// saved work hangs on.
+				// A thread that could not go on in its earlier conversation says so where it is read.
+				if (whole?.includes(STARTED_AFRESH))
+					display.unshift({
+						role: 'assistant',
+						text: AFRESH_NOTICE,
+						messageId: 'thread-afresh' as MessageId,
+					})
+				const carried = whole === undefined ? undefined : carriedWords(whole)
+				const threadTask = (carried?.task ?? whole)?.slice(0, 16_000)
+				const threadWords = carried?.words.slice(0, 4_000)
+				const start = (params.cursor as number | undefined) ?? 0
+				const rows = display.slice(start, start + 50)
+				const end = start + rows.length
 				return {
 					messages: rows,
-					work: historyWork(records, rows),
+					work: historyWork(records, rows, { all: display, start }),
 					running: live !== undefined && live.completedAt === undefined,
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
 					...(start === 0 && threadTask ? { threadTask } : {}),
+					...(start === 0 && threadWords ? { threadWords } : {}),
+					...(copies ? { copies } : {}),
 					...(live
 						? {
 								status: live.status,
@@ -3275,5 +4542,8 @@ export function createDesktopHostExtensions(
 			runtime.readJob(await ownedReadSession(params), text(params, 'jobId')),
 		'namzu/jobs/stop': async (params: Record<string, unknown>) =>
 			runtime.stopJob(await ownedSession(params), text(params, 'jobId')),
+		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
+			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
+		}),
 	}
 }

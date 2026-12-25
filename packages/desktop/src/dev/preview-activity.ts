@@ -28,7 +28,14 @@ const explore = (label: string): ToolCallView => ({
 type Item =
 	| { say: string }
 	| { answer: string }
-	| { tool: string; name: string; view: ToolCallView; status?: 'failed' }
+	| {
+			tool: string
+			name: string
+			view: ToolCallView
+			status?: 'failed'
+			/** What a connected server's tool was asked. */
+			input?: Record<string, unknown>
+	  }
 interface SampleTurn {
 	id: string
 	prompt: string
@@ -37,6 +44,23 @@ interface SampleTurn {
 }
 
 const css = '.row {\n  padding: 4px;\n}\n'
+const answered = (output: string): ToolCallView => ({ kind: 'terminal', output })
+const releaseGuide = [
+	'## Releasing',
+	'',
+	'A release goes out in **three steps**. Each one is checked before the next begins.',
+	'',
+	'- Write what changed for the person who upgrades.',
+	'- Merge the version change and wait for the checks.',
+	'- Ask the registry which version it now serves.',
+	'',
+	'See [the checklist](https://example.com/releasing) before the first one.',
+	'',
+	...Array.from({ length: 12 }, (_, index) => [
+		`Note ${index + 1}: a release is not done until the registry says so.`,
+		'',
+	]).flat(),
+].join('\n')
 const sampleTurns: SampleTurn[] = [
 	{
 		// A finished turn: narration, two commands, a created file, the answer.
@@ -153,6 +177,50 @@ const sampleTurns: SampleTurn[] = [
 		],
 	},
 	{
+		// Connected servers: one argument and a long text, several arguments and a structured
+		// result, and one call that failed.
+		id: 'a7',
+		prompt: 'Look up how we release and what is still open for it.',
+		durationMs: 21000,
+		items: [
+			{ say: 'Reading the release guide, then the open issues for it.' },
+			{
+				tool: 'a7-g',
+				name: 'mcp__docs__read_guide',
+				view: answered(releaseGuide),
+				input: { pageId: 'releasing' },
+			},
+			{
+				tool: 'a7-s',
+				name: 'mcp__issue_tracker__search_issues',
+				view: answered(
+					JSON.stringify({
+						total: 2,
+						issues: [
+							{ id: 41, title: 'Publish check reads a stale version', open: true },
+							{ id: 57, title: 'Release notes miss the upgrade step', open: true },
+						],
+					}),
+				),
+				input: {
+					query: 'release',
+					maxResults: 20,
+					labels: ['docs', 'build'],
+					filter: { state: 'open', updatedSince: '2026-09-01' },
+					base_url: 'https://example.com/tracker',
+				},
+			},
+			{
+				tool: 'a7-f',
+				name: 'mcp__docs__read_page',
+				status: 'failed',
+				view: answered('Error: The page "roadmap" was not found.'),
+				input: { pageId: 'roadmap' },
+			},
+			{ answer: 'Releasing takes three steps, and two issues are still open.' },
+		],
+	},
+	{
 		// Work that ended with no reply text, so the turn's own clock stands in for the answer's.
 		id: 'a6',
 		prompt: 'Stop after listing the files.',
@@ -232,6 +300,7 @@ export function activityWork(): HistoryWorkSnapshot {
 					order: order++,
 					status: item.status ?? 'completed',
 					presentation: item.view,
+					...(item.input ? { input: item.input } : {}),
 				})
 			else
 				work.messages.push({

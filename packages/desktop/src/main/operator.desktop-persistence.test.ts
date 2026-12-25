@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
@@ -16,7 +18,7 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
-function operator(directory: string, log: string) {
+function operator(directory: string, log: string, emit: (event: DesktopEvent) => void = () => {}) {
 	const owner = new Operator(
 		{
 			program: process.execPath,
@@ -27,7 +29,7 @@ function operator(directory: string, log: string) {
 				FIXTURE_REQUEST_LOG: log,
 			},
 		},
-		() => {},
+		emit,
 		directory,
 	)
 	owners.push(owner)
@@ -205,6 +207,93 @@ it('does not reopen a conversation that had a reply and lost its journal as a fr
 	expect(calls.some((item) => item.method === 'session/new')).toBe(false)
 })
 
+it('waits out the read of a restored row before judging whether it may be removed', async () => {
+	// The engine finds no journal for the row.
+	vi.stubEnv('FIXTURE_ARCHIVE', 'missing')
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'reading-project'
+	const view = {
+		id: 'reading-ui-session',
+		projectId,
+		title: 'alpha chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'deleted-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	const session = (
+		owner as unknown as { conversations: Map<string, { reattaching?: Promise<void> }> }
+	).conversations.get(view.id)
+	if (!session) throw new Error('the saved row was not restored')
+	let fail: (error: Error) => void = () => {}
+	session.reattaching = new Promise<void>((_resolve, reject) => {
+		fail = reject
+	})
+	session.reattaching.catch(() => undefined)
+	let settled = false
+	const removal = owner.removeConversation(view.id).finally(() => {
+		settled = true
+	})
+	removal.catch(() => undefined)
+	await Promise.resolve()
+	expect(settled).toBe(false)
+	session.reattaching = undefined
+	fail(new Error('This conversation does not belong to this project.'))
+	await expect(removal).resolves.toMatchObject({ sessionId: view.id, removed: true })
+})
+
+it('reads no task list, and reports nothing, for a conversation that is being removed', async () => {
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const owner = operator(root, log)
+	const project = await owner.openProject(process.cwd())
+	const view = await owner.newConversation(project.id)
+	const removing = (owner as unknown as { archivingConversations: Set<string> })
+		.archivingConversations
+	removing.add(view.id)
+	await expect(owner.refreshTasks(view.id)).resolves.toBeUndefined()
+	removing.delete(view.id)
+	await owner.removeConversation(view.id)
+	await expect(owner.refreshTasks(view.id)).resolves.toBeUndefined()
+})
+
+it('answers the reads of a restored row whose journal is gone as expected, not as faults', async () => {
+	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
+	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'unread-project'
+	const view = {
+		id: 'unread-ui-session',
+		projectId,
+		title: 'alpha chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'deleted-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	await expect(owner.contextUsage(view.id)).rejects.toSatisfy(
+		(error: unknown) =>
+			error instanceof ExpectedHostAnswer &&
+			error.message.includes('does not belong to this project'),
+	)
+})
+
 it('restores two independent blank pane drafts and their attachment identities under the same stable project', async () => {
 	const root = await directory()
 	const log = join(root, 'requests.ndjson')
@@ -375,6 +464,8 @@ it.each(['Newer authored request', '', 'Reject turn with fixture'])(
 		expect(
 			events.filter((event) => event.kind === 'state' && event.restoredDraft !== undefined),
 		).toEqual([])
+		// The file is written off the main thread: what was queued is on disk before it is read.
+		owner.flushDrafts()
 		expect(new DesktopConversationStore(root).read()?.conversations[0]?.draft).toBe(nextDraft)
 	},
 )
@@ -474,4 +565,127 @@ it('seeds the context ring of a reopened conversation from the figure the log ho
 	// Display only: nothing started an engine session to read it.
 	const calls = await requests(log)
 	expect(calls.some((item) => item.method === 'session/prompt')).toBe(false)
+})
+
+it('shows a stored conversation when a reply starts while its history is being read', async () => {
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'busy-project'
+	const view = {
+		id: 'busy-ui-session',
+		projectId,
+		title: 'Older conversation',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'busy-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	let drawn!: () => void
+	const prompted = new Promise<void>((done) => {
+		drawn = done
+	})
+	const owner = operator(root, log, (event) => {
+		if (event.kind === 'prompt') drawn()
+	})
+	await owner.openProject(process.cwd())
+	const request = RuntimeClient.prototype.request
+	let release!: () => void
+	const held = new Promise<void>((done) => {
+		release = done
+	})
+	let entered!: () => void
+	const asked = new Promise<void>((done) => {
+		entered = done
+	})
+	let first = true
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/conversations/history' && first) {
+			first = false
+			entered()
+			await held
+		}
+		return request.call(this, method, params, timeout)
+	})
+	const opening = owner.openConversation(projectId, view.id)
+	await asked
+	await owner.send(view.id, 'Sent while it was being read')
+	// The reply reads the history for itself and then draws the message on it.
+	await prompted
+	release()
+	expect((await opening).messages).toContainEqual(
+		expect.objectContaining({ role: 'user', text: 'Sent while it was being read' }),
+	)
+})
+
+it('reads the window of every other ring again after a size is picked, in any project', async () => {
+	const events: DesktopEvent[] = []
+	const root = await directory()
+	const other = await directory()
+	const log = join(root, 'requests.ndjson')
+	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
+	vi.spyOn(RuntimeClient.prototype, 'supportsAutoCompactSize').mockReturnValue(true)
+	const send = RuntimeClient.prototype.request
+	const asked: unknown[] = []
+	let size = 1_000_000
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		method: string,
+		...rest: [Record<string, unknown>?, number?]
+	) {
+		if (method === SET_AUTO_COMPACT_REQUEST) {
+			size = 400_000
+			return Promise.resolve(null)
+		}
+		if (method !== CONTEXT_REQUEST) return send.call(this, method, ...rest)
+		asked.push(rest[0])
+		return Promise.resolve({
+			sessionId: 's',
+			detail: 'summary',
+			windowTokens: size,
+			totalTokens: 101_000,
+			percentage: 25,
+			categories: [],
+			autoCompact: { enabled: true, bufferTokens: 33_000 },
+		})
+	})
+	const owner = operator(root, log, (event) => events.push(event))
+	const first = await owner.openProject(process.cwd())
+	const picked = await owner.newConversation(first.id)
+	const second = await owner.openProject(other)
+	const watching = await owner.newConversation(second.id)
+	// The ring of the other project's conversation, as its engine last drew it.
+	const drawn = {
+		kind: 'usage',
+		sessionId: watching.id,
+		contextTokens: 101_000,
+		contextWindowTokens: 1_000_000,
+		contextMeasuredBy: 'provider',
+		cost: 0.5,
+	} as const
+	Reflect.get(owner, 'emit').call(owner, drawn)
+
+	await owner.setAutoCompact(picked.id, 'mock', 'a-model', 400_000)
+
+	await vi.waitFor(() =>
+		expect(events.at(-1)).toMatchObject({
+			kind: 'usage',
+			sessionId: watching.id,
+			contextTokens: 101_000,
+			contextWindowTokens: 400_000,
+			contextMeasuredBy: 'provider',
+			cost: 0.5,
+		}),
+	)
+	// The conversation picked in has its report as the answer; only the other is read.
+	expect(asked).toHaveLength(1)
 })

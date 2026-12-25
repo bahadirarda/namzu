@@ -41,6 +41,8 @@ export interface WorkspacesEntry {
 	confirmExit(): Promise<boolean>
 	/** The conversation is about to unmount: leaves the workspaces screen and has the history printed on the main screen. True when it did. */
 	release(stillWanted?: () => boolean): Promise<boolean>
+	/** Ctrl+Z while the screen is up: hands the terminal back and returns what takes it again. */
+	suspendScreen(): (() => void) | null
 	/** The conversation ended: hangs up the other sessions and gives the terminal back. */
 	shutdown(): Promise<void>
 }
@@ -50,6 +52,8 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 		host: WorkspacesHost
 		local: LocalSession
 	} | null> | null = null
+	/** The built host, for what cannot wait for a promise. */
+	let ready: WorkspacesHost | null = null
 
 	const build = async (): Promise<{
 		host: WorkspacesHost
@@ -152,6 +156,7 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 			},
 		})
 		host.start()
+		ready = host
 		return { host, local }
 	}
 
@@ -163,6 +168,9 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 			if (parts.host.visible) parts.host.focusSidebar()
 			else parts.host.openWorkspaces(focus)
 			return true
+		},
+		suspendScreen() {
+			return ready?.suspendScreen() ?? null
 		},
 		async confirmExit() {
 			// The workspaces screen was never opened, so there are no other sessions.

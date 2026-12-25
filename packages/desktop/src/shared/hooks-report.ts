@@ -27,6 +27,21 @@ export interface HookWhy {
 	text: string
 }
 
+/** The person's answer for an entry one of the folder's own files declares. */
+export interface EntryApproval {
+	state: 'approved' | 'waiting' | 'off'
+	key: string
+	fingerprint: string
+}
+
+/** A tool server one of the folder's settings files declares. */
+export interface SettingsServerRow {
+	name: string
+	runs: string
+	file: string
+	approval: EntryApproval
+}
+
 export interface HookRow {
 	id: string
 	event: string
@@ -43,6 +58,7 @@ export interface HookRow {
 	timeoutMs?: number
 	onFailure?: string
 	notes?: string[]
+	approval?: EntryApproval
 }
 
 export interface HookModuleRow {
@@ -87,6 +103,7 @@ export interface HooksReport {
 		limiting?: 'disabled' | 'managed-only'
 	}
 	hooks: HookRow[]
+	servers?: SettingsServerRow[]
 	modules: HookModuleRow[]
 	problems: HookProblem[]
 	counts: {
@@ -172,6 +189,27 @@ function readState(value: unknown): HookState {
 	return STATES.includes(value as HookState) ? (value as HookState) : 'not-loaded'
 }
 
+/** An answer is only offered for an entry whose key and fingerprint arrive whole. */
+function readApproval(value: unknown): EntryApproval | undefined {
+	const a = record(value)
+	if (!a) return undefined
+	const { state, key, fingerprint } = a
+	if (state !== 'approved' && state !== 'waiting' && state !== 'off') return undefined
+	if (typeof key !== 'string' || !/^(hook|server):.{1,200}$/s.test(key)) return undefined
+	if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) return undefined
+	return { state, key, fingerprint }
+}
+
+function readServer(value: unknown): SettingsServerRow | undefined {
+	const r = record(value)
+	if (!r) return undefined
+	const name = plainText(r.name, 200)
+	const file = plainText(r.file, 600)
+	const approval = readApproval(r.approval)
+	if (!name || !file || !approval) return undefined
+	return { name, file, runs: safeRuns(plainText(r.runs, 400) ?? ''), approval }
+}
+
 function readRow(value: unknown): HookRow | undefined {
 	const r = record(value)
 	if (!r) return undefined
@@ -185,6 +223,7 @@ function readRow(value: unknown): HookRow | undefined {
 	const condition = plainText(r.condition, 300)
 	const why = readWhy(r.why)
 	const onFailure = plainText(r.onFailure, 40)
+	const approval = readApproval(r.approval)
 	const notes = Array.isArray(r.notes)
 		? r.notes.flatMap((note) => {
 				const text = plainText(note, 400)
@@ -209,6 +248,7 @@ function readRow(value: unknown): HookRow | undefined {
 			: {}),
 		...(onFailure ? { onFailure } : {}),
 		...(notes.length > 0 ? { notes: notes.slice(0, 8) } : {}),
+		...(approval ? { approval } : {}),
 	}
 }
 
@@ -289,7 +329,9 @@ export function readHooksReport(value: unknown): HooksReport | undefined {
 		}
 		if (list.length > 2000) unreadable += list.length - 2000
 	}
+	const servers: SettingsServerRow[] = []
 	each(root.hooks, readRow, hooks)
+	each(root.servers, readServer, servers)
 	each(root.modules, readModule, modules)
 	each(root.problems, readProblem, problems)
 	const limiting =
@@ -310,6 +352,7 @@ export function readHooksReport(value: unknown): HooksReport | undefined {
 			...(limiting ? { limiting } : {}),
 		},
 		hooks,
+		...(servers.length > 0 ? { servers } : {}),
 		modules,
 		problems,
 		counts: {

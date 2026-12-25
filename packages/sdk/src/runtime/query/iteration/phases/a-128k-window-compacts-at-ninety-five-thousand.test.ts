@@ -60,6 +60,8 @@ function context(
 	promptTokens: number,
 	strategy: 'structured' | 'salience',
 	providerAutoCompactLimit?: number,
+	autoCompactWindowTokens?: number,
+	contextWindowTokens?: number,
 ) {
 	const config = CompactionConfigSchema.parse({
 		strategy,
@@ -70,6 +72,8 @@ function context(
 		minToolResultCharsToClear: 1_000,
 		softTargetHeadroom: 0.05,
 		llmVerification: false,
+		...(autoCompactWindowTokens !== undefined ? { autoCompactWindowTokens } : {}),
+		...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
 	})
 	const manager = new WorkingStateManager(config)
 	manager.setTask('keep going')
@@ -113,8 +117,15 @@ async function started(
 	promptTokens: number,
 	strategy: 'structured' | 'salience',
 	providerAutoCompactLimit?: number,
+	autoCompactWindowTokens?: number,
 ) {
-	const { ctx, events } = context(history, promptTokens, strategy, providerAutoCompactLimit)
+	const { ctx, events } = context(
+		history,
+		promptTokens,
+		strategy,
+		providerAutoCompactLimit,
+		autoCompactWindowTokens,
+	)
 	await runCompactionCheck(ctx)
 	return events.includes('pre_compact')
 }
@@ -159,6 +170,55 @@ describe('the compaction limit the provider reports', () => {
 	it('keeps the usual rule when the provider reports none', async () => {
 		expect(await started(quietHistory(), 94_900, 'structured', undefined)).toBe(false)
 		expect(await started(quietHistory(), 95_000, 'structured', undefined)).toBe(true)
+	})
+})
+
+describe('an auto-compact size beside the limit the provider reports', () => {
+	// A size of 100k on this window triggers at 67,000 (100k less 20k and 13k).
+	const at = (tokens: number, limit: number | undefined) =>
+		started(quietHistory(), tokens, 'structured', limit, 100_000)
+
+	it('starts at the provider limit when that is the smaller', async () => {
+		expect(await at(59_900, 60_000)).toBe(false)
+		expect(await at(60_000, 60_000)).toBe(true)
+	})
+
+	it('starts at the size when that is the smaller', async () => {
+		expect(await at(66_900, 120_000)).toBe(false)
+		expect(await at(67_000, 120_000)).toBe(true)
+	})
+
+	it('caps the size when the host also set the window itself', async () => {
+		const configured = async (tokens: number) => {
+			const { ctx, events } = context(quietHistory(), tokens, 'structured', 60_000, 100_000, WINDOW)
+			await runCompactionCheck(ctx)
+			return events.includes('pre_compact')
+		}
+		expect(await configured(59_900)).toBe(false)
+		expect(await configured(60_000)).toBe(true)
+	})
+
+	it('takes the size the host keeps for the model that serves the step', async () => {
+		const moved = async (tokens: number) => {
+			const { ctx, events } = context(quietHistory(), tokens, 'structured')
+			Object.assign(ctx, {
+				contextModel: 'another-model',
+				activeProviderContextWindow: WINDOW,
+				compactionConfigForModel: (model: string) =>
+					model === 'another-model'
+						? { ...ctx.compactionConfig, autoCompactWindowTokens: 100_000 }
+						: undefined,
+			})
+			await runCompactionCheck(ctx)
+			return events.includes('pre_compact')
+		}
+		expect(await moved(66_900)).toBe(false)
+		expect(await moved(67_000)).toBe(true)
+	})
+
+	it('leaves a size alone when the provider reports no limit', async () => {
+		expect(await at(66_900, undefined)).toBe(false)
+		expect(await at(67_000, undefined)).toBe(true)
 	})
 })
 

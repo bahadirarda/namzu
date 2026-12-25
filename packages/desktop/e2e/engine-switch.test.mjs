@@ -19,6 +19,7 @@ import { assembleManifest, manifestBytes } from "../scripts/kernel/manifest.mjs"
 import { packKernel } from "../scripts/kernel/pack.mjs";
 import { makeKeyPair, privateKeyFromText, signManifest } from "../scripts/kernel/signing.mjs";
 import { stageKernel } from "../scripts/kernel/stage.mjs";
+import { execFileSync } from "node:child_process";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
@@ -92,40 +93,58 @@ async function startFeed() {
 	return state;
 }
 
-/** Engine hosts running now, by the engine build they run on. */
-function hosts(world) {
+/** Node processes of this machine with their arguments. A Mac has no /proc: the same is read from ps. */
+function processes() {
+	if (process.platform === "darwin")
+		return execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" })
+			.split("\n")
+			.flatMap((line) => {
+				const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+				return match ? [{ pid: match[1], argv: match[2].split(" ").filter(Boolean) }] : [];
+			});
 	const found = [];
 	for (const pid of readdirSync("/proc").filter((n) => /^\d+$/u.test(n))) {
 		try {
-			const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
-			const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
-			if (!entry || !argv.includes("acp")) continue;
-			const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
-			let cwd = "";
-			try {
-				cwd = readlinkSync(`/proc/${pid}/cwd`);
-			} catch {}
-			if (managed && entry.startsWith(world.userData)) found.push({ pid, engine: managed[1], cwd });
-			else if (entry === join(release.A, "dist", "bin.js")) found.push({ pid, engine: release.v.A, cwd });
+			found.push({ pid, argv: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean) });
 		} catch {}
+	}
+	return found;
+}
+
+/** Engine hosts running now, by the engine build they run on. */
+function hosts(world) {
+	const found = [];
+	for (const { pid, argv } of processes()) {
+		const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
+		if (!entry || !argv.includes("acp")) continue;
+		const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
+		let cwd = "";
+		try {
+			cwd = readlinkSync(`/proc/${pid}/cwd`);
+		} catch {}
+		if (managed && entry.startsWith(world.userData)) found.push({ pid, engine: managed[1], cwd });
+		else if (entry === join(release.A, "dist", "bin.js")) found.push({ pid, engine: release.v.A, cwd });
 	}
 	return found;
 }
 const on = (world, version) => hosts(world).filter((h) => h.engine === version);
 
-async function openAbout(w) {
+async function openSection(w, name, heading) {
 	const sections = w.page.getByRole("navigation", { name: "Settings sections" });
 	await expect(async () => {
 		if ((await sections.count()) === 0) await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 		await expect(sections).toBeVisible({ timeout: 5000 });
 	}).toPass({ timeout: T });
 	await expect(async () => {
-		await sections.getByRole("button", { name: "About", exact: true }).click();
-		await expect(w.page.getByRole("heading", { level: 1, name: "About", exact: true })).toBeVisible({ timeout: 5000 });
+		await sections.getByRole("button", { name, exact: true }).click();
+		await expect(w.page.getByRole("heading", { name: heading, exact: true }).first()).toBeVisible({ timeout: 5000 });
 	}).toPass({ timeout: T });
 }
+const openAbout = (w) => openSection(w, "About", "About");
+/** The line about a newer engine waiting is with the engine's own settings. */
+const openEngineSettings = (w) => openSection(w, "Desktop app", "Namzu engine");
 
-test("a newer engine installed during a reply is switched to once the reply ends, and About says which runs", { timeout: 900000 }, async () => {
+test("a newer engine installed during a reply is switched to once the reply ends; the engine settings say which is installed and About which runs", { timeout: 900000 }, async () => {
 	const feed = await startFeed();
 	const root = mkdtempSync(join(tmpdir(), "namzu-e2e-switch-"));
 	const flag = join(root, "feed-open");
@@ -152,7 +171,7 @@ test("a newer engine installed during a reply is switched to once the reply ends
 		await openProject(w);
 		// A reply that waits on the person: the project is busy until it is answered.
 		await send(w, "please write the file");
-		const accept = w.page.getByRole("button", { name: "Accept", exact: true });
+		const accept = w.page.getByRole("button", { name: "Allow once", exact: true });
 		await expect(accept).toBeVisible({ timeout: T });
 		assert.ok(on(w, release.v.A).length > 0, "the project runs on the engine inside the installer");
 
@@ -162,15 +181,18 @@ test("a newer engine installed during a reply is switched to once the reply ends
 			.poll(() => (existsSync(join(w.userData, "kernel", "state.json")) ? JSON.parse(readFileSync(join(w.userData, "kernel", "state.json"), "utf8")).pending : undefined), { timeout: 240000 })
 			.toBe(release.v.B);
 
-		// About: the running engine is the old one, the installed one is named, and "Use it now" is offered.
+		// About: the running engine is the old one, and About carries no line or button about the newer one.
 		await openAbout(w);
 		const about = w.page.locator("#settings-content");
-		await expect(about.getByText(`Version ${release.v.B} is installed. It starts when nothing is running.`)).toBeVisible({ timeout: T });
 		await expect(about.getByText(release.v.A, { exact: true }).first()).toBeVisible();
-		// Asked while a reply is open: the app asks first, and waiting changes nothing.
+		await expect(about.getByRole("button", { name: "Use it now" })).toHaveCount(0);
+		await expect(about.getByText(/is installed\./)).toHaveCount(0);
+		// The engine settings name the installed one and offer "Use it now".
+		await openEngineSettings(w);
+		await expect(about.getByText(`Version ${release.v.B} is installed. It starts when nothing is running.`)).toBeVisible({ timeout: T });
+		// Pressed while a reply is open: nothing is asked and nothing is stopped; the line says what is waited for.
 		await about.getByRole("button", { name: "Use it now" }).click();
-		await expect(w.page.getByText("Restart the engine now?")).toBeVisible({ timeout: T });
-		await w.page.getByRole("button", { name: "Wait", exact: true }).click();
+		await expect(about.getByText(`Version ${release.v.B} is installed. It starts by itself when a reply or a question finishes.`)).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("Restart the engine now?")).toHaveCount(0);
 		// Several looks pass and nothing is cut off.
 		await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -194,9 +216,11 @@ test("a newer engine installed during a reply is switched to once the reply ends
 		const after = on(w, release.v.B).map((h) => h.pid).sort();
 		await new Promise((resolve) => setTimeout(resolve, 3000));
 		assert.deepEqual(on(w, release.v.B).map((h) => h.pid).sort(), after);
+		await openEngineSettings(w);
+		await expect(about.getByRole("button", { name: "Use it now" })).toHaveCount(0);
+		await expect(about.getByText(/is installed\./)).toHaveCount(0);
 		await openAbout(w);
 		await expect(about.getByText(release.v.B, { exact: true }).first()).toBeVisible({ timeout: T });
-		await expect(about.getByRole("button", { name: "Use it now" })).toHaveCount(0);
 		failed = false;
 	} finally {
 		await feed.close().catch(() => undefined);

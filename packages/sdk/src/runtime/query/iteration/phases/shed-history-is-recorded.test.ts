@@ -4,6 +4,7 @@ import { WorkingStateManager } from '../../../../compaction/manager.js'
 import type { ContextReducer } from '../../../../compaction/reducer.js'
 import { CompactionConfigSchema } from '../../../../config/runtime.js'
 import type { CompactionConfig } from '../../../../config/runtime.js'
+import { historyContentShed } from '../../../../turn/history-shed.js'
 import type { Message } from '../../../../types/message/index.js'
 import { isEphemeralEvent } from '../../../../types/session/events.js'
 import type { SessionEvent } from '../../../../types/session/index.js'
@@ -155,8 +156,12 @@ describe('a compaction records what it removes', () => {
 
 		const shed = shedOf(h)
 		expect(shed).toHaveLength(1)
-		const after = new Set(h.messages)
-		expect(shed[0]?.messages).toEqual(before.filter((m) => !after.has(m)))
+		expect(shed[0]?.messages).toEqual(before.slice(0, 10))
+		// A reducer leaves nothing in place of what it dropped, so the first message
+		// it kept is marked. It is a marked copy, not a removed message.
+		const [first, ...rest] = before.slice(10)
+		expect(h.messages).toEqual([{ ...first, contentShed: true }, ...rest])
+		expect(historyContentShed(h.messages)).toBe(true)
 	})
 
 	it('records nothing when the flag is off, and changes nothing else', async () => {

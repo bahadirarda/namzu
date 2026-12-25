@@ -10,8 +10,10 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DRAFT_CHECKS } from '@namzu/computer-use'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { DRAFT_CHECK_WORDS } from '../shared/screen-command-types.js'
 import {
 	DesktopDiagnostics,
 	desktopFailure,
@@ -40,6 +42,307 @@ function records(sink: DesktopDiagnostics) {
 }
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+it('records screen rejection codes without accepting free-form voice data', () => {
+	const { sink } = create()
+	const codes = [
+		'screenSequence',
+		'screenFrameMissing',
+		'screenFrameMismatch',
+		'screenFrameStale',
+		'screenFrameRetired',
+		'screenFrameNoTurn',
+		'screenFrameNoSize',
+		'screenFrameAfterGap',
+		'screenFrameLiveMismatch',
+		'screenFrameTurn',
+		'intentDraft',
+		'intentTask',
+		'intentPoint',
+		'intentMark',
+		'intentRoute',
+		'screenEndError',
+		'screenEndClosed',
+		'screenEndService',
+		'screenEventLifecycle',
+		'closeReason.clientClosed',
+		'closeReason.expired',
+		'closeReason.protocolError',
+		'closeReason.serverClosed',
+		'closeReason.missing',
+		'closeReason.other',
+		'errorHasClientEventId',
+		'errorFor.resultFailed',
+		'errorFor.typedAsk',
+		'errorFor.none',
+		'errorPending',
+		'errorAccepted',
+		'errorAge.lt100ms',
+		'errorAge.lt1s',
+		'errorAge.ge1s',
+		'voiceHealth.endHostFailure.service',
+		'voiceHealth.endHostFailure.protocol',
+		'voiceIntentTurn',
+		'voiceTextRefused',
+		'voiceTextInvalid',
+		'skipHeld',
+		'skipFlushed',
+		'skipDropped',
+		'voiceHealth.resultSent.failed',
+		'voiceHealth.resultSent.skipped',
+		'voiceHealth.resultSent.interrupted',
+		'voiceHealth.resultHasOutput',
+		'voiceQuestionTooLarge',
+		'screenNoTurn',
+		'screenIntent',
+		'screenPointerClick',
+		'screenPointerName',
+		'screenLabelOverlap',
+		'screenBeginOverlap',
+		'screenMissingBegin',
+		'screenDroppedPointer',
+		'screenDroppedLabel',
+		'screenDroppedReady',
+		'screenDroppedUnknownReady',
+		'screenDroppedInspect',
+		'screenDroppedInterrupted',
+	]
+	for (const operation of [...codes, 'private utterance'])
+		sink.record('screen_voice_rejected', { operation })
+	const entries = records(sink)
+	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...codes,
+		'unknown',
+	])
+	expect(JSON.stringify(entries)).not.toContain('private utterance')
+})
+
+it('records which way a draft went, always, by fixed words only', () => {
+	const { sink } = create()
+	const words = [
+		'voiceDraftFocusCheck',
+		'voiceDraftPressUncertain',
+		'voiceDraftFallbackClick',
+		'voiceDraftClickSent',
+		'voiceDraftClickUncertain',
+		'voiceDraftClickUnbound',
+		'voiceDraftClickRefused.unsent',
+		'voiceDraftClickRefused.visual_input',
+		'voiceDraftClickRefused.other',
+		'voiceDraftTextRefused.visual_owner',
+		'voiceDraftTextRefused.read',
+		'voiceDraftAnswered.failed',
+		'voiceDraftAnswered.succeeded',
+		'voiceDraftUnanswered',
+		'voiceDraftCheck.owner_name',
+		'voiceDraftCheck.focus_timeout',
+		'voiceDraftCheck.after_press',
+		'voiceDraftCheck.other',
+	]
+	const strays = [
+		'voiceDraftClickRefused.Private',
+		'voiceDraftCheck.private_words',
+		'voiceDraftAnswered.skipped',
+		'voiceDraftFocus',
+	]
+	for (const operation of [...words, ...strays]) sink.record('screen_voice_rejected', { operation })
+	expect(records(sink).map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...words,
+		...strays.map(() => 'unknown'),
+	])
+	expect(JSON.stringify(records(sink))).not.toContain('Private')
+	expect(JSON.stringify(records(sink))).not.toContain('private_words')
+})
+
+it('knows every check word the computer-use helper can name for a draft', () => {
+	expect(DRAFT_CHECK_WORDS.filter((word) => word !== 'other')).toEqual([...DRAFT_CHECKS])
+})
+
+it('records an unhandled event type as a code word, and memory marks with counts only', () => {
+	const { sink } = create()
+	sink.record('screen_voice_rejected', {
+		operation: 'eventType.memory.attachment.request',
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'eventType.Private Words',
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'screenTasksCarried',
+		count: 2,
+	})
+	sink.record('screen_voice_rejected', {
+		operation: 'screenSnapshotBytes',
+		bytes: 812,
+	})
+	const entries = records(sink).map(({ attributes }) => [
+		attributes['namzu.desktop.operation'],
+		attributes['namzu.desktop.server.event'] ??
+			attributes['namzu.desktop.count'] ??
+			attributes['namzu.desktop.bytes'],
+	])
+	expect(entries).toEqual([
+		['eventType', 'memory.attachment.request'],
+		['eventType', 'other'],
+		['screenTasksCarried', 2],
+		['screenSnapshotBytes', 812],
+	])
+})
+
+it("records a voice service's error code and type only as plain code words", () => {
+	const { sink } = create()
+	for (const operation of [
+		'errorCode.rate_limit_exceeded',
+		'errorType.service_unavailable_error',
+		'errorCode.Private Words',
+		'errorType.',
+		`errorCode.${'a'.repeat(65)}`,
+		'errorCode.history.v2',
+	])
+		sink.record('screen_voice_rejected', { operation })
+	const entries = records(sink).map(({ attributes }) => [
+		attributes['namzu.desktop.operation'],
+		attributes['namzu.desktop.server.code'] ?? attributes['namzu.desktop.server.type'],
+	])
+	expect(entries).toEqual([
+		['errorCode', 'rate_limit_exceeded'],
+		['errorType', 'service_unavailable_error'],
+		['errorCode', 'other'],
+		['errorType', 'other'],
+		['errorCode', 'other'],
+		['errorCode', 'history.v2'],
+	])
+	expect(JSON.stringify(records(sink))).not.toContain('Private')
+})
+
+it('records voice checks as informational events with only allowlisted operation names', () => {
+	const { sink } = create()
+	const phases = [
+		'voiceHealth.firstPicture',
+		'voiceHealth.endMicToggle',
+		'voiceHealth.endHostStop',
+		'voiceHealth.endHostFailure',
+		'voiceHealth.pictureFlow',
+		'voiceHealth.videoSourceIdle',
+		'voiceHealth.videoEncodeIdle',
+		'voiceHealth.videoSendIdle',
+		'voiceHealth.videoStatsUnknown',
+		'voiceHealth.inputBeforeReady',
+		'voiceHealth.commandDuringGap',
+		'voiceHealth.commandAfterGap',
+		'voiceHealth.meterStale',
+		'voiceHealth.speechActive',
+		'voiceHealth.quietPending',
+		'voiceHealth.speechExpired',
+		'voiceHealth.speechBrief',
+		'voiceHealth.quietReady',
+		'voiceHealth.noiseAdapted',
+		'voiceHealth.noiseSuppressionOn',
+		'voiceHealth.noiseSuppressionOff',
+		'voiceHealth.noiseSuppressionUnknown',
+		'voiceHealth.liveInput',
+		'voiceHealth.foregroundDrop',
+		'voiceHealth.commandBeginSpeaking',
+		'voiceHealth.commandReadySettled',
+		'voiceHealth.commandBothMissing',
+		'voiceSessionClosed',
+		'voiceLaunchAfterDrop',
+		'voiceSelectionAfterDrop',
+		'voiceBlockedTask',
+		'voiceBlockedSelection',
+		'voiceBlockedDraft',
+		'voiceBlockedClear',
+		'voiceTurnSpeaking',
+		'voiceDraftChecking',
+		'voiceDraftPressed',
+		'voiceDraftAlreadyFocused',
+		'voiceDraftReview',
+		'voiceDraftVerified',
+		'voiceDraftUnverified',
+		'voiceDraftOwner',
+		'voiceDraftPrompt',
+		'voiceDraftRow',
+		'voiceDraftTarget',
+		'voiceDraftPermissions',
+		'voiceDraftHelper',
+		'voiceDraftBoundary',
+		'voiceDraftStale',
+		'voiceDraftInvalid',
+		'voiceDraftUnavailable',
+		'voiceFrameWhileSpeaking',
+		'voiceBoundaryPending',
+		'voiceBoundaryExpired',
+		'voiceBoundaryQuiet',
+		'voiceBoundaryDrop',
+		'voiceTurnChanged',
+		'voiceTurnConsumed',
+		'voiceTurnUnbound',
+		'voiceTurnEarly',
+		'voiceIntentBatch',
+		'voiceIntentReply',
+		'voiceIntentCommand',
+		'voiceIntentPoint',
+		'voiceIntentPointTurn',
+		'voiceIntentLabel',
+		'voiceIntentFrame',
+		'voiceIntentShape',
+		'voiceHealth.input',
+		'voiceHealth.waiting',
+		'voiceAnswer',
+		'voiceTask',
+		'voiceTaskQueued',
+		'voiceNavigationStarted',
+		'voiceNavigationComplete',
+		'voiceNavigationStopped',
+		'voiceEffectVerified',
+		'voiceEffectUnverified',
+		'voiceClickSent',
+		'voiceClickRefused',
+		'voiceAppActivated',
+		'voiceActionFailed',
+		'voiceActionCancelled',
+		'voiceDispatchError',
+		'voicePointerAim',
+		'voiceReceiptMissing',
+		'voiceReceiptNoResult',
+		'voiceReceiptEmpty',
+		'voiceReceiptUnbound',
+		'voiceReceiptTextOnly',
+		'voiceReceiptInterrupted',
+		'voiceAppUnverified',
+		'voiceWindowUnverified',
+		'voiceWindowNoMatch',
+		'voiceWindowNoControl',
+		'voiceWindowPointUnverified',
+		'voiceWindowOwnerUnverified',
+		'voiceWindowVisualRefused',
+		'voiceWindowVisualFrame',
+		'voiceWindowVisualOwner',
+		'voiceWindowVisualInput',
+		'voiceWindowVisualSurface',
+		'voiceWindowVisualLabel',
+		'voiceWindowVisualPatch',
+		'voiceWindowVisualEvent',
+		'voiceWindowVisualChanged',
+		'voiceWindowVisualUnknown',
+		'voiceWindowClickUnverified',
+		'voiceWindowActionStopped',
+		'voicePointerPreviewAttempt',
+		'voicePointerPreviewFailed',
+		'voicePointerPreview',
+		'voicePointerControlReported',
+		'voiceClickVerified',
+		'voiceClickSkipped',
+	]
+	for (const operation of [...phases, 'private utterance'])
+		sink.record('screen_voice_check', { operation })
+	const entries = records(sink)
+	expect(entries.map((entry) => entry.severityText)).toEqual(Array(phases.length + 1).fill('info'))
+	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...phases,
+		'unknown',
+	])
+	expect(JSON.stringify(entries)).not.toContain('private utterance')
 })
 
 it('records a caught IPC rejection with its method and correlation without retaining error content', async () => {
@@ -86,7 +389,9 @@ it('records only typed superseded settings reads as informational without hiding
 			request,
 		)
 	await expect(observe(superseded, 117)).rejects.toBe(superseded)
-	const lookalike = Object.assign(new Error(superseded.message), { name: superseded.name })
+	const lookalike = Object.assign(new Error(superseded.message), {
+		name: superseded.name,
+	})
 	await expect(observe(lookalike, 118)).rejects.toBe(lookalike)
 	expect(records(sink)).toMatchObject([
 		{
@@ -113,7 +418,9 @@ it('records only typed superseded settings reads as informational without hiding
 it('records an expected host answer as informational and a lookalike as a failure', async () => {
 	const { sink } = create()
 	const expected = new ExpectedHostAnswer('Open this conversation first.')
-	const lookalike = Object.assign(new Error(expected.message), { name: expected.name })
+	const lookalike = Object.assign(new Error(expected.message), {
+		name: expected.name,
+	})
 	await expect(
 		observeDesktopIpc(sink, 'refreshTasks', async () => Promise.reject(expected), 7),
 	).rejects.toBe(expected)
@@ -153,9 +460,13 @@ it('recognizes actionable catalogue, machine and OS failures without persisting 
 		'namzu.desktop.request': 3,
 	})
 	expect(readFileSync(sink.path, 'utf8')).not.toContain('PRIVATE')
-	expect(desktopFailure({ message: 'SECRET', code: 'SECRET_CODE', stack: 'SECRET_STACK' })).toEqual(
-		{ reason: 'unclassified', type: 'Unknown' },
-	)
+	expect(
+		desktopFailure({
+			message: 'SECRET',
+			code: 'SECRET_CODE',
+			stack: 'SECRET_STACK',
+		}),
+	).toEqual({ reason: 'unclassified', type: 'Unknown' })
 })
 
 it('keeps genuine structured and pretty INFO stderr informational without failure attributes', () => {
@@ -181,8 +492,12 @@ it('keeps genuine structured and pretty INFO stderr informational without failur
 		expect(record.attributes).not.toHaveProperty('namzu.desktop.failure.reason')
 	}
 	expect(readFileSync(sink.path, 'utf8')).not.toContain('PRIVATE_STDERR_ATTRIBUTE')
-	expect(desktopFailure('JSON catalogue ready')).toMatchObject({ reason: 'unclassified' })
-	expect(desktopFailure('ACP protocol server started')).toMatchObject({ reason: 'unclassified' })
+	expect(desktopFailure('JSON catalogue ready')).toMatchObject({
+		reason: 'unclassified',
+	})
+	expect(desktopFailure('ACP protocol server started')).toMatchObject({
+		reason: 'unclassified',
+	})
 	expect(desktopFailure('Invalid Namzu protocol response.')).toMatchObject({
 		reason: 'protocol-invalid',
 	})
@@ -253,7 +568,11 @@ it('preserves real structured stderr severity and treats unrecognized output as 
 
 it('captures a caught renderer console error without persisting its content or ordinary console output', () => {
 	const { sink } = create()
-	observeRendererConsole(sink, { level: 'info', message: 'PRIVATE_RENDERER_INFO', lineNumber: 1 })
+	observeRendererConsole(sink, {
+		level: 'info',
+		message: 'PRIVATE_RENDERER_INFO',
+		lineNumber: 1,
+	})
 	observeRendererConsole(sink, {
 		level: 'error',
 		message: 'The provider catalogue could not be loaded: PRIVATE_RENDERER_CONTENT',
@@ -382,7 +701,9 @@ it('does not classify a deliberate typed transport cancellation as IPC failure',
 	).rejects.toBe(expected)
 	expect(sink.record).not.toHaveBeenCalled()
 	// Neither a copied name nor a matching message from a wire error grants this exemption.
-	const unexpected = Object.assign(new Error(expected.message), { name: expected.name })
+	const unexpected = Object.assign(new Error(expected.message), {
+		name: expected.name,
+	})
 	await expect(
 		observeDesktopIpc(
 			sink,
@@ -405,7 +726,13 @@ it('records engine start timings as numbers only, with the engine and step, and 
 	sink.record('engine_timing', {
 		engineId: 'codex-cli',
 		step: 'models',
-		timings: { spawnMs: 41, initializeMs: 93, modelListMs: 12, totalMs: 160, reused: false },
+		timings: {
+			spawnMs: 41,
+			initializeMs: 93,
+			modelListMs: 12,
+			totalMs: 160,
+			reused: false,
+		},
 	})
 	sink.record('engine_timing', {
 		engineId: 'claude-code',
@@ -468,6 +795,29 @@ it('records how the engine was chosen with its time and check mode, and a provid
 	})
 	expect(second.attributes).not.toHaveProperty('namzu.desktop.provider')
 	expect(JSON.stringify(second)).not.toContain('secret')
+})
+
+it('keeps the code words of a stop nobody asked for, never a message', () => {
+	const { sink } = create()
+	sink.record('cli_turn_failed', {
+		reason: 'unasked-stop',
+		stopKind: 'cancelled',
+		stopCode: 'turn_deadline',
+	})
+	sink.record('cli_turn_failed', {
+		reason: 'unasked-stop',
+		stopKind: 'Cancelled by the private screen',
+		stopCode: 'x'.repeat(41),
+	})
+	const [first, second] = records(sink)
+	expect(first.attributes).toMatchObject({
+		'namzu.desktop.failure.reason': 'unasked-stop',
+		'namzu.desktop.stop.kind': 'cancelled',
+		'namzu.desktop.stop.code': 'turn_deadline',
+	})
+	expect(second.attributes).not.toHaveProperty('namzu.desktop.stop.kind')
+	expect(second.attributes).not.toHaveProperty('namzu.desktop.stop.code')
+	expect(JSON.stringify(second)).not.toContain('private')
 })
 
 it('names the wslc engine and classifies its setup failures without keeping their text', () => {
@@ -560,19 +910,50 @@ it('still classifies the closed error that carries an exit code as a dropped con
 	expect(desktopFailure(error, 'initialize').reason).toBe('cli-disconnected')
 })
 
+it('names a refused live selection by a fixed reason and keeps no message text', () => {
+	const { sink } = create()
+	const operation = 'namzu/computer/live-select'
+	for (const message of [
+		'The live click label requires review.',
+		'Invalid live screen selection.',
+		'Invalid or expired live screen selection.',
+		'Invalid live screen selection. SECRET',
+	])
+		sink.record('cli_request_failed', {
+			operation,
+			rpcCode: -32603,
+			error: new Error(message),
+		})
+	const lines = records(sink)
+	expect(lines.map((line) => line.attributes['namzu.desktop.failure.reason'])).toEqual([
+		'live-selection-label-review',
+		'live-selection-invalid',
+		'live-selection-invalid-or-expired',
+		'unclassified',
+	])
+	for (const line of lines) expect(line.attributes['namzu.desktop.operation']).toBe(operation)
+	expect(JSON.stringify(lines)).not.toMatch(/SECRET|requires review|screen selection\./)
+	expect(desktopFailure('Invalid live screen selection.', 'send').reason).not.toMatch(
+		/^live-selection/,
+	)
+})
+
 it('records a stalled main process, whichever way it stalled', async () => {
 	let clock = 0
 	const record = vi.fn()
 	vi.useFakeTimers()
-	const stop = watchEventLoop({ record }, { intervalMs: 100, now: () => clock })
+	let spent = 0
+	const stop = watchEventLoop({ record }, { intervalMs: 100, now: () => clock, cpu: () => spent })
 	clock = 100
 	vi.advanceTimersByTime(100)
 	expect(record).not.toHaveBeenCalled()
 	clock = 1_300
+	spent = 700
 	vi.advanceTimersByTime(100)
 	expect(record).toHaveBeenCalledWith('ui_stalled', {
 		operation: 'eventLoop',
 		durationMs: 1_100,
+		cpuMs: 700,
 		severity: 'warn',
 	})
 	stop()
@@ -592,6 +973,29 @@ it('records a stalled main process, whichever way it stalled', async () => {
 		'ui_stalled',
 		expect.objectContaining({ operation: 'addAttachments', request: 7 }),
 	)
+})
+
+it('says a computer that slept was asleep, and does not warn about it', () => {
+	let clock = 0
+	let awake = 0
+	const record = vi.fn()
+	vi.useFakeTimers()
+	const stop = watchEventLoop(
+		{ record },
+		{ intervalMs: 100, now: () => clock, awake: () => awake, cpu: () => 0 },
+	)
+	clock = 60_100
+	awake = 100
+	vi.advanceTimersByTime(100)
+	stop()
+	vi.useRealTimers()
+	expect(record).toHaveBeenCalledWith('ui_stalled', {
+		operation: 'eventLoop',
+		durationMs: 60_000,
+		cpuMs: 0,
+		asleepMs: 60_000,
+		severity: 'info',
+	})
 })
 
 it('errorWhere names frames by function and file line, never by folder or message', () => {

@@ -50,6 +50,6 @@ export function createStartupInput<T>(): StartupInput<T> {
 
 /** Where a held message goes when the start stops probing. */
 export function startupHandOff(phase: string): 'wait' | 'send' | 'return' {
-	if (phase === 'probing' || phase === 'trust') return 'wait'
+	if (phase === 'probing' || phase === 'trust' || phase === 'review') return 'wait'
 	return phase === 'ready' ? 'send' : 'return'
 }

@@ -15,12 +15,18 @@ import { Button } from './ui/button.js'
  */
 export function GrantFolderDialog({
 	projectName,
+	noProject,
 	path,
+	also,
 	onConfirm,
 	onCancel,
 }: {
 	projectName: string
+	/** Access for conversations without a project; a project may carry any name. */
+	noProject?: boolean | undefined
 	path: string
+	/** What confirming does besides giving the folder, when it was asked for by a waiting request. */
+	also?: string | undefined
 	onConfirm: () => Promise<void>
 	onCancel: () => void
 }) {
@@ -71,8 +77,15 @@ export function GrantFolderDialog({
 						</Dialog.Description>
 						<ul className="grant-folder-terms" data-grant-folder-terms>
 							<li>
-								Conversations in <strong>{projectName}</strong> can read and edit files here and run
-								commands, including in folders inside it.
+								Conversations{' '}
+								{noProject ? (
+									'without a project'
+								) : (
+									<>
+										in <strong>{projectName}</strong>
+									</>
+								)}{' '}
+								can read and edit files here and run commands, including in folders inside it.
 							</li>
 							<li>
 								Your permission mode still decides each edit and command. In the default mode,
@@ -86,6 +99,7 @@ export function GrantFolderDialog({
 								You can remove it any time in Project settings, Environment. Work started in it then
 								stops.
 							</li>
+							{also && <li>{also}</li>}
 						</ul>
 						{error && (
 							<p role="alert" className="grant-folder-error">
@@ -118,9 +132,8 @@ export function GrantFolderDialog({
 }
 
 /**
- * "Give access to a folder" for one project, from wherever it is offered (the folder chip, the No
- * folder card, the Environment page): `start` opens the folder dialog, then the consent for what
- * was picked; `dialog` is drawn once, by the caller.
+ * "Give access to a folder" for one project, from the Environment page: `start` opens the folder
+ * dialog, then the consent for what was picked; `dialog` is drawn once, by the caller.
  */
 export function useGiveFolderAccess({
 	projectId,

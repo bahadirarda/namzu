@@ -19,9 +19,13 @@ export function openFolderLabel(platform: string): string {
 	return 'Open in File Manager'
 }
 
-/** "1 chat", "7 chats". */
-export function chatCountLabel(count: number): string {
-	return count === 1 ? '1 chat' : `${count} chats`
+/** "1 conversation", "7 conversations", or "100+ conversations" when older ones are not listed. */
+export function chatCountLabel(count: number, more = false): string {
+	return more
+		? `${count}+ conversations`
+		: count === 1
+			? '1 conversation'
+			: `${count} conversations`
 }
 
 /** A long path with its middle cut out, keeping the drive or root and the last folders. */
@@ -49,9 +53,7 @@ export interface ProjectAttention {
 	kind: ProjectAttentionKind
 	/** How many conversations are in that state. */
 	count: number
-	/** The words on the badge: short, with the count once more than one is in that state. */
-	text: string
-	/** The sentence for the hover card and for screen readers. */
+	/** The sentence for the hover card, the mark's tooltip and screen readers. */
 	label: string
 }
 
@@ -60,7 +62,7 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /**
- * The one state a project row shows for its conversations. A conversation waiting for the person (an
+ * The one state a set of a project's conversations comes to. A conversation waiting for the person (an
  * approval or a question) wins over a running one, then a failed turn, then a new reply. It reads the
  * same projected state as each conversation's own mark, so the two never disagree. With the marks
  * turned off in Settings the project has none either.
@@ -84,7 +86,6 @@ export function projectAttention(
 		return {
 			kind: 'waiting',
 			count: counts.waiting,
-			text: plural(counts.waiting, 'Waiting', 'waiting'),
 			label: plural(
 				counts.waiting,
 				'A conversation is waiting for you',
@@ -95,21 +96,18 @@ export function projectAttention(
 		return {
 			kind: 'running',
 			count: counts.running,
-			text: plural(counts.running, 'Running', 'running'),
 			label: plural(counts.running, 'A conversation is running', 'conversations are running'),
 		}
 	if (counts.error > 0)
 		return {
 			kind: 'error',
 			count: counts.error,
-			text: plural(counts.error, 'Needs attention', 'need attention'),
 			label: plural(counts.error, 'A conversation needs attention', 'conversations need attention'),
 		}
 	if (counts.unread > 0)
 		return {
 			kind: 'unread',
 			count: counts.unread,
-			text: plural(counts.unread, 'New reply', 'new replies'),
 			label: plural(
 				counts.unread,
 				'A conversation has a new reply',
@@ -122,24 +120,53 @@ export function projectAttention(
 export function projectCardModel(input: {
 	project: Pick<ProjectView, 'name' | 'path'>
 	chatCount: number
+	/** The project has older conversations than the ones counted. */
+	moreChats?: boolean
 	pinned: boolean
 	attention?: ProjectAttention
 }): ProjectCardModel {
 	return {
 		name: input.project.name,
-		chats: chatCountLabel(input.chatCount),
+		chats: chatCountLabel(input.chatCount, input.moreChats),
 		path: middleEllipsis(input.project.path),
 		pinned: input.pinned,
 		...(input.attention ? { attention: input.attention.label } : {}),
 	}
 }
 
-/** Conversations a project's "Archive chats" would take: its own, never a Pal's. */
+/** Whether something was sent in a conversation, as its row or this window knows it. */
+function sentIn(item: ConversationView, written: (id: string) => boolean): boolean {
+	return !item.unsent || item.replied === true || item.greeted === true || written(item.id)
+}
+
+/**
+ * Conversations a project counts as its own, as its card shows them: never a Pal's. The project's
+ * own chat is one of them once something is in it.
+ */
+export function projectChats(
+	conversations: readonly ConversationView[],
+	projectId: string,
+	/** Whether this window holds something written in a conversation, or a reply on its way. */
+	written: (id: string) => boolean = () => false,
+): ConversationView[] {
+	return conversations.filter(
+		(item) =>
+			item.projectId === projectId && !item.palId && (!item.overview || sentIn(item, written)),
+	)
+}
+
+/**
+ * Of those, the ones a project's "Archive conversations" would put in the archive: the ones
+ * something was sent in. One never sent in has no log, so nothing of it goes to the archive:
+ * counting it would ask about one conversation more than the answer then names. The host leaves
+ * such a one in place while its box holds something.
+ */
 export function archivableChats(
 	conversations: readonly ConversationView[],
 	projectId: string,
+	written: (id: string) => boolean = () => false,
 ): ConversationView[] {
-	return conversations.filter((item) => item.projectId === projectId && !item.palId)
+	return projectChats(conversations, projectId, written).filter((item) => sentIn(item, written))
 }
 
 /** Pinned projects first, each group in the order it came in. */
@@ -167,7 +194,17 @@ export function projectMenuKeyFor(event: {
 }
 
 export interface ProjectMenuEntry {
-	id: 'pin' | 'edit' | 'settings' | 'open' | 'archive' | 'archived' | 'restart' | 'remove'
+	id:
+		| 'pin'
+		| 'edit'
+		| 'settings'
+		| 'editor'
+		| 'open'
+		| 'terminal'
+		| 'archive'
+		| 'archived'
+		| 'restart'
+		| 'remove'
 	label: string
 	/** The key that picks it while the menu is open; absent for an item without one. */
 	key?: string
@@ -183,6 +220,9 @@ export function projectMenuEntries(can: {
 	pinned?: boolean
 	onEdit?: unknown
 	onSettings?: unknown
+	onOpenEditor?: unknown
+	editorLabel?: string
+	onOpenTerminal?: unknown
 	onOpenFolder?: unknown
 	openFolderLabel?: string
 	onArchiveChats?: unknown
@@ -195,16 +235,19 @@ export function projectMenuEntries(can: {
 		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
 	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
 	if (can.onSettings) entries.push({ id: 'settings', label: 'Project settings' })
+	if (can.onOpenEditor)
+		entries.push({ id: 'editor', label: `Open in ${can.editorLabel ?? 'editor'}` })
 	if (can.onOpenFolder)
 		entries.push({
 			id: 'open',
 			label: can.openFolderLabel ?? 'Open in File Manager',
 			key: PROJECT_MENU_KEYS.open,
 		})
+	if (can.onOpenTerminal) entries.push({ id: 'terminal', label: 'Open terminal here' })
 	if (can.onArchiveChats)
 		entries.push({
 			id: 'archive',
-			label: 'Archive chats',
+			label: 'Archive conversations',
 			key: PROJECT_MENU_KEYS.archive,
 			...(can.archiveChatsDisabled ? { disabled: true } : {}),
 		})

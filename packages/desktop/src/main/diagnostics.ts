@@ -9,10 +9,25 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import {
+	KEY_KINDS,
+	KEY_LISTENERS,
+	KEY_SOURCES,
+	LIVE_REFUSAL_CHECKS,
+	SCREEN_VOICE_HEALTH_STAGES,
+} from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { DesktopDiagnosticsView } from '../shared/protocol.js'
+import {
+	SCREEN_INPUT_AGES,
+	SCREEN_INPUT_KINDS,
+	VOICE_DRAFT_ROUTES,
+	serverCodeWord,
+} from '../shared/screen-command-types.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
+import { TEXT_FORMS } from './live-typing.js'
+import { type MainActivity, mainActivity } from './main-activity.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 
 const LIMIT = 512 * 1024
@@ -42,6 +57,8 @@ const EVENTS = {
 	computer_stream_failed: 'Desktop live computer connection failed',
 	local_speech_failed: 'Desktop local speech failed',
 	local_listening_failed: 'Desktop local listening failed',
+	screen_voice_rejected: 'The computer bar rejected a voice command',
+	screen_voice_check: 'Local screen voice health check',
 	renderer_failed: 'Desktop renderer reported an error',
 	renderer_load_failed: 'Desktop renderer could not load',
 	renderer_process_gone: 'Desktop renderer process ended',
@@ -93,6 +110,10 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
 	durationMs?: number
+	/** ui_stalled: the processor time this process used meanwhile, how long the computer slept, and the calls not answered yet. */
+	cpuMs?: number
+	asleepMs?: number
+	during?: readonly string[]
 	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready; with `.dialog` on the operation, until the trust dialog had its folder to show, and with `.row`, from the trust click until the project row was on screen. */
 	beforeDialogMs?: number
 	dialogMs?: number
@@ -103,6 +124,14 @@ export interface DesktopDiagnosticContext {
 	passed?: boolean
 	/** A failure record: which provider the call was about (an id such as `zen`, never a key or token). */
 	provider?: string
+	/** unasked-stop and a failed reply: how the engine ended it, such as `cancelled`, `error` or
+	 * `paused`, and the reason code it gave, such as `rate_limit`. Only lower-case code words are
+	 * kept, never a message. */
+	stopKind?: string
+	stopCode?: string
+	/** A failed reply: the service's HTTP status, and how often the engine had retried. */
+	stopStatus?: number
+	stopRetries?: number
 	/** update_cache_cleared, install_leftover_removed: how many leftover installer files or folders were removed. */
 	count?: number
 	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
@@ -147,6 +176,8 @@ export interface DesktopDiagnosticContext {
 		| 'update-parse'
 		| 'update-verify'
 		| 'update-no-feed'
+		| 'update-access'
+		| 'update-space'
 		| 'update-other'
 }
 export interface DesktopDiagnosticSink {
@@ -168,6 +199,267 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'saveDrafts',
+	'saveWaitingMessages',
+	'engineMessage',
+	'releaseHistory',
+	'screenEnvelope',
+	'screenSequence',
+	'screenFrameMissing',
+	'screenFrameMismatch',
+	'screenFrameStale',
+	'screenFrameRetired',
+	'screenFrameNoTurn',
+	'screenFrameNoSize',
+	'screenFrameAfterGap',
+	'screenFrameLiveMismatch',
+	'screenFrameTurn',
+	'intentDraft',
+	'intentTask',
+	'intentPoint',
+	'intentMark',
+	'intentRoute',
+	'screenEndError',
+	'screenEndClosed',
+	'screenEndService',
+	// The service's memory of the work, and the context of a session: counts and lengths only.
+	'screenContextBytes',
+	'screenContextOver',
+	'screenContextTrimmed',
+	'screenItemsCarried',
+	'screenLeftUnfinished',
+	'screenMemoryCommitted',
+	'screenMemoryNotRestored',
+	'screenMemoryOffered',
+	'screenMemoryRefused',
+	'screenMemoryRejected',
+	'screenMemoryResumed',
+	'screenSnapshotBytes',
+	'screenTaskStopped',
+	'screenTasksCarried',
+	'screenWentOn',
+	'screenWindow',
+	'screenWindowNew',
+	'screenEventLifecycle',
+	'closeReason.clientClosed',
+	'closeReason.expired',
+	'closeReason.protocolError',
+	'closeReason.serverClosed',
+	'closeReason.missing',
+	'closeReason.other',
+	'errorCode',
+	'errorType',
+	'errorHasClientEventId',
+	...[...SCREEN_INPUT_KINDS, 'none'].map((kind) => `errorFor.${kind}`),
+	'errorPending',
+	'errorAccepted',
+	...SCREEN_INPUT_AGES.map((age) => `errorAge.${age}`),
+	'screenReplay',
+	'screenCommandType',
+	...TEXT_FORMS.map((form) => `screenTextForm.${form}`),
+	'screenCommandId',
+	'screenCommandState',
+	'screenPointerClick',
+	'screenPointerName',
+	'screenLabelOverlap',
+	'screenBeginOverlap',
+	'screenMissingBegin',
+	'screenDroppedPointer',
+	'screenDroppedLabel',
+	'screenDroppedReady',
+	'screenNativeInText',
+	'screenDroppedUnknownReady',
+	'screenDroppedInspect',
+	'screenDroppedInterrupted',
+	'screenOperation',
+	'screenDelta',
+	'screenMismatch',
+	'screenTextTooLong',
+	'screenNoTurn',
+	'screenTaskBlocked',
+	'screenIntent',
+	'workingPill',
+	...KEY_SOURCES.map((source) => `voicePerson.${source}`),
+	'voicePerson.unwatched',
+	'voicePerson.button',
+	...KEY_LISTENERS.map((listener) => `voiceListener.${listener}`),
+	...KEY_KINDS.map((kind) => `voiceKey.${kind}`),
+	'computerGlow',
+	'screenReply',
+	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),
+	...['handshake', 'transport', 'protocol', 'safety', 'interrupted', 'limit', 'service'].map(
+		(kind) => `voiceHealth.endHostFailure.${kind}`,
+	),
+	'voiceSessionClosed',
+	'voiceLaunchAfterDrop',
+	'voiceSelectionAfterDrop',
+	'voiceBlockedTask',
+	'voiceBlockedSelection',
+	'voiceBlockedDraft',
+	'voiceBlockedClear',
+	'voiceTurnSpeaking',
+	'voiceDraftChecking',
+	'voiceDraftPressed',
+	'voiceDraftAlreadyFocused',
+	'voiceDraftReview',
+	'voiceDraftVerified',
+	'voiceDraftUnverified',
+	'voiceDraftOwner',
+	...VOICE_DRAFT_ROUTES,
+	'voiceDraftPrompt',
+	'voiceDraftRow',
+	'voiceDraftTarget',
+	'voiceDraftPermissions',
+	'voiceDraftHelper',
+	'voiceDraftBoundary',
+	'voiceDraftStale',
+	'voiceDraftInvalid',
+	'voiceDraftUnavailable',
+	'voiceFrameWhileSpeaking',
+	'voiceTextSkipped',
+	'voiceTextRefused',
+	'voiceTextInvalid',
+	'skipHeld',
+	'skipFlushed',
+	'skipDropped',
+	'voiceTextTyped',
+	'voiceTextUncertain',
+	'voiceNativeTextUnsent',
+	'voiceNativeTextRefused',
+	'voiceNativeTextUncertain',
+	'voiceNativeHotkeyUnsent',
+	'voiceNativeHotkeyRefused',
+	'voiceNativeHotkeySent',
+	'voiceNativeHotkeyUncertain',
+	'voiceNativeCauseTerminal',
+	'voiceNativeKeyUnsent',
+	'voiceNativeKeyRefused',
+	'voiceNativeKeySent',
+	'voiceNativeKeyUncertain',
+	'voiceNativeScrollUnsent',
+	'voiceNativeScrollRefused',
+	'voiceNativeScrollSent',
+	'voiceNativeScrollUncertain',
+	'voiceNativeClickUnsent',
+	'voiceNativeClickRefused',
+	'voiceNativeClickSent',
+	'voiceNativeClickUncertain',
+	'voiceNativeDragUnsent',
+	'voiceNativeDragRefused',
+	'voiceNativeDragSent',
+	'voiceNativeDragUncertain',
+	'voiceNativeInvalid',
+	'voiceNativePermission',
+	'voiceHangup',
+	'voiceEscape',
+	'voiceEscapeStop',
+	'voiceUnknownStop',
+	'voiceUnknownConfirm',
+	'voiceUnknownDraw',
+	'voiceUnknownOther',
+	'voiceNativeSecureInput',
+	'voiceNativeCauseOwner',
+	'voiceNativeCauseApp',
+	'voiceNativeCauseAppKeys',
+	'voiceNativeCauseSurface',
+	'voiceNativeCauseLabel',
+	'voiceNativeCauseInput',
+	'voiceNativeCausePicture',
+	'voiceNativeCausePointer',
+	'voiceDrawn',
+	'voiceDrawFailed',
+	'voiceNativeCauseBusy',
+	'voiceNativeCauseStopped',
+	'voiceNativeCauseNoReply',
+	'voiceNativeCauseOther',
+	'voicePictureGap',
+	'voiceScreenChange',
+	'voiceServiceCancelled',
+	...LIVE_REFUSAL_CHECKS.map((check) => `voiceNativeCheck.${check}`),
+	'voiceBoundaryPending',
+	'voiceBoundaryExpired',
+	'voiceBoundaryQuiet',
+	'voiceBoundaryDrop',
+	'voiceTurnChanged',
+	'voiceTurnConsumed',
+	'voiceTurnUnbound',
+	'voiceTurnEarly',
+	'voiceIntentBatch',
+	'voiceIntentReply',
+	'voiceIntentCommand',
+	'voiceIntentPoint',
+	'voiceIntentPointTurn',
+	'voiceIntentLabel',
+	'voiceIntentFrame',
+	'voiceIntentTurn',
+	'voiceIntentShape',
+	'voiceIntentNative',
+	'voiceIntentJson',
+	'voiceIntentTask',
+	'voiceIntentTarget',
+	'voiceIntentDraft',
+	'voiceIntentCoordinates',
+	'voiceIntentAnswer',
+	'voiceIntentSelection',
+	'voiceIntentDrawing',
+	'voiceIntentPartial',
+	'voiceIntentPointerTimeout',
+	'voiceQuestionTimeout',
+	'voiceQuestionInterrupted',
+	'voiceQuestionSkipped',
+	'voiceQuestionLate',
+	'voiceQuestionTooLarge',
+	'voiceSafetyBlocked',
+	'voiceSafetyCancelled',
+	'voiceSafetyUnavailable',
+	'voiceSafetyExpired',
+	'voiceSessionVerified',
+	'voiceAnswer',
+	'voiceTask',
+	'voiceTaskQueued',
+	'voiceNavigationStarted',
+	'voiceNavigationComplete',
+	'voiceNavigationStopped',
+	'voiceEffectVerified',
+	'voiceEffectUnverified',
+	'voiceClickSent',
+	'voiceClickRefused',
+	'voiceAppActivated',
+	'voiceActionFailed',
+	'voiceActionCancelled',
+	'voiceDispatchError',
+	'voicePointerAim',
+	'voiceReceiptMissing',
+	'voiceReceiptNoResult',
+	'voiceReceiptEmpty',
+	'voiceReceiptUnbound',
+	'voiceReceiptTextOnly',
+	'voiceReceiptInterrupted',
+	'voiceAppUnverified',
+	'voiceWindowUnverified',
+	'voiceWindowNoMatch',
+	'voiceWindowNoControl',
+	'voiceWindowPointUnverified',
+	'voiceWindowOwnerUnverified',
+	'voiceWindowVisualRefused',
+	'voiceWindowVisualFrame',
+	'voiceWindowVisualOwner',
+	'voiceWindowVisualInput',
+	'voiceWindowVisualSurface',
+	'voiceWindowVisualLabel',
+	'voiceWindowVisualPatch',
+	'voiceWindowVisualEvent',
+	'voiceWindowVisualChanged',
+	'voiceWindowVisualUnknown',
+	'voiceWindowClickSent',
+	'voiceWindowClickUnverified',
+	'voiceWindowActionStopped',
+	'voicePointerPreviewAttempt',
+	'voicePointerPreviewFailed',
+	'voicePointerPreview',
+	'voicePointerControlReported',
+	'voiceClickVerified',
+	'voiceClickSkipped',
 	'folder.project',
 	'folder.new-project',
 	'folder.locate',
@@ -180,6 +472,7 @@ const OPERATIONS = new Set([
 	'folder.locate.row',
 	'eventLoop',
 	'openExternal',
+	'openMicrophoneSettings',
 	'copyText',
 	'copyRich',
 	'pasteTerminal',
@@ -202,9 +495,22 @@ const OPERATIONS = new Set([
 	'setWindowScrim',
 	'windowMenuModel',
 	'runWindowMenuItem',
+	'reportInView',
+	'setHistoryState',
+	'setQuickEntryDestination',
+	'holdQuickEntries',
+	'locateFiles',
+	'attachFileCopy',
+	'listCommands',
+	'compactConversation',
 	'diagnostics',
 	'settings',
 	'setSettings',
+	'openControlBar',
+	'voiceModelAction',
+	'voiceModels',
+	'macHelperPermissions',
+	'macHelperAction',
 	'configSettings',
 	'setConfigSetting',
 	'desktopInfo',
@@ -223,6 +529,8 @@ const OPERATIONS = new Set([
 	'palUnread',
 	'setPalUnread',
 	'conversationUnread',
+	'threadMarks',
+	'markThread',
 	'unreadConversations',
 	'setConversationUnread',
 	'palProviders',
@@ -243,6 +551,7 @@ const OPERATIONS = new Set([
 	'updateState',
 	'updateInfo',
 	'checkForUpdate',
+	'checkForUpdateByHand',
 	'downloadUpdate',
 	'installUpdate',
 	'cancelUpdateInstall',
@@ -310,8 +619,9 @@ const OPERATIONS = new Set([
 	'conversations',
 	'newConversation',
 	'openOverview',
-	'overviewFirstTurn',
 	'openConversation',
+	'earlierHistory',
+	'wholeMessage',
 	'providers',
 	'models',
 	'modelSettings',
@@ -343,12 +653,16 @@ const OPERATIONS = new Set([
 	'takeQueued',
 	'removeQueued',
 	'sendNow',
+	'resumeQueued',
+	'runInBackground',
+	'dropReplacement',
 	'updateQueued',
 	'approve',
 	'jobs',
 	'backgroundWorkStatuses',
 	'readJob',
 	'contextUsage',
+	'setAutoCompact',
 	'stopJob',
 	'refreshTasks',
 	'initialize',
@@ -368,6 +682,9 @@ const OPERATIONS = new Set([
 	'namzu/project/untrust',
 	'namzu/conversations/list',
 	'namzu/conversations/history',
+	'namzu/conversations/compact',
+	'namzu/commands/list',
+	'namzu/conversations/message',
 	'namzu/tasks/list',
 	'namzu/tasks/update',
 	'namzu/harnesses/list',
@@ -404,7 +721,44 @@ const OPERATIONS = new Set([
 	'namzu/pals/computer/take_over',
 	'namzu/pals/computer/return_control',
 	'namzu/pals/computer/input',
+	'namzu/computer/live-select',
+	'namzu/computer/live-input',
 ])
+
+/** `errorCode.<word>`, `errorType.<word>` and `eventType.<word>` carry a service's code or type to
+ * its own attribute. */
+function serverWord(operation: string):
+	| {
+			operation: 'errorCode' | 'errorType' | 'eventType'
+			field: 'code' | 'type' | 'event'
+			word: string
+	  }
+	| undefined {
+	const match = /^(errorCode|errorType|eventType)\.(.*)$/su.exec(operation)
+	if (!match) return
+	const kind = match[1] as 'errorCode' | 'errorType' | 'eventType'
+	return {
+		operation: kind,
+		field: kind === 'errorCode' ? 'code' : kind === 'errorType' ? 'type' : 'event',
+		word: serverCodeWord(match[2]),
+	}
+}
+
+export type LiveSelectionRefusal = 'label-review' | 'invalid' | 'invalid-or-expired'
+
+/** Exact CLI refusals made before any input. Anything else leaves delivery unproved. */
+export function liveSelectionRefusal(message: string): LiveSelectionRefusal | undefined {
+	switch (message) {
+		case 'The live click label requires review.':
+			return 'label-review'
+		case 'Invalid live screen selection.':
+			return 'invalid'
+		case 'Invalid or expired live screen selection.':
+			return 'invalid-or-expired'
+		default:
+			return undefined
+	}
+}
 
 /** The typed setup codes of the Windows Linux container engine, mapped to fixed reasons. */
 const WSLC_SETUP_REASONS: Record<string, string | undefined> = {
@@ -467,8 +821,11 @@ export function desktopFailure(
 			error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
 				? WSLC_SETUP_REASONS[error.code]
 				: undefined
+		const refusal =
+			operation === 'namzu/computer/live-select' ? liveSelectionRefusal(message) : undefined
 		if (error instanceof SupersededConversationSettingsError)
 			reason = 'conversation-settings-superseded'
+		else if (refusal) reason = `live-selection-${refusal}`
 		else if (setupReason) reason = setupReason
 		// A saved folder that is gone, closed to us or not a folder: each has its own remedy, and none
 		// of the sentences carries an operating-system code for the generic classes below.
@@ -576,9 +933,15 @@ export function desktopStderrDetails(
 		const pretty = body.match(
 			/^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[(DEBUG|INFO|WARN|ERROR)\]\s+\[[^\]]*\]\s+(.*)$/,
 		)
+		// The same sink renders the engine's start notes without a level word: the time since the
+		// line before, a label, then a mark only on a warning or an error. No mark is an ordinary note.
+		const note = body.match(/^\+-?\d+ms {2}\S+ +(?:([!✗]) )?/u)
 		if (pretty) {
 			severity = pretty[1].toLowerCase() as DesktopDiagnosticSeverity
 			body = pretty[2].split(' {')[0]
+		} else if (note) {
+			severity = note[1] === '!' ? 'warn' : note[1] === '✗' ? 'error' : 'info'
+			body = body.slice(note[0].length)
 		}
 	}
 	return {
@@ -681,10 +1044,20 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				attributes['namzu.desktop.engine'] = context.engine
 			if (context.platform && ['win32', 'linux', 'darwin', 'other'].includes(context.platform))
 				attributes['os.type'] = context.platform
-			if (context.operation)
-				attributes['namzu.desktop.operation'] = OPERATIONS.has(context.operation)
-					? context.operation
-					: 'unknown'
+			if (context.operation) {
+				const server = serverWord(context.operation)
+				if (server) {
+					attributes['namzu.desktop.operation'] = server.operation
+					attributes[`namzu.desktop.server.${server.field}`] = server.word
+				} else
+					attributes['namzu.desktop.operation'] = OPERATIONS.has(context.operation)
+						? context.operation
+						: 'unknown'
+			}
+			if (context.during) {
+				const named = context.during.filter((name) => OPERATIONS.has(name)).slice(0, 4)
+				if (named.length) attributes['namzu.desktop.during'] = named.join(' ')
+			}
 			if (context.connection && /^[0-9a-f-]{36}$/.test(context.connection))
 				attributes['namzu.desktop.connection'] = context.connection
 			for (const key of [
@@ -701,6 +1074,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'survivors',
 				'killed',
 				'durationMs',
+				'cpuMs',
+				'asleepMs',
 				'beforeDialogMs',
 				'dialogMs',
 				'readyMs',
@@ -742,6 +1117,18 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				/^[a-z0-9][a-z0-9._-]{0,39}$/u.test(context.provider)
 			)
 				attributes['namzu.desktop.provider'] = context.provider
+			for (const [key, value] of [
+				['kind', context.stopKind],
+				['code', context.stopCode],
+			] as const)
+				if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,39}$/u.test(value))
+					attributes[`namzu.desktop.stop.${key}`] = value
+			for (const [key, value, min, max] of [
+				['status', context.stopStatus, 100, 599],
+				['retries', context.stopRetries, 0, 1000],
+			] as const)
+				if (typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max)
+					attributes[`namzu.desktop.stop.${key}`] = value
 			if (context.engineId && ['codex-cli', 'claude-code'].includes(context.engineId))
 				attributes['namzu.desktop.engine.id'] = context.engineId
 			if (context.step && ['open', 'models'].includes(context.step))
@@ -776,6 +1163,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					'update-parse',
 					'update-verify',
 					'update-no-feed',
+					'update-access',
+					'update-space',
 					'update-other',
 				].includes(context.reason)
 			)
@@ -784,6 +1173,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				context.severity && ['debug', 'info', 'warn', 'error'].includes(context.severity)
 					? context.severity
 					: event === 'started' ||
+							event === 'screen_voice_check' ||
 							event === 'window_shown' ||
 							event === 'folder_picker_opened' ||
 							event === 'folder_picked_ready' ||
@@ -838,25 +1228,59 @@ export const UI_STALL_MS = 250
 
 /**
  * Says so in the log when the main process cannot run its timers for a while. A timer that fires
- * late measures exactly the time nothing else could run, whatever caused it.
+ * late measures exactly the time nothing else could run, whatever caused it. The line says how much
+ * of it this process spent on the processor, what it was doing, and how long the computer slept: a
+ * sleep is not a freeze, and a stall without processor time waited on something outside.
  */
 export function watchEventLoop(
 	sink: DesktopDiagnosticSink,
-	options: { intervalMs?: number; now?: () => number } = {},
+	options: {
+		intervalMs?: number
+		now?: () => number
+		/** A clock that stands still while the computer sleeps, where the system has one. */
+		awake?: () => number
+		/** Whether the system said it went to sleep since the last look. */
+		slept?: () => boolean
+		/** The processor time this process has used, in milliseconds. */
+		cpu?: () => number
+		activity?: MainActivity
+	} = {},
 ): () => void {
 	const interval = options.intervalMs ?? 100
 	const now = options.now ?? (() => Date.now())
+	const awake = options.awake ?? options.now ?? (() => performance.now())
+	const cpu =
+		options.cpu ??
+		(() => {
+			const used = process.cpuUsage()
+			return (used.user + used.system) / 1000
+		})
+	const activity = options.activity ?? mainActivity
 	let last = now()
+	let lastAwake = awake()
+	let lastCpu = cpu()
 	const timer = setInterval(() => {
 		const current = now()
+		const currentAwake = awake()
+		const currentCpu = cpu()
 		const late = current - last - interval
+		const asleep = current - last - (currentAwake - lastAwake)
+		const busy = currentCpu - lastCpu
 		last = current
-		if (late >= UI_STALL_MS)
-			sink.record('ui_stalled', {
-				operation: 'eventLoop',
-				durationMs: Math.round(late),
-				severity: 'warn',
-			})
+		lastAwake = currentAwake
+		lastCpu = currentCpu
+		const slept = options.slept?.() === true
+		const { operation, during } = activity.take(late)
+		if (late < UI_STALL_MS) return
+		const asleepMs = asleep >= 1000 ? Math.round(asleep) : slept ? Math.round(late) : 0
+		sink.record('ui_stalled', {
+			operation: operation ?? 'eventLoop',
+			durationMs: Math.round(late),
+			cpuMs: Math.round(busy),
+			...(during.length ? { during } : {}),
+			...(asleepMs ? { asleepMs } : {}),
+			severity: late - asleepMs < UI_STALL_MS ? 'info' : 'warn',
+		})
 	}, interval)
 	timer.unref?.()
 	return () => clearInterval(timer)
@@ -870,8 +1294,9 @@ export async function observeDesktopIpc<T>(
 	request: number,
 ): Promise<T> {
 	const began = performance.now()
+	let answered: (() => void) | undefined
 	try {
-		const result = action()
+		const result = mainActivity.run(operation, action)
 		// A call that answers without waiting held the main process for all of its time.
 		if (!(result instanceof Promise)) {
 			const took = performance.now() - began
@@ -884,6 +1309,7 @@ export async function observeDesktopIpc<T>(
 				})
 			return result
 		}
+		answered = mainActivity.begin(operation)
 		return await result
 	} catch (error) {
 		if (error instanceof ExpectedRuntimeCloseError) throw error
@@ -902,6 +1328,8 @@ export async function observeDesktopIpc<T>(
 			/* Preserve the original operation failure. */
 		}
 		throw error
+	} finally {
+		answered?.()
 	}
 }
 

@@ -228,7 +228,6 @@ it('fences genuine owner navigation and late old reads before admitting the same
 	const opening = f.render()
 	const leave = f.startLifetimeEffect()
 	const older = opening.refresh('session')
-	const refused = expect(older).rejects.toThrow('message settings changed while loading')
 	await oldStarted.promise
 	leave?.()
 	f.render('another-owner', false)
@@ -238,7 +237,8 @@ it('fences genuine owner navigation and late old reads before admitting the same
 	const newer = returning.refresh('session')
 	await newStarted.promise
 	previous.resolve(nativeChoice)
-	await refused
+	// The pane it was read for moved on: it ends without a word.
+	await expect(older).resolves.toBeUndefined()
 	expect(f.render().value).toEqual({})
 	expect(f.render().loading).toBe(true)
 	current.resolve(newerChoice)
@@ -247,7 +247,7 @@ it('fences genuine owner navigation and late old reads before admitting the same
 	expect(f.report).not.toHaveBeenCalled()
 })
 
-it('refuses an old API result after committed layout cleanup and does not reuse its known choices', async () => {
+it('drops an old API result after committed layout cleanup and does not reuse its known choices', async () => {
 	const f = fixture()
 	const previous = deferred<DraftSettings>()
 	const oldStarted = deferred<void>()
@@ -258,7 +258,6 @@ it('refuses an old API result after committed layout cleanup and does not reuse 
 	const opening = f.render()
 	const leaveOld = f.startLifetimeEffect()
 	const older = opening.refresh('session')
-	const refused = expect(older).rejects.toThrow('message settings changed while loading')
 	await oldStarted.promise
 	const nextRead = vi.fn<DesktopApi['draftSettings']>().mockResolvedValue(newerChoice)
 	const nextApi = { draftSettings: nextRead, saveDraftSettings: vi.fn() } as unknown as DesktopApi
@@ -269,7 +268,7 @@ it('refuses an old API result after committed layout cleanup and does not reuse 
 	f.startLifetimeEffect()
 	const reloading = replacement.refresh('session')
 	previous.resolve(nativeChoice)
-	await refused
+	await expect(older).resolves.toBeUndefined()
 	await reloading
 	expect(f.render('session', true, nextApi).value).toEqual(newerChoice)
 	expect(f.render('session', true, nextApi).error).toBeUndefined()
@@ -324,7 +323,6 @@ it('retires a committed departure without cancelling its newly returned refresh'
 	const opening = f.render()
 	const leave = f.startLifetimeEffect()
 	const older = opening.refresh('session')
-	const refused = expect(older).rejects.toThrow('message settings changed while loading')
 	await oldStarted.promise
 	f.render('another-owner')
 	leave?.()
@@ -337,7 +335,7 @@ it('retires a committed departure without cancelling its newly returned refresh'
 	// A repeated old cleanup cannot retire the newer same-ID read.
 	leave?.()
 	previous.reject(new Error('departed owner read failed'))
-	await refused
+	await expect(older).resolves.toBeUndefined()
 	expect(f.report).not.toHaveBeenCalled()
 	expect(f.render().loading).toBe(true)
 	current.resolve(newerChoice)

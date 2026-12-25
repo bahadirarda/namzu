@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SchedulePaths } from '../paths.js'
-import { SCHEDULE_FORMAT_VERSION, type ScheduleJob, jobFormatVersion } from '../types.js'
+import { SCHEDULE_FORMAT_VERSION_MANUAL, type ScheduleJob, jobFormatVersion } from '../types.js'
 import {
 	ScheduleFormatError,
 	ensureDir,
@@ -128,7 +128,7 @@ export function steeringDigest(steering: NonNullable<ScheduleJob['steering']>): 
 }
 
 export function readJob(paths: SchedulePaths, id: string): ScheduleJob | undefined {
-	return readVersioned<ScheduleJob>(paths.job(id), 'schedule-job', SCHEDULE_FORMAT_VERSION)
+	return readVersioned<ScheduleJob>(paths.job(id), 'schedule-job', SCHEDULE_FORMAT_VERSION_MANUAL)
 }
 
 export interface JobListing {
@@ -174,7 +174,7 @@ export function listJobs(paths: SchedulePaths): JobListing {
 		if (!name.endsWith('.json') || name.startsWith('.')) continue
 		const path = join(paths.jobs, name)
 		try {
-			const job = readVersioned<ScheduleJob>(path, 'schedule-job', SCHEDULE_FORMAT_VERSION)
+			const job = readVersioned<ScheduleJob>(path, 'schedule-job', SCHEDULE_FORMAT_VERSION_MANUAL)
 			if (job) jobs.push(job)
 		} catch (error) {
 			errors.push({
@@ -322,6 +322,8 @@ export function updateJob(
 	if (!current) throw new ScheduleJobNotFoundError(id)
 	if (current.revision !== expectedRevision) throw new ScheduleConflictError(id)
 	const revision = claimRevision(paths, id, current.revision)
+	// Removed while this was being claimed: writing now would bring the job back.
+	if (!readJob(paths, id)) throw new ScheduleJobNotFoundError(id)
 	const mutated = mutate(current)
 	const next: ScheduleJob = {
 		...mutated,
@@ -339,6 +341,24 @@ export function updateJob(
 	writeJsonAtomic(paths.job(id), next)
 	pruneMarkers(paths, id, revision)
 	return next
+}
+
+/**
+ * Remove a job only while it is still as it was created: at its first revision and never confirmed.
+ * The next revision is claimed first, as a confirmation claims it, so a task is either confirmed or
+ * discarded and never both. `false` when the job was kept.
+ */
+export function discardNewJob(paths: SchedulePaths, id: string): boolean {
+	const current = readJob(paths, id)
+	if (!current || current.revision !== 1 || current.confirmation !== null) return false
+	try {
+		claimRevision(paths, id, current.revision)
+	} catch (error) {
+		if (error instanceof ScheduleConflictError) return false
+		throw error
+	}
+	deleteJob(paths, id)
+	return true
 }
 
 /** Remove a job's definition, markers, state and claims. History is kept. */

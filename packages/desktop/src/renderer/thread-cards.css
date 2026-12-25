@@ -1,0 +1,116 @@
+/* The cards of the threads a request started, under it in the project chat. They wear the Threads tab's card. */
+.thread-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-width: 32rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.thread-card .thread-row-main {
+	padding-bottom: 10px;
+}
+/* A thread at work breathes. */
+.thread-card[data-at-work] .thread-row-dot {
+	animation: thread-at-work 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes thread-at-work {
+	50% {
+		opacity: 0.5;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .thread-card[data-at-work] .thread-row-dot {
+		animation: none;
+	}
+}
+/* Under a request a card says what stands whole; only a thread at work is held to one line. */
+.thread-card .thread-row-step {
+	display: block;
+}
+.thread-card[data-one-line] .thread-row-step {
+	min-height: 1lh;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+/* The thread's name gets the width: where its own copy is gives way first, and its state stays. */
+.thread-card .thread-row-top .thread-row-title {
+	flex: 1 1 auto;
+}
+.thread-card .thread-row-top .thread-row-tag {
+	flex: 0 999999 auto;
+	min-width: 0;
+}
+.thread-card .thread-row-top .thread-row-tag[data-tag] {
+	flex: none;
+}
+.thread-card[data-resolved] {
+	flex-direction: row;
+	align-items: center;
+}
+.thread-card[data-resolved] .thread-row-main {
+	flex: 1;
+	min-width: 0;
+}
+.thread-card-reopen {
+	flex: none;
+	margin-right: 10px;
+}
+/* Threads offered and not started. */
+.thread-suggestions {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	max-width: 32rem;
+}
+.thread-suggestions ul {
+	display: flex;
+	flex-direction: column;
+	align-self: stretch;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--background);
+	list-style: none;
+}
+.thread-suggestions li {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 10px 12px;
+}
+.thread-suggestions li + li {
+	border-top: 1px solid var(--border);
+}
+.thread-suggestion-words {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.thread-suggestion-title {
+	font-weight: var(--weight-control);
+}
+.thread-suggestion-summary,
+.thread-suggestions-note {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.thread-suggestion-done {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.thread-suggestion-done svg {
+	width: 12px;
+	height: 12px;
+}

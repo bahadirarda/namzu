@@ -21,7 +21,7 @@ export const EMA_MODEL_FILES = [
  * Stdio-only CPU worker. No sockets, model-host constructor or unsafe pickle loader.
  * Persisted as a private, hash-verified file only by the explicit installation action.
  */
-export const LOCAL_SPEECH_WORKER_SOURCE = String.raw`import argparse
+const header = String.raw`import argparse
 import base64
 import ctypes
 import hashlib
@@ -36,11 +36,13 @@ import time
 RATE = 24000
 SAMPLES = RATE // 5
 MAX_TEXT = 8000
-MODEL_FILES = {
+MODEL_FILES = `
+const emaFiles = String.raw`{
     "ema.pt": (22285878, "95aec03dafbe0e1d69bca774ab597c779464729a14bc99bfcb52480090c7dfe6"),
     "decoder.pt": (12103269, "9595819b173f411340f63d11332695121a97f8bf1f6d8b6fef0b21cf99c7ad67"),
 }
-output_lock = threading.Lock()
+`
+const resources = String.raw`output_lock = threading.Lock()
 condition = threading.Condition()
 current = None
 engine = None
@@ -101,7 +103,8 @@ def verify_models(directory):
         if digest.hexdigest() != expected:
             raise RuntimeError("model integrity")
 
-def load_engine(directory):
+`
+const emaLoader = String.raw`def load_engine(directory):
     # EMA() resolves mutable Hub defaults and upstream loaders allow arbitrary pickle.
     # Import architecture code from the pinned wheel and use restricted tensor loading instead.
     import numpy as np
@@ -132,7 +135,8 @@ def load_engine(directory):
     tts._batch_size = 1  # No surprise batch-size probe or CUDA compilation on a user's first sentence.
     return tts, np
 
-def pieces(text):
+`
+const stream = String.raw`def pieces(text):
     # Do not enqueue an entire long reply in upstream's unbounded sentence scheduler.
     while text:
         end = min(500, len(text))
@@ -249,3 +253,36 @@ def main():
 if __name__ == "__main__":
     main()
 `
+
+/** Keep the existing EMA worker byte-for-byte identical so its installed receipt remains valid. */
+export const LOCAL_SPEECH_WORKER_SOURCE = header + emaFiles + resources + emaLoader + stream
+
+const piperLoader = String.raw`def load_engine(directory):
+    import numpy as np
+    from piper import PiperVoice
+    verify_models(directory)
+    voice = PiperVoice.load(directory / "voice.onnx", use_cuda=False)
+
+    class PiperStream:
+        def stream(self, text, sample_rate):
+            for chunk in voice.synthesize(text):
+                if chunk.sample_channels != 1 or chunk.sample_rate != 22050:
+                    raise RuntimeError("unexpected voice sample format")
+                samples = chunk.audio_float_array.reshape(-1)
+                if samples.size:
+                    # These voices are 22.05 kHz. Keep the desktop's mono 24 kHz clock.
+                    length = round(samples.size * sample_rate / chunk.sample_rate)
+                    times = np.arange(length) * (chunk.sample_rate / sample_rate)
+                    yield np.interp(times, np.arange(samples.size), samples)
+
+    return PiperStream(), np
+
+`
+
+export function piperWorker(
+	files: readonly { name: string; bytes: number; sha256: string }[],
+): string {
+	const expected = Object.fromEntries(files.map((file) => [file.name, [file.bytes, file.sha256]]))
+	// Only native, pinned names, sizes and digests enter this table.
+	return `${header + JSON.stringify(expected)}\n${resources}${piperLoader}${stream}`
+}

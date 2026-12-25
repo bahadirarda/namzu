@@ -3,15 +3,29 @@ import { admitToolFacts } from '../../tools/admit-facts.js'
 import { admitSearchSample } from '../../tools/search-sample.js'
 import { limitOutputWindow } from '../../tools/shell-output-window.js'
 import { admitToolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
-import type { AcpSessionUpdate, AcpStopReason } from '../../types/acp/index.js'
+import type { AcpSessionUpdate, AcpStopReason, AcpTurnFailure } from '../../types/acp/index.js'
+import type { PlatformError } from '../../types/common/index.js'
+import type { ProviderErrorInfo, ProviderErrorKind } from '../../types/provider/error.js'
+import type { ProviderErrorCode } from '../../types/provider/errors.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
+import { isConnectorToolName, toolInputForDisplay, unframedResult } from './connector-call.js'
 
 // Leave room for the notification envelope and its session routing fields.
 const MAX_SEARCH_UPDATE_BYTES = 3800
 
 function clipSearchLabel(text: string): string {
 	return Array.from(text.slice(0, 120)).slice(0, 60).join('')
+}
+
+function foregroundReceipt(name: unknown) {
+	const receipt = { panelAppFrontmost: true } as const
+	return typeof name === 'string' &&
+		name.length <= 64 &&
+		name === name.trim() &&
+		/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(name)
+		? { ...receipt, panelAppName: name }
+		: receipt
 }
 
 /**
@@ -150,14 +164,18 @@ export function toAcpSessionUpdate(
 			// Readable text arrived as deltas. Never copy signed or opaque replay material.
 			return { kind: 'agent_thought', status: 'completed', ...thoughtIdentity(event) }
 
-		case 'tool_executing':
+		case 'tool_executing': {
+			const input = toolInputForDisplay(event.toolName, event.input)
 			return {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
 				title: event.toolName,
 				status: 'pending',
-				view: presenter.presentCall(event.toolName, event.input),
+				// The label is made from the same copy, so what the arguments hide it does not show.
+				view: presenter.presentCall(event.toolName, input ?? event.input),
+				...(input ? { input } : {}),
 			}
+		}
 
 		case 'tool_progress':
 			return {
@@ -176,7 +194,12 @@ export function toAcpSessionUpdate(
 
 		case 'tool_completed': {
 			let facts = event.facts
-			if (facts?.kind === 'delegate') facts = admitToolFacts(facts)
+			if (
+				facts?.kind === 'delegate' ||
+				facts?.kind === 'thread' ||
+				facts?.kind === 'thread_suggestions'
+			)
+				facts = admitToolFacts(facts)
 			else if (facts?.kind === 'search' || facts?.kind === 'list') {
 				const { sample, ...search } = facts
 				const admitted = admitSearchSample(sample)
@@ -185,6 +208,10 @@ export function toAcpSessionUpdate(
 			const attachments = toolShowsImages(event.toolName)
 				? admitToolImageReferences(event.attachments)
 				: undefined
+			let output = typeof event.result === 'string' ? event.result : String(event.result ?? '')
+			// A connected server's answer is framed for the model; a person reads the answer.
+			if (isConnectorToolName(event.toolName))
+				output = unframedResult(output, event.isError === true)
 			const update = {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
@@ -192,16 +219,20 @@ export function toAcpSessionUpdate(
 				// The runtime already presented the result with its real input and
 				// data. Older producers may only carry text; keep that fallback.
 				status: event.isError === true ? 'failed' : 'completed',
+				...(event.skipped ? { skipped: true as const } : {}),
 				...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
 				...(facts?.kind === 'delegate' ? childFields(facts) : {}),
 				...(facts === undefined ? {} : { facts }),
 				...(attachments ? { attachments } : {}),
-				view:
-					event.presentation ??
-					presenter.presentResult(event.toolName, undefined, {
-						success: event.isError !== true,
-						output: typeof event.result === 'string' ? event.result : String(event.result ?? ''),
-					}),
+				// A skipped call has no result of its own to present: the tool's words for a success
+				// would claim it ran.
+				view: event.skipped
+					? { kind: 'generic', label: `Skipped ${event.toolName}` }
+					: (event.presentation ??
+						presenter.presentResult(event.toolName, undefined, {
+							success: event.isError !== true,
+							output,
+						})),
 			} satisfies AcpSessionUpdate
 			if (
 				(facts?.kind === 'search' || facts?.kind === 'list') &&
@@ -268,6 +299,9 @@ export function toAcpSessionUpdate(
 				delayMs: event.delayMs,
 				...(event.status === undefined ? {} : { status: event.status }),
 				serverDirected: event.serverDirected,
+				// A step's own retry counts its iteration from 1; 0 is a host
+				// resuming the turn after it paused.
+				...(event.iteration === 0 ? { resumed: true as const } : {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
 
@@ -285,6 +319,48 @@ export function toAcpSessionUpdate(
 			return {
 				kind: 'turn_ended',
 				stopReason: toAcpStopReason(event.stopReason),
+				...(event.panelReport && event.turnId && event.stopReason === 'end_turn'
+					? {
+							panelReport: event.panelReport,
+							...(event.panelReport === 'app' &&
+							event.panelAppFrontmost === true &&
+							typeof event.turnId === 'string' &&
+							event.turnId.trim().length > 0 &&
+							typeof event.result === 'string' &&
+							event.result.trim().length > 0 &&
+							(!('error' in event) || event.error === undefined) &&
+							event.panelEffect === undefined &&
+							event.panelDraftInserted === undefined &&
+							event.panelToggleOff === undefined
+								? foregroundReceipt(event.panelAppName)
+								: {}),
+							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
+							event.panelDraftInserted === undefined &&
+							(event.panelEffect === 'selected' || event.panelEffect === 'opened')
+								? { panelEffect: event.panelEffect }
+								: {}),
+							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
+							event.panelEffect === undefined &&
+							event.panelDraftInserted === undefined &&
+							event.panelToggleOff === true
+								? { panelToggleOff: true as const }
+								: {}),
+							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
+							event.panelEffect === undefined &&
+							event.panelToggleOff === undefined &&
+							event.panelDraftInserted === true &&
+							typeof event.turnId === 'string' &&
+							event.turnId.trim() &&
+							typeof event.result === 'string' &&
+							event.result.trim() &&
+							(!('error' in event) || event.error === undefined)
+								? { panelDraftInserted: true as const }
+								: {}),
+						}
+					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 				...(event.settlement?.resultMessageId === undefined
 					? {}
@@ -293,11 +369,13 @@ export function toAcpSessionUpdate(
 				...(event.result === undefined ? {} : { result: event.result }),
 			}
 
-		case 'turn_paused':
+		case 'turn_paused': {
+			const failure = toAcpTurnFailure(event)
 			return {
 				kind: 'turn_ended',
 				stopReason: 'cancelled',
 				reason: 'paused',
+				...(failure ? { failure } : {}),
 				// A checkpointed provider fault is still a failure the operator
 				// needs to see. Ordinary review/handoff pauses remain non-errors.
 				...(event.failure || event.providerError
@@ -305,15 +383,19 @@ export function toAcpSessionUpdate(
 					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
+		}
 
-		case 'turn_failed':
+		case 'turn_failed': {
+			const failure = toAcpTurnFailure(event)
 			return {
 				kind: 'turn_ended',
 				stopReason: 'error',
 				reason: 'error',
 				error: event.error,
+				...(failure ? { failure } : {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
+		}
 
 		default:
 			// Everything else: iteration boundaries, token accounting, plan and
@@ -321,6 +403,46 @@ export function toAcpSessionUpdate(
 			// protocol, and forwarding them as a generic blob would put text on a
 			// client's screen that nothing there knows how to lay out.
 			return null
+	}
+}
+
+/** A wait longer than this is a wrong number, not a reset time. */
+const LONGEST_RETRY_AFTER_MS = 32 * 24 * 60 * 60_000
+
+/**
+ * The provider cause of a failed or paused turn, from a live event or a saved record. `undefined`
+ * when no provider was involved, so a client never words a local failure as the provider's.
+ */
+export function toAcpTurnFailure(source: {
+	readonly failure?: PlatformError
+	/** The driver's classification; a saved record holds the same fields, unchecked. */
+	readonly providerError?:
+		| ProviderErrorInfo
+		| { readonly kind: string; readonly providerId: string; readonly [field: string]: unknown }
+}): AcpTurnFailure | undefined {
+	const provider = source.providerError
+	const details =
+		source.failure?.code === 'provider_error' ? (source.failure.details ?? {}) : undefined
+	if (!provider && !details) return undefined
+	const code = typeof details?.providerCode === 'string' ? details.providerCode : undefined
+	const providerId = provider?.providerId ?? details?.providerId
+	const status = provider?.status ?? details?.status
+	const retryAfterMs = provider?.retryAfterMs ?? details?.retryAfterMs
+	return {
+		...(code ? { code: code as ProviderErrorCode } : {}),
+		...(provider ? { kind: provider.kind as ProviderErrorKind } : {}),
+		...(typeof providerId === 'string' ? { providerId } : {}),
+		...(typeof status === 'number' ? { status } : {}),
+		// The service was reached and had begun to answer: what broke is the line, part way.
+		...(provider?.kind === 'network' && (provider.textShown || provider.replayRisk === 'shown_text')
+			? { cutOff: true as const }
+			: {}),
+		retryable: source.failure?.retryable === true,
+		...(typeof retryAfterMs === 'number' &&
+		retryAfterMs > 0 &&
+		retryAfterMs <= LONGEST_RETRY_AFTER_MS
+			? { retryAfterMs }
+			: {}),
 	}
 }
 

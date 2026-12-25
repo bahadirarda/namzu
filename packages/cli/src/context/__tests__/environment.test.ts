@@ -330,9 +330,9 @@ describe('the computer use switch', () => {
 	it('says a deferred computer_use means the switch is on: load it, never advise turning it on', () => {
 		for (const stable of [false, true]) {
 			const text = composeEnvironmentPrompt({ ...base, computerUseOffer: true }, { stable })
-			expect(text).toContain('named under deferred_tools')
-			expect(text).toContain('load it with search_tools by exact name')
-			expect(text).toContain('It is off only when neither tool is in either place')
+			expect(text).toContain('also under deferred_tools (load it with search_tools)')
+			expect(text).toContain('so never say it is off then')
+			expect(text).toContain('If it is off, not merely failed to start')
 			// The advice to turn it on is only for the off case, named per host.
 			expect(text).toContain(
 				'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',
@@ -348,7 +348,7 @@ describe('the computer use switch', () => {
 				{ stable },
 			)
 			expect(text).toContain(COMPUTER_USE_OFFER_FACT_DESKTOP)
-			expect(text).toContain('named under deferred_tools')
+			expect(text).toContain('also under deferred_tools')
 			expect(text).not.toContain('/config')
 		}
 	})

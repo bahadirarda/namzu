@@ -11,6 +11,7 @@ import { Box, Text, useWindowSize } from 'ink'
 import stringWidth from 'string-width'
 
 import { type FolderGrants, MAX_SHOWN_GRANT_RULES } from '../integrations/trust/folder-grants.js'
+import type { ProjectEntry } from '../integrations/trust/project-entries.js'
 import type { TrustListProblem } from '../integrations/trust/store.js'
 import { boxedContentWidth } from './key-hints.js'
 import { displayPath, homePath } from './person-terms.js'
@@ -77,6 +78,17 @@ export function shownToolServers(grants: FolderGrants | undefined): FolderGrants
 	return (grants?.toolServers ?? []).slice(0, MAX_SHOWN_GRANT_RULES)
 }
 
+/** The hooks and settings-file tool servers the screen shows: what a yes to it approves. */
+export function shownFolderEntries(grants: FolderGrants | undefined): readonly ProjectEntry[] {
+	const room = MAX_SHOWN_GRANT_RULES - shownToolServers(grants).length
+	return [
+		...(grants?.settingsServers ?? []).slice(0, Math.max(0, room)).map((server) => server.approve),
+		...(grants?.hooks ?? [])
+			.slice(0, MAX_SHOWN_GRANT_RULES)
+			.flatMap((hook) => (hook.approve ? [hook.approve] : [])),
+	]
+}
+
 /** Break `text` into rows of at most `width` columns, losing none of it. */
 function wrapHard(text: string, width: number): readonly string[] {
 	const rows: string[] = []
@@ -107,6 +119,7 @@ export function trustGrantLines(
 		(grants.allowRules.length === 0 &&
 			grants.directories.length === 0 &&
 			grants.toolServers.length === 0 &&
+			(grants.settingsServers ?? []).length === 0 &&
 			grants.hooks.length === 0 &&
 			(grants.pluginRecords ?? []).length === 0 &&
 			(grants.marketplaces ?? []).length === 0)
@@ -134,16 +147,15 @@ export function trustGrantLines(
 		const more = grants.directories.length - MAX_SHOWN_GRANT_RULES
 		if (more > 0) lines.push(`  and ${more} more`)
 	}
-	if (grants.toolServers.length > 0) {
-		lines.push(
-			`This folder starts ${countOf(grants.toolServers.length, 'tool server', 'tool servers')}:`,
-		)
-		for (const server of shownToolServers(grants)) {
+	const servers = [...grants.toolServers, ...(grants.settingsServers ?? [])]
+	if (servers.length > 0) {
+		lines.push(`This folder starts ${countOf(servers.length, 'tool server', 'tool servers')}:`)
+		for (const server of servers.slice(0, MAX_SHOWN_GRANT_RULES)) {
 			lines.push(
 				...wrapHard(`${server.name}: ${server.runs}`, Math.max(1, room - 2)).map((l) => `  ${l}`),
 			)
 		}
-		const more = grants.toolServers.length - MAX_SHOWN_GRANT_RULES
+		const more = servers.length - MAX_SHOWN_GRANT_RULES
 		if (more > 0) lines.push(`  and ${more} more, which stay waiting for your approval`)
 	}
 	if (grants.hooks.length > 0) {
@@ -156,7 +168,7 @@ export function trustGrantLines(
 			)
 		}
 		const more = grants.hooks.length - MAX_SHOWN_GRANT_RULES
-		if (more > 0) lines.push(`  and ${more} more`)
+		if (more > 0) lines.push(`  and ${more} more, which stay waiting for your approval`)
 	}
 	const records = grants.pluginRecords ?? []
 	if (records.length > 0) {

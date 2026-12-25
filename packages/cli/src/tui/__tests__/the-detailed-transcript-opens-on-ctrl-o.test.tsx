@@ -13,6 +13,8 @@ const PREFS: Preferences = { version: 3, providers: [{ id: 'openai' }], subagent
 vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
 vi.mock('../../integrations/sessions/store.js', () => ({
+	// The log the list of prompts reads for messages replaced by an edit; none here.
+	readConversationRecords: async () => null,
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({ tenantId: 't' }),
 	startConversation: async () => 'conv',

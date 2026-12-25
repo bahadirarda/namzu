@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
 	AUTO_CONTINUATION_USER_MESSAGE,
@@ -9,6 +10,7 @@ import { resolveModelPricing } from '../../pricing/index.js'
 import { compareAnswerToOutcome } from '../../runtime/query/turn/answer-claims.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
 import type { SessionCheckpointStore } from '../../store/checkpoint/index.js'
+import { EDIT_COMPACTION_STRATEGY } from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import {
 	type SessionLease,
@@ -34,6 +36,7 @@ import {
 } from '../../types/common/index.js'
 import { NamzuError } from '../../types/errors/index.js'
 import type { MessageId, SessionId, TenantId, TurnId } from '../../types/ids/index.js'
+import { isTurnContextEntry } from '../../types/message/index.js'
 import type { AssistantMessage, Message } from '../../types/message/index.js'
 import type { ProviderErrorInfo } from '../../types/provider/index.js'
 import type { AuditEvent, AuditEventInput } from '../../types/session/audit.js'
@@ -46,7 +49,7 @@ import {
 import type { HandBack } from '../../types/session/hand-back.js'
 import type { ProjectId, TopicId } from '../../types/session/ids.js'
 import type { TurnOutcome } from '../../types/session/outcome.js'
-import type { SessionRecord } from '../../types/session/records.js'
+import type { SessionRecord, TurnHookContextRecordedRecord } from '../../types/session/records.js'
 import type { StepResult } from '../../types/session/step.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
 import {
@@ -141,6 +144,21 @@ export interface TurnBeginDraft {
 	readonly origin?: Origin
 	/** Close an interrupted active turn first (`beginTurn({ abandonInterrupted })`). */
 	readonly abandonInterrupted?: boolean
+	/**
+	 * This turn replaces the last message sent: the conversation before it,
+	 * which is all of it that stays (see {@link EDIT_COMPACTION_STRATEGY}).
+	 */
+	readonly replacing?: {
+		readonly summary: readonly Message[]
+		readonly keptMessageIds: readonly MessageId[]
+	}
+	/**
+	 * What the turn's hooks added, recorded ahead of the prompt: a reply cut off
+	 * once the prompt is in the log has them to go on with.
+	 */
+	readonly hookContext?: ReadonlyMap<TurnHookContextRecordedRecord['event'], readonly string[]>
+	/** The approval policy the host named for the turn, recorded ahead of the prompt too. */
+	readonly approvalPolicyName?: string
 }
 
 /** Default lease time-to-live: renewed at half-life while the turn runs. */
@@ -273,6 +291,8 @@ export class TurnRecorder {
 	#turnSystemPrompt: string | undefined
 	/** Set by {@link resume}: the next reconciliation re-bases the fold on the restored context. */
 	#rebasePending = false
+	/** A recorded message a resume has yet to put back; the log is not re-based before it. */
+	#awaitedRestore: MessageId | undefined
 	/** What the pass that is about to be re-based on measured; see {@link noteCompaction}. */
 	#pendingCompaction: CompactionFacts | undefined
 	/** Tokens all earlier compactions of this session dropped; read from the log when the first compaction of this recorder is written. */
@@ -286,6 +306,11 @@ export class TurnRecorder {
 	 * these needs no re-basing, so no `compaction` record is written for it.
 	 */
 	#foldIdsAtResume: readonly MessageId[] | undefined
+	/** The same fold's messages, for what a restored context left off its end. */
+	#foldAtResume: readonly {
+		readonly message: Message
+		readonly messageId?: MessageId
+	}[] = []
 	/** What the log folds to for a message a replacement or an edit changed, as of the resume. */
 	#foldEditedAtResume = new Map<MessageId, Message>()
 	/** When a resumed turn began: its `turn_started` record, not this process's start. */
@@ -615,6 +640,15 @@ export class TurnRecorder {
 	 */
 	noteCompaction(facts: CompactionFacts): void {
 		this.#pendingCompaction = facts
+	}
+
+	/**
+	 * The count an earlier turn's request measured, standing for the first `messageCount`
+	 * messages until this turn has a count of its own.
+	 */
+	carryPromptTokens(tokens: number, messageCount: number): void {
+		this.#lastPromptTokens = tokens
+		this.#lastPromptMessageCount = messageCount
 	}
 
 	/** Forget the last prompt measurement (after compaction replaced the context it described). */
@@ -970,6 +1004,22 @@ export class TurnRecorder {
 				draft.abandonInterrupted ? { abandonInterrupted: true } : {},
 			)
 			this.#lastEntry = begun
+			// Before any message of this turn, so the fold holds the earlier conversation and then this
+			// turn. A failure fails the turn: the model is being shown the shortened conversation.
+			if (draft.replacing) {
+				await this.#append({
+					type: 'compaction',
+					turnId: this.turnId,
+					compactionId: randomUUID(),
+					strategy: EDIT_COMPACTION_STRATEGY,
+					trigger: 'manual',
+					replacesSeqRange: [1, begun.record.seq],
+					summary: [...draft.replacing.summary],
+					keptMessageIds: [...draft.replacing.keptMessageIds],
+					tokensBefore: 0,
+					tokensAfter: 0,
+				})
+			}
 			if (held && draft.systemPrompt !== undefined) {
 				try {
 					await this.#append({
@@ -986,6 +1036,25 @@ export class TurnRecorder {
 		})
 		this.#phase = 'active'
 		this.#syncMessages()
+		// What a later process reads to go on with the turn, written after its prompt. A turn
+		// that cannot record it fails here, before anything that could leave it paused.
+		const notes = [
+			...(draft.approvalPolicyName
+				? [{ type: 'turn_approval_policy_recorded' as const, name: draft.approvalPolicyName }]
+				: []),
+			...[...(draft.hookContext ?? [])].map(([event, texts]) => ({
+				type: 'turn_hook_context_recorded' as const,
+				event,
+				texts: [...texts],
+			})),
+		]
+		if (notes.length > 0)
+			await this.#enqueue(async () => {
+				for (const note of notes) {
+					const record = { ...note, turnId: this.turnId, ignorable: true as const }
+					await this.#append(record).catch(() => this.#append(record))
+				}
+			})
 		return entry
 	}
 
@@ -1056,7 +1125,29 @@ export class TurnRecorder {
 			if (latestChange.get(entry.messageId) === 'edited' && entry.spill === undefined)
 				this.#foldEditedAtResume.set(entry.messageId, entry.message)
 		}
+		this.#foldAtResume = [...fold.entries()]
 		return allRecorded ? ids : undefined
+	}
+
+	/**
+	 * The turn-context entries the log holds after everything restored so far: written for a
+	 * request that never answered, after the step a resume goes on from. Restoring them keeps
+	 * what the model was told and leaves the fold as it is. Empty when anything else follows.
+	 */
+	trailingTurnContext(): readonly {
+		readonly message: Message
+		readonly messageId: MessageId
+	}[] {
+		const restored = this.#view.filter((entry) => !entry.transient)
+		if (restored.some((entry, index) => entry.id !== this.#foldAtResume[index]?.messageId))
+			return []
+		const tail = this.#foldAtResume.slice(restored.length)
+		return tail.every(
+			(entry): entry is { message: Message; messageId: MessageId } =>
+				entry.messageId !== undefined && isTurnContextEntry(entry.message),
+		)
+			? tail
+			: []
 	}
 
 	/** The recorded context is exactly what the log folds to: a resume changed nothing. */
@@ -1301,6 +1392,7 @@ export class TurnRecorder {
 		} = {},
 	): void {
 		if (options.messageId) {
+			if (options.messageId === this.#awaitedRestore) this.#awaitedRestore = undefined
 			this.#ids.set(message, options.messageId)
 			this.#recorded.set(message, options.messageId)
 			stampMessageId(message, options.messageId)
@@ -1344,6 +1436,16 @@ export class TurnRecorder {
 		return this.#foldSummary.some(
 			(held) => held.role === message.role && isDeepStrictEqual(held.content, message.content),
 		)
+	}
+
+	/**
+	 * A resume holds back the parked batch's assistant message until the batch is
+	 * applied. Until it is pushed again under `messageId`, nothing is reconciled:
+	 * a re-base on the context without it would drop it from the fold, and leave
+	 * its results answering no call.
+	 */
+	awaitRestored(messageId: MessageId | undefined): void {
+		this.#awaitedRestore = messageId
 	}
 
 	/** Replace the context without replacing the turn; recorded as one `compaction`. */
@@ -1485,6 +1587,7 @@ export class TurnRecorder {
 	 */
 	#syncMessages(): void {
 		if (this.#phase !== 'active') return
+		if (this.#rebasePending && this.#awaitedRestore !== undefined) return
 		if (this.#rebasePending) {
 			this.#rebasePending = false
 			const unchanged = this.#viewMatchesFold()

@@ -7,12 +7,13 @@ import {
 } from './settings-sections.js'
 
 describe('the sections of Settings', () => {
-	it('are the fourteen pages the navigation lists', () => {
+	it('are the fifteen pages the navigation lists', () => {
 		expect([...SETTINGS_SECTIONS].sort()).toEqual(
 			[
 				'about',
 				'appearance',
 				'capabilities',
+				'computer-use',
 				'desktop',
 				'general',
 				'keyboard',

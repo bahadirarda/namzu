@@ -25,6 +25,10 @@ export interface PluginInventoryView {
 }
 
 const MAX_PLUGINS = 256
+/** What the list says with no conversation open, with and without a row to show. */
+export const INSTALLED_PLUGINS_NOTICE =
+	'Installed plugins. Their saved settings apply when this conversation starts.'
+export const NO_PLUGINS_INSTALLED_NOTICE = 'No plugins are installed for this project.'
 const text = (value: string) => value.slice(0, 2_000)
 
 /**
@@ -164,7 +168,7 @@ export async function readPluginInventory({
 			all.length > MAX_PLUGINS
 				? `Showing the first ${MAX_PLUGINS} installed plugins. Start a conversation to manage loaded plugins.`
 				: plugins.length > 0
-					? 'Installed plugins. Their saved settings apply when this conversation starts.'
-					: 'No plugins are installed for this project.',
+					? INSTALLED_PLUGINS_NOTICE
+					: NO_PLUGINS_INSTALLED_NOTICE,
 	}
 }

@@ -2,7 +2,7 @@
 //
 //   node scripts/generate-icon.mjs [--out <dir>] [--sheet <file.png>]
 //
-// Writes build/icon.png (1024) and build/icon.ico (16, 20, 24, 32, 40, 48, 64, 128, 256 px). Every
+// Writes build/icon.png, build/icon-mac.png (1024) and build/icon.ico (16, 20, 24, 32, 40, 48, 64, 128, 256 px). Every
 // size is drawn on its own pixel grid, never scaled from another: the N is four cells wide and four
 // tall (the two rows of half blocks of the lettering), each cell a whole number of pixels, centred
 // on a whole-pixel offset. Only the tile's rounded corners are antialiased. Node only: PNG is
@@ -57,6 +57,47 @@ export function render(size) {
 		}
 	}
 	return px
+}
+
+/** The menu bar tints the glyph itself. One point of clear space around the 16-point N. */
+export function macTemplate(scale) {
+	const size = 18 * scale
+	const pixels = Buffer.alloc(size * size * 4)
+	const cell = (i) => Math.floor((i - scale) / (4 * scale))
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++)
+			if (GLYPH[cell(y)]?.[cell(x)] === 'X') pixels[(y * size + x) * 4 + 3] = 255
+	return png(size, size, pixels)
+}
+
+/** A Dock tile with an inset silhouette, soft shadow and a whole-pixel wordmark. */
+export function macDock() {
+	const size = 1024
+	const pixels = Buffer.alloc(size * size * 4)
+	const cell = (i) => Math.floor((i - 256) / 128)
+	const edge = (x, y) => (Math.abs(x) ** 5 + Math.abs(y) ** 5) ** 0.2 - 412
+	const unit = (n) => Math.min(1, Math.max(0, n))
+	for (let y = 0; y < size; y++) {
+		for (let x = 0; x < size; x++) {
+			const dx = x + 0.5 - 512
+			const dy = y + 0.5 - 512
+			const d = edge(dx, dy)
+			const coverage = unit(0.5 - d)
+			const shadow = 0.3 * Math.exp(-(Math.max(0, edge(dx, dy - 17)) ** 2) / 1300)
+			const alpha = coverage + (1 - coverage) * shadow
+			const light = unit(0.5 - (dy + dx * 0.25) / 824)
+			const rim = unit((7 + d) / 5) * (12 + 43 * light)
+			const tile = [10 + 21 * light, 16 + 36 * light, 15 + 29 * light]
+			const mark = GLYPH[cell(y)]?.[cell(x)] === 'X'
+			const i = (y * size + x) * 4
+			for (let c = 0; c < 3; c++) {
+				const ink = GREEN[c] + (light - 0.5) * [82, 53, 110][c] - (c === 1 ? 14 : 0)
+				pixels[i + c] = Math.round(mark ? Math.min(255, ink) : (tile[c] + rim) * coverage / alpha)
+			}
+			pixels[i + 3] = Math.round(alpha * 255)
+		}
+	}
+	return png(size, size, pixels)
 }
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -175,6 +216,7 @@ function main() {
 	const out = flag('--out') ?? join(pkgRoot, 'build')
 	mkdirSync(out, { recursive: true })
 	writeFileSync(join(out, 'icon.png'), png(1024, 1024, render(1024)))
+	writeFileSync(join(out, 'icon-mac.png'), macDock())
 	writeFileSync(
 		join(out, 'icon.ico'),
 		ico(SIZES.map((size) => ({ size, data: png(size, size, render(size)) }))),

@@ -26,19 +26,19 @@ import {
 } from './macos-signing.js'
 
 /**
- * The macOS accessibility helper: a small Swift app, "Namzu Helper", that
+ * The macOS accessibility helper: a small Swift app, "Namzu Computer Use", that
  * LaunchServices starts in the person's own GUI session.
  *
  * Why an app and not a command: macOS gives the Accessibility and Screen
  * Recording permissions to a signed program, and a program started from a
  * terminal or from sshd borrows the terminal's or sshd's (usually none).
  * Started with `open -a`, the helper is its own program, so the person turns
- * two switches on once, for "Namzu Helper", and every later session works.
+ * two switches on once, for "Namzu Computer Use", and every later session works.
  *
  * How it is shipped: the Swift source travels in this package
  * (`helper-macos/main.swift`) and is compiled on first use with `swiftc`
  * (Xcode Command Line Tools, which a Mac used for development has) and kept at
- * a stable path, `<NAMZU_HOME>/computer-use/macos/Namzu Helper.app`, which a
+ * a stable path, `<NAMZU_HOME>/computer-use/macos/Namzu Computer Use.app`, which a
  * new build replaces in place (the old app is moved to `replaced/`). It is
  * signed with a per-user local identity (see `macos-signing.ts`) so that the
  * permission the person gave survives every rebuild; on macOS 27 an ad-hoc
@@ -53,9 +53,10 @@ import {
  * quiet minutes) and never answers a newer client. Nothing needs sudo.
  */
 
-export const MAC_HELPER_NAME = 'Namzu Helper'
-export const MAC_HELPER_BUNDLE_ID = 'com.namzu.helper'
-const EXECUTABLE = 'NamzuHelper'
+export const MAC_HELPER_NAME = 'Namzu Computer Use'
+export const MAC_HELPER_BUNDLE_ID = 'com.namzu.computer-use'
+const EXECUTABLE = 'NamzuComputerUse'
+const ICON = 'ComputerUse.icns'
 /** A unix socket path must be shorter than this on macOS. */
 const SOCKET_PATH_LIMIT = 100
 
@@ -66,7 +67,7 @@ export interface MacHelperPaths {
 	/** `<NAMZU_HOME>/computer-use/macos` */
 	readonly root: string
 	readonly hash: string
-	/** `…/Namzu Helper.app`: one path for every build, so the person's grant keeps pointing at it. */
+	/** `…/Namzu Computer Use.app`: one path for every build, so the person's grant keeps pointing at it. */
 	readonly bundle: string
 	readonly executable: string
 	readonly socket: string
@@ -83,7 +84,13 @@ export function macHelperSourcePath(): string {
 }
 
 export function macHelperSourceHash(source: string): string {
-	return createHash('sha256').update(source).digest('hex').slice(0, 16)
+	// Cosmetic changes must not replace a previously authorized signed helper.
+	// Stage the icon only when a source or functional plist change requires a build.
+	return createHash('sha256')
+		.update(macHelperInfoPlist('', false))
+		.update(source)
+		.digest('hex')
+		.slice(0, 16)
 }
 
 function namzuHome(env: NodeJS.ProcessEnv): string {
@@ -109,7 +116,8 @@ export function macHelperPaths(env: NodeJS.ProcessEnv, hash: string): MacHelperP
 	}
 }
 
-export function macHelperInfoPlist(hash: string): string {
+export function macHelperInfoPlist(hash: string, includeIcon = true): string {
+	const icon = includeIcon ? `\t<key>CFBundleIconFile</key><string>${ICON}</string>\n` : ''
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -118,7 +126,7 @@ export function macHelperInfoPlist(hash: string): string {
 	<key>CFBundleName</key><string>${MAC_HELPER_NAME}</string>
 	<key>CFBundleDisplayName</key><string>${MAC_HELPER_NAME}</string>
 	<key>CFBundleExecutable</key><string>${EXECUTABLE}</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
+${icon}	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleVersion</key><string>${hash}</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -140,6 +148,10 @@ export interface EnsureMacHelperOptions {
 	readonly env: NodeJS.ProcessEnv
 	/** Told once, in plain words, before the helper is compiled. */
 	readonly onNotice?: (notice: string) => void
+	/** Takes what is only true while the build runs; {@link onNotice} takes it when absent. */
+	readonly onProgress?: (notice: string) => void
+	/** Gives up the wait for another build and ends the compiler. */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly sourcePath?: string
 	readonly run?: typeof runCommand
@@ -187,6 +199,15 @@ const NO_IDENTITY_NOTICE = (reason: string): string =>
  * not been built on this machine. Throws {@link A11yError} (`no_compiler`,
  * `build_failed`) with what the person can do.
  */
+/** The helper of this source where it is already built, without building anything. */
+export function builtMacHelper(env: NodeJS.ProcessEnv): MacHelperPaths | undefined {
+	const source = readFileSync(macHelperSourcePath(), 'utf8')
+	const paths = macHelperPaths(env, macHelperSourceHash(source))
+	return existsSync(paths.executable) && readState(paths.state)?.hash === paths.hash
+		? paths
+		: undefined
+}
+
 export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<MacHelperPaths> {
 	const source = readFileSync(options.sourcePath ?? macHelperSourcePath(), 'utf8')
 	const paths = macHelperPaths(options.env, macHelperSourceHash(source))
@@ -200,10 +221,10 @@ export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<
 	if (done?.signing === 'identity') return paths
 	if (done && Date.now() < (done.retryAfter ?? 0)) return paths
 	mkdirSync(paths.root, { recursive: true, mode: 0o700 })
-	const release = await takeBuildLock(paths.root, () => current() !== undefined)
+	const release = await takeBuildLock(paths.root, () => current() !== undefined, options.signal)
 	if (!release) return paths
 	try {
-		return await buildMacHelper(options, paths, run, env)
+		return await buildMacHelper(options, paths, source, run, env)
 	} finally {
 		release()
 	}
@@ -218,9 +239,11 @@ const LOCK_STALE_MS = 10 * 60 * 1000
 async function takeBuildLock(
 	root: string,
 	ready: () => boolean,
+	signal?: AbortSignal,
 ): Promise<(() => void) | undefined> {
 	const lock = join(root, 'build.lock')
 	for (let attempt = 0; attempt < 240; attempt++) {
+		signal?.throwIfAborted()
 		try {
 			writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 })
 			return () => rmSync(lock, { force: true })
@@ -250,11 +273,26 @@ async function takeBuildLock(
 async function buildMacHelper(
 	options: EnsureMacHelperOptions,
 	paths: MacHelperPaths,
+	source: string,
 	run: typeof runCommand,
 	env: NodeJS.ProcessEnv,
 ): Promise<MacHelperPaths> {
 	const state = readState(paths.state)
 	const haveApp = existsSync(paths.executable) && state?.hash === paths.hash
+	// A manually provisioned signed build has no Namzu-managed signing key.
+	// Never silently replace it with an unrelated identity or an ad hoc build.
+	if (
+		!haveApp &&
+		state?.signing === 'identity' &&
+		!state.identity &&
+		/^[0-9a-f]{16}$/u.test(state.hash) &&
+		existsSync(paths.executable)
+	) {
+		options.onNotice?.(
+			'Keeping the externally signed Namzu Computer Use app. Rebuild it with the same signing identity to enable new controls.',
+		)
+		return macHelperPaths(options.env, state.hash)
+	}
 	// Built ad hoc earlier: the identity is tried again once a day, and the app is replaced only if it signs with it.
 	const retrying = haveApp
 	const giveUp = (error: A11yError): MacHelperPaths => {
@@ -281,7 +319,8 @@ async function buildMacHelper(
 		env,
 	}).catch(() => undefined)
 	if (!developerDir || developerDir.exitCode !== 0) return giveUp(noCompiler)
-	options.onNotice?.(
+	options.signal?.throwIfAborted()
+	;(options.onProgress ?? options.onNotice)?.(
 		`Namzu is building its macOS helper (${MAC_HELPER_NAME}) from source, once. It takes a few seconds.`,
 	)
 	const stage = join(
@@ -291,14 +330,24 @@ async function buildMacHelper(
 	const app = join(stage, `${MAC_HELPER_NAME}.app`)
 	try {
 		mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true, mode: 0o700 })
+		const resources = join(app, 'Contents', 'Resources')
+		mkdirSync(resources, { recursive: true, mode: 0o700 })
+		writeFileSync(
+			join(resources, ICON),
+			readFileSync(new URL(`../../helper-macos/${ICON}`, import.meta.url)),
+		)
 		writeFileSync(join(app, 'Contents', 'Info.plist'), macHelperInfoPlist(paths.hash))
+		// Electron can read an app.asar path, but swiftc needs a real file. Compile the same
+		// bytes we hashed and remove this copy with the rest of the build directory.
+		const main = join(stage, 'main.swift')
+		writeFileSync(main, source, { mode: 0o600 })
 		const compile = await run(
 			'swiftc',
 			[
 				'-O',
 				'-swift-version',
 				'5',
-				options.sourcePath ?? macHelperSourcePath(),
+				main,
 				'-o',
 				join(app, 'Contents', 'MacOS', EXECUTABLE),
 				'-framework',
@@ -308,7 +357,7 @@ async function buildMacHelper(
 				'-framework',
 				'ScreenCaptureKit',
 			],
-			{ timeoutMs: 300_000, env },
+			{ timeoutMs: 300_000, env, ...(options.signal ? { signal: options.signal } : {}) },
 		)
 		if (compile.exitCode !== 0) {
 			if (/xcode-select|developer tools/i.test(compile.stderr)) return giveUp(noCompiler)
@@ -330,7 +379,10 @@ async function buildMacHelper(
 					why = reason
 				},
 			})
+		// A cancelled build signs, installs and records nothing, and is no signing failure.
+		const stop = options.signal ? { signal: options.signal } : {}
 		const signWith = async (id: MacSigningIdentity): Promise<boolean> => {
+			options.signal?.throwIfAborted()
 			try {
 				if (!(await unlockSigningKeychain(id, env, run))) {
 					why = 'the signing keychain would not open'
@@ -348,7 +400,7 @@ async function buildMacHelper(
 						MAC_HELPER_BUNDLE_ID,
 						app,
 					],
-					{ timeoutMs: 60_000, env },
+					{ timeoutMs: 60_000, env, ...stop },
 				)
 				if (sign.exitCode !== 0) why = sign.stderr.trim()
 				return sign.exitCode === 0
@@ -357,9 +409,11 @@ async function buildMacHelper(
 			}
 		}
 		identity ??= await make()
+		options.signal?.throwIfAborted()
 		let signedBy: MacSigningIdentity | undefined
 		if (identity && (await signWith(identity))) signedBy = identity
 		else if (identity) {
+			options.signal?.throwIfAborted()
 			// The identity listed fine but would not open or sign: set it aside once and make a new one.
 			const dir = macSigningDir(paths.root)
 			try {
@@ -370,6 +424,7 @@ async function buildMacHelper(
 			} catch {
 				// Stays ad hoc below, with the reason.
 			}
+			options.signal?.throwIfAborted()
 		}
 		if (retrying && !signedBy) return giveUp(new A11yError('build_failed', why))
 		if (!signedBy) {
@@ -377,7 +432,7 @@ async function buildMacHelper(
 			const sign = await run(
 				'codesign',
 				['--force', '--sign', '-', '--identifier', MAC_HELPER_BUNDLE_ID, app],
-				{ timeoutMs: 60_000, env },
+				{ timeoutMs: 60_000, env, ...stop },
 			)
 			if (sign.exitCode !== 0)
 				throw new A11yError(
@@ -385,6 +440,7 @@ async function buildMacHelper(
 					`the macOS helper did not sign: ${sign.stderr.trim().slice(0, 600)}`,
 				)
 		}
+		options.signal?.throwIfAborted()
 		if (regrant)
 			options.onNotice?.(
 				`Namzu made a new signing identity for ${MAC_HELPER_NAME}, so macOS needs the permissions again: remove the old "${MAC_HELPER_NAME}" row in Privacy & Security first, then turn them on for the new one.`,
@@ -436,11 +492,12 @@ export async function launchMacHelper(
 	paths: MacHelperPaths,
 	env: NodeJS.ProcessEnv,
 	run: typeof runCommand = runCommand,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const result = await run(
 		'open',
-		['-g', '-a', paths.bundle, '--args', '--socket', paths.socket, '--build', paths.hash],
-		{ timeoutMs: 20_000, env: cleanEnv(env) },
+		['-g', '-n', '-a', paths.bundle, '--args', '--socket', paths.socket, '--build', paths.hash],
+		{ timeoutMs: 20_000, env: cleanEnv(env), ...(signal ? { signal } : {}) },
 	)
 	if (result.exitCode !== 0) {
 		throw new A11yError(
@@ -470,23 +527,40 @@ export interface ConnectMacHelperOptions {
 	/** How long to wait for a started helper to open its socket, ms. Default 15 000. */
 	readonly waitMs?: number
 	readonly run?: typeof runCommand
+	/** Gives up: the helper is not launched, or not waited for. */
+	readonly signal?: AbortSignal
 }
 
 /** A connection to the running helper, starting it when nothing listens. */
 export async function connectMacHelper(options: ConnectMacHelperOptions): Promise<Socket> {
 	const first = await tryConnect(options.paths.socket)
 	if (first) return first
-	await launchMacHelper(options.paths, options.env, options.run)
-	const deadline = Date.now() + (options.waitMs ?? 15_000)
-	for (;;) {
-		const socket = await tryConnect(options.paths.socket)
-		if (socket) return socket
-		if (Date.now() > deadline)
-			throw new A11yError(
-				'helper_not_listening',
-				`${MAC_HELPER_NAME} was started but did not open its socket`,
-			)
-		await new Promise((resolve) => setTimeout(resolve, 150))
+	// LaunchServices otherwise reactivates the previous build, whose socket
+	// belongs to another hash. Serialize cold starts with builds and recheck
+	// after acquiring the lock so two clients cannot replace a live socket.
+	const release = await takeBuildLock(options.paths.root, () => false, options.signal)
+	try {
+		const existing = await tryConnect(options.paths.socket)
+		if (existing) return existing
+		const state = readState(options.paths.state)
+		if (!release || (state && state.hash !== options.paths.hash))
+			throw new A11yError('launch_failed', 'The helper build changed during startup. Try again.')
+		options.signal?.throwIfAborted()
+		await launchMacHelper(options.paths, options.env, options.run, options.signal)
+		const deadline = Date.now() + (options.waitMs ?? 15_000)
+		for (;;) {
+			const socket = await tryConnect(options.paths.socket)
+			if (socket) return socket
+			options.signal?.throwIfAborted()
+			if (Date.now() > deadline)
+				throw new A11yError(
+					'helper_not_listening',
+					`${MAC_HELPER_NAME} was started but did not open its socket`,
+				)
+			await new Promise((resolve) => setTimeout(resolve, 150))
+		}
+	} finally {
+		release?.()
 	}
 }
 

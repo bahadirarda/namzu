@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 import { writeStoredCodexCredential } from '../../providers/credential-store.js'
+import { PROVIDER_REGISTRY } from '../../providers/registry.js'
 import {
 	SubscriptionRouteOffError,
 	type SubscriptionTransport,
 	chooseSubscriptionRoute,
 	createSubscriptionRoute,
 	noDecisionSubscriptionReason,
+	primeSubscriptionListing,
 	rankSmallModels,
 	resetSharedSubscriptionRoutes,
 	sessionSubscriptionRoute,
@@ -93,6 +95,20 @@ describe('rankSmallModels', () => {
 })
 
 describe('the ChatGPT plan route', () => {
+	it('requests interactive routing only for standalone screen decisions', async () => {
+		const run = vi.fn(async (_request: Parameters<SubscriptionTransport['run']>[0]) => ({
+			text: 'ok',
+		}))
+		const route = createSubscriptionRoute({
+			credential: freshCredential,
+			transport: () => ({ listModels: async () => [{ id: 'gpt-mini' }], run }),
+		})
+		await route.completeScreenTask?.(request(), undefined, true)
+		await route.complete(request())
+		expect(run.mock.calls[0]?.[0].interactive).toBe(true)
+		expect(run.mock.calls[1]?.[0].interactive).toBeUndefined()
+	})
+
 	it('lists the plan once, picks the smallest listed model and asks it', async () => {
 		const t = fakeTransport({})
 		const route = createSubscriptionRoute({ credential: freshCredential, transport: t.make })
@@ -450,6 +466,97 @@ describe('which subscription', () => {
 })
 
 describe('the model listing and the allowance', () => {
+	const plan = {
+		entry: PROVIDER_REGISTRY.codex,
+		source: { kind: 'session' } as const,
+		alternatives: [],
+		baseUrl: PROVIDER_REGISTRY.codex.defaultBaseUrl,
+		codex: { origin: 'stored', accountId: 'acct' } as const,
+	}
+	afterEach(resetSharedSubscriptionRoutes)
+
+	it('reuses the screen catalogue while honoring the saved model and session cap', async () => {
+		const cfg = { route: 'codex', model: 'chosen', maxCallsPerSession: 1 } as const
+		const t = fakeTransport({})
+		const route = sessionSubscriptionRoute(cfg, 'panel', {
+			credential: freshCredential,
+			transport: t.make,
+			maxCalls: 1,
+			savedModel: cfg.model,
+		})
+		primeSubscriptionListing(cfg, plan, [{ id: 'mini' }, { id: 'chosen' }])
+		await route.complete(request())
+		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		expect(t.calls.list).toBe(0)
+		expect(t.calls.run).toEqual(['chosen'])
+		expect(route.status()).toMatchObject({ state: 'capped', calls: 1 })
+	})
+
+	it('never shares a catalogue or working model across sign-ins or service overrides', async () => {
+		const cfg = { route: 'codex' } as const
+		const t = fakeTransport({ models: [{ id: 'from-live-list' }] })
+		let accountId = 'acct'
+		let baseURL: string | undefined
+		const route = sessionSubscriptionRoute(cfg, 'panel', {
+			credential: async () => ({ accessToken: 'token', accountId, baseURL }),
+			transport: t.make,
+		})
+		primeSubscriptionListing(cfg, { ...plan, baseUrl: 'https://example.invalid' }, [
+			{ id: 'other' },
+		])
+		primeSubscriptionListing(cfg, plan, [{ id: 'image-model' }])
+		primeSubscriptionListing(cfg, plan, [{ id: 'from-panel' }])
+		await route.complete(request())
+		accountId = 'other'
+		await route.complete(request())
+		accountId = 'acct'
+		baseURL = 'https://example.invalid'
+		await route.complete(request())
+		baseURL = undefined
+		await route.complete(request())
+		expect(t.calls.list).toBe(2)
+		expect(t.calls.run).toEqual(['from-panel', 'from-live-list', 'from-live-list', 'from-panel'])
+		expect(route.status()).toMatchObject({ calls: 6 })
+	})
+
+	it('reserves a pending listing against the same session cap when the account changes', async () => {
+		const cfg = { route: 'codex' } as const
+		let start = () => {}
+		const started = new Promise<void>((resolve) => {
+			start = resolve
+		})
+		let finish = () => {}
+		const listing = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		let accountId = 'other'
+		const run = vi.fn(async () => ({ text: 'done' }))
+		const route = sessionSubscriptionRoute(cfg, 'panel', {
+			credential: async () => ({ accessToken: 'token', accountId }),
+			maxCalls: 1,
+			transport: () => ({
+				async listModels() {
+					start()
+					await listing
+					return [{ id: 'other' }]
+				},
+				run,
+			}),
+		})
+		const warming = route.warm()
+		await started
+		accountId = 'acct'
+		primeSubscriptionListing(cfg, plan, [{ id: 'from-panel' }])
+		try {
+			await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		} finally {
+			finish()
+		}
+		expect(await warming).toBe(true)
+		expect(run).not.toHaveBeenCalled()
+		expect(route.status().calls).toBe(1)
+	})
+
 	it('does not spend the allowance on a listing that was aborted, however often it is asked', async () => {
 		let attempts = 0
 		let started: () => void = () => {}

@@ -1,3 +1,5 @@
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+
 /** In-process rejection of a metadata read invalidated by its owner's model selection. */
 export class SupersededConversationSettingsError extends Error {
 	override readonly name = 'SupersededConversationSettingsError'
@@ -5,6 +7,9 @@ export class SupersededConversationSettingsError extends Error {
 		super('The model changed while this conversation was opening. Try again.')
 	}
 }
+
+/** A reply or a setting changed under a read of the conversation; reading again answers it. */
+export class OvertakenReadError extends ExpectedHostAnswer {}
 
 /** The conversation's project, client or runtime was replaced while a metadata read was in flight. */
 export class ConversationHostChangedError extends Error {
@@ -19,7 +24,7 @@ export const SUPERSEDED_READ_LIMIT = 8
 
 /**
  * Runs a metadata read so that a person never sees it overtaken. A read that a newer model or engine
- * selection overtook waits for that selection to settle and runs again against the current choice. A
+ * selection, or a reply, overtook waits for that selection to settle and runs again against the current choice. A
  * read whose host was replaced runs once more against the new host. Only a failure that survives
  * both reaches the caller, and then as a plain sentence.
  */
@@ -35,6 +40,11 @@ export async function readCurrent<T>(
 		} catch (error) {
 			if (error instanceof SupersededConversationSettingsError) {
 				if (overtaken++ >= SUPERSEDED_READ_LIMIT) throw new ConversationHostChangedError()
+				await selectionSettled()
+				continue
+			}
+			// Its own sentence reaches the person when it is still overtaken after as many reads.
+			if (error instanceof OvertakenReadError && overtaken++ < SUPERSEDED_READ_LIMIT) {
 				await selectionSettled()
 				continue
 			}

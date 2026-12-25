@@ -58,6 +58,7 @@ import {
 	primaryProvider,
 	readCodexCredentialFile,
 } from '../integrations/providers/index.js'
+import { keepSignInCurrent } from '../integrations/providers/renewing-provider.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { createLiveModeControl } from '../permissions/live-mode.js'
 import { PLAN_MODE_REFUSAL, type PermissionMode } from '../permissions/mode.js'
@@ -612,9 +613,9 @@ export async function createPalAgentSession(
 		// Display identity follows an authenticated rename; execution policy stays pinned.
 		identity = { name: owner.pal.name, appearance: owner.pal.appearance }
 	}
-	const prepareProvider = async (controller: AbortController) => {
+	const refreshCurrent = async (signal?: AbortSignal) => {
 		if (current?.entry.id === 'codex' && current.codex?.origin === 'stored') {
-			const credential = await ensureFreshStoredCodexCredential(controller.signal)
+			const credential = await ensureFreshStoredCodexCredential(signal)
 			current = {
 				...current,
 				apiKey: credential.accessToken,
@@ -640,10 +641,17 @@ export async function createPalAgentSession(
 					origin: 'codex-file',
 				},
 			}
-		} else current = await refresh(current, controller.signal)
+		} else current = await refresh(current, signal)
+		return current
+	}
+	const prepareProvider = async (controller: AbortController) => {
 		provider = guardProvider(
-			constructProvider(primary.id, current, model, {
-				sessionId: scope.sessionId,
+			// Checked again before each model request: a reply can outlive the token it began with.
+			keepSignInCurrent({
+				credential: await refreshCurrent(controller.signal),
+				build: (credential) =>
+					constructProvider(primary.id, credential, model, { sessionId: scope.sessionId }),
+				read: refreshCurrent,
 			}),
 			assertActive,
 			async () => {
@@ -756,6 +764,14 @@ export async function createPalAgentSession(
 			backgroundJobOwner: scope.sessionId,
 		}
 	}
+	/** Where what arrives while a reply runs is read from, for a new reply and a continued one. */
+	const liveInput = (
+		opts?: Pick<SendOptions, 'durableInbound' | 'inboundMessages' | 'waitForInbound'>,
+	) => ({
+		durableInbound: opts?.durableInbound ?? messaging.durableInbound,
+		...(opts?.inboundMessages ? { inboundMessages: opts.inboundMessages } : {}),
+		...(opts?.waitForInbound ? { waitForInbound: opts.waitForInbound } : {}),
+	})
 	const kernelResume = async (
 		input: ResumeDurableParams &
 			Partial<ResumePausedParams> & {
@@ -799,8 +815,16 @@ export async function createPalAgentSession(
 				if (!waiting) throw new Error('This Pal decision is no longer waiting.')
 				assertPalReviewDecision(waiting.request, params.pendingDecision)
 			}
-			const limits = await readStoredTurnGuards(params.sessionLog, turnId)
-			if (!limits) throw new Error('This Pal turn has no original recorded limits.')
+			const stored = await readStoredTurnGuards(params.sessionLog, turnId)
+			if (!stored) throw new Error('This Pal turn has no original recorded limits.')
+			// The reasoning cap and the refusal limit are not part of what a turn records,
+			// so a continued turn takes them from the settings, as a new one does.
+			const { maxReasoningTokens, maxHookRefusals } = resolveTurnGuards(options.limits)
+			const limits = {
+				...stored,
+				...(maxReasoningTokens !== undefined ? { maxReasoningTokens } : {}),
+				...(maxHookRefusals !== undefined ? { maxHookRefusals } : {}),
+			}
 			for await (const { record } of params.sessionLog.read({
 				mode: 'strict',
 			})) {
@@ -821,7 +845,7 @@ export async function createPalAgentSession(
 				)
 					referenceAttachments = structuredClone(record.content.attachments ?? [])
 			}
-			const effort = params.model?.effort
+			const effort = params.model?.effort ?? params.effort
 			if (
 				effort !== undefined &&
 				!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)
@@ -857,6 +881,7 @@ export async function createPalAgentSession(
 			await enterConversation(work.controller, true)
 			return await resumeSession({
 				...queryOptions(params),
+				...liveInput(params),
 				scope: { ...scope, turnId },
 				sessionLog: params.sessionLog,
 				...(params.checkpointStore ? { checkpointStore: params.checkpointStore } : {}),
@@ -865,7 +890,7 @@ export async function createPalAgentSession(
 				...(params.pendingDecision ? { pendingDecision: params.pendingDecision } : {}),
 				turnConfig: {
 					model,
-					...limits,
+					...turnConfigFields(limits),
 					sandbox: { workspace: 'working-directory' },
 					permissionMode: 'auto',
 					...(effort ? { effort: effort as ReasoningEffort } : {}),
@@ -1055,11 +1080,7 @@ export async function createPalAgentSession(
 						permissionMode: 'auto',
 						...(opts?.effort ? { effort: opts.effort } : {}),
 					},
-					backgroundJobs: jobs,
-					backgroundJobOwner: scope.sessionId,
-					durableInbound: opts?.durableInbound ?? messaging.durableInbound,
-					...(opts?.inboundMessages ? { inboundMessages: opts.inboundMessages } : {}),
-					...(opts?.waitForInbound ? { waitForInbound: opts.waitForInbound } : {}),
+					...liveInput(opts),
 					...(opts?.abandonInterrupted ? { abandonInterrupted: true } : {}),
 					signal: controller.signal,
 				})

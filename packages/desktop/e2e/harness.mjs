@@ -13,12 +13,13 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdDisplayForThisProcess } from "./display-lock.mjs";
 import { startFakeMessages } from "./fake-messages.mjs";
 import { startFakeModel } from "./fake-model.mjs";
 import { checkLogs, collectLogs, engineStderrFile } from "./log-check.mjs";
+import { quietLaunch } from "./mac-quiet.mjs";
 
 // Parallel test files share one display; only one of them drives Electron at a time (see display-lock.mjs).
 await holdDisplayForThisProcess();
@@ -112,6 +113,8 @@ export async function createWorld(opts = {}) {
 		noCli: opts.noCli === true,
 		pageNeverLoads: opts.pageNeverLoads === true,
 		firstRun: opts.firstRun,
+		/** A CommonJS file loaded into the app's main process before the app's own code. */
+		mainPreload: opts.mainPreload,
 	};
 	await opts.seed?.(world);
 	return world;
@@ -132,10 +135,13 @@ export async function launch(world) {
 			JSON.stringify({ version: 1, finishedAt: "2026-01-01T00:00:00.000Z", outcome: "skipped" }),
 		);
 	const env = {};
-	for (const [k, v] of Object.entries(process.env))
-		if (INHERIT.test(k) && v !== undefined) env[k] = v;
+	for (const [k, v] of Object.entries(process.env)) {
+		// Windows spells it `Path`: one name, so a flow's own PATH replaces it instead of sitting beside it.
+		const name = process.platform === "win32" && k.toUpperCase() === "PATH" ? "PATH" : k;
+		if (INHERIT.test(name) && v !== undefined) env[name] = v;
+	}
 	// Programs the flow wants found first on PATH (a stand-in for an installed engine CLI).
-	if (world.pathPrefix) env.PATH = `${world.pathPrefix}:${env.PATH ?? ""}`;
+	if (world.pathPrefix) env.PATH = [world.pathPrefix, env.PATH].filter(Boolean).join(delimiter);
 	// Nothing reaches the real npm registry: the engine update check asks a dead loopback port unless a flow serves one.
 	env.NAMZU_ENGINE_REGISTRY = "http://127.0.0.1:9";
 	Object.assign(env, world.env ?? {});
@@ -165,11 +171,14 @@ export async function launch(world) {
 	// otherwise be answered by the real, possibly expired, sign-in instead of the scripted one.
 	delete env.WSL_DISTRO_NAME;
 	delete env.WSL_INTEROP;
-	const app = await _electron.launch({
-		executablePath: require("electron"),
-		args: [appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
-		env,
-	});
+	// On a Mac the windows stay unseen and never active (mac-quiet.mjs).
+	const app = await _electron.launch(
+		quietLaunch({
+			executablePath: require("electron"),
+			args: [...(world.mainPreload ? ["-r", world.mainPreload] : []), appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
+			env,
+		}, world.pathPrefix),
+	);
 	world.app = app;
 	collectLogs(world);
 	await app.evaluate(({ dialog }, project) => {
@@ -228,6 +237,17 @@ export async function enableTerminalDebug(world) {
 	await world.page.evaluate(() => localStorage.setItem("namzu.terminal.debug", "1"));
 	await world.page.reload();
 	await world.page.waitForLoadState("domcontentloaded");
+}
+
+/**
+ * Close Namzu as a person does: close its last window, or on a Mac, where the app stays running with no
+ * window, quit it. Both ask what a quit asks.
+ */
+export async function closeNamzu(world) {
+	await world.app.evaluate(({ app, BrowserWindow }) => {
+		if (process.platform === "darwin") app.quit();
+		else BrowserWindow.getAllWindows()[0].close();
+	});
 }
 
 export async function relaunch(world) {
@@ -322,6 +342,12 @@ export async function dispose(world, { failed = false, allow } = {}) {
 	if (logError) console.error(logError.message);
 }
 
+/** Whether the world's settings turn a project's own chat off (`coordinator.enabled: false`). */
+function projectChatOff(world) {
+	const file = join(world.home, "config.yaml");
+	return existsSync(file) && /^coordinator:\n[ \t]+enabled: false$/m.test(readFileSync(file, "utf8"));
+}
+
 /** Open the stubbed project through the real "Add new project" menu. */
 export async function openProject(world) {
 	const { page } = world;
@@ -337,6 +363,11 @@ export async function openProject(world) {
 	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(consent).toBeVisible({ timeout: 30000 });
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
+	// A new project's home is drawn, and its box takes words, while the project connects; the screen
+	// then moves onto the project's own chat. Wait for the chat, unless the world's settings turn it
+	// off, so that a flow types into the box it means.
+	if (!projectChatOff(world))
+		await expect(page.locator("[data-project-welcome]")).toBeVisible({ timeout: 60000 });
 	// Typing starts only once the box accepts it: the app holds sending while the project's first
 	// conversation is made.
 	await expect(
@@ -360,6 +391,37 @@ export async function addExistingFolder(world, path, { trust = true } = {}) {
 	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(consent).toBeVisible({ timeout: 30000 });
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
+}
+
+/**
+ * The same as `addExistingFolder`, the way the app offers it now that the sidebar has one + beside
+ * Projects (it opens the New project form): the sidebar's Search, then "Add project: use an existing
+ * folder". The chooser returns `path`; `trust: false` leaves the "Trust this folder?" question alone,
+ * for a folder that raises its notice instead of asking.
+ */
+export async function addFolderFromSearch(world, path, { trust = true } = {}) {
+	const { page } = world;
+	await world.app.evaluate((_e, folder) => {
+		globalThis.__e2eDialog.open = [folder];
+	}, path);
+	await page.locator("[data-sidebar-search]").click();
+	await page.getByRole("option", { name: /^Add project: use an existing folder/ }).click();
+	if (!trust) return;
+	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
+	await expect(consent).toBeVisible({ timeout: 30000 });
+	await consent.getByRole("button", { name: "Trust this folder" }).click();
+}
+
+/**
+ * A new conversation in the project just opened, on its home screen: the greeting or the project's
+ * heading over the box, and the project picker under it. `openProject` leaves the project's own chat
+ * on screen, which has neither.
+ */
+export async function openProjectHome(world) {
+	await openProject(world);
+	await world.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+	await expect(world.page.locator("[data-composer-home]")).toBeVisible({ timeout: 60000 });
+	await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: 60000 });
 }
 
 export async function send(world, text) {

@@ -140,10 +140,18 @@ export function parseCodexUsage(
 	return { windows: out, ...(plan ? { plan } : {}) }
 }
 
-/** `pro` to `Pro`, `plus` to `Plus`: how a plan reads on the page. */
+/** Names a service writes as two words and sends as one. */
+const PLAN_NAMES: ReadonlyMap<string, string> = new Map([
+	['promax', 'Pro Max'],
+	['prolite', 'Pro Lite'],
+])
+
+/** `pro` to `Pro`, `promax` to `Pro Max`: how a plan reads on the page. */
 export function planName(plan: string): string {
 	const clean = plan.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30)
-	return clean === '' ? '' : clean.charAt(0).toUpperCase() + clean.slice(1)
+	if (clean === '') return ''
+	const known = PLAN_NAMES.get(clean.replaceAll(' ', '').toLowerCase())
+	return known ?? clean.charAt(0).toUpperCase() + clean.slice(1)
 }
 
 class Refused extends Error {
@@ -190,7 +198,16 @@ export interface ProbeDeps {
 	/** The providers this machine holds a credential for; defaults to discovery without network probes. */
 	readonly detect?: () => Promise<readonly DetectedProvider[]>
 	readonly signal?: AbortSignal
+	/** Asks about this provider alone; no other sign-in is read, renewed or asked. */
+	readonly provider?: string
+	/** Subscriptions whose answer is already known or on its way: they are not asked. */
+	readonly skip?: readonly string[]
+	/** Told each subscription's answer as it arrives, before the slower ones. */
+	readonly onAccount?: (account: ProbedAccount) => void
 }
+
+/** What a question to the subscriptions may leave out, and hear early. */
+export type ProbeAsk = Pick<ProbeDeps, 'skip' | 'onAccount'>
 
 async function probeClaude(
 	found: DetectedProvider,
@@ -250,7 +267,10 @@ async function probeCodex(
 	let token = found.apiKey ?? ''
 	let accountId = found.codex?.accountId ?? ''
 	try {
-		if (found.codex?.origin === 'stored' && codexCredentialIsDue(found.codex, deps.now())) {
+		if (
+			found.codex?.origin === 'stored' &&
+			codexCredentialIsDue({ accessToken: token, expiresAt: found.codex.expiresAt }, deps.now())
+		) {
 			const fresh = await ensureFreshStoredCodexCredential(deps.signal)
 			token = fresh.accessToken
 			accountId = fresh.accountId
@@ -277,6 +297,43 @@ async function probeCodex(
 	}
 }
 
+/** An account other than the usual sign-in, as the registry resolves it. */
+export interface BoundCredential {
+	readonly provider: string
+	readonly label: string
+	readonly accessToken: string
+	/** ChatGPT accounts name the account beside the token. */
+	readonly accountId?: string
+}
+
+/**
+ * Asks about one account a conversation is bound to; undefined for a key, which has no
+ * subscription limits. The registry has already renewed the token, so nothing is renewed here.
+ */
+export async function probeBoundAccount(
+	account: BoundCredential,
+	deps: ProbeDeps = {},
+): Promise<ProbedAccount | undefined> {
+	const resolved = {
+		fetch: deps.fetch ?? fetch,
+		env: deps.env ?? process.env,
+		now: deps.now ?? (() => Date.now()),
+		...(deps.signal ? { signal: deps.signal } : {}),
+	}
+	const found = { apiKey: account.accessToken } as DetectedProvider
+	if (account.provider === 'anthropic' && isAnthropicOAuthToken(account.accessToken))
+		return probeClaude(found, resolved, account.label)
+	if (account.provider !== 'codex') return undefined
+	return probeCodex(
+		{
+			...found,
+			codex: { accountId: account.accountId ?? '', origin: 'codex-file' },
+		},
+		resolved,
+		account.label,
+	)
+}
+
 export interface ProbedAccounts {
 	/** One entry per subscription signed in on this machine; one that cannot be read carries the reason. */
 	readonly subscriptions: readonly ProbedAccount[]
@@ -294,7 +351,11 @@ export async function probeAccounts(deps: ProbeDeps = {}): Promise<ProbedAccount
 	}
 	let detected: readonly DetectedProvider[]
 	try {
-		detected = await (deps.detect?.() ?? discoverProviders({ skipProbes: true }))
+		detected = await (deps.detect?.() ??
+			discoverProviders({
+				skipProbes: true,
+				...(deps.provider === undefined ? {} : { only: deps.provider }),
+			}))
 	} catch {
 		return { subscriptions: [], keys: [] }
 	}
@@ -302,11 +363,23 @@ export async function probeAccounts(deps: ProbeDeps = {}): Promise<ProbedAccount
 	const keys: { provider: string; label: string }[] = []
 	for (const found of detected) {
 		if (found.customEndpoint) continue
+		if (deps.provider !== undefined && found.entry.id !== deps.provider) continue
 		const kind = automaticKind(found)
 		if (kind === 'key') keys.push({ provider: found.entry.id, label: found.entry.label })
-		if (kind !== 'sign-in') continue
-		if (found.entry.id === 'anthropic') jobs.push(probeClaude(found, resolved, found.entry.label))
-		else if (found.entry.id === 'codex') jobs.push(probeCodex(found, resolved, found.entry.label))
+		if (kind !== 'sign-in' || deps.skip?.includes(found.entry.id)) continue
+		const job =
+			found.entry.id === 'anthropic'
+				? probeClaude(found, resolved, found.entry.label)
+				: found.entry.id === 'codex'
+					? probeCodex(found, resolved, found.entry.label)
+					: undefined
+		if (!job) continue
+		jobs.push(
+			job.then((account) => {
+				deps.onAccount?.(account)
+				return account
+			}),
+		)
 	}
 	return { subscriptions: await Promise.all(jobs), keys }
 }

@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest'
 import { LegacyAccessMirror, mirrorToOlderFiles } from './project-access.js'
 import { ProjectFolderStore } from './project-folders.js'
 import {
-	CONVERSATION_FOLDERS_KEPT,
 	type ProjectRecord,
 	ProjectRecords,
 	activeDirectories,
@@ -382,15 +381,22 @@ describe('giving folders to a project (folder access)', () => {
 			'/data/c',
 		])
 	})
-	it('keeps only the newest conversation folders', () => {
+	it('keeps every conversation’s folder, however many there are', () => {
 		const s = folderProject()
 		s.records.addFolder('p', '/data/a', false)
-		for (let i = 0; i < CONVERSATION_FOLDERS_KEPT + 5; i++)
-			s.records.setConversationFolder('p', `c${i}`, '/data/a')
+		for (let i = 0; i < 505; i++) s.records.setConversationFolder('p', `c${i}`, '/data/a')
 		const kept = Object.keys(s.records.get('p')?.conversationFolders ?? {})
-		expect(kept).toHaveLength(CONVERSATION_FOLDERS_KEPT)
-		expect(kept).not.toContain('c0')
-		expect(kept).toContain(`c${CONVERSATION_FOLDERS_KEPT + 4}`)
+		expect(kept).toHaveLength(505)
+		expect(kept).toContain('c0')
+	})
+	it('lets the oldest choices go only when the record would be too large to read back', () => {
+		const s = folderProject()
+		// Three of these are more than the four megabytes the record is read back with.
+		const long = `/data/${'x'.repeat(1_500_000)}`
+		for (const id of ['old', 'middle', 'new']) s.records.setConversationFolder('p', id, long)
+		const reread = s.factory()
+		reread.load({})
+		expect(Object.keys(reread.get('p')?.conversationFolders ?? {})).toEqual(['middle', 'new'])
 	})
 	it('a folderless project that gains a folder keeps its files area for the conversations it has', () => {
 		const s = setup()

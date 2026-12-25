@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261009/leftovers");
@@ -74,18 +74,12 @@ flow("a project whose folder is gone is listed in the chooser, marked and not se
 	mkdirSync(join(other, ".git"), { recursive: true });
 	await launch(w);
 	await expect(w.page.locator("[data-project-missing]")).toBeVisible({ timeout: T });
-	await w.app.evaluate((_e, folder) => {
-		globalThis.__e2eDialog.open = [folder];
-	}, other);
-	// With a project in the sidebar the header carries a folder button for this choice.
-	await w.page.getByRole("button", { name: "Use an existing folder" }).click();
-	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
-	await consent
-		.getByRole("button", { name: "Trust this folder" })
-		.click({ timeout: 5000 })
-		.catch(() => undefined);
-	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
-	const trigger = w.page.getByRole("button", { name: "Choose project folder" });
+	await addFolderFromSearch(w, other);
+	// The folder opens on its project's own conversation; the chooser stands under the box of a new, empty one.
+	await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+	await w.page.getByRole("button", { name: "New conversation" }).first().click();
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+	const trigger = w.page.getByRole("button", { name: "Choose project", exact: true });
 	await expect(trigger).toContainText("other-folder");
 	await trigger.click();
 	const list = w.page.getByRole("dialog", { name: "Project chooser" });
@@ -100,10 +94,10 @@ flow("a project whose folder is gone is listed in the chooser, marked and not se
 	await expect(list).toBeVisible();
 });
 
-flow("the Stop tooltip says why Queue is off, and goes back to plain when it is on", { rules: CHATS }, async (w) => {
+flow("the Stop tooltip says why Queue is off, and Stop gives its place to Send once words are typed", { rules: CHATS }, async (w) => {
 	await openProject(w);
 	await send(w, "slow please");
-	await expect(w.page.getByText("Reading your message")).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".working .transcript-phase-text")).toHaveText("Working", { timeout: T });
 	const stop = w.page.getByRole("button", { name: "Stop reply" });
 	await stop.hover();
 	await expect(w.page.getByText("Stop · Esc. Queue is off until you type a message.")).toBeVisible({
@@ -112,11 +106,15 @@ flow("the Stop tooltip says why Queue is off, and goes back to plain when it is 
 	await shot(w, "stop-tooltip-queue-off");
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("and then this");
 	await expect(w.page.getByRole("button", { name: "Queue message for the next reply" })).toBeEnabled();
-	await w.page.getByRole("button", { name: "Queue message for the next reply" }).hover();
+	// Send and Stop have one place at the end of the box: with words that can be sent it is Send's.
+	await expect(stop).toHaveCount(0);
+	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("");
+	await expect(stop).toBeVisible();
+	await expect(w.page.getByRole("button", { name: "Queue message for the next reply" })).toBeDisabled();
 	await stop.hover();
-	await expect(w.page.getByText("Stop · Esc", { exact: true })).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Stop · Esc. Queue is off until you type a message.")).toBeVisible({ timeout: T });
 	w.model.release("slow");
-	await expect(w.page.getByText("Slow reply done.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Slow reply done.", { exact: true })).toBeVisible({ timeout: T });
 });
 
 flow("the File menu lists the tab entries and runs the same actions as the keys", { rules: CHATS }, async (w) => {
@@ -124,6 +122,7 @@ flow("the File menu lists the tab entries and runs the same actions as the keys"
 	await chat(w, "alpha chat", "Reply alpha.");
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await chat(w, "beta chat", "Reply beta.");
+	// The first conversation is the project's own, whose tab carries the project's name.
 	await expect(tabs(w)).toHaveCount(2);
 	const entries = await w.app.evaluate(({ Menu }) => {
 		const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
@@ -131,26 +130,34 @@ flow("the File menu lists the tab entries and runs the same actions as the keys"
 			.filter((item) => item.type !== "separator")
 			.map((item) => [item.label, String(item.accelerator)]);
 	});
-	assert.deepEqual(entries.slice(0, 3), [
-		["Close tab", "CmdOrCtrl+W"],
-		["Next tab", "Ctrl+Tab"],
-		["Previous tab", "Ctrl+Shift+Tab"],
+	// File starts with what can be made or added, then the tab entries. On a Mac the native menu cannot show a
+	// key without taking it from the page, so the key is written in the entry's name and no accelerator is set.
+	const mac = process.platform === "darwin";
+	const named = (label, key) => (mac ? `${label} (${key})` : label);
+	assert.deepEqual(
+		entries.slice(0, 3).map(([label]) => label),
+		[named("New conversation", "Cmd+N"), "New project", named("Add folder", "Cmd+O")],
+	);
+	assert.deepEqual(entries.slice(3, 6), [
+		[named("Close tab", "Cmd+W"), mac ? "null" : "CmdOrCtrl+W"],
+		[named("Next tab", "Ctrl+Tab"), mac ? "null" : "Ctrl+Tab"],
+		[named("Previous tab", "Ctrl+Shift+Tab"), mac ? "null" : "Ctrl+Shift+Tab"],
 	]);
 	await expect(activeTab(w)).toContainText("beta chat");
-	await fileMenu(w, "Previous tab");
-	await expect(activeTab(w)).toContainText("alpha chat");
-	await fileMenu(w, "Next tab");
+	await fileMenu(w, named("Previous tab", "Ctrl+Shift+Tab"));
+	await expect(activeTab(w)).toContainText("project");
+	await fileMenu(w, named("Next tab", "Ctrl+Tab"));
 	await expect(activeTab(w)).toContainText("beta chat");
 	await shot(w, "file-menu-tabs");
-	await fileMenu(w, "Close tab");
+	await fileMenu(w, named("Close tab", "Cmd+W"));
 	await expect(tabs(w)).toHaveCount(1);
-	await expect(activeTab(w)).toContainText("alpha chat");
+	await expect(activeTab(w)).toContainText("project");
 	// Ctrl+W with a terminal holding the keyboard closes the terminal, not a word of the shell's line.
 	await w.page.getByRole("button", { name: "New terminal tab" }).click();
 	const terminal = w.page.locator("[data-terminal-tab-id]");
 	await expect(terminal).toHaveCount(1, { timeout: T });
 	await w.page.locator("section.terminal-pane .xterm-helper-textarea").focus();
-	await w.page.keyboard.press("Control+w");
+	await w.page.keyboard.press("ControlOrMeta+w");
 	await expect(terminal).toHaveCount(0, { timeout: T });
 });
 

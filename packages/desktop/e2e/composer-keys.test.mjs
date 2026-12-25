@@ -39,6 +39,10 @@ const RULES = [
 	{ match: /^ime/, steps: [{ text: "Ime cevap." }] },
 ];
 
+// A Mac moves the caret with Cmd and the arrows; Home and End only scroll there.
+const HOME = process.platform === "darwin" ? "Meta+ArrowLeft" : "Home";
+const END = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
+const PAGE_END = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
 const box = (w) => w.page.getByRole("textbox", { name: "Message Namzu" });
 const rows = (w) => w.page.locator("[data-pending-tail] [data-pending-message-id]");
 const counter = (w) => w.page.locator("[data-history-counter]");
@@ -110,10 +114,10 @@ flow("up and down walk the messages sent here and give the unsent draft back", {
 	await box(w).fill("yarim kalan");
 	await box(w).press("ArrowUp");
 	await expect(box(w)).toHaveValue("yarim kalan");
-	await box(w).press("Home");
+	await box(w).press(HOME);
 	await box(w).press("ArrowUp");
 	await expect(box(w)).toHaveValue("ucuncu-mesaj");
-	await box(w).press("End");
+	await box(w).press(END);
 	await box(w).press("ArrowDown");
 	await expect(box(w)).toHaveValue("yarim kalan");
 
@@ -121,7 +125,7 @@ flow("up and down walk the messages sent here and give the unsent draft back", {
 	await box(w).fill("");
 	await box(w).press("ArrowUp");
 	await expect(counter(w)).toBeVisible();
-	await box(w).press("End");
+	await box(w).press(END);
 	await box(w).pressSequentially(" duzenlendi");
 	await expect(counter(w)).toHaveCount(0);
 	await expect(box(w)).toHaveValue("ucuncu-mesaj duzenlendi");
@@ -170,9 +174,9 @@ flow("Ctrl+Enter in the message box never answers an approval card", { access: f
 	assert.equal(existsSync(join(w.project, "out.txt")), false, "the file was not written: the card was not answered");
 	assert.equal(startedWith(w, "ucuncu-mesaj"), 0, "the held message did not reach the model");
 	await shot(w, "keys-approval-untouched");
-	// Ctrl+Enter inside the card still accepts it, once the card's short click guard has ended (it says so on the button).
-	await expect(card.getByRole("button", { name: "Accept", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
-	await card.getByRole("button", { name: "Accept", exact: true }).focus();
+	// Ctrl+Enter inside the card still allows it, once the card's short click guard has ended (it says so on the button).
+	await expect(card.getByRole("button", { name: "Allow once", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
+	await card.getByRole("button", { name: "Allow once", exact: true }).focus();
 	await w.page.keyboard.press("Control+Enter");
 	await expect(card).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ucuncu cevap." })).toHaveCount(1, { timeout: T });
@@ -228,19 +232,19 @@ flow("Stop says Stopping until the reply ends, then the box is free again", {}, 
 	await expect(w.page.getByRole("button", { name: "Stopping reply" })).toHaveCount(0);
 });
 
-flow("a paste longer than the box says what it left out", {}, async (w) => {
+flow("a paste longer than the box is attached whole as a text file", {}, async (w) => {
 	await box(w).fill("a".repeat(49990));
 	await w.app.evaluate(({ clipboard }) => clipboard.writeText("b".repeat(100)));
 	await box(w).focus();
-	await box(w).press("Control+End");
-	await box(w).press("Control+V");
-	await expect(w.page.getByText("The box holds 50,000 characters, so the last 90 of that paste were left out.")).toBeVisible({ timeout: T });
-	const length = await box(w).evaluate((el) => el.value.length);
-	assert.equal(length, 50000);
-	await shot(w, "paste-too-long");
-	// Typing goes on as usual and clears the notice.
-	await box(w).press("Backspace");
+	await box(w).press(PAGE_END);
+	await box(w).press("ControlOrMeta+V");
+	// All 100 characters are in the file, none in the box, and nothing was cut off.
+	await expect(w.page.getByRole("button", { name: "Remove pasted-text.txt" })).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("listitem").filter({ has: w.page.getByRole("button", { name: "Remove pasted-text.txt" }) })).toContainText("· 100 B");
+	const value = await box(w).evaluate((el) => el.value);
+	assert.equal(value, "a".repeat(49990));
 	await expect(w.page.getByText(/were left out/)).toHaveCount(0);
+	await shot(w, "paste-too-long");
 });
 
 flow("closing a draft pane that holds words asks first, and an empty one just closes", {}, async (w) => {
@@ -279,7 +283,7 @@ flow("closing a draft pane that holds words asks first, and an empty one just cl
 	await expect(tabs).toHaveCount(count);
 	await expect(box(w)).toHaveValue("yarim kalan mesaj");
 	// The close chord asks the same question; Discard closes the pane and deletes the draft.
-	await box(w).press("Control+W");
+	await box(w).press("ControlOrMeta+W");
 	await expect(dialog).toBeVisible({ timeout: T });
 	await dialog.getByRole("button", { name: "Discard" }).click();
 	await expect(tabs).toHaveCount(count - 1, { timeout: T });

@@ -143,6 +143,8 @@ export interface EvidenceHit {
 
 export interface EvidenceSearchOptions extends EvidenceQuery {
 	readonly sessionId?: SessionId
+	/** Only parts from these sources, as `EvidenceHit.source` names them. */
+	readonly sources?: readonly string[]
 	/** Defaults to 100. */
 	readonly limit?: number
 }

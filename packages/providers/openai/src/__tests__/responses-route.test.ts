@@ -1,5 +1,5 @@
 import type { ChatCompletionParams } from '@namzu/sdk'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
 	OpenAIProvider,
@@ -36,7 +36,7 @@ const chatStream = () =>
 		}
 	})()
 
-function rig(config: { baseURL?: string } = {}) {
+function rig(config: { baseURL?: string; promptCacheKey?: boolean } = {}) {
 	const provider = new OpenAIProvider({ apiKey: 'test-key', ...config })
 	const chat = vi.fn(async (_body: Record<string, unknown>) => chatStream())
 	const responses = vi.fn(async (_body: Record<string, unknown>) => responseStream())
@@ -55,7 +55,12 @@ async function run(provider: OpenAIProvider, params: Partial<ChatCompletionParam
 	}
 }
 
-beforeEach(() => resetLearnedResponsesModels())
+beforeEach(() => {
+	resetLearnedResponsesModels()
+	// A provider given no baseURL reads this, and these cases mean the first-party endpoint.
+	vi.stubEnv('OPENAI_BASE_URL', undefined)
+})
+afterEach(() => vi.unstubAllEnvs())
 
 describe('which models go through Responses', () => {
 	const none = {} as ChatCompletionParams
@@ -202,6 +207,24 @@ describe('the Responses request for an API key', () => {
 	})
 })
 
+describe('the cache key on Chat Completions', () => {
+	it.each([
+		['the first-party endpoint', {}, 'conversation-1'],
+		['a compatible endpoint', { baseURL: 'https://compatible.test/v1' }, undefined],
+		[
+			'a compatible endpoint that takes it',
+			{ baseURL: 'https://compatible.test/v1', promptCacheKey: true },
+			'conversation-1',
+		],
+		['the first-party endpoint, switched off', { promptCacheKey: false }, undefined],
+	])('on %s', async (_where, config, sent) => {
+		const { provider, chat } = rig(config)
+		await run(provider, { model: 'gpt-4o', cacheKey: 'conversation-1' })
+		expect(chat).toHaveBeenCalledTimes(1)
+		expect(chat.mock.calls[0]?.[0].prompt_cache_key).toBe(sent)
+	})
+})
+
 describe('a model Chat Completions refuses for tools with reasoning', () => {
 	it('switches to Responses for the process and resends once', async () => {
 		const { provider, chat, responses } = rig()
@@ -340,7 +363,12 @@ describe('the stream the API-key Responses route hands the SDK', () => {
 		const chunks = await collect(events)
 		expect(chunks.some((c) => c.delta?.content === 'done')).toBe(true)
 		const reasoning = chunks.filter((c) => c.delta?.reasoning)
-		expect(reasoning.map((c) => c.delta.reasoning.text ?? 'end')).toEqual(['thinking', 'end'])
+		// The thought is announced as its item begins, then shown, then closed once.
+		expect(reasoning.map((c) => c.delta.reasoning)).toEqual([
+			{ index: 0, type: 'thinking', transient: true },
+			{ index: 0, type: 'thinking', text: 'thinking' },
+			{ index: 0, type: 'thinking', done: true },
+		])
 		const calls = chunks.flatMap((c) => c.delta?.toolCalls ?? [])
 		expect(calls[0]).toMatchObject({ id: 'call_1', type: 'function', function: { name: 'f' } })
 		expect(calls.map((c) => c.function?.arguments ?? '').join('')).toBe('{"a":1}')

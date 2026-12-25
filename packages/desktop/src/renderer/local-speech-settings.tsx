@@ -9,6 +9,7 @@ import {
 } from '../shared/local-speech-protocol.js'
 import { ChevronDownIcon, SquareIcon } from './icons.js'
 import { ActionTip } from './message-actions.js'
+import { languageLabel } from './model-language.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
@@ -69,6 +70,7 @@ export function LocalSpeechSettingsContent({
 	const downloading = state?.installation === 'installing'
 	const previewing = speech.playingMessageId === 'preview'
 	const error = speech.error ?? state?.error
+	const language = languageLabel(state?.settings.language ?? 'tr')
 	const installed = state?.installation === 'ready'
 	return (
 		<div className="local-speech-settings">
@@ -78,9 +80,8 @@ export function LocalSpeechSettingsContent({
 			</header>
 			<p className="local-speech-help">
 				{embedded
-					? // The page subtitle already says it reads replies aloud on this computer.
-						'Available in Turkish for now.'
-					: 'Reads replies aloud in Turkish. The voice runs on this device, so nothing is sent away.'}
+					? 'Choose a voice in the local model library.'
+					: `Reads replies aloud in ${language}. The voice runs on this device.`}
 			</p>
 			{!speech.supported ? (
 				<p className="local-speech-notice">Local speech is unavailable in this app.</p>
@@ -103,15 +104,15 @@ export function LocalSpeechSettingsContent({
 					</label>
 					<div className="local-speech-field">
 						<span>Speech language</span>
-						{/* One language ships today, so this reads as text: a control must change something. */}
-						<span className="local-speech-value">Turkish</span>
+
+						<span className="local-speech-value">{language}</span>
 					</div>
 				</>
 			)}
 			{state && !installed && (
 				<section className="local-speech-engine" aria-label="Download the voice">
 					<div>
-						<strong>Turkish voice</strong>
+						<strong>{language} voice</strong>
 						<span>
 							{downloading
 								? downloadStatus(state)

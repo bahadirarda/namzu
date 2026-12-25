@@ -107,6 +107,13 @@ describe('analyzeContextUsage', () => {
 		expect(b.autoCompact).toBe(false)
 	})
 
+	it('keeps the room a host says it knows, in place of its own reserve', () => {
+		const got = analyzeContextUsage({ ...base, contextTokens: 190_000, bufferTokens: 5_000 })
+		expect(got.bufferTokens).toBe(5_000)
+		expect(got.categories.find((row) => row.id === 'messages')?.tokens).toBe(190_000)
+		expect(got.categories.find((row) => row.id === 'free')?.tokens).toBe(5_000)
+	})
+
 	it('estimates the conversation without a measurement', () => {
 		const messages: Message[] = [{ role: 'user', content: 'x'.repeat(400) }]
 		const b = analyzeContextUsage({ ...base, messages })

@@ -9,6 +9,7 @@ import {
 	pinnedFirst,
 	projectAttention,
 	projectCardModel,
+	projectChats,
 	projectMenuEntries,
 	projectMenuKeyFor,
 } from './project-row-model.js'
@@ -22,10 +23,11 @@ describe('labels', () => {
 		expect(openFolderLabel('Linux x86_64')).toBe('Open in File Manager')
 		expect(openFolderLabel('')).toBe('Open in File Manager')
 	})
-	it('counts chats', () => {
-		expect(chatCountLabel(0)).toBe('0 chats')
-		expect(chatCountLabel(1)).toBe('1 chat')
-		expect(chatCountLabel(7)).toBe('7 chats')
+	// One word "conversation" (.changeset/one-word-conversation-desktop.md).
+	it('counts conversations', () => {
+		expect(chatCountLabel(0)).toBe('0 conversations')
+		expect(chatCountLabel(1)).toBe('1 conversation')
+		expect(chatCountLabel(7)).toBe('7 conversations')
 	})
 	it('keeps both ends of a long path', () => {
 		const path = 'C:\\Users\\someone\\Documents\\Projects\\a-rather-long-project-name\\app'
@@ -39,10 +41,10 @@ describe('labels', () => {
 })
 
 describe('projectCardModel', () => {
-	it('is the name, the chat count, the path and the pin', () => {
+	it('is the name, the conversation count, the path and the pin', () => {
 		expect(
 			projectCardModel({ project: { name: 'App', path: '/work/app' }, chatCount: 7, pinned: true }),
-		).toEqual({ name: 'App', chats: '7 chats', path: '/work/app', pinned: true })
+		).toEqual({ name: 'App', chats: '7 conversations', path: '/work/app', pinned: true })
 	})
 })
 
@@ -52,6 +54,24 @@ describe('archivableChats', () => {
 	it('takes the project’s own conversations and never a Pal’s', () => {
 		const rows = [row('a', 'p1'), row('b', 'p2'), row('c', 'p1', 'pal'), row('d', 'p1')]
 		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a', 'd'])
+	})
+	it('leaves out a conversation nothing was sent in, which has nothing to archive', () => {
+		const rows = [{ ...row('unsent', 'p1'), unsent: true as const }, row('a', 'p1')]
+		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a'])
+		// Its row is still one of the project's conversations.
+		expect(projectChats(rows, 'p1').map((item) => item.id)).toEqual(['unsent', 'a'])
+	})
+	it('takes the project’s own chat only once something is in it', () => {
+		const chat = { ...row('chat', 'p1'), overview: true as const, unsent: true as const }
+		const rows = [chat, row('a', 'p1')]
+		const ids = (list: ConversationView[], written?: (id: string) => boolean) =>
+			archivableChats(list, 'p1', written).map((item) => item.id)
+		expect(ids(rows)).toEqual(['a'])
+		expect(ids(rows, (id) => id === 'chat')).toEqual(['chat', 'a'])
+		expect(ids([{ ...chat, replied: true }])).toEqual(['chat'])
+		expect(ids([{ ...chat, greeted: true }])).toEqual(['chat'])
+		// Sent to and never answered: its log holds the message, so it can be archived.
+		expect(ids([{ ...row('chat', 'p1'), overview: true as const }])).toEqual(['chat'])
 	})
 })
 
@@ -91,14 +111,14 @@ describe('projectMenuEntries', () => {
 		onArchived: 1,
 		onRestart: 1,
 	}
-	it('lists Pin, Edit, Project settings, Open, Archive chats, then the rest, with Remove last and set apart', () => {
+	it('lists Pin, Edit, Project settings, Open, Archive conversations, then the rest, with Remove last and set apart', () => {
 		const entries = projectMenuEntries(all)
 		expect(entries.map((entry) => entry.label)).toEqual([
 			'Pin',
 			'Edit',
 			'Project settings',
 			'Open in File Explorer',
-			'Archive chats',
+			'Archive conversations',
 			'Archived conversations',
 			'Restart engine',
 			'Remove project…',
@@ -116,7 +136,7 @@ describe('projectMenuEntries', () => {
 		const last = entries[entries.length - 1]
 		expect(last).toMatchObject({ id: 'remove', destructive: true, separated: true })
 	})
-	it('reads Unpin for a pinned project and marks Archive chats unavailable with no chats', () => {
+	it('reads Unpin for a pinned project and marks Archive conversations unavailable with none', () => {
 		const entries = projectMenuEntries({ ...all, pinned: true, archiveChatsDisabled: true })
 		expect(entries[0]?.label).toBe('Unpin')
 		expect(entries.find((entry) => entry.id === 'archive')?.disabled).toBe(true)
@@ -147,23 +167,21 @@ describe('what a project says about its conversations', () => {
 			{ a: running, b: waiting() },
 			new Set(['c']),
 		)
-		expect(result).toMatchObject({ kind: 'waiting', count: 1, text: 'Waiting' })
+		expect(result).toMatchObject({ kind: 'waiting', count: 1 })
 		expect(result?.label).toBe('A conversation is waiting for you')
 	})
-	it('counts approvals and questions together and puts the count on the badge', () => {
+	it('counts approvals and questions together and says the count in the label', () => {
 		const result = projectAttention(
 			[view('a'), view('b')],
 			{ a: waiting(), b: waiting('ask_user_question') },
 			undefined,
 		)
-		expect(result).toMatchObject({ kind: 'waiting', count: 2, text: '2 waiting' })
+		expect(result).toMatchObject({ kind: 'waiting', count: 2 })
 		expect(result?.label).toBe('2 conversations are waiting for you')
 	})
 	it('falls back to running, then a new reply', () => {
-		expect(projectAttention([view('a')], { a: running }, undefined)?.text).toBe('Running')
-		expect(projectAttention([view('a'), view('b')], {}, new Set(['a', 'b']))?.text).toBe(
-			'2 new replies',
-		)
+		expect(projectAttention([view('a')], { a: running }, undefined)?.kind).toBe('running')
+		expect(projectAttention([view('a'), view('b')], {}, new Set(['a', 'b']))?.count).toBe(2)
 	})
 	it('shows nothing once the marks are turned off, like the rows', () => {
 		expect(projectAttention([view('a')], { a: waiting() }, undefined, false)).toBeUndefined()

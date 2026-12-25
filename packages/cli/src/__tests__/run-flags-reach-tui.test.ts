@@ -14,6 +14,7 @@ const { runCli } = await import('../cli.js')
 
 const roots: string[] = []
 const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 let stderr = ''
 let writeStderr: typeof process.stderr.write
 
@@ -32,6 +33,8 @@ beforeEach(() => {
 	mkdirSync(cwd)
 	vi.stubEnv('NAMZU_HOME', home)
 	vi.spyOn(process, 'cwd').mockReturnValue(cwd)
+	// A person at a terminal types as well as reads; a launch with piped input takes another path.
+	Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 	Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 })
 
@@ -42,6 +45,8 @@ afterEach(() => {
 	vi.unstubAllEnvs()
 	if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 	else Reflect.deleteProperty(process.stdout, 'isTTY')
+	if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+	else Reflect.deleteProperty(process.stdin, 'isTTY')
 	for (const root of roots.splice(0)) removeTempDir(root)
 })
 

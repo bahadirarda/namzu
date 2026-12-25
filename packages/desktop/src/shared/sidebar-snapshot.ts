@@ -24,7 +24,16 @@ export interface SidebarPalRow {
 }
 export type SidebarConversationRow = Pick<
 	ConversationView,
-	'id' | 'projectId' | 'title' | 'updatedAt' | 'palId' | 'harness' | 'pinned'
+	| 'id'
+	| 'projectId'
+	| 'title'
+	| 'updatedAt'
+	| 'palId'
+	| 'harness'
+	| 'pinned'
+	| 'scheduled'
+	| 'overview'
+	| 'unsent'
 >
 
 export const SIDEBAR_SNAPSHOT_PALS = 50
@@ -77,6 +86,10 @@ function conversationRow(value: unknown): SidebarConversationRow | undefined {
 		...(palId ? { palId } : {}),
 		...(harness ? { harness } : {}),
 		...(item.pinned === true ? { pinned: true as const } : {}),
+		...(item.scheduled === true ? { scheduled: true as const } : {}),
+		// A project's own chat has no row: without this the first frame would list it and then drop it.
+		...(item.overview === true ? { overview: true as const } : {}),
+		...(item.unsent === true ? { unsent: true as const } : {}),
 	}
 }
 

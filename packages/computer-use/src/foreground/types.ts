@@ -37,6 +37,10 @@ export interface MonitorState {
 	readonly userIdleMs: number
 	/** Count of real keyboard and mouse events since the monitor started. Only goes up. */
 	readonly userInputs: number
+	/** The hardware input counter from the desktop, when available. */
+	readonly inputRevision?: number
+	/** The same counter without plain pointer movement, when available. */
+	readonly actionRevision?: number
 	/** Count of real Escape key presses since the monitor started. */
 	readonly escapes: number
 	readonly foreground: {
@@ -106,7 +110,7 @@ export interface EditTextResult {
 	readonly found: boolean
 	/**
 	 * Why nothing was done or read: `gone`, `uipi` (the program has higher
-	 * rights), `no_edit`, `ambiguous`, `read_only`, `hung`, `refused`,
+	 * rights), `no_edit`, `ambiguous`, `read_only`, `password`, `hung`, `refused`,
 	 * `unreadable`. Empty on success.
 	 */
 	readonly reason: string
@@ -379,6 +383,16 @@ export interface QuietTarget {
 	readonly hwnd: string
 	/** Display name, as `list_windows` shows it. */
 	readonly app: string
+	/**
+	 * The person asked for this very click a moment ago, so they need not stop moving the
+	 * mouse first. The caller refuses it itself after any other input of theirs.
+	 */
+	readonly requested?: true
+	/**
+	 * The input will bring its window to the front, so it waits for the person to be still wherever
+	 * they are, not only in that window.
+	 */
+	readonly takesFront?: true
 }
 
 /** Namzu stopped acting for the moment because the person is working. */

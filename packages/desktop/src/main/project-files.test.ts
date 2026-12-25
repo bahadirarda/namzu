@@ -277,16 +277,37 @@ describe('file index', () => {
 		expect(index.paths.length).toBeLessThan(3)
 	})
 
-	it('serves a cached index for 30 seconds, then walks again', async () => {
+	it('reads the folder again for each ask, so what was just made is there', async () => {
 		put('a.txt')
-		let now = 1_000
-		const cached = new ProjectFiles({ now: () => now })
-		expect((await cached.index(root)).paths).toEqual(['a.txt'])
+		const reading = new ProjectFiles()
+		expect((await reading.index(root)).paths).toEqual(['a.txt'])
 		put('b.txt')
-		now += 29_000
-		expect((await cached.index(root)).paths).toEqual(['a.txt'])
-		now += 2_000
-		expect((await cached.index(root)).paths.sort()).toEqual(['a.txt', 'b.txt'])
+		expect((await reading.index(root)).paths.sort()).toEqual(['a.txt', 'b.txt'])
+	})
+
+	it('shares one following walk among the asks that arrive while a walk runs', async () => {
+		put('a.txt')
+		const reading = new ProjectFiles()
+		const [first, second, third] = await Promise.all([
+			reading.index(root),
+			reading.index(root),
+			reading.index(root),
+		])
+		expect(second).toBe(third)
+		expect(second).not.toBe(first)
+	})
+
+	it('reports every folder beside the files, a linked one by name alone and no ignored one', async () => {
+		put('.gitignore', 'dist/\n')
+		put('dist/a.js')
+		put('src/deep/b.ts')
+		mkdirSync(join(root, 'empty'))
+		symlinkSync(join(root, 'src'), join(root, 'alias'))
+		symlinkSync(outside, join(root, 'leakdir'))
+		const index = await new ProjectFiles().index(root)
+		expect(index.root).toBe(root)
+		expect([...index.folders].sort()).toEqual(['alias', 'empty', 'src', 'src/deep'])
+		expect(index.paths.some((path) => path.startsWith('alias/'))).toBe(false)
 	})
 })
 
@@ -447,19 +468,19 @@ describe('link resolution', () => {
 				'./src/a.ts',
 			]),
 		).toEqual([
-			{ ref: 'docs/guide.md', path: 'docs/guide.md' },
-			{ ref: 'src/a.ts:12', path: 'src/a.ts', line: 12 },
-			{ ref: 'src/a.ts:12:5', path: 'src/a.ts', line: 12 },
-			{ ref: 'src/a.ts#L7', path: 'src/a.ts', line: 7 },
-			{ ref: 'src/a.ts#L7-L9', path: 'src/a.ts', line: 7 },
-			{ ref: './src/a.ts', path: 'src/a.ts' },
+			{ ref: 'docs/guide.md', path: 'docs/guide.md', root },
+			{ ref: 'src/a.ts:12', path: 'src/a.ts', line: 12, root },
+			{ ref: 'src/a.ts:12:5', path: 'src/a.ts', line: 12, root },
+			{ ref: 'src/a.ts#L7', path: 'src/a.ts', line: 7, root },
+			{ ref: 'src/a.ts#L7-L9', path: 'src/a.ts', line: 7, root },
+			{ ref: './src/a.ts', path: 'src/a.ts', root },
 		])
 	})
 
 	it('strips a suffix only when the stripped path exists', async () => {
 		put('odd:5', 'file whose name looks like a line')
 		expect(await resolve(['odd:5', 'missing.ts:5', 'missing.ts#L5'])).toEqual([
-			{ ref: 'odd:5', path: 'odd:5' },
+			{ ref: 'odd:5', path: 'odd:5', root },
 			{ ref: 'missing.ts:5' },
 			{ ref: 'missing.ts#L5' },
 		])
@@ -469,10 +490,10 @@ describe('link resolution', () => {
 		const absolute = join(root, 'src', 'a.ts')
 		const url = new URL(`file://${absolute}`).href
 		expect(await resolve([absolute, `${absolute}:3`, url, `${url}#L4`])).toEqual([
-			{ ref: absolute, path: 'src/a.ts' },
-			{ ref: `${absolute}:3`, path: 'src/a.ts', line: 3 },
-			{ ref: url, path: 'src/a.ts' },
-			{ ref: `${url}#L4`, path: 'src/a.ts', line: 4 },
+			{ ref: absolute, path: 'src/a.ts', root },
+			{ ref: `${absolute}:3`, path: 'src/a.ts', line: 3, root },
+			{ ref: url, path: 'src/a.ts', root },
+			{ ref: `${url}#L4`, path: 'src/a.ts', line: 4, root },
 		])
 	})
 
@@ -480,7 +501,9 @@ describe('link resolution', () => {
 		const alias = `${root}-alias`
 		symlinkSync(root, alias)
 		const typed = join(alias, 'src', 'a.ts')
-		expect(await resolve([typed], [root, alias])).toEqual([{ ref: typed, path: 'src/a.ts' }])
+		expect(await resolve([typed], [root, alias])).toEqual([
+			{ ref: typed, path: 'src/a.ts', root: alias },
+		])
 		rmSync(alias)
 	})
 

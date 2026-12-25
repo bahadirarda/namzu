@@ -106,10 +106,10 @@ describe('the saved connection and the config block', () => {
 
 	it('shows the privacy line for this connection', () => {
 		expect(decisionPrivacyNote({ provider: 'subscription', route: 'codex' })).toBe(
-			'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+			'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 		)
 		expect(SUBSCRIPTION_PRIVACY_LINE).toBe(
-			'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
+			'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.',
 		)
 	})
 })

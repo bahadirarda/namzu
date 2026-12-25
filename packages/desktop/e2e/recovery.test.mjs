@@ -139,8 +139,19 @@ flow("a window that keeps crashing is reloaded three times, then shows the card"
 	await clickOn(w, "summary");
 	await until(w, "document.body.innerText.includes('Namzu reloaded the window 3 times in the last minute.')");
 	const details = await evalIn(w, "document.body.innerText");
-	assert.match(details, /The window’s process crashed \(exit code \d+\)\./);
-	assert.match(details, /Press Ctrl\+Shift\+L to open the diagnostic logs, which show what Namzu recorded\./);
+	// A Mac reports the test's forced crash as the process being ended from outside, and the card says so;
+	// it also names the logs shortcut by its Cmd key.
+	const mac = process.platform === "darwin";
+	assert.match(
+		details,
+		mac ? /The window’s process was ended from outside Namzu \(exit code \d+\)\./ : /The window’s process crashed \(exit code \d+\)\./,
+	);
+	assert.match(
+		details,
+		mac
+			? /Press Cmd\+Shift\+L to open the diagnostic logs, which show what Namzu recorded\./
+			: /Press Ctrl\+Shift\+L to open the diagnostic logs, which show what Namzu recorded\./,
+	);
 	await shoot(w, "card-crash-details-dark");
 	// The link works, and the count starts again.
 	await clickOn(w, "a");

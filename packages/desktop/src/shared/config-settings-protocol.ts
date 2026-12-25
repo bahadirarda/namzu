@@ -90,7 +90,7 @@ export type ConfigSettingControl =
 			/** A button beside the box fills it with a new made-up name. */
 			generate?: 'machine-name'
 	  }
-	| { kind: 'model'; placeholder?: string }
+	| { kind: 'model'; placeholder?: string; presets?: ConfigSettingOption[] }
 	| { kind: 'routing'; example: string }
 	| { kind: 'auto-mode'; lists: ConfigSettingOption[]; example: string }
 	| { kind: 'permission-rules'; effects: ConfigSettingOption[]; example: string }
@@ -161,6 +161,9 @@ export interface ConfigSettingsView {
 	file: string
 	descriptors: ConfigSettingDescriptor[]
 	settings: ConfigSettingState[]
+	/** The Denied apps list as every settings file adds to it; null where the files cannot be read.
+	 * Absent from an older engine. */
+	deniedComputerApps?: string[] | null
 }
 
 /** A change with no `value` puts the default back. A list or table is sent as JSON text. */
@@ -301,11 +304,14 @@ function control(value: unknown): ConfigSettingControl | undefined {
 				...(c.multiline === true ? { multiline: true as const } : {}),
 				...(c.generate === 'machine-name' ? { generate: 'machine-name' as const } : {}),
 			}
-		case 'model':
+		case 'model': {
+			const presets = options(c.presets)
 			return {
 				kind: 'model',
 				...(typeof c.placeholder === 'string' ? { placeholder: c.placeholder } : {}),
+				...(presets ? { presets } : {}),
 			}
+		}
 		case 'routing':
 			return typeof c.example === 'string' ? { kind: 'routing', example: c.example } : undefined
 		case 'auto-mode': {
@@ -480,7 +486,17 @@ export function readConfigSettingsView(value: unknown): ConfigSettingsView {
 				: {}),
 		})
 	}
-	return { file: typeof root.file === 'string' ? root.file : '', descriptors, settings }
+	const denied = root.deniedComputerApps
+	return {
+		file: typeof root.file === 'string' ? root.file : '',
+		descriptors,
+		settings,
+		...(Array.isArray(denied)
+			? { deniedComputerApps: denied.filter((app): app is string => typeof app === 'string') }
+			: denied === null
+				? { deniedComputerApps: null }
+				: {}),
+	}
 }
 
 export function readConfigSettingChange(value: unknown): ConfigSettingChange {

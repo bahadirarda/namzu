@@ -11,6 +11,7 @@ import {
 import type { PermissionView } from '../shared/protocol.js'
 import { QUESTION_TEXT_MAX, type QuestionResponse } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
+import { useCardDraft } from './card-drafts.js'
 import {
 	ArrowRightIcon,
 	ArrowUpIcon,
@@ -54,15 +55,19 @@ export function ComposerQuestion({
 	permission,
 	count,
 	onAnswer,
+	onOpenThread,
 }: {
 	permission: PermissionView
+	/** Opens the thread that asks, beside the chat. */
+	onOpenThread?: ((sessionId: string, name: string) => void) | undefined
 	/** How many requests wait, this one included. */
 	count: number
 	onAnswer: (permission: PermissionView, response: QuestionResponse) => unknown
 }) {
 	const items = useMemo(() => permission.question?.questions ?? [], [permission])
-	const [draft, setDraft] = useState(emptyQuestionDraft)
-	const [step, setStep] = useState(0)
+	const asker = permission.asker
+	const [draft, setDraft] = useCardDraft(permission.id, 'answers', emptyQuestionDraft)
+	const [step, setStep] = useCardDraft(permission.id, 'step', 0)
 	const [focusRow, setFocusRow] = useState(0)
 	const [focus, setFocus] = useState<Focus>(null)
 	const item = items[step]
@@ -121,7 +126,10 @@ export function ComposerQuestion({
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
 		if (typing) return
-		const first = items[0]
+		// A thread's question arrives on its own, while the person may be anywhere: it takes the
+		// keyboard only when nothing holds it, so a stray key never answers it.
+		if (asker?.detached && active && active !== document.body) return
+		const first = items[step]
 		if (first && isTyped(first)) words.current?.focus()
 		else rows.current[0]?.focus()
 	}, [])
@@ -247,16 +255,32 @@ export function ComposerQuestion({
 	const ready = answeredCount(draft, items) > 0
 	const label = questionLabel(item, step, total)
 	const hasText = typed && isAnswered(draft, item)
-	// A single choice goes on by itself; the footer is for a multiple choice and for the last question.
-	const showFooter = !typed && (item.multiSelect || last)
 	const otherRow = item.options.length
 	return (
 		<section
 			className="approval-surface question-surface"
-			aria-label="A question from Namzu"
+			aria-label={asker ? `A question from the thread ${asker.name}` : 'A question from Namzu'}
 			onKeyDown={onKeyDown}
 		>
 			<div className="approval-card question-card" data-kind="question">
+				{asker && (
+					<p className="approval-note approval-script approval-asker">
+						<span role={asker.detached ? 'alert' : undefined}>
+							{asker.detached ? `The thread “${asker.name}” asks.` : `“${asker.name}” asks.`}
+						</span>
+						{asker.sessionId && onOpenThread && (
+							<button
+								type="button"
+								className="approval-script-open"
+								data-action="open-thread"
+								aria-label={`Open the thread ${asker.name}`}
+								onClick={() => asker.sessionId && onOpenThread(asker.sessionId, asker.name)}
+							>
+								Open thread
+							</button>
+						)}
+					</p>
+				)}
 				<p className="question-header" title={title ?? label}>
 					{title ?? label}
 					{count > 1 && <span className="question-waiting"> · 1 of {count} waiting</span>}
@@ -345,30 +369,6 @@ export function ComposerQuestion({
 								</span>
 							</span>
 						)}
-						<div className="question-typed-actions">
-							<button
-								type="button"
-								className="question-skip"
-								data-action="skip"
-								title="Skip · Esc. The agent carries on without an answer."
-								onClick={skip}
-							>
-								Skip
-							</button>
-							<button
-								ref={submit}
-								type="button"
-								className="question-send"
-								data-action={last ? 'submit' : 'next'}
-								aria-label={last ? 'Submit' : 'Next'}
-								title={last ? `Submit · ${submitKey()}` : 'Next question'}
-								data-held={guarding || undefined}
-								disabled={!hasText}
-								onClick={() => (last ? send() : goTo(step + 1))}
-							>
-								{last ? <ArrowUpIcon aria-hidden="true" /> : <ArrowRightIcon aria-hidden="true" />}
-							</button>
-						</div>
 					</div>
 				)}
 				{!typed && (
@@ -442,15 +442,6 @@ export function ComposerQuestion({
 										setDraft((current) => writeOther(current, item, event.target.value))
 									}
 								/>
-								<button
-									type="button"
-									className="question-skip"
-									data-action="skip"
-									title="Skip · Esc. The agent carries on without an answer."
-									onClick={skip}
-								>
-									Skip
-								</button>
 							</div>
 						)}
 					</div>
@@ -460,44 +451,66 @@ export function ComposerQuestion({
 						{preview}
 					</pre>
 				)}
-				{showFooter && (
-					<footer className="approval-footer">
-						<div className="approval-actions">
-							{last ? (
-								<button
-									ref={submit}
-									type="button"
-									className="approval-button"
-									data-action="submit"
-									data-tone="accept"
-									data-held={guarding || undefined}
-									aria-disabled={guarding || !ready || undefined}
-									disabled={!ready}
-									title={`Send your answers · ${submitKey()}`}
-									aria-keyshortcuts="Control+Enter"
-									onClick={send}
-								>
-									Send
-									<span className="approval-key" aria-hidden="true">
-										{submitKey()}
-									</span>
-								</button>
-							) : (
-								<button
-									ref={submit}
-									type="button"
-									className="approval-button"
-									data-action="next"
-									data-tone="accept"
-									title="Next question · Right arrow"
-									onClick={() => goTo(step + 1)}
-								>
-									Next
-								</button>
-							)}
-						</div>
-					</footer>
-				)}
+				<footer className="approval-footer">
+					{/* A single choice goes on by itself, so before the last question only a multiple choice has Next. */}
+					<div className="approval-actions question-actions">
+						<button
+							type="button"
+							className="question-skip"
+							data-action="skip"
+							title="Skip · Esc. The agent carries on without an answer."
+							onClick={skip}
+						>
+							Skip
+						</button>
+						{typed ? (
+							<button
+								ref={submit}
+								type="button"
+								className="question-send"
+								data-action={last ? 'submit' : 'next'}
+								aria-label={last ? 'Submit' : 'Next'}
+								title={last ? `Submit · ${submitKey()}` : 'Next question'}
+								data-held={guarding || undefined}
+								disabled={!hasText}
+								onClick={() => (last ? send() : goTo(step + 1))}
+							>
+								{last ? <ArrowUpIcon aria-hidden="true" /> : <ArrowRightIcon aria-hidden="true" />}
+							</button>
+						) : last ? (
+							<button
+								ref={submit}
+								type="button"
+								className="approval-button"
+								data-action="submit"
+								data-tone="accept"
+								data-held={guarding || undefined}
+								aria-disabled={guarding || !ready || undefined}
+								disabled={!ready}
+								title={`Send your answers · ${submitKey()}`}
+								aria-keyshortcuts="Control+Enter"
+								onClick={send}
+							>
+								Send
+								<span className="approval-key" aria-hidden="true">
+									{submitKey()}
+								</span>
+							</button>
+						) : item.multiSelect ? (
+							<button
+								ref={submit}
+								type="button"
+								className="approval-button"
+								data-action="next"
+								data-tone="accept"
+								title="Next question · Right arrow"
+								onClick={() => goTo(step + 1)}
+							>
+								Next
+							</button>
+						) : null}
+					</div>
+				</footer>
 			</div>
 		</section>
 	)

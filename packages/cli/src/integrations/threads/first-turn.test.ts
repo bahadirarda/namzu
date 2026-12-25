@@ -84,8 +84,8 @@ describe('the first turn of a project with no folder', () => {
 		{ files: ['beds.md', 'photos/'] },
 	)
 
-	it('lists the file names as data, says it has no tool and calls the person’s words the project chat’s', () => {
-		expect(text).toContain('project chat of the project "Website"')
+	it('lists the file names as data, says it has no tool and calls the person’s words the project conversation’s', () => {
+		expect(text).toContain('project conversation of the project "Website"')
 		expect(text).toContain('A garden planner.')
 		expect(text).toContain('["beds.md","photos/"]')
 		expect(text).toMatch(/no tool in this message/u)

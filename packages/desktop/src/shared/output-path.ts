@@ -5,6 +5,8 @@
  * This only tidies the text; the host still resolves links on disk before it reads anything.
  */
 
+import { splitScratchPath } from './conversation-files.js'
+
 export type OutputPathPlatform = 'win32' | 'posix'
 
 const DRIVE = /^([A-Za-z]):(?:\/|$)/
@@ -63,4 +65,17 @@ export function outputToProjectPath(
 		if (fold(tidy).startsWith(`${fold(base)}/`)) return tidy.slice(base.length + 1)
 	}
 	return tidy
+}
+
+/**
+ * One name for one file of a conversation, however it was written: the path below the folder the
+ * conversation works in when the file is inside it, else the tidied whole path. A relative path is
+ * one written from that folder. `ownFolder`: a conversation with no project, whose folder the path
+ * itself names.
+ */
+export function outputKey(path: string, workFolder?: string, ownFolder = false): string {
+	const platform = /^[A-Za-z]:|^[\\/]{2}/.test(workFolder ?? '') ? 'win32' : 'posix'
+	const own = ownFolder ? splitScratchPath(path) : undefined
+	if (own?.relative) return tidyOutputPath(own.relative, platform)
+	return outputToProjectPath(path, workFolder ? [workFolder] : [], platform)
 }

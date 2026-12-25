@@ -91,7 +91,7 @@ async function messageKiro(world) {
 	await send(world, "Ask Kiro to check the note");
 	const approval = page.getByRole("region", { name: "Permission to act" });
 	await expect(approval).toBeVisible({ timeout: 60000 });
-	await approval.getByRole("button", { name: /Accept/ }).click();
+	await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 	return page.getByRole("list", { name: "Messages sent to Pals" });
 }
 
@@ -154,7 +154,7 @@ test(
 
 			// Kiro's own tab shows what it did, in Kiro's own conversation.
 			await receipt.getByRole("button", { name: "Open Kiro" }).click();
-			await expect(page.getByText("The note says: all clear.")).toBeVisible({ timeout: 60000 });
+			await expect(page.getByText("The note says: all clear.", { exact: true })).toBeVisible({ timeout: 60000 });
 			// Kiro has one tab: opening it shows its newest conversation in place of the older one.
 			await expect(page.getByRole("tab", { name: "Kiro", exact: true })).toHaveCount(1);
 			await shot(world, "03-kiro-tab-1440");
@@ -241,7 +241,7 @@ test(
 			// Back to the message that was sent, and open Kiro's newest conversation.
 			await page.getByRole("tab", { name: /Ask Kiro/ }).click();
 			await receipt.getByRole("button", { name: "Open Kiro" }).click();
-			await expect(page.getByText("The note says: all clear.")).toBeVisible({ timeout: 60000 });
+			await expect(page.getByText("The note says: all clear.", { exact: true })).toBeVisible({ timeout: 60000 });
 			// Both Kiro tabs stay, and the draft is where it was left.
 			await expect(page.getByRole("tab", { name: "Kiro", exact: true })).toHaveCount(2);
 			await page.getByRole("tab", { name: "Kiro", exact: true }).first().click();

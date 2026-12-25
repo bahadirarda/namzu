@@ -10,6 +10,7 @@ import {
 	type UpdateFeed,
 	bakedFeedDeclared,
 	compareVersions,
+	downloadAgainFailed,
 	feedHasNoRelease,
 	feedUnreachable,
 	firstCheckDelayMs,
@@ -20,11 +21,14 @@ import {
 	installerLeftOldFiles,
 	layoutApplyFailed,
 	layoutSwitchNotDone,
+	prepareFailed,
 	restartNoticeMs,
 	uiBlockers,
 	updateFailureClass,
 	updateFailureDetail,
+	updateFailureMessage,
 	updateFeedFromEnv,
+	updateWithdrawn,
 } from './updater.js'
 
 class FakeUpdater extends EventEmitter implements AutoUpdaterLike {
@@ -75,6 +79,8 @@ function build(
 		quit?: () => void
 		currentVersion?: string
 		layout?: boolean
+		rolledBack?: string
+		revoke?: (version: string) => Promise<void>
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -99,6 +105,8 @@ function build(
 		...(overrides.endHandover ? { endHandover: overrides.endHandover } : {}),
 		...(overrides.quit ? { quit: overrides.quit } : {}),
 		...(overrides.layout ? { layout: true } : {}),
+		...(overrides.rolledBack ? { rolledBack: overrides.rolledBack } : {}),
+		...(overrides.revoke ? { revoke: overrides.revoke } : {}),
 		currentVersion: overrides.currentVersion ?? '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -319,9 +327,9 @@ describe('states', () => {
 		updater.emit('update-downloaded', { version: '2.0.0' })
 		expect(states).toEqual([
 			{ status: 'checking' },
-			{ status: 'downloading', percent: 0, bytesPerSecond: 0 },
-			{ status: 'downloading', percent: 42, bytesPerSecond: 1234 },
-			{ status: 'downloading', percent: 100, bytesPerSecond: 0 },
+			{ status: 'downloading', version: '2.0.0', percent: 0, bytesPerSecond: 0 },
+			{ status: 'downloading', version: '2.0.0', percent: 42, bytesPerSecond: 1234 },
+			{ status: 'downloading', version: '2.0.0', percent: 100, bytesPerSecond: 0 },
 			{ status: 'ready', version: '2.0.0', staged: false },
 		])
 	})
@@ -366,7 +374,9 @@ describe('states', () => {
 		await controller.check()
 		expect(controller.state).toEqual({
 			status: 'error',
-			message: 'Update check failed.',
+			message: 'Couldn’t check for updates. Try again.',
+			step: 'check',
+			asked: true,
 		})
 		expect(JSON.stringify(controller.state)).not.toContain('secret')
 		expect(records.filter((r) => r === 'update_failed')).toEqual(['update_failed'])
@@ -387,7 +397,12 @@ describe('states', () => {
 			throw missing
 		}
 		await controller.check()
-		expect(controller.state).toEqual({ status: 'error', message: feedUnreachable })
+		expect(controller.state).toEqual({
+			status: 'error',
+			message: feedUnreachable,
+			step: 'check',
+			asked: true,
+		})
 		expect(controller.info().lastCheckedAt).toBeUndefined()
 		expect(records.length).toBeGreaterThan(0)
 	})
@@ -430,7 +445,9 @@ describe('states', () => {
 		await controller.check()
 		expect(controller.state).toEqual({
 			status: 'error',
-			message: 'Update check failed.',
+			message: 'The update server didn’t answer properly. Try again later.',
+			step: 'check',
+			asked: true,
 		})
 	})
 
@@ -452,8 +469,39 @@ describe('states', () => {
 		await controller.check()
 		expect(controller.state).toEqual({
 			status: 'error',
-			message: 'Update check failed.',
+			message: 'The update server didn’t answer properly. Try again later.',
+			step: 'download',
+			asked: true,
 		})
+	})
+
+	it.each([
+		['EACCES', 'check', 'Namzu isn’t allowed to save the update.'],
+		['ENOSPC', 'download', 'There isn’t enough free disk space for the update.'],
+		['ERR_UPDATER_NETWORK', 'check', 'Couldn’t reach the update server.'],
+		['ERR_UPDATER_HASH_MISMATCH', 'download', 'The download was damaged.'],
+		// What the download library throws after a whole download that does not match its hash.
+		['ERR_CHECKSUM_MISMATCH', 'download', 'The download was damaged.'],
+		['EODD', 'download', 'Couldn’t download the update.'],
+	] as const)('says what stopped it for %s at the %s step', (code, step, line) => {
+		const error = Object.assign(new Error('/private/detail'), { code })
+		const said = updateFailureMessage(error, step)
+		expect(said.startsWith(line)).toBe(true)
+		expect(said).not.toContain('detail')
+	})
+
+	it('says once that a new version did not start, over later checks, until it is put away', async () => {
+		const { updater, controller } = build({ rolledBack: '2.0.0' })
+		controller.start()
+		expect(controller.state).toEqual({ status: 'idle', rolledBack: '2.0.0' })
+		updater.checkResult = async () => {
+			throw new Error('boom')
+		}
+		await controller.check()
+		expect(controller.state).toMatchObject({ status: 'error', rolledBack: '2.0.0' })
+		controller.cancel()
+		expect(controller.state.status).toBe('error')
+		expect(controller.state).not.toHaveProperty('rolledBack')
 	})
 
 	it('recognises the no-release answers and nothing else', () => {
@@ -492,6 +540,7 @@ describe('automatic download setting', () => {
 		expect(updater.downloads).toBe(1)
 		expect(states.at(-1)).toEqual({
 			status: 'downloading',
+			version: '2.0.0',
 			percent: 0,
 			bytesPerSecond: 0,
 		})
@@ -728,7 +777,7 @@ describe('the hand-over to the installer', () => {
 		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:false:true'])
 	})
 
-	it('keeps the error and the installer when fetching again fails', async () => {
+	it('says the download failed and stays ready to try again when fetching again fails', async () => {
 		const { updater, controller, log } = build({ failedAttempt: { to: '2.0.0' } })
 		updater.checkResult = async () => {
 			throw new Error('offline')
@@ -739,8 +788,37 @@ describe('the hand-over to the installer', () => {
 			status: 'ready',
 			staged: false,
 			version: '2.0.0',
-			error: installerLeftOldFiles,
+			error: downloadAgainFailed,
 		})
+		expect(log).toEqual([])
+	})
+
+	it('takes a withdrawn version out of the launcher’s reach before saying it is gone', async () => {
+		let revoked: () => void = () => undefined
+		const revoke = vi.fn(
+			(_version: string) =>
+				new Promise<undefined>((done) => {
+					revoked = () => done(undefined)
+				}),
+		)
+		const { updater, controller, log } = build({ failedAttempt: { to: '2.0.0' }, revoke })
+		updater.checkResult = async () => {
+			updater.emit('update-not-available')
+			return undefined
+		}
+		controller.start()
+		const answered = vi.fn()
+		const install = controller.install()
+		void install.then(answered)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(revoke).toHaveBeenCalledWith('2.0.0')
+		// While the launcher could still start it, it is neither announced as gone nor answered.
+		expect(controller.state).not.toEqual({ status: 'idle' })
+		expect(answered).not.toHaveBeenCalled()
+		revoked()
+		expect(await install).toEqual({ ok: false, error: updateWithdrawn })
+		expect(controller.state).toEqual({ status: 'idle' })
+		expect(updater.downloads).toBe(0)
 		expect(log).toEqual([])
 	})
 })
@@ -1280,15 +1358,16 @@ describe('the versioned layout', () => {
 	})
 
 	it('offers to close another copy, and a press of that button asks the step to close it', async () => {
-		const asked: boolean[] = []
+		const asked: unknown[] = []
+		const copy = { pid: 35008, role: 'copy' as const, started: 1_800_000_000_000, image: 'a' }
 		let left = true
 		const { controller, states } = await ready({
 			swap: async (): Promise<HandoverResult> => 'started',
 			quit: () => undefined,
-			quiesce: async ({ closeCopies }) => {
-				asked.push(closeCopies)
-				if (closeCopies) left = false
-				return { holders: left ? [{ pid: 35008, role: 'copy' }] : [] }
+			quiesce: async (request) => {
+				asked.push(request)
+				if (request.closeCopies) left = false
+				return { holders: left ? [copy] : [] }
 			},
 		})
 		const first = await controller.install()
@@ -1297,7 +1376,8 @@ describe('the versioned layout', () => {
 		expect(last.error).toContain('Another copy of Namzu is open (process number 35008)')
 		expect(last.closable).toBe(true)
 		await expect(controller.install({ closeCopies: true })).resolves.toEqual({ ok: true })
-		expect(asked).toEqual([false, true])
+		// The press is about the copies the person was shown, with what tells each from a later one.
+		expect(asked).toEqual([{ closeCopies: false }, { closeCopies: true, covered: [copy] }])
 	})
 
 	it('does not offer the button for a copy it was refused', async () => {
@@ -1368,15 +1448,7 @@ describe('the versioned layout', () => {
 		expect(swap).not.toHaveBeenCalled()
 	})
 
-	it('shows no installing state when Restart switches at once', async () => {
-		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
-		const { controller, states } = await ready({ swap, quit: () => undefined })
-		await controller.install()
-		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
-		expect(states.some((state) => state.status === 'installing')).toBe(false)
-	})
-
-	it('says "restarting" once, and only when the switch takes longer than a moment', async () => {
+	it('says "restarting" as soon as Restart is under way, and only once', async () => {
 		let finish!: () => void
 		const swap = async (): Promise<HandoverResult> => {
 			await new Promise<void>((resolve) => {
@@ -1386,9 +1458,7 @@ describe('the versioned layout', () => {
 		}
 		const { controller, states } = await ready({ swap, quit: () => undefined })
 		const done = controller.install()
-		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
-		expect(states.some((state) => state.status === 'installing')).toBe(false)
-		await vi.advanceTimersByTimeAsync(2)
+		await vi.advanceTimersByTimeAsync(0)
 		expect(controller.state).toEqual({
 			status: 'installing',
 			version: '2.0.0',
@@ -1454,10 +1524,13 @@ describe('Restart when the unpacking did not finish', () => {
 		made.controller.start()
 		made.updater.emit('update-downloaded', downloaded)
 		await vi.advanceTimersByTimeAsync(0)
-		await made.controller.install()
-		expect(made.controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+		await expect(made.controller.install()).resolves.toEqual({ ok: false, error: prepareFailed })
+		expect(made.controller.state).toMatchObject({ status: 'ready', error: prepareFailed })
 		await made.controller.install()
 		expect(stage).toHaveBeenCalledTimes(3)
+		// Without an unpacked copy nothing is stopped and the launcher is not asked.
+		expect(swap).not.toHaveBeenCalled()
+		expect(made.log).toEqual([])
 	})
 })
 
@@ -1472,6 +1545,7 @@ describe('the class of an update failure', () => {
 		[coded('ERR_UPDATER_HTTP', { statusCode: 503 }), 'http', 503],
 		[coded('ERR_UPDATER_FEED'), 'parse', undefined],
 		[coded('ERR_UPDATER_HASH_MISMATCH'), 'verify', undefined],
+		[coded('ERR_CHECKSUM_MISMATCH'), 'verify', undefined],
 		[coded('ERR_UPDATER_SIZE_MISMATCH'), 'verify', undefined],
 		[coded('ERR_UPDATER_NO_FEED'), 'no-feed', undefined],
 		[coded('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', { statusCode: 404 }), 'no-feed', 404],

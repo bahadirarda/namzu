@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_PICTURES_DIR, resolve(repoRoot, "e2e-pictures/prompt-suggestion"));
@@ -31,13 +31,13 @@ test("a suggested next message shows dimmed, the right arrow takes it, and the s
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		const { page } = w;
 		const box = page.getByRole("textbox", { name: "Message Namzu" });
 		const ghost = page.locator(".composer-mirror-ghost");
 
 		await send(w, "Fix the build");
-		await expect(page.getByText("Fixed the build.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Fixed the build.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(ghost).toHaveText(SUGGESTION, { timeout: T });
 		await expect(box).toHaveValue("");
 		await expect(page.getByText("Press the right arrow to use this suggestion")).toBeVisible();
@@ -74,7 +74,7 @@ test("a suggested next message shows dimmed, the right arrow takes it, and the s
 
 		// Typing and sending drop it for good; the next reply makes a new one.
 		await send(w, "Second question");
-		await expect(page.getByText("Second answer.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(ghost).toHaveText(SUGGESTION, { timeout: T });
 		assert.equal(suggestionAsks(w).length, 2);
 
@@ -101,7 +101,7 @@ test("a suggested next message shows dimmed, the right arrow takes it, and the s
 
 		const before = suggestionAsks(w).length;
 		await send(w, "Fix it again");
-		await expect(page.getByText("Fixed it again.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Fixed it again.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(ghost).toHaveCount(0);
 		await shot(w, "5-no-ghost-when-off");
 		assert.equal(suggestionAsks(w).length, before, "no request is made while the setting is off");

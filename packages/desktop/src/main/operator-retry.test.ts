@@ -13,7 +13,11 @@ afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	vi.restoreAllMocks()
 })
-function harness(mode = 'eligible', fixture = 'rpc-retry-process.mjs') {
+function harness(
+	mode = 'eligible',
+	fixture = 'rpc-retry-process.mjs',
+	env: Record<string, string> = {},
+) {
 	const events = new EventEmitter()
 	const recorded: DesktopEvent[] = []
 	const log = join(mkdtempSync(join(tmpdir(), 'namzu-retry-')), 'requests.jsonl')
@@ -21,7 +25,7 @@ function harness(mode = 'eligible', fixture = 'rpc-retry-process.mjs') {
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL(`./__fixtures__/${fixture}`, import.meta.url))],
-			env: { ...process.env, FIXTURE_RETRY_MODE: mode, FIXTURE_REQUEST_LOG: log },
+			env: { ...process.env, ...env, FIXTURE_RETRY_MODE: mode, FIXTURE_REQUEST_LOG: log },
 		},
 		(event) => {
 			recorded.push(event)
@@ -525,6 +529,58 @@ it('rejects stale checkpoint identity and allows cancellation of an admitted ret
 	expect(recorded.filter((event) => event.kind === 'prompt')).toHaveLength(1)
 })
 
+it.each([
+	['ended without reading it', 'pending', 'Also check the logs'],
+	['ended having read it', 'delivered', ''],
+] as const)(
+	'sends a message written during a retried reply once, where it %s',
+	async (_, status, left) => {
+		const request = RuntimeClient.prototype.request
+		const taken: { id: unknown; status: 'pending' | 'delivered' }[] = []
+		const sent: Record<string, unknown>[] = []
+		vi.spyOn(RuntimeClient.prototype, 'supportsLiveInput').mockReturnValue(true)
+		vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+			this: RuntimeClient,
+			method,
+			params,
+			timeout,
+		) {
+			const { inputId, scopeId = 'retry-scope' } = (params ?? {}) as Record<string, unknown>
+			if (method === 'namzu/conversations/input/status')
+				return Promise.resolve({ available: true, scopeId, inputs: taken })
+			if (method === 'namzu/conversations/input') {
+				sent.push(params as Record<string, unknown>)
+				taken.push({ id: inputId, status: 'pending' })
+				return Promise.resolve({ accepted: true, scopeId, inputId })
+			}
+			return request.call(this, method, params, timeout)
+		})
+		const { owner, wait } = harness()
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const stopped = wait(settled)
+		await owner.send(session.id, 'Build')
+		await stopped
+		const review = wait((event) => event.kind === 'permission')
+		await owner.retryTurn(session.id, 'original-turn', 'original-checkpoint')
+		const retried = await review
+		if (retried.kind !== 'permission') throw new Error('Missing retry approval')
+		owner.saveDraft(session.id, 'Also check the logs')
+		expect(await owner.sendCurrent(session.id, 'Also check the logs')).toBe('accepted')
+		expect(owner.draft(session.id)).toBe('')
+		for (const input of taken) input.status = status
+		const done = wait(settled)
+		owner.respondPermission(session.id, retried.request.id, { outcome: 'approve' })
+		await done
+		const thread = (await owner.openConversation(project.id, session.id)).thread
+		// Kept for the person where it was not read, and not given back where it was.
+		expect(owner.draft(session.id)).toBe(left)
+		expect(thread?.liveInputs).toEqual([])
+		expect(thread?.queued ?? []).toEqual([])
+		expect(sent).toEqual([expect.objectContaining({ prompt: 'Also check the logs' })])
+	},
+)
+
 it('does not hand a stopped reply its files back to the composer, since the engine took the message', async () => {
 	const { owner, wait } = harness()
 	const project = await owner.openProject(process.cwd())
@@ -559,4 +615,27 @@ it('keeps an older connection usable without inventing an unsupported retry rout
 	expect(requests().filter((request) => request.method.startsWith('namzu/sessions/retry'))).toEqual(
 		[],
 	)
+})
+
+it('keeps a message written during a retried reply that never read it', async () => {
+	const { owner, wait } = harness('eligible', 'rpc-retry-process.mjs', { FIXTURE_LIVE_INPUT: '1' })
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const stopped = wait(settled)
+	await owner.send(session.id, 'Build')
+	await stopped
+	const review = wait((event) => event.kind === 'permission')
+	const retried = owner.retryTurn(session.id, 'original-turn', 'original-checkpoint')
+	const pending = await review
+	if (pending.kind !== 'permission') throw new Error('Missing approval')
+	owner.saveDraft(session.id, 'Also check the second page')
+	expect(await owner.sendCurrent(session.id, 'Also check the second page')).toBe('accepted')
+	expect(owner.draft(session.id)).toBe('')
+	const finished = wait(settled)
+	owner.respondPermission(session.id, pending.request.id, { outcome: 'approve' })
+	await finished
+	await retried
+	// Handed back to be sent, not dropped with the reply that ended without it.
+	expect(owner.draft(session.id)).toBe('Also check the second page')
+	expect((await owner.openConversation(project.id, session.id)).thread?.liveInputs).toEqual([])
 })

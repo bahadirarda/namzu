@@ -9,11 +9,14 @@ import {
 	CircleOutlineIcon,
 	CopyIcon,
 	FolderOpenIcon,
+	MinusIcon,
 	MoreHorizontalIcon,
+	PlusIcon,
+	UndoIcon,
 } from '../icons.js'
 import { FLOATING_PADDING } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
-import { type DiffBody, FileBody, patchOf } from './diff-pane.js'
+import { type BlockActions, type DiffBody, FileBody, patchOf } from './diff-pane.js'
 import { filePathParts } from './file-path-parts.js'
 import type { ReviewFile } from './model.js'
 import { ToolButton } from './tool-button.js'
@@ -26,6 +29,8 @@ export interface FileActions {
 	/** The project folder, for a path that starts at the filesystem root. */
 	projectRoot?: string
 	onCopy: (text: string, done: string) => void
+	/** Shows this file among the unstaged changes, where it can be staged or reverted. */
+	onStageView?: (path: string) => void
 }
 
 /** The note after a file's name, and the tone it takes. */
@@ -101,6 +106,18 @@ function FileMenu({
 						{(actions.onOpenInEditor || actions.onShowInFolder) && (
 							<Menu.Separator className="conversation-actions-separator" />
 						)}
+						{actions.onStageView && (
+							<>
+								<Menu.Item
+									className="conversation-actions-item"
+									onClick={() => actions.onStageView?.(file.path)}
+								>
+									<PlusIcon aria-hidden="true" />
+									<span className="conversation-actions-label">Stage or revert…</span>
+								</Menu.Item>
+								<Menu.Separator className="conversation-actions-separator" />
+							</>
+						)}
 						<Menu.Item
 							className="conversation-actions-item"
 							onClick={() =>
@@ -145,6 +162,8 @@ const VIEWED_TIP: Record<ViewedState, string> = {
 	stale: 'Changed since you viewed it',
 }
 
+const CONFLICTED = 'This file has conflicts. Resolve them first.'
+
 /** One changed file: its row, then its diff when the row is open. */
 export function FileSection({
 	file,
@@ -160,7 +179,15 @@ export function FileSection({
 	onToggleViewed,
 	onRead,
 	readVersion,
+	writes,
+	comments = 0,
+	onShowComments,
 }: {
+	/** How many comments on this file wait to be sent. */
+	comments?: number
+	onShowComments?: () => void
+	/** A staged or unstaged file: the writes offered on it, whole and block by block. */
+	writes?: BlockActions & { onFile: (action: 'stage' | 'unstage' | 'revert') => void }
 	file: ReviewFile
 	body: DiffBody | undefined
 	open: boolean
@@ -245,6 +272,16 @@ export function FileSection({
 					)}
 				</button>
 				<span className="changes-file-actions">
+					{comments > 0 && (
+						<button
+							type="button"
+							className="changes-gate-button"
+							aria-label={`Show ${comments === 1 ? 'the comment' : `${comments} comments`} on ${name}`}
+							onClick={onShowComments}
+						>
+							{comments === 1 ? '1 comment' : `${comments} comments`}
+						</button>
+					)}
 					{counted && (
 						<span className="changes-diff-counts">
 							{file.added > 0 && (
@@ -269,6 +306,42 @@ export function FileSection({
 								<CircleCheckIcon data-state={viewed} />
 							)}
 						</ToolButton>
+					)}
+					{writes?.scope === 'staged' && (
+						<ToolButton
+							label={`Unstage file: ${name}`}
+							tooltip={file.conflicted ? CONFLICTED : 'Unstage file'}
+							disabled={writes.busy || file.conflicted}
+							onClick={() => writes.onFile('unstage')}
+						>
+							<MinusIcon />
+						</ToolButton>
+					)}
+					{writes?.scope === 'unstaged' && (
+						<>
+							<ToolButton
+								label={`Revert file: ${name}`}
+								tooltip={
+									file.conflicted
+										? CONFLICTED
+										: file.submodule
+											? 'This is a repository of its own; revert it from inside.'
+											: 'Revert file'
+								}
+								disabled={writes.busy || file.conflicted || file.submodule}
+								onClick={() => writes.onFile('revert')}
+							>
+								<UndoIcon />
+							</ToolButton>
+							<ToolButton
+								label={`Stage file: ${name}`}
+								tooltip={file.conflicted ? CONFLICTED : 'Stage file'}
+								disabled={writes.busy || file.conflicted}
+								onClick={() => writes.onFile('stage')}
+							>
+								<PlusIcon />
+							</ToolButton>
+						</>
 					)}
 					{actions.onOpenFile && (
 						<ToolButton
@@ -295,6 +368,7 @@ export function FileSection({
 							dark={dark}
 							fullContext={fullContext}
 							comparison={comparison}
+							blocks={writes}
 						/>
 					) : null}
 				</div>

@@ -84,7 +84,7 @@ export function mailRow(from: string, color: string, items: readonly MailItem[])
 
 // ─── idle ────────────────────────────────────────────────────────────────
 
-export type IdleReason = 'available' | 'interrupted' | 'failed'
+export type IdleReason = 'available' | 'interrupted' | 'failed' | 'paused'
 
 export interface IdleNote {
 	readonly reason: IdleReason
@@ -100,14 +100,17 @@ export function parseIdle(text: string): IdleNote {
 	try {
 		const value = JSON.parse(text) as {
 			idleReason?: unknown
+			paused?: unknown
 			awaiting?: unknown
 			result?: unknown
 			lastMessage?: unknown
 		}
 		const reason: IdleReason =
-			value.idleReason === 'failed' || value.idleReason === 'interrupted'
-				? value.idleReason
-				: 'available'
+			value.idleReason === 'failed' && value.paused === true
+				? 'paused'
+				: value.idleReason === 'failed' || value.idleReason === 'interrupted'
+					? value.idleReason
+					: 'available'
 		return {
 			reason,
 			...(value.awaiting === true && reason === 'available' ? { awaiting: true } : {}),
@@ -127,16 +130,22 @@ const IDLE_WORD: Record<IdleReason, string> = {
 	available: 'finished',
 	interrupted: 'was interrupted',
 	failed: 'failed',
+	paused: 'paused',
 }
 
 function idleToken(reason: IdleReason): string {
 	return tokenColor(
-		reason === 'failed' ? 'status.error' : reason === 'interrupted' ? 'status.warn' : 'status.ok',
+		// A paused one needs someone, as a failed one does.
+		reason === 'failed' || reason === 'paused'
+			? 'status.error'
+			: reason === 'interrupted'
+				? 'status.warn'
+				: 'status.ok',
 	)
 }
 
 /**
- * A teammate that went idle: `● Teammate @one finished` (or `was interrupted`, `failed`), the glyph
+ * A teammate that went idle: `● Teammate @one finished` (or `was interrupted`, `failed`, `paused`), the glyph
  * and words in the colour of the reason, the name in its own. Under it, dim, the first line of what it
  * answered; Ctrl+O opens the whole answer, with the task it was on.
  */

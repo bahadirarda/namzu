@@ -147,6 +147,23 @@ describe('ToolManager — availability (derived)', () => {
 		expect(m.availability('read')).toBe('active')
 	})
 
+	it('declares load-on-request tools up front, and refers only to loads it declares', () => {
+		const load: Message = {
+			...createToolMessage('Activated 1 tool(s)', 'call-1', false, [hiddenReceipt]),
+			revealNote: 'Loaded.',
+		}
+		const names = (m: ToolManager) => m.declareOnRequest([load])?.tools.map((t) => t.function.name)
+		const referenced = (m: ToolManager) =>
+			(m.declareOnRequest([load])?.messages[0] as { toolReferences?: string[] }).toolReferences
+		const same = manager([deferred(toolset('a', [makeTool('hidden'), makeTool('unloaded')]))])
+		expect(names(same)).toEqual(['hidden', 'unloaded'])
+		expect(referenced(same)).toEqual(['hidden'])
+		// Another source took the name: the old load is not a reference to its tool.
+		const replaced = manager([deferred(toolset('b', [makeTool('hidden')]))])
+		expect(referenced(replaced)).toBeUndefined()
+		expect(manager([toolset('a', [makeTool('read')])]).declareOnRequest([load])).toBeUndefined()
+	})
+
 	it('renders deferred tools for sizing without sending them', () => {
 		const m = manager([
 			toolset('a', [makeTool('shown')]),

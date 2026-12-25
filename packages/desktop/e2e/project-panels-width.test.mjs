@@ -70,7 +70,7 @@ test("the Threads panel and the Files pane together leave the chat 360 px at 128
 		const panel = w.page.locator("[data-project-threads-panel]");
 		await expect(panel).toBeVisible({ timeout: T });
 		await audit(w, "1280, panel only");
-		await w.page.keyboard.press("Control+Shift+F");
+		await w.page.keyboard.press("ControlOrMeta+Shift+F");
 		await expect(w.page.locator(".pane-grid > .pane-tile")).toHaveCount(1, { timeout: T });
 		await new Promise((r) => setTimeout(r, 600));
 		await audit(w, "1280, panel and Files");
@@ -80,12 +80,12 @@ test("the Threads panel and the Files pane together leave the chat 360 px at 128
 		// Too narrow for both, the Files pane is stored but not drawn: its button shows it (the panel
 		// closes) instead of closing it unseen, and pressing it again closes it.
 		await expect(w.page.locator(".pane-grid > .pane-tile")).toHaveCount(0, { timeout: T });
-		await w.page.keyboard.press("Control+Shift+F");
+		await w.page.keyboard.press("ControlOrMeta+Shift+F");
 		await expect(w.page.locator(".pane-grid > .pane-tile")).toHaveCount(1, { timeout: T });
 		await expect(w.page.locator("[data-project-threads-panel]")).toHaveCount(0, { timeout: T });
 		await new Promise((r) => setTimeout(r, 600));
 		await audit(w, "1024, Files after the panel gave way");
-		await w.page.keyboard.press("Control+Shift+F");
+		await w.page.keyboard.press("ControlOrMeta+Shift+F");
 		await expect(w.page.locator(".pane-grid > .pane-tile")).toHaveCount(0, { timeout: T });
 		assert.deepEqual(w.faults, []);
 		failed = false;

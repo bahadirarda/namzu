@@ -4,7 +4,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-top-bar.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const ONE = "Explain the first thing in the project";
@@ -29,9 +29,15 @@ const idle = (w) => expect(w.page.getByRole("button", { name: "Stop reply" })).t
 async function converse(w, text) {
 	const answer = rules.find((rule) => rule.match.test(text)).steps[0].text;
 	await send(w, text);
-	await expect(w.page.getByText(answer).first()).toBeVisible({ timeout: T });
+	await expect(w.page.getByText(answer, { exact: true })).toBeVisible({ timeout: T });
 	await idle(w);
 }
+/** A chord that moves the front does it over a round trip: one more trip, then two frames for the page to draw. */
+const settled = (w) =>
+	w.page.evaluate(async () => {
+		await window.namzu.projects();
+		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+	});
 const barHeight = (w) =>
 	w.page.evaluate(() => document.querySelector(".workspace-conversation-header")?.getBoundingClientRect().height);
 const bar = (w) => w.page.locator(".conversation-bar");
@@ -43,7 +49,7 @@ test("hidden by default: one 36 px bar, sidebar and chords still move between co
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await converse(w, ONE);
 		// A short title leaves room for the project beside it.
 		await expect(bar(w).locator(".conversation-bar-project")).toBeVisible();
@@ -74,25 +80,32 @@ test("hidden by default: one 36 px bar, sidebar and chords still move between co
 		// A click on a sidebar row shows that conversation in place of this one, with no second tab.
 		await rowFor(w, "first thing").click();
 		await expect(frontTitle(w)).toContainText("Explain the first thing");
-		await expect(w.page.getByText("First answer.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.locator(".conversation-tab")).toHaveCount(0);
 
-		// The keyboard still switches and closes: next goes to the other conversation or stays put,
-		// never to a blank page, and closing leaves the person on a page with a way forward.
-		// Each chord leaves the title of a real conversation in front, never the blank draft.
-		for (const chord of ["Control+1", "Control+2", "Control+3", "Control+Tab", "Control+Shift+Tab"]) {
+		// The keyboard still switches and closes. With the strip hidden the number chords open that row of the
+		// sidebar (the newest conversation is the first one; there is no third), and Ctrl+Tab, which reaches
+		// terminals and unsent drafts, never leaves a blank page.
+		for (const [chord, front] of [["ControlOrMeta+1", "second"], ["ControlOrMeta+2", "first"], ["ControlOrMeta+3", "first"]]) {
 			await w.page.keyboard.press(chord);
-			await w.page.waitForTimeout(300);
+			await expect(frontTitle(w)).toContainText(`Explain the ${front} thing`);
+			await expect(w.page.getByText(`${front === "first" ? "First" : "Second"} answer.`, { exact: true })).toBeVisible({ timeout: T });
+		}
+		for (const chord of ["Control+Tab", "Control+Shift+Tab"]) {
+			// A chord is dropped while a conversation loads, which would pass the checks below for nothing.
+			await expect(bar(w).getByRole("button", { name: "Terminal", exact: true })).toBeEnabled({ timeout: T });
+			await w.page.keyboard.press(chord);
+			await settled(w);
 			await expect(frontTitle(w)).toContainText("Explain the first thing");
-			await expect(w.page.getByText("What should we work on")).toHaveCount(0);
+			await expect(w.page.locator("[data-composer-home]")).toHaveCount(0);
 		}
 		await rowFor(w, "second thing").click();
 		await expect(frontTitle(w)).toContainText("Explain the second thing");
 		// The chord is dropped while a conversation loads: wait for its reply to be on the page.
-		await expect(w.page.getByText("Second answer.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
 		// The bar's pane buttons are disabled while a conversation loads, and so is every chord: wait for them.
 		await expect(bar(w).getByRole("button", { name: "Terminal", exact: true })).toBeEnabled({ timeout: T });
-		await w.page.keyboard.press("Control+w");
+		await w.page.keyboard.press("ControlOrMeta+w");
 		await expect(w.page.getByText("Second answer.")).toHaveCount(0, { timeout: T });
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 
@@ -112,7 +125,7 @@ test("column is 768 px at most, and the bar holds at 960 px with a long title", 
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await converse(w, TWO);
 		const column = () => w.page.evaluate(() => document.querySelector(".conversation-body")?.getBoundingClientRect().width);
 		assert.ok((await column()) <= 768.5, `column ${await column()}`);
@@ -176,7 +189,7 @@ test("Show conversation tabs brings the strip back as it was, and the choice is 
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await converse(w, ONE);
 		await expect(w.page.locator(".conversation-tab-list")).toHaveCount(0);
 		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -203,16 +216,16 @@ test("a draft kept in a blank conversation stays reachable: the bar lists it and
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await converse(w, ONE);
 		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
-		await w.page.keyboard.press("Control+n");
+		await w.page.keyboard.press("ControlOrMeta+n");
 		await expect(box).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("First answer.")).toHaveCount(0, { timeout: T });
 		await box.fill("keep this draft");
 		// New conversation goes back to a draft that holds text instead of making another, so the draft is left by visiting the past conversation.
 		await rowFor(w, "first thing").click();
-		await expect(w.page.getByText("First answer.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(box).toHaveValue("", { timeout: T });
 		// The draft's tab is kept, has no sidebar row, and the bar says it exists.
 		const drafts = bar(w).locator("[data-kept-drafts]");
@@ -224,7 +237,7 @@ test("a draft kept in a blank conversation stays reachable: the bar lists it and
 		// Landing on it leaves nothing else kept; visiting the past conversation keeps the draft again.
 		await expect(drafts).toHaveCount(0, { timeout: T });
 		await rowFor(w, "first thing").click();
-		await expect(w.page.getByText("First answer.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(box).toHaveValue("", { timeout: T });
 		await expect(drafts).toBeVisible({ timeout: T });
 		// The bar menu opens it too, and the words are still there.
@@ -242,8 +255,12 @@ test("View options keeps pane controls reachable at the minimum window width", {
 	let failed = true;
 	try {
 		await launch(w);
-		await openProject(w);
+		await openProjectHome(w);
 		await converse(w, ONE);
+		// The project's own chat opens its side panel, and this window still has it open: start from a shut one.
+		const details = w.page.getByTestId("session-panel-toggle");
+		if ((await details.getAttribute("aria-pressed")) === "true") await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false");
 		await size(w, 560, 480);
 		// Exercise the Windows caption reservation on every host.
 		await w.page.locator("html").evaluate((root) => root.style.setProperty("--frame-controls-inset", "142px"));
@@ -254,10 +271,9 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		const bounds = await view.boundingBox();
 		assert.ok(bounds && bounds.x + bounds.width <= 560 - 142, "View options clears the caption buttons");
 		const panes = bar(w).getByRole("toolbar", { name: "Panes" });
-		// Only View options holds the pane controls here; the Project settings button beside it is a project's own
-		// (19c4dce96, project settings), not a pane button.
-		await expect(panes.getByRole("button")).toHaveCount(2);
-		await expect(panes.getByRole("button", { name: "Project settings" })).toHaveCount(1);
+		// Only View options holds the pane controls here, and the title bar has no second gear for the project.
+		await expect(panes.getByRole("button")).toHaveCount(1);
+		await expect(panes.getByRole("button", { name: "Project settings" })).toHaveCount(0);
 		// The pane buttons fold in CSS now: they stay in the page but have no box, so none may be visible.
 		const paneBoxes = await panes.locator("[data-pane-button]").evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().width));
 		assert.ok(paneBoxes.every((width) => width === 0), `no pane button is drawn at the minimum width: ${paneBoxes.join(",")}`);

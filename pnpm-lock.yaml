@@ -211,6 +211,9 @@ importers:
       oxc-parser:
         specifier: 0.155.0
         version: 0.155.0
+      playwright-core:
+        specifier: 1.63.0
+        version: 1.63.0
       quickjs-emscripten-core:
         specifier: 0.32.0
         version: 0.32.0

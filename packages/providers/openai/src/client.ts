@@ -754,6 +754,11 @@ export class OpenAIProvider implements LLMProvider {
 						stop: params.stop,
 						response_format: params.responseFormat,
 						...(serviceTier ? { service_tier: serviceTier } : {}),
+						// One key per conversation routes its requests to the same
+						// cache, as the Responses route already does.
+						...(params.cacheKey && (this.config.promptCacheKey ?? firstParty)
+							? { prompt_cache_key: params.cacheKey }
+							: {}),
 						...(offFields ?? {}),
 					},
 					effort,
@@ -761,7 +766,12 @@ export class OpenAIProvider implements LLMProvider {
 				// Per-request abort: a Stop tears the in-flight SSE request down.
 				{ signal: params.signal },
 			)
-			stream = await openAIEventStream(pending, 'openai', this.client.timeout)
+			stream = await openAIEventStream(
+				pending,
+				'openai',
+				this.client.timeout,
+				params.onStreamActivity,
+			)
 		} catch (err) {
 			// The vendor SDK builds its error message FROM the response body, so a
 			// credential the upstream echoed back is already inside `err.message`

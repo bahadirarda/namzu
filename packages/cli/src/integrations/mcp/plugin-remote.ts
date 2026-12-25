@@ -19,6 +19,8 @@
 import type { PluginManifest, PluginRemoteMCPServerConfig, Toolset } from '@namzu/sdk'
 import { deferred } from '@namzu/sdk'
 
+import { customisationLocked } from '../../config/customisation-lock.js'
+import { loadConfigWithProvenance, pendingProjectMcpServers } from '../../config/load.js'
 import type { PluginConfig, PluginScope } from '../../config/schema.js'
 import type { SourcePolicy } from '../plugins/fetch/policy.js'
 import {
@@ -33,16 +35,23 @@ import { isTrusted } from '../trust/store.js'
 import { fingerprintMcpServer, isPluginRemoteApproved } from './project-approval.js'
 import type { McpServerRow, McpServerState } from './server-listing.js'
 import {
+	type ConnectedMcpServer,
+	type FailedMcpServer,
 	type McpConnection,
 	type McpServerSpec,
 	type McpStartOptions,
 	startMcpServers,
 } from './servers.js'
+import { pluginSwitchOf, readMcpSwitches } from './switch.js'
 
 /** One remote server of one installed plugin. */
 export interface PluginRemoteServer {
 	/** `<plugin>@<marketplace>`. */
 	readonly pluginId: string
+	/** The folder the plugin is installed for; absent for one installed for the person. */
+	readonly folder?: string
+	/** Which of the folder's records installed it; absent with `folder`. */
+	readonly record?: 'project' | 'local'
 	readonly pluginName: string
 	/** The server's own name in the plugin. */
 	readonly server: string
@@ -110,7 +119,12 @@ function setupReason(finding: NeedsSetupFinding): string {
  * never start).
  */
 export function remoteServersOfPlugin(
-	plugin: { readonly id: string; readonly name: string },
+	plugin: {
+		readonly id: string
+		readonly name: string
+		readonly folder?: string
+		readonly record?: 'project' | 'local'
+	},
 	manifest: Pick<PluginManifest, 'remoteMcpServers'> | undefined,
 	findings: readonly NeedsSetupFinding[],
 ): readonly PluginRemoteServer[] {
@@ -120,7 +134,14 @@ export function remoteServersOfPlugin(
 		const runtimeName = pluginServerRuntimeName(plugin.name, item.server)
 		if (taken.has(runtimeName)) return
 		taken.add(runtimeName)
-		out.push({ pluginId: plugin.id, pluginName: plugin.name, runtimeName, ...item })
+		out.push({
+			pluginId: plugin.id,
+			pluginName: plugin.name,
+			runtimeName,
+			...(plugin.folder ? { folder: plugin.folder } : {}),
+			...(plugin.record ? { record: plugin.record } : {}),
+			...item,
+		})
 	}
 	for (const server of manifest?.remoteMcpServers ?? []) {
 		const origin = originOf(server.url)
@@ -155,30 +176,54 @@ export async function readInstalledRemoteServers(options: {
 	readonly projectTrusted: boolean
 	readonly allowedScopes: readonly PluginScope[]
 	readonly policy?: SourcePolicy
+	/** Names the settings files use: a plugin's server takes none of them. */
+	readonly reserved?: Iterable<string>
 }): Promise<InstalledRemoteRead> {
 	const plan = planInstalledPlugins(options)
 	const servers: PluginRemoteServer[] = []
 	const problems: string[] = []
+	const off = new Set<string>()
 	const names = new Set(plan.candidates.map((candidate) => candidate.name))
+	// The ones that are off are read too: a session holds their names, so they count here as well.
 	for (const candidate of plan.candidates) {
-		if (!candidate.answer.on) continue
+		if (!candidate.answer.on) off.add(candidate.id)
 		try {
 			servers.push(...(await readOne(candidate, options, names)))
 		} catch (error) {
+			if (!candidate.answer.on) continue
 			problems.push(`${candidate.id}: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
-	return { servers: uniqueRuntimeNames(servers), problems }
+	return {
+		servers: uniqueRuntimeNames(servers, options.reserved).filter(
+			(server) => !off.has(server.pluginId),
+		),
+		problems,
+	}
+}
+
+/** The names the settings files use in this folder, the ones waiting for a yes included. */
+export function configuredToolServerNames(cwd: string): readonly string[] {
+	try {
+		const declared = loadConfigWithProvenance({ cwd }).toolServers?.declared ?? {}
+		const pending = customisationLocked('servers') ? [] : pendingProjectMcpServers({ cwd }).pending
+		return [...Object.keys(declared), ...pending]
+	} catch {
+		return []
+	}
 }
 
 /**
- * Two plugins can build the same runtime name (`a-b` + `c`, and `a` + `b-c`). The later one gets
- * a counter, so rows, approvals, status and tool roster ids each name one server.
+ * The one way a plugin's server gets its name, for listings and sessions alike. A configured name
+ * is the person's or the project's, and two plugins can build the same one (`a-b` + `c`, and `a` +
+ * `b-c`): the later one gets a counter, so rows, approvals, status and tool roster ids each name
+ * one server.
  */
 export function uniqueRuntimeNames(
 	servers: readonly PluginRemoteServer[],
+	reserved: Iterable<string> = [],
 ): readonly PluginRemoteServer[] {
-	const taken = new Set<string>()
+	const taken = new Set<string>(reserved)
 	return servers.map((server) => {
 		let name = server.runtimeName
 		for (let n = 2; taken.has(name); n++) {
@@ -198,7 +243,16 @@ async function readOne(
 	const where = { home: options.home, cwd: options.cwd, installedNames: names }
 	const read = await readInstalledManifest(candidate, where)
 	const manifest = read.manifest ?? (await loadInstalledManifest(candidate, where))
-	return remoteServersOfPlugin({ id: candidate.id, name: candidate.name }, manifest, read.findings)
+	const { scope } = candidate.record
+	return remoteServersOfPlugin(
+		{
+			id: candidate.id,
+			name: candidate.name,
+			...(scope === 'user' ? {} : { folder: options.cwd, record: scope }),
+		},
+		manifest,
+		read.findings,
+	)
 }
 
 /**
@@ -224,6 +278,7 @@ export async function readFolderRemoteServers(options: {
 		projectTrusted: trusted,
 		allowedScopes: options.plugins.allowedScopes ?? ['project', 'user'],
 		policy: sourcePolicyOf(options.plugins),
+		reserved: configuredToolServerNames(options.cwd),
 	})
 }
 
@@ -318,9 +373,17 @@ export function fingerprintOf(server: PluginRemoteServer): string {
 // One session's live connections
 // ---------------------------------------------------------------------------
 
+/** A server of a plugin that is on in this conversation, whatever the saved settings say. */
+export interface PluginSessionServer {
+	readonly server: PluginRemoteServer
+	readonly approved: boolean
+}
+
 export interface PluginRemoteHost {
 	/** One pair of live entries per remote server; they carry tools only while connected. */
 	readonly toolsets: readonly Toolset[]
+	/** The servers of the plugins on in this conversation, running or not. */
+	definitions(): readonly PluginSessionServer[]
 	/**
 	 * Start the servers that are on, approved and not yet started, and close the
 	 * ones that are no longer. Call it after a plugin is turned on or off and after
@@ -328,6 +391,26 @@ export interface PluginRemoteHost {
 	 */
 	sync(): void
 	retryFailed(name: string): Promise<void>
+	/** Closes one server that is running or has failed and starts it anew; waits for its answer. */
+	restart(name: string): Promise<void>
+	/** The running and failed servers as a conversation's own are listed, under the names shown. */
+	current(): {
+		readonly connected: readonly ConnectedMcpServer[]
+		readonly failed: readonly FailedMcpServer[]
+		readonly pending: readonly string[]
+		/** Servers of a plugin that is on which nothing starts until the person approves them. */
+		readonly waiting: readonly string[]
+		/** Servers of a plugin that is on which lack a setting, with what is missing. */
+		readonly unconfigured: readonly FailedMcpServer[]
+	}
+	/**
+	 * Between replies: closes the servers switched off, turned off with their plugin or uninstalled,
+	 * and starts the ones that may run and are not started. Returns the names of the ones closed for
+	 * their switch and of the ones started.
+	 */
+	applySwitches(): { readonly closed: readonly string[]; readonly restarted: readonly string[] }
+	/** Resolves once every server now starting has answered or failed. */
+	settled(): Promise<unknown>
 	status(): PluginRemoteLive
 	/** The servers the host knows, for listings. */
 	servers(): readonly PluginRemoteServer[]
@@ -397,11 +480,14 @@ export function createPluginRemoteHost(options: {
 		slot.server.spec !== undefined &&
 		options.isOn(slot.server.pluginId) &&
 		pluginServerApproved(options.home, slot.server)
+	// Asked to start one, and between replies: a switch never closes a connection a reply holds.
+	const switchedOff = (slot: Slot): boolean =>
+		readMcpSwitches(options.home).isOff(...pluginSwitchOf(slot.server))
 	const reconcile = (closeOnly: boolean): void => {
 		if (closed) return
 		for (const slot of slots) {
 			const want = wanted(slot)
-			if (want && slot.connection === undefined && !closeOnly) {
+			if (want && slot.connection === undefined && !closeOnly && !switchedOff(slot)) {
 				const connection = startMcpServers(
 					{ [slot.server.runtimeName]: slot.server.spec as McpServerSpec },
 					options.start,
@@ -416,10 +502,63 @@ export function createPluginRemoteHost(options: {
 			}
 		}
 	}
+	const current = () => {
+		// A plugin removed or an approval changed on disk since the last sync stops showing as live.
+		reconcile(true)
+		const connected: ConnectedMcpServer[] = []
+		const failed: FailedMcpServer[] = []
+		const pending: string[] = []
+		const waiting: string[] = []
+		const unconfigured: FailedMcpServer[] = []
+		for (const slot of slots) {
+			const state = slot.connection?.current()
+			const name = slot.server.runtimeName
+			if (state === undefined) {
+				if (!options.isOn(slot.server.pluginId) || switchedOff(slot)) continue
+				if (slot.server.needsSetup !== undefined)
+					unconfigured.push({ name, reason: clipOneLine(slot.server.needsSetup, 300) })
+				else if (!pluginServerApproved(options.home, slot.server)) waiting.push(name)
+				continue
+			}
+			for (const item of state.connected) connected.push({ ...item, name })
+			for (const item of state.failed) failed.push({ name, reason: item.reason })
+			if (state.pending.length > 0) pending.push(name)
+		}
+		return { connected, failed, pending, waiting, unconfigured }
+	}
 	return {
 		toolsets,
+		current,
+		async restart(name) {
+			const slot = slots.find(({ server }) => server.runtimeName === name)
+			if (!slot || !wanted(slot)) return
+			await stop(slot)
+			reconcile(false)
+			await slot.connection?.ready
+		},
 		servers: () => options.servers,
+		definitions: () =>
+			options.servers
+				.filter((server) => options.isOn(server.pluginId))
+				.map((server) => ({ server, approved: pluginServerApproved(options.home, server) })),
 		sync: () => reconcile(false),
+		applySwitches() {
+			const closing: string[] = []
+			const restarted: string[] = []
+			for (const slot of slots) {
+				if (closed) break
+				const off = switchedOff(slot)
+				const want = wanted(slot)
+				if (slot.connection === undefined) {
+					if (want && !off) restarted.push(slot.server.runtimeName)
+				} else if (off || !want) {
+					if (off) closing.push(slot.server.runtimeName)
+					void stop(slot)
+				}
+			}
+			if (restarted.length > 0) reconcile(false)
+			return { closed: closing, restarted }
+		},
 		async retryFailed(name) {
 			const slot = slots.find(({ server }) => server.runtimeName === name)
 			if (!slot || !wanted(slot) || !slot.connection?.current().failed.length) return
@@ -427,19 +566,13 @@ export function createPluginRemoteHost(options: {
 			reconcile(false)
 			await slot.connection?.ready
 		},
+		settled: () => Promise.all(slots.map((slot) => slot.connection?.ready)),
 		status() {
-			// A plugin removed or an approval changed on disk since the last sync stops showing as live.
-			reconcile(true)
-			const connected: string[] = []
-			const failed: { name: string; reason: string }[] = []
-			for (const slot of slots) {
-				const state = slot.connection?.current()
-				if (state === undefined) continue
-				if (state.connected.length > 0) connected.push(slot.server.runtimeName)
-				for (const item of state.failed)
-					failed.push({ name: slot.server.runtimeName, reason: item.reason })
+			const live = current()
+			return {
+				connected: live.connected.map((item) => item.name),
+				failed: [...live.failed],
 			}
-			return { connected, failed }
 		},
 		async close() {
 			closed = true

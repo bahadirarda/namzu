@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -171,6 +171,59 @@ it('shows the readable file mention in Desktop history without the inlined conte
 		])
 		const history = await f.host['namzu/conversations/history']({ sessionId: f.sessionId })
 		expect(history.messages).toMatchObject([{ role: 'user', text: '@notes.txt What changed?' }])
+	} finally {
+		await f.close()
+	}
+})
+
+it('measures a reopened conversation against the size picked for its model', async () => {
+	const f = await fixture()
+	try {
+		await turn(f, 'claude-sonnet-4', true)
+		writeFileSync(
+			join(root, 'state', 'config.yaml'),
+			'autoCompactByModel:\n  mock/claude-sonnet-4: 100000\n  other/claude-sonnet-4: 150000\n',
+		)
+		const report = (await f.host['namzu/session/context']({ sessionId: f.sessionId })) as {
+			windowTokens: number
+			windowSource?: string
+			autoCompact: Record<string, unknown>
+		}
+		expect(report.windowTokens).toBe(100_000)
+		expect(report.windowSource).toBe('config')
+		// No engine holds the conversation, so there is nothing to pick in.
+		expect(report.autoCompact).not.toHaveProperty('setting')
+		const history = (await f.host['namzu/conversations/history']({
+			sessionId: f.sessionId,
+		})) as { usage?: { contextWindowTokens: number } }
+		expect(history.usage?.contextWindowTokens).toBe(100_000)
+	} finally {
+		await f.close()
+	}
+})
+
+it('keeps a pick only for a conversation an engine holds, and only as it was asked', async () => {
+	const f = await fixture()
+	try {
+		await turn(f, 'claude-sonnet-4', true)
+		const set = f.host['namzu/session/set-auto-compact']
+		const request = {
+			sessionId: f.sessionId,
+			provider: 'mock',
+			model: 'claude-sonnet-4',
+			value: 400_000,
+		}
+		for (const bad of [
+			{ ...request, value: 5 },
+			{ ...request, value: 'all' },
+			{ ...request, model: '' },
+			{ ...request, provider: undefined },
+			{ ...request, path: '/etc' },
+		]) {
+			await expect(set?.(bad)).rejects.toThrow('Invalid summary size request.')
+		}
+		await expect(set?.(request)).rejects.toThrow('not open')
+		expect(existsSync(join(root, 'state', 'config.yaml'))).toBe(false)
 	} finally {
 		await f.close()
 	}

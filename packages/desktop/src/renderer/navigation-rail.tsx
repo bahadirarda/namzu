@@ -1,9 +1,8 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { CircleArrowUp, Clock, LoaderCircle, TriangleAlert } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { type CommandShortcuts, commandHint } from '../shared/commands.js'
-import type { EngineUpdatesState } from '../shared/engine-update-protocol.js'
-import type { UpdateState } from '../shared/update-protocol.js'
+import type { UpdateInstallResult } from '../shared/update-protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
-import { engineAnnouncement, engineBadge } from './engine-updates-model.js'
 import { pageEntries } from './extensions-model.js'
 import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
 import {
@@ -19,8 +18,8 @@ import { scheduleMark, useSchedule } from './schedule-store.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
-import { updateAnnouncement, updateBadge } from './update-model.js'
-import { useEngineUpdates } from './use-engine-updates.js'
+import { type UpdateControls, updateBadge, updateBannerModel } from './update-model.js'
+import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
 import { acceleratorLabel } from './window-menu-labels.js'
 import './extension-page-pane.css'
 import './navigation-rail.css'
@@ -35,7 +34,8 @@ export function NavigationRail({
 	onProjects,
 	onSettings,
 	update,
-	onOpenUpdates,
+	onShowUpdate,
+	computerUse,
 }: {
 	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome: () => void
@@ -48,12 +48,17 @@ export function NavigationRail({
 	/** Opens the Projects page. */
 	onProjects?: () => void
 	onSettings: () => void
-	/** Absent in a window that has no updater. */
-	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
-	/** Opens Settings ▸ Updates, for programs that are behind. */
+	/**
+	 * The app's update, while the open sidebar that would carry its notice is away: the rail then
+	 * holds one button for it. Absent otherwise, so the two are never drawn together.
+	 */
+	update?: UpdateControls
+	/** Opens the sidebar on the notice, for what takes more than one press. */
+	onShowUpdate?: () => void
+	/** @deprecated The gear carries no update of its own any more and nothing calls this. */
 	onOpenUpdates?: () => void
+	computerUse?: ReactNode
 }) {
-	const engines = useEngineUpdates()
 	const shortcuts = useCommandShortcuts()
 	return (
 		<nav className="navigation-rail" aria-label="Main navigation">
@@ -99,18 +104,17 @@ export function NavigationRail({
 				)}
 			</div>
 			<div className="rail-spacer" />
-			{/* Programs' own pages stack above the foot's line; the foot holds only the Settings gear. */}
+			{/* The narrow rail stacks the actions that sit beside Settings in the sidebar. */}
 			<div className="rail-stack">
 				<ExtensionsRailButton />
+				{computerUse}
+				{update && <UpdateRailButton update={update} onShow={onShowUpdate} />}
 			</div>
 			<div className="rail-foot">
 				<SettingsRailButton
 					active={section === 'settings'}
 					shortcuts={shortcuts}
 					onSettings={onSettings}
-					update={update}
-					engines={engines?.state}
-					onOpenUpdates={onOpenUpdates}
 				/>
 			</div>
 		</nav>
@@ -235,9 +239,10 @@ function settingsTooltip(shortcuts?: CommandShortcuts): string {
 
 /**
  * The same controls at the bottom of an open sidebar. The rail is the collapsed sidebar: while the
- * sidebar is open the rail is not drawn and its controls live here, with the same names, tooltips,
- * badge and announcement. Home is only here where the sidebar has no "New conversation" row of its
- * own to lead to the same place (the Settings and Plugins sidebars).
+ * sidebar is open the rail is not drawn and its controls live here, with the same names and
+ * tooltips. Home is only here where the sidebar has no "New conversation" row of its own to lead to
+ * the same place (the Settings and Plugins sidebars). The app's update is a row above the foot, not
+ * a button in it: the narrow layout hides the foot and keeps the row.
  */
 export function SidebarFoot({
 	section,
@@ -245,113 +250,130 @@ export function SidebarFoot({
 	onCustomize,
 	onSettings,
 	update,
-	onOpenUpdates,
+	onUpdateFocusLost,
+	computerUse,
 }: {
 	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome?: () => void
 	onCustomize?: () => void
 	onSettings: () => void
-	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
+	/** The app's update, while this sidebar is on screen to show it. */
+	update?: UpdateControls
+	onUpdateFocusLost?: () => void
+	/** @deprecated See `NavigationRail`. */
 	onOpenUpdates?: () => void
+	computerUse?: ReactNode
 }) {
-	const engines = useEngineUpdates()
 	const shortcuts = useCommandShortcuts()
 	return (
-		<nav className="sidebar-foot" aria-label="Main navigation">
-			{onHome && (
-				<RailButton control="home" label="Home" side="top" onClick={onHome}>
-					<HomeIcon />
-				</RailButton>
-			)}
-			<ExtensionsRailButton side="top" />
-			{onCustomize && (
-				<RailButton
-					control="customize"
-					label="Plugins"
+		<>
+			{update && <UpdateNotice controls={update} onFocusLost={onUpdateFocusLost} />}
+			<nav className="sidebar-foot" aria-label="Main navigation">
+				{onHome && (
+					<RailButton control="home" label="Home" side="top" onClick={onHome}>
+						<HomeIcon />
+					</RailButton>
+				)}
+				{onCustomize && (
+					<RailButton
+						control="customize"
+						label="Plugins"
+						side="top"
+						active={section === 'customize'}
+						onClick={onCustomize}
+					>
+						<CustomizeIcon />
+					</RailButton>
+				)}
+				<SettingsRailButton
 					side="top"
-					active={section === 'customize'}
-					onClick={onCustomize}
-				>
-					<CustomizeIcon />
-				</RailButton>
-			)}
-			<SettingsRailButton
-				side="top"
-				active={section === 'settings'}
-				shortcuts={shortcuts}
-				onSettings={onSettings}
-				update={update}
-				engines={engines?.state}
-				onOpenUpdates={onOpenUpdates}
-			/>
-		</nav>
+					active={section === 'settings'}
+					shortcuts={shortcuts}
+					onSettings={onSettings}
+				/>
+				<ExtensionsRailButton side="top" />
+				{computerUse}
+			</nav>
+		</>
 	)
 }
 
 /**
- * The Settings gear, the only button in the foot. A waiting update shows as a small accent dot on the gear
- * (the app's own update first, then programs that are behind) and the gear then opens Settings ▸ Updates,
- * where the update is installed. The name and tooltip say so, and a polite live region announces it once.
+ * The notice as one button, for the rail. What takes one press happens here; the rest opens the
+ * sidebar on the notice.
+ */
+function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?: () => void }) {
+	const model = updateBannerModel(update.state)
+	const badge = updateBadge(update.state)
+	const [pressed, press] = usePressedRestart()
+	if (!model || !badge.visible) return null
+	return (
+		<RailButton
+			control="update"
+			label={pressed ? preparingRestart : badge.label}
+			tooltip={pressed ? preparingRestart : badge.tooltip}
+			onClick={() => {
+				if (pressed) return
+				if (model.kind === 'ready')
+					press(() => {
+						const from = document.activeElement
+						const answer = (update.onRestart ?? update.onOpen)()
+						// Something is in the way: the sidebar opens on what, and on Don't restart. Not
+						// when the person has gone on to something else meanwhile; the rail still says so.
+						void Promise.resolve(answer).then((result) => {
+							if (
+								(result as UpdateInstallResult | undefined)?.ok === false &&
+								document.activeElement === from
+							)
+								onShow?.()
+						})
+						return answer
+					})
+				else if (model.kind === 'available') update.onDownload?.()
+				else onShow?.()
+			}}
+		>
+			<span className="rail-update-badge" data-update="true" aria-hidden="true">
+				{model.kind === 'downloading' || pressed ? (
+					<LoaderCircle className="animate-spin motion-reduce:animate-none" />
+				) : model.kind === 'waiting' ? (
+					<Clock />
+				) : model.kind === 'available' || model.kind === 'ready' ? (
+					<CircleArrowUp />
+				) : (
+					<TriangleAlert />
+				)}
+			</span>
+		</RailButton>
+	)
+}
+
+/**
+ * The gear opens Settings, whatever is behind: the app's own update has its notice, and a program's
+ * newer version is read on its row in Settings.
  */
 function SettingsRailButton({
 	side = 'right',
 	active,
 	shortcuts,
 	onSettings,
-	update,
-	engines,
-	onOpenUpdates,
 }: {
 	side?: 'right' | 'top'
 	active: boolean
 	shortcuts?: CommandShortcuts
 	onSettings: () => void
-	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
-	engines?: EngineUpdatesState
-	onOpenUpdates?: () => void
 }) {
-	const state: UpdateState = update?.state ?? { status: 'disabled' }
-	const appBadge = updateBadge(state)
-	const programBadge = onOpenUpdates ? engineBadge(engines) : ({ visible: false } as const)
-	const badge = appBadge.visible ? appBadge : programBadge
-	const previous = useRef<UpdateState>(state)
-	const previousEngines = useRef<EngineUpdatesState | undefined>(engines)
-	const [announcement, setAnnouncement] = useState('')
-	useEffect(() => {
-		setAnnouncement(
-			updateAnnouncement(previous.current, state) ||
-				engineAnnouncement(previousEngines.current, engines),
-		)
-		previous.current = state
-		previousEngines.current = engines
-	}, [state, engines])
-	const hasUpdate = badge.visible && onOpenUpdates !== undefined
 	return (
-		<>
-			<output className="sr-only" aria-live="polite">
-				{announcement}
-			</output>
-			<RailButton
-				control="settings"
-				label={badge.visible ? `Settings. ${badge.label}` : 'Settings'}
-				tooltip={
-					badge.visible
-						? `${settingsTooltip(shortcuts)} · ${badge.tooltip}`
-						: settingsTooltip(shortcuts)
-				}
-				side={side}
-				active={active}
-				onClick={hasUpdate ? onOpenUpdates : onSettings}
-			>
-				<span
-					className="rail-update-badge"
-					data-update={badge.visible || undefined}
-					aria-hidden="true"
-				>
-					<SettingsIcon />
-				</span>
-			</RailButton>
-		</>
+		<RailButton
+			control="settings"
+			label="Settings"
+			tooltip={settingsTooltip(shortcuts)}
+			side={side}
+			active={active}
+			onClick={onSettings}
+		>
+			<SettingsIcon />
+		</RailButton>
 	)
 }
 
@@ -374,6 +396,7 @@ function RailButton({
 		| 'customize'
 		| 'scheduled'
 		| 'projects'
+		| 'update'
 	label: string
 	tooltip?: ReactNode
 	side?: 'right' | 'top'

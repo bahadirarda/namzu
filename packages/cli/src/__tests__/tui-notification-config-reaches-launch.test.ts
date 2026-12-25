@@ -19,12 +19,15 @@ const { runCli } = await import('../cli.js')
 
 describe('terminal notification config reaches the TUI', () => {
 	const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+	const originalInputTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
 
 	afterEach(() => {
 		launchTui.mockClear()
 		vi.restoreAllMocks()
 		if (originalIsTTY) Object.defineProperty(process.stdout, 'isTTY', originalIsTTY)
 		else Reflect.deleteProperty(process.stdout, 'isTTY')
+		if (originalInputTTY) Object.defineProperty(process.stdin, 'isTTY', originalInputTTY)
+		else Reflect.deleteProperty(process.stdin, 'isTTY')
 	})
 
 	it('passes notification settings and the memory opt-out through the default CLI action', async () => {
@@ -37,6 +40,8 @@ describe('terminal notification config reaches the TUI', () => {
 			}),
 		)
 		vi.spyOn(process, 'cwd').mockReturnValue(cwd)
+		// A person at a terminal types as well as reads; a launch with piped input takes another path.
+		Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
 		Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
 		await expect(runCli({ argv: ['node', 'namzu'] })).resolves.toBe(0)

@@ -73,7 +73,8 @@ describe('saved draft settings admission', () => {
 			error: undefined,
 		})
 	})
-	it('refuses a cancelled refresh without letting its settlement retire the returning owner read', async () => {
+	// .changeset/overtaken-reads-are-silent.md: a reload nobody wants ends quietly, an overtaken one follows.
+	it('ends a cancelled refresh without a word, leaving the returning owner read alone', async () => {
 		const previous = deferred<DraftSettings>()
 		const current = deferred<DraftSettings>()
 		const oldStarted = deferred<void>()
@@ -95,20 +96,19 @@ describe('saved draft settings admission', () => {
 			() => {},
 		)
 		const older = store.reload('session')
-		const refused = expect(older).rejects.toThrow('message settings changed while loading')
 		await oldStarted.promise
 		store.cancelRead('session')
 		const newer = store.reload('session')
 		await newStarted.promise
 		previous.resolve(choice)
-		await refused
+		await expect(older).resolves.toBeUndefined()
 		expect(store.snapshot('session').loading).toBe(true)
 		expect(store.reload('session')).toBe(newer)
 		current.resolve(otherChoice)
 		await newer
 		expect(store.get('session')).toEqual(otherChoice)
 	})
-	it('refuses a refresh superseded by queued saves and waits for those writes before the next refresh', async () => {
+	it('lets a refresh superseded by queued saves follow the one that waits for those writes', async () => {
 		const previous = deferred<DraftSettings>()
 		const current = deferred<DraftSettings>()
 		const oldStarted = deferred<void>()
@@ -139,21 +139,25 @@ describe('saved draft settings admission', () => {
 			() => {},
 		)
 		const older = store.reload('session')
-		const refused = expect(older).rejects.toThrow('message settings changed while loading')
+		const olderEnded = vi.fn()
+		void older.then(olderEnded, olderEnded)
 		await oldStarted.promise
 		const first = store.save('session', choice)
 		await writeStarted.promise
 		const second = store.save('session', otherChoice)
 		const reloading = store.reload('session')
 		previous.resolve(choice)
-		await refused
+		await new Promise((done) => setImmediate(done))
 		expect(read).toHaveBeenCalledOnce()
 		expect(store.get('session')).toEqual(otherChoice)
 		firstWrite.resolve()
 		await Promise.all([first, second])
 		await newStarted.promise
+		await new Promise((done) => setImmediate(done))
+		// The overtaken caller waits for the read that took over.
+		expect(olderEnded).not.toHaveBeenCalled()
 		current.resolve(otherChoice)
-		await reloading
+		await Promise.all([older, reloading])
 		expect(write.mock.calls.map(([, value]) => value)).toEqual([choice, otherChoice])
 		expect(store.get('session')).toEqual(otherChoice)
 		expect(store.snapshot('session').loading).toBe(false)

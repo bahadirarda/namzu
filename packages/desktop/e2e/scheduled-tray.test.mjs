@@ -125,7 +125,7 @@ test("a task created in Scheduled runs with only the tray open", { timeout: 1800
 			() => existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")).lastRun?.status : undefined,
 			t.signal,
 		);
-		assert.equal(status, "completed");
+		assert.equal(status, "completed", readFileSync(stateFile, "utf8"));
 		assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);
 
 		const reopened = app.waitForEvent("window");

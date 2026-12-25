@@ -296,14 +296,11 @@ test("Plugins: add a marketplace, see its offers, install, update, turn off, rem
 		await shoot(w, "9-plugin-detail");
 		await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 
-		// Turn off: a confirm, then the saved record says off.
+		// Turn off: nothing is asked first, the choice is saved as pressed and the saved record says off.
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
 		await w.page.getByRole("menuitem", { name: "Turn off" }).click();
-		const off = w.page.getByRole("alertdialog", { name: 'Turn off "ledger"?' });
-		await expect(off).toContainText("Its skills, commands and servers stop being offered in new conversations.");
-		await shoot(w, "10-turn-off-confirm");
-		await off.getByRole("button", { name: "Turn off", exact: true }).click();
 		await expect(w.page.getByText("Turned off ledger")).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("alertdialog")).toHaveCount(0);
 		await expect(page(w).locator(".plugins-item", { hasText: "ledger" }).getByText("Off", { exact: true })).toBeVisible({ timeout: T });
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Turn on" })).toBeVisible({ timeout: T });

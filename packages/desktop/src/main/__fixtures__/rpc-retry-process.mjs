@@ -8,7 +8,9 @@ const methods = [
 	'namzu/conversations/history', 'namzu/providers/status', 'namzu/providers/select',
 	'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop',
 	...(process.env.FIXTURE_RETRY_MODE === 'old' ? [] : ['namzu/sessions/retry-status', 'namzu/sessions/retry', 'namzu/sessions/abandon-paused']),
+	...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []),
 ]
+const liveScopes = new Map()
 const sessions = new Map()
 const pending = new Map()
 const send = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`)
@@ -37,6 +39,8 @@ lines.on('line', (line) => {
 		if (request.kind === 'prompt') { pause(request.id, request.sessionId); return }
 		const session = sessions.get(request.sessionId)
 		session.paused = false
+		const scope = liveScopes.get(request.sessionId)
+		if (scope) scope.available = false
 		update(request.sessionId, { kind: 'agent_message_chunk', turnId: target.turnId, messageId: 'answer', text: 'Continued original turn' })
 		update(request.sessionId, { kind: 'agent_message', turnId: target.turnId, messageId: 'answer', status: 'completed', stopReason: 'end_turn', content: 'Continued original turn' })
 		update(request.sessionId, { kind: 'turn_ended', turnId: target.turnId, stopReason: 'end_turn', reason: 'end_turn', result: 'Continued original turn' })
@@ -63,9 +67,19 @@ lines.on('line', (line) => {
 	} else if (method === 'namzu/sessions/retry') {
 		const session = sessions.get(params.sessionId)
 		if (!(status(session).retry ?? status(session).handoff) || params.turnId !== target.turnId || params.checkpointId !== target.checkpointId) { fail(id, notice); return }
+		// The retried reply takes messages, and never reads the ones it was given.
+		if (process.env.FIXTURE_LIVE_INPUT) liveScopes.set(params.sessionId, { scopeId: randomUUID(), available: true, inputs: new Map() })
 		const requestId = `review-${id}`
 		pending.set(requestId, { id, sessionId: params.sessionId, kind: 'retry' })
 		send({ id: requestId, method: 'session/request_permission', params: { sessionId: params.sessionId, toolCalls: [{ id: 'retry-call', name: 'guest-action', input: {}, isDestructive: false }] } })
+	} else if (method === 'namzu/conversations/input/status') {
+		const scope = liveScopes.get(params.sessionId)
+		reply(id, scope ? { available: scope.available, scopeId: scope.scopeId, inputs: [...scope.inputs.values()] } : { available: false, inputs: [] })
+	} else if (method === 'namzu/conversations/input') {
+		const scope = liveScopes.get(params.sessionId)
+		if (!scope?.available || scope.scopeId !== params.scopeId) { fail(id, 'Live input scope is closed.'); return }
+		scope.inputs.set(params.inputId, { id: params.inputId, prompt: params.prompt, status: 'pending' })
+		reply(id, { accepted: true, scopeId: scope.scopeId, inputId: params.inputId })
 	} else if (method === 'namzu/sessions/abandon-paused') {
 		const session = sessions.get(params.sessionId)
 		if (!session?.paused) { fail(id, 'This conversation has no paused turn to close.'); return }

@@ -1,4 +1,12 @@
-import { WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
+import {
+	COMPUTER_USE_REQUEST,
+	SCREEN_CONSENT_NOTE,
+	SCREEN_GOES_TO_PROVIDER,
+	WHOLE_SCREEN,
+	alwaysAllowNote,
+	appLabel,
+} from '../shared/computer-protocol.js'
+import { ChoiceNotSaved } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -12,6 +20,8 @@ export interface PillView {
 	app: string
 	/** The last step in a few words. */
 	step: string
+	/** No new step for a moment. An approval always takes precedence. */
+	waiting?: boolean
 	/** A question waiting for the person; the pill grows to show it. */
 	approval?: PillApproval
 }
@@ -23,14 +33,14 @@ export interface PillApproval {
 	/** What the action is, when the question is about one action. */
 	detail?: string
 	/** The buttons, in order; `once` is only offered for a question about an application. */
-	choices: ('allow' | 'once' | 'deny')[]
+	choices: ('allow' | 'once' | 'deny' | 'always')[]
 	/** Why a person should read this one: it closes, deletes, sends or submits. */
 	warning?: string
 }
 
 export type PillAction =
 	| { type: 'stop'; sessionId: string }
-	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' }
+	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' | 'always' }
 
 /** The window the pill lives in. The Electron one is in `working-pill-window.ts`; tests use a fake. */
 export interface PillSurface {
@@ -40,19 +50,25 @@ export interface PillSurface {
 }
 
 export interface PillHost {
+	/** A standalone bar keeps its own microphone and Stop visible throughout a task. */
+	inline?(view: PillView): boolean
 	/** Made on first use and kept; `act` is called for what the person presses. */
 	create(act: (action: PillAction) => void): PillSurface
 	/** Stops the conversation's turn, as its stop button does. */
 	stop(sessionId: string): Promise<void> | void
+	/** Keeps what waits behind the conversation's reply from starting. */
+	haltQueue?(sessionId: string): void
 	/** Answers a pending question as the card would. Throws when it is no longer pending. */
 	answer(sessionId: string, requestId: string, response: PermissionResponse): void
 	/** Whether an application is one of Namzu's own windows. */
 	own(app: string): boolean
 	/**
-	 * The computer-use run, as the pill sees it: `active` from the first computer step, `waiting`
-	 * when none has come for a moment (the model is thinking), `idle` when the pill goes away.
+	 * The display-wide glow follows eligible runs. It dims between steps and ends
+	 * when there is no eligible visible activity.
 	 */
 	run?(state: GlowRun): void
+	/** Whether this conversation uses the display-wide glow. */
+	showDisplayGlow?(sessionId: string): boolean
 	/** Told when the list of conversations using the computer changes, for the Stop entries in the menus. */
 	runs?(runs: ComputerRun[]): void
 	/** For tests: how the pause between steps is timed. */
@@ -66,6 +82,10 @@ export const RUN_GRACE_MS = 1_500
 interface Active {
 	/** The newest computer step, until another kind of work or the end of the turn. */
 	computing: boolean
+	/** Scope is fixed for the conversation, including while the host retires it. */
+	displayGlow: boolean
+	/** The parent call of a delegated screen task. */
+	taskId?: string
 	app?: string
 	step: string
 	/** The newest first. */
@@ -73,6 +93,11 @@ interface Active {
 }
 
 const YOUR_COMPUTER = 'your computer'
+const COMPUTER_TASK = 'computer_task'
+const STOP_FAILED = 'Couldn’t stop this reply'
+const WORKING = 'Working on screen'
+const PAUSED = 'Paused for you'
+const STARTING = 'Starting the computer helper'
 const STEP_MAX = 44
 
 /** A call's own label shortened to a few words: the first line, cut at a word. */
@@ -82,6 +107,52 @@ export function stepWords(label: string): string {
 	const cut = line.slice(0, STEP_MAX)
 	const space = cut.lastIndexOf(' ')
 	return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+/**
+ * The call and frame labels can contain typed text or control names. Trail rows use past
+ * tense. Only show a known action, even if a newer host sends a label we do not recognise.
+ */
+function screenStep(label: string): string {
+	if (
+		/^(?:Double-click|Triple-click|Click) (?:again|(?:left|right|middle) at \(\d{1,5}, \d{1,5}\))$/.test(
+			label,
+		)
+	)
+		return stepWords(label)
+	if (/^(?:Type|typed|Set|set)\b/.test(label)) return 'Typing'
+	if (/^(?:Click|clicked|right-clicked|double-|triple-|Double-|Triple-)/.test(label)) return 'Click'
+	if (/^Zoom\b/i.test(label)) return 'Inspecting detail'
+	if (/^(?:Capture|looked)\b/i.test(label)) return 'Reading the screen'
+	if (/^List windows\b/i.test(label)) return 'Finding a window'
+	if (/^Read (?:cursor|the pointer) position\b/i.test(label)) return 'Checking the pointer'
+	if (/^(?:Read the controls|Open region)\b/i.test(label)) return 'Checking controls'
+	if (/^(?:Scroll|scrolled)\b/.test(label)) return 'Scrolling'
+	if (/^(?:Drag|dragged)\b/.test(label)) return 'Dragging'
+	if (/^(?:Move pointer|moved the pointer)\b/.test(label)) return 'Moving the pointer'
+	if (/^(?:Press|pressed)\b/.test(label)) return 'Pressing a key or control'
+	if (
+		/^(?:Focus|Toggle|Select|Expand|Collapse|moved focus|switched|selected|opened|closed)\b/.test(
+			label,
+		)
+	)
+		return 'Using a control'
+	if (/^Wait\b/.test(label)) return 'Waiting for the screen'
+	if (/^\d+ desktop actions?:/.test(label)) return 'Running screen steps'
+	return WORKING
+}
+
+/** A post-action verification must not briefly replace the action it verifies. */
+function observedStep(entry: Active, label: string): void {
+	const next = screenStep(label)
+	const incidental = ['Finding a window', 'Checking controls', 'Checking the pointer'].includes(
+		next,
+	)
+	const action =
+		/^(?:Typing|(?:Double-|Triple-)?[Cc]lick|Scrolling|Dragging|Moving the pointer|Pressing a key or control|Using a control|Running screen steps)\b/.test(
+			entry.step,
+		)
+	if (!incidental || !action) entry.step = next
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -100,13 +171,41 @@ function actionWords(call: PermissionView['calls'][number]): string {
 	}
 	const input = record(call.input) ? call.input : {}
 	const type = typeof input.type === 'string' ? input.type : ''
-	if (type === 'batch') return 'Several steps on the screen'
+	if (type === 'batch') return 'Run several computer steps'
 	if (type === 'type_text') return 'Type text'
 	if (type === 'key') return typeof input.keys === 'string' ? `Press ${input.keys}` : 'Press keys'
 	if (type === 'mouse_click') return 'Click'
+	if (type === 'mouse_move') return 'Move the pointer'
+	if (type === 'mouse_drag') return 'Drag'
+	if (type === 'scroll') return 'Scroll'
 	if (type === 'ui_act' || type === 'ui_do') return 'Use a control'
-	if (type === 'screenshot' || type === 'zoom' || type === 'list_windows' || type === 'ui_snapshot')
-		return 'Look at the screen'
+	if (type === 'focus_window_by_title') {
+		const app = call.computer?.app
+		if (
+			app &&
+			typeof input.title === 'string' &&
+			input.title.length <= 64 &&
+			!/[\p{Cc}\p{Cf}]/u.test(input.title)
+		)
+			return `Bring ${JSON.stringify(input.title)} in ${appLabel(app)} to the front`
+		return 'Bring a named window to the front'
+	}
+	if (type === 'launch_app') {
+		const app = typeof input.app === 'string' ? input.app : call.computer?.app
+		return app ? `Open ${appLabel(app)}` : 'Open an application'
+	}
+	if (type === 'focus_window') return 'Bring a window to the front'
+	if (type === 'screenshot')
+		return input.window_id != null
+			? 'Capture a window'
+			: input.display_reason || input.display
+				? 'Capture the whole screen'
+				: 'Take a screenshot'
+	if (type === 'zoom') return 'Zoom in on a screenshot'
+	if (type === 'list_windows') return 'List open windows'
+	if (type === 'ui_snapshot') return 'Read a window’s controls'
+	if (type === 'cursor_position') return 'Read the pointer position'
+	if (type === 'wait' || type === 'wait_for') return 'Wait for the screen'
 	return 'Act on the screen'
 }
 
@@ -120,9 +219,13 @@ export class WorkingPill {
 	private surface: PillSurface | undefined
 	private readonly active = new Map<string, Active>()
 	private readonly pending = new Map<string, PermissionView>()
+	/** Conversations whose reply that used the computer has left the list, until another one starts. What
+	 * waits behind such a reply may still be about to start. */
+	private readonly left = new Set<string>()
 	private counter = 0
 	private shown: string | undefined
 	private runState: GlowRun = 'idle'
+	private glowState: GlowRun = 'idle'
 	private grace: unknown
 	/** A computer step was just seen: the run is active again. */
 	private touched = false
@@ -130,9 +233,9 @@ export class WorkingPill {
 
 	constructor(private readonly host: PillHost) {}
 
-	private setRun(next: GlowRun): void {
-		if (next === this.runState) return
-		this.runState = next
+	private setGlow(next: GlowRun): void {
+		if (next === this.glowState) return
+		this.glowState = next
 		this.host.run?.(next)
 	}
 
@@ -140,7 +243,11 @@ export class WorkingPill {
 		if (this.grace !== undefined) (this.host.clearTimer ?? clearTimeout)(this.grace as never)
 		this.grace = (this.host.setTimer ?? setTimeout)(() => {
 			this.grace = undefined
-			if (this.runState === 'active' && this.shown !== undefined) this.setRun('waiting')
+			// An inline bar has no separate pill window, but still needs the quiet transition.
+			if (this.runState === 'active') {
+				this.runState = 'waiting'
+				this.render()
+			}
 		}, RUN_GRACE_MS)
 		const timer = this.grace as { unref?: () => void }
 		timer.unref?.()
@@ -155,25 +262,63 @@ export class WorkingPill {
 	/** Feed every event the operator emits. */
 	observe(event: DesktopEvent): void {
 		switch (event.kind) {
+			case 'prompt':
+				this.left.delete(event.sessionId)
+				// The composer made this an explicit screen request. Stop works while the
+				// model prepares its first call, without exposing any of the person's text.
+				if (event.wake || !event.prompt.startsWith(COMPUTER_USE_REQUEST)) return
+				this.touch(event.sessionId).step = 'Preparing screen task'
+				break
+			case 'prompt-unsent':
+			case 'conversation-removed':
+				this.end(event.sessionId)
+				break
+			case 'activity': {
+				const current = this.active.get(event.sessionId)
+				if (!current?.computing) return
+				if (event.phase === 'computer-paused') this.touch(event.sessionId).step = PAUSED
+				else if (event.phase === 'computer-start') this.touch(event.sessionId).step = STARTING
+				else if (current.step === PAUSED || current.step === STARTING)
+					this.touch(event.sessionId).step = WORKING
+				else return
+				break
+			}
 			case 'update': {
 				const update = event.update
 				if (update.kind === 'tool_call') {
-					if (update.title === COMPUTER_TOOL) {
-						this.touched = true
-						const entry = this.entry(event.sessionId)
-						entry.computing = true
-						entry.order = ++this.counter
-						// A row that has not been worded yet carries only the tool's name; keep the last step then.
+					if (update.title === COMPUTER_TASK) {
+						// A parent may finish early when the person sends a message while the child runs.
+						if (update.status === 'pending') {
+							const entry = this.touch(event.sessionId)
+							// Its label is the goal or description. Only use known phases of the handoff.
+							if (entry.taskId !== update.toolCallId) entry.step = 'Preparing screen task'
+							entry.taskId = update.toolCallId
+							if (update.childStatus === 'running') entry.step = WORKING
+						} else {
+							const entry = this.active.get(event.sessionId)
+							if (entry?.taskId !== update.toolCallId) break
+							if (update.status === 'completed' && update.childStatus === 'running') break
+							entry.computing = false
+							entry.taskId = undefined
+						}
+					} else if (update.title === COMPUTER_TOOL) {
+						// A result is not another action. Late results must not restart a finished run.
+						if (update.status !== 'pending') return
+						const entry = this.touch(event.sessionId)
+						// Progress carries only the tool name and a result can contain arbitrary output.
 						if (
 							update.view.kind === 'generic' &&
 							update.view.label &&
 							update.view.label !== update.title
 						)
-							entry.step = stepWords(update.view.label)
+							observedStep(entry, update.view.label)
 					} else if (update.status === 'pending') {
 						// The agent went on to something else, in Namzu itself or in files and commands.
 						const entry = this.active.get(event.sessionId)
 						if (entry) entry.computing = false
+						// These use the computer without the pill: a stop of all computer use ends their reply too.
+						else if (update.title === SCREEN_MOMENT_TOOL || update.title === BROWSER_WINDOW_TOOL)
+							this.entry(event.sessionId)
 					}
 				} else if (update.kind === 'turn_ended') this.end(event.sessionId)
 				break
@@ -184,6 +329,17 @@ export class WorkingPill {
 			case 'computer-frame': {
 				const entry = this.entry(event.sessionId)
 				if (event.frame.app) entry.app = event.frame.app
+				if (entry.computing && entry.taskId)
+					observedStep(this.touch(event.sessionId), event.frame.action)
+				break
+			}
+			case 'computer-step': {
+				// The child runs in its own session, but the trail belongs to the parent.
+				// A late observation cannot start a run or bring a finished task back.
+				if (!this.active.get(event.sessionId)?.computing) break
+				const entry = this.touch(event.sessionId)
+				if (event.step.app) entry.app = event.step.app
+				observedStep(entry, event.step.action)
 				break
 			}
 			case 'permission': {
@@ -194,9 +350,10 @@ export class WorkingPill {
 					const entry = this.entry(event.request.sessionId)
 					entry.computing = true
 					entry.order = ++this.counter
-				} else {
+				} else if (!event.request.asker?.detached) {
 					// A command or a file change is asked about in the main window: the agent has gone on to
-					// other work, so there is no application being used while it waits.
+					// other work, so there is no application being used while it waits. A thread's own
+					// question, under this conversation's id, says nothing about what the conversation does.
 					const entry = this.active.get(event.request.sessionId)
 					if (entry) entry.computing = false
 				}
@@ -230,14 +387,27 @@ export class WorkingPill {
 	private entry(sessionId: string): Active {
 		let entry = this.active.get(sessionId)
 		if (!entry) {
-			entry = { computing: false, step: 'Working', order: 0 }
+			entry = {
+				computing: false,
+				displayGlow: this.host.showDisplayGlow?.(sessionId) !== false,
+				step: 'Working',
+				order: 0,
+			}
 			this.active.set(sessionId, entry)
 		}
 		return entry
 	}
 
+	private touch(sessionId: string): Active {
+		this.touched = true
+		const entry = this.entry(sessionId)
+		entry.computing = true
+		entry.order = ++this.counter
+		return entry
+	}
+
 	private end(sessionId: string): void {
-		this.active.delete(sessionId)
+		if (this.active.delete(sessionId)) this.left.add(sessionId)
 		for (const [id, request] of this.pending)
 			if (request.sessionId === sessionId) this.pending.delete(id)
 	}
@@ -250,33 +420,74 @@ export class WorkingPill {
 		return named && named !== WHOLE_SCREEN ? appLabel(named) : YOUR_COMPUTER
 	}
 
+	/** The card, with what "Always allow" gives said on it, as a conversation's card says it. */
 	private approvalOf(request: PermissionView): PillApproval {
+		const card = this.cardOf(request)
+		const lasting = request.alwaysAllow
+		if (!lasting) return card
+		const note = alwaysAllowNote(lasting.apps, lasting.browser)
+		return { ...card, detail: [card.detail, note].filter(Boolean).join(' ') }
+	}
+
+	private cardOf(request: PermissionView): PillApproval {
+		const lasting = request.alwaysAllow ? (['always'] as const) : []
 		if (request.appRequest) {
-			const apps = request.appRequest.apps.map((app) => (app === WHOLE_SCREEN ? 'the screen' : app))
+			const apps = request.appRequest.apps.map((app) =>
+				app === WHOLE_SCREEN ? 'the whole screen' : app,
+			)
 			// A browser is asked once, in its own words; a yes there covers the conversation, so there is no "once".
 			if (request.appRequest.browser)
 				return {
 					requestId: request.id,
 					title: `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`,
-					choices: ['allow', 'deny'],
+					choices: ['allow', ...lasting, 'deny'],
+				}
+			// Looking is allowed for the conversation, so a card that covers it has no "once".
+			if (request.appRequest.look)
+				return {
+					requestId: request.id,
+					title: `Allow Namzu to see and use ${apps.join(' and ')} in this conversation?`,
+					detail: SCREEN_GOES_TO_PROVIDER,
+					choices: ['allow', ...lasting, 'deny'],
 				}
 			return {
 				requestId: request.id,
 				title: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
-				choices: ['allow', 'once', 'deny'],
+				choices: ['allow', 'once', ...lasting, 'deny'],
 			}
 		}
 		const first = request.calls[0]
 		const warning = request.calls.map((call) => call.computer?.consequence).find(Boolean)
-		const screen = request.calls.some(
-			(call) => call.alwaysAsk === true && call.name === COMPUTER_TOOL,
+		const mayCaptureDisplay = request.calls.some(
+			(call) =>
+				call.name === COMPUTER_TOOL &&
+				record(call.input) &&
+				call.input.type === 'screenshot' &&
+				call.input.window_id == null &&
+				!call.input.display_reason &&
+				!call.input.display,
 		)
+		const detail = [
+			request.calls.length > 1
+				? [...new Set(request.calls.map(actionWords))].map((action) => `${action}.`).join(' ')
+				: '',
+			mayCaptureDisplay ? 'The screenshot can include the whole screen.' : '',
+			request.sharesScreen ? SCREEN_CONSENT_NOTE : '',
+		]
+			.filter(Boolean)
+			.join(' ')
+		const action = first && actionWords(first)
 		return {
 			requestId: request.id,
-			title: screen ? 'Let Namzu look at your screen?' : 'Allow this step?',
-			...(first ? { detail: actionWords(first) } : {}),
+			title:
+				request.calls.length > 1
+					? 'Allow Namzu to run these computer steps?'
+					: action
+						? `Allow Namzu to ${action[0]?.toLowerCase()}${action.slice(1)}?`
+						: 'Allow this step?',
+			...(detail ? { detail } : {}),
 			...(warning ? { warning: `This ${warning}.` } : {}),
-			choices: ['allow', 'deny'],
+			choices: ['allow', ...lasting, 'deny'],
 		}
 	}
 
@@ -289,7 +500,10 @@ export class WorkingPill {
 			return {
 				sessionId: waiting.sessionId,
 				app,
-				step: this.active.get(waiting.sessionId)?.step ?? 'Waiting for you',
+				step:
+					this.active.get(waiting.sessionId)?.step === STOP_FAILED
+						? STOP_FAILED
+						: 'Waiting for you',
 				approval: this.approvalOf(waiting),
 			}
 		}
@@ -300,7 +514,34 @@ export class WorkingPill {
 		const app = this.appFor(newest[0])
 		// Working in Namzu itself is not "using another application".
 		if (app !== YOUR_COMPUTER && this.host.own(app)) return undefined
-		return { sessionId: newest[0], app, step: newest[1].step }
+		const step = newest[1].step
+		const waitingOnModel =
+			this.runState === 'waiting' &&
+			!this.touched &&
+			step !== STOP_FAILED &&
+			step !== PAUSED &&
+			step !== STARTING
+		return { sessionId: newest[0], app, step, ...(waitingOnModel ? { waiting: true } : {}) }
+	}
+
+	/** A separate control window may need the same question when the pill is hidden. */
+	approvalFor(sessionId: string): PillApproval | undefined {
+		const item = [...this.pending.values()]
+			.reverse()
+			.find((request) => request.sessionId === sessionId)
+		return item && this.approvalOf(item)
+	}
+
+	answerFor(
+		sessionId: string,
+		requestId: string,
+		choice: 'allow' | 'deny' | 'once' | 'always',
+	): void {
+		const pending = this.approvalFor(sessionId)
+		if (!pending || pending.requestId !== requestId || !pending.choices.includes(choice)) return
+		const unsaved = this.act({ type: 'answer', requestId, choice })
+		// Told to whoever pressed it, whose buttons come back.
+		if (unsaved) throw unsaved
 	}
 
 	/** The conversations using the computer now, the newest first. */
@@ -315,6 +556,28 @@ export class WorkingPill {
 	/** Stops one conversation's computer use, the way the pill's Stop does. */
 	stopRun(sessionId: string): void {
 		if (this.runs().some((run) => run.sessionId === sessionId)) this.stop(sessionId)
+	}
+
+	/** The stop key: every run of the list is stopped, and what waits behind its reply does not start. */
+	stopRuns(): void {
+		for (const { sessionId } of this.runs()) {
+			this.host.haltQueue?.(sessionId)
+			void this.stop(sessionId)
+		}
+	}
+
+	/**
+	 * Stops every unfinished reply that has used the computer, also one the run list leaves out, and lets
+	 * nothing waiting start in its place. Resolves once the engines have answered.
+	 */
+	stopAll(): Promise<unknown> {
+		for (const sessionId of this.left) this.host.haltQueue?.(sessionId)
+		return Promise.all(
+			[...this.active.keys()].map((sessionId) => {
+				this.host.haltQueue?.(sessionId)
+				return this.stop(sessionId)
+			}),
+		)
 	}
 
 	private tellRuns(): void {
@@ -332,7 +595,8 @@ export class WorkingPill {
 		if (!view) {
 			this.touched = false
 			this.clearGrace()
-			this.setRun('idle')
+			this.runState = 'idle'
+			this.setGlow('idle')
 			if (this.shown !== undefined) {
 				this.shown = undefined
 				this.surface?.destroy()
@@ -342,8 +606,15 @@ export class WorkingPill {
 		}
 		if (this.touched || this.runState === 'idle') {
 			this.touched = false
-			this.setRun('active')
+			this.runState = 'active'
 			this.armGrace()
+		}
+		this.setGlow(this.active.get(view.sessionId)?.displayGlow ? this.runState : 'idle')
+		if (this.host.inline?.(view)) {
+			this.shown = undefined
+			this.surface?.destroy()
+			this.surface = undefined
+			return
 		}
 		this.surface ??= this.host.create((action) => this.act(action))
 		const key = JSON.stringify(view)
@@ -352,7 +623,8 @@ export class WorkingPill {
 		this.surface.show(view)
 	}
 
-	private act(action: PillAction): void {
+	/** Answers what was pressed. Returns the failure that left the question waiting, if one did. */
+	private act(action: PillAction): ChoiceNotSaved | undefined {
 		if (action.type === 'stop') {
 			const view = this.view()
 			// Only the conversation the pill shows can be stopped from it.
@@ -364,12 +636,16 @@ export class WorkingPill {
 		const response: PermissionResponse =
 			action.choice === 'deny'
 				? { outcome: 'reject' }
-				: action.choice === 'allow' && request.appRequest
-					? { outcome: 'approve_all' }
-					: { outcome: 'approve' }
+				: action.choice === 'always'
+					? { outcome: request.appRequest ? 'approve_all' : 'approve', always: true }
+					: action.choice === 'allow' && request.appRequest
+						? { outcome: 'approve_all' }
+						: { outcome: 'approve' }
 		try {
 			this.host.answer(request.sessionId, request.id, response)
-		} catch {
+		} catch (error) {
+			// Its choice could not be kept: it is still asked, so the card stays to be answered.
+			if (error instanceof ChoiceNotSaved) return error
 			/* Already answered in the window. */
 		}
 		this.pending.delete(request.id)
@@ -377,18 +653,19 @@ export class WorkingPill {
 	}
 
 	/** Stops the conversation's turn; when the engine cannot, the pill says so instead of looking stopped. */
-	private stop(sessionId: string): void {
+	private stop(sessionId: string): Promise<void> {
 		const failed = () => {
 			const entry = this.active.get(sessionId)
 			if (!entry) return
 			// The engine's own sentence is technical; the pill says it plainly.
-			entry.step = stepWords('Couldn’t stop this reply')
+			entry.step = STOP_FAILED
 			this.render()
 		}
 		try {
-			void Promise.resolve(this.host.stop(sessionId)).catch(failed)
+			return Promise.resolve(this.host.stop(sessionId)).catch(failed)
 		} catch {
 			failed()
+			return Promise.resolve()
 		}
 	}
 
@@ -401,11 +678,13 @@ export class WorkingPill {
 		this.active.clear()
 		this.tellRuns()
 		this.clearGrace()
-		this.setRun('idle')
+		this.runState = 'idle'
+		this.setGlow('idle')
 		this.surface?.destroy()
 		this.surface = undefined
 		this.shown = undefined
 		this.active.clear()
 		this.pending.clear()
+		this.left.clear()
 	}
 }

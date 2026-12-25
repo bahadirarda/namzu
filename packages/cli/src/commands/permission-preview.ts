@@ -1,8 +1,10 @@
 import { readFile, stat } from 'node:fs/promises'
 import {
+	ACCEPT_EDITS_TOOLS,
 	type AcpFileChangePreview,
 	type AcpSedEditPreview,
 	type MustAskCall,
+	builtinCommandArguments,
 	dryRunEdit,
 	mustAskPerson,
 	parseSedEdit,
@@ -10,6 +12,7 @@ import {
 	resolveWithinAnyReal,
 } from '@namzu/sdk'
 import { sandboxRetryNote } from '../permissions/sandbox-retry-note.js'
+import { type SessionAllow, allowsFor } from '../permissions/session-allow.js'
 
 /** Bigger than this and the card says nothing about the change, rather than shipping a megabyte per approval. */
 export const PREVIEW_MAX_BYTES = 1024 * 1024
@@ -21,11 +24,37 @@ interface CallLike extends MustAskCall {
 	readonly isDestructive: boolean
 }
 
+/** What a card may offer to stop asking about for the rest of a conversation. */
+export type CardAllow = SessionAllow | { readonly kind: 'edits'; readonly tool: string }
+
+/**
+ * What would cover later calls like this one, or nothing when it is one a person is asked about
+ * every time. A file edit is covered by the mode that edits without asking (`edits`); everything
+ * else by the same narrow allows the terminal remembers.
+ */
+function cardAllows(call: CallLike): readonly CardAllow[] | undefined {
+	if (mustAskPerson(call)) return undefined
+	if (ACCEPT_EDITS_TOOLS.has(call.name))
+		// `write` marks every call destructive, and the mode covers it all the same.
+		return call.name === 'write' || !call.isDestructive
+			? [{ kind: 'edits', tool: call.name }]
+			: undefined
+	return allowsFor(call, builtinCommandArguments())
+}
+
 /** The sandbox failure a call is being re-offered outside the sandbox after, when it is one. */
 function retryKind(call: CallLike): 'network-cut' | 'denial' | undefined {
 	const kind = (call.escalation as { afterSandboxFailure?: unknown } | undefined)
 		?.afterSandboxFailure
 	return kind === 'network-cut' || kind === 'denial' ? kind : undefined
+}
+
+/** The paths the kernel marked as outside the turn's folders; none on a sandboxed turn. */
+function outsidePathsOf(call: CallLike): string[] {
+	const paths = (call.escalation as { outsidePaths?: unknown } | undefined)?.outsidePaths
+	return Array.isArray(paths)
+		? paths.filter((path): path is string => typeof path === 'string').slice(0, 32)
+		: []
 }
 
 /**
@@ -142,14 +171,21 @@ export async function withPreviews(
 	calls: readonly CallLike[],
 	roots: readonly string[],
 	options: {
+		/** The request is the first look at the screen in this conversation. */
 		readonly askEveryCall?: boolean
 		/** Why the whole request is asked when a call carries no cause of its own (auto mode's check could not run). */
 		readonly reason?: string
 		/** What a host can add about a call it knows more of (the application a computer action works on). */
-		readonly computer?: (
-			call: CallLike,
-		) => Promise<
-			{ app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] } | undefined
+		readonly computer?: (call: CallLike) => Promise<
+			| {
+					app?: string
+					apps?: string[]
+					consequence?: string
+					browserAsk?: string[]
+					named?: true
+					wide?: true
+			  }
+			| undefined
 		>
 		/**
 		 * What a call that changes one of the person's settings says, in the words Settings uses:
@@ -187,7 +223,9 @@ export async function withPreviews(
 			return {
 				...(workflow ? { workflow } : {}),
 				...(settingChange ? { settingChange } : {}),
-				...(computer && (computer.app || computer.consequence) ? { computer } : {}),
+				...(computer && (computer.app || computer.consequence || computer.wide)
+					? { computer }
+					: {}),
 				id: call.id,
 				name: call.name,
 				input: call.input,
@@ -197,7 +235,16 @@ export async function withPreviews(
 				...(options.askEveryCall === true || mustAskPerson(call)
 					? { alwaysAsk: true as const }
 					: {}),
+				// The only reason this one is asked is that nothing was seen yet: a client may answer it
+				// with the question about the application, which covers both.
+				...(options.askEveryCall === true && !mustAskPerson(call)
+					? { firstLook: true as const }
+					: {}),
+				...(options.askEveryCall !== true && cardAllows(call) ? { allows: cardAllows(call) } : {}),
 				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
+				// The one thing of the escalation a client is told: which folders the call reaches into,
+				// so it can offer the project one of them.
+				...(outsidePathsOf(call).length > 0 ? { outsidePaths: outsidePathsOf(call) } : {}),
 				...(retryKind(call) !== undefined
 					? { askReason: sandboxRetryNote(retryKind(call) as 'network-cut' | 'denial') }
 					: typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''

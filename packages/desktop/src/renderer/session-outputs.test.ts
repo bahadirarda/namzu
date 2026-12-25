@@ -15,6 +15,7 @@ const file = (name: string, kind: OutputFile['kind']): OutputFile => ({
 	folder: 'cafe',
 	kind,
 	turn: 1,
+	since: 1,
 	version: 1,
 	created: true,
 	cardKind: outputCardKind(name),
@@ -107,7 +108,7 @@ it('switches a Markdown file between rendered and source in its header', () => {
 	expect(panelSource).toContain('Source')
 })
 
-it('draws the reserve rows before the deferred ones, as the reference does', () => {
+it('draws the reserve rows before the deferred ones', () => {
 	const out = renderToStaticMarkup(
 		createElement(ContextInline, {
 			usage: undefined,

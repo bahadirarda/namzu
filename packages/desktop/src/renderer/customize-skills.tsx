@@ -219,7 +219,7 @@ export function SkillDetail({
 				<>
 					<button type="button" className="customize-try" onClick={onTry}>
 						<ConversationIcon aria-hidden="true" />
-						Try in chat
+						Try in a conversation
 					</button>
 					{menu.length > 0 && <MoreMenu label={`Actions for ${skill.name}`} items={menu} />}
 					<Switch

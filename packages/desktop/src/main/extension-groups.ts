@@ -1,4 +1,4 @@
-import { CONTEXT_REQUEST } from '../shared/context-protocol.js'
+import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
 import { SCHEDULE_ACTION_METHODS, SCHEDULE_METHODS } from '../shared/schedule-protocol.js'
 import { TERMINAL_METHODS } from '../shared/terminal-protocol.js'
 import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
@@ -17,6 +17,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	workflows: ['namzu/workflows/list', 'namzu/workflows/stop', 'namzu/workflows/skip'],
 	palCommunication: PAL_COMMUNICATION_METHODS,
 	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
+	computerSession: ['namzu/computer/session'],
+	deniedApps: ['namzu/computer/denied-apps'],
 	promptSuggestion: ['namzu/prompt-suggestion/ask'],
 	conversationActions: [
 		'namzu/conversations/rename',
@@ -51,6 +53,13 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	providerSignOut: ['namzu/providers/signin/signout'],
 	projectFolders: ['namzu/project/folders'],
 	projectContext: ['namzu/project/context'],
+	/** Count, pause and stop a project's threads, so they are never cut short without a word. */
+	projectThreads: [
+		'namzu/project/threads/list',
+		'namzu/project/threads/pause',
+		'namzu/project/threads/stop-all',
+	],
+	projectThreadsOpen: ['namzu/project/threads/open'],
 	sessionFolder: ['namzu/project/session-folder'],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],
@@ -70,7 +79,10 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/mcp/save-user-server',
 		'namzu/mcp/remove-user-server',
 	],
+	mcpSwitch: ['namzu/mcp/set-enabled'],
 	skillsList: ['namzu/skills/list'],
+	commandList: ['namzu/commands/list'],
+	conversationCompaction: ['namzu/conversations/compact'],
 	skillsCatalog: ['namzu/skills/catalog', 'namzu/skills/files', 'namzu/skills/read_file'],
 	/** Read, edit and copy a custom skill. */
 	skillsChange: ['namzu/skills/change'],
@@ -112,6 +124,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	/** "Set it up for me": the prepared conversation, and the look at the engine that says it is done. */
 	decisionSetup: ['namzu/decision/setup', 'namzu/decision/setup_check'],
 	hooksView: ['namzu/hooks/list'],
+	/** Approving or turning off what a folder's own files add; a host without it only lists. */
+	hooksAnswer: ['namzu/hooks/answer'],
 	/** The Scheduled screen reads jobs, one job, its history and the service state; nothing it asks changes a file. */
 	scheduleView: Object.values(SCHEDULE_METHODS),
 	/** Pause, resume, run now and delete go through the engine's own lifecycle functions; the app starts no scheduler. */
@@ -122,6 +136,18 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleCreate: ['namzu/schedule/create'],
 	/** Review what a held or unconfirmed task will run, then confirm it; only the person's click in Desktop sends the second. */
 	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
+	/** What a waiting scheduled run asks, and the person's answer; the scheduler carries it out. */
+	scheduleAsk: ['namzu/schedule/ask', 'namzu/schedule/answer'],
+	/** Take back a rule that an approval of a waiting run added to its task. */
+	scheduleAllowed: ['namzu/schedule/allowed/remove'],
+	/** Change a task from its form: a review of what saving would confirm, the save, and discarding a proposal. */
+	scheduleEdit: [
+		'namzu/schedule/edit/review',
+		'namzu/schedule/edit/save',
+		'namzu/schedule/edit/drop',
+	],
+	/** The results a scheduled task posted to the conversation it was made in. Read only. */
+	scheduleResults: ['namzu/schedule/results'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',
@@ -130,9 +156,17 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/memory/delete',
 	],
 	contextPanel: [CONTEXT_REQUEST],
+	/** The size a model is summarised at, picked in the context panel. */
+	autoCompactSize: [SET_AUTO_COMPACT_REQUEST],
 	conversationSearch: ['namzu/conversations/search'],
+	savedFolders: ['namzu/folders/search', 'namzu/folders/markdown'],
+	folderDates: ['namzu/folders/dates'],
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
+	projectStage: ['namzu/project/index-changes', 'namzu/project/index-diff', 'namzu/project/change'],
+	projectPrReview: ['namzu/project/pr-review'],
+	projectBranches: ['namzu/project/branches', 'namzu/project/switch-branch'],
+	projectReview: ['namzu/project/review'],
 	retryLastTurn: ['namzu/sessions/retry-last-turn'],
 	turnRetry: ['namzu/sessions/retry-status', 'namzu/sessions/retry'],
 	abandonPaused: ['namzu/sessions/abandon-paused'],
@@ -145,7 +179,9 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	liveInput: ['namzu/conversations/input/status', 'namzu/conversations/input'],
 	livePermissionMode: ['namzu/session/set-permission-mode'],
 	questionAnswer: ['namzu/session/answer-question'],
+	backgroundCommands: ['namzu/jobs/background'],
 	browserRevoke: ['namzu/session/revoke-browser'],
+	conversationAllows: ['namzu/session/conversation-allows'],
 	pals: [
 		'namzu/pals/list',
 		'namzu/pals/get',

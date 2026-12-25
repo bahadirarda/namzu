@@ -1,5 +1,5 @@
 import { encode } from 'fast-png'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
 	ComputerUseAction,
 	ComputerUseHost,
@@ -108,6 +108,160 @@ async function run(
 ): Promise<ToolResult> {
 	return tool.execute(tool.inputSchema.parse(input), context(id))
 }
+
+describe('visual panel observations', () => {
+	function panel() {
+		const base = makeHost()
+		const window = win('1', 'Notepad', 0, true)
+		const sent: unknown[] = []
+		let grabs = 0
+		let trees = 0
+		const grab = async () => ({
+			data: png,
+			mimeType: 'image/png' as const,
+			width: 1600,
+			height: 1000,
+			window,
+			captureId: `capture-${++grabs}`,
+			capturedAtMs: 1024.5,
+			modifiers: ['option', 'shift'] as const,
+		})
+		const host: ComputerUseHost = {
+			...base,
+			capabilities: {
+				...base.capabilities,
+				windowCapture: true,
+				windowNamedKeys: ['tab', 'pageup', 'fn', 'cmd+q'],
+				windowKeyChords: ['ctrl+u', 'cmd+q', 'ctrl+enter', 'cmd+f'],
+				mouseClickButtons: ['left', 'right'],
+				mouseDragButtons: [],
+			},
+			captureWindow: grab,
+			async freshWindowFrame() {
+				throw Error('inspect must not reuse a sampled frame')
+			},
+			async executeWindow(id, action) {
+				sent.push({ id, action })
+			},
+			async uiSnapshot() {
+				trees++
+				return {
+					windowId: '1',
+					root: { role: 'TextField', ref: 'a', name: 'Private', states: ['focused', 'protected'] },
+				}
+			},
+		}
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			visualWindowObservations: true,
+			settleMs: 0,
+			screenshotAfterActions: false,
+		})
+		return { tool, sent, counts: () => ({ grabs, trees }) }
+	}
+	it('advertises only scoped input and bounded waits on a visual window host', () => {
+		expect(panel().tool.commandProfile).toEqual({
+			maxCoordinate: 32768,
+			maxWaitMs: 10000,
+			namedKeys: ['tab', 'pageup'],
+			commandChords: ['ctrl+u', 'cmd+f'],
+			mouseClickButtons: ['left', 'right'],
+			mouseDragButtons: [],
+			scroll: true,
+			controls: true,
+			inspect: true,
+		})
+		expect(
+			createComputerUseTool(makeHost(), {
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+			}).commandProfile,
+		).toBeUndefined()
+	})
+	it('binds waits to the current turn and subtracts time already spent in review', async () => {
+		vi.useFakeTimers()
+		try {
+			const { tool, counts } = panel()
+			const wait = { type: 'wait', ms: 25, until_ms: 25 }
+			expect((await run(tool, wait)).success).toBe(false)
+			expect(counts().grabs).toBe(0)
+			await run(tool, { type: 'screenshot', window_id: '1' })
+			expect((await run(tool, { ...wait, until_ms: 500 })).success).toBe(false)
+			await vi.advanceTimersByTimeAsync(30)
+			const result = await run(tool, wait)
+			expect(result.success, result.error).toBe(true)
+			expect(performance.now()).toBe(30)
+			const otherTurn = { ...context(), turnId: 'next' as never }
+			const stale = await tool.execute(tool.inputSchema.parse(wait), otherTurn)
+			expect(stale.success).toBe(false)
+			expect(counts().grabs).toBe(1)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+	it('stops foreground shortcuts when the observed modifiers are still down', async () => {
+		const { tool, sent } = panel()
+		await run(tool, { type: 'screenshot', window_id: '1' })
+		const result = await run(tool, {
+			type: 'key',
+			keys: 'ctrl+u',
+			screenshot_id: 's1',
+			delivery_mode: 'foreground',
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('modifier')
+		expect(sent).toEqual([])
+	})
+	it('inspects a new image without a tree, rebases pixels and rejects the preceding frame', async () => {
+		const { tool, sent, counts } = panel()
+		const view = { type: 'screenshot', window_id: '1' }
+		const initial = await run(tool, view)
+		const detail = await run(tool, { ...view, detail: 'high' })
+		const meta = (r: ToolResult) =>
+			(r.data as { screenshot: { width: number; height: number; id: string } }).screenshot
+		expect(meta(initial).width).toBeLessThan(meta(detail).width)
+		expect(meta(detail)).toMatchObject({
+			id: 's2',
+			preparedUtc: expect.stringMatching(/Z$/u),
+			repeatedSample: true,
+			capturedAtMs: 1024.5,
+			modifiers: ['option', 'shift'],
+			receivedAtMs: expect.any(Number),
+			preparedAtMs: expect.any(Number),
+		})
+		expect(Array.isArray(detail.content) && detail.content[0]).toMatchObject({
+			type: 'text',
+			text: expect.stringContaining('Repeated source sample'),
+		})
+		expect(counts()).toEqual({ grabs: 2, trees: 0 })
+		const click = {
+			type: 'mouse_click',
+			button: 'left',
+			at: { x: Math.floor(meta(detail).width / 2), y: Math.floor(meta(detail).height / 2) },
+		}
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(false)
+		expect(sent).toEqual([])
+		const result = await run(tool, { ...click, screenshot_id: 's2' })
+		expect(result.success, result.error).toBe(true)
+		expect(sent).toEqual([
+			{
+				id: 'capture-2',
+				action: expect.objectContaining({ type: 'mouse_click', at: { x: 800, y: 500 } }),
+			},
+		])
+	})
+	it('refuses an unbound detailed look and keeps protected-field checks local', async () => {
+		const { tool, sent, counts } = panel()
+		expect((await run(tool, { type: 'screenshot', detail: 'high' })).success).toBe(false)
+		expect(counts().grabs).toBe(0)
+		await run(tool, { type: 'screenshot', window_id: '1' })
+		const result = await run(tool, { type: 'type_text', text: 'demo', screenshot_id: 's1' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('protected')
+		expect(counts().trees).toBe(1)
+		expect(sent).toEqual([])
+	})
+})
 
 describe('the application a computer call works on', () => {
 	it('is the window under a click on the display, and the window in front for keys', async () => {

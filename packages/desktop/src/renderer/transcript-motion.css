@@ -1,13 +1,33 @@
 .normal-transcript {
 	--transcript-entry-duration: 120ms;
-	--transcript-phase-duration: 120ms;
+	--transcript-phase-duration: 150ms;
+	--transcript-clock-duration: 180ms;
+	/* A fold the person opens or closes; the working row's close keeps the frame's own. */
+	--transcript-fold-duration: var(--dur-base);
+	--transcript-fold-ease: var(--ease-out);
 	--transcript-frame-duration: 260ms;
 	--transcript-entry-ease: ease-out;
-	--transcript-phase-ease: ease-out;
+	--transcript-phase-ease: cubic-bezier(0.2, 0, 0, 1);
+	--transcript-clock-ease: cubic-bezier(0.2, 0, 0, 1);
 	--transcript-frame-ease: cubic-bezier(0.42, 0, 0.58, 1);
+	/* A new run of the reply being written comes to full strength where it stands (`runFadeMs`). */
+	--transcript-run-fade: 400ms;
 	/* The sent message's settle is the one place the scale's overshoot is used. */
 	--transcript-pop-duration: var(--dur-slow);
 	--transcript-pop-ease: var(--ease-pop);
+}
+.normal-transcript .reply-run {
+	animation: reply-run-fade var(--transcript-run-fade) linear both;
+}
+@keyframes reply-run-fade {
+	from {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .normal-transcript .reply-run {
+		animation: none;
+	}
 }
 .normal-transcript .message {
 	/* Stored history and tab selection are immediate. Live entries use their admission effects. */
@@ -46,31 +66,41 @@
 	white-space: nowrap;
 	border: 0;
 }
+/* A row that opens always says so: a small chevron that turns at once. */
 .normal-transcript .tool-trigger > .disclosure-chevron {
 	margin-left: 0;
+	width: 12px;
+	height: 12px;
+	transition: transform 60ms ease-out;
+}
+/* A group of steps opens with a movement of its own, and its chevron turns with it. */
+.normal-transcript .tool-group > .tool-trigger > .disclosure-chevron {
+	transition: transform var(--transcript-fold-duration) var(--transcript-fold-ease);
 }
 /* The next hidden-until-hover chip pushes the rest to the right edge. */
 .normal-transcript .tool-trigger > .message-time {
 	margin-left: auto;
 }
+/* How a step ended follows its words; a subagent's row keeps it at the far edge. */
 .normal-transcript .tool-trigger > .tool-status {
+	margin-left: 0;
+}
+.normal-transcript .tool-kind-delegate .tool-trigger > .tool-status {
 	margin-left: auto;
 }
-.normal-transcript .tool-trigger > .tool-status + .message-time {
+.normal-transcript .tool-kind-delegate .tool-trigger > .tool-status + .message-time {
 	margin-left: 8px;
 }
-/* An action's chevron shows on hover or focus; a run's summary keeps its own visible. */
-.normal-transcript .tool:not(.tool-group) .tool-trigger > .disclosure-chevron {
-	opacity: 0;
-	transition: opacity 160ms ease-out;
-}
-.normal-transcript .tool:not(.tool-group) .tool-trigger:hover > .disclosure-chevron,
-.normal-transcript .tool:not(.tool-group) .tool-trigger:focus-visible > .disclosure-chevron {
-	opacity: 1;
+.normal-transcript .tool.failed .tool-status {
+	color: var(--error-foreground);
 }
 /* A button draws in the foreground colour by default; an action row is muted like its siblings. */
 .normal-transcript .tool-trigger {
 	color: inherit;
+}
+/* No fill under the pointer: the chevron already says the row opens. */
+.normal-transcript .tool-trigger:hover {
+	background: none;
 }
 /* The panel clips an outline drawn outside the row, so the focus ring sits inside it. */
 .normal-transcript .tool-trigger:focus-visible {
@@ -79,9 +109,6 @@
 .normal-transcript .tool-run-trigger {
 	width: fit-content;
 	max-width: 100%;
-}
-.normal-transcript .tool-run-trigger:hover {
-	background: none;
 }
 .normal-transcript .tool-open {
 	background: none;
@@ -101,9 +128,6 @@
 .normal-transcript .tool-open:hover .tool-file,
 .normal-transcript .tool-open:focus-visible .tool-file {
 	color: var(--foreground);
-}
-.normal-transcript .tool.failed .tool-label {
-	color: var(--error-foreground);
 }
 .normal-transcript button.message-time {
 	border: 0;
@@ -134,9 +158,7 @@
 	font-size: var(--text-reading);
 	line-height: var(--leading-reading);
 	gap: 0;
-	/* The header's words start 5 px in from the box edge below it, as the rows' words start 13 in. */
 	padding-block: 0;
-	padding-inline-start: 4px;
 	border-bottom: 0;
 	color: var(--muted-foreground);
 }
@@ -155,21 +177,33 @@
 	line-height: inherit;
 	color: var(--muted-foreground);
 }
-/* The lines the turn added, after the sentence: the reference's green count. */
-.normal-transcript .turn-activity-added {
+/* The lines the turn added and removed, after the sentence: a green count and a red one. */
+.normal-transcript .turn-activity-counts {
+	display: inline-flex;
+	gap: 8px;
 	margin-inline-start: 0.5em;
-	color: var(--changes-added, #15803d);
 	font-variant-numeric: tabular-nums;
+}
+.normal-transcript .turn-activity-added {
+	color: var(--changes-added, #15803d);
 }
 .dark .normal-transcript .turn-activity-added {
 	color: var(--changes-added, #4ade80);
+}
+.normal-transcript .turn-activity-removed {
+	color: var(--changes-removed, var(--error-foreground));
 }
 /* The sentence is a short label: its focus ring hugs the words, not the whole column. */
 .normal-transcript .activity-trigger[data-sentence] {
 	width: max-content;
 	max-width: 100%;
-	font-size: var(--text-interface);
-	line-height: var(--leading-interface);
+}
+/* The turn's own lines (the work line, the working row, a question's or a step's row) start where the reply's
+   prose does. */
+.normal-transcript .turn-activity > .activity-trigger,
+.normal-transcript .working:not(.transcript-status-only),
+.normal-transcript .reply-column > .tool-list > .tool > .tool-trigger {
+	padding-inline-start: var(--turn-prose-inset);
 }
 /* On a screen with no pointer there is no hover to show the time, so it is always drawn. */
 @media (hover: none) {
@@ -192,18 +226,36 @@
 	gap: 0.3em;
 	min-width: 0;
 }
+/* The words stay on one line and give way first; the time, the counts, the flags and the chevron
+   stay whole. Words that do not fit fade at their end (the full words are in the line's name). */
+.normal-transcript .activity-text > :not(.transcript-phase-label, .activity-flags),
+.normal-transcript .activity-trigger > .fold-chevron {
+	flex: none;
+	white-space: nowrap;
+}
+.normal-transcript .activity-text > .transcript-phase-label {
+	/* So much more than the flags that they keep one line until the words are all but gone. */
+	flex: 0 1000 auto;
+	min-width: 48px;
+	overflow: hidden;
+}
+.normal-transcript .activity-text .transcript-phase-text {
+	white-space: nowrap;
+}
+.normal-transcript .activity-text > .transcript-phase-label[data-cut] {
+	mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+.normal-transcript .activity-text > .transcript-phase-label[data-cut]:dir(rtl) {
+	mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent);
+}
 .normal-transcript .activity-entries {
 	margin-left: 0;
 	padding: var(--turn-block-gap) 0;
 	border-left: 0;
 }
-/* The open block of steps: one box with a hairline edge. A row is --turn-block-row high, rows are divided by a
-   hairline, and the text starts --turn-block-inset in. The verb is muted and what it acted on is the text colour. */
-.normal-transcript .activity-block {
-	overflow: hidden;
-	border: 1px solid var(--turn-edge);
-	border-radius: var(--turn-block-radius);
-}
+/* The open steps: lines under their work line; a group of them is one card (below). A row is
+   --turn-block-row high and its text starts --turn-block-inset in. The verb is muted and what it acted on
+   is the text colour. */
 .normal-transcript .activity-block .tool-trigger {
 	min-height: var(--turn-block-row);
 	padding: 0 var(--turn-block-inset);
@@ -216,17 +268,10 @@
 .normal-transcript .activity-block .tool {
 	--tool-indent: var(--turn-block-inset);
 }
-.normal-transcript
-	.activity-block
-	:is(.tool-list, .tool-group, .reasoning, .message.commentary)
-	+ :is(.tool-list, .tool-group, .reasoning, .message.commentary),
-.normal-transcript .activity-block .tool-group .tool-group-entries {
-	border-top: 1px solid var(--turn-edge);
-}
 .normal-transcript .activity-block .tool-verb {
 	color: var(--muted-foreground);
 }
-.normal-transcript .activity-block .tool:not(.failed, .declined, .active) .tool-main {
+.normal-transcript .activity-block .tool:not(.declined, .active) .tool-main {
 	color: var(--foreground);
 }
 /* Prose between steps, whether or not it is tagged as a progress update, sits at the same inset as the rows. */
@@ -234,20 +279,51 @@
 	margin: 0;
 	padding: 8px var(--turn-block-inset);
 }
-.normal-transcript .activity-block > * + * {
-	border-top: 1px solid var(--turn-edge);
-}
 .normal-transcript .activity-block .message .message-text {
 	color: var(--foreground);
 }
+/* A thought read back is secondary to the reply: muted, and a size down. */
 .normal-transcript .activity-block .reasoning {
-	color: var(--foreground);
+	color: var(--muted-foreground);
+}
+.normal-transcript .activity-block .reasoning .message-text {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+/* A thought alone in its fold sits straight under the line. */
+.normal-transcript .activity-entries[data-lone-thought] {
+	padding-top: 8px;
+}
+.normal-transcript .activity-entries[data-lone-thought] .activity-block > .reasoning {
+	padding-block: 0;
 }
 .normal-transcript .tool-list {
 	padding-bottom: 0;
 }
 .normal-transcript .tool-group {
 	margin-bottom: 0;
+}
+/* An opened group of steps is one card: a ring round it and a line between its steps. Nothing is
+   clipped, so the focus ring of its first and last row stays whole. */
+.normal-transcript .tool-group-entries[data-card] {
+	gap: 0;
+	margin: 8px 0 6px;
+	padding: 0;
+	border-radius: var(--radius-card);
+	box-shadow: inset 0 0 0 1px var(--turn-edge);
+}
+.normal-transcript .tool-group-entries[data-card] > * + * {
+	border-top: 1px solid var(--turn-edge);
+}
+.normal-transcript .tool-group-entries[data-card] .tool-trigger {
+	min-height: var(--turn-block-row);
+	padding: 8px 12px;
+}
+@media (forced-colors: active) {
+	.normal-transcript .tool-group-entries[data-card] {
+		border: 1px solid CanvasText;
+		box-shadow: none;
+	}
 }
 .normal-transcript .tool-list > .tool {
 	min-width: 0;
@@ -295,20 +371,12 @@
 	animation: none;
 }
 .normal-transcript [data-slot="collapsible-panel"] {
-	transition-duration: var(--transcript-frame-duration);
-	transition-timing-function: var(--transcript-frame-ease);
-}
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"] {
-	transition-property: height, opacity;
-	opacity: 1;
+	transition-duration: var(--transcript-fold-duration);
+	transition-timing-function: var(--transcript-fold-ease);
 }
 /* An automatic fold must not animate: the answer lands in the same frame, and a slow shrink would make a reader at the end bounce. */
 .normal-transcript .turn-activity[data-automatic] > [data-slot="collapsible-panel"] {
 	transition: none;
-}
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"][data-starting-style],
-.normal-transcript .turn-activity > [data-slot="collapsible-panel"][data-ending-style] {
-	opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .normal-transcript [data-slot="collapsible-panel"],
@@ -324,8 +392,17 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.transcript-date-separator:first-child {
+.transcript-date-separator:first-child,
+[data-turn-heading] + .transcript-date-separator:nth-child(2) {
 	margin-top: 24px;
+}
+/* Where the conversation was shortened: a quiet line that stays where it happened. */
+.normal-transcript .transcript-shortened {
+	margin: var(--turn-paragraph-gap) 0;
+	text-align: center;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
 }
 
 /* A finished turn away from the end is not drawn while it is off screen. The remembered size
@@ -339,28 +416,23 @@
 	overflow-clip-margin: 8px;
 }
 
-/* Narration being written: its trailing line carries the same soft sweep, so the newest words fade in. */
-.normal-transcript .message.commentary[data-streaming] .message-text > :last-child:is(p, ul, ol) {
-	background-image: linear-gradient(
-		105deg,
-		var(--foreground) 35%,
-		var(--muted-foreground) 50%,
-		var(--foreground) 65%
-	);
-	background-size: 240% 100%;
-	background-clip: text;
-	-webkit-background-clip: text;
-	color: transparent;
-	animation: working-shine 2.2s linear infinite;
+/* A sent picture arrives with its message: one drawn again must not fade in a second time. */
+.normal-transcript .message.user .attachment-item {
+	animation: none;
+}
+
+/* A message on its way: quieter and breathing until the app has accepted it. */
+.normal-transcript .message.user.sending > .message-bubble {
+	color: var(--muted-foreground);
+	animation: message-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes message-sending {
+	50% {
+		opacity: 0.5;
+	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"])
-		.normal-transcript
-		.message.commentary[data-streaming]
-		.message-text
-		> :last-child:is(p, ul, ol) {
-		background: none;
-		color: var(--foreground);
+	:root:not([data-motion="full"]) .normal-transcript .message.user.sending > .message-bubble {
 		animation: none;
 	}
 }
@@ -384,30 +456,13 @@
 	font-variant-numeric: tabular-nums;
 	color: var(--muted-foreground);
 }
-.normal-transcript .working-elapsed::before {
+/* The dot parts the words from the time, standing as close to them as on the work header. */
+.normal-transcript .working[data-words] .working-elapsed {
+	margin-inline-start: calc(0.3em - var(--turn-mark-gap));
+}
+.normal-transcript .working[data-words] .working-elapsed::before {
 	content: "· ";
 }
-/* The last two actions of a live turn stay in view under its line; the rest wait behind a button. */
-.normal-transcript .live-steps {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 2px;
-	margin: 2px 0 6px;
-	min-width: 0;
-}
-.normal-transcript .live-steps-more {
-	appearance: none;
-	background: none;
-	border: 0;
-	padding: 2px 0;
-	cursor: pointer;
-	font: inherit;
-	font-size: var(--text-reading);
-	line-height: var(--leading-reading);
-	color: var(--muted-foreground);
-}
-.normal-transcript .live-steps-more:hover,
-.normal-transcript .live-steps-more:focus-visible {
-	color: var(--foreground);
+.normal-transcript .working:not([data-words]) .working-label {
+	display: none;
 }

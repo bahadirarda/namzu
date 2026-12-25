@@ -65,20 +65,22 @@ test("commands show their output, how they ended once, and background ones say s
 		await w.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 		await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 		await send(w, "komutlar");
-		// The failed step opens by itself and the background one is a line; the two that succeeded are closed steps.
-		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(1, { timeout: T });
-		// While the reply is still running the group says what is true about its commands.
-		const group = w.page.locator(".tool-run-trigger, [data-run-summary]").first();
-		const text = (await w.page.locator(".normal-transcript").innerText()).replace(/\s+/g, " ");
-		assert.match(text, /commands?, 1 failed/i, `the run header: ${text.slice(0, 400)}`);
-		void group;
+		// The steps stay one closed line while the reply runs; the line says a command failed and opens nothing
+		// by itself.
+		const line = w.page.locator(".activity-trigger").first();
+		await expect(line).toContainText("1 command failed", { timeout: T });
+		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(0);
+		await line.click();
+		// Opened, every step is closed, the failed one too: its row says that it failed.
+		await expect(row(w, "hata-mesaji").locator(".tool-status")).toHaveText("Failed", { timeout: T });
+		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(0);
 		await shot(w, "shell-running");
 		// A step that succeeded is closed; opened, it shows the command and every line it printed, with no fold.
 		const seq = await opened(row(w, "for i in"));
 		await expect(seq.locator("[data-command-input]")).toContainText("seq 1 40");
 		await expect(seq.locator(".shell-cell-line")).toHaveCount(40);
-		// The failure opens by itself: the command, "Exit code 3" once in red, the output in one colour, "Failed" on the row.
-		const bad = row(w, "hata-mesaji");
+		// The failure, opened: the command, "Exit code 3" once in red, the output in one colour, "Failed" on the row.
+		const bad = await opened(row(w, "hata-mesaji"));
 		await expect(bad.locator(".command-exit")).toHaveText("Exit code 3");
 		await expect(bad.locator(".shell-cell-line").first()).toContainText("hata-mesaji");
 		await expect(bad.locator(".tool-status")).toHaveText("Failed");
@@ -98,7 +100,7 @@ test("commands show their output, how they ended once, and background ones say s
 		await expect(w.page.getByTestId("tasks-pane")).toBeVisible({ timeout: T });
 		await shot(w, "shell-background-panel");
 		w.model.release("slow");
-		await expect(w.page.getByText("Bitti.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Bitti.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Background tasks, 1 running" })).toBeVisible({ timeout: T });
 		await shot(w, "shell-finished");
 		failed = false;
@@ -137,7 +139,7 @@ test("follows foreground output until scrolled away and copies the settled lines
 		await expect(output).toContainText("İş 😀 東京 55");
 		expect(await output.evaluate((node) => node.scrollTop)).toBe(0);
 		await release("last-gate");
-		await expect(w.page.getByText("Live fixture done.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Live fixture done.", { exact: true })).toBeVisible({ timeout: T });
 		const done = await opened(w.page.locator('.activity-block .tool[data-tool-state="completed"].tool-kind-command'));
 		const settledOutput = done.getByLabel("Command output");
 		const expected = Array.from({ length: 55 }, (_, i) => `İş 😀 東京 ${i + 1}`).join("\n");
@@ -173,9 +175,13 @@ test("opens saved output, advances a page and reports expired output after reope
 	try {
 		await openShellFixture(w);
 		await send(w, "saved fixture");
-		await expect(w.page.getByText("Saved fixture done.")).toBeVisible({ timeout: T });
-		await openShellWork(w);
+		await expect(w.page.getByText("Saved fixture done.", { exact: true })).toBeVisible({ timeout: T });
+		// The reply did one thing, so that command's own row is its line, closed, and one click shows its output.
 		const open = w.page.getByRole("button", { name: "Open saved output" });
+		await expect(loneCommand(w)).toHaveAttribute("aria-expanded", "false", { timeout: T });
+		await expect(w.page.locator(".activity-trigger")).toHaveCount(0);
+		await expect(open).toHaveCount(0);
+		await loneCommand(w).click();
 		await open.click();
 		const pane = () => w.page.getByRole("region", { name: "Saved output" });
 		await expect(pane()).toContainText("saved line 1");
@@ -187,8 +193,10 @@ test("opens saved output, advances a page and reports expired output after reope
 		assert.ok(artifacts.length > 0);
 		for (const file of artifacts) rmSync(join(w.home, file));
 		await relaunch(w);
-		await expect(w.page.getByText("Saved fixture done.")).toBeVisible({ timeout: T });
-		await openShellWork(w);
+		await expect(w.page.getByText("Saved fixture done.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(loneCommand(w)).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".activity-trigger")).toHaveCount(0);
+		if ((await loneCommand(w).getAttribute("aria-expanded")) === "false") await loneCommand(w).click();
 		await w.page.getByRole("button", { name: "Open saved output" }).click();
 		await expect(pane().getByRole("status")).toContainText(/expired|part of the output/);
 		failed = false;
@@ -207,6 +215,11 @@ async function openShellFixture(w) {
 	await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 }
 
+
+/** The row of a finished reply's one command, standing where the work line would. */
+function loneCommand(w) {
+	return w.page.locator(".turn-activity-lone .tool.tool-kind-command .tool-trigger");
+}
 
 async function openShellWork(w) {
 	const button = w.page.locator(".turn-activity > .activity-trigger").last();

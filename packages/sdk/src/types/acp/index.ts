@@ -2,6 +2,8 @@ import type { ReviewMode } from '../../runtime/query/review-policy.js'
 import type { SerializableHostCommand } from '../command/index.js'
 import type { AssistantTextPart, DocumentAttachment, ImageAttachment } from '../message/index.js'
 import type { ReasoningEffort } from '../provider/chat.js'
+import type { ProviderErrorKind } from '../provider/error.js'
+import type { ProviderErrorCode } from '../provider/errors.js'
 import type { MessageStopReason } from '../session/stop-reason.js'
 import type { TaskStatus } from '../task/index.js'
 import type { ToolCallView, ToolFacts } from '../tool/presentation.js'
@@ -65,6 +67,12 @@ export interface AcpInitializeResult {
 	readonly promptOptions?: boolean
 	/** True only when this host sets `pasted` ranges of a prompt apart from the person's own words. */
 	readonly promptPasted?: boolean
+	/** True only when this host runs the command a prompt's `command` line names. */
+	readonly promptCommands?: boolean
+	/** True when this host cannot read the client's own files, so a path alone would not reach it. */
+	readonly noHostFiles?: boolean
+	/** A prompt may carry `replaces`, the last message it takes the place of. */
+	readonly promptReplaces?: boolean
 	/**
 	 * The review modes beyond the original five (`prompt`, `plan`,
 	 * `accept-edits`, `auto`, `strict`) that this host applies per prompt:
@@ -163,6 +171,22 @@ export interface AcpSedEditPreview {
 	readonly backupSuffix?: string
 }
 
+/** The teammate a permission request is about. */
+export interface AcpPermissionTeammate {
+	readonly name: string
+	readonly team: string
+	/** What the person sees the member called, when that differs from its name. */
+	readonly title?: string
+	/** The member's own conversation id, so a client can open it from the question. */
+	readonly sessionId?: string
+	/**
+	 * The question is not tied to a reply: it stays open when the reply ends or is stopped, until it
+	 * is answered or taken back (`$/cancel_request`), and an `approve_all` answer covers this member
+	 * only. Absent when the question belongs to a prompt, and from an older agent.
+	 */
+	readonly detached?: true
+}
+
 /** What the agent asks the client before running a tool batch. */
 export interface AcpRequestPermissionParams {
 	readonly sessionId: string
@@ -170,7 +194,7 @@ export interface AcpRequestPermissionParams {
 	 * Present when the ask is a teammate's: its name and team. A client names the member in the
 	 * question ("<name> wants to run ..."). Absent on the session's own calls and from an older agent.
 	 */
-	readonly teammate?: { readonly name: string; readonly team: string }
+	readonly teammate?: AcpPermissionTeammate
 	readonly toolCalls: readonly {
 		readonly id: string
 		readonly name: string
@@ -217,6 +241,11 @@ export interface AcpRequestPermissionParams {
  */
 export interface AcpRequestPermissionResult {
 	readonly outcome: 'approve' | 'approve_all' | 'reject'
+	/**
+	 * With `approve`, on a request that would first show the screen: the yes was for this request
+	 * only and is no consent to later screen captures. See `ToolReviewAnswer.screenOnce`.
+	 */
+	readonly screenOnce?: true
 	/** Why, for a rejection. Reaches the MODEL, so it is worth writing. */
 	readonly feedback?: string
 	/**
@@ -266,6 +295,26 @@ export interface AcpSessionPromptParams {
 	 * advertises `promptPasted`; a prompt that is plain text omits it.
 	 */
 	readonly pasted?: readonly AcpPastedRange[]
+	/**
+	 * The line the person sent to run one of their own commands, `/name arguments`;
+	 * `prompt` starts with it. Sent only to a host that advertises `promptCommands`,
+	 * and only for a line the person submitted themselves: without it a prompt that
+	 * starts with `/` is an ordinary message.
+	 */
+	readonly command?: string
+	/**
+	 * This prompt replaces the person's last message: the conversation from that
+	 * message on is left out before the turn starts, and stays in the log. Sent
+	 * only to a host that advertises `promptReplaces`.
+	 */
+	readonly replaces?: AcpPromptReplaces
+}
+
+/** The message a prompt replaces; see `ReplacedUserMessage`. */
+export interface AcpPromptReplaces {
+	readonly ordinal: number
+	readonly messageId?: string
+	readonly content: string
 }
 
 /** One pasted stretch of a prompt. */
@@ -281,10 +330,38 @@ export interface AcpSessionPromptResult {
 	readonly stopReason: AcpStopReason
 	/** Exact runtime reason, when available; a cancelled preparation also names cancellation. */
 	readonly reason?: string
+	/** The prompt was stopped before its turn started: the conversation never recorded it. */
+	readonly notSent?: true
+	/**
+	 * Why the reply ended with a failure, for a client's log. Present when the
+	 * turn failed, when a failure paused it, or when its stop reason counts as
+	 * an error; `reason` says which.
+	 */
+	readonly stopDetail?: AcpStopDetail
+}
+
+/** A failure's classification: code words and numbers only, never free text. */
+export interface AcpStopDetail {
+	/**
+	 * A lower-case code word: the provider failure (`network`, `timeout`,
+	 * `rate_limit`, `auth`, `server_error`, …), the runtime's own error code, or
+	 * the stop reason. `unknown` when the runtime had no classification.
+	 */
+	readonly code: string
+	/** The HTTP status the provider answered with. */
+	readonly status?: number
+	/** Retries announced while this request was answered, automatic resumes included. */
+	readonly retries: number
 }
 
 export interface AcpSessionCancelParams {
 	readonly sessionId: string
+	/**
+	 * End the reply but not what it was running: a command in the foreground
+	 * moves to a background job. For making way for a waiting message; a Stop
+	 * leaves it out. A host that does not know the field stops the command.
+	 */
+	readonly keepCommands?: boolean
 }
 
 /**
@@ -353,6 +430,17 @@ export type AcpSessionUpdate =
 			readonly toolCallId: string
 			readonly title: string
 			readonly status: 'pending' | 'completed' | 'failed'
+			/**
+			 * What the call asked of a connected server's tool, on its first, pending update. Bounded
+			 * in size, with what the logs hide as secrets hidden. Absent for every other tool, and
+			 * from an older engine.
+			 */
+			readonly input?: Readonly<Record<string, unknown>>
+			/**
+			 * The call did not run: a pre-tool hook skipped it. `status` is still `completed`, and
+			 * nothing the call would have done happened.
+			 */
+			readonly skipped?: true
 			readonly view: ToolCallView
 			/**
 			 * What a finished call did, as typed fields (`ToolResult.facts`): the
@@ -384,6 +472,8 @@ export type AcpSessionUpdate =
 			readonly status?: number
 			/** The provider asked for this delay itself (for example `Retry-After`). */
 			readonly serverDirected: boolean
+			/** The turn had paused and the host is resuming it, so a reply it had begun was cut. */
+			readonly resumed?: true
 			readonly turnId?: string
 	  }
 	/**
@@ -398,8 +488,22 @@ export type AcpSessionUpdate =
 	/** The turn is over. Carries the same reason the prompt result will. */
 	| {
 			readonly kind: 'turn_ended'
+			/** Only a computer handler can attest its own result, including failures. */
+			readonly panelReport?: 'app' | 'window'
+			/** The app handler verified that the requested app is frontmost. */
+			readonly panelAppFrontmost?: true
+			/** Bounded display name accompanying this turn's verified foreground receipt. */
+			readonly panelAppName?: string
+			/** A live control's observed effect. Absent for unverified actions and app launches. */
+			readonly panelEffect?: 'selected' | 'opened'
+			/** Explicit live on-to-off transition, never inferred from an absent check mark. */
+			readonly panelToggleOff?: true
+			/** A local unsent edit verified in the same focused field. */
+			readonly panelDraftInserted?: true
 			readonly stopReason: AcpStopReason
 			readonly error?: string
+			/** Why the model provider stopped the turn, when it said so in a form that can be read. */
+			readonly failure?: AcpTurnFailure
 			readonly turnId?: string
 			/** The settled answer's actual message identity, when the runtime recorded one. */
 			readonly messageId?: string
@@ -408,6 +512,25 @@ export type AcpSessionUpdate =
 			/** Authoritative settled answer. An empty string deliberately clears rejected output. */
 			readonly result?: string
 	  }
+
+/**
+ * The typed cause of a turn that a model provider stopped, so a client words it from facts instead
+ * of reading the sentence. Holds no provider text and no credential.
+ */
+export interface AcpTurnFailure {
+	/** The runtime's classification, such as a spent allowance or a refused sign-in. */
+	readonly code?: ProviderErrorCode
+	/** The driver's own classification, where it says more than the code (credit, moderation). */
+	readonly kind?: ProviderErrorKind
+	readonly providerId?: string
+	readonly status?: number
+	/** Whether the same request could succeed if sent again. */
+	readonly retryable: boolean
+	/** How long after the failure the provider said to come back. */
+	readonly retryAfterMs?: number
+	/** Part of the reply had arrived when the connection was lost. */
+	readonly cutOff?: true
+}
 
 export interface AcpSessionUpdateNotification {
 	readonly sessionId: string

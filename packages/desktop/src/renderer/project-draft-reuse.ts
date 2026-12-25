@@ -33,14 +33,15 @@ export const EMPTY_CONVERSATION_TITLE = 'New conversation'
 export function emptyProjectConversation(
 	conversations: readonly Pick<
 		ConversationView,
-		'id' | 'projectId' | 'palId' | 'title' | 'updatedAt'
+		'id' | 'projectId' | 'palId' | 'title' | 'updatedAt' | 'overview'
 	>[],
 	projectId: string,
 ): string | undefined {
 	let best: (typeof conversations)[number] | undefined
 	for (const item of conversations) {
-		if (item.projectId !== projectId || item.palId || item.title !== EMPTY_CONVERSATION_TITLE)
-			continue
+		// The project's own chat is never taken for a draft, whatever its project is called.
+		if (item.projectId !== projectId || item.palId || item.overview) continue
+		if (item.title !== EMPTY_CONVERSATION_TITLE) continue
 		if (!best || item.updatedAt > best.updatedAt) best = item
 	}
 	return best?.id
@@ -72,5 +73,77 @@ export async function landWithSendHeld<T>({
 		arrive(made)
 	} finally {
 		if (current()) hold(false)
+	}
+}
+
+/**
+ * What happens when a project's first conversation arrives. `opened` is the project's chat, which
+ * shows itself and says so; anything else is shown by `show`. The words and files of the box `from`
+ * go to `box`.
+ */
+export function arriveWithBox({
+	target,
+	from,
+	box,
+	carry,
+	opened,
+	show,
+}: {
+	target: string
+	from: string
+	box: string
+	carry: (from: string, to: string) => void
+	opened: (target: string) => boolean
+	show: () => void
+}): void {
+	// Owed first: the chat shows itself, and what was typed while the project connected moves with it.
+	carry(from, box)
+	if (!opened(target)) show()
+}
+
+/** The box a folder was picked from, and the navigation it still belongs to. */
+export type PickedBox = { owner: string; generation: number }
+
+/**
+ * Starts a try at adding the picked folder, which is a navigation of its own. The box goes along
+ * unless the person went elsewhere since, and stays with the open form, so that a try after a refused
+ * one still finds it.
+ */
+export function startFolderTry(
+	box: PickedBox | undefined,
+	navigation: { current: number },
+): { source: string | undefined; generation: number } {
+	const kept = box?.generation === navigation.current ? box : undefined
+	const generation = ++navigation.current
+	if (kept) kept.generation = generation
+	return { source: kept?.owner, generation }
+}
+
+/**
+ * The box whose words and files go along to a chat that opens by itself. None once a message from it
+ * is on its way: the files belong to that message.
+ */
+export function boxToTakeAlong(
+	from: string | undefined,
+	sending: ReadonlySet<string>,
+): string | undefined {
+	return from && !sending.has(from) ? from : undefined
+}
+
+/**
+ * Box moves run one after the other, so that each reads what the one before left. A move asked of a
+ * quiet queue starts at once: a held send asks what moved in the same commit.
+ */
+export function boxMoveQueue(): (move: () => Promise<void>) => Promise<void> {
+	let tail: Promise<void> | undefined
+	return (move) => {
+		const run = tail ? tail.then(move) : move()
+		const settled: Promise<void> = run
+			.catch(() => undefined)
+			.then(() => {
+				if (tail === settled) tail = undefined
+			})
+		tail = settled
+		return run
 	}
 }

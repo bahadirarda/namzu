@@ -13,6 +13,7 @@ import {
 } from '../../shared/recording-protocol.js'
 import type { FrameSource } from './assembler.js'
 import { recordingAvailability } from './availability.js'
+import { type RecordingDenied, keepingOut } from './denied.js'
 import { composerText, frameName, recordingBlock, recordingChipName } from './message.js'
 import { RecordingNarration } from './narration.js'
 import type { NarrationService } from './narration.js'
@@ -75,6 +76,8 @@ export interface ControllerDeps {
 	listening: () => Promise<ListeningState>
 	displays: () => Promise<DisplaySource[]>
 	createWatch: () => WatchSource | undefined
+	/** The Denied apps list for a recording of this display, where one can be read. */
+	denied?: (displayId: string) => RecordingDenied | undefined
 	chooser: (init: ChooserInit) => Promise<ChooserAnswer>
 	pill: PillOutput
 	protection: ContentProtection
@@ -101,6 +104,8 @@ export interface RecordingDelivery {
 
 export class RecordingController {
 	private session: RecordingSession | undefined
+	/** The microphone narration of the running recording was asked with. */
+	private microphone: string | undefined
 	private choosing = false
 	private chosenDisplay: string | undefined
 
@@ -118,6 +123,11 @@ export class RecordingController {
 
 	get state(): SessionState {
 		return this.session?.state ?? 'idle'
+	}
+
+	/** A recording is being chosen or runs: another cannot start. */
+	get occupied(): boolean {
+		return this.choosing || this.session?.busy === true
 	}
 
 	/** Quitting loses a recording that is running or waiting; the window asks first. */
@@ -142,7 +152,7 @@ export class RecordingController {
 				reason: 'unavailable',
 				...(availability.message ? { message: availability.message } : {}),
 			}
-		if (this.choosing || this.session?.busy)
+		if (this.occupied)
 			return { started: false, reason: 'busy', message: RECORDING_WORDS.alreadyRunning }
 		this.choosing = true
 		try {
@@ -216,6 +226,8 @@ export class RecordingController {
 		microphone: string | undefined,
 	): RecordingSession {
 		const watch = this.deps.createWatch()
+		const denied = this.deps.denied?.(display.info.id)
+		this.microphone = microphone
 		let narrating = false
 		const noticeState = (state: SessionState) => {
 			if (microphone !== undefined) {
@@ -232,7 +244,8 @@ export class RecordingController {
 			clock: this.deps.clock,
 			wall: this.deps.wall,
 			scheduler: this.deps.scheduler,
-			frames: display.frames(),
+			frames: denied ? keepingOut(display.frames(), denied) : display.frames(),
+			...(denied ? { denied } : {}),
 			...(watch ? { watch } : {}),
 			cursor: display.cursor,
 			protection: this.deps.protection,
@@ -269,8 +282,14 @@ export class RecordingController {
 		if (!session) return
 		if (action === 'pause') session.pause()
 		else if (action === 'resume') session.resume()
-		else if (action === 'reconnect') session.reconnectNarration()
-		else if (action === 'done') await session.done('done')
+		else if (action === 'reconnect') {
+			session.reconnectNarration()
+			// The window's microphone is opened again too: it is what was refused or lost. A paused
+			// recording asks when it goes on.
+			const microphone = this.microphone
+			if (session.state === 'running' && microphone !== undefined)
+				this.deps.notify({ type: 'narration', on: true, microphone })
+		} else if (action === 'done') await session.done('done')
 		else await session.discard()
 	}
 

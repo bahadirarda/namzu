@@ -13,6 +13,7 @@ import {
 } from '@namzu/sdk'
 import { sessionLogCheckpointView } from '../integrations/sessions/checkpoint-view.js'
 import { type CliSessionScope, readConversationFacts } from '../integrations/sessions/store.js'
+import { activeRunOf, waitingRunOf } from '../schedule/park.js'
 
 export interface TurnHandoff {
 	turnId: string
@@ -37,6 +38,33 @@ const handoffField = (value: unknown, max = HANDOFF_FIELD_MAX): string | undefin
 	return flat ? flat.slice(0, max) : undefined
 }
 
+/** What a tool asked the person for, as one bounded line a field. */
+export function handoffFacts(handoff: {
+	readonly reason: string
+	readonly detail?: Readonly<Record<string, string>>
+}): Pick<TurnHandoff, 'reason' | 'tool' | 'cause' | 'origin' | 'profile' | 'loginCommand'> {
+	const detail = handoff.detail ?? {}
+	const tool = handoffField(detail.tool, 64)
+	const cause = handoffField(detail.cause, 64)
+	const origin = handoffField(detail.origin, 200)
+	const profile = handoffField(detail.profile, 64)
+	const loginCommand = handoffField(detail.loginCommand)
+	return {
+		reason: handoffField(handoff.reason) ?? 'This needs you.',
+		...(tool ? { tool } : {}),
+		...(cause ? { cause } : {}),
+		...(origin ? { origin } : {}),
+		...(profile ? { profile } : {}),
+		...(loginCommand ? { loginCommand } : {}),
+	}
+}
+
+/** What the conversation of a waiting scheduled run says instead of offering to go on itself. */
+export const SCHEDULED_RUN_WAITS =
+	'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.'
+/** What it says while the scheduler's own process works on the run: the app reads it again after. */
+export const SCHEDULED_RUN_WORKS = 'This scheduled run is still working. Wait for it to finish.'
+
 export interface ProviderRetryStatus {
 	/**
 	 * The paused turn a Retry would repeat. `original` is the provider and model that failed; Retry
@@ -46,6 +74,8 @@ export interface ProviderRetryStatus {
 		turnId: string
 		checkpointId: string
 		original?: { provider: string; model: string }
+		/** An outage outlasted the automatic resumes: the app may try again once it is over. */
+		awaitsNetwork?: true
 	}
 	notice?: string
 	/**
@@ -106,11 +136,12 @@ function pidIsAlive(pid: number): boolean {
 }
 
 /**
- * Settle the active turn of a host that no longer exists: one that is not paused and never was (a
- * host that went away after writing the turn's start and the person's message, and before anything
- * that settles it). Closing it is one durable append, `turn_failed`, and the person's message
- * stays. A turn another host still runs is left alone, as is a paused one, which waits for a
- * person. Returns whether a turn was closed.
+ * Settle the active turn of a host that no longer exists: one that is not paused (a host that went
+ * away after writing the turn's start and before anything that settles it, whether the turn was
+ * running for the first time or had been continued). Closing it is one durable append,
+ * `turn_failed`, and what it recorded stays. A turn another host still runs is left alone, as is a
+ * paused one, which waits for a person, and a scheduled run's that was continued, which is its
+ * task's to settle. Returns whether a turn was closed.
  *
  * Two proofs that nobody runs the turn. The writer lease is gone (given back, or expired): a live
  * host renews it while it runs and gives it back only when the turn ends or the process is told to
@@ -132,9 +163,6 @@ export async function settleTurnOfGoneHost(
 		return false
 	}
 	if (!active || active.paused) return false
-	// A turn that was paused or resumed once has a checkpoint and a person's choice behind it; it is
-	// closed by that choice, never from here.
-	if (facts.latestPause(active.turnId) || facts.wasResumed(active.turnId)) return false
 	const log = DiskSessionLog.at(state.paths, { sessionId: id })
 	const held = await log.lease()
 	// A lease that still reads as live, held by a process that is gone, is judged as of its expiry.
@@ -142,6 +170,10 @@ export async function settleTurnOfGoneHost(
 		held !== null && held.holder !== '' && isGone(held.holder, active.turnId) ? held : null
 	const current = await log.activeTurn(killed ? { now: killed.expiresAt } : {})
 	if (!current || current.turnId !== active.turnId || current.state !== 'interrupted') return false
+	// A continued scheduled run has its task behind it. Any other turn that was continued and then
+	// cut is as stopped as a first one, and left open it would refuse every message for good. Asked
+	// only once nobody runs the turn: the answer takes a read of every task.
+	if (facts.wasResumed(active.turnId) && activeRunOf(state.paths.home, id)) return false
 	try {
 		if (killed) {
 			const lease = await log.claim({
@@ -212,9 +244,16 @@ export async function readProviderRetryStatus(
 		throw new Error('This conversation does not belong to this active project.')
 	const active = facts.activeTurn
 	if (!active) return {}
-	if (!active.paused) return { notice: 'Wait for this conversation’s active turn to settle.' }
+	if (!active.paused)
+		return {
+			notice: activeRunOf(state.paths.home, id)
+				? SCHEDULED_RUN_WORKS
+				: 'Wait for this conversation’s active turn to settle.',
+		}
 	const pause = facts.latestPause(active.turnId)
 	if (!pause) throw new Error('This paused turn has no durable pause record.')
+	// A scheduled run goes on under its task's rules and model, never this conversation's.
+	if (waitingRunOf(state.paths.home, id)) return { notice: SCHEDULED_RUN_WAITS }
 	// Human decisions are not provider retries, even if another failure was recorded later.
 	const pending = facts.pendingDecisions(active.turnId)
 	const closable: Pick<ProviderRetryStatus, 'closable'> =
@@ -240,22 +279,11 @@ export async function readProviderRetryStatus(
 				notice: 'The paused turn’s checkpoint is unavailable. Its conversation is retained.',
 				closable: true,
 			}
-		const detail = pause.handoff.detail ?? {}
-		const tool = handoffField(detail.tool, 64)
-		const cause = handoffField(detail.cause, 64)
-		const origin = handoffField(detail.origin, 200)
-		const profile = handoffField(detail.profile, 64)
-		const loginCommand = handoffField(detail.loginCommand)
 		return {
 			handoff: {
 				turnId: active.turnId,
 				checkpointId: pause.checkpointId,
-				reason: handoffField(pause.handoff.reason) ?? 'This needs you.',
-				...(tool ? { tool } : {}),
-				...(cause ? { cause } : {}),
-				...(origin ? { origin } : {}),
-				...(profile ? { profile } : {}),
-				...(loginCommand ? { loginCommand } : {}),
+				...handoffFacts(pause.handoff),
 			},
 			closable: true,
 		}

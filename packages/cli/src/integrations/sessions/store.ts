@@ -28,6 +28,7 @@ import {
 	type AssistantMessage,
 	DiskSessionGoalStore,
 	DiskSessionLog,
+	MESSAGES_WITHDRAWN_DETAIL,
 	type Message,
 	ProjectDocumentSchema,
 	type ProjectId,
@@ -41,8 +42,10 @@ import {
 	type SessionRecord,
 	type SessionRecordDraft,
 	type SessionStartedRecord,
+	type SpillRef,
 	type TenantId,
 	type TopicId,
+	type TurnId,
 	type UserMessage,
 	accountBoundPayload,
 	asSessionId,
@@ -56,20 +59,20 @@ import {
 	readSessionLog,
 	selectAssistantText,
 	slugForCwd,
+	streamSessionLog,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
+import { parseShellRecord } from '../../tui/shell-escape.js'
 import { isDefaultAccountId } from '../accounts/binding.js'
-import {
-	type PullRequestLink,
-	pullRequestOfRecords,
-	pullRequestRef,
-} from '../github/pull-request.js'
+import { type PullRequestLink, pullRequestRef } from '../github/pull-request.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { loadIdentity, readIdentity } from '../state/identity.js'
 import { ensurePrivateStateDirectory } from '../state/private-directory.js'
 import { cliProjectRoot } from '../state/project.js'
 import {
 	type ConversationFacts,
+	ConversationFactsFold,
 	type ConversationRecords,
 	type SkillHooksFact,
 	conversationFactsOf,
@@ -77,6 +80,8 @@ import {
 } from './conversation-facts.js'
 import { titleFromMessages } from './display-title.js'
 import { rememberJournal } from './journal-trail.js'
+import { type StoredShellRecord, sortShellRecords } from './pending-shell.js'
+import { wordsOf } from './person-words.js'
 
 /**
  * The part of the kernel's `SessionStore` contract the CLI still reads: one
@@ -165,6 +170,11 @@ export interface OpenSessionsOptions {
 	 * whole history just to open the store.
 	 */
 	readonly syncOnDemand?: boolean
+	/**
+	 * The installation index a caller already holds, for one read over many folders: it is then
+	 * caught up once instead of once a folder. The caller closes it.
+	 */
+	readonly index?: CliSessions['index']
 }
 
 /** Who created a conversation, as its `session_started.agent` records it. */
@@ -298,16 +308,18 @@ export async function openSessions(
 	options: OpenSessionsOptions = {},
 ): Promise<CliSessions> {
 	const scope = await openSessionScope(cwd, options)
-	const index = await openSessionIndex({
-		home: scope.root,
-		...(options.readOnly
-			? { backend: 'scan' as const }
-			: options.indexBackend
-				? { backend: options.indexBackend }
-				: {}),
-		...(options.syncInBackground ? { syncInBackground: true } : {}),
-		...(options.syncOnDemand !== false ? { syncOnDemand: true } : {}),
-	})
+	const index =
+		options.index ??
+		(await openSessionIndex({
+			home: scope.root,
+			...(options.readOnly
+				? { backend: 'scan' as const }
+				: options.indexBackend
+					? { backend: options.indexBackend }
+					: {}),
+			...(options.syncInBackground ? { syncInBackground: true } : {}),
+			...(options.syncOnDemand !== false ? { syncOnDemand: true } : {}),
+		}))
 	return {
 		...scope,
 		index,
@@ -841,7 +853,11 @@ export async function unarchiveConversation(s: CliSessions, sessionId: SessionId
 	await setConversationArchived(s, sessionId, false)
 }
 
-/** Remove an idle root conversation's journal and its private session data under the writer lease. */
+/**
+ * Remove a root conversation's journal and its private session data under the writer lease. The
+ * lease is what says nobody is writing: a turn the log still shows as open, because it was cut off
+ * or is parked, is deleted with the rest.
+ */
 export async function deleteIdleConversation(
 	s: CliSessions,
 	sessionId: SessionId,
@@ -863,8 +879,7 @@ export async function deleteIdleConversation(
 	const childLeases: { log: SessionLog; lease: SessionLease }[] = []
 	try {
 		const facts = await requireConversationInScope(s, sessionId, op)
-		if (facts.started.parent || facts.activeTurn)
-			throw new Error('Only idle root conversations can be deleted.')
+		if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
 		const children = (await s.index.listSessions({ slug: s.slug })).filter(
 			(row) => row.rootId === sessionId && row.id !== sessionId,
 		)
@@ -882,8 +897,6 @@ export async function deleteIdleConversation(
 			const held = await childLog.claim(claim)
 			if (!held) throw new Error('A child conversation still has a writer.')
 			childLeases.push({ log: childLog, lease: held })
-			if (await childLog.activeTurn())
-				throw new Error('A child conversation still has an open turn.')
 			assertJobsIdle(child.id)
 		}
 		await rm(journal)
@@ -999,6 +1012,17 @@ export async function listRecent(s: CliSessions, limit = 20): Promise<RecentConv
 	return listConversations(s, false, limit)
 }
 
+/**
+ * {@link listRecent} without its hundred-row limit, for a host that shows older rows when asked.
+ * Every row it returns has its log read, so the count is the caller's to keep small.
+ */
+export async function listRecentUpTo(s: CliSessions, count: number): Promise<RecentConversation[]> {
+	return listConversations(s, false, count, 0, false, LISTING_DEPTH_MAX)
+}
+
+/** The most rows one listing reads, however many are asked for. */
+export const LISTING_DEPTH_MAX = 10_000
+
 /** Active root conversations in this project, including empty ones. */
 export async function listActiveConversations(
 	s: CliSessions,
@@ -1059,8 +1083,11 @@ async function listConversations(
 	limit: number,
 	offset = 0,
 	includeEmpty = archived,
+	ceiling = 100,
 ): Promise<RecentConversation[]> {
-	const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), 100)) : 100
+	const boundedLimit = Number.isFinite(limit)
+		? Math.max(0, Math.min(Math.floor(limit), ceiling))
+		: 100
 	const boundedOffset = Number.isSafeInteger(offset) && offset > 0 ? offset : 0
 	if (boundedLimit === 0) return []
 	// The index is rebuilt from logs on open and refreshed on every transition.
@@ -1086,6 +1113,7 @@ async function listConversations(
 		seen.add(row.id)
 		let facts: ConversationRecords | null
 		let messages: Message[]
+		let unsent: readonly StoredShellRecord[] = []
 		try {
 			facts = await readConversationRecords(s, row.id, 'tolerant')
 			if (
@@ -1100,15 +1128,176 @@ async function listConversations(
 			// A log this process cannot read is not a row a person can resume.
 			continue
 		}
-		if (!includeEmpty && messages.length === 0) continue
+		// A `!` command run before anything was sent: its output waits for the first message.
+		if (messages.length === 0)
+			unsent = sortShellRecords(conversationDir(s, row.id), messages, { move: false }).waiting
+		if (!includeEmpty && messages.length === 0 && unsent.length === 0) continue
 		if (skipped < boundedOffset) {
 			skipped++
 			continue
 		}
-		out.push(recentRow(row.id, facts, messages))
+		const listed = recentRow(row.id, facts, messages)
+		const command = unsent[0] ? parseShellRecord(unsent[0].text)?.command : undefined
+		out.push(command ? commandRow(listed, command) : listed)
 		if (out.length >= boundedLimit) break
 	}
 	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+/** Every root conversation of this folder, newest first, without reading any log. */
+export async function listConversationStamps(
+	s: CliSessions,
+	archived: boolean,
+): Promise<{ readonly id: SessionId; readonly updatedAt: string }[]> {
+	await refreshProjectListingIndex(s)
+	const rows = await s.index.listSessions({
+		slug: s.slug,
+		rootsOnly: true,
+		includeArchived: archived,
+	})
+	const seen = new Set<SessionId>()
+	return rows
+		.filter((row) => row.projectId === s.projectId && row.archived === archived)
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.filter((row) => !seen.has(row.id) && seen.add(row.id))
+		.map((row) => ({ id: row.id, updatedAt: row.updatedAt }))
+}
+
+/** Characters of one conversation that are searched. */
+const SAID_MAX_CHARS = 2_000_000
+/** Records of a log read between two chances for the keyboard. */
+const SAID_RECORDS_AT_ONCE = 200
+/** Characters of a message past the search bound that a title and a preview still need. */
+const NAMING_CHARS = 600
+/** A body saved apart is read and parsed in one go, so a larger one is left unsearched. */
+const SAID_BODY_MAX_BYTES = 8 * 1024 * 1024
+
+export interface SaidInConversation {
+	readonly row: RecentConversation
+	/** What either side said, a message after another, up to the search bound. */
+	readonly said: string
+	/** Not all of it: longer than is searched, or a part saved apart could not be read. */
+	readonly partial: boolean
+}
+
+/**
+ * One conversation as its list row, with what either side said in it: every
+ * message the log recorded, so what a compaction folded away is still found,
+ * without what the person took back. Tool calls and their results are not what
+ * was said, and are let go as they are read. Null for a log that is not this
+ * folder's, that was read whole and holds no message, or when the search was dropped.
+ */
+export async function readSaidInConversation(
+	s: CliSessions,
+	id: SessionId,
+	archived: boolean,
+	signal?: AbortSignal,
+): Promise<SaidInConversation | null> {
+	const log = openConversationLog(s, id)
+	const facts = new ConversationFactsFold()
+	// What names the conversation and tells which turns were taken back.
+	const kept: SessionRecord[] = []
+	const spoken: { turnId?: TurnId; messageId?: string; text: string }[] = []
+	const replaced = new Map<string, Message['content']>()
+	let left = SAID_MAX_CHARS
+	let partial = false
+
+	/** A body saved apart from its record; the record's preview when it cannot be read. */
+	const saved = async <T>(ref: SpillRef, preview: T): Promise<T> => {
+		if (left <= 0) {
+			partial = true
+			return preview
+		}
+		try {
+			return JSON.parse(
+				await log.readSpill(ref, { maxBytes: SAID_BODY_MAX_BYTES, ...(signal ? { signal } : {}) }),
+			) as T
+		} catch {
+			partial = true
+			return preview
+		}
+	}
+	const say = (message: Message, turnId?: TurnId, messageId?: string): Message => {
+		const { content } = message
+		if (message.role === 'tool' || typeof content !== 'string')
+			return { ...message, content: '' } as Message
+		const past = left <= 0
+		// A message with a source is theirs only as far as it carries their words: what they sent to
+		// a running reply or from another terminal, and a goal they set.
+		const words =
+			message.role === 'assistant' || (message.role === 'user' && message.source === undefined)
+				? content
+				: wordsOf(message)
+		if (words !== undefined && words.trim().length > 0) {
+			const text = words.slice(0, Math.max(0, left))
+			if (text.length < words.length) partial = true
+			left -= text.length
+			if (text) spoken.push({ turnId, messageId, text })
+		}
+		return past ? ({ ...message, content: content.slice(0, NAMING_CHARS) } as Message) : message
+	}
+
+	let read = 0
+	for await (const { record } of streamSessionLog(conversationLogPath(s, id), {
+		mode: 'tolerant',
+		sessionId: id,
+	})) {
+		facts.apply(record)
+		if (record.type === 'message') {
+			const message =
+				record.spill && record.content.role !== 'tool'
+					? await saved(record.spill, record.content)
+					: record.content
+			kept.push({ ...record, content: say(message, record.turnId, record.messageId) })
+		} else if (record.type === 'compaction') {
+			// A fork's history is in no message record of its own.
+			const summary =
+				record.strategy !== 'fork'
+					? []
+					: Array.isArray(record.summary)
+						? record.summary
+						: await saved<Message[]>(record.summary, [])
+			kept.push({ ...record, summary: summary.map((message) => say(message)) })
+		} else if (record.type === 'message_replaced' || record.type === 'message_edited') {
+			replaced.set(record.targetMessageId, record.content.content)
+		} else if (record.type === 'turn_started' || record.type === 'turn_failed') {
+			kept.push(record)
+		}
+		read += 1
+		if (read % SAID_RECORDS_AT_ONCE === 0) {
+			await new Promise((resolve) => setImmediate(resolve))
+			if (signal?.aborted) return null
+		}
+	}
+	// Given up during the last read: what was read is not the whole, and is not to be kept.
+	if (signal?.aborted) return null
+
+	const found = facts.facts(id)
+	if (
+		!found ||
+		found.archived !== archived ||
+		found.started.projectId !== s.projectId ||
+		(found.started.tenantId !== undefined && found.started.tenantId !== s.tenantId)
+	)
+		return null
+	const gone = withdrawnTurns(kept)
+	const said = spoken
+		.flatMap(({ turnId, messageId, text }) => {
+			if (turnId && gone.has(turnId)) return []
+			const now = messageId ? replaced.get(messageId) : undefined
+			return [typeof now === 'string' ? now : text]
+		})
+		.join('\n')
+	// Nothing to search is not the same as nothing read: the second is counted, and its title found.
+	if (!said && !partial) return null
+	const row = recentRow(id, { ...found, records: kept }, recordedMessages(kept))
+	return { row, said, partial }
+}
+
+/** A conversation that holds only commands goes by the first one, unless a person named it. */
+function commandRow(row: RecentConversation, command: string): RecentConversation {
+	const line = `! ${command.replace(/\s+/g, ' ').trim()}`
+	return { ...row, preview: line.slice(0, 240), ...(row.named ? {} : { title: line.slice(0, 80) }) }
 }
 
 /** Preserve only a phase proved by the selected, unchanged public text. */
@@ -1145,7 +1334,7 @@ function recentRow(
 		(message): message is UserMessage => message.role === 'user' && message.source === undefined,
 	)
 	const first = typed[0]?.content.trim().slice(0, 600)
-	const pr = pullRequestOfRecords(facts.records)
+	const pr = facts.pullRequest
 	return {
 		id,
 		...(pr ? { pr } : {}),
@@ -1647,6 +1836,22 @@ async function takenTitles(s: CliSessions): Promise<Record<string, string>> {
 }
 
 /**
+ * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
+ * replaced by an edit of the last message.
+ */
+export function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
+	const turns = new Set<string>(turnsReplacedByEdits(records))
+	for (const record of records)
+		if (
+			record.type === 'turn_failed' &&
+			record.failure?.code === 'abandoned' &&
+			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
+		)
+			turns.add(record.turnId)
+	return turns
+}
+
+/**
  * Every message the log ever recorded, in order: a fork's seeded history and
  * each `message` record, before any compaction or replacement folds them.
  *
@@ -1656,9 +1861,12 @@ async function takenTitles(s: CliSessions): Promise<Record<string, string>> {
  */
 function recordedMessages(records: readonly SessionRecord[]): Message[] {
 	const out: Message[] = []
+	// A message the person replaced or took back no longer names the conversation.
+	const gone = withdrawnTurns(records)
 	for (const record of records) {
-		if (record.type === 'message') out.push(record.content)
-		else if (record.type === 'compaction' && Array.isArray(record.summary)) {
+		if (record.type === 'message') {
+			if (!record.turnId || !gone.has(record.turnId)) out.push(record.content)
+		} else if (record.type === 'compaction' && Array.isArray(record.summary)) {
 			if (record.strategy === 'fork') out.push(...record.summary)
 		}
 	}

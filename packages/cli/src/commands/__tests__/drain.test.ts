@@ -14,10 +14,12 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { SessionPaths } from '@namzu/sdk'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { DRAIN_EXCLUSIONS, oneTurnSessionOptions } from '../../config/session-options.js'
+import { writeTurnTools } from '../../integrations/sessions/turn-tools.js'
 import { fakeAgentSession } from '../../tui/__fixtures__/agent-session.js'
 import type { CommandContext } from '../types.js'
 
@@ -39,6 +41,14 @@ const spies = vi.hoisted(() => ({
 	readSessionStart: vi.fn(),
 	logAt: vi.fn(),
 	abandonTurn: vi.fn(),
+	read: vi.fn(),
+	reloadConfig: vi.fn(),
+}))
+
+// What the drain reads again while it runs, to see whether computer use was switched off.
+vi.mock('../../config/load.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../config/load.js')>()),
+	loadConfig: spies.reloadConfig,
 }))
 
 vi.mock('@namzu/sdk', async (importOriginal) => {
@@ -54,7 +64,7 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 		DiskSessionLog: {
 			at: (...args: unknown[]) => {
 				spies.logAt(...args)
-				return { sessionId: SESSION, activeTurn: spies.activeTurn }
+				return { sessionId: SESSION, activeTurn: spies.activeTurn, read: spies.read }
 			},
 		},
 		abandonTurn: spies.abandonTurn,
@@ -157,6 +167,8 @@ beforeEach(() => {
 	spies.claimSession.mockResolvedValue(LEASE)
 	spies.releaseSession.mockResolvedValue(undefined)
 	spies.abandonTurn.mockResolvedValue(undefined)
+	// The turn's records: none unless a test says what was recorded.
+	spies.read.mockImplementation(async function* () {})
 })
 
 describe('refusing a pass whose scope nobody named', () => {
@@ -400,7 +412,14 @@ describe('the drain takes the saved settings as every other entry point does', (
 			computerUseUnattended: true,
 			deniedComputerApps: ['Banking'],
 		})
-		expect((options.computerUseSwitch as () => boolean)()).toBe(true)
+		// The switch is read from the files again each time, so turning it off stops the work
+		// and a name added to Denied apps joins the list.
+		const on = options.computerUseSwitch as () => boolean
+		spies.reloadConfig.mockReturnValue({ computerUse: { enabled: true, deniedApps: ['Wallet'] } })
+		expect(on()).toBe(true)
+		expect((options.readDeniedComputerApps as () => string[])()).toEqual(['Banking', 'Wallet'])
+		spies.reloadConfig.mockReturnValue({ computerUse: { enabled: false } })
+		expect(on()).toBe(false)
 	})
 
 	it("hands the session every resolver key it does not exclude with a reason, with the resolver's own value", async () => {
@@ -528,7 +547,9 @@ describe('the resume is actually reached, carrying the lease', () => {
 	})
 
 	it('reports a turn settled between the listing and the claim as already handled', async () => {
+		// Read once for the turn's tool list and once by the listing; gone after the claim.
 		spies.activeTurn
+			.mockResolvedValueOnce({ turnId: TURN, state: 'interrupted', paused: false })
 			.mockResolvedValueOnce({ turnId: TURN, state: 'interrupted', paused: false })
 			.mockResolvedValueOnce(null)
 		const { ctx, printed } = contextCapturing()
@@ -539,11 +560,69 @@ describe('the resume is actually reached, carrying the lease', () => {
 	})
 
 	it('reports an empty pass when the session has no active turn', async () => {
-		spies.activeTurn.mockResolvedValueOnce(null)
+		spies.activeTurn.mockResolvedValue(null)
 		const { ctx, printed } = contextCapturing()
 		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
 		expect(spies.claimSession).not.toHaveBeenCalled()
 		expect(printed[0]).toMatchObject({ listed: 0, resumed: 0 })
+	})
+})
+
+describe('a continued turn keeps what it was started with', () => {
+	/** The records of a turn that last ran under `mode`. */
+	const ranUnder = (mode: string) =>
+		spies.read.mockImplementation(async function* () {
+			yield { record: { type: 'turn_approval_policy_recorded', turnId: TURN, name: mode } }
+		})
+	const resumed = () => resumeDurable.mock.calls[0]?.[0] as { permissionMode?: string }
+
+	it('goes on under the permission mode its records name', async () => {
+		ranUnder('accept-edits')
+		const { ctx } = contextCapturing()
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
+		expect(resumed().permissionMode).toBe('accept-edits')
+	})
+
+	it('runs only preapproved calls when the settings now refuse its mode', async () => {
+		ranUnder('classify')
+		const { ctx } = contextCapturing()
+		;(ctx.config as { permissionSettings?: unknown }).permissionSettings = {
+			disableAutoMode: true,
+		}
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
+		expect(resumed().permissionMode).toBe('strict')
+	})
+
+	it("keeps the drain's own mode for a turn recorded before modes were saved", async () => {
+		const { ctx } = contextCapturing()
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
+		expect(resumed()).not.toHaveProperty('permissionMode')
+	})
+
+	it('does not continue another turn with the tool list it read', async () => {
+		// One turn when the list is read; another by the time the pass looks.
+		spies.activeTurn.mockResolvedValueOnce({
+			turnId: 'turn_earlier',
+			state: 'interrupted',
+			paused: false,
+		})
+		const { ctx, errors } = contextCapturing()
+		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(1)
+		expect(resumeDurable).not.toHaveBeenCalled()
+		expect(errors.join(' ')).toContain('run namzu drain again')
+		expect(spies.releaseSession).toHaveBeenCalledTimes(1)
+	})
+
+	it('has no more tools than the turn was started with', async () => {
+		const paths = new SessionPaths({ home: HOME, slug: '-workspace' })
+		writeTurnTools(paths, SESSION as never, TURN, { onlyTools: ['read'] })
+		try {
+			const { ctx } = contextCapturing()
+			expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(0)
+			expect(spies.createAgentSession.mock.calls[0]?.[2]).toMatchObject({ onlyTools: ['read'] })
+		} finally {
+			removeTempDir(paths.sessionDir({ sessionId: SESSION as never }))
+		}
 	})
 })
 
@@ -588,11 +667,14 @@ describe('what the pass reports', () => {
 	})
 
 	it('surfaces a refusal from the log rather than reporting an empty pass', async () => {
+		// Once: the first read alone failing must stop the pass, or the turn is continued without
+		// the tool list that read was for.
 		spies.activeTurn.mockRejectedValueOnce(new Error('Session log chain is broken at seq 4'))
 		const { ctx, errors } = contextCapturing()
 		// "Nothing was parked" and "this log cannot be read" are opposite facts.
 		expect(await drainCommand.handler({ ctx, rawArgs: SCOPE_ARGS })).toBe(1)
 		expect(errors.join(' ')).toContain('chain is broken')
+		expect(resumeDurable).not.toHaveBeenCalled()
 	})
 
 	it('reports a lease it could not hand back', async () => {

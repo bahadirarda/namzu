@@ -4,7 +4,7 @@
  * rule in style.css; the working row, the folded row and the open block of steps are in transcript-motion.css.
  */
 
-/* The person's message: a bubble on the column's right edge, 80 percent of the column at most. Its hover row
+/* The person's message: a bubble on the column's right edge, 85 percent of the column at most. Its hover row
    (the clock) takes no height: it is drawn inside the gap under the bubble, so from the bubble's bottom edge to
    the top of whatever follows is --turn-message-gap, shown or not. */
 .normal-transcript .message.user {
@@ -22,6 +22,40 @@
 	top: calc(100% - var(--turn-message-gap) + 4px);
 }
 
+/* A reply's action row is as high as the working row it takes over from when the turn ends, so the reply's
+   last words do not move. Its buttons and clock are centred in it. */
+.normal-transcript .message.assistant > .message-footer {
+	min-height: var(--turn-row-height);
+}
+/* A reply that made files has its action row under the cards. In the last turn that row ends the
+   conversation, exactly where the working row stood; the gap under it returns when a turn follows. */
+.normal-transcript
+	.transcript-turn:not(:has(~ .transcript-turn))
+	> .message.assistant.reply-footer-below {
+	padding-bottom: 0;
+}
+/* A turn that ended without words has only the time of it, drawn inside the gap before the next message as the
+   person's own row is: the holder adds no row of its own, and from the last thing the turn showed to the next
+   message is --turn-end-gap. */
+.normal-transcript .message.assistant.turn-clock:not(.reply-footer-below) {
+	position: relative;
+	padding-bottom: var(--turn-end-gap);
+}
+.normal-transcript .message.assistant.turn-clock:not(.reply-footer-below) > .message-footer {
+	position: absolute;
+	left: 0;
+	top: 4px;
+	min-height: var(--message-footer-row);
+}
+.normal-transcript .message.assistant.reply-column:has(+ .turn-clock:not(.reply-footer-below)) {
+	padding-bottom: 0;
+}
+.normal-transcript
+	.message.assistant.reply-column:has(+ .turn-clock:not(.reply-footer-below))
+	> .turn-activity:last-child {
+	margin-bottom: 0;
+}
+
 /* The reply's text starts on the column's edge. The row reserved under it (and its 2px above that) is unchanged. */
 .normal-transcript .message.assistant > .message-body {
 	padding: 0 0 2px;
@@ -37,12 +71,48 @@
 .normal-transcript .chat-markdown > :last-child {
 	margin-bottom: 0;
 }
+/* A reply's prose has a measure of its own. Only the reply's own top-level blocks: a list item, a quote, a cell
+   and an open block of steps keep the width of what holds them, and code, tables and cards the column's. */
+.normal-transcript
+	.message.assistant
+	.message-body:not(.activity-block *)
+	> .chat-markdown
+	> :is(p, h1, h2, h3, h4, h5, h6, ul, ol, dl) {
+	margin-inline-start: var(--turn-prose-inset);
+	padding-inline-end: var(--turn-prose-stop);
+}
+/* A reply's headings show their level: the first is no larger than the second, and the space above grows with
+   the level. The first block of a reply has no space above it, and what follows a heading adds none. */
+.normal-transcript :where(.message.assistant) .chat-markdown h1 {
+	margin-block: var(--turn-heading-1-before) var(--turn-heading-after);
+	font-size: var(--text-heading);
+	line-height: var(--leading-heading);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown h2 {
+	margin-block: var(--turn-heading-2-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown h3 {
+	margin-block: var(--turn-heading-3-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown :is(h4, h5, h6) {
+	margin-block: var(--turn-heading-4-before) var(--turn-heading-after);
+}
+.normal-transcript :where(.message.assistant) .chat-markdown :is(h1, h2, h3, h4, h5, h6) + * {
+	margin-top: 0;
+}
+.normal-transcript
+	:where(.message.assistant)
+	.chat-markdown
+	:is(h1, h2, h3, h4, h5, h6)
+	+ .chat-markdown-table {
+	margin-top: 0;
+}
 /* A list: the marker of every item starts --turn-list-marker-inset in, the text at the same x on every item, and
    items are 4 apart. A bullet is a small muted square; a numbered list draws its number (the list's own counter,
    so a list that starts at another number keeps it) in the muted colour on the same x. */
 .normal-transcript .chat-markdown :is(ul, ol) {
 	--list-gutter: var(--turn-list-text-inset);
-	padding-left: var(--turn-list-text-inset);
+	padding-inline-start: var(--turn-list-text-inset);
 	list-style: none;
 }
 .normal-transcript .chat-markdown :is(ul, ol) > li {
@@ -52,7 +122,7 @@
 	content: "";
 	position: absolute;
 	top: var(--turn-list-marker-top);
-	left: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
 	width: var(--turn-list-marker);
 	height: var(--turn-list-marker);
 	background: var(--muted-foreground);
@@ -60,8 +130,37 @@
 .normal-transcript .chat-markdown ol > li::before {
 	content: counter(list-item) ".";
 	position: absolute;
-	left: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
 	color: var(--muted-foreground);
+}
+/* A nested list shows its level: an outlined square, then a smaller filled one; numbers, then letters, then
+   roman numerals. */
+.normal-transcript .chat-markdown :is(ul, ol) ul > li:not(.task-list-item)::before {
+	border: 1px solid var(--muted-foreground);
+	background: transparent;
+}
+.normal-transcript .chat-markdown :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item)::before {
+	top: calc(
+		var(--turn-list-marker-top) +
+		(var(--turn-list-marker) - var(--turn-list-marker-small)) /
+		2
+	);
+	inset-inline-start: calc(
+		var(--turn-list-marker-inset) -
+		var(--turn-list-text-inset) +
+		(var(--turn-list-marker) - var(--turn-list-marker-small)) /
+		2
+	);
+	width: var(--turn-list-marker-small);
+	height: var(--turn-list-marker-small);
+	border: 0;
+	background: var(--muted-foreground);
+}
+.normal-transcript .chat-markdown ol ol > li::before {
+	content: counter(list-item, lower-alpha) ".";
+}
+.normal-transcript .chat-markdown ol ol ol > li::before {
+	content: counter(list-item, lower-roman) ".";
 }
 .normal-transcript .chat-markdown li + li {
 	margin-top: var(--turn-list-gap);
@@ -70,13 +169,13 @@
    marker is that far left of its text. */
 .normal-transcript .chat-markdown li > :is(ul, ol) {
 	margin-block: var(--turn-list-gap) 0;
-	padding-left: calc(var(--turn-list-text-inset) - var(--turn-list-marker-inset));
+	padding-inline-start: calc(var(--turn-list-text-inset) - var(--turn-list-marker-inset));
 }
-/* Inline code: a chip --turn-code-height high, 4 in at each side. */
+/* Inline code: a chip --turn-code-height high, 4 in at each side. A long one wraps with the words,
+   its fill round each line's words and not round the column. */
 .normal-transcript .chat-markdown :not(pre) > code {
-	display: inline-block;
-	max-width: 100%;
-	min-height: var(--turn-code-height);
+	display: inline;
+	box-decoration-break: clone;
 	padding: 0 var(--turn-code-pad);
 	border-radius: var(--turn-code-radius);
 	font-family: var(--font-mono);
@@ -92,7 +191,7 @@
 	width: var(--turn-chevron-width);
 	height: var(--turn-chevron-height);
 	margin-left: var(--turn-chevron-gap);
-	transition: transform var(--transcript-frame-duration) var(--transcript-frame-ease);
+	transition: transform var(--transcript-fold-duration) var(--transcript-fold-ease);
 }
 .normal-transcript [data-panel-open] > .fold-chevron {
 	transform: rotate(90deg);
@@ -152,6 +251,76 @@
 }
 .normal-transcript .live-mark {
 	margin-right: var(--turn-mark-gap);
+}
+/* A line that stopped working: the mark's room, its gap and the line's own gap close together, so the words
+   travel to their place instead of jumping there. */
+.normal-transcript .live-mark-closing {
+	overflow: hidden;
+	animation: live-mark-close 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.normal-transcript .live-mark-closing > i {
+	animation: none;
+}
+@keyframes live-mark-close {
+	to {
+		width: 0;
+		margin-right: -0.3em;
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .normal-transcript .live-mark-closing {
+		display: none;
+	}
+}
+
+/* A message the keyboard is on; one a click focused is left as it was. */
+.normal-transcript .message[data-keyboard-focus] {
+	border-radius: var(--radius-chip);
+	background-color: var(--focus-tint);
+	/* The tint reaches past the words without moving them. */
+	box-shadow: 0 0 0 8px var(--focus-tint);
+}
+@media (forced-colors: active) {
+	.normal-transcript .message[data-keyboard-focus] {
+		outline: 2px solid Highlight;
+	}
+}
+
+/* The same mark in the jump button, which stands outside the transcript. */
+.transcript-latest .working-mark {
+	display: grid;
+	flex: none;
+	grid-template: repeat(2, var(--turn-mark-dot)) / repeat(2, var(--turn-mark-dot));
+	align-content: space-between;
+	justify-content: space-between;
+	width: var(--turn-mark-size);
+	height: var(--turn-mark-size);
+}
+.transcript-latest:is(:hover, :focus-visible) > .working-mark {
+	display: none;
+}
+.transcript-latest .working-mark > i {
+	width: var(--turn-mark-dot);
+	height: var(--turn-mark-dot);
+	background: var(--muted-foreground);
+	opacity: 0.3;
+	animation: working-mark-lit 1.2s linear infinite;
+}
+.transcript-latest .working-mark > i:nth-child(2) {
+	animation-delay: 0.3s;
+}
+.transcript-latest .working-mark > i:nth-child(4) {
+	animation-delay: 0.6s;
+}
+.transcript-latest .working-mark > i:nth-child(3) {
+	animation-delay: 0.9s;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .transcript-latest .working-mark > i {
+		animation: none;
+		opacity: 0.6;
+	}
 }
 
 /* A message the engine never received: muted, with a small mark and Send again below it, always shown. */

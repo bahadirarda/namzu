@@ -36,6 +36,9 @@ describe('the fields a thread adds to its row in the app', () => {
 			paths: ['src/footer.ts'],
 			effort: 'high',
 			costUsd: 0.25,
+			// What the thread tools call it, and that the person's message would reach it.
+			threadName: 'fix-footer',
+			takesMessages: true,
 		})
 	})
 

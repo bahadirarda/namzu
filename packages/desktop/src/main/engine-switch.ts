@@ -55,6 +55,19 @@ export class EngineSwitcher {
 		return this.switchTo(version, true)
 	}
 
+	/**
+	 * The person asked: looks again at an engine this run had stopped trying, without interrupting
+	 * anything. An engine given up for a real failure stays given up.
+	 */
+	async retry(): Promise<EngineSwitchOutcome> {
+		await this.running?.catch(() => undefined)
+		const version = this.deps.target()
+		if (!version || this.deps.gaveUp(version)) return 'nothing'
+		this.finished.delete(version)
+		this.tries.delete(version)
+		return this.consider()
+	}
+
 	private async look(): Promise<EngineSwitchOutcome> {
 		const version = this.deps.target()
 		if (!version || this.finished.has(version) || !this.deps.behind(version)) return 'nothing'

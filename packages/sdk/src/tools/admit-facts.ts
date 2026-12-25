@@ -48,6 +48,8 @@ function flag(value: unknown): true | undefined {
 
 /** The person's own words are kept whole well past an ordinary field's bound. */
 const MAX_ANSWER_TEXT = 20_000
+/** A plan is read whole again later; only one longer than this is cut, and says so. */
+const MAX_PLAN_TEXT = 60_000
 
 function answerText(value: unknown): string | undefined {
 	return typeof value === 'string' && value.length <= MAX_ANSWER_TEXT ? value : undefined
@@ -149,6 +151,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 					status === 'input-required'
 						? status
 						: undefined,
+				paused: flag(value.paused) === true ? true : undefined,
 			})
 		}
 		case 'command':
@@ -264,16 +267,17 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 		}
 		case 'questions': {
 			const outcome =
-				value.outcome === 'discussed'
-					? 'discussed'
-					: value.outcome === 'answered'
-						? 'answered'
-						: undefined
+				value.outcome === 'discussed' ||
+				value.outcome === 'answered' ||
+				value.outcome === 'unanswered'
+					? value.outcome
+					: undefined
 			if (outcome === undefined || !Array.isArray(value.questions)) return undefined
 			if (value.questions.length === 0 || value.questions.length > 8) return undefined
 			const questions: {
 				question: string
 				header?: string
+				unit?: string
 				options?: readonly string[]
 				picked?: readonly string[]
 				freeText?: string
@@ -281,15 +285,19 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 			}[] = []
 			for (const entry of value.questions) {
 				if (!isRecord(entry)) return undefined
-				const question = answerText(entry.question)
-				if (question === undefined || typeof entry.answered !== 'boolean') return undefined
+				const asked = answerText(entry.question)
+				if (asked === undefined || typeof entry.answered !== 'boolean') return undefined
+				// A question is bounded as one; an older build saved what it was given.
+				const question = asked.length > MAX_TEXT ? `${asked.slice(0, MAX_TEXT - 1)}…` : asked
 				const header = answerText(entry.header)
+				const unit = answerText(entry.unit)
 				const options = labels(entry.options)
 				const picked = labels(entry.picked)
 				const freeText = ownWords(entry.freeText)
 				questions.push({
 					question,
 					...(header === undefined ? {} : { header }),
+					...(unit === undefined ? {} : { unit }),
 					...(options === undefined ? {} : { options }),
 					...(picked === undefined ? {} : { picked }),
 					...(freeText === undefined ? {} : { freeText }),
@@ -297,6 +305,52 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				})
 			}
 			return { kind: 'questions', outcome, questions }
+		}
+		case 'plan': {
+			const decision =
+				value.decision === 'approved' ||
+				value.decision === 'kept-planning' ||
+				value.decision === 'handed-over'
+					? value.decision
+					: undefined
+			const { plan, revision } = value
+			if (
+				decision === undefined ||
+				typeof plan !== 'string' ||
+				typeof revision !== 'string' ||
+				!/^[0-9a-f]{64}$/.test(revision)
+			)
+				return undefined
+			const long = plan.length > MAX_PLAN_TEXT
+			return pick<ToolFacts>({
+				kind: 'plan',
+				decision,
+				plan: long ? `${plan.slice(0, MAX_PLAN_TEXT - 1)}…` : plan,
+				clipped: long || value.clipped === true ? true : undefined,
+				revision,
+				mode: answerText(value.mode)?.slice(0, 40),
+				feedback: ownWords(value.feedback),
+			})
+		}
+		case 'thread': {
+			const name = text(value.name)
+			const title = text(value.title)
+			if (!name || !title) return undefined
+			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
+		}
+		case 'thread_suggestions': {
+			if (!Array.isArray(value.items) || value.items.length === 0) return undefined
+			const items: { title: string; summary?: string }[] = []
+			for (const item of value.items.slice(0, 6)) {
+				const title = text((item as { title?: unknown } | null)?.title)
+				if (!title) return undefined
+				const summary = text((item as { summary?: unknown }).summary)
+				items.push({
+					title: title.slice(0, 200),
+					...(summary ? { summary: summary.slice(0, 500) } : {}),
+				})
+			}
+			return { kind: 'thread_suggestions', items }
 		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)

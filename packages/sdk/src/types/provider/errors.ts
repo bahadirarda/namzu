@@ -337,6 +337,50 @@ export function readTransportCause(err: unknown): TransportCause | undefined {
 	return undefined
 }
 
+/**
+ * Codes that name a failure to connect at all: the name did not resolve, or no
+ * connection to it could be opened, so not one byte of a request left.
+ */
+const CONNECT_ERRNOS: ReadonlySet<string> = new Set([
+	'ENOTFOUND',
+	'EAI_AGAIN',
+	'ECONNREFUSED',
+	'ENETUNREACH',
+	'ENETDOWN',
+	'EHOSTUNREACH',
+	'EHOSTDOWN',
+	'UND_ERR_CONNECT_TIMEOUT',
+])
+
+/**
+ * The system calls that run before a request is written. A route that goes away
+ * under an open connection raises the same codes on `read` or `write`, and then
+ * the request may well have arrived.
+ */
+const CONNECT_SYSCALLS: ReadonlySet<string> = new Set(['connect', 'getaddrinfo'])
+
+/**
+ * Did this request fail before it left this computer?
+ *
+ * True when something on the cause chain says so (`neverSent: true`), or when a
+ * link carries a connect-stage code: nothing reached the provider, so nothing
+ * was generated or billed, and sending it again repeats nothing. A reset, a
+ * broken pipe or a timeout after connecting stays unknown.
+ */
+export function neverSent(err: unknown): boolean {
+	for (const link of causeChain(err)) {
+		if (link.neverSent === true) return true
+		const { code, syscall } = link
+		if (typeof code !== 'string') continue
+		const connecting = typeof syscall === 'string' && CONNECT_SYSCALLS.has(syscall)
+		// An `ETIMEDOUT` says when it happened only through the call it names.
+		if (code === 'ETIMEDOUT' ? connecting : CONNECT_ERRNOS.has(code)) {
+			if (syscall === undefined || connecting) return true
+		}
+	}
+	return false
+}
+
 /** Node/undici transport failures that mean "never reached the model". */
 const NETWORK_ERRNOS: ReadonlySet<string> = new Set([
 	'ECONNRESET',
@@ -689,6 +733,18 @@ export function classifyProviderError(
 			message,
 			providerId,
 			retryable: false,
+			cause: err,
+		})
+	}
+
+	// A request that never left is a connection that could not be made, whatever
+	// wrapped it on the way up. It carries no status: nothing answered.
+	if (status === undefined && neverSent(err) && readCertificateFailure(err) === undefined) {
+		return new ProviderError({
+			code: 'network',
+			message,
+			providerId,
+			retryable: declared,
 			cause: err,
 		})
 	}

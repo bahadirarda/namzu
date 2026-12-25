@@ -8,6 +8,8 @@ import {
 	keepFrames,
 	keepSteps,
 } from './computer-protocol.js'
+import type { ConversationAllow } from './conversation-allows.js'
+import { QUESTION_TOOL } from './conversation-status.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
 	AttachmentView,
@@ -18,8 +20,12 @@ import type {
 	DesktopTurnUndo,
 	PermissionView,
 	QueuedMessageView,
+	ReplyModel,
 	TurnLedgerView,
 } from './protocol.js'
+import type { AskedQuestion } from './tool-facts.js'
+import { type TurnFailure, readTurnFailure } from './turn-failure.js'
+import { type SavingState, type TurnRefusal, foldRefusal } from './turn-notices.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -27,6 +33,18 @@ export type TimelineEntry =
 	| { kind: 'message'; index: number; turn: number }
 	| { kind: 'tool'; id: string; turn: number }
 	| { kind: 'reasoning'; id: string; turn: number }
+	| ShortenedEntry
+/**
+ * Where the engine shortened the conversation: from this line on, the model no longer had the full
+ * earlier text. It stays where it happened, live and after reopening.
+ */
+export interface ShortenedEntry {
+	kind: 'shortened'
+	id: string
+	turn: number
+	tokensBefore: number
+	tokensAfter: number
+}
 export interface ReasoningSegment {
 	text: string
 	/** A thought a relaunch restored without its text: it keeps the turn's work line, and shows nothing itself. */
@@ -54,6 +72,8 @@ export interface TurnState {
 	wake?: true
 	stopReason?: string
 	error?: string
+	/** Why the model provider stopped the turn, when the engine said; words the failure card. */
+	failure?: TurnFailure
 	reason?: string
 	result?: string
 	/** What the turn changed and what checked it, as the kernel recorded it; absent until it says. */
@@ -64,6 +84,10 @@ export interface TurnState {
 	waitingSince?: number
 	/** When the last wait ended, so a step that began before it counts only from here. */
 	resumedAt?: number
+	/** The turn was tried again: its clock runs from the retry, not from the first message. */
+	retried?: true
+	/** A model declined in this turn, and what was done about it. */
+	refusal?: TurnRefusal
 }
 /**
  * A finished edit reports a sentence for the model; the change itself is what the call carried.
@@ -86,7 +110,7 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	outputClipped?: true
 	/** First admitted call presentation, distinct from the current result view. */
 	readonly callView?: ToolCallView
-	/** Display-only historical outcome absent from ACP's live three-state union. */
+	/** A call a hook skipped: said by the live update's `skipped`, or by the saved history. */
 	readonly historicalStatus?: 'skipped'
 	/** A saved action whose view was never journaled: named from its tool, nothing to open. */
 	readonly detailUnavailable?: true
@@ -112,9 +136,16 @@ export interface ThreadState {
 	 * report stays absent, and the context ring draws only from what is here.
 	 */
 	usage?: ThreadUsage
-	/** A compaction pass in flight, or one that just finished; cleared by the next thing the turn does. */
+	/**
+	 * A compaction pass in flight, or one that finished without saying what it shortened; cleared by the
+	 * next thing the turn does. A pass that did say leaves a line in the timeline instead.
+	 */
 	compaction?: { state: 'running' } | { state: 'done'; tokensBefore?: number; tokensAfter?: number }
 	liveInputSupported: boolean
+	/** The model the running reply was started on. */
+	replyModel?: ReplyModel
+	/** The engine can move a command the reply waits on to the background. */
+	commandsMovable?: true
 	queued: string[]
 	queuedItems: QueuedMessageView[]
 	/** Accepted current-turn input remains distinct from a started next-turn prompt. */
@@ -128,6 +159,8 @@ export interface ThreadState {
 	}[]
 	error?: string
 	retryLastTurnUnavailable?: string
+	/** Tool servers the latest reply ran without. */
+	missingToolServers?: string[]
 	retry?: DesktopTurnRetry
 	retryNotice?: string
 	/** A new message may close this provider-stopped turn and go on; see `DesktopRetryStatus.closable`. */
@@ -152,9 +185,25 @@ export interface ThreadState {
 	 * Stays until the next message is sent.
 	 */
 	mediaNotice?: string
+	/** Set while the conversation is not reaching the disk, and after, until the next message. */
+	saving?: SavingState
+	/**
+	 * The first turn whose words may not all be on disk: what is drawn here is then the only copy.
+	 * A later message clears the notice, never this.
+	 */
+	unsavedSince?: number
+	/** How many parts of this conversation the disk never got. */
+	lostParts?: number
+	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
+	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
+	/**
+	 * What a question call asked, by the call's key. A reply stopped while the card was open leaves no
+	 * answer on the call, and its row still says what was asked.
+	 */
+	asked?: Record<string, AskedQuestion[]>
 	activeToolIds: string[]
 	permissions: PermissionView[]
 	/**
@@ -181,12 +230,18 @@ export interface ThreadState {
 	computerSteps?: ComputerStepView[]
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps?: ComputerAppsView
+	/** What the person chose not to be asked about again in this conversation. */
+	conversationAllows?: ConversationAllow[]
 	/** Calls that were still waiting for an answer when the turn ended: they never ran. */
 	unanswered?: { turn: number; calls: { id: string; name: string }[] }
 	reasoning: Record<string, ReasoningSegment>
 	activeReasoningId?: string
+	/** The newest thought from before the model request under way: a failed attempt leaves it. */
+	priorThoughtId?: string
 	responding: boolean
 	partial?: boolean
+	/** How many saved messages stand before the ones held; absent when the engine does not say. */
+	historyStart?: number
 	/** Some saved action details were absent or exceeded their display bounds. */
 	historyWorkPartial?: boolean
 	stopReason?: string
@@ -231,8 +286,107 @@ export const emptyThread = (): ThreadState => ({
 	reasoning: {},
 	responding: false,
 })
+/**
+ * A saved reply of several public parts reads as it did live: each part a row of its own, where the
+ * reply stands. Applied last, since the history's work is placed by the rows as they were sent.
+ */
+export function withTextParts(thread: ThreadState): ThreadState {
+	if (!thread.messages.some((message) => message.textParts)) return thread
+	const messages: ChatMessage[] = []
+	const rows = thread.messages.map((message) => {
+		const { textParts, ...whole } = message
+		const from = messages.length
+		const parts =
+			message.role === 'assistant' &&
+			Array.isArray(textParts) &&
+			textParts.every((part) => typeof part?.id === 'string' && typeof part.text === 'string')
+				? textParts
+				: []
+		if (!parts.length) messages.push(whole)
+		for (const [index, part] of parts.entries()) {
+			const { phase: _phase, citations, cutOff, ...shared } = whole
+			messages.push({
+				...shared,
+				// The cut is at the end of the reply, so only its last part says so.
+				...(cutOff && index === parts.length - 1 ? { cutOff } : {}),
+				text: part.text,
+				textPartId: part.id,
+				...(part.phase === 'commentary' || part.phase === 'final_answer'
+					? { phase: part.phase }
+					: {}),
+				// The sources belong to the last part, as they do live.
+				...(citations && index === parts.length - 1 ? { citations } : {}),
+			})
+		}
+		return Array.from({ length: messages.length - from }, (_, offset) => from + offset)
+	})
+	const timeline: TimelineEntry[] = []
+	// A final part whose message also searched stands after the search, as it did live: the steps
+	// recorded with the turn's last message are ones it ran while it was being written.
+	let held: TimelineEntry[] = []
+	let heldTurn = 0
+	const release = () => {
+		timeline.push(...held)
+		held = []
+	}
+	for (const [at, entry] of thread.timeline.entries()) {
+		if (held.length && (entry.turn !== heldTurn || entry.kind === 'shortened')) release()
+		if (entry.kind !== 'message') {
+			timeline.push(entry)
+			continue
+		}
+		const spread = (rows[entry.index] ?? []).map((index) => ({
+			...entry,
+			index,
+		}))
+		const later = thread.timeline.slice(at + 1).filter((other) => other.turn === entry.turn)
+		// A reply that ended on commentary alone is its own answer, as it is read live.
+		if (
+			spread.length > 1 &&
+			spread.every((part) => messages[part.index]?.phase === 'commentary') &&
+			!later.some((other) => other.kind === 'message' || other.kind === 'tool')
+		)
+			for (const part of spread) {
+				const { phase: _phase, ...answer } = messages[part.index] as ChatMessage
+				messages[part.index] = answer
+			}
+		const final = spread.filter((part) => messages[part.index]?.phase === 'final_answer')
+		const late =
+			final.length > 0 &&
+			spread.some((part) => messages[part.index]?.phase === 'commentary') &&
+			!later.some((other) => other.kind === 'message')
+		if (!late) {
+			timeline.push(...spread)
+			continue
+		}
+		timeline.push(...spread.filter((part) => !final.includes(part)))
+		held = final
+		heldTurn = entry.turn
+	}
+	release()
+	return { ...thread, messages, timeline }
+}
+/**
+ * A held message with its whole saved text in place of the start of it. Chips it already has stay,
+ * since they know their pictures.
+ */
+export function withWholeText(
+	message: ChatMessage,
+	whole: { text: string; attachments?: AttachmentView[] },
+): ChatMessage {
+	const { clipped: _clipped, ...held } = message
+	return {
+		...held,
+		text: whole.text,
+		...(whole.attachments && !held.attachments?.length ? { attachments: whole.attachments } : {}),
+	}
+}
 /** Durable text history provides no reasoning, tool receipts or host duration. */
 export function restoreMessages(thread: ThreadState, input: ChatMessage[]): ThreadState {
+	return withTextParts(restoreRows(thread, input))
+}
+/** `restoreMessages` with one message for each row sent, for a caller that places work by row. */
+export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadState {
 	// A user message carries the model-facing attachment wrapper; show chips, not file text.
 	const messages = input.map((message, index): ChatMessage => {
 		if (message.role !== 'user' || message.attachments?.length) return message
@@ -277,6 +431,7 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 		liveInputSupported: false,
 		turns: {},
 		tools: {},
+		asked: undefined,
 		activity: undefined,
 		activeToolIds: [],
 		reasoning: {},
@@ -297,11 +452,15 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 	}
 }
 /** Explicit waiting and real tools take precedence over model streaming. */
+/** A thread's question: it belongs to no reply, so the end of one neither closes it nor answers it. */
+export function outlivesTurn(request: PermissionView): boolean {
+	return request.asker?.detached === true
+}
 export function threadPhase(
 	thread: ThreadState,
 ): 'idle' | 'waiting' | 'tools' | 'thinking' | 'responding' | 'working' {
 	if (!thread.running || thread.stopReason !== undefined) return 'idle'
-	if (thread.permissions.length) return 'waiting'
+	if (thread.permissions.some((request) => !outlivesTurn(request))) return 'waiting'
 	if (thread.activeToolIds.some((id) => thread.tools[id]?.status === 'pending')) return 'tools'
 	const reasoning = thread.activeReasoningId
 		? thread.reasoning[thread.activeReasoningId]
@@ -333,11 +492,15 @@ function messageIndices(thread: ThreadState, turn: number, messageId?: string): 
 	)
 }
 /**
- * A turn whose message went back to the message box is no longer a sent message: nothing of it
- * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
+ * The thread without turns `from` up to, not including, `to`; later turns take their numbers, as a
+ * reload numbers them. A line for a shortening stays with the turn before.
  */
-function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
-	const dropped = thread.timeline.filter((entry) => entry.turn === turn)
+function removeTurns(thread: ThreadState, from: number, to: number): ThreadState {
+	const inside = (turn: number) => turn >= from && turn < to
+	const renumbered = (turn: number) => (turn >= to ? turn - (to - from) : turn)
+	// A shortening happened whatever became of the message: its line stays with the turn before.
+	const stays = (entry: TimelineEntry) => !inside(entry.turn) || entry.kind === 'shortened'
+	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
 	)
@@ -350,13 +513,15 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		for (const gone of droppedMessages) if (gone < index) before++
 		return index - before
 	}
-	const timeline = thread.timeline
-		.filter((entry) => entry.turn !== turn)
-		.map(
-			(entry): TimelineEntry =>
-				entry.kind === 'message' ? { ...entry, index: moved(entry.index) } : entry,
-		)
-	const { [turn]: _gone, ...turns } = thread.turns
+	const timeline = thread.timeline.filter(stays).map((entry): TimelineEntry => {
+		const turn = inside(entry.turn) ? from - 1 : renumbered(entry.turn)
+		return entry.kind === 'message'
+			? { ...entry, turn, index: moved(entry.index) }
+			: { ...entry, turn }
+	})
+	const turns: ThreadState['turns'] = {}
+	for (const [key, value] of Object.entries(thread.turns))
+		if (!inside(Number(key))) turns[renumbered(Number(key))] = value
 	const tools = Object.fromEntries(
 		Object.entries(thread.tools).filter(([id]) => !droppedIds.has(id)),
 	)
@@ -369,8 +534,7 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		messages,
 		timeline,
 		turns,
-		// The next message takes this turn's number again, as a reload numbers them.
-		turn: turn === thread.turn ? turn - 1 : thread.turn,
+		turn: inside(thread.turn) ? from - 1 : renumbered(thread.turn),
 		tools,
 		reasoning,
 		activeToolIds: thread.activeToolIds.filter((id) => !droppedIds.has(id)),
@@ -378,8 +542,26 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 			thread.activeReasoningId && droppedIds.has(thread.activeReasoningId)
 				? undefined
 				: thread.activeReasoningId,
-		unanswered: unanswered?.turn === turn ? undefined : unanswered,
-		permissions: [],
+		unanswered:
+			unanswered === undefined || inside(unanswered.turn)
+				? undefined
+				: { ...unanswered, turn: renumbered(unanswered.turn) },
+		liveInputs: thread.liveInputs.map((input) => ({
+			...input,
+			timelineIndex:
+				input.timelineIndex -
+				thread.timeline.slice(0, input.timelineIndex).filter((entry) => !stays(entry)).length,
+		})),
+	}
+}
+/**
+ * A turn whose message went back to the message box is no longer a sent message: nothing of it
+ * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
+ */
+function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
+	return {
+		...removeTurns(thread, turn, turn + 1),
+		permissions: thread.permissions.filter(outlivesTurn),
 		liveInputs: [],
 		error: undefined,
 		stopReason: undefined,
@@ -393,6 +575,26 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		running: false,
 	}
 }
+/** An edited message took the place of the one before it: that exchange leaves the transcript. */
+export function replaceExchange(
+	thread: ThreadState,
+	messageId: string,
+	byMessageId: string,
+): ThreadState {
+	const turnOf = (id: string) => {
+		const index = thread.messages.findIndex(
+			(message) => message.role === 'user' && message.messageId === id,
+		)
+		return index < 0
+			? undefined
+			: thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn
+	}
+	const from = turnOf(messageId)
+	const to = turnOf(byMessageId)
+	return from === undefined || to === undefined || to <= from
+		? thread
+		: removeTurns(thread, from, to)
+}
 /**
  * Puts a steer's own bubble into the transcript at `insertion` and marks it delivered.
  * Shared by the engine's delivery receipt and by the proof that a later reply gives.
@@ -401,7 +603,7 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 	const input = thread.liveInputs.find((item) => item.id === inputId)
 	if (!input) return thread
 	const at = Math.min(insertion, thread.timeline.length)
-	return {
+	const placed: ThreadState = {
 		...thread,
 		messages: [
 			...thread.messages,
@@ -425,6 +627,13 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 					: item,
 		),
 	}
+	// The same message, stopped earlier before it reached the engine, is no longer unsent.
+	return removeMessages(
+		placed,
+		placed.messages.flatMap((message, index) =>
+			message.unsent && message.messageId === `live:${input.id}` ? [index] : [],
+		),
+	)
 }
 /** True when a steer sent after the last timeline entry is still waiting for its receipt. */
 function hasUnplacedSteer(thread: ThreadState): boolean {
@@ -450,10 +659,21 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 		timeline: [...thread.timeline, { kind: 'message', index: thread.messages.length, turn }],
 	}
 }
-/** Drops the unsent copies of this text; what the engine never received is not history. */
-function withoutUnsent(thread: ThreadState, text: string): ThreadState {
+/**
+ * Drops the unsent copies of this text or this message; what the engine never received is not
+ * history.
+ */
+export function withoutUnsent(
+	thread: ThreadState,
+	text: string | undefined,
+	messageId?: string,
+): ThreadState {
 	const removed = thread.messages.flatMap((message, index) =>
-		message.unsent && message.role === 'user' && message.text === text ? [index] : [],
+		message.unsent &&
+		message.role === 'user' &&
+		(message.text === text || (messageId !== undefined && message.messageId === messageId))
+			? [index]
+			: [],
 	)
 	return removeMessages(thread, removed)
 }
@@ -564,6 +784,59 @@ function completedMessage(
 		indices.filter((entry) => entry !== index),
 	)
 }
+/**
+ * The request is being made again. Thinking the failed attempt left after the turn's last reply,
+ * call or earlier request belongs to nothing that will be kept; a reply that was cut in the
+ * middle stays, marked. `resumed` says the turn had paused: a step's own retry follows a reply the
+ * model itself ended as refused, never a cut one.
+ */
+function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
+	const dropped = new Set<string>()
+	let cut: number | undefined
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const entry = thread.timeline[at]
+		if (!entry || entry.turn !== thread.turn) break
+		if (entry.kind === 'reasoning') {
+			if (entry.id === thread.priorThoughtId) break
+			dropped.add(entry.id)
+		} else if (entry.kind === 'message') {
+			const message = thread.messages[entry.index]
+			if (resumed && message?.role === 'assistant' && message.stopReason === 'refusal')
+				cut = entry.index
+			break
+		}
+		// A search the service ran inside the same request does not part the reply from its end.
+		else if (entry.kind === 'tool' && !(resumed && entry.id.startsWith('provider-hosted-'))) break
+	}
+	const message = cut === undefined ? undefined : thread.messages[cut]
+	if (!dropped.size && !message) return thread
+	const reasoning = { ...thread.reasoning }
+	for (const id of dropped) delete reasoning[id]
+	const next: ThreadState = {
+		...thread,
+		reasoning,
+		timeline: thread.timeline.filter(
+			(entry) => entry.kind !== 'reasoning' || !dropped.has(entry.id),
+		),
+		...(thread.activeReasoningId && dropped.has(thread.activeReasoningId)
+			? { activeReasoningId: undefined }
+			: {}),
+	}
+	return cut === undefined || !message
+		? next
+		: replaceMessage(next, cut, { ...message, cutOff: true })
+}
+function markCutReply(thread: ThreadState, turn: number): ThreadState {
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const entry = thread.timeline[at]
+		if (entry?.turn !== turn || entry.kind !== 'message') continue
+		const message = thread.messages[entry.index]
+		return message?.role === 'assistant' && message.stopReason === 'refusal'
+			? replaceMessage(thread, entry.index, { ...message, cutOff: true })
+			: thread
+	}
+	return thread
+}
 function settledAnswer(
 	thread: ThreadState,
 	turn: number,
@@ -580,6 +853,22 @@ function settledAnswer(
 		})
 		.at(-1)
 	const selected = explicit.length ? explicit : fallback === undefined ? [] : [fallback]
+	// The result is the message's parts as they stand: nothing is said a second time.
+	if (
+		messageId !== undefined &&
+		indices.map((index) => thread.messages[index]?.text).join('\n\n') === result
+	) {
+		// All commentary and no final part: those words are the answer, and are read as one.
+		if (selected.length || !result) return thread
+		const messages = [...thread.messages]
+		for (const index of indices) {
+			const message = messages[index]
+			if (!message || message.stopReason === 'tool_use') continue
+			const { phase: _phase, ...answer } = message
+			messages[index] = answer
+		}
+		return { ...thread, messages }
+	}
 	if (!selected.length)
 		return result
 			? appendMessage(thread, turn, {
@@ -607,11 +896,38 @@ function settledAnswer(
 		selected.slice(1),
 	)
 }
-/** The card for a project's tool server waiting for approval, which belongs to no running turn. */
+/** The engine's suggestion of a faster model for screen steps, asked after the turn that used them. */
+export const FAST_MODEL_CARD_ID = 'computer-use-fast-model'
+
+/** The questions of a card the model itself asked, kept so the answered call still says what was asked. */
+function askedBy(thread: ThreadState, request: PermissionView): Partial<ThreadState> {
+	const items = request.question?.questions
+	// The cards that only borrow the question channel are not questions the model asked.
+	if (!items?.length || request.planApproval || request.skillSave || request.scheduleReview)
+		return {}
+	if (request.calls[0]?.name !== QUESTION_TOOL || isHostCard(request)) return {}
+	// A thread's question is no call of this chat: kept here, it could answer for one that shares its id.
+	if (outlivesTurn(request)) return {}
+	// A question's id is its call's id, with its place after `#` when the call asked several.
+	const call = items[0]?.id.split('#')[0]
+	if (!call) return {}
+	return {
+		asked: {
+			...thread.asked,
+			[`${thread.turn}:${call}`]: items.map(({ question, header }) => ({
+				question,
+				...(header ? { header } : {}),
+			})),
+		},
+	}
+}
+/** A question of the engine's own, which belongs to no running turn: a project's tool server waiting
+ * for approval, or the faster-model suggestion. */
 export function isHostCard(request: {
 	question?: { questions: readonly { id: string }[] }
 }): boolean {
-	return request.question?.questions[0]?.id === 'project-mcp-approval'
+	const id = request.question?.questions[0]?.id
+	return id === 'project-mcp-approval' || id === FAST_MODEL_CARD_ID
 }
 
 export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadState {
@@ -625,7 +941,9 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	}
 	const core = applyEventCore(previous, event)
 	const next =
-		event.kind === 'prompt' && core.mediaNotice ? { ...core, mediaNotice: undefined } : core
+		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting || core.saving)
+			? { ...core, mediaNotice: undefined, settingsWaiting: undefined, saving: undefined }
+			: core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -686,6 +1004,28 @@ function applyUsage(
 				...(event.costDescription === undefined ? {} : { costDescription: event.costDescription }),
 			}
 		: thread.usage
+	// Only a pass that says what it shortened summarised the conversation; clearing old tool output
+	// alone says nothing, and keeps the passing note.
+	const shortened =
+		event.compaction === 'finished' &&
+		event.tokensBefore !== undefined &&
+		event.tokensAfter !== undefined &&
+		thread.timeline.length > 0
+			? ({
+					kind: 'shortened',
+					id: `${thread.turn}:${thread.timeline.length}`,
+					turn: thread.turn,
+					tokensBefore: event.tokensBefore,
+					tokensAfter: event.tokensAfter,
+				} satisfies ShortenedEntry)
+			: undefined
+	if (shortened)
+		return {
+			...thread,
+			...(usage ? { usage } : {}),
+			compaction: undefined,
+			timeline: [...thread.timeline, shortened],
+		}
 	const compaction: ThreadState['compaction'] =
 		event.compaction === 'started'
 			? { state: 'running' }
@@ -752,7 +1092,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
 		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
-		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
+		const resent = event.repeatFailed
+			? thread
+			: withoutUnsent(thread, event.prompt, event.messageId)
 		return {
 			...(event.repeatFailed || event.wake
 				? thread
@@ -760,6 +1102,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 						role: 'user',
 						text: event.prompt,
 						...(event.messageId ? { messageId: event.messageId } : {}),
+						...(event.command ? { command: true as const } : {}),
+						...(event.pasted?.length ? { pasted: event.pasted } : {}),
 						...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
 						...(event.attachments?.length ? { attachments: event.attachments } : {}),
 					})),
@@ -830,6 +1174,45 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
+	if (event.kind === 'saving') {
+		const restored = event.saving.state === 'restored'
+		// What was dropped once stays lost, however often saving works again afterwards.
+		const lost =
+			(thread.lostParts ?? 0) +
+			(event.saving.state === 'restored' ? (event.saving.dropped ?? 0) : 0)
+		const whole = restored && !lost
+		return {
+			...thread,
+			saving:
+				event.saving.state === 'restored' && lost
+					? { ...event.saving, dropped: lost }
+					: event.saving,
+			...(lost ? { lostParts: lost } : {}),
+			// Only the turn that began to fail can be confirmed whole by this.
+			unsavedSince: !whole
+				? (thread.unsavedSince ?? thread.turn)
+				: thread.unsavedSince === thread.turn
+					? undefined
+					: thread.unsavedSince,
+		}
+	}
+	if (event.kind === 'model-refusal') {
+		const found = Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)
+		const turn = event.turnId && found ? Number(found[0]) : thread.turn
+		const state = thread.turns[turn]
+		return {
+			...thread,
+			turns: {
+				...thread.turns,
+				[turn]: {
+					...state,
+					refusal: event.step && foldRefusal(state?.refusal, event.step),
+				},
+			},
+		}
+	}
+	if (event.kind === 'tool-servers')
+		return { ...thread, missingToolServers: event.missing.length ? event.missing : undefined }
 	if (event.kind === 'retry-status')
 		return {
 			...thread,
@@ -840,6 +1223,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			handoff: event.handoff,
 		}
 	if (event.kind === 'turn-closed' && event.withdrawn) return withdrawTurn(thread, thread.turn)
+	if (event.kind === 'exchange-replaced')
+		return replaceExchange(thread, event.messageId, event.byMessageId)
 	if (event.kind === 'turn-closed')
 		return {
 			...thread,
@@ -860,9 +1245,10 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn =
 			Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)?.[0] ??
 			thread.turn
+		const attempted = abandonedAttempt({ ...thread, turn: Number(turn) }, true)
+		const at = timestamp(event.at)
 		return {
-			...thread,
-			turn: Number(turn),
+			...attempted,
 			turns: {
 				...thread.turns,
 				[turn]: {
@@ -870,9 +1256,21 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					turnId: event.turnId,
 					endedAt: undefined,
 					error: undefined,
+					failure: undefined,
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
+					refusal: undefined,
+					// A new attempt: its clock starts here, with none of the earlier waits in it.
+					...(at === undefined
+						? {}
+						: {
+								startedAt: at,
+								waitedMs: undefined,
+								waitingSince: undefined,
+								resumedAt: undefined,
+								retried: true as const,
+							}),
 				},
 			},
 			error: undefined,
@@ -904,6 +1302,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				? thread.liveInputs
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
+			replyModel: event.replyModel,
+			commandsMovable: event.commandsMovable,
 			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],
@@ -915,14 +1315,26 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	if (event.kind === 'activity') {
 		if (!thread.running || thread.stopReason !== undefined) return thread
+		const dropped = event.phase === 'attempt-dropped'
+		const last = thread.timeline.at(-1)
 		return {
-			...thread,
+			// What a thrown-away attempt showed goes with it, and a wait it was in is over.
+			...(dropped ? { ...abandonedAttempt(thread, false), providerWait: undefined } : thread),
 			activity: {
 				phase: event.phase,
 				at: event.at,
 				...(event.line ? { line: event.line } : {}),
 			},
-			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
+			...(event.phase === 'model' || dropped
+				? { activeReasoningId: undefined, responding: false }
+				: {}),
+			// Arguments arriving end the thought, and a wait for the provider with it.
+			...(event.phase === 'tool-input'
+				? { activeReasoningId: undefined, providerWait: undefined }
+				: {}),
+			...(event.phase === 'model'
+				? { priorThoughtId: last?.kind === 'reasoning' ? last.id : undefined }
+				: {}),
 		}
 	}
 	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }
@@ -931,7 +1343,16 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (event.kind === 'computer-step')
 		return { ...thread, computerSteps: keepSteps(thread.computerSteps ?? [], event.step) }
 	if (event.kind === 'computer-apps')
-		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
+		return {
+			...thread,
+			computerApps: {
+				granted: event.granted,
+				used: event.used,
+				...(event.always ? { always: event.always } : {}),
+			},
+		}
+	if (event.kind === 'conversation-allows') return { ...thread, conversationAllows: event.allows }
+	if (event.kind === 'settings-waiting') return { ...thread, settingsWaiting: true }
 	if (event.kind === 'permission') {
 		// Its settlement already came: the card is over before it was drawn.
 		if (thread.settledPermissions?.includes(event.request.id)) return thread
@@ -944,13 +1365,16 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			if (firstHost < 0) permissions.push(event.request)
 			else permissions.splice(firstHost, 0, event.request)
 		} else permissions[index] = event.request
-		// The first open request starts a wait: the turn's clock stops counting from here.
+		// The first open request starts a wait: the turn's clock stops counting from here. A thread's
+		// question holds no reply, so it counts for nothing here.
 		const at = timestamp(event.at)
 		const state = thread.turns[thread.turn]
 		return {
 			...thread,
+			...askedBy(thread, event.request),
 			permissions,
-			...(thread.permissions.length === 0 &&
+			...(!outlivesTurn(event.request) &&
+			thread.permissions.every(outlivesTurn) &&
 			at !== undefined &&
 			state &&
 			state.waitingSince === undefined
@@ -959,15 +1383,18 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	}
 	if (event.kind === 'permission-cleared') {
-		// Clearing everything at once is the turn ending; what still waited never ran.
+		// Clearing everything at once is the turn ending; what still waited never ran. A thread's
+		// question is not the turn's and stays until it is named.
 		const calls = event.requestId
 			? []
-			: thread.permissions.flatMap((permission) =>
-					permission.calls.map((call) => ({ id: call.id, name: call.name })),
-				)
+			: thread.permissions
+					.filter((permission) => !outlivesTurn(permission))
+					.flatMap((permission) =>
+						permission.calls.map((call) => ({ id: call.id, name: call.name })),
+					)
 		const permissions = event.requestId
 			? thread.permissions.filter((permission) => permission.id !== event.requestId)
-			: []
+			: thread.permissions.filter(outlivesTurn)
 		const settledPermissions = event.requestId
 			? [
 					...(thread.settledPermissions ?? []).filter((id) => id !== event.requestId),
@@ -978,7 +1405,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const at = timestamp(event.at)
 		const state = thread.turns[thread.turn]
 		const ended =
-			permissions.length === 0 && state?.waitingSince !== undefined
+			permissions.every(outlivesTurn) && state?.waitingSince !== undefined
 				? (() => {
 						const { waitingSince, ...rest } = state
 						return {
@@ -1004,7 +1431,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const at = timestamp(event.at)
 		if (at === undefined) return thread
 		return {
-			...thread,
+			...abandonedAttempt(thread, update.resumed === true),
+			// A call that was being written went with the attempt.
+			...(thread.activity?.phase === 'tool-input' ? { activity: undefined } : {}),
 			providerWait: {
 				at,
 				delayMs: Math.max(0, update.delayMs),
@@ -1139,6 +1568,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const prior = thread.tools[toolKey]
 		const callView =
 			prior?.callView ?? (!update.progress && update.status === 'pending' ? update.view : undefined)
+		// Sent with the first update only.
+		const input = prior?.input ?? update.input
 		const currentTool =
 			update.progress && prior
 				? { ...prior, ...update, status: prior.status, view: prior.view }
@@ -1157,11 +1588,13 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				: undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(liveTool.skipped ? { historicalStatus: 'skipped' as const } : {}),
 			...(stoppedWhileRunning ? { stoppedWhileRunning } : {}),
 			...(prior?.childSessionId && !liveTool.childSessionId
 				? { childSessionId: prior.childSessionId }
 				: {}),
 			callView,
+			...(input ? { input } : {}),
 			...(startedTime ? { startedTime } : {}),
 			...(endedTime ? { endedTime } : {}),
 		}
@@ -1179,6 +1612,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (update.result !== undefined)
 		thread = settledAnswer(thread, turn, update.result, update.messageId, observedTime(event.at))
 	const at = timestamp(event.at)
+	const failure = readTurnFailure(update.failure)
+	// The reply the connection cut says so under itself, as it does when read back.
+	if (failure?.cutOff) thread = markCutReply(thread, turn)
 	return {
 		...thread,
 		turns: {
@@ -1188,6 +1624,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				...(at === undefined || thread.turns[turn]?.endedAt !== undefined ? {} : { endedAt: at }),
 				stopReason: update.stopReason,
 				...(update.error ? { error: update.error } : {}),
+				...(failure ? { failure } : {}),
 				...(update.reason === undefined ? {} : { reason: update.reason }),
 				...(update.result === undefined ? {} : { result: update.result }),
 			},

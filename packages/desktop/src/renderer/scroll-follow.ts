@@ -130,3 +130,66 @@ export function followAfterDisclosure(
 	} = options
 	return wasFollowing && !moved && !panelPausesFollow(panelHeight, viewportHeight)
 }
+
+/**
+ * How near the top of what is loaded the reader comes before the page before it is read: two fifths
+ * of what can be scrolled, never less than 1200px nor more than 6000px.
+ */
+export function earlierThreshold(scrollHeight: number, clientHeight: number): number {
+	return Math.max(1200, Math.min(6000, (scrollHeight - clientHeight) * 0.4))
+}
+
+/**
+ * Whether going up should read the page before now: there is one, none is on its way, the last read
+ * did not fail (the retry is the reader's) and the view is near enough the top.
+ */
+export function wantsEarlier(
+	history: { remaining: number; loading: boolean; failed?: string },
+	view: { scrollTop: number; scrollHeight: number; clientHeight: number },
+): boolean {
+	return (
+		history.remaining > 0 &&
+		!history.loading &&
+		!history.failed &&
+		view.scrollTop < earlierThreshold(view.scrollHeight, view.clientHeight)
+	)
+}
+
+/** Sent up from a row the keyboard moved to: the reader is there, so the view holds still. */
+export const readingEvent = 'namzu:reading'
+
+/**
+ * Whether something between `target` and the conversation's scroller has its own way up to go: a
+ * wheel or an Up key there moves that box, not the conversation.
+ */
+export function risesInside(target: Element | null, scroller: Element): boolean {
+	for (let at = target; at && at !== scroller; at = at.parentElement)
+		if (at.scrollTop > 0) return true
+	return false
+}
+
+/** A row of the conversation: a message, a step, or anything else a turn draws. */
+export const transcriptRows =
+	'.message, .pal-chat-message, [data-transcript-entry-key], .transcript-turn'
+
+/** A press on one of these does what it says; it is not the reader stopping to read. */
+const controls =
+	'a, button, summary, input, textarea, select, label, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [aria-expanded]'
+
+/** As much of an element as `readsHere` asks. */
+export interface PressTarget {
+	closest(selectors: string): unknown
+	matches(selectors: string): boolean
+}
+
+/**
+ * Whether a press or a key on `target` says the reader is reading what is there, so the view must
+ * stop moving under them: a press on the words of a row, or Enter or Space with a row itself
+ * focused. The working line and every control keep the following as it was.
+ */
+export function readsHere(target: PressTarget, key?: string): boolean {
+	if (key !== undefined) return (key === 'Enter' || key === ' ') && target.matches(transcriptRows)
+	return (
+		!target.closest(controls) && !target.closest('.working') && !!target.closest(transcriptRows)
+	)
+}

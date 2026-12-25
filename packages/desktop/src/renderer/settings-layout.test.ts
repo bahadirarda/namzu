@@ -33,6 +33,34 @@ const control: UsageLimitsControl = {
 }
 
 describe('Settings layout rules', () => {
+	it('keeps controls aligned and gives preview rows a single column in a narrow dialog', () => {
+		const page = css('settings-page.css')
+		expect(page).toMatch(/\.settings-row-copy \{[^}]*flex: 1 1 0;[^}]*min-width: 0/)
+		expect(page).toMatch(
+			/\.settings-row-control \{[^}]*align-items: center;[^}]*justify-content: flex-end/,
+		)
+		expect(page).toMatch(/\.settings-dialog \.settings-page-content \{[^}]*margin-inline: auto;/)
+		const preview = page.slice(page.indexOf('.settings-row[data-below] {'))
+		expect(preview).toMatch(
+			/@container settings-dialog \(max-width: 640px\) \{\s*\.settings-row\[data-below\] \{\s*grid-template-columns: minmax\(0, 1fr\)/,
+		)
+	})
+
+	it('leaves room for help and readable choices without styling a hidden description', () => {
+		const page = css('settings-page.css')
+		expect(page).toContain('.settings-row-copy:has(> p:not([hidden]))')
+		expect(page).toMatch(/\.settings-row-help \{[^}]*width: 24px;[^}]*height: 24px/)
+		expect(page).toMatch(
+			/\.settings-row-help:focus-visible \{[^}]*background-color: var\(--focus-tint\)/,
+		)
+		const band = page.slice(page.indexOf('@container settings-dialog (max-width: 760px)'))
+		expect(band).toMatch(
+			/\.settings-font-choice\)\s*> \.settings-row-control \{[^}]*calc\(100% - 138px\)/,
+		)
+		expect(page).toMatch(
+			/\.settings-config-control\[data-inline\] \.settings-config-wide \{[^}]*calc\(100% - 28px\)/,
+		)
+	})
 	it('draws a usage row as label, note, bar and a "used" percent, in that source order', () => {
 		const out = renderToStaticMarkup(createElement(UsageSection, { control }))
 		expect(out).toContain('data-variant="settings"')

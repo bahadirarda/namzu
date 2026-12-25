@@ -1,11 +1,41 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import type { BrowserPaneRequest, BrowserPaneState } from '../shared/browser-pane.js'
+import { ContextMenu } from '@base-ui/react/context-menu'
+import { Menu } from '@base-ui/react/menu'
+import {
+	type CSSProperties,
+	type DragEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
+import type {
+	BrowserDownload,
+	BrowserPageError,
+	BrowserPaneRequest,
+	BrowserPaneState,
+	BrowserRefusedMedia,
+	BrowserTabView,
+} from '../shared/browser-pane.js'
+import { formatSize } from '../shared/format-size.js'
 import type { DesktopApi } from '../shared/protocol.js'
+import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
-import { ArrowLeftIcon, ArrowRightIcon, GlobeIcon, PlusIcon, RefreshIcon, XIcon } from './icons.js'
+import {
+	ArrowLeftIcon,
+	ArrowRightIcon,
+	GlobeIcon,
+	PlusIcon,
+	RefreshIcon,
+	Volume2Icon,
+	VolumeXIcon,
+	XIcon,
+} from './icons.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 import './file-panel/file-panel.css'
+import './conversation-actions-menu.css'
 import './pane-bodies.css'
 
 export interface PaneTabItem {
@@ -16,7 +46,12 @@ export interface PaneTabItem {
 	title?: string
 	/** A tab that cannot be closed, such as the tree in the Files pane. */
 	fixed?: boolean
+	/** What is said after the name, such as that the tab makes sound. */
+	mark?: ReactNode
 }
+
+/** A tab of this strip being dragged to another place in it. */
+const PANE_TAB_DRAG = 'application/x-namzu-pane-tab'
 
 /** The tabs in a pane's header: a name button and a close button beside it, never inside it. */
 export function PaneTabs({
@@ -27,6 +62,8 @@ export function PaneTabs({
 	onClose,
 	onNew,
 	newLabel,
+	menu,
+	onMove,
 }: {
 	label: string
 	tabs: readonly PaneTabItem[]
@@ -35,6 +72,10 @@ export function PaneTabs({
 	onClose?: (id: string) => void
 	onNew?: () => void
 	newLabel?: string
+	/** The entries of a tab's menu on right click. */
+	menu?: (id: string) => ReactNode
+	/** A tab was dragged onto another: put it at that place. */
+	onMove?: (id: string, to: number) => void
 }) {
 	const scroller = useRef<HTMLDivElement>(null)
 	const shown = useRef(active)
@@ -51,11 +92,13 @@ export function PaneTabs({
 				?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 		syncOverflow(node)
 	}, [])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the active tab and the tab count are triggers, not values read.
+	// A tab that is dragged or moved changes place without changing the count.
+	const place = tabs.findIndex((tab) => tab.id === active)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the active tab, its place and the tab count are triggers, not values read.
 	useEffect(() => {
 		const frame = requestAnimationFrame(reveal)
 		return () => cancelAnimationFrame(frame)
-	}, [active, tabs.length, reveal])
+	}, [active, place, tabs.length, reveal])
 	useEffect(() => {
 		const node = scroller.current
 		if (!node || typeof ResizeObserver === 'undefined') return
@@ -74,9 +117,31 @@ export function PaneTabs({
 			{/* biome-ignore lint/a11y/useSemanticElements: a tab list has no native element. */}
 			<div className="panel-tab-list" role="tablist" aria-label={label}>
 				<div ref={scroller} className="panel-tab-scroll">
-					{tabs.map((tab) => {
+					{tabs.map((tab, index) => {
 						const selected = tab.id === active
-						return (
+						const movable = onMove && !tab.fixed
+						const drag = movable
+							? {
+									draggable: true,
+									onDragStart: (event: DragEvent) => {
+										event.dataTransfer.setData(PANE_TAB_DRAG, tab.id)
+										event.dataTransfer.effectAllowed = 'move'
+									},
+									onDragOver: (event: DragEvent) => {
+										if (!event.dataTransfer.types.includes(PANE_TAB_DRAG)) return
+										event.preventDefault()
+										event.dataTransfer.dropEffect = 'move'
+									},
+									onDrop: (event: DragEvent) => {
+										const id = event.dataTransfer.getData(PANE_TAB_DRAG)
+										if (!id) return
+										event.preventDefault()
+										event.stopPropagation()
+										if (id !== tab.id) onMove(id, index)
+									},
+								}
+							: {}
+						const shell = (
 							<div
 								key={tab.id}
 								className="panel-tab"
@@ -84,6 +149,7 @@ export function PaneTabs({
 								data-kind="file"
 								data-active={selected || undefined}
 								title={tab.title}
+								{...drag}
 							>
 								<button
 									type="button"
@@ -97,6 +163,7 @@ export function PaneTabs({
 								>
 									{tab.icon}
 									<span>{tab.label}</span>
+									{tab.mark}
 								</button>
 								{onClose && !tab.fixed && (
 									<button
@@ -110,6 +177,27 @@ export function PaneTabs({
 									</button>
 								)}
 							</div>
+						)
+						if (!menu || tab.fixed) return shell
+						return (
+							<ContextMenu.Root key={tab.id}>
+								<ContextMenu.Trigger render={shell} />
+								<ContextMenu.Portal>
+									<ContextMenu.Positioner
+										collisionPadding={FLOATING_PADDING}
+										className="conversation-actions-positioner"
+										sideOffset={2}
+									>
+										<ContextMenu.Popup
+											className="conversation-actions-popup"
+											aria-label={tab.label}
+											data-browser-keys
+										>
+											{menu(tab.id)}
+										</ContextMenu.Popup>
+									</ContextMenu.Positioner>
+								</ContextMenu.Portal>
+							</ContextMenu.Root>
 						)
 					})}
 				</div>
@@ -148,15 +236,23 @@ export interface BrowserPane {
 export function useBrowserPane(
 	api: Pick<DesktopApi, 'browserPane' | 'onBrowserEvent'>,
 	sessionId: string,
+	/** The agent asks for one of its tabs to be seen. */
+	onShow?: (tabId: string) => void,
 ): BrowserPane | undefined {
 	const [state, setState] = useState<BrowserPaneState>()
+	const show = useRef(onShow)
+	show.current = onShow
 	const ask = api.browserPane
 	const listen = api.onBrowserEvent
 	useEffect(() => {
 		setState(undefined)
 		if (!ask || !sessionId) return
 		let current = true
-		const stop = listen?.((next) => current && next.sessionId === sessionId && setState(next))
+		const stop = listen?.((next) => {
+			if (!current || next.sessionId !== sessionId) return
+			setState(next)
+			if (next.show) show.current?.(next.show)
+		})
 		void ask(sessionId, { kind: 'state' })
 			.then((next) => current && setState(next))
 			.catch(() => undefined)
@@ -193,6 +289,98 @@ export function agentStatusWords(tab: {
 	return tab.working ? 'Namzu is using this tab · working' : 'Namzu is using this tab'
 }
 
+/**
+ * What a tab with no page says instead: what happened, the host unless the first line names it,
+ * and what to do about it.
+ */
+export function pageErrorWords(error: Pick<BrowserPageError, 'kind' | 'host'>): {
+	title: string
+	host?: string
+	hint?: string
+} {
+	const { kind, host } = error
+	if (kind === 'not-found')
+		return { title: `Can’t find ${host}`, hint: 'Check the address and your connection.' }
+	if (kind === 'offline')
+		return { title: 'You’re offline', hint: 'Check your connection, then reload.' }
+	if (kind === 'no-server')
+		return { title: `Nothing is running at ${host}`, hint: 'Start your dev server, then reload.' }
+	if (kind === 'crash') return { title: 'This page crashed', host, hint: 'Reload to try again.' }
+	if (kind === 'empty') return { title: 'The server sent an empty page' }
+	return { title: 'This site can’t be reached', host }
+}
+
+/** The card in place of a page that did not load or has crashed. There is no way past it but reload. */
+function PageError({
+	error,
+	loading,
+	onReload,
+}: {
+	error: BrowserPageError
+	loading: boolean
+	onReload: () => void
+}) {
+	const words = pageErrorWords(error)
+	return (
+		<div className="browser-empty browser-error" data-testid="browser-error" data-kind={error.kind}>
+			<p className="browser-error-title">{words.title}</p>
+			{words.host && <p>{words.host}</p>}
+			{words.hint && <p>{words.hint}</p>}
+			{error.code && <p className="browser-error-code">{error.code}</p>}
+			<Button type="button" disabled={loading} onClick={onReload}>
+				Reload
+			</Button>
+		</div>
+	)
+}
+
+/** The picture of a page in its tab: the page's own, or the globe while it has none. */
+function SiteIcon({ favicon }: { favicon: string | undefined }) {
+	return favicon ? (
+		<img className="browser-favicon" src={favicon} alt="" draggable={false} />
+	) : (
+		<GlobeIcon aria-hidden="true" />
+	)
+}
+
+function SoundMark({ muted }: { muted: boolean }) {
+	const words = muted ? 'Muted' : 'Playing audio'
+	const Icon = muted ? VolumeXIcon : Volume2Icon
+	return (
+		<span className="browser-sound" role="img" aria-label={words} title={words}>
+			<Icon aria-hidden="true" />
+		</span>
+	)
+}
+
+/** The lines of a browser tab's menu. */
+function tabMenu(tabs: readonly BrowserTabView[], id: string, act: BrowserPane['act']) {
+	const tab = tabs.find((candidate) => candidate.id === id)
+	if (!tab) return null
+	const item = (label: string, onClick: () => void, disabled = false) => (
+		<Menu.Item className="conversation-actions-item" disabled={disabled} onClick={onClick}>
+			<span className="conversation-actions-label">{label}</span>
+		</Menu.Item>
+	)
+	return (
+		<>
+			{item(
+				'Open in default browser',
+				() => act({ kind: 'open-outside', tabId: id }),
+				!/^https?:/i.test(tab.address),
+			)}
+			{item(
+				tab.muted ? 'Unmute tab' : 'Mute tab',
+				() => act({ kind: 'mute', tabId: id, muted: !tab.muted }),
+				!tab.address,
+			)}
+			<Menu.Separator className="conversation-actions-separator" />
+			{item('Close tab', () => act({ kind: 'close', tabId: id }))}
+			{item('Close other tabs', () => act({ kind: 'close-others', tabId: id }), tabs.length < 2)}
+		</>
+	)
+}
+
 /** The tabs in the Browser pane's header: the page titles and a plus. */
 export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 	const tabs = browser?.state?.tabs ?? []
@@ -212,8 +400,11 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 								tab.owner === 'agent' ? (
 									<AgentMark working={tab.working} />
 								) : (
-									<GlobeIcon aria-hidden="true" />
+									<SiteIcon favicon={tab.favicon} />
 								),
+							...(tab.muted || tab.audible
+								? { mark: <SoundMark muted={tab.muted === true} /> }
+								: {}),
 						}))
 					: [{ id: 'blank', label: 'Browser', icon: <GlobeIcon aria-hidden="true" />, fixed: true }]
 			}
@@ -222,7 +413,76 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 			onClose={(id) => browser?.act({ kind: 'close', tabId: id })}
 			onNew={browser ? () => browser.act({ kind: 'new' }) : undefined}
 			newLabel="New tab"
+			menu={browser ? (id) => tabMenu(tabs, id, browser.act) : undefined}
+			onMove={browser ? (id, to) => browser.act({ kind: 'move', tabId: id, to }) : undefined}
 		/>
+	)
+}
+
+/** What a page that was refused a camera or microphone is told apart by, in the pane. */
+export function refusedMediaWords(refused: BrowserRefusedMedia): string {
+	return `This page asked for ${refused} access, which is blocked in the Browser pane. Open the page in your default browser to use it.`
+}
+
+/** The line of a file being saved, or saved, from one of the person's tabs. */
+export function downloadWords(download: BrowserDownload): string {
+	const { name, state, received, total } = download
+	if (state === 'failed') return `${name} failed to download`
+	if (state === 'done')
+		return download.inDownloads ? `Saved ${name} to Downloads` : `${name} downloaded`
+	if (total > 0) return `Downloading ${name} · ${formatSize(received)} of ${formatSize(total)}`
+	return received > 0 ? `Downloading ${name} · ${formatSize(received)}` : `Downloading ${name}`
+}
+
+function Downloads({
+	downloads,
+	act,
+}: {
+	downloads: readonly BrowserDownload[]
+	act: BrowserPane['act'] | undefined
+}) {
+	return (
+		<ul className="browser-downloads" aria-label="Downloads">
+			{downloads.map((download) => {
+				const running = download.state === 'progressing'
+				const label = running ? 'Stop downloading' : 'Remove from list'
+				const words = downloadWords(download)
+				return (
+					<li key={download.id} className="browser-download" data-state={download.state}>
+						<span className="browser-download-words" title={words}>
+							{words}
+						</span>
+						{/* Said once, when the file is done or has failed; progress is not read out. */}
+						<output className="sr-only">{running ? '' : words}</output>
+						{download.state === 'done' && (
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								aria-label={`Show ${download.name} in folder`}
+								onClick={() => act?.({ kind: 'download', id: download.id, action: 'show' })}
+							>
+								Show in folder
+							</Button>
+						)}
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost-muted"
+							aria-label={
+								running ? `Stop downloading ${download.name}` : `Remove ${download.name} from list`
+							}
+							title={label}
+							onClick={() =>
+								act?.({ kind: 'download', id: download.id, action: running ? 'stop' : 'remove' })
+							}
+						>
+							<XIcon aria-hidden="true" />
+						</Button>
+					</li>
+				)
+			})}
+		</ul>
 	)
 }
 
@@ -259,8 +519,15 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 	const tab = state?.tabs.find((candidate) => candidate.id === state.active)
 	const page = useRef<HTMLDivElement>(null)
 	const input = useRef<HTMLInputElement>(null)
-	const [draft, setDraft] = useState<string>()
+	// What is being typed belongs to the tab it was typed for: another tab shows its own address.
+	const [typed, setTyped] = useState<{ tabId: string | undefined; text: string }>()
+	const draft = typed && typed.tabId === tab?.id ? typed.text : undefined
+	const setDraft = (text: string | undefined) =>
+		setTyped(text === undefined ? undefined : { tabId: tab?.id, text })
 	const act = browser?.act
+	const find = useBrowserFind(tab, act)
+	const [sizing, setSizing] = useState<string>()
+	const device = tab && !tab.dormant ? tab.device : undefined
 	// Place the page where this rectangle is, and keep doing it: a pane moves without being resized.
 	const hasPage = Boolean(tab && !tab.dormant)
 	useEffect(() => {
@@ -322,12 +589,12 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 					type="button"
 					size="icon-xs"
 					variant="ghost-muted"
-					aria-label="Reload"
-					title="Reload"
+					aria-label={tab?.loading ? 'Stop loading' : 'Reload'}
+					title={tab?.loading ? 'Stop loading' : 'Reload'}
 					disabled={!tab}
-					onClick={() => act?.({ kind: 'reload' })}
+					onClick={() => act?.({ kind: tab?.loading ? 'stop' : 'reload' })}
 				>
-					<RefreshIcon aria-hidden="true" />
+					{tab?.loading ? <XIcon aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
 				</Button>
 				<input
 					ref={input}
@@ -344,6 +611,9 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 					onBlur={() => setDraft(undefined)}
 					onKeyDown={(event) => {
 						if (event.key === 'Escape') {
+							// The window's own Escape would answer a waiting question or stop the reply.
+							event.preventDefault()
+							event.stopPropagation()
 							setDraft(undefined)
 							event.currentTarget.blur()
 						} else if (event.key === 'Enter' && draft !== undefined) {
@@ -354,7 +624,45 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 						}
 					}}
 				/>
+				{tab?.zoom !== undefined && (
+					<Button
+						type="button"
+						size="xs"
+						variant="ghost-muted"
+						title="Actual size"
+						aria-label={`Zoom ${tab.zoom}%. Back to actual size`}
+						onClick={() => act?.({ kind: 'zoom', step: 'reset' })}
+					>
+						{tab.zoom}%
+					</Button>
+				)}
+				{device && (
+					<Button
+						type="button"
+						size="xs"
+						variant="ghost-muted"
+						title="Fit the pane"
+						aria-label={`Page size ${device.width} by ${device.height}. Fit the pane`}
+						onClick={() => act?.({ kind: 'device', device: null })}
+					>
+						{device.width} × {device.height}
+					</Button>
+				)}
+				<BrowserPageOptions
+					tab={tab}
+					act={act}
+					onFind={find.open}
+					onCustom={() => setSizing(tab?.id)}
+				/>
 			</div>
+			{sizing !== undefined && sizing === tab?.id && (
+				<CustomSizeBar
+					start={device}
+					onApply={(next) => act?.({ kind: 'device', device: next })}
+					onClose={() => setSizing(undefined)}
+				/>
+			)}
+			{find.bar}
 			{tab?.owner === 'agent' && (
 				<div
 					className="browser-agent-bar"
@@ -397,11 +705,34 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				</div>
 			)}
 			{notice && <output className="browser-notice">{notice}</output>}
-			<div className="browser-page" ref={page} data-loading={tab?.loading || undefined}>
-				{state?.still && (
-					<img className="browser-still" src={state.still} alt="" draggable={false} />
+			{tab?.refused && <output className="browser-notice">{refusedMediaWords(tab.refused)}</output>}
+			{state?.downloads && <Downloads downloads={state.downloads} act={act} />}
+			<div className="browser-page" data-loading={tab?.loading || undefined}>
+				<div
+					className="browser-frame"
+					ref={page}
+					data-device={device ? true : undefined}
+					style={
+						device
+							? ({
+									'--device-width': device.width,
+									'--device-height': device.height,
+								} as CSSProperties)
+							: undefined
+					}
+				>
+					{state?.still && (
+						<img className="browser-still" src={state.still} alt="" draggable={false} />
+					)}
+				</div>
+				{tab?.error && (
+					<PageError
+						error={tab.error}
+						loading={tab.loading}
+						onReload={() => act?.({ kind: 'reload' })}
+					/>
 				)}
-				{tab?.dormant && (
+				{tab?.dormant && !tab.error && (
 					<div className="browser-empty">
 						<Button type="button" onClick={() => act?.({ kind: 'select', tabId: tab.id })}>
 							Load page

@@ -240,7 +240,7 @@ export class LocalSpeechController {
 				requestId,
 				...(preview ? {} : { sessionId: ownerId }),
 				text,
-				language: 'tr',
+				language: this.snapshot.state.settings.language,
 			})
 			if (this.active !== active) return
 			if (accepted?.requestId !== requestId)

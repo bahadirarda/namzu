@@ -26,6 +26,7 @@ function fixture(
 		overviewOf?: string
 		folderless?: boolean
 		cwd?: string
+		launchCwd?: string
 	} = {},
 ) {
 	const sessionId = asSessionId(fixtureUuid('first-turn-owner'))
@@ -56,6 +57,7 @@ function fixture(
 	const runtime = createCliAcpRuntime(
 		{
 			config: {},
+			...(opts.launchCwd ? { launchCwd: opts.launchCwd } : {}),
 			formatter: { name: 'text', print: () => {}, info: () => {}, error: () => {} },
 		},
 		{
@@ -114,7 +116,7 @@ describe('the Overview first turn at the engine', () => {
 			await f.prompt(OVERVIEW_FIRST_TURN_PREFIX)
 			const turn = f.sent.at(-1)
 			const last = turn?.messages.at(-1)
-			expect(text(last)).toContain('opening of the project chat of the project "Garden"')
+			expect(text(last)).toContain('opening of the project conversation of the project "Garden"')
 			expect(text(last)).toContain('A garden planner.')
 			expect(text(last)).not.toContain(OVERVIEW_FIRST_TURN_PREFIX)
 			expect((last as { source?: unknown } | undefined)?.source).toMatchObject({
@@ -221,7 +223,9 @@ describe('the threads of a project Overview after the app was relaunched', () =>
 				{ ...base, name: 'fix-footer', title: 'Fix footer', status: 'running' },
 				{ ...base, name: 'other', title: 'Other', projectId: 'p2', status: 'done' },
 			] as never)
-			const f = fixture()
+			// Nothing is open yet, so they are read from the folder the engine was launched in, never
+			// from a folder the conversation was only given to work in.
+			const f = fixture({ launchCwd: folder, cwd: '/granted' })
 			const rows = f.runtime.liveAgents?.(fixtureUuid('first-turn-owner')) ?? []
 			expect(rows.map((row) => `${row.sessionId}:${row.status}`).sort()).toEqual([
 				'thread:fix-footer:running',

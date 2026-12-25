@@ -1,7 +1,14 @@
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+	Fragment,
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
-import { runningLabel } from '../shared/project-threads.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import {
@@ -11,12 +18,7 @@ import {
 	type SidebarView,
 } from '../shared/sidebar-sections.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
-import {
-	ADD_PROJECT_LABEL,
-	AddProjectMenu,
-	NEW_PROJECT_LABEL,
-	USE_EXISTING_FOLDER_LABEL,
-} from './add-project-menu.js'
+import { NEW_PROJECT_LABEL } from './add-project-menu.js'
 import { ArchivedThreadRow } from './archived-thread-row.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import type { ConversationBatchAction } from './conversation-actions.js'
@@ -38,20 +40,24 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
-import { overviewRowFor, useOverviewOn, useOverviewRowOn } from './overview-setting.js'
+import { useOverviewRowOn } from './overview-setting.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
 	type ProjectAttention,
+	type ProjectAttentionKind,
 	type ProjectCardModel,
 	archivableChats,
 	openFolderLabel,
 	pinnedFirst,
 	projectAttention,
 	projectCardModel,
+	projectChats,
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { useNeedsYouThreads, useRunningThreads } from './project-thread-counts.js'
+import { useSchedule } from './schedule-store.js'
+import { withWaitingRuns } from './scheduled-run-ask-model.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -73,7 +79,11 @@ import {
 import { SidebarGroupSortMenu } from './sidebar-group-sort.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
-import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
+import {
+	conversationWaits,
+	conversationsAttention,
+	hasVisibleBackgroundWork,
+} from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
 import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
@@ -106,17 +116,15 @@ export interface SidebarArchive {
 	/** Archived conversations remembered from the last run, so the section is there on the first frame. */
 	rememberedCount?: number
 }
-/** The rows a project's list shows: the first five, the open one, and any that are busy; or all. */
+/** The rows a project's list shows before "Show more": the first five, the open one, and any busy. */
 function visibleProjectRows(
 	rows: readonly ConversationView[],
 	options: {
-		expanded: boolean
 		sessionId: string
 		threads: Record<string, ThreadState>
 		backgroundWork?: Readonly<Record<string, BackgroundWorkStatus>>
 	},
 ): ConversationView[] {
-	if (options.expanded) return [...rows]
 	return rows.filter(
 		(item, index) =>
 			index < 5 ||
@@ -126,6 +134,9 @@ function visibleProjectRows(
 	)
 }
 const NO_PINS: ReadonlySet<string> = new Set()
+/** How many rows Recents starts with, and how many more each "Show more" reveals. */
+const RECENTS_SHOWN = 10
+const RECENTS_STEP = 20
 
 export function Sidebar({
 	projects,
@@ -133,14 +144,13 @@ export function Sidebar({
 	projectId,
 	sessionId,
 	conversationCollection,
-	threads,
+	threads: liveThreads,
 	backgroundWork,
 	open,
 	opening,
 	onClose,
 	onSearch,
 	collapsed,
-	onOpenProject,
 	onCreateProject,
 	onNewConversation,
 	newActive,
@@ -179,13 +189,18 @@ export function Sidebar({
 	foot,
 	projectsRow,
 	scheduled,
-	onOpenOverview,
 	projectIcons,
+	olderProjects = NO_PINS,
+	onShowOlder,
+	loadingOlder,
 }: {
+	/** Projects with conversations older than the ones in `conversations`. */
+	olderProjects?: ReadonlySet<string>
+	/** Lists the next older conversations of these projects. */
+	onShowOlder?: (projectIds: readonly string[]) => Promise<void>
+	loadingOlder?: boolean
 	/** The icon each project chose, by project id; a project without one shows the default. */
 	projectIcons?: ReadonlyMap<string, ProjectIcon>
-	/** Opens a project's Overview, making it the first time; absent when the host has none. */
-	onOpenOverview?: (projectId: string) => void
 	/** The controls the rail holds while the sidebar is collapsed: Settings and the update button. */
 	foot?: ReactNode
 	/** The Scheduled row, drawn in the top navigation group, right after New conversation. */
@@ -207,7 +222,6 @@ export function Sidebar({
 	onClose: () => void
 	onSearch: () => void
 	collapsed: boolean
-	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	/** The new conversation screen is the one in the main area. */
@@ -266,6 +280,12 @@ export function Sidebar({
 	/** Conversations with a finished turn nobody has looked at; main owns this set. */
 	unread?: ReadonlySet<string>
 }) {
+	// A scheduled run that waits is marked like a thread that waits.
+	const schedule = useSchedule(typeof window === 'undefined' ? undefined : window.namzu)
+	const threads = useMemo(
+		() => withWaitingRuns(liveThreads, schedule.jobs?.jobs),
+		[liveThreads, schedule.jobs],
+	)
 	const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(() =>
 		Object.fromEntries((initialExpandedProjects ?? []).map((id) => [id, false])),
 	)
@@ -283,6 +303,7 @@ export function Sidebar({
 		onExpandedProjectsChange?.(expandedKey ? expandedKey.split('\n') : [])
 	}, [expandedKey, onExpandedProjectsChange])
 	const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({})
+	const [recentShown, setRecentShown] = useState(RECENTS_SHOWN)
 	const newConversationDisabled = opening
 	const sectionProps = (id: SidebarSectionId) => ({
 		collapsed: collapsedSections?.has(id),
@@ -298,13 +319,14 @@ export function Sidebar({
 		)
 	}
 	const marksOn = useStatusMarks()
-	const settingOn = useOverviewOn()
-	// The folder's pinned Overview row is there on the first frame when it was there last time, so it is
-	// never inserted above the conversations once the settings have been read.
-	const overviewOn = useOverviewRowOn() && onOpenOverview !== undefined
-	// The chat of a project has no row of its own while the Overview is on; with it off the chat stays in the list.
+	// The remembered choice until the settings arrive, so the first frame lists what the next one will.
+	const settingOn = useOverviewRowOn()
+	// The chat of a project has no row of its own while the Overview is on: the project's row opens it.
+	// With the Overview off the chat stays in the list.
 	const hideProjectChat = settingOn
 	const order = compareConversationBy(view)
+	const listRows = (rows: readonly ConversationView[]) =>
+		hideProjectChat ? rows.filter((item) => item.overview !== true) : [...rows]
 	const projectsByView =
 		view.sortBy === 'name'
 			? [...projects.filter((project) => !project.isChat)].sort(
@@ -329,41 +351,50 @@ export function Sidebar({
 				project.missing ||
 				project.id === (projectId ?? ''),
 		)
-	const projectGroups = groups.filter(({ project }) => project.kind === 'project')
-	const folderGroups = groups.filter(({ project }) => project.kind !== 'project')
+	const noProjectNote = groups.length === 0 && (projectsLoaded || projects.length > 0)
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
 		.sort(compareConversationOrder)
-	const recentCandidates = candidates.filter(
-		(item, index) =>
-			index < 10 ||
-			item.id === sessionId ||
-			threads[item.id]?.running ||
-			hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
-	)
-	// A conversation is listed once: Recents holds only the ones their project's list is not
-	// showing (a collapsed project, or the part behind "Show more"), each with its project's name.
-	const listedUnderProject = new Set(
-		groups.flatMap(({ project, rows }) =>
-			collapsedProjects[project.id] === false &&
-			!collapsedSections?.has(project.kind === 'project' ? 'projectsKind' : 'projects')
-				? visibleProjectRows(rows, {
-						expanded: Boolean(expandedLists[project.id]),
-						sessionId,
-						threads,
-						backgroundWork,
-					}).map((item) => item.id)
-				: [],
-		),
-	)
+	// Recents holds every conversation, also one a project's list shows, so nothing folded, unfolded
+	// or shown with "Show more" under Projects changes it. With the Overview on, a project's chat is
+	// not a row here either: the project's row opens it.
+	const listed = listRows(candidates)
+	// Recents leads with a Pinned group unless it is filtered or ungrouped.
+	const pinnedGroup = filter === 'all' && view.groupBy !== 'none'
 	const recent =
 		filter === 'all'
-			? recentCandidates.filter((item) => !listedUnderProject.has(item.id))
+			? listed.filter(
+					(item, index) =>
+						index < recentShown ||
+						(pinnedGroup && item.pinned) ||
+						// The open one stays past the cut only when no project row is what opened it.
+						(item.id === sessionId &&
+							(conversationCollection === 'recents' || projectById.get(item.projectId)?.isChat)) ||
+						threads[item.id]?.running ||
+						hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
+				)
 			: filterSidebarRows(candidates, filter, threads, unread)
-	// Which ten rows Recents holds follows recency; the sort the person chose orders those rows.
+	const olderRecents = onShowOlder
+		? projects.filter((project) => olderProjects.has(project.id)).map((project) => project.id)
+		: []
+	const hiddenRecents = filter === 'all' && recent.length < listed.length
+	const moreRecents = hiddenRecents || (filter === 'all' && olderRecents.length > 0)
+	const showMoreRecents = async () => {
+		if (!hiddenRecents) await onShowOlder?.(olderRecents)
+		setRecentShown((shown) => shown + RECENTS_STEP)
+	}
+	// Which rows Recents holds follows recency; the sort the person chose orders those rows.
 	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
+	// A conversation in the Pinned group is listed there only. Where no such group is drawn, it stays
+	// under its project.
+	const pinnedApart = pinnedGroup && archiveView === 'recents'
+	// The ones that group really draws, so a project's row does not speak for them a second time. A
+	// project's own chat is not among them while the Overview is on, though it may be pinned.
+	const pinnedShown = new Set(
+		pinnedApart ? recent.filter((item) => item.pinned).map((item) => item.id) : [],
+	)
 	const previousView = useRef(archiveView)
 	const swapped = useRef(false)
 	if (previousView.current !== archiveView) swapped.current = true
@@ -385,15 +416,18 @@ export function Sidebar({
 		previousView.current = archiveView
 	}, [archiveView])
 	const clearSelection = () => setSelection({ ids: new Set() })
-	const selectRow = (id: string, range?: readonly string[]) => {
-		if (!batchBusy)
-			setSelection((current) => {
-				const start =
-					range && !current.anchor && range.includes(sessionId)
-						? { ids: current.ids, anchor: sessionId }
-						: current
-				return selectSidebarRow(start, id, range)
-			})
+	// Which list the selection's anchor row is in: one conversation can have a row in both.
+	const anchorInRecents = useRef(false)
+	const selectRow = (id: string, row: Element | null, range?: readonly string[]) => {
+		if (batchBusy) return
+		anchorInRecents.current = inRecents(row)
+		setSelection((current) => {
+			const start =
+				range && !current.anchor && range.includes(sessionId)
+					? { ids: current.ids, anchor: sessionId }
+					: current
+			return selectSidebarRow(start, id, range)
+		})
 	}
 	const checkbox: RowCheckbox = (view) =>
 		selection.ids.size > 0 && (
@@ -403,7 +437,7 @@ export function Sidebar({
 				aria-label={`Select ${view.title}`}
 				checked={selection.ids.has(view.id)}
 				disabled={batchBusy}
-				onChange={() => selectRow(view.id)}
+				onChange={(event) => selectRow(view.id, event.currentTarget)}
 			/>
 		)
 	const selected = (archiveView === 'archived' ? archiveRows : candidates).filter((row) =>
@@ -460,20 +494,40 @@ export function Sidebar({
 	}, [activeProjectId, sessionId, conversationCollection])
 	const shortcuts = useCommandShortcuts()
 	const searchKeys = searchShortcutLabel(shortcuts)
-	// A project made in the app is open while its own chat is in front; a folder, while its home is.
+	// Something of the person's is in it, or a reply is on its way: what a row alone does not say.
+	const written = (id: string) =>
+		Boolean(
+			threads[id]?.running ||
+				threads[id]?.messages.some((message) => message.role === 'user' && !message.unsent),
+		)
+	// A project is open while its own chat is in front, or its home with no conversation in it.
 	const projectIsOpen = (project: ProjectView, rows: readonly ConversationView[]) =>
-		project.kind === 'project'
-			? rows.some((item) => item.overview === true && item.id === sessionId)
-			: !sessionId && projectId === project.id
-	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) =>
-		project.missing ? (
-			<MissingProjectRow
-				key={project.id}
-				project={project}
-				onLocate={onLocateProject}
-				onRemove={onRemoveProject}
-			/>
-		) : (
+		(hideProjectChat && rows.some((item) => item.overview === true && item.id === sessionId)) ||
+		(!sessionId && projectId === project.id)
+	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) => {
+		if (project.missing)
+			return (
+				<MissingProjectRow
+					key={project.id}
+					project={project}
+					onLocate={onLocateProject}
+					onRemove={onRemoveProject}
+				/>
+			)
+		const listed = listRows(rows).filter((item) => !(pinnedApart && item.pinned))
+		// A conversation with a row on screen carries its own mark; the project's row speaks only for
+		// the others: all but the pinned while folded, else those behind "Show more" or without a row.
+		const folded = collapsedProjects[project.id] !== false
+		const onScreen = new Set(
+			folded
+				? []
+				: expandedLists[project.id]
+					? listed
+					: visibleProjectRows(listed, { sessionId, threads, backgroundWork }),
+		)
+		const unseen = rows.filter((item) => !onScreen.has(item) && !pinnedShown.has(item.id))
+		const mark = projectAttention(unseen, threads, unread, marksOn)
+		return (
 			<Collapsible
 				key={project.id}
 				className="sidebar-project-group"
@@ -494,9 +548,12 @@ export function Sidebar({
 					pinned={pinnedFolders?.has(project.path) ?? false}
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
-						total: archivableChats(rows, project.id).length,
-						running: archivableChats(rows, project.id).filter((row) => threads[row.id]?.running)
-							.length,
+						count: projectChats(rows, project.id, written).length,
+						total: archivableChats(rows, project.id, written).length,
+						more: olderProjects.has(project.id),
+						running: archivableChats(rows, project.id, written).filter(
+							(row) => threads[row.id]?.running,
+						).length,
 					}}
 					onRemoveProject={onRemoveProject}
 					onEditProject={onEditProject ?? onRenameProject}
@@ -506,7 +563,7 @@ export function Sidebar({
 					onOpenProjectFolder={onOpenProjectFolder}
 					onOpenArchived={archive?.onShowArchived}
 				>
-					{({ menuOpen, card, attention }) => (
+					{({ menuOpen, card }) => (
 						<>
 							<CollapsibleTrigger
 								aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
@@ -514,7 +571,7 @@ export function Sidebar({
 									<Button variant="ghost-muted" size="icon-xs" className="sidebar-project-toggle" />
 								}
 							>
-								{project.kind === 'project' ? (
+								{project.kind === 'project' || projectIcons?.has(project.id) ? (
 									<span
 										className="sidebar-project-tile"
 										data-sidebar-project-tile
@@ -522,7 +579,7 @@ export function Sidebar({
 									>
 										<ProjectIconGlyph
 											icon={projectIcons?.get(project.id)}
-											kind="project"
+											kind={project.kind ?? 'folder'}
 											size={16}
 										/>
 									</span>
@@ -550,7 +607,8 @@ export function Sidebar({
 								}
 								className="project-row"
 								aria-label={`Open ${project.name}`}
-								aria-describedby={attention ? projectAttentionId(project.id) : undefined}
+								// Names nothing while the row has no mark.
+								aria-describedby={projectAttentionId(project.id)}
 								aria-current={projectIsOpen(project, rows) ? 'page' : undefined}
 								onClick={() => {
 									panelTravels(project.id)
@@ -561,10 +619,11 @@ export function Sidebar({
 									onProject(project.id)
 								}}
 							>
-								<span className="sidebar-project-name">{project.name}</span>
+								<span className="sidebar-project-name" dir="auto">
+									{project.name}
+								</span>
 								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
-								{project.kind === 'project' && <ProjectThreadMark projectId={project.id} />}
-								{attention && <ProjectAttentionMark projectId={project.id} attention={attention} />}
+								<ProjectMark projectId={project.id} attention={mark} />
 							</ProjectRowWithCard>
 						</>
 					)}
@@ -577,20 +636,8 @@ export function Sidebar({
 						onOpen={onTerminal}
 						onClose={onCloseTerminal}
 					/>
-					{overviewOn && project.kind !== 'project' && (
-						<OverviewRow
-							project={project}
-							rows={rows}
-							threads={threads}
-							unread={unread}
-							sessionId={sessionId}
-							active={conversationCollection === 'projects'}
-							onOpen={onOpenOverview}
-							checkbox={checkbox}
-						/>
-					)}
 					<ThreadList
-						rows={hideProjectChat ? rows.filter((item) => item.overview !== true) : rows}
+						rows={listed}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
@@ -608,10 +655,14 @@ export function Sidebar({
 						checkbox={checkbox}
 						rowActions={rowActions}
 						quietMotion={quietMotion}
+						older={Boolean(onShowOlder) && olderProjects.has(project.id)}
+						loadingOlder={loadingOlder}
+						onShowOlder={() => void onShowOlder?.([project.id])}
 					/>
 				</CollapsiblePanel>
 			</Collapsible>
 		)
+	}
 
 	return (
 		<>
@@ -635,16 +686,14 @@ export function Sidebar({
 						return
 					event.preventDefault()
 					event.stopPropagation()
-					const range = event.shiftKey
-						? [
-								...event.currentTarget.querySelectorAll<HTMLElement>(
-									'[data-thread-item][data-session-id]',
-								),
-							]
-								.filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
-								.map((item) => item.dataset.sessionId ?? '')
-						: undefined
-					selectRow(id, range && [...new Set(range)])
+					const anchor = selection.anchor
+						? { id: selection.anchor, inRecents: anchorInRecents.current }
+						: { id: sessionId, inRecents: conversationCollection === 'recents' }
+					selectRow(
+						id,
+						row,
+						event.shiftKey ? rangeIds(event.currentTarget, anchor, row) : undefined,
+					)
 				}}
 				onKeyDownCapture={(event) => {
 					if (event.key === 'Escape' && selection.ids.size > 0) {
@@ -670,7 +719,7 @@ export function Sidebar({
 					if (!id) return
 					event.preventDefault()
 					event.stopPropagation()
-					selectRow(id)
+					selectRow(id, event.target)
 				}}
 			>
 				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
@@ -720,7 +769,10 @@ export function Sidebar({
 							archive?.onViewChange('recents')
 						}}
 						{...sectionProps('projectsKind')}
-						attention={sectionAttention(projectGroups)}
+						attention={sectionAttention(groups)}
+						waiting={groups.some((group) =>
+							group.rows.some((row) => conversationWaits(threads[row.id])),
+						)}
 						actions={
 							<Button
 								variant="ghost-muted"
@@ -729,6 +781,8 @@ export function Sidebar({
 								aria-label={NEW_PROJECT_LABEL}
 								title={NEW_PROJECT_LABEL}
 								disabled={opening || !onCreateProject}
+								// The note in an empty list names this button.
+								data-keep={noProjectNote || undefined}
 								onClick={onCreateProject}
 							>
 								<PlusIcon aria-hidden="true" />
@@ -736,65 +790,16 @@ export function Sidebar({
 						}
 					>
 						<nav className="conversations sidebar-project-navigation" aria-label="Projects">
-							{projectGroups.map(renderGroup)}
-							{projectGroups.length === 0 &&
-								(projectsLoaded || projects.length > 0 ? (
-									<p className="sidebar-empty-note" data-sidebar-projects-empty>
-										Use + to add a project.
-									</p>
-								) : (
-									<output className="sidebar-skeleton" aria-busy="true">
-										<span className="sr-only">Loading projects</span>
-									</output>
-								))}
-						</nav>
-					</SidebarSection>
-					<SidebarSection
-						label="Folders"
-						ariaLabel="Folders"
-						headingClassName="sidebar-section-heading"
-						onAttention={() => {
-							changeFilter('needs-you')
-							archive?.onViewChange('recents')
-						}}
-						{...sectionProps('projects')}
-						attention={sectionAttention(folderGroups)}
-						actions={
-							<Button
-								variant="ghost-muted"
-								size="icon-xs"
-								className="sidebar-open-project"
-								aria-label={USE_EXISTING_FOLDER_LABEL}
-								title={USE_EXISTING_FOLDER_LABEL}
-								disabled={opening}
-								onClick={onOpenProject}
-							>
-								<FolderOpenIcon aria-hidden="true" />
-							</Button>
-						}
-					>
-						<nav
-							className="conversations sidebar-project-navigation"
-							aria-label="Folders and conversations"
-						>
-							{folderGroups.map(renderGroup)}
-							{groups.length === 0 && projects.length > 0 && (
-								<AddProjectMenu
-									disabled={opening}
-									onCreate={onCreateProject}
-									onOpen={onOpenProject}
-									align="start"
-									trigger={
-										<Button
-											variant="ghost-muted"
-											className="sidebar-add-project-row"
-											data-sidebar-add-project-row
-										>
-											<PlusIcon aria-hidden="true" />
-											<span>{ADD_PROJECT_LABEL}</span>
-										</Button>
-									}
-								/>
+							{groups.map(renderGroup)}
+							{noProjectNote && (
+								<p className="sidebar-empty-note" data-sidebar-projects-empty>
+									Use + to add a project.
+								</p>
+							)}
+							{groups.length === 0 && !noProjectNote && (
+								<output className="sidebar-skeleton" aria-busy="true">
+									<span className="sr-only">Loading projects</span>
+								</output>
 							)}
 						</nav>
 					</SidebarSection>
@@ -828,6 +833,7 @@ export function Sidebar({
 										size="xs"
 										aria-label={`Recents filter: ${filterLabels[filter]}`}
 										title={`Show ${filterLabels[nextSidebarFilter[filter]]}`}
+										data-keep={filter !== 'all' || undefined}
 										onClick={() => changeFilter(nextSidebarFilter[filter])}
 									>
 										{filterLabels[filter]}
@@ -851,6 +857,7 @@ export function Sidebar({
 													aria-label={archiveToggleLabel(archiveView)}
 													aria-pressed={archiveView === 'archived'}
 													data-archive-toggle
+													data-keep={archiveView === 'archived' || undefined}
 													onClick={() => {
 														clearSelection()
 														archive.onViewChange(nextArchiveView(archiveView))
@@ -899,11 +906,38 @@ export function Sidebar({
 												backgroundWork={backgroundWork}
 												unread={unread}
 												sessionId={sessionId}
-												active={conversationCollection === 'recents'}
+												active={
+													conversationCollection === 'recents' ||
+													(pinnedApart &&
+														recent.some((item) => item.id === sessionId && item.pinned))
+												}
 												onConversation={(view) => onConversation(view, 'recents')}
 												rowActions={rowActions}
 												quietMotion={quietMotion}
 											/>
+										)}
+										{(moreRecents || (filter === 'all' && recentShown > RECENTS_SHOWN)) && (
+											<div className="sidebar-list-disclosure">
+												{moreRecents && (
+													<button
+														type="button"
+														aria-label="Show more recent conversations"
+														disabled={loadingOlder}
+														onClick={() => void showMoreRecents()}
+													>
+														{loadingOlder ? 'Loading…' : 'Show more'}
+													</button>
+												)}
+												{recentShown > RECENTS_SHOWN && (
+													<button
+														type="button"
+														aria-label="Show less recent conversations"
+														onClick={() => setRecentShown(RECENTS_SHOWN)}
+													>
+														Show less
+													</button>
+												)}
+											</div>
 										)}
 										{emptyText && <p className="sidebar-empty-note">{emptyText}</p>}
 									</>
@@ -992,7 +1026,9 @@ function MissingProjectRow({
 		>
 			<div className="sidebar-project-missing-name" title={project.path}>
 				<FolderIcon aria-hidden="true" />
-				<span className="sidebar-project-name">{project.name}</span>
+				<span className="sidebar-project-name" dir="auto">
+					{project.name}
+				</span>
 			</div>
 			<p className="sidebar-project-missing-note">Folder not found</p>
 			<div className="sidebar-project-missing-actions">
@@ -1008,6 +1044,7 @@ function MissingProjectRow({
 				)}
 				{onRemove && (
 					<Button
+						className="sidebar-project-missing-remove"
 						variant="ghost-muted"
 						size="xs"
 						aria-label={`Remove “${project.name}”`}
@@ -1024,23 +1061,58 @@ function MissingProjectRow({
 /** The row: toggle and name from the caller, plus the "…" menu and the same menu on right-click. */
 const projectAttentionId = (projectId: string) => `project-attention-${projectId}`
 
-/** The badge on a project row: an icon and short words, with the full sentence for a screen reader. */
-function ProjectAttentionMark({
+/**
+ * The one mark at the end of a project's row, for what has no row on screen: conversations that are
+ * folded away or behind "Show more", and the project's threads. A mark without a word; the sentence
+ * is its tooltip and the row's description.
+ */
+function ProjectMark({
 	projectId,
 	attention,
-}: { projectId: string; attention: ProjectAttention }) {
+}: { projectId: string; attention: ProjectAttention | undefined }) {
+	const running = useRunningThreads(projectId)
+	const waiting = useNeedsYouThreads(projectId)
+	if (!attention && running === 0 && waiting === 0) return null
+	const kind: ProjectAttentionKind =
+		attention?.kind === 'waiting' || waiting > 0
+			? 'waiting'
+			: running > 0
+				? 'running'
+				: (attention?.kind ?? 'running')
+	const label = [
+		attention?.label,
+		running === 0
+			? undefined
+			: running === 1
+				? 'A thread is running'
+				: `${running} threads are running`,
+		waiting === 0
+			? undefined
+			: waiting === 1
+				? 'A thread needs you'
+				: `${waiting} threads need you`,
+	]
+		.filter(Boolean)
+		.join('. ')
 	return (
-		<span className="sidebar-project-attention" data-kind={attention.kind} title={attention.label}>
-			{attention.kind === 'waiting' ? (
+		<span
+			className="sidebar-project-mark"
+			data-kind={kind}
+			data-project-running={running > 0 || undefined}
+			data-project-needs-you={waiting > 0 || undefined}
+			title={label}
+		>
+			{kind === 'waiting' ? (
 				<ShieldQuestionIcon aria-hidden="true" />
-			) : attention.kind === 'running' ? (
+			) : kind === 'running' ? (
 				<LoaderCircleIcon className="thread-running-indicator" aria-hidden="true" />
-			) : null}
-			<span className="sidebar-project-attention-text" aria-hidden="true">
-				{attention.text}
-			</span>
+			) : kind === 'error' ? (
+				<span className="connection-dot error" aria-hidden="true" />
+			) : (
+				<span className="thread-unread-dot" aria-hidden="true" />
+			)}
 			<span id={projectAttentionId(projectId)} className="sr-only">
-				{attention.label}
+				{label}
 			</span>
 		</span>
 	)
@@ -1066,8 +1138,8 @@ function ProjectHeading({
 	pinned: boolean
 	/** What the project's conversations need from the person, raised from their own marks. */
 	attention?: ProjectAttention
-	/** How many chats the project has, and how many of them are working now. */
-	chats: { total: number; running: number }
+	/** How many chats are listed, how many of them can be archived and are working, and whether older exist. */
+	chats: { count: number; total: number; running: number; more?: boolean }
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onEditProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onPinProject?: (project: ProjectView, pinned: boolean) => void
@@ -1080,11 +1152,7 @@ function ProjectHeading({
 	onOpenProjectFolder?: (project: ProjectView) => void
 	onOpenArchived?: () => void
 	/** Called with whether the menu is open and the hover card's words for this project. */
-	children: (state: {
-		menuOpen: boolean
-		card: ProjectCardModel
-		attention: ProjectAttention | undefined
-	}) => ReactNode
+	children: (state: { menuOpen: boolean; card: ProjectCardModel }) => ReactNode
 }) {
 	const row = useRef<HTMLDivElement>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
@@ -1096,7 +1164,13 @@ function ProjectHeading({
 		'data-menu-open': menuOpen || undefined,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
-	const card = projectCardModel({ project, chatCount: chats.total, pinned, attention })
+	const card = projectCardModel({
+		project,
+		chatCount: chats.count,
+		moreChats: chats.more,
+		pinned,
+		attention,
+	})
 	const actions =
 		onRemoveProject && removable
 			? {
@@ -1127,7 +1201,7 @@ function ProjectHeading({
 			: undefined
 	const body = (
 		<>
-			{children({ menuOpen, card, attention })}
+			{children({ menuOpen, card })}
 			{actions && (
 				<ProjectMoreMenu
 					label={`${project.name} actions`}
@@ -1155,69 +1229,6 @@ function ProjectHeading({
 		>
 			{body}
 		</ProjectContextMenu>
-	)
-}
-
-/** The project's Overview, pinned above its conversations while the setting is on. */
-function OverviewRow({
-	project,
-	rows,
-	threads,
-	unread,
-	sessionId,
-	active,
-	onOpen,
-	checkbox,
-}: {
-	project: ProjectView
-	rows: readonly ConversationView[]
-	threads: Record<string, ThreadState>
-	unread?: ReadonlySet<string>
-	sessionId: string
-	active: boolean
-	onOpen: ((projectId: string) => void) | undefined
-	checkbox: RowCheckbox
-}) {
-	const { view, exists } = overviewRowFor(project.id, rows)
-	const running = useRunningThreads(project.id)
-	return (
-		<ul
-			aria-label={`${project.name} overview`}
-			className="sidebar-project-list sidebar-overview-list relative flex flex-col"
-		>
-			<ThreadCard
-				conversation={view}
-				project={project}
-				thread={exists ? threads[view.id] : undefined}
-				unread={exists && unread?.has(view.id)}
-				active={active && exists && view.id === sessionId}
-				onClick={() => onOpen?.(project.id)}
-				checkbox={exists ? checkbox(view) : undefined}
-				hideAge
-				stateText={runningLabel(running)}
-			/>
-		</ul>
-	)
-}
-
-/** On a project made in the app: how many of its threads run now, said at the end of its row. Nothing when none does. */
-function ProjectThreadMark({ projectId }: { projectId: string }) {
-	const words = runningLabel(useRunningThreads(projectId))
-	const waiting = useNeedsYouThreads(projectId)
-	if (!words && waiting === 0) return null
-	return (
-		<span className="sidebar-project-threads">
-			{words && <span data-project-running>{words}</span>}
-			{waiting > 0 && (
-				<span
-					className="sidebar-project-needs-you"
-					data-project-needs-you
-					role="img"
-					aria-label={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
-					title={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
-				/>
-			)}
-		</span>
 	)
 }
 
@@ -1265,7 +1276,9 @@ function TerminalList({
 							<span className="sidebar-terminal-mark conversation-row-mark" aria-hidden="true">
 								<TerminalMark tab={tab} />
 							</span>
-							<span className="conversation-row-title">{tab.title}</span>
+							<span className="conversation-row-title" dir="auto">
+								{tab.title}
+							</span>
 							<span className="conversation-row-state">
 								<TerminalBadge tab={tab} />
 							</span>
@@ -1292,6 +1305,34 @@ function TerminalList({
 
 type RowCheckbox = (view: ConversationView) => ReactNode
 
+const inRecents = (row: Element | null) => Boolean(row?.closest('.sidebar-recents'))
+
+/**
+ * What a Shift-click takes: every conversation drawn from the anchor's row to the clicked row, each
+ * once, the anchor first and the clicked one last. A range can run from a project into Recents.
+ */
+function rangeIds(
+	sidebar: Element,
+	anchor: { id: string; inRecents: boolean },
+	clicked: Element | null,
+): string[] {
+	const rows = [
+		...sidebar.querySelectorAll<HTMLElement>('[data-thread-item][data-session-id]'),
+	].filter((item) => item.getClientRects().length > 0 && !item.closest('[hidden]'))
+	const copies = rows.filter((item) => item.dataset.sessionId === anchor.id)
+	const from = copies.find((item) => inRecents(item) === anchor.inRecents) ?? copies[0]
+	const start = from ? rows.indexOf(from) : -1
+	const end = rows.findIndex((item) => item.contains(clicked))
+	if (start < 0 || end < 0) return []
+	const first = rows[start]?.dataset.sessionId ?? ''
+	const last = rows[end]?.dataset.sessionId ?? ''
+	const between = rows
+		.slice(Math.min(start, end), Math.max(start, end) + 1)
+		.map((item) => item.dataset.sessionId ?? '')
+		.filter((id) => id !== first && id !== last)
+	return [first, ...new Set(between), last]
+}
+
 function ThreadList({
 	rows,
 	project,
@@ -1306,7 +1347,14 @@ function ThreadList({
 	rowActions,
 	checkbox,
 	quietMotion,
+	older,
+	loadingOlder,
+	onShowOlder,
 }: {
+	/** The project has conversations older than these rows. */
+	older?: boolean
+	loadingOlder?: boolean
+	onShowOlder?: () => void
 	rows: ConversationView[]
 	project: ProjectView
 	threads: Record<string, ThreadState>
@@ -1322,7 +1370,6 @@ function ThreadList({
 	quietMotion?: () => boolean
 }) {
 	const limitedRows = visibleProjectRows(rows, {
-		expanded: false,
 		sessionId,
 		threads,
 		backgroundWork,
@@ -1350,16 +1397,41 @@ function ThreadList({
 					checkbox={checkbox(item)}
 				/>
 			))}
-			{hasExtra && (
+			{(hasExtra || older) && (
 				<li className="sidebar-list-disclosure">
-					<button
-						type="button"
-						aria-label={`Show ${expanded ? 'less' : 'more'} ${project.name} conversations`}
-						aria-expanded={expanded}
-						onClick={() => onExpandedChange(!expanded)}
-					>
-						Show {expanded ? 'less' : 'more'}
-					</button>
+					{hasExtra && !expanded ? (
+						<button
+							type="button"
+							aria-label={`Show more ${project.name} conversations`}
+							aria-expanded={false}
+							onClick={() => onExpandedChange(true)}
+						>
+							Show more
+						</button>
+					) : older ? (
+						// Everything listed is showing: the next rows are older ones still to be listed.
+						<button
+							type="button"
+							aria-label={`Show older ${project.name} conversations`}
+							disabled={loadingOlder}
+							onClick={() => {
+								onExpandedChange(true)
+								onShowOlder?.()
+							}}
+						>
+							{loadingOlder ? 'Loading…' : 'Show more'}
+						</button>
+					) : null}
+					{hasExtra && expanded && (
+						<button
+							type="button"
+							aria-label={`Show less ${project.name} conversations`}
+							aria-expanded={true}
+							onClick={() => onExpandedChange(false)}
+						>
+							Show less
+						</button>
+					)}
 				</li>
 			)}
 		</ul>

@@ -20,7 +20,7 @@ import { runCommand } from '../util/spawn.js'
  * signed app. An ad-hoc signature has none that survives a rebuild (it is the
  * code's own hash), and macOS 27 does not trust an ad-hoc app at all, even
  * with its switch on. A self-signed identity gives the requirement
- * `identifier "com.namzu.helper" and certificate leaf = H"<sha1>"`, which is
+ * `identifier "com.namzu.computer-use" and certificate leaf = H"<sha1>"`, which is
  * the same for every build signed with it, so the grant is made once and
  * outlives rebuilds.
  *
@@ -35,7 +35,7 @@ import { runCommand } from '../util/spawn.js'
 export const SIGNING_KEYCHAIN = 'namzu-signing.keychain-db'
 export const SIGNING_PASSWORD_FILE = 'kc.pw'
 export const SIGNING_CERT = 'cert.pem'
-export const SIGNING_COMMON_NAME = 'Namzu Helper Local Signing'
+export const SIGNING_COMMON_NAME = 'Namzu Computer Use Local Signing'
 
 type Run = typeof runCommand
 
@@ -84,10 +84,14 @@ async function identityFrom(
 	const cert = join(dir, SIGNING_CERT)
 	const passwordFile = join(dir, SIGNING_PASSWORD_FILE)
 	if (!existsSync(keychain) || !existsSync(cert) || !existsSync(passwordFile)) return undefined
-	const result = await run('openssl', ['x509', '-in', cert, '-noout', '-fingerprint', '-sha1'], {
-		timeoutMs: 15_000,
-		env,
-	}).catch(() => undefined)
+	const result = await run(
+		opensslCommand(),
+		['x509', '-in', cert, '-noout', '-fingerprint', '-sha1'],
+		{
+			timeoutMs: 15_000,
+			env,
+		},
+	).catch(() => undefined)
 	const identity =
 		result && result.exitCode === 0 ? parseFingerprint(result.stdout.toString('utf8')) : undefined
 	if (!identity) return undefined

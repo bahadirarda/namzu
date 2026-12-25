@@ -18,7 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addExistingFolder, createWorld, dispose, expect, freezeApp, launch, relaunch } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, freezeApp, launch, relaunch } from "./harness.mjs";
 
 const T = 60000;
 const TOLERANCE = 0.5;
@@ -57,8 +57,12 @@ function untilFiles(directory, predicate) {
 async function addProject(w, name) {
 	const dir = join(w.root, name);
 	mkdirSync(join(dir, ".git"), { recursive: true });
-	await addExistingFolder(w, dir);
+	await addFolderFromSearch(w, dir);
 	await expect(w.page.locator("[data-project-group]").filter({ hasText: name })).toHaveCount(1, {
+		timeout: T,
+	});
+	// The screen then moves onto the new project's chat; words typed before that stay behind.
+	await expect(w.page.locator("[data-project-welcome]")).toContainText(`Welcome to ${name}.`, {
 		timeout: T,
 	});
 	return dir;
@@ -171,6 +175,8 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 		const dirs = [];
 		for (const name of NAMES) {
 			dirs.push(await addProject(w, name));
+			// The project's own chat has no sidebar row, so the listed ones are started beside it.
+			await w.page.getByRole("button", { name: "New conversation tab" }).click();
 			await say(w, `chat ${name} one`);
 			if (name === "alpha") {
 				await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
@@ -178,7 +184,7 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 			}
 		}
 		// Only gamma's conversation stays open as a tab, so on the next start gamma connects first.
-		const closers = w.page.getByRole("button", { name: /^Close tab chat (alpha|beta)/ });
+		const closers = w.page.getByRole("button", { name: /^Close tab (chat )?(alpha|beta)/ });
 		while ((await closers.count()) > 0) await closers.first().click({ timeout: T });
 		await w.page.evaluate(() => window.namzu.createPal({ name: "Kiro" }));
 		await w.page.reload();
@@ -195,12 +201,14 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 			savedOrder,
 			"the projects are listed in the order they were added",
 		);
-		// The picture of this run is on disk before the app closes.
+		// The picture of this run is on disk before the app closes. It remembers the projects' own chats
+		// too, marked as such; only the others have rows.
+		const rowsOf = (picture) => picture?.conversations.filter((row) => row.overview !== true) ?? [];
 		await expect
 			.poll(() => {
 				const picture = savedPicture(w);
 				return (
-					picture?.conversations.length === 4 &&
+					rowsOf(picture).length === 4 &&
 					picture.pals.length === 1 &&
 					picture.expandedProjects.length === 1
 				);
@@ -211,7 +219,7 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 		const expectedKeys = [
 			...savedOrder.map((id) => `project:${id}`),
 			...picture.pals.map((pal) => `pal:${pal.id}`),
-			...picture.conversations.map((row) => `conversation:${row.id}`),
+			...rowsOf(picture).map((row) => `conversation:${row.id}`),
 			"heading:projects",
 			"heading:recents",
 		];
@@ -337,13 +345,15 @@ test("a click on a remembered row before its project connects opens it, and an a
 			await box.fill(text);
 			await w.page.getByRole("button", { name: "Send message" }).click();
 		};
+		// The project's own chat has no sidebar row, so both rows are conversations started beside it.
+		await w.page.getByRole("button", { name: "New conversation tab" }).click();
 		await send("alpha chat");
-		await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: "New conversation tab" }).click();
 		await send("beta chat");
-		await expect(w.page.getByText("Reply beta.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply beta.", { exact: true })).toBeVisible({ timeout: T });
 		await expect
-			.poll(() => savedPicture(w)?.conversations.length === 2)
+			.poll(() => savedPicture(w)?.conversations.filter((row) => row.overview !== true).length === 2)
 			.toBe(true);
 
 		await w.app.close();
@@ -351,8 +361,9 @@ test("a click on a remembered row before its project connects opens it, and an a
 		writeFileSync(join(gates, "alpha.connect.hold"), "");
 		writeFileSync(join(gates, "alpha.list.hold"), "");
 		await relaunch(w);
+		// The row under its project (Recents lists the same conversation again).
 		const row = (title) =>
-			w.page.locator("nav.conversations").getByRole("button", { name: title, exact: true });
+			w.page.locator("[data-project-group]").getByRole("button", { name: title, exact: true });
 		// Remembered, and the project has not answered: the row is there and the start is not settled.
 		await expect(row("alpha chat")).toBeVisible({ timeout: T });
 		await expect(w.page.locator("#namzu-sidebar")).toHaveAttribute("data-start-settled", "false");
@@ -361,8 +372,8 @@ test("a click on a remembered row before its project connects opens it, and an a
 		rmSync(join(gates, "alpha.connect.hold"));
 		await untilFiles(gates, (files) => files.includes("alpha.list.held"));
 		rmSync(join(gates, "alpha.list.hold"));
-		await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
-		await expect(w.page.getByText("Reply beta.")).toHaveCount(0);
+		await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply beta.", { exact: true })).toHaveCount(0);
 
 		// An archive asked for on a remembered row is carried out once the project lists it.
 		await w.app.close();
@@ -468,13 +479,13 @@ test("a read that keeps failing after the start settled is shown, with a way to 
 	}
 });
 
-// The window is told about a project before main has reached it (the start opens them one at a
-// time, and a slow disk makes the wait long), and main refuses every draft read for a project it has
-// not registered ("Unknown project."). Nothing has failed then, so the pane must not ask: no read of
-// a draft is made while its project is still connecting, and no frame shows an error banner.
-// The preload stands in for main's refusal while the page's `main-has-not-registered` flag is set;
-// every call it saw is kept in localStorage, so the test knows the stand-in ran.
-test("no draft is read before its project is registered, so no first frame shows a failed read", {
+// The window is told about a project before it has connected (the start opens them one at a time, and
+// a slow disk makes the wait long). The words left in its box are read then, so nothing typed while it
+// connects is lost; its message settings and files are checked against the engine, so they wait until
+// it has connected, and no frame shows an error banner.
+// The preload refuses a settings or files read while the page's `not-connected` flag is set; every
+// call it saw is kept in localStorage, so the test knows the stand-in ran.
+test("only the words are read before a project connects, and no first frame shows a failed read", {
 	timeout: 300000,
 }, async () => {
 	const w = await createWorld({ rules: CHATS });
@@ -501,9 +512,9 @@ test("no draft is read before its project is registered, so no first frame shows
 						all.push(entry);
 						localStorage.setItem("e2e-calls", JSON.stringify(all));
 					};
-					const draftRead = ["draft", "draftSettings", "attachments"].includes(name) && String(args[0]).startsWith("project:");
+					const early = ["draftSettings", "attachments"].includes(name) && String(args[0]).startsWith("project:");
 					note(name);
-					if (draftRead && localStorage.getItem("main-has-not-registered") === "1") {
+					if (early && localStorage.getItem("not-connected") === "1") {
 						note("refused " + name);
 						return Promise.reject(new Error("Unknown project."));
 					}
@@ -517,7 +528,7 @@ test("no draft is read before its project is registered, so no first frame shows
 		await relaunch(w);
 		await w.page.evaluate(() => {
 			localStorage.removeItem("e2e-calls");
-			localStorage.setItem("main-has-not-registered", "1");
+			localStorage.setItem("not-connected", "1");
 		});
 		await w.page.reload();
 		await w.page.waitForLoadState("domcontentloaded");
@@ -529,11 +540,14 @@ test("no draft is read before its project is registered, so no first frame shows
 		assert.deepEqual(
 			(await calls()).filter((entry) => entry.startsWith("refused ")),
 			[],
-			"no draft was read for a project main has not registered",
+			"no settings or files were read before the project connected",
 		);
 		noBanner("while the project connects", await frames(w));
-		// Main registers the project: the reads are made now and answered.
-		await w.page.evaluate(() => localStorage.setItem("main-has-not-registered", "0"));
+		// The words were asked for at once, and main answered: no banner says otherwise.
+		await expect.poll(async () => (await calls()).includes("draft")).toBe(true);
+		await expect(w.page.locator(".connection-error")).toHaveCount(0);
+		// The project connects: the rest is read now.
+		await w.page.evaluate(() => localStorage.setItem("not-connected", "0"));
 		rmSync(join(gates, "alpha.connect.hold"));
 		await untilFiles(gates, (files) => files.includes("alpha.list.held"));
 		rmSync(join(gates, "alpha.list.hold"));

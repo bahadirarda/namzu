@@ -1,4 +1,9 @@
 export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
+/* The app's one scroll thumb, at rest too: the viewer hides it until the pointer is over the code. */
+[data-code]::-webkit-scrollbar-thumb {
+  background-color: var(--app-scrollbar-thumb) !important;
+}
+
 [data-diffs-header],
 [data-diff],
 [data-file],
@@ -183,7 +188,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"])[data-expand-index]
   [data-unmodified-lines] {
-  cursor: pointer;
+  cursor: default;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"])
@@ -225,7 +230,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
     [data-expand-button]
   )
   [data-separator-content] {
-  cursor: pointer;
+  cursor: default;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"]):has(

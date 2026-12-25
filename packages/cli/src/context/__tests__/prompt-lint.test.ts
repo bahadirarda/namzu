@@ -14,10 +14,12 @@ import { createRuntimeContextMessage, createUserMessage } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../../integrations/sessions/conversation-search.js'
+import { subagentParentFixture } from '../../integrations/subagents/__fixtures__/parent.js'
 import {
 	EXPLORE_PROMPT,
 	PLAN_PROMPT,
 	SUBAGENT_PROMPT,
+	createSubagentRuntime,
 } from '../../integrations/subagents/runtime.js'
 import { WORKFLOW_TOOL_NAME } from '../../integrations/workflows/offering.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
@@ -28,15 +30,14 @@ import { planModeReminders } from '../../reminders/plan-mode.js'
 import { DEFERRED_TOOL_GUIDANCE } from '../../tui/agent.js'
 import {
 	NAMZU_CHILD_WORKING_DOCTRINE,
-	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
-	NAMZU_TALKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
 } from '../doctrine.js'
 import { type EnvironmentFacts, composeEnvironmentPrompt } from '../environment.js'
 import { composeFilePlacementGuidance } from '../file-placement.js'
 import { AGENT_LAUNCH_TOOL, FOREGROUND_BASH_DESCRIPTION, NAMZU_IDENTITY } from '../identity.js'
+import { replyRules } from '../system-prompt.js'
 
 /** Every builtin tool the SDK ships, by the name the model calls it. */
 function sdkToolNames(): Set<string> {
@@ -129,9 +130,9 @@ const join = (parts: readonly string[]): string => parts.join('\n\n')
 function assembled(): ReadonlyArray<readonly [string, string]> {
 	const common = [
 		NAMZU_IDENTITY,
-		NAMZU_TALKING_DOCTRINE,
 		NAMZU_WORKING_DOCTRINE,
-		NAMZU_DELEGATION_DOCTRINE,
+		replyRules(),
+		// Not part of the prompt: it arrives as a reminder once content has left the context.
 		CONVERSATION_EVIDENCE_GUIDANCE,
 		DEFERRED_TOOL_GUIDANCE,
 	]
@@ -246,14 +247,15 @@ describe('the assembled prompts', () => {
 		)
 		// Narration is said once, in the working rules, and only for long work.
 		expect(NAMZU_IDENTITY).not.toMatch(/announce/i)
-		expect(NAMZU_WORKING_DOCTRINE).toContain('none beside each call')
+		expect(replyRules()).toContain('put no text beside tool calls until')
+		expect(NAMZU_WORKING_DOCTRINE).not.toContain('beside each call')
 	})
 
 	it('gives each rule one home', () => {
 		const all = join([
 			NAMZU_IDENTITY,
 			NAMZU_WORKING_DOCTRINE,
-			NAMZU_DELEGATION_DOCTRINE,
+			replyRules(),
 			CONVERSATION_EVIDENCE_GUIDANCE,
 		])
 		// Tool-specific rules live in the tool's description, not in the system prompt.
@@ -305,9 +307,8 @@ describe('the assembled prompts', () => {
 		// separately so the bound does not move with the host.
 		const pieces = [
 			NAMZU_IDENTITY,
-			NAMZU_TALKING_DOCTRINE,
 			NAMZU_WORKING_DOCTRINE,
-			NAMZU_DELEGATION_DOCTRINE,
+			replyRules(),
 			composeFilePlacementGuidance(),
 			composeMemoryGuidance({ taskList: true }),
 			DEFERRED_TOOL_GUIDANCE,
@@ -318,21 +319,37 @@ describe('the assembled prompts', () => {
 		for (const [name, text] of assembled()) {
 			if (name.startsWith('main')) expect(text.length, name).toBeLessThan(MAIN_CEILING)
 			if (name.startsWith('explore') || name.startsWith('planner'))
+				// 10,900: what to do when nobody can answer is said to a read-only agent too (about 600).
 				// 9,900: the data-not-instructions rule, the least destructive route and the `gh` line reach a read-only agent too (about 350 characters); 10,300: the three git habits reach it as well (about 610).
-				expect(text.length, name).toBeLessThan(10_300)
+				expect(text.length, name).toBeLessThan(10_900)
 		}
 	})
 
-	it('briefs a sub-agent with an objective, limits, tools and sources, and a reply shape', () => {
+	it('briefs a sub-agent with an objective, limits, tools and sources, and a reply shape', async () => {
+		// Said where the brief is written: on the `prompt` of the `Agent` tool.
+		const parent = await subagentParentFixture(process.cwd())
+		const runtime = await createSubagentRuntime({
+			resolveParent: parent.resolveParent,
+			cwd: process.cwd(),
+			model: 'test-model',
+			buildProvider: () => new sdk.MockLLMProvider({ turns: [] }),
+			buildTools: () => [],
+		})
+		const input = runtime.agentTool.inputSchema as unknown as {
+			shape: { prompt: { description?: string } }
+		}
+		const brief = input.shape.prompt.description ?? ''
 		for (const part of [
 			'the objective',
 			'what is out of bounds',
-			'the sources to use',
+			'which tools and sources to use',
 			'the shape of the reply',
+			'starts with none of your context',
 		]) {
-			expect(NAMZU_DELEGATION_DOCTRINE).toContain(part)
+			expect(brief).toContain(part)
 		}
-		expect(NAMZU_DELEGATION_DOCTRINE).toContain('starts with none of your context')
+		expect(runtime.agentTool.description).toContain('check one claim you will build on')
+		expect(runtime.agentTool.description).toContain('tell the person what each agent found')
 	})
 
 	it('tells a sub-agent what to do with the ask and stop rules it inherits, after them', () => {
@@ -342,13 +359,20 @@ describe('the assembled prompts', () => {
 		// leaves the inherited rules unanswered.
 		const at = SUBAGENT_PROMPT.indexOf('You have no one to ask')
 		expect(at).toBeGreaterThan(SUBAGENT_PROMPT.indexOf(NAMZU_CHILD_WORKING_DOCTRINE))
-		expect(SUBAGENT_PROMPT.slice(at)).toMatch(/name the blocker or the assumption/)
+		expect(SUBAGENT_PROMPT.slice(at)).toContain(
+			'say in your final answer what you left undone and why',
+		)
+		expect(SUBAGENT_PROMPT).toContain('every assumption you made')
 		expect(SUBAGENT_PROMPT).not.toMatch(/do not ask the parent questions/i)
 		// One home for the rule: the inherited text no longer sends a child to a person.
 		expect(SUBAGENT_PROMPT).not.toMatch(
-			/stop and ask|Reserve blocking questions|Ask for clarification|check in only when/,
+			/Reserve blocking questions|Ask for clarification|check in only when/,
 		)
-		expect(SUBAGENT_PROMPT).not.toContain('tell the user the command')
+		// The git rules still say to stop and ask; the text after them settles it.
+		expect(at).toBeGreaterThan(SUBAGENT_PROMPT.indexOf('stop and ask'))
+		// The git rules are inherited whole. What they tell the person reaches them through the
+		// parent, which reads the child's final report.
+		expect(SUBAGENT_PROMPT).toContain('Your parent reads your final report')
 	})
 
 	it('tells the parent to confirm risky actions first and a sub-agent to leave them alone', () => {
@@ -359,10 +383,14 @@ describe('the assembled prompts', () => {
 			'Confirm first before an action that is hard to reverse',
 		)
 		expect(NAMZU_WORKING_DOCTRINE).toContain('Never type a credential the user did not give you')
-		expect(NAMZU_CHILD_WORKING_DOCTRINE).not.toContain('Confirm first')
-		expect(NAMZU_CHILD_WORKING_DOCTRINE).toContain(
-			'Do not take an action that is hard to reverse or visible outside this machine',
+		// A child inherits the rule to confirm, and is told after it to leave the step undone.
+		const settled = SUBAGENT_PROMPT.indexOf('This settles every rule that says to ask')
+		expect(SUBAGENT_PROMPT).toContain('Confirm first')
+		expect(settled).toBeGreaterThan(SUBAGENT_PROMPT.indexOf('Confirm first'))
+		expect(SUBAGENT_PROMPT.slice(settled)).toContain(
+			'only where the task asks for exactly that step',
 		)
+		expect(SUBAGENT_PROMPT.slice(settled)).toContain('Do not complete a purchase.')
 		expect(NAMZU_CHILD_WORKING_DOCTRINE).toContain('Never type a credential')
 	})
 })

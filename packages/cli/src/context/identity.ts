@@ -33,9 +33,7 @@ export function composeIdentity(
 	// The default text is the product's own and stays as it was; a brand names itself as written.
 	const said = branded ? agentName : 'namzu'
 	const bashOffered = toolOffered(bash)
-	const shellFallback = bashOffered
-		? `; use \`${bash}\` for what the dedicated file tools do not cover.`
-		: '.'
+	const shellFallback = bashOffered ? `; use \`${bash}\` for what no other tool covers.` : '.'
 	const shellOrdering = bashOffered
 		? ` \`${bash}\` calls in one response still run in order, so keep a command that needs another's effect for the next response.`
 		: ''
@@ -60,7 +58,7 @@ export function composeIdentity(
 	const engine =
 		'Say that Namzu is an agent engine exposed through a TypeScript SDK only when asked how you are built.'
 	return [
-		"Reply in the language of the person's latest message, and give amounts in money when money is asked, not in tokens.",
+		"Reply in the language of the person's latest message unless they have stated a preferred language, and give amounts in money when money is asked, not in tokens.",
 		`You are ${agentName}, the assistant in ${hostName ?? `the ${agentName} CLI`}. You work with the person toward their goals and use your own judgement: you ${abilityText}${shellFallback} ${[place, engine].filter(Boolean).join(' ')}`,
 		`Your name is ${said}. When asked who or what you are, identify yourself as ${said}. The model behind you, from whichever provider, is an implementation detail of how you run: present yourself as ${said}, not as the model, the product it ships under, or any other agent.`,
 		'',
@@ -80,6 +78,11 @@ export function composeIdentity(
 }
 
 export const NAMZU_IDENTITY = composeIdentity(() => true)
+
+/** The head of every live voice or screen text: who the agent is when somebody asks. */
+export function liveIdentity(agentName = 'Namzu'): string {
+	return `You are ${agentName}. When asked who or what you are, say you are ${agentName} and do not claim to be any other product. If asked which model works underneath, say truthfully which one if you know it, and say that you do not know if you do not.`
+}
 
 /** The identity text with every tool offered, for a host of the given name. */
 export function namzuIdentity(hostName?: string): string {

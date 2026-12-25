@@ -10,6 +10,7 @@ import { bothFilesNotes, presentFolderFiles } from '../config/project-files.js'
 import { findSetting, unknownSettingMessage } from '../config/setting-cli.js'
 import { SETTING_DESCRIPTORS } from '../config/settings-descriptors.js'
 import { installationRows } from '../installation.js'
+import { TURNED_OFF_WORDS } from '../integrations/mcp/switch.js'
 import type { PluginHookProblem } from '../integrations/plugins/hook-entries.js'
 import { sourcePolicyOf } from '../integrations/plugins/installed-source.js'
 import { readKnownMarketplaces } from '../integrations/plugins/records.js'
@@ -95,6 +96,7 @@ import { type ConfigDebugSnapshot, renderConfigDebug } from '../config/debug.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import type { HooksConfig } from '../config/schema.js'
 import type { SandboxSummary } from '../context/sandbox.js'
+import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
 import type { HookActivity } from '../integrations/plugins/hook-activity.js'
 import { PERMISSION_MODE_NAMES } from '../permissions/mode-names.js'
 import {
@@ -121,9 +123,21 @@ import { isCompletionArgument } from './login-prompt.js'
 import { type ModelRunDeclaration, byForm, declarationOf } from './model-run.js'
 import { terminalSetupText, tuiCommandText } from './screen-command.js'
 import type { SlashArgumentSpec } from './slash-argument-completion.js'
-import { KEYWORD_COMMANDS, type ParsedSlash, findSlashCommand, parseSlash } from './slash-parse.js'
+import {
+	KEYWORD_COMMANDS,
+	type ParsedSlash,
+	argumentText,
+	findSlashCommand,
+	parseSlash,
+} from './slash-parse.js'
 import { THEME_USAGE, parseThemeArgument } from './theme-command.js'
 import { THEME_NAMES, type ThemeSetting } from './theme-palettes.js'
+import {
+	type McpControlVerb,
+	mcpControlUsage,
+	mcpControlVerb,
+	toolServerNextStep,
+} from './tool-server-rows.js'
 
 /** One row in the interactive `/help` command palette. */
 export interface CommandPickerEntry {
@@ -144,6 +158,8 @@ export type SlashAction =
 	| { kind: 'command-picker'; commands: readonly CommandPickerEntry[] }
 	/** User-selected MCP prompts/resources, resolved asynchronously by the session host. */
 	| { kind: 'mcp-person'; args: readonly string[] }
+	/** `/mcp reconnect|login|enable|disable`: fix a tool server from here. */
+	| { kind: 'mcp-control'; verb: McpControlVerb; target?: string }
 	| { kind: 'peers'; args: readonly string[] }
 	/** `/team`: the teammates and the team's tasks, or stop one. */
 	| { kind: 'team'; args: readonly string[] }
@@ -157,6 +173,8 @@ export type SlashAction =
 	| { kind: 'workflows' }
 	/** Open the Background dialog: this session's commands, monitors and subagents. */
 	| { kind: 'tasks' }
+	/** `/usage`: ask the signed-in subscriptions how much of each limit is used, and say it. */
+	| { kind: 'usage-limits' }
 	/** `/doctor`: run the health checks and show the result in plain words. */
 	| { kind: 'doctor' }
 	/** `/keybindings`: create the keyboard shortcuts file if missing and open it in the editor. */
@@ -320,7 +338,7 @@ export type SlashAction =
 	 * Async for the same reason `compact` is: it shells out to git, and this
 	 * union is synchronous by design.
 	 */
-	| { kind: 'diff' }
+	| { kind: 'diff'; source: 'tree' | 'turn' }
 	/**
 	 * Read the working tree and report on it as a turn.
 	 *
@@ -337,7 +355,13 @@ export type SlashAction =
 	 * the action itself async would push that everywhere; naming the
 	 * dispatch as a result keeps the boundary where it is.
 	 */
-	| { kind: 'host-command'; name: string; args: readonly string[] }
+	| {
+			kind: 'host-command'
+			name: string
+			args: readonly string[]
+			/** For `/schedule`, what followed it as written, when `args` no longer says that. */
+			text?: string
+	  }
 	/**
 	 * Record a judgment on the turn's last assistant message.
 	 *
@@ -363,7 +387,7 @@ export type SlashAction =
 			kind: 'prompt'
 			text: string
 			/** The command is a skill that carries hooks: attached when the person runs it. */
-			skillHooks?: { name: string; dirPath: string; hooksSource: string }
+			skillHooks?: { name: string; dirPath: string; hooksSource: string; source?: string }
 			/** Set when a command the person typed expanded into `text`: what `user_prompt_expansion` hooks are told. */
 			expansion?: { commandName: string; commandArgs: string; commandSource: string }
 			/** The text still holds shell commands: run them (`session.skillShell`) before it goes on. */
@@ -379,7 +403,7 @@ export type SlashAction =
 	 * The distinction is `pasted`, and this module decides it (see
 	 * `isCompletionArgument`) so App never has to parse an argument.
 	 */
-	| { kind: 'login'; pasted?: string }
+	| { kind: 'login'; pasted?: string; provider?: 'anthropic' | 'codex' }
 	| { kind: 'logout'; target?: 'anthropic' | 'codex' | 'google' | 'all' | ApiKeyLogoutTarget }
 	/**
 	 * `/auth`: choose the account this conversation runs on, or add one. Bare
@@ -406,6 +430,8 @@ export interface CompactionSummary {
 
 export interface SlashContext {
 	readonly columns?: number
+	/** What `/status` says of the usage limits of the subscription in use. */
+	readonly limitRows?: readonly [string, string][]
 	/** The `coordinator.enabled` setting, read now. `/overview` is listed and runs only while it is on. */
 	readonly coordinatorOn?: () => boolean
 	/**
@@ -505,6 +531,10 @@ export interface SlashContext {
 		}[]
 		/** Shared servers awaiting the person's approval. */
 		readonly waiting?: readonly string[]
+		/** Configured servers the person turned off; this session started without them. */
+		readonly off?: readonly string[]
+		/** Plugin servers that lack a setting, with what is missing. */
+		readonly unconfigured?: readonly { readonly name: string; readonly reason: string }[]
 		/** Tool servers still being reached. */
 		readonly pending?: readonly string[]
 	} | null
@@ -542,6 +572,9 @@ export interface SlashContext {
 			readonly windowSource?: 'config' | 'provider' | 'model-table' | 'default'
 			/** The auto-compact size that the model's window capped. */
 			readonly windowRequested?: number
+			/** Whether the conversation summarises on its own, and from how many tokens. */
+			readonly autoCompact?: boolean
+			readonly thresholdTokens?: number
 		}
 	} | null
 	/**
@@ -628,6 +661,8 @@ export interface SlashCommand {
 	}
 	/** Compatibility-only commands remain executable but stay out of discovery UI. */
 	readonly discoverable?: false
+	/** An alias that gives way to a command or skill of the person's own with its name. */
+	readonly yields?: true
 	/**
 	 * Whether the dropdown lists the command right now, read from the session's
 	 * state each time the menu is built. When it answers false the command is
@@ -705,6 +740,12 @@ export function matchSlashCommands(
 	// A command the dropdown does not offer is one nobody discovers. Refused
 	// ones are offered too, carrying their reason as the description — running
 	// it prints the problem, which is how its author finds out.
+	// An unlisted command spelled out is what Enter must run: nothing longer is offered over it.
+	const unlisted = withoutYielded(listedCommands(builtins, listing), userCommands).filter(
+		(command) => command.discoverable === false,
+	)
+	if (findSlashCommand(unlisted, typed)) return []
+
 	const own: SlashCommand[] = userCommands.map((c) => ({
 		name: c.name,
 		description: c.problem
@@ -844,7 +885,10 @@ export function hostCommandNames(
 	descriptors: readonly SerializableHostCommand[] = kernelCommandDescriptors(),
 	locals: readonly SlashCommand[] = CLI_LOCAL_COMMANDS,
 ): string[] {
-	return mergeHostCommands(descriptors, locals).map((c) => c.name)
+	// An alias that gives way reserves no name.
+	return mergeHostCommands(descriptors, locals)
+		.filter((c) => !c.yields)
+		.map((c) => c.name)
 }
 
 /**
@@ -858,18 +902,29 @@ export function kernelCommandDescriptors(): readonly SerializableHostCommand[] {
 	return kernelHostCommands({}).map(({ handler: _handler, ...rest }) => rest)
 }
 
+/** The built-ins that hold their name against the person's own commands. */
+function withoutYielded(
+	builtins: readonly SlashCommand[],
+	userCommands: readonly UserCommand[],
+): readonly SlashCommand[] {
+	return builtins.filter(
+		(command) => !command.yields || !userCommands.some((own) => own.name === command.name),
+	)
+}
+
 /** Exact spellings take precedence over case and accent folding. */
 export function resolveSlashCommand(
 	name: string,
 	builtins: readonly SlashCommand[],
 	userCommands: readonly UserCommand[],
 ): { builtin?: SlashCommand; user?: UserCommand } {
-	const exactBuiltin = builtins.find((command) => command.name === name)
+	const holding = withoutYielded(builtins, userCommands)
+	const exactBuiltin = holding.find((command) => command.name === name)
 	if (exactBuiltin) return { builtin: exactBuiltin }
 	const exactUser = findUserCommand(userCommands, name)
 	if (exactUser) return { user: exactUser }
 
-	const builtin = findSlashCommand(builtins, name)
+	const builtin = findSlashCommand(holding, name)
 	if (builtin) return { builtin }
 	const user = findSlashCommand(userCommands, name)
 	return user ? { user } : {}
@@ -898,6 +953,13 @@ export function slashTiming(
 		return now ? 'now' : 'queue'
 	}
 	return user ? 'queue' : 'now'
+}
+
+/** The subscription `/login <word>` names, or nothing when the word is not one. */
+function loginProvider(word: string): 'anthropic' | 'codex' | undefined {
+	if (word === 'claude' || word === 'anthropic') return 'anthropic'
+	if (word === 'codex' || word === 'chatgpt') return 'codex'
+	return undefined
 }
 
 /** Old hyphenated spellings. They run nothing; each names the one new spelling. */
@@ -1009,6 +1071,10 @@ const onOffList = { choices: [...onOff.choices, 'list'] } satisfies SlashArgumen
 const themeArguments = { choices: ['auto', ...THEME_NAMES] } satisfies SlashArgumentSpec
 const permissionEffects = { choices: ['allow', 'ask', 'deny'] } satisfies SlashArgumentSpec
 const mcpServerArguments: SlashArgumentSpec = { choices: ({ servers }) => servers ?? [] }
+/** Every server of the conversation, connected or not; `all` where it means something. */
+const mcpAnyServerOrAll: SlashArgumentSpec = {
+	choices: ({ toolServers }) => ['all', ...(toolServers ?? [])],
+}
 const goalOptions = {
 	'--confirmed-by': { values: ['record', 'model'], equals: true },
 	'--token-budget': { values: [], equals: true },
@@ -1019,13 +1085,39 @@ const scheduleLookupOptions = {
 	'--home': { values: [] },
 }
 const scheduleLookup: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
 	options: scheduleLookupOptions,
 	next: { options: scheduleLookupOptions },
+}
+const scheduleHistory: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
+	options: scheduleLookupOptions,
+	next: { options: { ...scheduleLookupOptions, '--limit': { values: [], equals: true } } },
+}
+const scheduleEdit: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
+	options: scheduleLookupOptions,
+	next: {
+		options: {
+			...scheduleLookupOptions,
+			'--when': { values: [] },
+			'--prompt': { values: [] },
+			'--prompt-file': { values: [] },
+			'--expires': { values: ['never'] },
+			'--permissions': { values: ['read-only', 'edit-in-folder'] },
+			'--model': { values: [] },
+			'--notify-finished': { values: ['true', 'false'] },
+			'--pending': {},
+		},
+	},
 }
 const toggleSettings = ['triggers', 'motion', 'recap', 'tips', 'showTurnDuration']
 const configBranches: Readonly<Record<string, SlashArgumentSpec>> = {
 	...Object.fromEntries(
-		SETTING_DESCRIPTORS.map(({ path }) => [path, { choices: ['unset', 'reset'] }]),
+		SETTING_DESCRIPTORS.map(({ path, control }) => {
+			const presets = control.kind === 'model' ? control.presets?.map((item) => item.value) : []
+			return [path, { choices: [...(presets ?? []), 'unset', 'reset'] }]
+		}),
 	),
 	...Object.fromEntries(toggleSettings.map((name) => [name, onOffList])),
 	limits: {
@@ -1158,10 +1250,10 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/btw [question]'],
 			details: [
-				'Opens a temporary chat with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
+				'Opens a temporary side conversation with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
 			],
 		},
-		description: 'Open a temporary side chat.',
+		description: 'Open a temporary side conversation.',
 		action: (_ctx, args) => ({ kind: 'side-question', question: args.join(' ') }),
 	},
 	{
@@ -1191,6 +1283,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'settings',
+		discoverable: false,
 		modelRun: 'never',
 		immediate: (args) => args.length > 0,
 		description: 'View or change model, reasoning and permissions.',
@@ -1332,27 +1425,56 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	{
 		name: 'schedule',
 		argumentSpec: {
-			choices: ['list', 'help', 'confirm', 'pause', 'resume', 'run', 'remove', 'add'],
+			choices: [
+				'list',
+				'help',
+				'show',
+				'history',
+				'edit',
+				'pending',
+				'confirm',
+				'pause',
+				'resume',
+				'run',
+				'remove',
+				'disallow',
+				'add',
+			],
 			after: {
+				show: scheduleLookup,
+				history: scheduleHistory,
+				edit: scheduleEdit,
+				pending: {
+					choices: ['show', 'apply', 'drop'],
+					next: scheduleLookup,
+				},
 				confirm: scheduleLookup,
 				pause: scheduleLookup,
 				resume: scheduleLookup,
 				run: scheduleLookup,
 				remove: scheduleLookup,
+				disallow: scheduleLookup,
 			},
 		},
 		modelRun: byForm('confirm', (args) =>
 			args.length === 0 || args[0] === 'list' ? 'run' : 'confirm',
 		),
 		immediate: true,
-		description: 'Scheduled jobs that run while namzu is closed: list, confirm, pause, run, add.',
+		description:
+			'Scheduled jobs that run while namzu is closed: list, open, edit, pause, run, add.',
 		help: {
 			usage: [
 				'/schedule',
+				'/schedule list',
+				'/schedule show|history <job>',
+				'/schedule edit <job> --when "every 2h" | --prompt "…" [--pending]',
+				'/schedule pending show|apply|drop <job>',
 				'/schedule confirm|pause|resume|run|remove <job>',
+				'/schedule disallow <job> [<number>]',
 				'/schedule add <name> "<when>" <read-only|edit-in-folder> <prompt…>',
 			],
 			details: [
+				'/schedule alone opens a screen to move through your jobs; /schedule list prints them.',
 				'A run waiting for your approval is answered with /resume of its conversation in its folder.',
 				'The scheduler itself is installed with `namzu schedule service install`.',
 			],
@@ -1510,6 +1632,15 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		action: () => ({ kind: 'exit' }),
 	},
 	{
+		name: 'quit',
+		discoverable: false,
+		yields: true,
+		modelRun: 'never',
+		immediate: true,
+		description: 'Exit namzu.',
+		action: () => ({ kind: 'exit' }),
+	},
+	{
 		name: 'rename',
 		argumentSpec: { choices: ['clear'] },
 		modelRun: byForm('confirm', (args) => (args.length === 0 ? 'never' : 'confirm')),
@@ -1536,9 +1667,11 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 	},
 	{
-		// Today the same copy as /branch. The name is kept for copying the
-		// conversation into a new background session, which will replace this.
+		// Today the same copy as /branch, so only /branch is listed. The name is
+		// kept for copying the conversation into a new background session, which
+		// will replace this.
 		name: 'fork',
+		discoverable: false,
 		argumentSpec: {},
 		modelRun: 'confirm',
 		// Changes which conversation is open, so it never runs over a reply: it is
@@ -1597,6 +1730,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'undo',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/undo'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1604,6 +1738,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'checkpoint',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/checkpoint'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1807,7 +1942,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/plugin', '/plugin list', '/plugin <name>'],
 			details: [
-				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration. /plugins is the same command.',
+				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration.',
 			],
 		},
 		action: (_ctx, args) =>
@@ -1825,6 +1960,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'plugins',
+		discoverable: false,
 		argumentSpec: { choices: ['list'] },
 		modelRun: 'never',
 		immediate: true,
@@ -1854,7 +1990,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'confirm',
 		// Changes which conversation is open, so it never runs over a reply: it is
 		// kept as typed and runs, with its guards met, when the reply has ended.
-		help: { usage: ['/resume', '/resume <session id or search words>'] },
+		help: { usage: ['/resume', '/resume <conversation id or search words>'] },
 		description: 'Continue a paused reply, or resume a past conversation.',
 		action: (_ctx, args) => {
 			const joined = args.join(' ').trim()
@@ -1896,15 +2032,19 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'never',
 		description: 'Sign in with a Claude or Codex subscription.',
 		help: {
-			usage: ['/login', '/login <callback-address-or-code>'],
+			usage: ['/login', '/login claude', '/login codex', '/login <callback-address-or-code>'],
 			details: [
-				'Start sign-in with /login, then paste the callback address or code when requested.',
+				'/login claude and /login codex start that sign-in; /login alone asks which. Paste the callback address or code when requested.',
 			],
 		},
-		action: (_ctx, args) =>
-			isCompletionArgument(args)
+		action: (_ctx, args) => {
+			// A service's name starts its sign-in. It is never sent anywhere as a code.
+			const named = loginProvider(args.join(' ').trim().toLowerCase())
+			if (named) return { kind: 'login', provider: named }
+			return isCompletionArgument(args)
 				? { kind: 'login', pasted: args.join(' ').trim() }
-				: { kind: 'login' },
+				: { kind: 'login' }
+		},
 	},
 	{
 		name: 'auth',
@@ -1973,6 +2113,25 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				renderCost(ctx.usage, ctx.compaction, details, ctx.sessionSpend ?? null),
 			)
 		},
+	},
+	{
+		name: 'usage',
+		yields: true,
+		argumentSpec: {},
+		// An account's plan and limits are the person's: the model is not given them.
+		modelRun: 'never',
+		immediate: true,
+		help: {
+			usage: ['/usage'],
+			details: [
+				'Asks each signed-in Claude or ChatGPT subscription how much of its 5-hour and weekly limits is used and when they reset. No message is sent to measure it. /cost shows the tokens and spend of this conversation.',
+			],
+		},
+		description: 'Show how much of your usage limit is left.',
+		action: (_ctx, args) =>
+			args.length === 0
+				? { kind: 'usage-limits' }
+				: { kind: 'message', role: 'system', content: 'Usage: /usage' },
 	},
 	{
 		name: 'vim',
@@ -2147,44 +2306,84 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	{
 		name: 'mcp',
 		argumentSpec: {
-			choices: ['tools', 'details', 'prompts', 'prompt', 'resources', 'resource'],
+			choices: [
+				'tools',
+				'details',
+				'reconnect',
+				'login',
+				'enable',
+				'disable',
+				'prompts',
+				'prompt',
+				'resources',
+				'resource',
+			],
 			after: {
+				reconnect: mcpAnyServerOrAll,
+				login: mcpAnyServerOrAll,
+				enable: mcpAnyServerOrAll,
+				disable: mcpAnyServerOrAll,
 				prompts: mcpServerArguments,
 				prompt: mcpServerArguments,
 				resources: mcpServerArguments,
 				resource: mcpServerArguments,
 			},
 		},
+		// A model may look and may ask for content with your yes; it never starts, stops or signs in.
 		modelRun: byForm('run', (args) =>
-			['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '') ? 'confirm' : 'run',
+			mcpControlVerb(args[0])
+				? 'never'
+				: ['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
+					? 'confirm'
+					: 'run',
 		),
-		immediate: (args) => !['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? ''),
+		// Switching and reconnecting change the tools a reply holds, so they wait for it to end.
+		immediate: (args) =>
+			!['reconnect', 'enable', 'disable', 'prompts', 'prompt', 'resources', 'resource'].includes(
+				args[0] ?? '',
+			),
 		help: {
 			usage: [
 				'/mcp [tools|details]',
+				'/mcp reconnect <server|all>',
+				'/mcp login <server|all>',
+				'/mcp enable|disable <server|all>',
 				'/mcp prompts [server]',
 				'/mcp prompt <server> <name> [argument=value ...]',
 				'/mcp resources [server]',
 				'/mcp resource <server> <uri>',
 			],
 		},
-		description: 'Show tool servers, choose a prompt or attach a resource.',
-		action: (ctx, args) =>
-			['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
+		description: 'Show and fix tool servers, choose a prompt or attach a resource.',
+		action: (ctx, args) => {
+			const verb = mcpControlVerb(args[0])
+			if (verb) {
+				const target = args.slice(1).join(' ').trim()
+				if (!target && verb !== 'login')
+					return { kind: 'message', role: 'system', content: mcpControlUsage(verb) }
+				return { kind: 'mcp-control', verb, ...(target ? { target } : {}) }
+			}
+			return ['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
 				? { kind: 'mcp-person', args }
 				: reportCommand(
 						'mcp',
 						args,
 						(details) => renderMcp(ctx.mcp(), details, ctx.columns),
 						'tools',
-					),
+					)
+		},
 	},
 	{
 		name: 'diff',
 		modelRun: 'run',
 		immediate: true,
-		description: 'Show what is uncommitted in this working tree.',
-		action: () => ({ kind: 'diff' }),
+		// The picker shows up to the `;`.
+		description: 'Show what is uncommitted here; /diff turn shows what the last reply changed.',
+		argumentSpec: { choices: ['turn'] },
+		action: (_ctx, args) =>
+			args.length === 0 || (args.length === 1 && args[0] === 'turn')
+				? { kind: 'diff', source: args.length === 0 ? 'tree' : 'turn' }
+				: { kind: 'message', role: 'system', content: 'Usage: /diff [turn]' },
 	},
 	{
 		name: 'compact',
@@ -2525,6 +2724,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'orchestrate',
+		discoverable: false,
 		argumentSpec: onOff,
 		modelRun: 'confirm',
 		immediate: true,
@@ -2651,6 +2851,8 @@ export interface HooksView {
 	readonly pluginEntries?: readonly PluginHookEntryView[]
 	/** What could not be loaded from the hook entries plugins ship. */
 	readonly pluginProblems?: readonly (PluginHookProblem & { readonly plugin: string })[]
+	/** The folder's hooks and tool servers that are new, changed or turned off, one line each. */
+	readonly heldBack?: readonly string[]
 	/** A switch that left hooks out of the list. */
 	readonly switch?: HooksSwitch
 	/** Hooks the files declared that could not be loaded, and settings not acted on; absent, what the config reader recorded. */
@@ -2844,9 +3046,17 @@ export function renderHooks(hooks: HooksConfig | undefined, view: HooksView = {}
 	const problems = view.problems ?? hookConfigProblems()
 	const lines: string[] = []
 	if (view.switch) lines.push(hooksSwitchLine(view.switch))
+	const heldBack = view.heldBack ?? []
+	if (heldBack.length > 0) {
+		lines.push(
+			'Not run from this folder. namzu hooks, in your own terminal, approves or turns off each:',
+			...heldBack.map((line) => `  ${line}`),
+		)
+	}
 	const skillLines = view.skillHooks ? skillHookLines(view.skillHooks, view.switch) : []
 	const agentLines = view.agentHooks ? agentHookLines(view.agentHooks, view.switch) : []
 	if (
+		heldBack.length === 0 &&
 		events.length === 0 &&
 		pluginHooks.length === 0 &&
 		pluginEntries.length === 0 &&
@@ -3237,82 +3447,7 @@ export function renderCost(
  * that failed silently is indistinguishable from one nobody configured — which
  * is the state an operator is in when a tool they expect is simply not there.
  */
-/**
- * The turn `/review` sends.
- *
- * Two failures shape it, and they pull in opposite directions.
- *
- * A review that INVENTS problems is worse than no review, because someone acts
- * on it — the same reasoning `initPrompt` uses about invented conventions. So
- * the instruction asks for findings tied to a specific line and for silence
- * over speculation.
- *
- * A review that only reassures is worse than useless, because it buys
- * confidence nobody earned. So it also refuses the summary-of-the-diff answer:
- * restating what changed is not review, and it is the shape a model falls into
- * when it has nothing to say.
- *
- * The FILE LIST goes in, not the patch. The agent has tools and a shell; handing
- * it a truncated 24 kB patch would spend the context that reading the
- * interesting parts properly requires, and a review of a truncated diff is a
- * review of whatever fitted.
- */
-export function reviewPrompt(stat: string, untracked: readonly string[]): string {
-	const lines = [
-		'Review the uncommitted work in this repository.',
-		'',
-		'`git diff HEAD` reports:',
-		'',
-		stat.length > 0 ? stat : '(no tracked file changed)',
-	]
-	if (untracked.length > 0) {
-		lines.push('', 'Untracked, which no diff shows:', ...untracked.map((p) => `  ${p}`))
-	}
-	lines.push(
-		'',
-		'Read what you need — the diff, the files around it, the tests. Then report:',
-		'',
-		'- Correctness problems, each tied to a file and line, with the input or',
-		'  state that produces the wrong behaviour. If you cannot name one, do not',
-		'  raise the finding.',
-		'- Anything the change claims in a comment or a message that the code does',
-		'  not do.',
-		'- Tests that would pass whether or not the change is correct.',
-		'',
-		'Do not summarise the diff back to me — I can read it, and a summary is what',
-		'a review turns into when it has nothing to say. If the work looks right,',
-		'say so in one line and stop. Say plainly what you did not examine.',
-	)
-	return lines.join('\n')
-}
-
-/** Review a branch comparison already resolved by the host to an immutable commit. */
-export function baseBranchReviewPrompt(mergeBaseSha: string): string {
-	return reviewTargetPrompt([
-		'Review the changes between the current working tree and its selected base branch.',
-		`The host resolved the merge base to ${mergeBaseSha}.`,
-		`Use \`git diff ${mergeBaseSha}\` as the comparison boundary.`,
-	])
-}
-
-/** Review one immutable commit without asking the model to resolve a mutable ref. */
-export function commitReviewPrompt(sha: string): string {
-	return reviewTargetPrompt([
-		`Review the code changes introduced by commit ${sha}.`,
-		`Use \`git show --stat --oneline ${sha}\` and \`git diff ${sha}^ ${sha}\` as the boundary.`,
-	])
-}
-
-function reviewTargetPrompt(target: readonly string[]): string {
-	return [
-		...target,
-		'',
-		'Read the changed files and surrounding code, then report prioritized, actionable findings.',
-		'Every finding must name the file, line and concrete state that produces the wrong behavior.',
-		'Do not summarize the change back to me. If there are no findings, say so in one line.',
-		'Say plainly what you did not examine.',
-	].join('\n')
-}
+export { baseBranchReviewPrompt, commitReviewPrompt, reviewPrompt } from './review-request.js'
 
 export function renderMcp(
 	mcp: ReturnType<SlashContext['mcp']>,
@@ -3322,7 +3457,11 @@ export function renderMcp(
 	if (mcp === null) return 'Not connected yet. Tool servers have not been checked.'
 	const pending = mcp.pending ?? []
 	const waiting = mcp.waiting ?? []
+	const off = mcp.off ?? []
+	const unconfigured = mcp.unconfigured ?? []
 	if (
+		unconfigured.length === 0 &&
+		off.length === 0 &&
 		mcp.connected.length === 0 &&
 		mcp.failed.length === 0 &&
 		pending.length === 0 &&
@@ -3332,7 +3471,12 @@ export function renderMcp(
 	}
 	const names = [...mcp.connected, ...mcp.failed]
 		.map((server) => server.name)
-		.concat(pending, waiting)
+		.concat(
+			pending,
+			waiting,
+			off,
+			unconfigured.map((server) => server.name),
+		)
 	const nameWidth =
 		columns === undefined
 			? 0
@@ -3354,6 +3498,8 @@ export function renderMcp(
 			...(mcp.failed.length > 0 ? [`${mcp.failed.length} unavailable`] : []),
 			...(pending.length > 0 ? [`${pending.length} connecting`] : []),
 			...(waiting.length > 0 ? [`${waiting.length} waiting for approval`] : []),
+			...(off.length > 0 ? [`${off.length} turned off`] : []),
+			...(unconfigured.length > 0 ? [`${unconfigured.length} not set up`] : []),
 		].join(', ')}.`,
 	]
 	for (const server of mcp.connected) {
@@ -3387,6 +3533,12 @@ export function renderMcp(
 	}
 	for (const name of pending) lines.push(row(name, 'connecting…'))
 	for (const name of waiting) lines.push(row(name, 'waiting for your approval'))
+	for (const name of off) lines.push(row(name, TURNED_OFF_WORDS))
+	for (const server of unconfigured) lines.push(row(server.name, `needs setup — ${server.reason}`))
+	// Under the rows, so the status column stays one column.
+	const asking = mcp.failed.filter((server) => mcpNeedsSignIn(server.reason))
+	for (const server of asking) lines.push(toolServerNextStep(server.name, server.reason))
+	if (mcp.failed.length > asking.length) lines.push('/mcp reconnect <server|all> tries again.')
 	if (!details && mcp.connected.length > 0) lines.push('/mcp tools to list available tools.')
 	return lines.join('\n')
 }
@@ -3432,6 +3584,7 @@ export function statusRows(ctx: SlashContext): [string, string][] {
 			: []),
 		['Instructions', ctx.instructionFiles.map((file) => homePath(file)).join(', ') || 'None'],
 	]
+	rows.push(...(ctx.limitRows ?? []))
 	const skipped = marketplacesWithoutUpdate(ctx.cwd)
 	if (skipped !== undefined) rows.push(['Marketplaces', skipped])
 	const folderFiles = [
@@ -3520,6 +3673,7 @@ export function renderStatus(ctx: SlashContext, details = false): string {
 		lines.push('/status config for setting sources; /status tools for available tools.')
 	}
 	if (ctx.usage) lines.push(`Spend (latest reply): ${costAmount(ctx.usage.cost)}`)
+	for (const [label, value] of ctx.limitRows ?? []) lines.push(`${label}: ${value}`)
 	if (!details) lines.push('/status details for rules and file details.')
 	return lines.join('\n')
 }
@@ -3812,9 +3966,13 @@ export function runSlash(
 	if (cmd) {
 		const commandContext = { ...ctx, builtins }
 		const reason = cmd.unavailable?.(commandContext)
-		return reason
-			? { kind: 'message', role: 'system', content: reason }
-			: cmd.action(commandContext, parsed.args)
+		if (reason) return { kind: 'message', role: 'system', content: reason }
+		const action = cmd.action(commandContext, parsed.args)
+		// A schedule's prompt and its quoted file names keep the spaces they were typed with,
+		// which the words above have lost.
+		if (action?.kind !== 'host-command' || action.name !== 'schedule') return action
+		const text = argumentText(line)
+		return text === parsed.args.join(' ') ? action : { ...action, text }
 	}
 
 	if (!user) {
@@ -3843,6 +4001,7 @@ export function runSlash(
 									name: user.name,
 									dirPath: dirname(user.path),
 									hooksSource: user.hooksSource,
+									...(user.shellOrigin ? { source: user.shellOrigin } : {}),
 								},
 							}
 						: {}),

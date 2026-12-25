@@ -214,7 +214,13 @@ describe('detail views', () => {
 		s = press(s, ENTER)
 		expect(s.toolsOpen).toBe(true)
 		expect(detailLines(item, true, NOW).join('\n')).toContain('mcp__tickets__open')
-		s = press(s, DOWN, ENTER)
+		expect(detailActions(item, true).map((action) => action.label)).toEqual([
+			'Hide tools',
+			'Reconnect',
+			'Turn off',
+			'Back',
+		])
+		s = press(s, DOWN, DOWN, DOWN, ENTER)
 		expect(detailItem(s)).toBeUndefined()
 	})
 

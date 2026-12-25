@@ -5,7 +5,6 @@
  */
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { formatTrailRow, readTrail } from '@namzu/computer-use'
 import type { TrailRow } from '@namzu/computer-use'
 import { EXIT_FAIL, EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
 
@@ -111,6 +110,8 @@ export async function runTrailCommand(args: readonly string[], deps: TrailDeps):
 		)
 		return EXIT_FAIL
 	}
+	// Loaded here: the session only needs the folder's name from this module.
+	const { formatTrailRow, readTrail } = await import('@namzu/computer-use')
 	const rows: TrailRow[] = await readTrail(found.directory)
 	const shown = parsed.all ? rows : rows.slice(-parsed.last)
 	if (parsed.json) {

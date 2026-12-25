@@ -37,13 +37,20 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 				border: cs.borderTopWidth,
 				titleOutside: title ? !box.contains(title) : true,
 				padding: getComputedStyle(row).paddingLeft,
+				align: Math.abs(row.querySelector("h3").getBoundingClientRect().left - document.querySelector(".settings-page-header h1").getBoundingClientRect().left),
 			};
 		});
 		assert.equal(card.inside, true);
 		assert.equal(card.radius, "12px");
 		assert.equal(card.border, "1px");
 		assert.equal(card.titleOutside, true);
-		assert.equal(card.padding, "16px");
+		assert.equal(card.padding, "0px");
+		assert.ok(card.align <= 1, "setting labels align with the page title");
+		const info = page.getByRole("button", { name: "About When Namzu starts" });
+		await expect(info).toHaveAttribute("aria-expanded", "false");
+		await info.click();
+		await expect(info).toHaveAttribute("aria-expanded", "true");
+		await info.click();
 		// A card does not clip: a popover, a menu or the focus tint may reach past its edge.
 		for (const section of ["General", "Desktop app", "Appearance"]) {
 			await openSection(w, section);
@@ -74,8 +81,10 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 
 		// The reset icon exists only while the value differs from the default.
 		await openSection(w, "Desktop app");
-		const tray = page.getByRole("switch", { name: "System tray" });
-		await expect(page.getByRole("button", { name: "Use the default for System tray" })).toHaveCount(0);
+		const trayLabel = process.platform === "darwin" ? "Menu bar" : "System tray";
+		const tray = page.getByRole("switch", { name: trayLabel, exact: true });
+		const reset = page.getByRole("button", { name: `Use the default for ${trayLabel}` });
+		await expect(reset).toHaveCount(0);
 		// The icon's place is reserved: the control sits at the same spot with and without it.
 		const spot = () => tray.evaluate((el) => {
 			const b = el.getBoundingClientRect();
@@ -84,18 +93,34 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		});
 		const without = await spot();
 		await tray.click();
-		const reset = page.getByRole("button", { name: "Use the default for System tray" });
 		await expect(reset).toBeVisible({ timeout: T });
 		assert.deepEqual(await reset.evaluate((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]), [20, 20]);
 		assert.deepEqual(await spot(), without, "the switch and the row do not move when the icon appears");
 		await reset.click();
 		await expect(tray).toBeChecked();
-		await expect(page.getByRole("button", { name: "Use the default for System tray" })).toHaveCount(0);
+		await expect(reset).toHaveCount(0);
 
 		// A search result lands on its row and pulses it.
 		await page.getByRole("searchbox").or(page.getByPlaceholder("Search")).first().fill("System tray");
 		await page.getByRole("button", { name: /System tray/ }).first().click();
 		await expect(page.locator("#setting-system-tray, #setting-tray").first()).toHaveAttribute("data-pulse", "", { timeout: T });
+
+		// Exercise the real consent dialog in this disposable profile. No computer task runs.
+		await openSection(w, "Computer use");
+		const full = page.getByRole("switch", { name: "Full access", exact: true });
+		const enable = page.getByRole("button", { name: "Turn on full access", exact: true });
+		// The bar starts with Full access on. Turning it off asks nothing; turning it on again asks.
+		await expect(full).toBeChecked();
+		await full.click();
+		await expect(full).not.toBeChecked();
+		await expect(enable).toHaveCount(0);
+		await full.click();
+		await expect(enable).toBeVisible();
+		await page.getByRole("button", { name: "Cancel", exact: true }).last().click();
+		await expect(full).not.toBeChecked();
+		await full.click();
+		await enable.click();
+		await expect(full).toBeChecked();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

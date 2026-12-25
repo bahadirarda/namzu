@@ -55,6 +55,9 @@ describe('Settings ▸ Models', () => {
 				],
 			})
 			expect(html).toContain('aria-label="Sign in to Account provider"')
+			expect(html).toMatch(
+				/class="models-row-actions"><div class="models-key-form models-sign-in"><div class="models-row-actions"><button[^>]*aria-label="Sign in to Account provider"/,
+			)
 			expect(html).toContain('Connected via sign-in')
 			expect(html).not.toContain('Sign in to Older host')
 			expect(html).not.toContain('Sign in to Connected provider')
@@ -119,7 +122,8 @@ describe('Settings ▸ Models', () => {
 			],
 		})
 		expect(html).toContain('Start Ollama (local) on this computer and Namzu will find it.')
-		expect(html).toContain('Add an API key to use OpenAI.')
+		expect(html).toContain('aria-label="Add an API key for OpenAI"')
+		expect(html).not.toContain('Add an API key to use OpenAI.')
 	})
 
 	it('says plainly what each check found', () => {

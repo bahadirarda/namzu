@@ -10,6 +10,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { TrailRecorderOptions } from '@namzu/computer-use'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -19,12 +20,18 @@ import {
 	ProviderRegistry,
 	ToolManager,
 	type Toolset,
+	generateSessionId,
 } from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { readFastModelOffer } from '../../integrations/computer-use/fast-model-offer-record.js'
 import { recordComputerUseOffer } from '../../integrations/decision/connection.js'
+import {
+	resetSharedSubscriptionRoutes,
+	sessionSubscriptionRoute,
+} from '../../integrations/decision/subscription.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
+import { PROVIDER_REGISTRY } from '../../integrations/providers/registry.js'
 
 const desktop = vi.hoisted(() => ({
 	failInitialize: false,
@@ -36,13 +43,43 @@ const desktop = vi.hoisted(() => ({
 	dispose: vi.fn<() => Promise<void>>(),
 	execute: vi.fn(),
 	getDisplayGeometry: vi.fn(),
+	trail: undefined as TrailRecorderOptions | undefined,
+	createTrailStore: vi.fn(() => ({ record: async () => undefined })),
 }))
 
 vi.mock('@namzu/computer-use', () => ({
 	// The step trail keeps nothing in these tests.
-	createTrailStore: () => ({ record: async () => undefined }),
+	createTrailStore: desktop.createTrailStore,
+	// What the machine is expected to have, for the definition shown before the helper starts.
+	planComputerUseHost: async () => ({
+		id: 'planned-desktop',
+		capabilities: {
+			displayServer: 'win32' as const,
+			screenshot: true,
+			mouse: true,
+			keyboard: true,
+			cursorPosition: true,
+			clipboard: true,
+			windowCapture: true,
+			windows: true,
+		},
+		getDisplayGeometry: async () => {
+			throw new Error('the planned host runs nothing')
+		},
+		execute: async () => {
+			throw new Error('the planned host runs nothing')
+		},
+		captureWindow: desktop.windowMethods ? async () => undefined : undefined,
+		executeWindow: desktop.windowMethods ? async () => undefined : undefined,
+		listWindows: desktop.windowDiscovery ? async () => [] : undefined,
+		focusWindow: desktop.windowDiscovery ? async () => undefined : undefined,
+	}),
 	SubprocessComputerUseHost: class {
 		readonly id = 'test-desktop'
+		constructor(options?: { trail?: TrailRecorderOptions }) {
+			desktop.trail = options?.trail
+		}
+
 		get capabilities() {
 			const on = !desktop.noControl
 			return {
@@ -154,7 +191,10 @@ const runtimeOptions = vi.hoisted(() => ({
 	operator: false,
 	built: [] as Array<{
 		computerOperator?: {
-			model: (signal?: AbortSignal) => Promise<{ provider: string; model: string } | undefined>
+			model: (
+				signal?: AbortSignal,
+				task?: { goal: string; done_when: string },
+			) => Promise<{ provider: string; model: string } | undefined>
 			onUnusable?: (
 				selection: { provider: string; model: string },
 				failure: string,
@@ -183,6 +223,8 @@ vi.mock('../../config/user-config.js', async (importOriginal) => {
 let queryToolNames: readonly string[] = []
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
+let queriedModel: string | undefined
+let queriedCommandPrefix: string | undefined
 let querySystemPrompt = ''
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
@@ -196,7 +238,13 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			computerTools.options.push((options ?? {}) as never)
 			return actual.createComputerUseTool(host, options)
 		},
-		query: (params: { toolsets: readonly Toolset[]; systemPrompt?: string }) => {
+		query: (params: {
+			toolsets: readonly Toolset[]
+			systemPrompt?: string
+			turnConfig: { model: string; computerCommandPrefix?: string }
+		}) => {
+			queriedModel = params.turnConfig.model
+			queriedCommandPrefix = params.turnConfig.computerCommandPrefix
 			querySystemPrompt = params.systemPrompt ?? ''
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			queryTools = manager.toLLMTools()
@@ -286,6 +334,8 @@ beforeEach(() => {
 	desktop.dispose.mockReset().mockResolvedValue(undefined)
 	desktop.execute.mockReset()
 	desktop.getDisplayGeometry.mockReset()
+	desktop.trail = undefined
+	desktop.createTrailStore.mockClear()
 	route.target = undefined
 })
 
@@ -358,7 +408,65 @@ async function createSession(
 	return session
 }
 
+type Session = Awaited<ReturnType<typeof createSession>>
+
+/**
+ * One turn in which the model looks at the screen, if it has the tool. The computer helper starts
+ * at the first call that needs it, so this is what starts it. Answers what the call said.
+ */
+async function lookAtScreen(session: Session, content = 'see the desktop'): Promise<string> {
+	let said = ''
+	queryHook.run = async (params) => {
+		const tool = params.toolsets
+			.flatMap((ts) => (ts as Toolset).tools())
+			.find((candidate) => candidate.name === 'computer_use')
+		const result = await tool
+			?.execute(
+				{ type: 'screenshot' } as never,
+				{ abortSignal: new AbortController().signal } as never,
+			)
+			// There is no screen here: the call may fail once the helper is up.
+			.catch(() => undefined)
+		said = result ? String(result.error ?? result.output) : ''
+	}
+	for await (const _ of session.send([{ role: 'user', content } as never])) {
+		// drain into the mocked query boundary
+	}
+	queryHook.run = undefined
+	return said
+}
+
+async function send(session: Session, content = 'see the desktop') {
+	const events: Array<{ kind: string; text?: string }> = []
+	for await (const event of session.send([{ role: 'user', content } as never])) {
+		events.push(event as never)
+	}
+	return events
+}
+
 describe('computer use session reachability', () => {
+	it('forwards text steps from ephemeral computer sessions without creating a trail store', async () => {
+		const { createAgentSession } = await import('../agent.js')
+		const onComputerStep = vi.fn()
+		const session = await createAgentSession(prefs, detected, {
+			toolLoading: 'eager',
+			cwd: workDir,
+			enableComputerUse: true,
+			ephemeral: true,
+			onlyTools: ['computer_use', 'computer_task'],
+			readComputerTrail: () => 'pictures',
+			onComputerStep,
+		})
+		open.push(session)
+		const row = { at: '2026-12-16T00:00:00.000Z', action: 'looked', verdict: 'looked' as const }
+
+		await lookAtScreen(session)
+		expect(desktop.trail?.mode()).toBe('text')
+		await desktop.trail?.sink.record(row)
+		expect(onComputerStep).toHaveBeenCalledExactlyOnceWith(expect.any(String), row)
+		expect(desktop.createTrailStore).not.toHaveBeenCalled()
+	})
+
 	it('routes an existing browser window to computer_use only when both tools are ready', async () => {
 		const both = await createSession(true, 'anthropic', true)
 		for await (const _ of both.send(
@@ -380,6 +488,8 @@ describe('computer use session reachability', () => {
 		querySystemPrompt = ''
 		desktop.failInitialize = true
 		const unavailable = await createSession(true, 'anthropic', true)
+		await lookAtScreen(unavailable, 'my open browser window')
+		querySystemPrompt = ''
 		for await (const _ of unavailable.send([
 			{ role: 'user', content: 'my open browser window' } as never,
 		])) {
@@ -419,10 +529,11 @@ describe('computer use session reachability', () => {
 		}
 		expect(querySystemPrompt).not.toContain('Keep the desktop browser window that is already open')
 	})
-	it('mounts the initialized host into the registry used by a real send and owns its cleanup', async () => {
+	it('offers the tool before the helper runs, starts it at the first call and owns its cleanup', async () => {
 		const session = await createSession(true)
 
-		expect(desktop.initialize).toHaveBeenCalledTimes(1)
+		// No message waits for the helper, and none starts it.
+		expect(desktop.initialize).not.toHaveBeenCalled()
 		expect(session.toolNames()).toContain('computer_use')
 		expect(session.promptExemptTools()).not.toContain('computer_use')
 
@@ -470,11 +581,14 @@ describe('computer use session reachability', () => {
 		expect(computerUse).not.toHaveProperty('oneOf')
 		expect(computerUse).not.toHaveProperty('allOf')
 		expect(enforcedToolNames).not.toContain('computer_use')
+		expect(desktop.initialize).not.toHaveBeenCalled()
+		await lookAtScreen(session)
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		await session.close()
 		expect(desktop.dispose).toHaveBeenCalledTimes(1)
 	})
 
-	it('keeps an adapter that cannot initialize on the roster, out of the request, and says why to the operator', async () => {
+	it('says in the first call why an adapter could not start, then leaves it on the roster and out of the request', async () => {
 		// The roster still names it (so `/tools` and the notices can say what
 		// happened), but a tool that can only refuse is not sent to the model:
 		// its schema is ~900 tokens on every request.
@@ -485,13 +599,16 @@ describe('computer use session reachability', () => {
 		// (`tools/builtins/__tests__/computer-use.test.ts`); this proves it is
 		// on the roster at all.
 		expect(session.toolNames()).toContain('computer_use')
-		expect(session.configNotices).toContain(
-			'Computer use is unavailable on this device. Run with --debug for details.',
+		expect(await lookAtScreen(session)).toContain(
+			'the computer helper could not start: desktop bridge unavailable',
 		)
-		for await (const _ of session.send([{ role: 'user', content: 'see the desktop' } as never])) {
-			// drain into the mocked kernel boundary
-		}
+		const events = await send(session)
+		expect(events.filter((e) => e.kind === 'computer-backend-notice').map((e) => e.text)).toEqual([
+			'Computer use is unavailable on this device. Run with --debug for details.',
+		])
 		expect(queryToolNames).not.toContain('computer_use')
+		expect(session.toolNames()).toContain('computer_use')
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		expect(desktop.dispose).toHaveBeenCalledTimes(1)
 	})
 
@@ -516,6 +633,8 @@ describe('computer use session reachability', () => {
 		desktop.noControl = true
 		const session = await createSession(true)
 		expect(session.toolNames()).toContain('computer_use')
+		// Until the helper has started, the tool is offered on what the machine should have.
+		await lookAtScreen(session)
 		for await (const _ of session.send([{ role: 'user', content: 'a' } as never])) {
 			// drain into the mocked kernel boundary
 		}
@@ -647,6 +766,7 @@ describe('the picture format the session gives the computer tool', () => {
 			...(read ? { readComputerSmallScreenshots: read } : {}),
 		})
 		open.push(session)
+		await lookAtScreen(session)
 		return computerTools.options.at(-1)?.screenshotFormat?.()
 	}
 
@@ -706,12 +826,12 @@ describe('computer use follows its switch in an open conversation', () => {
 		const session = await createSwitched(() => on)
 		expect(desktop.initialize).not.toHaveBeenCalled()
 
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).not.toContain('computer_use')
 		expect(desktop.initialize).not.toHaveBeenCalled()
 
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 
@@ -721,33 +841,36 @@ describe('computer use follows its switch in an open conversation', () => {
 
 		// Back on: the host that already started is reused, not started again.
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 	})
 
-	it('starts at build when the switch is already on, as before', async () => {
+	it('offers the tool from the first request when the switch is already on, and starts it once', async () => {
 		const session = await createSwitched(() => true)
-		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 		await sendOnce(session)
 		expect(queryToolNames).toContain('computer_use')
+		expect(desktop.initialize).not.toHaveBeenCalled()
+		await lookAtScreen(session)
+		await lookAtScreen(session)
+		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 	})
 
 	it('leaves a host that did not start suspended and tries again only after off and on', async () => {
 		desktop.failInitialize = true
 		let on = true
 		const session = await createSwitched(() => on)
+		await lookAtScreen(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(queryToolNames).not.toContain('computer_use')
-		await sendOnce(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(1)
 
 		on = false
 		await sendOnce(session)
 		desktop.failInitialize = false
 		on = true
-		await sendOnce(session)
+		await lookAtScreen(session)
 		expect(desktop.initialize).toHaveBeenCalledTimes(2)
 		expect(queryToolNames).toContain('computer_use')
 	})
@@ -859,6 +982,261 @@ describe('computer use on the fast model', () => {
 		expect(operator?.tools().flatMap((ts) => ts.tools().map((tool) => tool.name))).toEqual([
 			'computer_use',
 		])
+	})
+
+	const localDecision = {
+		provider: 'local',
+		url: 'http://127.0.0.1:11434',
+		model: 'tiny',
+		wire: 'decision',
+	} as const
+
+	it.each([
+		{ configured: true, deferred: false, failed: false },
+		{ configured: false, deferred: true, failed: false },
+		{ configured: true, deferred: false, failed: true },
+	])(
+		'uses the selected plan or a direct action without a separate decision request (%o)',
+		async ({ configured, deferred, failed }) => {
+			const { createAgentSession } = await import('../agent.js')
+			const sessionId = generateSessionId()
+			const cfg = { provider: 'subscription', route: 'codex' } as const
+			const accountId = 'panel-account'
+			const accessToken = `header.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })).toString('base64url')}.sig`
+			const plan = {
+				entry: PROVIDER_REGISTRY.codex,
+				source: { kind: 'session' } as const,
+				alternatives: [],
+				baseUrl: PROVIDER_REGISTRY.codex.defaultBaseUrl,
+				apiKey: accessToken,
+				codex: { accountId, origin: 'codex-file' } as const,
+			}
+			const listModels = vi.fn(async () => [
+				{ id: 'large', name: 'Large', reasoningEffortLevels: ['low'] },
+				{ id: 'test-mini', name: 'Small' },
+			])
+			if (failed) listModels.mockRejectedValueOnce(new Error('initial lookup failed'))
+			const create = vi.spyOn(ProviderRegistry, 'create').mockImplementation(
+				() =>
+					({
+						provider: Object.assign(new MockLLMProvider(), { id: 'codex', listModels }),
+						capabilities: {},
+					}) as never,
+			)
+			const decisionList = vi.fn(async () => [{ id: 'separate' }])
+			const run = vi.fn(async () => ({
+				text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
+			}))
+			vi.stubEnv('NAMZU_NO_DECISION', undefined)
+			// An extra classifier or a second catalogue lookup would reach this transport.
+			const decisions = sessionSubscriptionRoute(cfg, sessionId, {
+				credential: async () => ({ accountId, accessToken }),
+				transport: () => ({ listModels: decisionList, run }),
+			})
+			decisions.status()
+			try {
+				const session = await createAgentSession(
+					{ ...prefs, providers: [{ id: 'codex', model: 'large' }] },
+					[plan],
+					{
+						sessionId,
+						toolLoading: 'eager',
+						cwd: workDir,
+						enableComputerUse: true,
+						ephemeral: true,
+						standaloneComputer: true,
+						onlyTools: ['computer_use', 'computer_task'],
+						deferEffortCatalogue: deferred,
+						...(configured ? { decision: cfg } : {}),
+					},
+				)
+				open.push(session)
+				await turn(session)
+				expect(queriedModel).toBe('large')
+				expect(queriedCommandPrefix).toMatch(/^@cu-[0-9a-f]{12}$/)
+				expect(querySystemPrompt).toContain(`${queriedCommandPrefix} windows\n.`)
+				expect(queryToolNames).toEqual(['computer_use'])
+				for await (const _ of session.send([
+					{ role: 'user', content: 'Bring Notes to the front.' },
+				])) {
+					// Drain the second request into the same query boundary.
+				}
+				expect(queriedModel).toBe('panel-actions')
+				expect(queriedCommandPrefix).toBeUndefined()
+				expect(querySystemPrompt).not.toContain('@cu-')
+				expect(queryToolNames).toEqual(['computer_use'])
+				// A continuation must not go to a remote fallback or reclassify
+				// its literal row label as a new spoken instruction.
+				if (process.platform === 'darwin') {
+					for await (const _ of session.send([
+						{ role: 'user', content: 'Click "Ada Yılmaz (You)" in foreground "Work Chat".' },
+					])) {
+						// Drain the local continuation to the same query boundary.
+					}
+					expect(queriedModel).toBe('panel-actions')
+					expect(queriedCommandPrefix).toBeUndefined()
+					expect(queryToolNames).toEqual(['computer_use'])
+				}
+				// A failed effort lookup does not delay either request with a retry.
+				expect(listModels).toHaveBeenCalledTimes(1)
+				expect(decisionList).not.toHaveBeenCalled()
+				expect(run).not.toHaveBeenCalled()
+				expect(decisions.status().calls).toBe(0)
+			} finally {
+				create.mockRestore()
+				resetSharedSubscriptionRoutes()
+				vi.unstubAllEnvs()
+			}
+		},
+	)
+
+	it.each([
+		[0.99, 'claude-haiku-5-5'],
+		[0.1, 'claude-opus-5'],
+	] as const)('routes the bar before the first query for score %s', async (p, expected) => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockImplementation(async () => Response.json({ answers: { q: { noul: p } } }))
+		vi.stubEnv('NAMZU_NO_DECISION', undefined)
+		try {
+			const session = await open_({
+				ephemeral: true,
+				standaloneComputer: true,
+				onlyTools: ['computer_use', 'computer_task'],
+				readComputerModel: () => 'decision',
+				decision: localDecision,
+			})
+			await turn(session)
+			expect(fetch).toHaveBeenCalledTimes(1)
+			expect(queriedModel).toBe(expected)
+			expect(queryToolNames).toEqual(['computer_use'])
+			expect(querySystemPrompt).toContain('list_windows')
+			expect(querySystemPrompt).toContain('Batch predictable steps')
+			expect(querySystemPrompt).not.toContain('namzu mcp add')
+		} finally {
+			fetch.mockRestore()
+			vi.unstubAllEnvs()
+		}
+	})
+
+	it('restricts each explicit panel turn independently even after a device task', async () => {
+		const session = await open_({
+			ephemeral: true,
+			standaloneComputer: true,
+			onlyTools: ['computer_use', 'computer_task'],
+			readComputerModel: () => 'same',
+		})
+		for (const [text, onlyTools] of [
+			['Open Calculator', ['computer_use', 'computer_task']],
+			['Selam', []],
+			['What is on screen?', ['computer_use']],
+			['Thanks', []],
+		] as const) {
+			for await (const _ of session.send([{ role: 'user', content: text } as never], {
+				onlyTools,
+			})) {
+			}
+			expect(queryToolNames).toEqual(onlyTools.length ? ['computer_use'] : [])
+			if (onlyTools.length < 2) {
+				expect(queriedCommandPrefix).toBeUndefined()
+				expect(querySystemPrompt).not.toContain('@cu-')
+			}
+			if (!onlyTools.length) {
+				expect(querySystemPrompt).toContain(
+					'Do not use tools or make claims about missing permissions',
+				)
+				expect(querySystemPrompt).not.toContain('No device access')
+			}
+			if (onlyTools.length === 1) expect(querySystemPrompt).toContain('inspection only')
+		}
+	})
+
+	it.each([undefined, 'decision'])(
+		'asks the connected local service once per screen task with computerUse.model set to %s',
+		async (setting) => {
+			const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				const { state } = JSON.parse(String(init?.body)) as { state: string }
+				return Response.json({
+					answers: { q: { noul: state.includes('Open the menu') ? 0.99 : 0.01 } },
+				})
+			})
+			vi.stubEnv('NAMZU_NO_DECISION', undefined)
+			try {
+				const session = await open_({
+					readComputerModel: () => setting,
+					decision: localDecision,
+				})
+				const selected: unknown[] = []
+				queryHook.run = async () => {
+					const operator = runtimeOptions.built.at(-1)?.computerOperator
+					for (const task of [
+						{ goal: 'Open the menu', done_when: 'Options appear' },
+						{ goal: 'Compare the invoices', done_when: 'The totals match' },
+					])
+						selected.push(await operator?.model(undefined, task))
+				}
+				await turn(session)
+				expect(queryToolNames).toContain('computer_task')
+				expect(queryToolNames).not.toContain('computer_use')
+				expect(selected).toEqual([
+					{ provider: 'anthropic', model: 'claude-haiku-5-5' },
+					{ provider: 'anthropic', model: 'claude-opus-5' },
+				])
+				expect(fetch.mock.calls.map(([endpoint]) => endpoint)).toEqual([
+					`${localDecision.url}/v1/systemone`,
+					`${localDecision.url}/v1/systemone`,
+				])
+				const bodies = fetch.mock.calls.map(([, init]) => String(init?.body))
+				expect(bodies[0]).toContain('Options appear')
+				expect(bodies[1]).toContain('The totals match')
+				expect(bodies.join('')).not.toContain('look at the screen')
+				expect(desktop.execute).not.toHaveBeenCalled()
+			} finally {
+				fetch.mockRestore()
+				vi.unstubAllEnvs()
+			}
+		},
+	)
+
+	it('asks before a refused fast model falls back to a reasoning model on another provider', async () => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockImplementation(async () => Response.json({ answers: { q: { noul: 0.99 } } }))
+		vi.stubEnv('NAMZU_NO_DECISION', undefined)
+		try {
+			const session = await open_(
+				{
+					readComputerModel: () => 'decision',
+					readComputerFastModel: () => 'claude-haiku-4-5-20251001',
+					readComputerReasoningModel: () => 'openai/gpt-5.6-sol',
+					decision: localDecision,
+				},
+				undefined,
+				[...detected, ...imagelessDetected],
+			)
+			const asked: string[] = []
+			let fallback: unknown
+			queryHook.run = async () => {
+				const operator = runtimeOptions.built.at(-1)?.computerOperator
+				const first = await operator?.model(undefined, {
+					goal: 'Open the menu',
+					done_when: 'Options appear',
+				})
+				expect(first).toEqual({ provider: 'anthropic', model: 'claude-haiku-4-5-20251001' })
+				expect(asked).toEqual([])
+				if (first) fallback = await operator?.onUnusable?.(first, 'model not found')
+			}
+			await turn(session, async (question?: unknown) => {
+				asked.push(String((question as { question?: string }).question))
+				return { kind: 'answer', selectedOptionIds: ['keep'] }
+			})
+			expect(asked).toEqual([expect.stringContaining('openai/gpt-5.6-sol')])
+			expect(fallback).toMatchObject({ next: { provider: 'anthropic', model: 'claude-opus-5' } })
+			expect(fetch).toHaveBeenCalledTimes(1)
+		} finally {
+			fetch.mockRestore()
+			vi.unstubAllEnvs()
+		}
 	})
 
 	it('same leaves the tool set as it was: computer_use, no computer_task', async () => {
@@ -1093,8 +1471,9 @@ describe('computer use on the fast model', () => {
 		// The person chose the model, so there is nothing to suggest.
 		expect(questions).toHaveLength(0)
 		expect(events).toEqual(['computer_task ran'])
-		// The kernel holds the tool to no deadline of its own: the wrapper counts it from the answer.
-		expect(task?.timeoutMs).toBe(0)
+		// Nothing waits on a question any more, so the tool keeps the deadline it declares (the
+		// stub declares none) instead of one counted from the answer.
+		expect(task?.timeoutMs).toBeUndefined()
 	})
 
 	it('says before the first step that screenshots go to another provider, wherever the setting was made', async () => {

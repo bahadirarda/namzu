@@ -69,7 +69,7 @@ export function LinkPreviewCard({
 	const address = addressOf(url)
 	return (
 		<button
-			className="block w-80 max-w-(--available-width) cursor-pointer overflow-hidden rounded-lg border-0 bg-popover p-0 text-left text-popover-foreground outline-none"
+			className="block w-80 max-w-(--available-width) overflow-hidden rounded-lg border-0 bg-popover p-0 text-left text-popover-foreground outline-none"
 			data-phase={phase}
 			data-slot="link-preview-card"
 			onClick={(event) => onOpen(url, event)}

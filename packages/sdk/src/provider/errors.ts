@@ -30,10 +30,15 @@
  */
 
 import { LOG_SECRET_PATTERNS } from '../constants/secret-patterns.js'
-import type { ProviderErrorKind, ProviderRequestErrorInit } from '../types/provider/error.js'
+import type {
+	ProviderErrorInfo,
+	ProviderErrorKind,
+	ProviderRequestErrorInit,
+} from '../types/provider/error.js'
 import {
 	type TransportCause,
 	isUsageLimitSignal,
+	neverSent,
 	readCertificateFailure,
 	readTransportCause,
 } from '../types/provider/errors.js'
@@ -89,6 +94,12 @@ export class ProviderRequestError extends Error {
 	public readonly shouldRetry?: boolean
 	/** The part of the network path the request tripped on, when known; see {@link ProviderRequestErrorInit.transport}. */
 	public readonly transport?: TransportCause
+	/** The request failed before it left this computer; see {@link ProviderRequestErrorInit.neverSent}. */
+	public readonly neverSent?: true
+	/** Set by the runtime, which is what saw the attempt's output; see {@link ProviderErrorInfo.replayRisk}. */
+	public replayRisk?: ProviderErrorInfo['replayRisk']
+	/** Set by the runtime as well; see {@link ProviderErrorInfo.textShown}. */
+	public textShown?: ProviderErrorInfo['textShown']
 
 	constructor(init: ProviderRequestErrorInit) {
 		super(buildProviderErrorMessage(init))
@@ -102,6 +113,7 @@ export class ProviderRequestError extends Error {
 		if (init.detail !== undefined) this.detail = init.detail
 		if (init.shouldRetry !== undefined) this.shouldRetry = init.shouldRetry
 		if (init.transport !== undefined) this.transport = init.transport
+		if (init.neverSent === true) this.neverSent = true
 	}
 }
 
@@ -581,9 +593,11 @@ export function providerVendorError(input: {
 	// A proxy that refuses the tunnel or a certificate nobody trusts has no status
 	// to read, and the same request meets the same obstacle again.
 	const transport = readTransportCause(error)
+	// Read while the causes are still here: the error built below keeps none.
+	const unsent = status === undefined && neverSent(error)
 
 	let kind: ProviderErrorKind
-	if (transport !== undefined) {
+	if (transport !== undefined || unsent) {
 		kind = 'network'
 	} else if (/ThrottlingException|TooManyRequests|ServiceQuotaExceeded/i.test(name)) {
 		kind = 'throttle'
@@ -645,6 +659,7 @@ export function providerVendorError(input: {
 		...(detail !== undefined ? { detail } : {}),
 		...(shouldRetry !== undefined ? { shouldRetry } : {}),
 		...(transport !== undefined ? { transport } : {}),
+		...(unsent ? { neverSent: true } : {}),
 	})
 }
 

@@ -30,7 +30,8 @@ it.each(cases)(
 			cols: 100,
 			rows: 24,
 		})
-		const body = 'first line\r\nsecond line\r\nthird\r\nfourth'
+		// Past ten lines, so that it is held as a chip.
+		const body = `first line\r\nsecond line\r\nthird${'\r\nfourth'.repeat(9)}`
 		const marker = which === 'start' ? START : END
 		const pause = at >= 4 ? MARKER_PREFIX_MS - 1 : SHARED_PREFIX_MS - 1
 		const step = async (chunk: string, wait = 0) => {
@@ -51,7 +52,7 @@ it.each(cases)(
 				await step(marker.slice(at))
 			}
 			const frame = screen.viewport().join('\n')
-			expect(frame).toContain('❯ [Pasted text #1 +3 lines]')
+			expect(frame).toContain('❯ [Pasted text #1 +11 lines]')
 			expect(frame).not.toContain('[200~')
 			expect(frame).not.toContain('[201~')
 			expect(frame).not.toContain('first line')

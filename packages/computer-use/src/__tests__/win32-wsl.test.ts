@@ -57,6 +57,19 @@ describe('the PowerShell fallback under WSL', () => {
 		})
 	})
 
+	it('sends every click of a double click in one run', async () => {
+		const adapter = await Win32PowerShellAdapter.create({
+			env: WSL_ENV,
+			platform: 'linux',
+			wslProbes: probes(),
+		})
+		await adapter.execute({ type: 'mouse_click', at: { x: 40, y: 30 }, button: 'left', count: 2 })
+		const runs = spawn.runCommandOrThrow.mock.calls.map(([, args]) => decodedScript(args))
+		const clicking = runs.filter((script) => script.includes('[Namzu.Desktop]::Click('))
+		expect(clicking).toHaveLength(1)
+		expect(clicking[0]?.match(/\[Namzu\.Desktop\]::Click\(/g)).toHaveLength(2)
+	})
+
 	it('runs Windows PowerShell by its absolute path, without asking PATH', async () => {
 		const adapter = await Win32PowerShellAdapter.create({
 			env: WSL_ENV,

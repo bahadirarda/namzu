@@ -31,7 +31,8 @@ function directory(): string {
 it('reads a huge sparse file with a bounded allocation and bounded byte requests', () => {
 	const cwd = directory()
 	const path = join(cwd, 'huge.txt')
-	fs.writeFileSync(path, '')
+	// Text first: a file that opens with zero bytes is binary and is not read on at all.
+	fs.writeFileSync(path, 'a'.repeat(64 * 1024))
 	fs.truncateSync(path, 1024 ** 3)
 	const budget = { bytes: 16 * 1024 * 1024 }
 	const content = readMentionFile(cwd, 'huge.txt', undefined, 60_000, budget)
@@ -54,8 +55,8 @@ it('streams to a deep line range without retaining its prefix', () => {
 it('bounds aggregate scanning even when requested line ranges are not reached', () => {
 	const cwd = directory()
 	for (const name of ['a', 'b', 'c']) {
-		fs.writeFileSync(join(cwd, name), '')
-		fs.truncateSync(join(cwd, name), 9 * 1024 * 1024)
+		// One long line of text, so the second line is never reached.
+		fs.writeFileSync(join(cwd, name), Buffer.alloc(9 * 1024 * 1024, 'x'))
 	}
 	const result = expandFileMentions('@a#L2 @b#L2 @c#L2', cwd)
 	expect(result.attached).toEqual([])

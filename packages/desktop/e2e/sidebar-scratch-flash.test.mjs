@@ -55,14 +55,16 @@ test("a chat's own folder is never listed as a project, not even on the first fr
 		await launch(w);
 		await openProject(w);
 		// Three chats without a project, each in a folder of its own.
+		// A project's own chat has no project picker; a new conversation does.
+		await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await w.page.locator(".composer-project-text").first().click();
 		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await send(w, TITLES[0]);
-		await expect(w.page.getByText(`Answer to ${TITLES[0]}.`)).toBeVisible({ timeout: T });
+		await expect(w.page.getByText(`Answer to ${TITLES[0]}.`, { exact: true })).toBeVisible({ timeout: T });
 		for (const title of TITLES.slice(1)) {
 			await w.page.getByRole("button", { name: "New conversation" }).first().click();
 			await send(w, title);
-			await expect(w.page.getByText(`Answer to ${title}.`)).toBeVisible({ timeout: T });
+			await expect(w.page.getByText(`Answer to ${title}.`, { exact: true })).toBeVisible({ timeout: T });
 		}
 		// Opening the next blank chat saves the list again, now with the third chat's folder in it.
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();

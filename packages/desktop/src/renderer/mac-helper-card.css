@@ -1,0 +1,120 @@
+.mac-helper {
+	min-width: 0;
+	padding: var(--settings-row-padding) var(--settings-row-padding-x);
+	color: var(--foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.mac-helper[data-placement="chat"],
+.mac-helper[data-placement="first-run"] {
+	margin-block: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--card);
+}
+.mac-helper[data-placement="chat"] {
+	max-height: 42vh;
+	overflow: auto;
+}
+.mac-helper-head,
+.mac-helper-grant,
+.mac-helper-grant > span {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.mac-helper-head h3 {
+	margin: 0;
+	flex: 1;
+	font-size: var(--text-interface);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-interface);
+}
+.mac-helper output,
+.mac-helper p {
+	display: block;
+	margin: 4px 0 0;
+	color: var(--muted-foreground);
+}
+.mac-helper p[role="alert"] {
+	color: var(--destructive-foreground);
+}
+.mac-helper-controls {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+	margin-top: 6px;
+}
+.mac-helper-chip {
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px 6px 6px;
+	border: 1px dashed var(--input);
+	border-radius: var(--settings-control-radius);
+	color: inherit;
+	background: var(--background);
+	font: inherit;
+	font-weight: var(--weight-control);
+	text-align: start;
+	user-select: none;
+	cursor: grab;
+}
+.mac-helper-chip:active {
+	cursor: grabbing;
+}
+.mac-helper-tile {
+	width: 40px;
+	height: 40px;
+	flex: none;
+	background: url("../../../computer-use/helper-macos/ComputerUse.svg") center / contain no-repeat;
+}
+.mac-helper-sub {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-caption);
+}
+.mac-helper-grip {
+	margin-inline-start: auto;
+	width: 8px;
+	height: 16px;
+	flex: none;
+	background: radial-gradient(circle, var(--muted-foreground) 1px, transparent 1.2px) 0 0 / 4px 4px;
+}
+.mac-helper-grant {
+	width: 100%;
+	justify-content: space-between;
+	padding: 5px 8px;
+	border: none;
+	border-radius: var(--control-radius);
+	color: inherit;
+	background: none;
+	font: inherit;
+	text-align: start;
+}
+.mac-helper-grant > span:last-child {
+	flex: none;
+	gap: 4px;
+	color: var(--muted-foreground);
+}
+.mac-helper-grant svg {
+	width: 14px;
+	height: 14px;
+}
+.mac-helper-grant > span[data-granted="false"] {
+	color: var(--warning-foreground);
+}
+.mac-helper-chip:hover,
+.mac-helper-grant:hover {
+	background-color: var(--accent);
+}
+.mac-helper-chip:focus-visible,
+.mac-helper-grant:focus-visible {
+	background-color: var(--focus-tint);
+}

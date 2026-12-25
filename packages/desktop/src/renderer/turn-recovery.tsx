@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useState } from 'react'
 import type { ChatMessage, DesktopTurnRetry } from '../shared/protocol.js'
 import type { FailureAction, FriendlyFailure } from './friendly-errors.js'
-import { ArrowRightIcon, InfoIcon, SettingsIcon } from './icons.js'
+import { ArrowRightIcon, InfoIcon, SettingsIcon, SignInIcon, SwapIcon } from './icons.js'
 import { MessageActionButton, MessageActions } from './message-actions.js'
 import { MessageTime } from './message.js'
 import './turn-recovery.css'
@@ -11,16 +11,22 @@ type OtherAction = Exclude<FailureAction, 'try-again'>
 const ACTION_LABEL: Record<OtherAction, string> = {
 	settings: 'Open model settings',
 	continue: 'Continue without this reply',
+	model: 'Switch model',
+	'sign-in': 'Sign in',
 }
 
 const ACTION_HINT: Record<OtherAction, string> = {
 	settings: 'Opens the settings for the model that stopped.',
 	continue: 'Keeps the conversation going without this reply.',
+	model: 'Opens the model list in the message box.',
+	'sign-in': 'Opens the settings where you sign in.',
 }
 
 const ACTION_ICON: Record<OtherAction, ReactNode> = {
 	settings: <SettingsIcon aria-hidden="true" />,
 	continue: <ArrowRightIcon aria-hidden="true" />,
+	model: <SwapIcon aria-hidden="true" />,
+	'sign-in': <SignInIcon aria-hidden="true" />,
 }
 
 /** The actions a set of failures offers, once each, with Retry only where it can really run. */
@@ -62,6 +68,8 @@ export function TurnRecovery({
 	onRetry,
 	retrySavedMessage,
 	retryUnavailable,
+	repeatsWork,
+	local,
 	onAction,
 }: {
 	retry?: DesktopTurnRetry
@@ -74,6 +82,10 @@ export function TurnRecovery({
 	onRetry?: () => void
 	retrySavedMessage?: boolean
 	retryUnavailable?: string
+	/** Trying again sends the saved message again, and the stopped reply had already done work. */
+	repeatsWork?: boolean
+	/** The model runs on this computer, so there is no network for its reply to wait for. */
+	local?: boolean
 	onAction?: (action: OtherAction) => void
 }) {
 	const [open, setOpen] = useState(false)
@@ -98,15 +110,32 @@ export function TurnRecovery({
 			(failure.kind === 'connection' || failure.kind === 'timeout') &&
 			failure.actions.includes('try-again'),
 	)
+	const account = failures.find((failure) => failure.account)?.account
 	const retryText = networkFailure ? 'Try again' : 'Retry'
 	const retryLabel = model ? `${retryText} with ${model}` : retryText
 	return (
-		<div className="turn-recovery" role={failures.length ? 'alert' : undefined} aria-live="polite">
-			{failures.map((failure) => (
-				<p key={failure.text} className="turn-recovery-text">
+		<div
+			className="turn-recovery"
+			// A failure that can be tried again stands as one card; any other stays plain words.
+			data-card={canRetry || retrySavedMessage ? '' : undefined}
+			role={failures.length ? 'alert' : undefined}
+			aria-live="polite"
+		>
+			{failures.map((failure, index) => (
+				<p
+					key={failure.text}
+					className="turn-recovery-text"
+					data-headline={index === 0 ? '' : undefined}
+				>
 					{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
 				</p>
 			))}
+			{canRetry && retry?.awaitsNetwork && !local && (
+				<p className="turn-recovery-text" data-awaits-network>
+					Waiting for the network. If this computer was offline, Namzu continues this reply when it
+					reconnects or wakes. Otherwise press {retryText}.
+				</p>
+			)}
 			{networkFailure && !canRetry && !(retrySavedMessage && !retryUnavailable) && (
 				<p className="turn-recovery-text">
 					{retry
@@ -114,6 +143,11 @@ export function TurnRecovery({
 						: 'The engine has no saved retry point for this reply.'}{' '}
 					When your connection is back, review any work already done before you send your message
 					again.
+				</p>
+			)}
+			{repeatsWork && actions.includes('try-again') && (
+				<p className="turn-recovery-text">
+					Trying again sends your message again, so steps already taken may run a second time.
 				</p>
 			)}
 			<MessageActions
@@ -140,7 +174,11 @@ export function TurnRecovery({
 						{others.map((action) => (
 							<MessageActionButton
 								key={action}
-								label={ACTION_LABEL[action]}
+								label={
+									action === 'sign-in' && account
+										? `Sign in to ${account.label}`
+										: ACTION_LABEL[action]
+								}
 								description={ACTION_HINT[action]}
 								onClick={() => onAction?.(action)}
 							>

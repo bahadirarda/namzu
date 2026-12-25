@@ -1,0 +1,75 @@
+/* The app's own update: one outlined row above the sidebar's foot, in the rows' own size and ink. */
+.update-notice {
+	flex: none;
+	margin: 0 var(--frame-row-inset) 8px;
+}
+.update-notice-row,
+.update-notice-card {
+	box-sizing: border-box;
+	width: 100%;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--sidebar);
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.update-notice-row {
+	display: flex;
+	align-items: center;
+	gap: var(--frame-row-gap);
+	min-height: var(--frame-row-height);
+	padding: 5px var(--frame-row-padding);
+	text-align: start;
+}
+.update-notice-row:hover {
+	background: var(--sidebar-row-hover);
+}
+.update-notice-row[aria-disabled] {
+	background: var(--sidebar);
+	cursor: default;
+}
+.update-notice-row:focus-visible {
+	background-color: var(--focus-tint);
+}
+.update-notice-row > svg {
+	width: var(--frame-icon-slot);
+	height: var(--frame-icon-slot);
+	flex: none;
+	color: var(--muted-foreground);
+}
+.update-notice-label {
+	flex: 1;
+	min-width: 0;
+}
+.update-notice-card {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px var(--frame-row-padding) 10px;
+}
+.update-notice-card p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.update-notice-title {
+	font-weight: var(--weight-strong);
+}
+.update-notice-detail {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.update-notice-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+/* A long label wraps inside its button instead of running out of the card. */
+.update-notice-actions > button {
+	height: auto;
+	min-height: 28px;
+	max-width: 100%;
+	padding-block: 4px;
+	white-space: normal;
+}

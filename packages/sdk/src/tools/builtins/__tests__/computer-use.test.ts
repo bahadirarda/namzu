@@ -19,6 +19,7 @@ import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
 	type ActionInput,
 	COMPUTER_USE_TOOL_NAME,
+	type ComputerUseTimingRecord,
 	type ComputerUseToolOptions,
 	HIGH_RES_SCREENSHOT_LIMITS,
 	STANDARD_SCREENSHOT_LIMITS,
@@ -349,6 +350,58 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 		})
 	})
 
+	describe('a second display', () => {
+		const left: DisplayInfo = {
+			id: 'a',
+			x: 0,
+			y: 0,
+			width: 1280,
+			height: 800,
+			scaleFactor: 1,
+			primary: true,
+			name: 'Left',
+		}
+		const right: DisplayInfo = { ...left, id: 'b', x: 1280, primary: false, name: 'Right' }
+
+		function twoDisplays() {
+			const { host, calls, actions } = makeHost({ capabilities: { displays: true } })
+			const execute = host.execute.bind(host)
+			host.listDisplays = async () => [left, right]
+			host.execute = async (action, signal) => {
+				const result = await execute(action, signal)
+				if (result.type !== 'screenshot') return result
+				const shown = action.type === 'screenshot' && action.display === 'b' ? right : left
+				return { ...result, result: { ...result.result, display: shown } }
+			}
+			return { host, calls, actions }
+		}
+
+		it('is shown when named, and clicks then land on it', async () => {
+			const { host, actions } = twoDisplays()
+			const tool = createComputerUseTool(host, FAST)
+			const first = textOf(await run(tool, { type: 'screenshot' }))
+			expect(first).toContain('This is the display "Left". Other displays: "Right".')
+			const other = textOf(await run(tool, { type: 'screenshot', display: 'right' }))
+			expect(other).toContain('This is the display "Right".')
+			await run(tool, { type: 'mouse_click', at: { x: 10, y: 20 }, button: 'left' })
+			expect(actions().find((action) => action.type === 'mouse_click')).toMatchObject({
+				display: 'b',
+				at: { x: 10, y: 20 },
+			})
+			// The picture after the click is still of that display.
+			expect(actions().at(-1)).toMatchObject({ type: 'screenshot', display: 'b' })
+		})
+
+		it('refuses a name no attached display has, taking no picture', async () => {
+			const { host, calls } = twoDisplays()
+			const tool = createComputerUseTool(host, FAST)
+			const result = await run(tool, { type: 'screenshot', display: 'Projector' })
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('Connected: "Left", "Right"')
+			expect(calls).toEqual([])
+		})
+	})
+
 	describe('coordinates', () => {
 		it('maps a click on the 3440x1440 screenshot back within one screenshot pixel', async () => {
 			const { host, actions } = makeHost({ width: 3440, height: 1440 })
@@ -556,6 +609,84 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 	})
 
 	describe('batch', () => {
+		it.each([undefined, 3])(
+			'times only started Backspace steps with a refusal at %s',
+			async (refusedAt) => {
+				let now = 100
+				const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+				try {
+					const { host, calls } = makeHost()
+					const execute = host.execute
+					let presses = 0
+					host.execute = async (action) => {
+						const result = await execute(action)
+						if (action.type !== 'key') return result
+						now += 7
+						presses++
+						return presses === refusedAt
+							? {
+									type: 'ok',
+									delivery: 'not_delivered',
+									retrySafety: 'safe',
+									detail: 'private refusal',
+								}
+							: {
+									type: 'ok',
+									delivery: 'delivered_verified',
+									retrySafety: 'unsafe',
+									detail: 'private confirmation',
+								}
+					}
+					const records: ComputerUseTimingRecord[] = []
+					const tool = createComputerUseTool(host, {
+						...FAST,
+						onTiming(record) {
+							records.push(record)
+						},
+					})
+					await run(tool, { type: 'screenshot' })
+					now += 40
+					const result = await run(tool, {
+						type: 'batch',
+						actions: Array.from({ length: 5 }, () => ({ type: 'key', keys: 'Backspace' })),
+					})
+					expect(result.success).toBe(refusedAt === undefined)
+					expect(records[0]?.steps[0]).not.toHaveProperty('preparedFrameAgeMs')
+					expect(presses).toBe(refusedAt ?? 5)
+					expect(calls.filter((call) => call.action.type === 'screenshot')).toHaveLength(2)
+					expect(records[1]?.steps).toMatchObject(
+						Array.from({ length: presses }, (_, index) => ({
+							action: 'key',
+							startOffsetMs: index * 7,
+							preparedFrameAgeMs: 40 + index * 7,
+							elapsedMs: 7,
+							...(index + 1 === refusedAt
+								? { status: 'failed', delivery: 'not_delivered', retrySafety: 'safe' }
+								: { status: 'done', delivery: 'delivered_verified', retrySafety: 'unsafe' }),
+						})),
+					)
+					expect(JSON.stringify(records)).not.toMatch(/Backspace|private/)
+				} finally {
+					clock.mockRestore()
+				}
+			},
+		)
+
+		it('does not attribute the latest frame age to an older display image', async () => {
+			const records: ComputerUseTimingRecord[] = []
+			const tool = createComputerUseTool(makeHost().host, {
+				...FAST,
+				onTiming(record) {
+					records.push(record)
+				},
+			})
+			await run(tool, { type: 'screenshot' })
+			await run(tool, { type: 'screenshot' })
+			const result = await run(tool, { type: 'key', keys: 'Left', screenshot_id: 's1' })
+			expect(result.success).toBe(true)
+			expect(records[2]?.steps[0]).not.toHaveProperty('preparedFrameAgeMs')
+		})
+
 		it('reports two executed steps for a batch that stops on its second action', async () => {
 			const { host } = makeHost({
 				fail: (action) => (action.type === 'type_text' ? new Error('input failed') : undefined),
@@ -579,6 +710,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 				'mouse_click',
 				'type_text',
 			])
+			expect(record.steps).toMatchObject([{ status: 'done' }, { status: 'failed' }])
 			expect(JSON.stringify(record)).not.toContain('private text')
 			expect(JSON.stringify(result.content)).not.toContain('took ')
 			expect(result.data).toMatchObject({ timingTail: expect.stringMatching(/^took /) })
@@ -715,7 +847,8 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 					return undefined
 				},
 			})
-			const tool = createComputerUseTool(host, FAST)
+			const onTiming = vi.fn()
+			const tool = createComputerUseTool(host, { ...FAST, onTiming })
 			await run(tool, { type: 'screenshot' })
 			const result = await run(
 				tool,
@@ -730,6 +863,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			)
 			expect(result.success).toBe(false)
 			expect(textOf(result)).toContain('2. Press B: failed — cancelled before it started')
+			expect(onTiming.mock.lastCall?.[0].steps).toMatchObject([{ action: 'key', status: 'done' }])
 			expect(calls.map((call) => call.action.type)).toEqual(['screenshot', 'key'])
 		})
 
@@ -911,6 +1045,32 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			},
 		]
 
+		function titleFocusHost(listed: readonly WindowInfo[]) {
+			const setup = makeHost({
+				windows: listed,
+				capabilities: { windows: true, windowCapture: true },
+				focus: (id) => ({ ok: true, focusedId: id }),
+			})
+			const captured: string[] = []
+			Object.assign(setup.host, {
+				captureWindow: async (id: string) => {
+					captured.push(id)
+					const window = listed.find((entry) => entry.id === id)
+					if (!window) throw new Error('window disappeared')
+					return {
+						data: cachedPng(1280, 800),
+						mimeType: 'image/png',
+						width: 1280,
+						height: 800,
+						window,
+						captureId: `window-${id}`,
+					}
+				},
+				executeWindow: async () => undefined,
+			})
+			return { ...setup, captured }
+		}
+
 		it('are offered only when the host declares them and implements them', () => {
 			const plain = createComputerUseTool(makeHost({ windows }).host, FAST)
 			const flaggedWithout = createComputerUseTool(
@@ -934,6 +1094,216 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 				expect.arrayContaining(['list_windows', 'focus_window']),
 			)
 			expect(schema.properties).toHaveProperty('window_id')
+		})
+
+		it('offers title focus only in focused-window mode and never as a batch action', async () => {
+			const { host } = titleFocusHost(windows)
+			const regular = createComputerUseTool(host, FAST)
+			const focused = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			const regularTypes = (
+				regular.modelInputSchema as { properties: { type: { enum: string[] } } }
+			).properties.type.enum
+			const focusedTypes = (
+				focused.modelInputSchema as { properties: { type: { enum: string[] } } }
+			).properties.type.enum
+
+			expect(regularTypes).not.toContain('focus_window_by_title')
+			const regularAttempt = await run(regular, {
+				type: 'focus_window_by_title',
+				app: 'TextEdit',
+				title: 'Document',
+			})
+			expect(regularAttempt.success).toBe(false)
+			expect(focusedTypes).toContain('focus_window_by_title')
+			expect(
+				focused.inputSchema.safeParse({
+					type: 'batch',
+					actions: [{ type: 'focus_window_by_title', app: 'TextEdit', title: 'Document' }],
+				}).success,
+			).toBe(false)
+
+			const noFocusHost = makeHost({ capabilities: { windows: true } }).host
+			const unsupported = createComputerUseTool(noFocusHost, {
+				...FAST,
+				requireFocusedWindow: true,
+			})
+			expect(
+				(unsupported.modelInputSchema as { properties: { type: { enum: string[] } } }).properties
+					.type.enum,
+			).not.toContain('focus_window_by_title')
+		})
+
+		it('resolves an exact extensionless title to one standard document title and returns its focused screenshot', async () => {
+			const target: WindowInfo = {
+				...windows[0]!,
+				id: '0x77',
+				title: 'Namzu Metin Testi 2112.txt',
+				app: 'TextEdit',
+				focused: false,
+			}
+			const distractor: WindowInfo = {
+				...target,
+				id: '0x78',
+				title: 'Namzu Metin Testi 2112 copy.txt',
+			}
+			const { host, calls, captured } = titleFocusHost([target, distractor])
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			const result = await run(tool, {
+				type: 'focus_window_by_title',
+				app: 'TextEdit',
+				title: 'Namzu Metin Testi 2112',
+			})
+
+			expect(result.success).toBe(true)
+			expect(result.output).toContain('confirmed window 0x77 is focused')
+			expect(calls.map((call) => call.action.type)).toEqual(['list_windows', 'focus_window'])
+			expect(calls.find((call) => call.action.type === 'focus_window')?.action).toMatchObject({
+				id: '0x77',
+			})
+			expect(captured).toEqual(['0x77'])
+			expect(imageOf(result)).toBeDefined()
+			expect(result.data).toHaveProperty('screenshot.window.id', '0x77')
+		})
+
+		it('never widens a named focus to the display when the window closes during capture', async () => {
+			const target = { ...windows[0]!, app: 'TextEdit', title: 'Draft' }
+			const listed = [target]
+			const { host, calls } = titleFocusHost(listed)
+			Object.assign(host, {
+				captureWindow: async () => {
+					listed.length = 0
+					throw new Error('closed')
+				},
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			const result = await run(tool, {
+				type: 'focus_window_by_title',
+				app: 'TextEdit',
+				title: 'Draft',
+			})
+			expect(result.output).toContain('no longer open')
+			expect(imageOf(result)).toBeUndefined()
+			expect(calls.map(({ action }) => action.type)).not.toContain('screenshot')
+		})
+
+		it('honours disabled post-action images when focusing a named document', async () => {
+			const { host, captured } = titleFocusHost([
+				{ ...windows[0]!, app: 'TextEdit', title: 'Draft' },
+			])
+			const tool = createComputerUseTool(host, {
+				...FAST,
+				requireFocusedWindow: true,
+				screenshotAfterActions: false,
+			})
+			const input = { type: 'focus_window_by_title', app: 'TextEdit', title: 'Draft' } as const
+			const result = await run(tool, input)
+			expect(result.success).toBe(true)
+			expect(imageOf(result)).toBeUndefined()
+			expect(captured).toEqual([])
+			expect(result.output).not.toContain('fresh screenshot')
+			expect(tool.description).toContain(
+				'If absent, request a screenshot of the confirmed window ID only when coordinates or visual details are needed',
+			)
+		})
+
+		it.each(['txt', 'rtf', 'md'])(
+			'allows omitted .%s only for one exact base title',
+			async (extension) => {
+				const target: WindowInfo = {
+					...windows[0]!,
+					id: `0x${extension}`,
+					title: `Unique document.${extension}`,
+					app: 'TextEdit',
+				}
+				const { host } = titleFocusHost([target])
+				const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+				const result = await run(tool, {
+					type: 'focus_window_by_title',
+					app: 'TextEdit',
+					title: 'Unique document',
+				})
+				expect(result.success).toBe(true)
+				expect(result.output).toContain(`confirmed window ${target.id} is focused`)
+			},
+		)
+
+		it('refuses ambiguous, minimized and missing exact titles without focusing a window', async () => {
+			const first: WindowInfo = {
+				...windows[0]!,
+				id: '0x81',
+				title: 'Notes.txt',
+				app: 'TextEdit',
+			}
+			const second: WindowInfo = { ...first, id: '0x82', title: 'Notes.rtf' }
+			for (const { listed, title, message } of [
+				{ listed: [first, second], title: 'Notes', message: /no unique.*matches/i },
+				{ listed: [{ ...first, minimized: true }], title: 'Notes.txt', message: /minimized/i },
+				{ listed: [first], title: 'Not', message: /no unique.*matches/i },
+			]) {
+				const { host, calls } = titleFocusHost(listed)
+				const result = await run(
+					createComputerUseTool(host, { ...FAST, requireFocusedWindow: true }),
+					{ type: 'focus_window_by_title', app: 'TextEdit', title },
+				)
+				expect(result.success).toBe(false)
+				expect(result.error).toMatch(message)
+				expect(calls.some((call) => call.action.type === 'focus_window')).toBe(false)
+			}
+		})
+
+		it('refuses denied apps before focusing and reports the exact app in permission preflight', async () => {
+			const target: WindowInfo = {
+				...windows[0]!,
+				id: '0x91',
+				title: 'Private Notes.txt',
+				app: 'TextEdit',
+			}
+			const { host, calls } = titleFocusHost([target])
+			const tool = createComputerUseTool(host, {
+				...FAST,
+				requireFocusedWindow: true,
+				deniedApps: ['TextEdit'],
+			})
+
+			expect(
+				await tool.appsOf({
+					type: 'focus_window_by_title',
+					app: 'TextEdit',
+					title: 'Private Notes',
+				}),
+			).toEqual(['TextEdit'])
+			const refused = await run(tool, {
+				type: 'focus_window_by_title',
+				app: 'TextEdit',
+				title: 'Private Notes',
+			})
+			expect(refused.success).toBe(false)
+			expect(refused.error).toContain('does not act in TextEdit')
+			expect(calls.some((call) => call.action.type === 'focus_window')).toBe(false)
+		})
+
+		it('refuses a host focus reply that does not name the uniquely matched window', async () => {
+			const target: WindowInfo = {
+				...windows[0]!,
+				id: '0xa1',
+				title: 'Unique.txt',
+				app: 'TextEdit',
+			}
+			const { host, calls, captured } = titleFocusHost([target])
+			Object.assign(host, {
+				focusWindow: async (id: string) => {
+					calls.push({ action: { type: 'focus_window', id }, at: performance.now() })
+					return { ok: true, focusedId: '0x3c4d' }
+				},
+			})
+			const result = await run(
+				createComputerUseTool(host, { ...FAST, requireFocusedWindow: true }),
+				{ type: 'focus_window_by_title', app: 'TextEdit', title: 'Unique' },
+			)
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('0x3c4d')
+			expect(captured).toEqual([])
 		})
 
 		it('lists windows with their place on the latest screenshot', async () => {
@@ -966,6 +1336,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			await run(tool, { type: 'screenshot' })
 			const focused = await run(tool, { type: 'focus_window', window_id: '0x1a2b' })
 			expect(focused.success).toBe(true)
+			expect(focused.output).toContain('confirmed window 0x1a2b is focused')
 			expect(imageOf(focused)).toBeDefined()
 			const refused = await run(tool, { type: 'focus_window', window_id: '0x5e6f' })
 			expect(refused.success).toBe(false)
@@ -978,6 +1349,21 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 				'screenshot',
 				'focus_window',
 			])
+		})
+
+		it('does not accept a successful focus reply that names a different window', async () => {
+			const { host } = makeHost({
+				windows,
+				capabilities: { windows: true },
+				focus: () => ({ ok: true, focusedId: '0x3c4d' }),
+			})
+			const result = await run(createComputerUseTool(host, FAST), {
+				type: 'focus_window',
+				window_id: '0x1a2b',
+			})
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('window 0x3c4d is in front')
 		})
 
 		it('shows the focused window alone after focus_window when window capture is available', async () => {
@@ -1006,6 +1392,124 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(captured).toEqual(['0x1a2b'])
 			expect(calls.map((call) => call.action.type)).toEqual(['focus_window'])
 			expect(result.data).toHaveProperty('screenshot.window.id', '0x1a2b')
+		})
+
+		it('opt-in foreground guard refuses input to an unfocused window without sending it', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, windowCapture: true } })
+			const acted: unknown[] = []
+			Object.assign(host, {
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async (_captureId: string, action: unknown) => acted.push(action),
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			await run(tool, { type: 'screenshot', window_id: windows[0]?.id })
+			const result = await run(tool, { type: 'mouse_click', at: { x: 20, y: 30 }, button: 'left' })
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toEqual([])
+		})
+
+		it('applies the foreground guard to controls read by ui_snapshot', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, uiTree: true } })
+			let acted = false
+			Object.assign(host, {
+				uiSnapshot: async (windowId?: string) => ({
+					windowId,
+					title: 'Chat | Microsoft Teams',
+					root: {
+						ref: '',
+						role: 'Window',
+						name: 'Chat | Microsoft Teams',
+						children: [{ ref: 'h:0', role: 'Button', name: 'Reply', actions: ['invoke'] }],
+					},
+				}),
+				uiAct: async () => {
+					acted = true
+					return { ok: true }
+				},
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			const snapshot = await run(tool, { type: 'ui_snapshot', window_id: '0x1a2b' })
+			expect(snapshot.success).toBe(true)
+			const result = await run(tool, { type: 'ui_act', ref: 'e1', action: 'invoke' })
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toBe(false)
+		})
+
+		it('checks focus before every window-targeted batch step and fails closed without a window list', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, windowCapture: true } })
+			let listCount = 0
+			const acted: unknown[] = []
+			Object.assign(host, {
+				listWindows: async () => {
+					listCount++
+					return listCount === 1
+						? windows.map((window) => ({
+								...window,
+								focused: window.id === '0x1a2b',
+							}))
+						: windows
+				},
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async (_captureId: string, action: unknown) => acted.push(action),
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			await run(tool, { type: 'screenshot', window_id: windows[0]?.id })
+			const result = await run(tool, {
+				type: 'batch',
+				actions: [
+					{ type: 'mouse_click', at: { x: 20, y: 30 }, button: 'left' },
+					{ type: 'type_text', text: 'hello' },
+				],
+			})
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toHaveLength(1)
+			// The click shares its focus and geometry read. The next input checks again.
+			expect(listCount).toBe(2)
+
+			const unavailable = makeHost({ capabilities: { windows: true, windowCapture: true } }).host
+			Object.assign(unavailable, {
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async () => undefined,
+			})
+			const unavailableTool = createComputerUseTool(unavailable, {
+				...FAST,
+				requireFocusedWindow: true,
+			})
+			await run(unavailableTool, { type: 'screenshot', window_id: windows[0]?.id })
+			const refused = await run(unavailableTool, {
+				type: 'type_text',
+				text: 'hello',
+				delivery_mode: 'foreground',
+			})
+			expect(refused.success).toBe(false)
+			expect(refused.error).toContain('cannot verify the target window is focused')
 		})
 
 		it('captures only the named window and maps fitted image pixels into its PNG, never the desktop', async () => {
@@ -1139,6 +1643,45 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			})
 			expect(unsafePointer.success).toBe(false)
 			expect(unsafePointer.error).toContain('window pointer delivery_mode is unavailable')
+		})
+
+		it('removes background-action guidance only when the focused-window guard is enabled', () => {
+			const { host } = makeHost({
+				windows,
+				capabilities: { windows: true, windowCapture: true, uiTree: true },
+			})
+			Object.assign(host, {
+				captureWindow: async () => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: 'window-1',
+				}),
+				executeWindow: async () => undefined,
+				uiSnapshot: async () => ({
+					windowId: windows[0]?.id,
+					title: 'Chat',
+					root: { ref: '', role: 'Window', name: 'Chat', children: [] },
+				}),
+				uiAct: async () => ({ ok: true }),
+			})
+			const normal = createComputerUseTool(host, FAST).description
+			const foreground = createComputerUseTool(host, {
+				...FAST,
+				requireFocusedWindow: true,
+			}).description
+
+			expect(normal).toContain('Window pointer input is sent in the background first')
+			expect(normal).toContain('reaches a window that is behind others')
+			expect(foreground).toContain(
+				'focus_window brings a named window forward and confirms the exact window that is focused',
+			)
+			expect(foreground).toContain('result includes a fresh screenshot of that window')
+			expect(foreground).not.toContain('Window pointer input is sent in the background first')
+			expect(foreground).not.toContain('reaches a window that is behind others')
+			expect(foreground).not.toContain('sent to the window in the background first')
 		})
 
 		it('allows scoped pixel scroll on a Win32 host that supports it', async () => {
@@ -1802,7 +2345,8 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			const { host, calls } = makeHost({
 				fail: (action) => (action.type === 'mouse_click' ? unknown : undefined),
 			})
-			const tool = createComputerUseTool(host, FAST)
+			const onTiming = vi.fn()
+			const tool = createComputerUseTool(host, { ...FAST, onTiming })
 			await run(tool, { type: 'screenshot' })
 			const result = await run(tool, {
 				type: 'mouse_click',
@@ -1811,6 +2355,9 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			})
 			expect(result.success).toBe(false)
 			expect(result.error).toBe('The outcome is unknown. Do not automatically retry.')
+			expect(onTiming.mock.lastCall?.[0].steps).toMatchObject([
+				{ action: 'mouse_click', status: 'failed', retrySafety: 'unsafe' },
+			])
 			expect(result.data).toMatchObject({
 				code: 'computer_use_outcome_unknown',
 				action: 'mouse_click',

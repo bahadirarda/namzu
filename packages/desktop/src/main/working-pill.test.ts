@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SCREEN_CONSENT_NOTE, WHOLE_SCREEN } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import {
 	type PillAction,
@@ -68,6 +69,41 @@ const call = (
 		view: { kind: 'generic', label },
 	},
 })
+const task = (
+	status: 'pending' | 'completed' | 'failed' = 'pending',
+	progress?: string,
+): DesktopEvent => ({
+	kind: 'update',
+	projectId: 'p',
+	sessionId: 's1',
+	update: {
+		kind: 'tool_call',
+		toolCallId: 'delegated',
+		title: 'computer_task',
+		status,
+		view: { kind: 'generic', label: progress ? 'computer_task' : 'Private goal or result' },
+		...(progress
+			? {
+					childStatus: 'running' as const,
+					childSessionId: 'child',
+					progress: { message: progress },
+				}
+			: {}),
+	},
+})
+const trail = (app = 'Notepad'): DesktopEvent => ({
+	kind: 'computer-step',
+	sessionId: 's1',
+	step: {
+		sessionId: 's1',
+		at: '2026-01-01T00:00:00Z',
+		action: 'typed 6 characters',
+		verdict: 'sent',
+		app,
+		window: 'Private window',
+		control: 'Private field',
+	},
+})
 const frame = (app: string): DesktopEvent => ({
 	kind: 'computer-frame',
 	sessionId: 's1',
@@ -104,6 +140,63 @@ const ask = (id: string, extra: Partial<PermissionView> = {}): DesktopEvent => (
 const ended: DesktopEvent = { kind: 'state', sessionId: 's1', running: false, queued: [] }
 
 describe('the working pill', () => {
+	it.each(['completed', 'failed'] as const)('follows a delegated task until it is %s', (status) => {
+		const { pill, shown, stopped, press, created } = setup()
+		pill.observe(task())
+		expect(shown.at(-1)).toMatchObject({ step: 'Preparing screen task', app: 'your computer' })
+		pill.observe(task('pending', 'Private progress'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
+		pill.observe(trail())
+		expect(shown.at(-1)).toMatchObject({ step: 'Typing', app: 'Notepad' })
+		pill.observe(task('pending', 'Writing a reply'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
+		press({ type: 'stop', sessionId: 's1' })
+		expect(stopped).toEqual(['s1'])
+		pill.observe(task(status))
+		expect(shown.at(-1)).toBe('hidden')
+		expect(pill.runs()).toEqual([])
+		pill.observe(trail())
+		expect(created()).toBe(1)
+		expect(JSON.stringify(shown)).not.toContain('Private')
+	})
+
+	it('uses delegated frames when there is no trail and leaves work in Namzu hidden', () => {
+		const { pill, shown } = setup()
+		pill.observe(task())
+		pill.observe(frame('Notepad'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Click', app: 'Notepad' })
+		pill.observe(trail('Namzu'))
+		expect(shown.at(-1)).toBe('hidden')
+		expect(pill.runs()).toEqual([])
+	})
+
+	it('keeps Stop and the child permission on the conversation if the parent wait ends early', () => {
+		const { pill, shown, press, answers } = setup()
+		pill.observe(task())
+		pill.observe(task('completed', 'Running computer_use'))
+		expect(pill.runs()).toEqual([{ sessionId: 's1', app: 'your computer' }])
+		pill.observe(ask('r1'))
+		expect(shown.at(-1)).toMatchObject({ approval: { requestId: 'r1' } })
+		press({ type: 'answer', requestId: 'r1', choice: 'deny' })
+		expect(answers).toEqual([{ sessionId: 's1', requestId: 'r1', response: { outcome: 'reject' } }])
+		pill.observe(ended)
+		expect(shown.at(-1)).toBe('hidden')
+	})
+
+	it('keeps typed values, key names, control labels and results out of the direct step', () => {
+		const { pill, shown } = setup()
+		pill.observe(call('Type "Private input"'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Typing' })
+		pill.observe(call('Set the control for "Private field" to "Private value"'))
+		pill.observe(call('Press Private shortcut'))
+		pill.observe(call('2 desktop actions: Click left at (8, 2) · Type "Private input"'))
+		pill.observe(call('Private output', 'completed'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Running screen steps' })
+		pill.observe(call('Private label'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
+		expect(JSON.stringify(shown)).not.toContain('Private')
+	})
+
 	it('is shown while a computer action runs in another application, with the app and the last step', () => {
 		const { pill, shown } = setup()
 		pill.observe(call('Click left at (812, 403)'))
@@ -121,6 +214,49 @@ describe('the working pill', () => {
 		pill.observe(call('Click left at (1, 2)'))
 		pill.observe(call('computer_use'))
 		expect(shown.at(-1)).toMatchObject({ step: 'Click left at (1, 2)' })
+	})
+
+	it.each([
+		['List windows', 'Finding a window'],
+		['Read the controls of window private', 'Checking controls'],
+		['Open region private', 'Checking controls'],
+		['Read cursor position', 'Checking the pointer'],
+		['Capture screenshot', 'Reading the screen'],
+		['Zoom into 10x10 at (2, 3)', 'Inspecting detail'],
+	])('describes %s without exposing its details', (label, expected) => {
+		const { pill, shown } = setup()
+		pill.observe(call(label))
+		expect(shown.at(-1)).toMatchObject({ step: expected })
+		expect(JSON.stringify(shown)).not.toContain('private')
+	})
+
+	it('does not flash a second reading step for a direct action verification', () => {
+		const { pill, shown } = setup()
+		pill.observe(call('List windows'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Finding a window' })
+		pill.observe(call('7 desktop actions: private'))
+		pill.observe(call('Read the controls of window private'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Running screen steps' })
+		pill.observe(call('Capture screenshot'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Reading the screen' })
+	})
+
+	it('keeps an action visible through incidental observations but shows a screen capture', () => {
+		const { pill, shown } = setup()
+		pill.observe(task())
+		pill.observe(trail())
+		const event = trail()
+		if (event.kind !== 'computer-step') throw new Error('expected step')
+		for (const action of [
+			'List windows',
+			'Read the controls of window private',
+			'read the pointer position',
+		]) {
+			pill.observe({ ...event, step: { ...event.step, action } })
+			expect(shown.at(-1)).toMatchObject({ step: 'Typing' })
+		}
+		pill.observe({ ...event, step: { ...event.step, action: 'looked at the screen' } })
+		expect(shown.at(-1)).toMatchObject({ step: 'Reading the screen' })
 	})
 
 	it('says "your computer" until the application is known', () => {
@@ -155,6 +291,7 @@ describe('the working pill', () => {
 		pill.observe(frame('Notepad'))
 		pill.observe(ask('r1', { appRequest: { apps: ['Notepad'] } }))
 		const view = shown.at(-1) as PillView
+		expect(view.step).toBe('Waiting for you')
 		expect(view.approval).toMatchObject({
 			requestId: 'r1',
 			title: 'Allow Namzu to use Notepad in this conversation?',
@@ -220,12 +357,131 @@ describe('the working pill', () => {
 		)
 		const approval = (shown.at(-1) as PillView).approval
 		expect(approval).toMatchObject({
-			detail: 'Press ALT+F4',
+			title: 'Allow Namzu to press ALT+F4?',
 			warning: 'This presses ALT+F4.',
 			choices: ['allow', 'deny'],
 		})
 		press({ type: 'answer', requestId: 'r1', choice: 'allow' })
 		expect(answers[0]?.response).toEqual({ outcome: 'approve' })
+	})
+
+	it.each([
+		[{ type: 'mouse_click' }, 'Allow Namzu to click?', false],
+		[{ type: 'screenshot', window_id: '4' }, 'Allow Namzu to capture a window?', false],
+		[
+			{ type: 'screenshot', window_id: '4', display_reason: 'Menu' },
+			'Allow Namzu to capture a window?',
+			false,
+		],
+		[{ type: 'screenshot' }, 'Allow Namzu to take a screenshot?', true],
+		[
+			{ type: 'screenshot', display_reason: 'Menu spans displays' },
+			'Allow Namzu to capture the whole screen?',
+			false,
+		],
+		[{ type: 'list_windows' }, 'Allow Namzu to list open windows?', false],
+	])(
+		'names the requested action and discloses screen sharing for %j',
+		(input, title, mayCaptureDisplay) => {
+			const calls = [
+				{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true as const },
+			]
+			for (const sharesScreen of [false, true]) {
+				const { pill } = setup()
+				pill.observe(ask('first', { calls, ...(sharesScreen ? { sharesScreen } : {}) }))
+				const approval = pill.approvalFor('s1')
+				expect(approval?.title).toBe(title)
+				const detail = approval?.detail ?? ''
+				// Said where this yes is what shares the screen with the model, and only there.
+				expect(detail.includes(SCREEN_CONSENT_NOTE)).toBe(sharesScreen)
+				// In its own words, so that the note itself cannot lose what it has to say.
+				expect(detail.includes('sent to your model provider')).toBe(sharesScreen)
+				expect(detail.includes('for the rest of this conversation')).toBe(sharesScreen)
+				expect(detail.includes('can include the whole screen')).toBe(mayCaptureDisplay)
+			}
+		},
+	)
+
+	it('names the application in launch permission', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('launch', {
+				calls: [
+					{
+						id: 'c',
+						name: 'computer_use',
+						input: { type: 'launch_app', app: 'TextEdit' },
+						isDestructive: false,
+						alwaysAsk: true,
+					},
+				],
+			}),
+		)
+		expect(pill.approvalFor('s1')?.title).toBe('Allow Namzu to open TextEdit?')
+	})
+
+	it('names the document and the verified application on first screen consent', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('focus', {
+				calls: [
+					{
+						id: 'c',
+						name: 'computer_use',
+						input: { type: 'focus_window_by_title', app: 'TextEdit', title: 'Draft' },
+						computer: { app: 'TextEdit' },
+						isDestructive: false,
+						alwaysAsk: true,
+					},
+				],
+				sharesScreen: true,
+			}),
+		)
+		const approval = pill.approvalFor('s1')
+		expect(approval?.title).toBe('Allow Namzu to bring "Draft" in TextEdit to the front?')
+		expect(approval?.detail).toBe(SCREEN_CONSENT_NOTE)
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.detail).toContain('for the rest of this conversation')
+	})
+
+	it('says where what it sees goes on the card that lets it look', () => {
+		const { pill } = setup()
+		pill.observe(ask('look', { appRequest: { apps: ['TextEdit'], look: true } }))
+		const approval = pill.approvalFor('s1')
+		expect(approval?.title).toBe('Allow Namzu to see and use TextEdit in this conversation?')
+		expect(approval?.detail).toContain('sent to your model provider')
+		expect(approval?.choices).not.toContain('once')
+	})
+
+	it('names a whole-screen grant and its conversation scope', () => {
+		const { pill, press, answers } = setup()
+		pill.observe(ask('whole', { appRequest: { apps: [WHOLE_SCREEN] } }))
+		expect(pill.approvalFor('s1')?.title).toBe(
+			'Allow Namzu to use the whole screen in this conversation?',
+		)
+		press({ type: 'answer', requestId: 'whole', choice: 'allow' })
+		expect(answers[0]?.response).toEqual({ outcome: 'approve_all' })
+	})
+
+	it('describes the actions and the display capture in a combined approval', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('combined', {
+				calls: [
+					{ id: 'a', name: 'computer_use', input: { type: 'mouse_click' }, isDestructive: true },
+					{
+						id: 'b',
+						name: 'computer_use',
+						input: { type: 'screenshot', display_reason: 'Read menu' },
+						isDestructive: false,
+					},
+				],
+			}),
+		)
+		expect(pill.approvalFor('s1')).toMatchObject({
+			title: 'Allow Namzu to run these computer steps?',
+			detail: 'Click. Capture the whole screen.',
+		})
 	})
 
 	it('leaves a question about anything but the computer to the main window', () => {

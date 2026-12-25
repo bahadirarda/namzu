@@ -14,7 +14,6 @@ import { backgroundHintText } from './foreground-handoff.js'
 import { motionAllowed, useReducedMotion } from './motion.js'
 import { type ProviderWaitNotice, describeProviderWaitClock } from './plain-interruption.js'
 import { SHELL_LIVE_LINES, shellFooter, shellToneColor } from './shell-cell.js'
-import { blendTowardStall, easeStall, stallTarget } from './stall-colour.js'
 import { RESULT_GUTTER_INDENT, RESULT_GUTTER_WIDTH } from './system-rows.js'
 import { isTaskTool } from './task-activity.js'
 import { terminalDisplayText } from './terminal-display.js'
@@ -64,7 +63,7 @@ export interface LiveActivityProps {
 	readonly working: boolean
 	/** Actual child sessions retained by the current conversation. */
 	readonly agentCount?: number
-	/** A compaction is running: the figures group shows, and the stall tint stays off. */
+	/** A compaction is running: no tip and no next task under the line. */
 	readonly compacting?: boolean
 	/** False for non-interactive renderers and deterministic snapshots. */
 	readonly animate?: boolean
@@ -74,6 +73,8 @@ export interface LiveActivityProps {
 	 * provider gave no readable text" and still earns the row.
 	 */
 	readonly thinking?: string | null
+	/** Counted up when the reasoning was thrown away (a new attempt, a new turn). */
+	readonly thinkingEpoch?: number
 	/**
 	 * Output tokens this turn has produced so far, as `↓ 1.1k tokens`. The
 	 * provider's own count once it has reported one, plus an estimate of what
@@ -139,6 +140,7 @@ export function LiveActivity({
 	compacting = false,
 	animate = true,
 	thinking = null,
+	thinkingEpoch,
 	tokens,
 	waitingForYou = false,
 	waitNotice = null,
@@ -164,8 +166,7 @@ export function LiveActivity({
 	}
 	if (!active) startedAtRef.current = null
 	if (waitingForYou && pausedRef.current.since === null) pausedRef.current.since = Date.now()
-	const resumedFromWait = !waitingForYou && pausedRef.current.since !== null
-	if (resumedFromWait && pausedRef.current.since !== null) {
+	if (!waitingForYou && pausedRef.current.since !== null) {
 		pausedRef.current.total += Date.now() - pausedRef.current.since
 		pausedRef.current.since = null
 	}
@@ -176,25 +177,11 @@ export function LiveActivity({
 		(active && !motion && animate && stdout.isTTY === true && !screenReader && !waitingForYou) ||
 			waitNotice?.retryAt !== undefined,
 	)
-	// The last moment the reply made progress: a token count or a reasoning line that moved.
-	const progressRef = useRef<{ key: string; at: number; stall: number; eased: number }>({
-		key: '',
-		at: Date.now(),
-		stall: 0,
-		eased: Date.now(),
-	})
-	const progressKey = `${tokens ?? 0}|${thinking ?? ''}`
-	if (!active) progressRef.current = { key: '', at: Date.now(), stall: 0, eased: Date.now() }
-	else if (progressRef.current.key !== progressKey)
-		progressRef.current = { key: progressKey, at: Date.now(), stall: 0, eased: Date.now() }
-	// Waiting on the person is not the model being slow: count again from their answer.
-	else if (waitingForYou || resumedFromWait) progressRef.current.at = Date.now()
-	// The last token, apart from other progress: a call finishing is not the model writing.
-	const tokenRef = useRef<{ tokens: number; at: number }>({ tokens: 0, at: 0 })
-	if (!active) tokenRef.current = { tokens: 0, at: 0 }
-	else if ((tokens ?? 0) !== tokenRef.current.tokens)
-		tokenRef.current = { tokens: tokens ?? 0, at: Date.now() }
-	const thinkingRow = useThinkingRow(thinking !== null && activeTools.length === 0, active)
+	const thinkingRow = useThinkingRow(
+		thinking !== null && activeTools.length === 0,
+		active,
+		thinkingEpoch,
+	)
 	const { frame: tick } = useAnimation({
 		isActive: active && motion && !waitingForYou,
 		interval: 120,
@@ -233,32 +220,14 @@ export function LiveActivity({
 	}
 	const now = Date.now()
 	const elapsedMs = now - (startedAtRef.current ?? now) - pausedRef.current.total
-	// The stall tint: eased toward its target, and never while the wait is not the model's.
-	const progress = progressRef.current
 	const running = Math.max(runningCount ?? 0, activeTools.length)
-	// A call, reasoning, a compaction or a retry being waited out is not silence:
-	// each has its own words, and none of them is the model being quiet.
-	const stallExempt = running > 0 || thinking !== null || compacting || waitNotice !== null
-	// A tool, reasoning or a compaction is not silence: measure the gap from when it ends.
-	if (stallExempt) {
-		progress.at = now
-		// A call that runs ends the stretch of writing; only a new token starts it again.
-		tokenRef.current.at = 0
-	}
-	progress.stall = easeStall(
-		progress.stall,
-		stallTarget({ sinceLastTokenMs: now - progress.at, exempt: stallExempt }),
-		now - progress.eased,
-	)
-	progress.eased = now
-	const tint = motion && progress.stall > 0 ? progress.stall : 0
-	// A palette limited to named colours has no rgb to blend from, so it never tints.
-	const labelColor = (rgb: readonly [number, number, number] | undefined, plain: string): string =>
-		tint > 0 && rgb ? blendTowardStall(rgb, tint) : plain
-	const sinceProgressMs = now - progress.at
+	// Offline while the countdown runs; once the try is under way, only retrying.
+	const offline = waitNotice?.offline === true && now < (waitNotice.retryAt ?? 0)
+	const said = waitNotice?.offline && !offline ? waitNotice.trying : waitNotice?.what
 	const label = workingWord({
 		activityLabel,
 		waitingFor,
+		offline,
 		retrying: waitNotice?.retryAt !== undefined,
 		tools: activeTools.map((tool) => ({
 			toolName: tool.toolName,
@@ -266,15 +235,10 @@ export function LiveActivity({
 			waitsOnAgent: tool.waitingOn !== undefined,
 		})),
 		running,
-		thinking: thinking !== null,
-		tokens: tokens !== undefined && tokens > 0,
-		sinceProgressMs,
-		sinceTokenMs: tokenRef.current.at === 0 ? Number.POSITIVE_INFINITY : now - tokenRef.current.at,
 	})
 	const edge = tick % (label.length + 1)
-	const markColor = !motion
-		? theme.text.secondary
-		: labelColor(theme.live.rgb?.done, theme.live.done)
+	// Waiting for a connection is not work going on: no fill moves through the word.
+	const markColor = offline ? theme.status.warn : !motion ? theme.text.secondary : theme.live.done
 	const mark = (
 		<Text>
 			<Text color={markColor}>{workingMark(tick, motion)} </Text>
@@ -283,13 +247,15 @@ export function LiveActivity({
 					// biome-ignore lint/suspicious/noArrayIndexKey: these rows have no identity of their own and hold no state, so the index is the key.
 					key={column}
 					color={
-						!motion
-							? theme.text.secondary
-							: column < edge
-								? labelColor(theme.live.rgb?.done, theme.live.done)
-								: column === edge
-									? labelColor(theme.live.rgb?.edge, theme.live.edge)
-									: labelColor(theme.live.rgb?.ahead, theme.live.ahead)
+						offline
+							? theme.status.warn
+							: !motion
+								? theme.text.secondary
+								: column < edge
+									? theme.live.done
+									: column === edge
+										? theme.live.edge
+										: theme.live.ahead
 					}
 				>
 					{char}
@@ -299,14 +265,8 @@ export function LiveActivity({
 	)
 	const waiting = waitingLine(activeTools)
 	// The clock is on from the second second and never leaves; what is added
-	// later (a count of tokens, a quiet note) joins it without moving it.
-	const figures = workingFigures({
-		elapsedMs,
-		tokens,
-		agents: agentCount,
-		quietMs: stallExempt ? undefined : sinceProgressMs,
-		replied: tokens !== undefined && tokens > 0,
-	})
+	// later (a count of tokens) joins it without moving it.
+	const figures = workingFigures({ elapsedMs, tokens, agents: agentCount })
 	const hasFigures = figures !== ''
 	const planRows =
 		plan && plan.length > 0 && !compact ? <TaskList tasks={plan} expanded={planOpen} /> : null
@@ -323,8 +283,18 @@ export function LiveActivity({
 	const noticeRow = waitNotice ? (
 		<Box paddingLeft={2}>
 			<Text wrap="truncate-end">
-				<Text color={waitNotice.retryAt === undefined ? theme.text.muted : theme.status.error}>
-					● {terminalDisplayText(waitNotice.what)}
+				{/* Red while the wait runs; quiet once the new try is on its way. With no
+				    connection nothing is wrong that needs anyone: the waiting colour. */}
+				<Text
+					color={
+						offline
+							? theme.status.warn
+							: waitNotice.retryAt === undefined || now >= waitNotice.retryAt
+								? theme.text.muted
+								: theme.status.error
+					}
+				>
+					● {terminalDisplayText(said ?? waitNotice.what)}
 				</Text>
 				{waitNotice.retryAt === undefined ? null : (
 					<Text color={theme.text.muted}> · {describeProviderWaitClock(waitNotice, now)}</Text>

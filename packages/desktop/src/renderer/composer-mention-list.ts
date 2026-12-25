@@ -13,9 +13,11 @@ export type MentionIndex =
 	| { state: 'ready'; index: PreparedIndex; truncated: boolean }
 
 export interface MentionRow {
+	/** A folder's path ends in "/". */
 	path: string
 	name: string
 	directory: string
+	folder: boolean
 	/** The path's runs, with the matched letters marked, so the name can draw them strong. */
 	segments: FileHit['segments']
 }
@@ -25,10 +27,55 @@ export type MentionList =
 	| { kind: 'loading' }
 	| { kind: 'rows'; rows: MentionRow[]; note?: string }
 
-/** The empty query lists this many paths from the front of the index. */
+/** The empty query lists this many paths. */
 export const MENTION_EMPTY_LIMIT = 8
 
 const TRUNCATED_NOTE = 'Showing part of a large project; type more to narrow'
+
+const depthOf = (path: string) => {
+	let depth = 0
+	for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) depth += 1
+	return depth
+}
+
+/**
+ * The files and folders as the one list the "@" menu searches, a folder with "/" after its name.
+ * Both arrive nearer ones first, and stay so: at one depth the folders lead, as in the file tree.
+ */
+export function mentionPaths(files: readonly string[], folders: readonly string[] = []): string[] {
+	const out: string[] = []
+	let next = 0
+	for (const file of files) {
+		const depth = depthOf(file)
+		for (; next < folders.length && depthOf(folders[next] as string) <= depth; next++)
+			out.push(`${folders[next]}/`)
+		out.push(file)
+	}
+	for (; next < folders.length; next++) out.push(`${folders[next]}/`)
+	return out
+}
+
+/**
+ * What stands before anything is typed: the nearest folders and files, half the rows each, and one
+ * kind takes the rows the other leaves empty.
+ */
+function firstPaths(paths: readonly string[]): FileHit[] {
+	const folders: string[] = []
+	const files: string[] = []
+	for (const path of paths) {
+		const kind = path.endsWith('/') ? folders : files
+		if (kind.length < MENTION_EMPTY_LIMIT) kind.push(path)
+		if (folders.length === MENTION_EMPTY_LIMIT && files.length === MENTION_EMPTY_LIMIT) break
+	}
+	const kept = folders.slice(
+		0,
+		Math.max(MENTION_EMPTY_LIMIT / 2, MENTION_EMPTY_LIMIT - files.length),
+	)
+	return [...kept, ...files.slice(0, MENTION_EMPTY_LIMIT - kept.length)].map((path) => ({
+		path,
+		segments: [{ text: path, match: false }],
+	}))
+}
 
 /**
  * What the "@" menu shows. A failed read opens nothing, because a menu that only says it failed
@@ -37,16 +84,21 @@ const TRUNCATED_NOTE = 'Showing part of a large project; type more to narrow'
 export function mentionList(index: MentionIndex, query: string): MentionList {
 	if (index.state === 'failed') return { kind: 'closed' }
 	if (index.state === 'loading') return { kind: 'loading' }
-	const hits = searchFiles(index.index, query, query.trim() ? 50 : MENTION_EMPTY_LIMIT)
+	const hits = query.trim() ? searchFiles(index.index, query) : firstPaths(index.index.paths)
 	if (hits.length === 0) return { kind: 'closed' }
 	return {
 		kind: 'rows',
-		rows: hits.map((hit) => ({
-			path: hit.path,
-			name: baseNameOf(hit.path),
-			directory: directoryOf(hit.path),
-			segments: hit.segments,
-		})),
+		rows: hits.map((hit) => {
+			const folder = hit.path.endsWith('/')
+			const path = folder ? hit.path.slice(0, -1) : hit.path
+			return {
+				path: hit.path,
+				name: folder ? `${baseNameOf(path)}/` : baseNameOf(path),
+				directory: directoryOf(path),
+				folder,
+				segments: hit.segments,
+			}
+		}),
 		...(index.truncated ? { note: TRUNCATED_NOTE } : {}),
 	}
 }

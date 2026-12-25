@@ -1,0 +1,639 @@
+.control-bar-page,
+.control-bar-page body {
+	margin: 0;
+	overflow: hidden;
+	background: transparent;
+	color-scheme: dark;
+}
+
+.control-bar {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 12px 14px 16px;
+	max-height: 470px;
+	color: var(--foreground);
+	font-family: var(--font-sans-system);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	-webkit-font-smoothing: antialiased;
+	user-select: none;
+}
+
+.control-pill {
+	position: relative;
+	display: flex;
+	align-items: center;
+	flex: none;
+	width: min(100%, 240px);
+	min-height: 36px;
+	gap: 8px;
+	padding: 3px 6px 3px 14px;
+	border-radius: var(--radius-pill);
+	background: linear-gradient(175deg, #303033, #222224 80%);
+	box-shadow: inset 0 1px rgb(255 255 255 / 12%), inset 0 0 0 1px rgb(255 255 255 / 7%),
+		var(--shadow-2);
+}
+.control-primary {
+	position: relative;
+	display: flex;
+	align-items: center;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.control-actions {
+	display: flex;
+	align-items: center;
+	flex: none;
+	gap: 8px;
+}
+
+.control-pill textarea,
+.control-status {
+	flex: 1;
+	min-width: 0;
+	padding: 2px 0;
+	line-height: var(--leading-interface);
+}
+.control-pill textarea {
+	field-sizing: content;
+	resize: none;
+	max-height: 104px;
+	background: transparent;
+	outline: none;
+	user-select: text;
+}
+.control-pill textarea::placeholder {
+	color: #b8b8bc;
+}
+.control-pill textarea[data-over-status] {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+	cursor: grab;
+}
+.control-bar button:disabled {
+	cursor: default;
+}
+.control-bar button:focus-visible {
+	outline: none;
+	background-color: var(--focus-tint);
+}
+.control-bar .mac-helper-chip {
+	cursor: grab;
+}
+
+.control-close,
+.control-action {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	color: #dedee1;
+}
+/* The field has a fixed corner, and the close mark's centre sits on it at 45 degrees, 5 px in from
+   the box at any height. */
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill {
+	border-radius: var(--radius-bar);
+}
+/* With voice on the pill holds its two controls beside the words, and more beside a draft. */
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill:has(.control-stop) {
+	width: min(100%, 280px);
+}
+.control-bar:not([data-notch="true"], [data-busy="true"]) .control-pill:has(.control-send) {
+	width: min(100%, 340px);
+}
+.control-bar:not([data-notch="true"])
+	.control-pill:has(.control-stop, .control-send)
+	.control-actions {
+	gap: 4px;
+}
+.control-close {
+	position: absolute;
+	top: -5px;
+	left: -5px;
+	width: 20px;
+	height: 20px;
+}
+@media (hover: hover) {
+	.control-pill:not(:hover) .control-close:not(:focus-visible) {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.control-close {
+		transition: opacity 0.2s, transform 0.2s;
+	}
+	.control-pill:not(:hover) .control-close:not(:focus-visible) {
+		transform: scale(0.8);
+		transition: opacity 0.14s ease-out, transform 0.14s ease-out;
+	}
+}
+.control-close::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	background: #49494c;
+	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 11%), var(--shadow-1);
+}
+.control-close svg {
+	position: relative;
+	width: 10px;
+	height: 10px;
+}
+.control-close:is(:hover, :focus-visible)::before {
+	background: #66666a;
+}
+.control-action:hover {
+	background: var(--focus-tint);
+}
+.control-queue-toggle span {
+	min-width: 18px;
+	padding: 0 3px;
+	border-radius: var(--radius-pill);
+	background: #5f7391;
+	color: white;
+	font-size: var(--text-caption);
+	line-height: 18px;
+	font-variant-numeric: tabular-nums;
+}
+.control-queue-toggle[data-active="true"] span {
+	background: transparent;
+	color: inherit;
+	font-weight: var(--weight-control);
+}
+.control-note.control-queue {
+	width: min(100%, 348px);
+	padding: 10px;
+	border-radius: var(--radius-panel);
+	background: #242427;
+}
+.control-queue h2 {
+	margin: 0 6px 6px;
+	color: #c7c7ce;
+}
+.control-queue ol {
+	max-height: 164px;
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, #c7c7ce 35%, transparent) transparent;
+}
+.control-queue li,
+.control-queue-editor {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.control-queue li {
+	min-height: 32px;
+	padding-left: 6px;
+	border-radius: var(--radius-control);
+}
+.control-queue li[data-editing="true"] {
+	background: rgb(126 189 255 / 10%);
+}
+.control-queue-number {
+	color: #aaaab2;
+	font-variant-numeric: tabular-nums;
+}
+.control-queue button {
+	display: grid;
+	place-items: center;
+	padding: 6px;
+	border-radius: var(--radius-chip);
+	color: #e2e2e6;
+}
+.control-queue button:enabled:is(:hover, :focus-visible) {
+	background: rgb(255 255 255 / 10%);
+}
+.control-queue button.control-queue-title {
+	flex: 1;
+	min-width: 0;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	white-space: pre-wrap;
+	text-align: start;
+}
+.control-queue button:disabled:not(.control-queue-title) {
+	opacity: 0.45;
+}
+.control-queue-editor {
+	margin-top: 6px;
+	padding: 2px 4px 2px 10px;
+	background: rgb(255 255 255 / 7%);
+	border-radius: var(--radius-card);
+}
+.control-queue-editor:focus-within {
+	box-shadow: inset 0 0 0 1px #79aedf;
+}
+.control-queue-editor textarea {
+	flex: 1;
+	min-width: 0;
+	max-height: 74px;
+	field-sizing: content;
+	background: transparent;
+	outline: none;
+	user-select: text;
+	resize: none;
+}
+.control-queue-editor button:last-child {
+	color: #a7d4ff;
+	font-weight: var(--weight-control);
+}
+.control-send,
+.control-action[data-active="true"] {
+	background: #f1f1f3;
+	color: #252526;
+}
+.control-send:is(:hover, :focus-visible) {
+	background: #d1d1d3;
+}
+.control-square {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+	background: currentColor;
+}
+.control-status {
+	display: flex;
+	flex: 1 1 auto;
+	overflow: hidden;
+	align-items: center;
+	gap: 10px;
+	color: #dedee1;
+}
+.control-status[data-listening="true"]::before {
+	content: "";
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #ff9c75;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.control-status[data-listening="true"]::before {
+		animation: control-listening 1.4s ease-in-out infinite;
+	}
+}
+@keyframes control-listening {
+	50% {
+		opacity: 0.5;
+	}
+}
+
+.control-notes {
+	width: 100%;
+	min-height: 0;
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, #c7c7ce 35%, transparent) transparent;
+}
+.control-note,
+.control-bar .mac-helper[data-placement="chat"] {
+	margin: 8px auto 0;
+	max-height: none;
+	padding: 12px 16px;
+	border-radius: var(--radius-panel);
+	border: 1px solid rgb(255 255 255 / 10%);
+	background: #252527;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.control-note h2 {
+	font-weight: var(--weight-control);
+	margin-bottom: 4px;
+}
+.control-note p {
+	user-select: text;
+	white-space: pre-wrap;
+}
+.control-choices,
+.control-link {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 8px;
+}
+.control-choices {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+.control-choices button,
+.control-link {
+	padding: 4px 8px;
+	border-radius: var(--settings-control-radius);
+	font-weight: var(--weight-control);
+}
+.control-link {
+	margin-left: -8px;
+	color: #d1d1d3;
+}
+.control-choices button {
+	background: var(--focus-tint);
+}
+.control-choices button:is(:hover, :focus-visible),
+.control-link:hover {
+	background: rgb(255 255 255 / 18%);
+}
+
+.control-choices.control-examples {
+	flex-direction: column;
+	align-items: stretch;
+}
+.control-examples button {
+	text-align: left;
+}
+
+.control-pill textarea:placeholder-shown {
+	font-weight: 600;
+}
+/* The native housing has curved corners. Extend the black surface across
+   that gap without making the camera strip an input target. */
+.control-bar[data-notch="true"] {
+	display: grid;
+	position: relative;
+	grid-template-columns: minmax(0, 1fr) var(--notch-width) minmax(0, 1fr);
+	grid-template-rows: var(--notch-height) auto;
+	align-items: start;
+	padding: 0 0 16px;
+}
+.control-bar[data-notch="true"]::before {
+	content: "";
+	grid-column: 2;
+	grid-row: 1;
+	height: var(--notch-height);
+	margin-inline: -1px;
+	background: #000;
+	pointer-events: none;
+}
+.control-bar[data-notch="true"] .control-pill {
+	display: contents;
+}
+.control-bar[data-notch="true"] .control-primary,
+.control-bar[data-notch="true"] .control-actions {
+	box-sizing: border-box;
+	height: var(--notch-height);
+	min-width: 0;
+	background: #000;
+}
+.control-bar[data-notch="true"] .control-primary {
+	grid-column: 1;
+	grid-row: 1;
+	justify-self: end;
+	width: fit-content;
+	max-width: 100%;
+	gap: 5px;
+	padding: 0 8px 0 10px;
+	border-radius: 0 0 0 var(--radius-panel);
+}
+.control-bar[data-notch="true"] .control-actions {
+	grid-column: 3;
+	grid-row: 1;
+	position: relative;
+	justify-self: start;
+	width: fit-content;
+	padding: 0 10px 0 6px;
+	gap: 4px;
+	border-radius: 0 0 var(--radius-panel) 0;
+}
+.control-bar[data-notch="true"] .control-primary .control-mark {
+	position: static;
+	width: 22px;
+	height: 22px;
+	margin: 0;
+}
+.control-bar[data-notch="true"] .control-primary textarea:not([data-over-status]) {
+	flex: 1 1 auto;
+	width: 140px;
+}
+.control-bar[data-notch="true"] .control-full-access {
+	position: static;
+	width: 18px;
+	height: 18px;
+	background: transparent;
+}
+/* The field's top is the screen's edge, so the mark sits on its left edge, as high as the screen
+   allows. */
+.control-bar[data-notch="true"] .control-primary {
+	max-width: calc(100% - 10px);
+}
+.control-bar[data-notch="true"] .control-close {
+	top: 0;
+	left: -10px;
+}
+.control-bar[data-notch="true"]
+	.control-primary
+	:is(.control-full-access, .control-screen-sharing) {
+	position: relative;
+	z-index: 1;
+}
+.control-bar[data-notch="true"] .control-screen-sharing {
+	width: 18px;
+	height: 18px;
+}
+.control-bar[data-notch="true"][data-busy="true"] .control-close {
+	display: grid;
+}
+.control-bar[data-notch="true"] .control-notes {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	width: min(100%, 460px);
+	justify-self: center;
+}
+.control-mark {
+	width: 56px;
+	height: 56px;
+	flex: none;
+	margin-bottom: -6px;
+	position: relative;
+	pointer-events: auto;
+	z-index: 1;
+}
+.control-full-access {
+	display: grid;
+	flex: none;
+	place-items: center;
+	color: var(--warning-foreground);
+}
+/* The running pill fits its contents. Badge the mark so Stop stays in place. */
+.control-bar:not([data-notch="true"])[data-busy="true"] .control-full-access {
+	position: absolute;
+	top: -18px;
+	left: calc(50% + 10px);
+	z-index: 2;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: #252527;
+}
+.control-bar[data-busy="true"] .control-pill {
+	width: fit-content;
+	min-width: 140px;
+	max-width: 100%;
+	gap: 4px;
+	min-height: 28px;
+	padding: 2px 5px 2px 12px;
+}
+.control-bar[data-busy="true"] .control-close {
+	display: none;
+}
+.control-bar[data-busy="true"] .control-status {
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	min-width: 0;
+	gap: 6px;
+}
+.control-bar[data-busy="true"] .control-primary textarea:not([data-over-status]),
+.control-bar[data-notch="true"] .control-primary textarea:not([data-over-status]) {
+	white-space: pre;
+	scrollbar-width: none;
+	max-height: min(24px, calc(var(--notch-height, 28px) - 4px));
+}
+.control-status span {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.control-status[data-working="true"] span {
+		background: linear-gradient(90deg, #dedee1 35%, #fff 50%, #dedee1 65%) 100% 0 / 250% 100%;
+		background-clip: text;
+		-webkit-background-clip: text;
+		color: transparent;
+		animation: control-working 3s ease-in-out infinite;
+	}
+}
+@keyframes control-working {
+	to {
+		background-position: 0 0;
+	}
+}
+.control-bar[data-busy="true"] .control-action,
+.control-bar[data-notch="true"] .control-action {
+	width: 24px;
+	height: 24px;
+}
+.control-bar .control-stop {
+	background: #fff;
+	color: #212124;
+	transform: scale(0.8);
+}
+.control-bar .control-stop:hover {
+	background: #ffc6be;
+}
+.control-mic[data-active="true"] {
+	background: #37485a;
+	color: #b3e0ff;
+}
+/* On, and nothing of it is sent for now: a ring, not the fill of a microphone that is heard. */
+.control-mic[data-voice="paused"] {
+	box-shadow: inset 0 0 0 1.5px #56708a;
+	color: #8fb4d4;
+}
+.control-mic[data-audio="false"] {
+	--mic-level: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.control-wave path {
+		transform-box: fill-box;
+		transform-origin: center;
+		transform: scaleY(calc(0.28 + var(--mic-level, 0) * 0.72));
+		transition: transform 85ms ease-out;
+	}
+	.control-wave path:nth-child(even) {
+		transition-duration: 130ms;
+	}
+	.control-wave path:nth-child(3n) {
+		transition-duration: 65ms;
+	}
+}
+.control-note.control-reply {
+	margin-top: 26px;
+	width: fit-content;
+	max-width: min(100%, 36ch);
+	padding: 8px 14px;
+	border: 0;
+	border-radius: var(--radius-panel);
+	background: #fff;
+	color: #161616;
+	font-size: var(--text-reading);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-reading);
+	white-space: pre-wrap;
+	user-select: text;
+	box-shadow: none;
+}
+.control-note.control-reply:empty {
+	display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.control-mark[data-working="true"] .control-mark-shape {
+		animation: bar-morph 4s ease-in-out infinite;
+	}
+	.control-note {
+		animation: bar-appear 140ms ease-out;
+	}
+	@keyframes bar-appear {
+		from {
+			opacity: 0.55;
+			transform: translateY(-3px) scale(0.94);
+		}
+	}
+	@keyframes bar-morph {
+		50% {
+			d: path(
+				"M32 4 C39 3 43 7 46 12 C54 12 59 18 56 26 C55 29 56 31 58 35 C60 43 54 50 45 52 C42 58 37 60 32 60 C25 61 21 57 18 51 C10 51 4 44 7 35 C8 31 9 29 8 25 C6 17 11 11 20 12 C23 7 27 4 32 4 Z"
+			);
+		}
+	}
+}
+
+.control-screen-sharing {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-chip);
+	background: #6855d9;
+	color: white;
+}
+
+.control-source {
+	display: flex;
+	justify-content: center;
+	padding-top: 5px;
+}
+.control-source p {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 4px 4px 12px;
+	font-size: var(--text-caption);
+	color: #f6f6f7;
+	background: #27272b;
+	border-radius: var(--radius-panel);
+}
+.control-source button {
+	flex: none;
+	padding: 3px 10px;
+	background: rgb(255 255 255 / 14%);
+	border-radius: var(--radius-pill);
+}
+
+.control-bar[data-positionable]
+	:is(.control-mark, .control-pill, .control-pill textarea:placeholder-shown) {
+	cursor: grab;
+}
+.control-bar[data-dragging] :is(.control-mark, .control-pill, .control-pill textarea) {
+	cursor: grabbing;
+}

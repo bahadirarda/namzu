@@ -3,7 +3,7 @@ import { TextBlock } from './tool-output-view.js'
 import { humanBytes, looksBinaryText } from './tool-output.js'
 import type { ToolTranscriptState } from './tool-transcript-presentation.js'
 
-function emptyOutput(state?: ToolTranscriptState): string {
+export function emptyOutput(state?: ToolTranscriptState): string {
 	if (state === 'waiting') return 'Waiting for approval. No output yet.'
 	if (state === 'running') return 'No output yet.'
 	if (state === 'completed') return 'No output returned.'

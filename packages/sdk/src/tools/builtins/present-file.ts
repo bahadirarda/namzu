@@ -119,7 +119,7 @@ async function check(
 export const PresentFileTool: ToolDefinition<z.output<typeof inputSchema>> = defineTool({
 	name: 'present_file',
 	description:
-		"Show a file to the person: from the scratch folder or to open now; one already there, say its path. A file you wrote in the person's own folder is already there. Each path must be a regular file, not a folder.",
+		'Hand the person a finished document, sheet, slides, page or picture as a card to open or save. Use it for what they asked for or should have, also one a script made, then name it in your reply without its path. Source files you edit in their project are already there and need no card; what they need from the scratch folder, hand over. Each path must be a regular file, not a folder.',
 	inputSchema,
 	modelInputSchema,
 	category: 'filesystem',
