@@ -101,6 +101,24 @@ export function arriveWithBox({
 	if (!opened(target)) show()
 }
 
+/** The box a folder was picked from, and the navigation it still belongs to. */
+export type PickedBox = { owner: string; generation: number }
+
+/**
+ * Starts a try at adding the picked folder, which is a navigation of its own. The box goes along
+ * unless the person went elsewhere since, and stays with the open form, so that a try after a refused
+ * one still finds it.
+ */
+export function startFolderTry(
+	box: PickedBox | undefined,
+	navigation: { current: number },
+): { source: string | undefined; generation: number } {
+	const kept = box?.generation === navigation.current ? box : undefined
+	const generation = ++navigation.current
+	if (kept) kept.generation = generation
+	return { source: kept?.owner, generation }
+}
+
 /**
  * The box whose words and files go along to a chat that opens by itself. None once a message from it
  * is on its way: the files belong to that message.

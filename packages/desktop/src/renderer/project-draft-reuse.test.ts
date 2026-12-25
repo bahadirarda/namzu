@@ -6,6 +6,7 @@ import {
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
+	startFolderTry,
 } from './project-draft-reuse.js'
 
 const base = {
@@ -142,6 +143,17 @@ it.each([true, false])(
 		expect(events).toEqual(['carry:project-box:first', isChat ? 'opened' : 'shown'])
 	},
 )
+
+it('keeps the box with an open form through a refused try, until the person goes elsewhere', () => {
+	const navigation = { current: 4 }
+	const box = { owner: 'no-project', generation: 4 }
+	expect(startFolderTry(box, navigation)).toEqual({ source: 'no-project', generation: 5 })
+	expect(startFolderTry(box, navigation)).toEqual({ source: 'no-project', generation: 6 })
+	navigation.current += 1
+	expect(startFolderTry(box, navigation)).toEqual({ source: undefined, generation: 8 })
+	expect(startFolderTry(box, navigation)).toEqual({ source: undefined, generation: 9 })
+	expect(startFolderTry(undefined, navigation)).toEqual({ source: undefined, generation: 10 })
+})
 
 it('leaves a box alone whose message is on its way when the chat opens', () => {
 	expect(boxToTakeAlong('project-box', new Set())).toBe('project-box')

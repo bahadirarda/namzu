@@ -458,12 +458,14 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
+	type PickedBox,
 	arriveWithBox,
 	boxMoveQueue,
 	boxToTakeAlong,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
+	startFolderTry,
 } from './project-draft-reuse.js'
 import {
 	alreadyAddedText,
@@ -914,8 +916,7 @@ export function App({
 	// The in-app folder consent. `broad` is main's one-time proof for a drive, home or system folder.
 	const [folderAccess, setFolderAccess] = useState<{
 		projectId: string
-		/** The box the folder was picked from, and the navigation that picked it. */
-		box?: { owner: string; generation: number }
+		box?: PickedBox
 		broad?: NonNullable<ProjectView['broadFolder']>
 		risky?: NonNullable<ProjectView['riskySettings']>
 		/** A picked folder that is not in the app yet; only a confirmed trust adds it. */
@@ -5667,12 +5668,15 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const createBox = useRef<{ owner: string; generation: number }>(undefined)
+	const createBox = useRef<PickedBox>(undefined)
 	const openNewProject = useCallback(() => {
 		createBox.current = undefined
 		setNewProjectOpen(true)
 	}, [])
-	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
+	const closeNewProject = useCallback(() => {
+		createBox.current = undefined
+		setNewProjectOpen(false)
+	}, [])
 	// Any other move (a project, a conversation, a page) leaves the screen behind.
 	useEffect(() => {
 		void [projectId, sessionId, railSection, palsPage]
@@ -5682,11 +5686,8 @@ export function App({
 		async (input: NewProjectInput) => {
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
-			const box = createBox.current
-			const source = box?.generation === navigation.current ? box.owner : undefined
-			createBox.current = undefined
 			abandonTabRestore()
-			const generation = ++navigation.current
+			const { source, generation } = startFolderTry(createBox.current, navigation)
 			setLoading(true)
 			try {
 				let item: ProjectView
@@ -5703,6 +5704,7 @@ export function App({
 					await adoptPicked(item, generation, source)
 					return
 				}
+				createBox.current = undefined
 				setNewProjectOpen(false)
 				const { createNote, alreadyAdded, ...project } = item
 				await landOnProject(project, generation, source)
@@ -12830,8 +12832,7 @@ export function App({
 										throw new Error('Restart the desktop app, then choose the folder again.')
 									// Sending is held from the answer until the first conversation is in front, not
 									// only while it is made: the trusted folder is usable in between.
-									const source = pickedBox()
-									const generation = ++navigation.current
+									const { source, generation } = startFolderTry(folderAccess.box, navigation)
 									setLoading(true)
 									try {
 										const { createNote, alreadyAdded, ...added } = await api.trustFolder(proof)
