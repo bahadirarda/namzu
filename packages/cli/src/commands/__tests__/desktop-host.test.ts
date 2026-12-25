@@ -302,6 +302,32 @@ it.each(['team', 'alone'] as const)(
 	},
 )
 
+it.each(['team', 'alone'] as const)(
+	'takes no time from a record the %s list does not show',
+	async (foreign) => {
+		const lists = await twoLists()
+		try {
+			const dirOf = { team: lists.teamDir, alone: lists.aloneDir }
+			const other = foreign === 'team' ? 'alone' : 'team'
+			const older = await lists.plan(lists[foreign], 'The older plan')
+			writtenAt(dirOf[foreign], '2026-11-01T10:00:00Z')
+			const plan = await lists.plan(lists[other], 'The plan')
+			writtenAt(dirOf[other], '2026-11-01T11:00:00Z')
+			const hidden = await lists[foreign].create({
+				sessionId: older.sessionId,
+				turnId: generateTurnId(),
+				tenantId: generateTenantId(),
+				subject: 'Kept for another tenant',
+			})
+			const later = new Date('2026-11-01T12:00:00Z')
+			utimesSync(join(dirOf[foreign], `${hidden.id}.json`), later, later)
+			expect(await lists.read()).toMatchObject({ tasks: [{ taskId: plan.id }] })
+		} finally {
+			await lists.close()
+		}
+	},
+)
+
 it('does not treat a damaged team task as a deletion', async () => {
 	const lists = await twoLists()
 	try {
