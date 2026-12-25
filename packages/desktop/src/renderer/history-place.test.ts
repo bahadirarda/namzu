@@ -58,6 +58,13 @@ describe('a home that Back returned to', () => {
 		expect(pane({ held: 'sent', tab: 'moved-in' })).toEqual({ atHome: false, waits: true })
 	})
 
+	it('has the first conversation of a home-screen start in front once it is shown', () => {
+		expect(pane({ launch: true, sessionId: 'made', tab: 'made' })).toEqual({
+			atHome: false,
+			waits: false,
+		})
+	})
+
 	it('leaves the home-screen start and a pane that is opening its tab as they were', () => {
 		expect(pane({ launch: true })).toEqual({ atHome: true, waits: false })
 		expect(pane({})).toEqual({ atHome: false, waits: true })
