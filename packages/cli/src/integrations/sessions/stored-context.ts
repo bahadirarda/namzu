@@ -55,15 +55,34 @@ export function lastStoredModel(records: readonly SessionRecord[]): string | und
 	return undefined
 }
 
+/** The key the last turn's own usage records name for `model`, if the engine wrote one. */
+function loggedModelKey(
+	records: readonly SessionRecord[],
+	model: string | undefined,
+): string | undefined {
+	const suffix = model ? `/${stripModelWindowSuffix(model)}` : undefined
+	for (let index = records.length - 1; suffix && index >= 0; index--) {
+		const record = records[index]
+		if (record?.type === 'turn_started') return undefined
+		if (record?.type !== 'token_usage_updated') continue
+		const { settingsKey } = record as { settingsKey?: unknown }
+		if (typeof settingsKey === 'string' && settingsKey.endsWith(suffix)) return settingsKey
+	}
+	return undefined
+}
+
 /**
- * `provider/model` of the last turn, from the reply that names its provider; undefined where no
- * reply of that model is in the history.
+ * `provider/model` of the last turn: as its usage records name it, else, for a log written before
+ * they did, from the reply that names its provider; undefined where no reply of that model is in
+ * the history.
  */
 export function lastStoredModelKey(
 	records: readonly SessionRecord[],
 	messages: readonly Message[],
 ): string | undefined {
 	const model = lastStoredModel(records)
+	const logged = loggedModelKey(records, model)
+	if (logged) return logged
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index]
 		if (message?.role !== 'assistant' || message.source?.type !== 'model') continue

@@ -65,10 +65,13 @@ afterEach(() => {
 	removeTempDir(cwd)
 })
 
-async function send(session: AgentSession): Promise<Record<string, unknown> | undefined> {
+async function send(
+	session: AgentSession,
+	options?: Parameters<AgentSession['send']>[1],
+): Promise<Record<string, unknown> | undefined> {
 	for await (const _event of session.send(
 		[{ role: 'user', content: 'carry on', timestamp: 0 }],
-		undefined,
+		options,
 	)) {
 		// drain the real AgentSession boundary
 	}
@@ -110,6 +113,57 @@ describe('a size picked for the model', () => {
 			expect(forModel('claude-opus-4-1').autoCompactWindowTokens).toBe(300_000)
 			expect(forModel('claude-haiku-4-5')).not.toHaveProperty('autoCompactWindowTokens')
 			expect(forModel('claude-sonnet-4-5').autoCompactWindowTokens).toBe(400_000)
+		} finally {
+			await session.close()
+		}
+	})
+
+	it('gives a fallback member the size of the model that runs, under the id it is configured by', async () => {
+		const session = await createAgentSession(
+			{
+				...preferences,
+				providers: [
+					{ id: 'anthropic', model: 'claude-sonnet-4-5' },
+					{ id: 'anthropic', model: 'claude-opus-4-1' },
+				],
+			} as Preferences,
+			detected,
+			{
+				cwd,
+				autoCompactByModel: { [KEY]: 400_000, 'anthropic/claude-opus-4-1': 300_000 },
+			},
+		)
+		try {
+			await send(session)
+			const forModel = queryCalls.at(-1)?.compactionConfigForModel as (
+				model: string,
+				member?: { index: number; providerId: string },
+			) => Record<string, unknown>
+			// A driver can carry another id than the provider it was configured as.
+			const config = forModel('claude-opus-4-1', { index: 1, providerId: 'http' })
+			expect(config.autoCompactWindowTokens).toBe(300_000)
+			expect(config.settingsKey).toBe('anthropic/claude-opus-4-1')
+		} finally {
+			await session.close()
+		}
+	})
+
+	it('holds off the trimming for a lapsed prompt cache, which would come before the size', async () => {
+		let picks: AutoCompactByModel = {}
+		const session = await createAgentSession(preferences, detected, {
+			cwd,
+			readAutoCompactByModel: () => picks,
+		})
+		const lapsed = { clearStaleToolResults: { minSavedTokens: 1, keepRecentToolResults: 0 } }
+		try {
+			expect((await send(session, lapsed))?.clearStaleToolResultsAtStart).toEqual({
+				minSavedTokens: 1,
+				keepRecentToolResults: 0,
+			})
+			picks = { [KEY]: 400_000 }
+			expect(await send(session, lapsed)).not.toHaveProperty('clearStaleToolResultsAtStart')
+			picks = { [KEY]: 'auto' }
+			expect(await send(session, lapsed)).toHaveProperty('clearStaleToolResultsAtStart')
 		} finally {
 			await session.close()
 		}
