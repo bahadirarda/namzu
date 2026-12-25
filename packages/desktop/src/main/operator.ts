@@ -6353,15 +6353,18 @@ export class Operator {
 							'The project conversation was archived, so this thread was stopped.',
 						)
 				},
-				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
+				archive: (id) => this.removeConversation(id, { projectArchive: true }),
 			},
 			options,
 		)
 	}
 	/** Whether an open conversation's message box holds words or files that were not sent. */
 	private boxHolds(sessionId: string): boolean {
+		const owner =
+			this.conversations.get(sessionId) ??
+			this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)
 		return (
-			Boolean(this.conversations.get(sessionId)?.draft.trim()) ||
+			Boolean(owner?.draft.trim()) ||
 			[...this.attachmentFiles.values()].some((file) => file.ownerId === sessionId && file.draft)
 		)
 	}
@@ -6383,7 +6386,7 @@ export class Operator {
 	}
 	async removeConversation(
 		sessionId: string,
-		options?: { stop?: boolean },
+		options?: { stop?: boolean; projectArchive?: true },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
@@ -6525,6 +6528,12 @@ export class Operator {
 					throw new Error('Conversation removal was not confirmed. Retry removing it.')
 				archived ||= result.archived === true
 				assertIdle()
+			}
+			// Stop may have restored a first message, or another window edited the box
+			// while the request was out. Without an archive it could never be restored.
+			if (!archived && options?.projectArchive && this.boxHolds(sessionId)) {
+				this.pendingConversationRemovals.delete(sessionId)
+				throw new ExpectedHostAnswer('Conversation removal was not confirmed. Retry removing it.')
 			}
 			this.removedConversations.set(sessionId, archived)
 			// An archive can be undone straight away, without the archived list being opened first.

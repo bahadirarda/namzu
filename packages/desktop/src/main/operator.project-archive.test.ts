@@ -2,14 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { archivableChats } from '../renderer/project-row-model.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 
 const owners: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
+	vi.restoreAllMocks()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
@@ -60,6 +62,8 @@ async function setup(
 	return { owner, project, root, counted }
 }
 
+const notes = [{ name: 'notes.txt', bytes: new TextEncoder().encode('unsent notes') }]
+
 for (const kind of ['Overview', 'ordinary conversation'] as const) {
 	it(`keeps the words and files of a never-sent ${kind} when the project’s conversations are archived`, async () => {
 		const { owner, project, root, counted } = await setup({ FIXTURE_ARCHIVE: 'missing-unsaved' })
@@ -98,4 +102,39 @@ it('counts an Overview that was sent something and never answered, before its hi
 		{ overview: true },
 	)
 	expect(await counted()).toEqual(['saved'])
+})
+
+it('keeps a follow-up and file when the first message never reached the log', async () => {
+	const { owner, project } = await setup({ FIXTURE_ARCHIVE: 'missing' }, { overview: true })
+	owner.saveDraft('saved', 'the follow-up')
+	const files = owner.addAttachments('saved', notes)
+
+	expect(await owner.archiveProjectChats(project.id, { stopRunning: false })).toEqual({
+		archived: 0,
+		skipped: 1,
+	})
+	expect(owner.draft('saved')).toBe('the follow-up')
+	expect(owner.attachments('saved')).toEqual(files)
+})
+
+it('keeps words written while the archive request is out', async () => {
+	const { owner, project } = await setup({ FIXTURE_ARCHIVE: 'missing-unsaved' })
+	const unsent = await owner.openOverview(project.id)
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		...args
+	) {
+		const pending = request.apply(this, args)
+		const [method, params] = args
+		if (
+			method === 'namzu/conversations/archive' &&
+			(params as { sessionId: string }).sessionId === unsent.id
+		)
+			owner.saveDraft(unsent.id, 'written late')
+		return pending
+	})
+
+	await owner.archiveProjectChats(project.id, { stopRunning: false })
+	expect(owner.draft(unsent.id)).toBe('written late')
 })
