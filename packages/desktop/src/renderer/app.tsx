@@ -277,6 +277,7 @@ import {
 	PLACE_DROPPED_LINE,
 	PLACE_HELD_LINE,
 	PLACE_LEFT_LINE,
+	boxWordsFit,
 	homePlace,
 	joinBoxWords,
 } from './home-place.js'
@@ -5382,10 +5383,16 @@ export function App({
 		// Both before anything is awaited: the held send of `from` asks in the same commit.
 		movedBox.current = { from, to }
 		setPlaceDropped((at) => (at === from ? to : at))
+		const saved = moved ? (draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))) : ''
+		// Words too long for one box could not be saved there: both boxes stay as they are.
+		if (moved && !boxWordsFit(draftsRef.current[to] ?? saved, draftsRef.current[from] ?? moved)) {
+			movedBox.current = undefined
+			setPlaceDropped((at) => (at === to ? from : at))
+			return
+		}
 		// Files first: a folder that cannot take them refuses, and the words stay with them.
 		if (files) await attached.promote(from, to)
 		if (moved) {
-			const saved = draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))
 			// Read again: the person may have typed while it was read.
 			const latest = draftsRef.current[from] ?? moved
 			const words = joinBoxWords(draftsRef.current[to] ?? saved, latest)

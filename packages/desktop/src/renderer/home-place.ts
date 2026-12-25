@@ -1,4 +1,5 @@
 import type { ProjectView } from '../shared/protocol.js'
+import { DRAFT_LIMIT } from './composer-input.js'
 import { formatReferenceDraft, readReferenceDraft, referenceKey } from './line-reference.js'
 
 /** The view-state key of the place the person used last. */
@@ -73,4 +74,12 @@ export function joinBoxWords(held: string, moved: string): string {
 		...first.references,
 		...second.references.filter((item) => !named.has(referenceKey(item))),
 	])
+}
+
+/**
+ * Whether a box can take another's words after its own: a draft over the limit is refused where drafts
+ * are stored. An empty box takes any, as the one they were written in did.
+ */
+export function boxWordsFit(held: string, moved: string): boolean {
+	return !held || joinBoxWords(held, moved).length <= DRAFT_LIMIT
 }
