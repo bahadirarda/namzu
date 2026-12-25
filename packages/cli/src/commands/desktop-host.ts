@@ -3328,8 +3328,10 @@ export function createDesktopHostExtensions(
 			const title = params.title
 			return withState(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				// A running reply holds the conversation's log; the name is kept and written when it ends.
-				const held = runtime.holdName?.(id, title) === true
+				// A running reply holds the conversation's log, and before the first reply there is no log
+				// yet: either way the name is kept and written when a reply ends.
+				const unwritten = !(await state.store.getSession(id, state.tenantId))
+				const held = runtime.holdName?.(id, title, unwritten ? cwd : undefined) === true
 				if (!held) await setTitle(state, id, title)
 				const facts = await readConversationRecords(state, id)
 				if (held && title.trim() !== '') return { title: title.trim() }

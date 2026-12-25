@@ -1064,11 +1064,12 @@ export interface CliAcpRuntime {
 		signal: AbortSignal,
 	): Promise<string | undefined>
 	/**
-	 * Keeps a name a person chose for a conversation whose reply is running: the conversation's log
-	 * belongs to the turn until it ends, so the name is written when the turn does. Returns whether it
-	 * was kept; false means no turn is running and the caller writes the name itself.
+	 * Keeps a name a person chose for a conversation whose log cannot take it now: a reply is running
+	 * and the log belongs to it, or, with `unwrittenIn` (the project folder), nothing of the
+	 * conversation is written yet. The name is written when a reply ends. Returns whether it was kept;
+	 * false means the caller writes the name itself.
 	 */
-	holdName?(sessionId: string, title: string): boolean
+	holdName?(sessionId: string, title: string, unwrittenIn?: string): boolean
 	/** A dedicated Desktop computer session lives only on this connection. */
 	computerSession?(
 		sessionId: string,
@@ -5300,10 +5301,12 @@ export function createCliAcpRuntime(
 			await record?.session.close()
 			return undefined
 		},
-		holdName: (sessionId, title) => {
+		holdName: (sessionId, title, unwrittenIn) => {
 			const record = records.get(sessionId)
-			if (!record?.conversations || record.route === undefined) return false
-			heldNames.hold(sessionId, { title, cwd: record.cwd })
+			const running = record?.conversations !== undefined && record.route !== undefined
+			const cwd = running ? record.cwd : unwrittenIn
+			if (cwd === undefined) return false
+			heldNames.hold(sessionId, { title, cwd })
 			return true
 		},
 		suggestCommitMessage: async (sessionId, request, signal) => {
