@@ -75,3 +75,46 @@ export async function landWithSendHeld<T>({
 		if (current()) hold(false)
 	}
 }
+
+/**
+ * What happens when a project's first conversation arrives. `opened` is the project's chat, which
+ * shows itself and says so; anything else is shown by `show`. The words and files of the box `from`
+ * go to `box`.
+ */
+export function arriveWithBox({
+	target,
+	from,
+	box,
+	carry,
+	opened,
+	show,
+}: {
+	target: string
+	from: string
+	box: string
+	carry: (from: string, to: string) => void
+	opened: (target: string) => boolean
+	show: () => void
+}): void {
+	// Owed first: the chat shows itself, and what was typed while the project connected moves with it.
+	carry(from, box)
+	if (!opened(target)) show()
+}
+
+/**
+ * Box moves run one after the other, so that each reads what the one before left. A move asked of a
+ * quiet queue starts at once: a held send asks what moved in the same commit.
+ */
+export function boxMoveQueue(): (move: () => Promise<void>) => Promise<void> {
+	let tail: Promise<void> | undefined
+	return (move) => {
+		const run = tail ? tail.then(move) : move()
+		const settled: Promise<void> = run
+			.catch(() => undefined)
+			.then(() => {
+				if (tail === settled) tail = undefined
+			})
+		tail = settled
+		return run
+	}
+}

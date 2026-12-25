@@ -68,6 +68,26 @@ export const windowDrop = {
 	},
 }
 
+const NOT_READY = 'The files weren’t added: this conversation isn’t ready for them. Try again.'
+
+/** Says that files which waited for a box were not added. */
+export function refuseDrops(): void {
+	windowDrop.say(NOT_READY)
+}
+
+/**
+ * Of the files waiting for a box to take them, the ones `sessionId` may have: its own. Files that
+ * waited for another conversation are said to be left out, never dropped in silence.
+ */
+export function waitingDropsFor(
+	waiting: { sessionId: string | undefined; files: File[] },
+	sessionId: string | undefined,
+): File[] {
+	if (waiting.sessionId === sessionId) return waiting.files
+	if (waiting.files.length) refuseDrops()
+	return []
+}
+
 /** Text and links are dragged too; only files light the window up. */
 export function carriesFiles(transfer: DataTransfer | null): boolean {
 	return Boolean(transfer && Array.from(transfer.types).includes('Files'))

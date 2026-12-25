@@ -1562,6 +1562,8 @@ export class Operator {
 	 * carries the mark: the saved file is shared with older versions, which refuse an unknown field.
 	 */
 	private readonly scheduledSessions = new Set<string>()
+	/** Conversations an engine has listed: each has a log, whatever this run saw sent in it. */
+	private readonly listedConversations = new Set<string>()
 	private readonly projects = new Map<string, Project>()
 	/** Projects the person removed in this run: a window may still ask about one as it goes. */
 	private readonly removedProjects = new Set<string>()
@@ -6189,9 +6191,11 @@ export class Operator {
 		const rows = answered.filter((row) => row.more !== true)
 		project.listHasMore = rows.length < answered.length
 		project.listedDepth = depth
-		for (const row of rows)
-			if (row.scheduled === true)
-				this.scheduledSessions.add(this.runtimeSession(project, row.id)?.view.id ?? row.id)
+		for (const row of rows) {
+			const listedId = this.runtimeSession(project, row.id)?.view.id ?? row.id
+			this.listedConversations.add(listedId)
+			if (row.scheduled === true) this.scheduledSessions.add(listedId)
+		}
 		let forgotDraft = false
 		for (const row of rows)
 			if (
@@ -6325,7 +6329,10 @@ export class Operator {
 			{
 				chats: async () => {
 					// Every chat of the project, the older ones the list does not show included.
-					const rows = (await this.listConversations(projectId, true)).filter((row) => !row.palId)
+					// One never sent in that holds words or files stays: no log brings it back once gone.
+					const rows = (await this.listConversations(projectId, true)).filter(
+						(row) => !row.palId && !(row.unsent && this.boxHolds(row.id)),
+					)
 					// The project chat is working while its threads are, with or without a reply.
 					const threads = await this.threadsNow(project)
 					return rows.map((row) => ({
@@ -6346,9 +6353,19 @@ export class Operator {
 							'The project conversation was archived, so this thread was stopped.',
 						)
 				},
-				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
+				archive: (id) => this.removeConversation(id, { projectArchive: true }),
 			},
 			options,
+		)
+	}
+	/** Whether an open conversation's message box holds words or files that were not sent. */
+	private boxHolds(sessionId: string): boolean {
+		const owner =
+			this.conversations.get(sessionId) ??
+			this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)
+		return (
+			Boolean(owner?.draft.trim()) ||
+			[...this.attachmentFiles.values()].some((file) => file.ownerId === sessionId && file.draft)
 		)
 	}
 	/** A person's one "stop and archive" or "stop and delete": the reply ends before anything else. */
@@ -6358,9 +6375,18 @@ export class Operator {
 		await this.cancel(sessionId)
 		await session.runSettled
 	}
+	/** Whether nothing was ever sent in an open conversation: no log brings it back once it goes. */
+	private neverSent(session: Conversation): boolean {
+		return (
+			!session.hasPrompted &&
+			!session.needsHistory &&
+			!session.projection.messages.some((message) => message.role === 'user' && !message.unsent) &&
+			!session.projection.timeline.some((entry) => entry.kind !== 'message')
+		)
+	}
 	async removeConversation(
 		sessionId: string,
-		options?: { stop?: boolean },
+		options?: { stop?: boolean; projectArchive?: true },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
@@ -6387,15 +6413,7 @@ export class Operator {
 		if (!view)
 			throw new ExpectedHostAnswer('This conversation is no longer in the connected catalogue.')
 		const runtimeId = session?.runtimeSessionId
-		const unsent = Boolean(
-			session &&
-				!session.hasPrompted &&
-				!session.needsHistory &&
-				!session.projection.messages.some(
-					(message) => message.role === 'user' && !message.unsent,
-				) &&
-				!session.projection.timeline.some((entry) => entry.kind !== 'message'),
-		)
+		const unsent = Boolean(session && this.neverSent(session))
 		// Only a row that was never live this run (unsent, catalogue-only, or restored from the
 		// saved list and not yet loaded) may be dropped on the host's word that no journal exists.
 		const deadRow = unsent || !session || Boolean(session.restorePending)
@@ -6445,7 +6463,7 @@ export class Operator {
 		assertIdle()
 		this.archivingConversations.add(sessionId)
 		try {
-			let archived = false
+			let archivedId: string | undefined
 			for (const alias of aliases) {
 				// A proven never-prompted local owner can have no log at all. The
 				// archive endpoint validates absence/ownership and existing jobs without
@@ -6499,22 +6517,37 @@ export class Operator {
 						throw error
 					result = { sessionId: alias, archived: false, missing: true }
 				}
-				// An absent journal is an observation the host reports for a row with no
-				// durable conversation left; the row is dropped, nothing is archived.
+				// After a replacement the original tab can have no log even after opening.
+				// A missing tab alias still leaves the runtime receipt to check.
 				if (
 					!result ||
 					result.sessionId !== alias ||
 					(result.archived !== true &&
-						!(deadRow && result.archived === false && result.missing === true))
+						!(
+							(deadRow || options?.projectArchive) &&
+							result.archived === false &&
+							result.missing === true
+						))
 				)
 					throw new Error('Conversation removal was not confirmed. Retry removing it.')
-				archived ||= result.archived === true
+				// The tab's own id when it has a log, else the runtime id: the one the archived list
+				// gives back, so the draft and files are kept under it.
+				if (result.archived === true) archivedId ??= alias
 				assertIdle()
+			}
+			// Stop may have restored a first message, or another window edited the box
+			// while the request was out. Without an archive it could never be restored.
+			const archived = archivedId !== undefined
+			if (!archived && options?.projectArchive && (!deadRow || this.boxHolds(sessionId))) {
+				this.pendingConversationRemovals.delete(sessionId)
+				throw new ExpectedHostAnswer('Conversation removal was not confirmed. Retry removing it.')
 			}
 			this.removedConversations.set(sessionId, archived)
 			// An archive can be undone straight away, without the archived list being opened first.
-			if (archived) {
-				this.archivedOwners.set(sessionId, view.projectId)
+			if (archivedId) {
+				// A listing already in flight can still return the runtime id after the tab goes.
+				if (archivedId !== sessionId) this.removedConversations.set(archivedId, true)
+				this.archivedOwners.set(archivedId, view.projectId)
 				const source =
 					session ?? this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)
 				const draft = source?.draft ?? ''
@@ -6526,8 +6559,8 @@ export class Operator {
 						(file) => file.ownerId === sessionId && file.draft,
 					)
 				)
-					this.archivedDrafts.set(sessionId, {
-						sessionId,
+					this.archivedDrafts.set(archivedId, {
+						sessionId: archivedId,
 						projectId: view.projectId,
 						draft,
 						draftSettings,
@@ -6545,8 +6578,11 @@ export class Operator {
 			if (!archived) this.options.conversationFolders?.forget?.(view.projectId, sessionId)
 			if (!archived) this.dropArchivedDraft(sessionId)
 			else
-				for (const [attachmentId, file] of this.attachmentFiles)
-					if (file.ownerId === sessionId && !file.draft) this.attachmentFiles.delete(attachmentId)
+				for (const [attachmentId, file] of this.attachmentFiles) {
+					if (file.ownerId !== sessionId) continue
+					if (!file.draft) this.attachmentFiles.delete(attachmentId)
+					else if (archivedId) file.ownerId = archivedId
+				}
 			project.conversationCatalogue?.delete(sessionId)
 			if (this.savedDesktop)
 				this.savedDesktop = {
@@ -7069,6 +7105,9 @@ export class Operator {
 		const catalogued = catalogue?.get(session.view.id)
 		if (catalogued) catalogue?.set(session.view.id, { ...catalogued, replied: true })
 		this.persistDesktop(true)
+		this.emitConversationView(session)
+	}
+	private emitConversationView(session: Conversation): void {
 		this.emit({
 			kind: 'conversation-updated',
 			sessionId: session.view.id,
@@ -7078,13 +7117,17 @@ export class Operator {
 	private displayConversation(view: ConversationView): ConversationView {
 		const title =
 			view.harness && view.harness !== 'namzu' ? this.conversationTitles.get(view.id) : undefined
-		const { threadNews: _earlier, ...kept } = view
+		const { threadNews: _earlier, unsent: _was, ...kept } = view
 		const news = this.threadLines().of(view.id)
+		const open = this.conversations.get(view.id)
 		return {
 			...kept,
 			title: title ?? view.title,
 			...(news.length ? { threadNews: news } : {}),
 			...(this.scheduledSessions.has(view.id) ? { scheduled: true as const } : {}),
+			...(open && !this.listedConversations.has(view.id) && this.neverSent(open)
+				? { unsent: true as const }
+				: {}),
 		}
 	}
 	/**
@@ -9510,7 +9553,7 @@ export class Operator {
 					// The chat opens with its old title; the name is tried again the next time.
 				}
 			}
-			return { ...existing.view }
+			return this.displayConversation(existing.view)
 		}
 		return this.newConversation(projectId, { overview: true })
 	}
@@ -9871,7 +9914,7 @@ export class Operator {
 				}),
 			)
 			if (!options.computer) this.persistDesktop()
-			return view
+			return this.displayConversation(view)
 		} finally {
 			if (palId) {
 				const remaining = (this.startingPalConversations.get(palId) ?? 1) - 1
@@ -10404,6 +10447,7 @@ export class Operator {
 				assertCurrent()
 				session.hasPrompted = false
 				session.needsHistory = false
+				this.emitConversationView(session)
 				return
 			}
 			assertCurrent()
@@ -14422,14 +14466,7 @@ export class Operator {
 	/** Says in the chat what its threads did, where no reply will. */
 	private writeThreadLines(session: Conversation, news: readonly ThreadNews[]): void {
 		this.threadLines().add(session.view.id, news)
-		this.emitThreadLines(session)
-	}
-	private emitThreadLines(session: Conversation): void {
-		this.emit({
-			kind: 'conversation-updated',
-			sessionId: session.view.id,
-			view: this.displayConversation(session.view),
-		})
+		this.emitConversationView(session)
 	}
 	/** What still waits for a reply in a project is written down: the person is stopping its threads. */
 	private writeHeldThreadNews(projectId: string): void {
@@ -14690,7 +14727,7 @@ export class Operator {
 			const shown = this.threadLines().take(session.view.id)
 			taken = [...shown, ...(this.heldThreadNews.get(session.view.id) ?? [])]
 			this.heldThreadNews.delete(session.view.id)
-			if (shown.length > 0) this.emitThreadLines(session)
+			if (shown.length > 0) this.emitConversationView(session)
 		} else if (prompt === WORK_WAKE_PREFIX) {
 			taken = this.reportingNews.get(session.view.id) ?? []
 			this.reportingNews.delete(session.view.id)
@@ -15050,6 +15087,17 @@ export class Operator {
 					unsent = true
 				}
 			}
+			// A pane without the transcript only sees the row, which still says nothing was sent here
+			// after a first turn that was recorded and got no reply, or that never arrived.
+			if (
+				!hadPrompted &&
+				!session.computerSession &&
+				!completed &&
+				!session.view.replied &&
+				(session.hasPrompted || notSent) &&
+				!this.closing
+			)
+				this.emitConversationView(session)
 			// The first message turned out never to have arrived: that is remembered as well.
 			if (item.first && dispatched && !session.hasPrompted && !this.closing)
 				this.persistDesktop(true)
@@ -15119,7 +15167,7 @@ export class Operator {
 			if (taken.length > 0 && untold) this.writeThreadLines(session, taken)
 			// A turn nobody typed carries the news too: once it ends, its lines have been read.
 			if (wake && !untold && this.threadLines().take(session.view.id).length > 0)
-				this.emitThreadLines(session)
+				this.emitConversationView(session)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)

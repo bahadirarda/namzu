@@ -134,12 +134,16 @@ export function projectCardModel(input: {
 	}
 }
 
+/** Whether something was sent in a conversation, as its row or this window knows it. */
+function sentIn(item: ConversationView, written: (id: string) => boolean): boolean {
+	return !item.unsent || item.replied === true || item.greeted === true || written(item.id)
+}
+
 /**
- * Conversations a project's "Archive conversations" would put in the archive: its own, never a
- * Pal's. The project's own chat is one of them once something is in it; archiving an empty one only
- * removes it, so counting it would ask about one conversation more than the answer then names.
+ * Conversations a project counts as its own, as its card shows them: never a Pal's. The project's
+ * own chat is one of them once something is in it.
  */
-export function archivableChats(
+export function projectChats(
 	conversations: readonly ConversationView[],
 	projectId: string,
 	/** Whether this window holds something written in a conversation, or a reply on its way. */
@@ -147,10 +151,22 @@ export function archivableChats(
 ): ConversationView[] {
 	return conversations.filter(
 		(item) =>
-			item.projectId === projectId &&
-			!item.palId &&
-			(!item.overview || item.replied || item.greeted || written(item.id)),
+			item.projectId === projectId && !item.palId && (!item.overview || sentIn(item, written)),
 	)
+}
+
+/**
+ * Of those, the ones a project's "Archive conversations" would put in the archive: the ones
+ * something was sent in. One never sent in has no log, so nothing of it goes to the archive:
+ * counting it would ask about one conversation more than the answer then names. The host leaves
+ * such a one in place while its box holds something.
+ */
+export function archivableChats(
+	conversations: readonly ConversationView[],
+	projectId: string,
+	written: (id: string) => boolean = () => false,
+): ConversationView[] {
+	return projectChats(conversations, projectId, written).filter((item) => sentIn(item, written))
 }
 
 /** Pinned projects first, each group in the order it came in. */

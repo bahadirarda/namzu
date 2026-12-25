@@ -588,6 +588,11 @@ export interface ConversationView {
 	/** A scheduled run made this conversation. Set for windows only; never saved. */
 	scheduled?: true
 	/**
+	 * Nothing was ever sent in it, so no log holds it and archiving only removes it. Set for windows
+	 * only; never saved. Absent once something was sent, answered or not.
+	 */
+	unsent?: true
+	/**
 	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
 	 */

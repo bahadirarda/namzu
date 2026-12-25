@@ -9,6 +9,7 @@ import {
 	pinnedFirst,
 	projectAttention,
 	projectCardModel,
+	projectChats,
 	projectMenuEntries,
 	projectMenuKeyFor,
 } from './project-row-model.js'
@@ -54,8 +55,14 @@ describe('archivableChats', () => {
 		const rows = [row('a', 'p1'), row('b', 'p2'), row('c', 'p1', 'pal'), row('d', 'p1')]
 		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a', 'd'])
 	})
+	it('leaves out a conversation nothing was sent in, which has nothing to archive', () => {
+		const rows = [{ ...row('unsent', 'p1'), unsent: true as const }, row('a', 'p1')]
+		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a'])
+		// Its row is still one of the project's conversations.
+		expect(projectChats(rows, 'p1').map((item) => item.id)).toEqual(['unsent', 'a'])
+	})
 	it('takes the project’s own chat only once something is in it', () => {
-		const chat = { ...row('chat', 'p1'), overview: true as const }
+		const chat = { ...row('chat', 'p1'), overview: true as const, unsent: true as const }
 		const rows = [chat, row('a', 'p1')]
 		const ids = (list: ConversationView[], written?: (id: string) => boolean) =>
 			archivableChats(list, 'p1', written).map((item) => item.id)
@@ -63,6 +70,8 @@ describe('archivableChats', () => {
 		expect(ids(rows, (id) => id === 'chat')).toEqual(['chat', 'a'])
 		expect(ids([{ ...chat, replied: true }])).toEqual(['chat'])
 		expect(ids([{ ...chat, greeted: true }])).toEqual(['chat'])
+		// Sent to and never answered: its log holds the message, so it can be archived.
+		expect(ids([{ ...row('chat', 'p1'), overview: true as const }])).toEqual(['chat'])
 	})
 })
 

@@ -268,7 +268,7 @@ import { type GapRetry, createGapRetry } from './gap-retry.js'
 import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
-import { type HistoryPlace, historyPlace } from './history-place.js'
+import { type HistoryPlace, boxWaitsForTab, historyPlace, paneAtHome } from './history-place.js'
 import {
 	HOME_PLACE_KEY,
 	NO_CHAT_LINE,
@@ -456,6 +456,8 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
+	arriveWithBox,
+	boxMoveQueue,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -514,8 +516,7 @@ import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
 import {
-	markOverviewPanelShown,
-	overviewPanelWasShown,
+	overviewPanelStep,
 	readSessionPanelOpen,
 	writeSessionPanelOpen,
 } from './session-panel-state.js'
@@ -555,7 +556,7 @@ import { useBackgroundAgents } from './subagent-live.js'
 import { workingAgents } from './subagent-pane-model.js'
 import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
-import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-keys.js'
+import { type TabChord, movedTabIndex, selectedTabIndex, steppedTab, tabChord } from './tab-keys.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
@@ -910,6 +911,8 @@ export function App({
 	// The in-app folder consent. `broad` is main's one-time proof for a drive, home or system folder.
 	const [folderAccess, setFolderAccess] = useState<{
 		projectId: string
+		/** The box the folder was picked from, and the navigation that picked it. */
+		box?: { owner: string; generation: number }
 		broad?: NonNullable<ProjectView['broadFolder']>
 		risky?: NonNullable<ProjectView['riskySettings']>
 		/** A picked folder that is not in the app yet; only a confirmed trust adds it. */
@@ -1203,6 +1206,18 @@ export function App({
 		index: number
 	}>({ entries: [], index: -1 })
 	const historyReplay = useRef<string | null>(null)
+	// The tab that was in front when Back returned to a home; it stays in the strip, not open.
+	const [heldTab, setHeldTab] = useState<string>()
+	useEffect(() => {
+		if (sessionId) setHeldTab(undefined)
+	}, [sessionId])
+	/** The pane shows its home over its tabs, from the home-screen start or from Back. */
+	const homeOverTabs = paneAtHome({
+		launch: startAtHome,
+		held: heldTab,
+		activeTabId: group.activeTabId,
+		sessionId,
+	})
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
@@ -1690,6 +1705,8 @@ export function App({
 	})
 	const activeTerminal =
 		!startAtHome && terminalGroup?.activeId ? terminalById.get(terminalGroup.activeId) : undefined
+	// A home shown over the tabs has no conversation in front, for the strip and for the keys.
+	const activeConversationTab = homeOverTabs ? '' : group.activeTabId || sessionId
 	const terminalBridge = terminalApi(window.namzu)
 	const terminalReady = Boolean(
 		terminalBridge &&
@@ -1709,7 +1726,7 @@ export function App({
 	)
 	const restoreHold =
 		restoreDecision({
-			startupHome: startAtHome,
+			startupHome: homeOverTabs,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
 			failed: Boolean(error),
@@ -1732,12 +1749,12 @@ export function App({
 	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
 	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
 	useEffect(() => {
-		if (!overviewHere || !sessionId || overviewPanelWasShown(viewState, sessionId)) return
+		if (!overviewHere || !sessionId) return
 		const workspace = document.querySelector('.workspace')?.clientWidth
-		if (!overviewPanelFits(workspace || window.innerWidth)) return
-		markOverviewPanelShown(viewState, sessionId)
-		setSessionPanelOpen(true)
-	}, [overviewHere, sessionId, setSessionPanelOpen])
+		const fits = overviewPanelFits(workspace || window.innerWidth)
+		if (overviewPanelStep(viewState, { sessionId, open: sessionPanelOpen, fits }))
+			setSessionPanelOpen(true)
+	}, [overviewHere, sessionId, sessionPanelOpen, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
@@ -5146,7 +5163,7 @@ export function App({
 			conversation?.title === EMPTY_CONVERSATION_TITLE &&
 			!thread.messages.length &&
 			!thread.running
-		if (sessionId ? !untouchedChat : group.activeTabId && !startAtHome) return false
+		if (sessionId ? !untouchedChat : group.activeTabId && !homeOverTabs) return false
 		const draft = project && !project.isChat ? projectDrafts.current.get(project.id) : undefined
 		if (draft && draftHoldsRef.current(draft)) return false
 		rememberPlace(projectId)
@@ -5360,6 +5377,8 @@ export function App({
 		// Both before anything is awaited: the held send of `from` asks in the same commit.
 		movedBox.current = { from, to }
 		setPlaceDropped((at) => (at === from ? to : at))
+		// Files first: a folder that cannot take them refuses, and the words stay with them.
+		if (files) await attached.promote(from, to)
 		if (moved) {
 			const saved = draftsRef.current[to] ?? (await api.draft(to).catch(() => ''))
 			// Read again: the person may have typed while it was read.
@@ -5376,7 +5395,6 @@ export function App({
 			})
 			void api.saveDraft(from, '').catch((failure) => showError(failure, 'save your draft'))
 		}
-		if (files) await attached.promote(from, to)
 	}
 	// The composer is usable while a conversation is still being made or its place is changing, so
 	// the box is handed on once the new one is the pane's owner: text typed up to the render that
@@ -5386,6 +5404,9 @@ export function App({
 	const movedBox = useRef<{ from: string; to: string }>(undefined)
 	const moveBoxRef = useRef(moveBox)
 	moveBoxRef.current = moveBox
+	const [boxMoves] = useState(boxMoveQueue)
+	const boxFilesRef = useRef(attached.get)
+	boxFilesRef.current = attached.get
 	const carryPendingDraft = useCallback((from: string, target: string) => {
 		pendingCarry.current = { from, target }
 	}, [])
@@ -5393,12 +5414,10 @@ export function App({
 		const carry = pendingCarry.current
 		if (!carry || carry.target !== draftOwner) return
 		pendingCarry.current = undefined
-		void moveBoxRef
-			.current(carry.from, carry.target)
-			.catch((failure) => showError(failure, 'move your message'))
+		void boxMoves(() => moveBoxRef.current(carry.from, carry.target)).catch((failure) =>
+			showError(failure, 'move your message'),
+		)
 	})
-	/** The box a folder was added or located from, whose words go with the new place. */
-	const movingBox = useRef<string | undefined>(undefined)
 	const composerFocusFor = useRef(-1)
 	useEffect(() => {
 		const field = input.current
@@ -5424,9 +5443,9 @@ export function App({
 	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
 	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
-	const landOpenConversationRef = useRef<
-		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
-	>(async () => {})
+	const landOpenConversationRef = useRef<(view: ConversationView, from?: string) => Promise<void>>(
+		async () => {},
+	)
 	const landingTarget = useCallback(
 		async (item: ProjectView): Promise<string> => {
 			const chat = !item.palId && !item.isChat && (overviewOnRef.current || !overviewKnown())
@@ -5448,11 +5467,18 @@ export function App({
 		const view = overviewLanded.current
 		if (!view || view.id !== target) return false
 		overviewLanded.current = undefined
-		void landOpenConversationRef.current(view, 'projects').catch(() => undefined)
+		// The opening takes the box with it, and hands it over only once this pane shows the chat:
+		// when another pane holds it, nothing is left waiting here for a later draft.
+		const from = pendingCarry.current?.from
+		pendingCarry.current = undefined
+		void landOpenConversationRef.current(view, from).catch(() => undefined)
 		return true
 	}, [])
 	// The project whose chat is owed: it is still connecting, or waits for the person's say.
-	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
+	// `held` is the box whose words and files wait for that folder to take files.
+	const landedConnecting = useRef<{ id: string; generation: number; held?: string } | undefined>(
+		undefined,
+	)
 	const paneOwnerOfRef = useRef(paneOwnerOf)
 	paneOwnerOfRef.current = paneOwnerOf
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
@@ -5472,27 +5498,47 @@ export function App({
 			return
 		}
 		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
+		// A failed start leaves what waited for it where it is.
+		if (item.status === 'error') landed.held = undefined
 		if (item.status !== 'ready' || !item.trusted) return
 		landedConnecting.current = undefined
 		void (async () => {
+			const { held } = landed
+			if (held)
+				await boxMoves(() => moveBoxRef.current(held, paneOwnerOfRef.current(item.id))).catch(
+					(failure) => showError(failure, 'move your message'),
+				)
 			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
-			if (arriveOverview(target)) return
-			carryPendingDraft(paneOwnerOfRef.current(item.id), target)
-			setSessionId(target)
+			arriveWithBox({
+				target,
+				from: paneOwnerOfRef.current(item.id),
+				box: target,
+				carry: carryPendingDraft,
+				opened: arriveOverview,
+				show: () => setSessionId(target),
+			})
 		})().catch((failure) => showError(failure, 'open the new project'))
-	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
+	}, [projects, landingTarget, arriveOverview, carryPendingDraft, boxMoves, showError])
 	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
 	const draftOwnerRef = useRef(draftOwner)
 	draftOwnerRef.current = draftOwner
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number) => {
+		async (item: ProjectView, generation: number, source?: string) => {
 			updateProject(item)
+			// Files cannot go to a folder that is not ready for them; their words wait with them.
+			const held =
+				source &&
+				source === draftOwnerRef.current &&
+				(item.status !== 'ready' || !item.trusted) &&
+				boxFilesRef.current(source).length > 0
+					? source
+					: undefined
 			// A project whose engine is still starting (a new one), or that waits for the person's
 			// say, gets its chat when it is ready.
 			if (item.status === 'connecting' || !item.trusted)
-				landedConnecting.current = { id: item.id, generation }
+				landedConnecting.current = { id: item.id, generation, held }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -5507,21 +5553,27 @@ export function App({
 				make: () => landingTarget(item),
 				arrive: (target) => {
 					// Added from the box of a new conversation: what is in it comes along.
-					const from = movingBox.current === draftOwnerRef.current ? movingBox.current : undefined
-					movingBox.current = undefined
+					const from = source === draftOwnerRef.current ? source : undefined
 					rememberPlace(item.id)
-					if (arriveOverview(target)) return
 					const pane = paneOwnerOfRef.current(item.id)
-					boxPlace.current = from ? item.id : undefined
-					carryPendingDraft(from ?? pane, target || pane)
-					setProjectId(item.id)
-					setSessionId(target)
-					setConversationSelection(null)
-					setPalScreen(undefined)
-					setRailSection(null)
-					setPalsPage(false)
-					setSideOpen(false)
-					setJobsOpen(false)
+					arriveWithBox({
+						target,
+						from: held ? pane : (from ?? pane),
+						box: target || pane,
+						carry: carryPendingDraft,
+						opened: arriveOverview,
+						show: () => {
+							boxPlace.current = from ? item.id : undefined
+							setProjectId(item.id)
+							setSessionId(target)
+							setConversationSelection(null)
+							setPalScreen(undefined)
+							setRailSection(null)
+							setPalsPage(false)
+							setSideOpen(false)
+							setJobsOpen(false)
+						},
+					})
 				},
 			})
 			if (generation !== navigation.current) return
@@ -5536,11 +5588,13 @@ export function App({
 	// What a pick (or an add-back) answered: a folder that still needs an answer waits in the
 	// dialog and is not in the app yet; any other lands on its home.
 	const adoptPicked = useCallback(
-		async (item: ProjectView | null, generation: number) => {
+		async (item: ProjectView | null, generation: number, source?: string) => {
+			const box = source ? { owner: source, generation } : undefined
 			if (item?.pending && item.trustCheck) {
 				// Not in the app yet, and not looked at yet: the dialog opens now and checks the folder itself.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					check: item.trustCheck,
 					pending: { name: item.name, path: item.path },
 				})
@@ -5548,42 +5602,31 @@ export function App({
 				// Not in the app yet: only a confirmed answer adds it, and cancelling adds nothing.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					risky: item.riskySettings,
 					broad: item.broadFolder,
 					pending: { name: item.name, path: item.path },
 				})
 			} else if (item) {
 				const { alreadyAdded, ...project } = item
-				await landOnProject(project, generation)
+				await landOnProject(project, generation, source)
 				// Said once, so a pick that adds nothing does not look like a silent failure.
 				if (alreadyAdded) notify(`“${item.name}” is already in your projects, so it was opened.`)
 			}
 		},
 		[landOnProject],
 	)
-	const openProject = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
-		// not while the chooser is still opening.
-		folderChoosing.current = generation
-		try {
-			await adoptPicked(await api.openProject(), generation)
-		} catch (failure) {
-			if (generation === navigation.current) throw failure
-		} finally {
-			if (folderChoosing.current === generation) folderChoosing.current = undefined
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [abandonTabRestore, adoptPicked, api])
-	const locateProject = useCallback(
-		async (value: ProjectView) => {
-			if (!api.locateProject) return
+	// `source` is the box a pick was made from. It goes with that pick alone, so a cancelled one
+	// leaves nothing behind for the next.
+	const openProject = useCallback(
+		async (source?: string) => {
 			abandonTabRestore()
 			const generation = ++navigation.current
+			// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
+			// not while the chooser is still opening.
 			folderChoosing.current = generation
 			try {
-				await adoptPicked(await api.locateProject(value.id), generation)
+				await adoptPicked(await api.openProject(), generation, source)
 			} catch (failure) {
 				if (generation === navigation.current) throw failure
 			} finally {
@@ -5593,7 +5636,28 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const openNewProject = useCallback(() => setNewProjectOpen(true), [])
+	const locateProject = useCallback(
+		async (value: ProjectView, source?: string) => {
+			if (!api.locateProject) return
+			abandonTabRestore()
+			const generation = ++navigation.current
+			folderChoosing.current = generation
+			try {
+				await adoptPicked(await api.locateProject(value.id), generation, source)
+			} catch (failure) {
+				if (generation === navigation.current) throw failure
+			} finally {
+				if (folderChoosing.current === generation) folderChoosing.current = undefined
+				if (generation === navigation.current) setLoading(false)
+			}
+		},
+		[abandonTabRestore, adoptPicked, api],
+	)
+	const createBox = useRef<{ owner: string; generation: number }>(undefined)
+	const openNewProject = useCallback(() => {
+		createBox.current = undefined
+		setNewProjectOpen(true)
+	}, [])
 	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
 	// Any other move (a project, a conversation, a page) leaves the screen behind.
 	useEffect(() => {
@@ -5604,6 +5668,9 @@ export function App({
 		async (input: NewProjectInput) => {
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
+			const box = createBox.current
+			const source = box?.generation === navigation.current ? box.owner : undefined
+			createBox.current = undefined
 			abandonTabRestore()
 			const generation = ++navigation.current
 			setLoading(true)
@@ -5619,12 +5686,12 @@ export function App({
 					const token =
 						item.broadFolder?.token ?? item.riskySettings?.token ?? item.trustCheck?.token
 					newProjectWaiting.current = token ? { token, input } : undefined
-					await adoptPicked(item, generation)
+					await adoptPicked(item, generation, source)
 					return
 				}
 				setNewProjectOpen(false)
 				const { createNote, alreadyAdded, ...project } = item
-				await landOnProject(project, generation)
+				await landOnProject(project, generation, source)
 				if (createNote) notify(createNote, { tone: 'warning' })
 				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
 			} finally {
@@ -5717,6 +5784,8 @@ export function App({
 			view: ConversationView,
 			collection: ConversationCollection = 'projects',
 			restoring = false,
+			/** A box that comes to this conversation once this pane shows it. */
+			from?: string,
 		) => {
 			if (removedConversations.current.has(view.id) || removedProjects.current.has(view.projectId))
 				return Promise.resolve()
@@ -5947,6 +6016,7 @@ export function App({
 					setProviders(status)
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
 					if (remembered) showConversation()
+					if (from && generation === navigation.current) carryPendingDraft(from, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
@@ -5979,10 +6049,11 @@ export function App({
 			windowId,
 			savedSettings.refresh,
 			attached.reload,
+			carryPendingDraft,
 			retireTabsHeld,
 		],
 	)
-	landOpenConversationRef.current = openConversation
+	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
 	// The first list of projects: a pane with no conversation takes its place from it.
 	const arrivedList = useRef((_items: readonly ProjectView[]) => {})
 	arrivedList.current = (items) => {
@@ -6128,7 +6199,7 @@ export function App({
 			}
 			paneHold.current = ''
 		}
-		const target = startAtHome ? '' : group.activeTabId || ''
+		const target = homeOverTabs ? '' : group.activeTabId || ''
 		if (abandonedRestore.current) {
 			if (abandonedRestore.current === target) {
 				setTabsRestored(true)
@@ -6271,7 +6342,7 @@ export function App({
 			})
 	}, [
 		group.activeTabId,
-		startAtHome,
+		homeOverTabs,
 		savedViews,
 		group.tabs,
 		catalogueReady,
@@ -8162,6 +8233,9 @@ export function App({
 				navigation.current += 1
 				invalidateComputerInput()
 				setPalScreen(undefined)
+				// Without this the tab in front disagrees with the empty pane, and its box stays off.
+				if (!projects.find((item) => item.id === destination.projectId)?.palId)
+					setHeldTab(context.current.group.activeTabId || undefined)
 				setProjectId(destination.projectId)
 				setSessionId('')
 				setRailSection(null)
@@ -8329,8 +8403,8 @@ export function App({
 		restoringTabs ||
 		replacingTabs ||
 		frozen ||
-		// The home-screen start leaves the saved tab unselected; its box takes words all the same.
-		Boolean(group.activeTabId && group.activeTabId !== sessionId && !(startAtHome && !sessionId))
+		// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
+		boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })
 	const composerConnected = standIn
 		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
 		: project?.status === 'ready' &&
@@ -9522,7 +9596,7 @@ export function App({
 					})
 					setSideOpen(false)
 					// Sending ends the home-screen start: the conversation's tab is the chosen one.
-					if (startAtHome)
+					if (homeOverTabs)
 						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(
 							() => undefined,
 						)
@@ -9956,8 +10030,9 @@ export function App({
 				text={`${project.name} can’t be found.`}
 				action="Locate folder"
 				onAction={() => {
-					movingBox.current = draftOwner
-					void act(() => (api.locateProject ? locateProject(project) : openProject()))
+					void act(() =>
+						api.locateProject ? locateProject(project, draftOwner) : openProject(draftOwner),
+					)
 				}}
 			/>
 		) : stage === 'error' ? (
@@ -10666,7 +10741,7 @@ export function App({
 
 	// The pane's strip in order (terminals included) and the tab in front.
 	const stripIds = terminalGroup ? terminalGroup.order : group.tabs
-	const frontTabId = activeTerminal?.id ?? (group.activeTabId || sessionId)
+	const frontTabId = activeTerminal?.id ?? activeConversationTab
 	const showTab = (id: string) => {
 		const activate = () =>
 			void onAction({ kind: 'activate', groupId: group.id, tabId: id }).catch((failure) =>
@@ -10675,7 +10750,8 @@ export function App({
 		if (terminalById.has(id)) return activate()
 		const view = conversations.find((item) => item.id === id)
 		if (!view?.projectId) return
-		if (activeTerminal) activate()
+		// Behind a terminal a conversation is already open; the one a home holds is not yet.
+		if (activeTerminal && !homeOverTabs) activate()
 		else void act(() => openConversation(view))
 	}
 	// Returns whether the chord meant something here, so an inert chord stays the browser's.
@@ -10769,7 +10845,7 @@ export function App({
 			case 'previous': {
 				if (stripIds.length === 0) return false
 				const step = chord.kind === 'next' ? 1 : -1
-				const target = stripIds[(Math.max(at, 0) + step + stripIds.length) % stripIds.length]
+				const target = steppedTab(stripIds, at, step)
 				if (target && target !== frontTabId) showTab(target)
 				return true
 			}
@@ -11623,7 +11699,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('next-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'next' }),
 		},
 		{
@@ -11632,7 +11708,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('previous-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'previous' }),
 		},
 		{
@@ -11641,7 +11717,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-left'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: -1 }),
 		},
 		{
@@ -11650,7 +11726,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-right'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: 1 }),
 		},
 		{
@@ -11782,7 +11858,7 @@ export function App({
 	const groupTabs = (
 		<ConversationTabs
 			tabs={normalTabs}
-			active={startAtHome ? '' : group.activeTabId || sessionId}
+			active={activeConversationTab}
 			busy={loading || harnessBusy || frozen}
 			onRemove={api.removeConversation ? requestConversationRemoval : undefined}
 			actions={tabActions}
@@ -11796,7 +11872,7 @@ export function App({
 				// A tab whose conversation the catalogue has not delivered yet names no project to open it in.
 				!view.projectId
 					? undefined
-					: activeTerminal
+					: activeTerminal && !homeOverTabs
 						? // The conversation behind the terminal is already open; fronting its tab is a layout change.
 							void onAction({ kind: 'activate', groupId: group.id, tabId: view.id }).catch(
 								(failure) => showError(failure, 'switch tabs'),
@@ -12721,12 +12797,25 @@ export function App({
 									? { id: folderAccess.projectId, ...folderAccess.pending }
 									: projects.find((item) => item.id === folderAccess.projectId)
 								if (!target) return null
+								const pickedBox = () =>
+									folderAccess.box?.generation === navigation.current
+										? folderAccess.box.owner
+										: undefined
+								// Cancelled: what waited for this folder stays where it was written.
+								const cancelAccess = (chooseAgain = false) => {
+									const source = pickedBox()
+									const landed = landedConnecting.current
+									if (landed?.id === target.id) landed.held = undefined
+									setFolderAccess(undefined)
+									if (chooseAgain) void act(() => openProject(source))
+								}
 								// Trusting a pending folder adds it: the row appears at once, the engine starts behind it.
 								const trustPending = async (proof: string | undefined) => {
 									if (!proof || !api.trustFolder)
 										throw new Error('Restart the desktop app, then choose the folder again.')
 									// Sending is held from the answer until the first conversation is in front, not
 									// only while it is made: the trusted folder is usable in between.
+									const source = pickedBox()
 									const generation = ++navigation.current
 									setLoading(true)
 									try {
@@ -12736,7 +12825,7 @@ export function App({
 										const asked = newProjectWaiting.current
 										if (alreadyAdded && asked?.token === proof)
 											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
-										await landOnProject(added, generation)
+										await landOnProject(added, generation, source)
 									} finally {
 										if (generation === navigation.current) setLoading(false)
 									}
@@ -12762,10 +12851,9 @@ export function App({
 											}
 											onTrust={() => trustPending(token)}
 											onCancel={(chooseAgain) => {
-												setFolderAccess(undefined)
 												void api.cancelFolderCheck?.(token)?.catch(() => undefined)
 												// A drive or system folder offers "Choose another folder".
-												if (chooseAgain) void act(openProject)
+												cancelAccess(chooseAgain)
 											}}
 											returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
 										/>
@@ -12785,13 +12873,9 @@ export function App({
 												? target.settingsChanged
 												: undefined
 										}
-										onClose={() => setFolderAccess(undefined)}
+										onClose={() => cancelAccess()}
 										returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
-										onCancel={() => {
-											const choose = Boolean(folderAccess.broad)
-											setFolderAccess(undefined)
-											if (choose) void act(openProject)
-										}}
+										onCancel={() => cancelAccess(Boolean(folderAccess.broad))}
 										onConfirm={async () => {
 											// Confirming a known folder is consent the renderer captured: the person
 											// already added it. A broad folder needs main's token; main answers an
@@ -14586,13 +14670,10 @@ export function App({
 											)
 										: chooseHomePlace(item.id)
 								}
-								onOpenProject={() => {
-									movingBox.current = draftOwner
-									void act(openProject)
-								}}
+								onOpenProject={() => void act(() => openProject(draftOwner))}
 								onCreateProject={() => {
-									movingBox.current = draftOwner
 									openNewProject()
+									createBox.current = { owner: draftOwner, generation: navigation.current }
 								}}
 								empty={emptyStage}
 								draft={draft}

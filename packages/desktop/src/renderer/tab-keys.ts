@@ -53,3 +53,12 @@ export function movedTabIndex(index: number, delta: -1 | 1, count: number): numb
 	const next = index + delta
 	return next >= 0 && next < count ? next : undefined
 }
+
+/**
+ * The tab a next or previous step lands on, from the one at `at`. With none in front (-1), next is
+ * the first and previous the last.
+ */
+export function steppedTab(ids: readonly string[], at: number, step: 1 | -1): string | undefined {
+	const from = at < 0 && step < 0 ? 0 : at
+	return ids[(from + step + ids.length) % ids.length]
+}
