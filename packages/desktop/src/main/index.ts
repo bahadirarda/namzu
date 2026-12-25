@@ -189,7 +189,7 @@ import {
 } from './engine-updates-system.js'
 import { EngineUpdates } from './engine-updates.js'
 import { existingFolders } from './existing-folders.js'
-import { quitRefusalAnswer } from './expected-close.js'
+import { refusalAnswer } from './expected-close.js'
 import { createOpenedExtensionFile, extensionFileFromArgv } from './extension-file-open.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
@@ -3291,9 +3291,10 @@ function register(): void {
 					},
 					++sequence,
 				).catch((error: unknown) => {
-					// A request still in flight when the app begins to quit is refused by the layer below.
-					// Answered as an expected refusal: Electron would print a rejection as a handler error.
-					throw quitRefusalAnswer(quitting, error)
+					// A request still in flight when the app quits, or when it closes an engine itself, is
+					// refused by the layer below. Answered as an expected refusal: Electron would print a
+					// rejection as a handler error.
+					throw refusalAnswer(quitting, error)
 				}),
 			),
 		)
