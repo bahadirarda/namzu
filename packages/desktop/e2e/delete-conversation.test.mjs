@@ -266,6 +266,8 @@ test("Delete from the archived list: asks first, removes the journal, and a rest
 		await expect(page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const id = (await ids(page))[0];
 		assert.ok(id && hasJournal(w, id));
+		// A reply still running would be asked about first.
+		await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await rowButton(page, "alpha chat").click({ button: "right" });
 		await page.getByRole("menuitem", { name: /^Archive/ }).click();
 		await expect(page.getByText("Conversation archived.")).toBeVisible({ timeout: T });

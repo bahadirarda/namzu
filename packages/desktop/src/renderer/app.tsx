@@ -1298,6 +1298,7 @@ export function App({
 	useEffect(() => {
 		const departed = draftTabs.current.filter((id) => !group.tabs.includes(id))
 		for (const id of departed) delete draftsRef.current[id]
+		if (departed.length) setReadConversation((id) => (departed.includes(id) ? '' : id))
 		draftTabs.current = group.tabs
 	}, [group.tabs])
 	const draftAdmissions = useRef(
@@ -6064,8 +6065,12 @@ export function App({
 			const current = { generation, promise: pending }
 			openFlights.current.set(view.id, current)
 			const settled = () => {
-				if (openFlights.current.get(view.id) === current) openFlights.current.delete(view.id)
-				if (homeStays) setArrivingChat((now) => (now === view.id ? '' : now))
+				const last = openFlights.current.get(view.id) === current
+				if (last) openFlights.current.delete(view.id)
+				if (!homeStays) return
+				setArrivingChat((now) => (now === view.id ? '' : now))
+				// The person went on from the home meanwhile: it stays, over the chat's tab.
+				if (last && generation !== navigation.current && !activeSession.current) setHeldTab(view.id)
 			}
 			void pending.then(settled, settled)
 			return pending
@@ -9347,7 +9352,7 @@ export function App({
 				? 'Your last message is still being sent. Press Enter again in a moment.'
 				: attached.isBusy(owner)
 					? 'Files are still being added. Press Enter again in a moment.'
-					: words.trim() && !attached.loaded
+					: words.trim() && (restoringTabs || !attached.loaded)
 						? 'Still getting ready. Press Enter again in a moment.'
 						: undefined
 			// A terminal opened with words would take them out of the box to a model that cannot answer.

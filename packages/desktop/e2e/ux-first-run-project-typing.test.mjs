@@ -151,6 +151,35 @@ test("first run: a person who goes on typing while the project's chat is read lo
 	}
 });
 
+test("first run: another place chosen while the project's chat is read keeps the box and its words", { timeout: 240000 }, async () => {
+	const w = await createWorld({ noPrefs: true, rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		await expect(addButton(w).first()).toBeVisible({ timeout: T });
+		const chat = await holdAnswers(w, "namzu:openConversation");
+		await addFolder(w);
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).fill("for somewhere else");
+		await chat.asked();
+		await w.page.getByRole("button", { name: /^Project: / }).click();
+		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
+		await chat.release();
+		await expect(box(w)).toHaveValue("for somewhere else", { timeout: T });
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).fill("still here");
+		await expect(box(w)).toHaveValue("still here");
+		// The project's name opens its chat all the same.
+		await projectRow(w).click();
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
 test("words typed while a conversation is read again after its engine came back stay in the box", { timeout: 240000 }, async () => {
 	const w = await createWorld({ rules: [] });
 	let failed = true;
