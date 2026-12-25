@@ -277,6 +277,27 @@ it('never replaces a list that holds tasks with an empty one', async () => {
 	}
 })
 
+it.each(['team', 'alone'] as const)(
+	'settles two lists written at the same moment by their records: %s was recorded later',
+	async (later) => {
+		const lists = await twoLists()
+		try {
+			recordedAt('2026-11-01T10:00:00Z')
+			const first = await lists.plan(later === 'team' ? lists.alone : lists.team, 'Recorded first')
+			recordedAt('2026-11-01T11:00:00Z')
+			const second = await lists.plan(later === 'team' ? lists.team : lists.alone, 'Then this')
+			writtenAt(lists.teamDir, '2026-11-01T12:00:00Z')
+			writtenAt(lists.aloneDir, '2026-11-01T12:00:00Z')
+			const read = await lists.read()
+			expect(read).toMatchObject({ tasks: [{ taskId: second.id }] })
+			expect(read).not.toMatchObject({ tasks: [{ taskId: first.id }] })
+		} finally {
+			vi.useRealTimers()
+			await lists.close()
+		}
+	},
+)
+
 it('does not treat a damaged team task as a deletion', async () => {
 	const lists = await twoLists()
 	try {

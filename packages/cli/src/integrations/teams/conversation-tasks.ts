@@ -31,6 +31,14 @@ async function newestTaskFile(directory: string): Promise<number | undefined> {
 	return written.length > 0 ? Math.max(...written) : undefined
 }
 
+/** The latest time the records themselves name: what settles two lists written at the same moment. */
+function lastRecorded(tasks: readonly Task[]): number {
+	return tasks.reduce(
+		(last, task) => Math.max(last, task.completedAt ?? task.startedAt ?? task.createdAt),
+		0,
+	)
+}
+
 /**
  * The task list of a conversation, read from disk. A conversation whose teammates are on (a
  * project's own conversation always is) keeps it in its team's list and not in its own folder, so
@@ -61,6 +69,7 @@ export async function readConversationTasks(input: {
 	const tasks = (await team.listStrict()).filter(
 		(task) => task.tenantId === undefined || task.tenantId === tenantId,
 	)
-	if (tasks.length === 0) return own
+	if (tasks.length === 0 || (ownAt === teamAt && lastRecorded(own) > lastRecorded(tasks)))
+		return own
 	return tasks
 }
