@@ -91,31 +91,39 @@ const REPLACED = {
 const notes = [{ name: 'notes.txt', bytes: new TextEncoder().encode('unsent notes') }]
 
 for (const kind of ['Overview', 'ordinary conversation'] as const) {
-	it(`keeps the words and files of a never-sent ${kind} when the project’s conversations are archived`, async () => {
-		const { owner, project, root, counted } = await setup({ FIXTURE_ARCHIVE: 'missing-unsaved' })
-		const unsent =
-			kind === 'Overview'
-				? await owner.openOverview(project.id)
-				: await owner.newConversation(project.id)
-		owner.saveDraft(unsent.id, 'the plan, not sent yet')
-		const [file] = owner.addAttachments(unsent.id, [
-			{ name: 'notes.txt', bytes: new TextEncoder().encode('unsent notes') },
-		])
+	it.each(['words', 'files', 'both'])(
+		`keeps %s in a never-sent ${kind} during project archive`,
+		async (contents) => {
+			const { owner, project, root, counted } = await setup({ FIXTURE_ARCHIVE: 'missing-unsaved' })
+			const unsent =
+				kind === 'Overview'
+					? await owner.openOverview(project.id)
+					: await owner.newConversation(project.id)
+			const draft = contents === 'files' ? '' : 'the plan, not sent yet'
+			if (draft) owner.saveDraft(unsent.id, draft)
+			const files =
+				contents === 'words'
+					? []
+					: owner.addAttachments(unsent.id, [
+							{ name: 'notes.txt', bytes: new TextEncoder().encode('unsent notes') },
+						])
 
-		// The question counts what the answer will name.
-		expect(await counted()).toEqual(['saved'])
-		expect(await owner.archiveProjectChats(project.id, { stopRunning: false })).toEqual({
-			archived: 1,
-			skipped: 0,
-		})
+			// The question counts what the answer will name.
+			expect(await counted()).toEqual(['saved'])
+			expect(await owner.archiveProjectChats(project.id, { stopRunning: false })).toEqual({
+				archived: 1,
+				skipped: 0,
+			})
 
-		expect(owner.draft(unsent.id)).toBe('the plan, not sent yet')
-		expect(owner.attachments(unsent.id)).toEqual([file])
-		owner.flushDrafts()
-		expect(new DesktopConversationStore(root).read()?.conversations).toMatchObject([
-			{ view: { id: unsent.id }, draft: 'the plan, not sent yet' },
-		])
-	})
+			expect(owner.draft(unsent.id)).toBe(draft)
+			expect(owner.attachments(unsent.id)).toEqual(files)
+			owner.flushDrafts()
+			expect(new DesktopConversationStore(root).read()).toMatchObject({
+				conversations: [{ view: { id: unsent.id }, draft }],
+				attachments: files.map((view) => ({ ownerId: unsent.id, view })),
+			})
+		},
+	)
 }
 
 it('counts an Overview that was sent something and never answered, before its history is read', async () => {
