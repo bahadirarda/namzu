@@ -433,7 +433,8 @@ it('forwards only pane focus chords from the attached guest', () => {
 	for (const over of [
 		{ code: 'KeyB' },
 		{ code: 'KeyF' },
-		{ code: 'Tab' },
+		// Elsewhere this chord goes to the previous tab.
+		...(mac ? [{ code: 'Tab' }] : []),
 		{ shift: false },
 		{ alt: true },
 		{ modifiers: ['altGr'] },
