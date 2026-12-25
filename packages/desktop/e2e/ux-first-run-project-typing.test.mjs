@@ -162,7 +162,7 @@ test("first run: another place chosen while the project's chat is read keeps the
 		await expect(box(w)).toBeEnabled({ timeout: T });
 		await box(w).fill("for somewhere else");
 		await chat.asked();
-		await w.page.getByRole("button", { name: /^Project: / }).click();
+		await w.page.locator(".composer-project-text").first().click();
 		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
 		await chat.release();
 		await expect(box(w)).toHaveValue("for somewhere else", { timeout: T });
