@@ -6327,7 +6327,8 @@ export function App({
 						forget: () => setConversations((all) => all.filter((item) => item.id !== target)),
 						close: () =>
 							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
-						drop: () => api.removeConversation?.(target),
+						// Not through the pane's own bridge: that one refuses while the close has the pane frozen.
+						drop: () => window.namzu.removeConversation?.(target),
 						holds: async () =>
 							Boolean(await api.draft(target)) || (await api.attachments(target)).length > 0,
 						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
