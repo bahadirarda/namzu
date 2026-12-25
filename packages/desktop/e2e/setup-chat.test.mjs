@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
@@ -17,6 +18,13 @@ import { createWorld, dispose, expect, launch, openProject, send } from "./harne
 const SHOTS = process.env.SETUP_SHOTS;
 const OLLAMA_PORT = 11434;
 const T = 60000;
+
+// What the machine check finds and says. On an Apple silicon Mac it reads the computer's own shared memory
+// and never asks nvidia-smi; elsewhere the stand-in card below is what it finds.
+const MACHINE =
+	process.platform === "darwin" && process.arch === "arm64"
+		? `Apple silicon, ${Math.round(totalmem() / 1024 ** 3)} GB shared memory`
+		: "NVIDIA GeForce RTX 3090, 24 GB";
 
 /** Whether something already answers on the port a model server would take. */
 const portInUse = () =>
@@ -194,7 +202,7 @@ test("Set it up for me opens an ask-first conversation with the prepared message
 		const prepared = page.getByText("Set up a small local model for Namzu's decision helper on this computer.");
 		await expect(prepared.first()).toBeVisible({ timeout: T });
 		await expect(page.getByText("ask me before every command that installs or changes something").first()).toBeVisible();
-		await expect(page.getByText("NVIDIA GeForce RTX 3090, 24 GB").first()).toBeVisible();
+		await expect(page.getByText(MACHINE).first()).toBeVisible();
 		// Ask first, though the person's own mode was Full access, and nothing was added to an allowlist.
 		await expect(page.getByRole("button", { name: /Permissions: Ask first/ })).toBeVisible({ timeout: T });
 		await expect(page.getByText("I will check for a model server first").first()).toBeVisible({ timeout: T });
