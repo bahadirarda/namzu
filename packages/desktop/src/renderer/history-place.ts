@@ -27,7 +27,7 @@ export function historyPlace(input: {
 
 /**
  * Whether the pane shows its home while the tab in front of its strip stays unopened, as at a
- * "Start on the home screen" launch (`launch`).
+ * "Start on the home screen" launch (`launch`). A pane that shows a conversation is not at home.
  */
 export function paneAtHome(input: {
 	launch: boolean
@@ -36,7 +36,8 @@ export function paneAtHome(input: {
 	activeTabId: string
 	sessionId: string
 }): boolean {
-	return input.launch || (!input.sessionId && !!input.held && input.held === input.activeTabId)
+	if (input.sessionId) return false
+	return input.launch || (!!input.held && input.held === input.activeTabId)
 }
 
 /** The box waits while the tab in front and the conversation shown are still not the same one. */

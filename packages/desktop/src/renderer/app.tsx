@@ -1221,6 +1221,8 @@ export function App({
 		activeTabId: group.activeTabId,
 		sessionId,
 	})
+	// The home-screen start brings no saved tab back, also once a new conversation is shown.
+	const restoresNoTab = startAtHome || homeOverTabs
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
@@ -1729,7 +1731,7 @@ export function App({
 	)
 	const restoreHold =
 		restoreDecision({
-			startupHome: homeOverTabs,
+			startupHome: restoresNoTab,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
 			failed: Boolean(error),
@@ -6212,7 +6214,7 @@ export function App({
 			}
 			paneHold.current = ''
 		}
-		const target = homeOverTabs ? '' : group.activeTabId || ''
+		const target = restoresNoTab ? '' : group.activeTabId || ''
 		if (abandonedRestore.current) {
 			if (abandonedRestore.current === target) {
 				setTabsRestored(true)
@@ -6355,7 +6357,7 @@ export function App({
 			})
 	}, [
 		group.activeTabId,
-		homeOverTabs,
+		restoresNoTab,
 		savedViews,
 		group.tabs,
 		catalogueReady,
