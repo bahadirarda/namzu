@@ -62,6 +62,15 @@ async function setup(
 	return { owner, project, root, counted }
 }
 
+/** The saved conversation's log is under the runtime id; its tab's own id has none. */
+const ROWS = JSON.stringify([
+	{ id: 'runtime-saved', title: 'Saved title', updatedAt: '2026-10-04T00:00:00.000Z' },
+])
+const REPLACED = {
+	FIXTURE_ARCHIVE: 'missing-unsaved',
+	FIXTURE_LIST_ROWS: ROWS,
+	FIXTURE_ARCHIVED_ROWS: ROWS,
+}
 const notes = [{ name: 'notes.txt', bytes: new TextEncoder().encode('unsent notes') }]
 
 for (const kind of ['Overview', 'ordinary conversation'] as const) {
@@ -103,6 +112,37 @@ it('counts an Overview that was sent something and never answered, before its hi
 	)
 	expect(await counted()).toEqual(['saved'])
 })
+
+for (const [how, opened] of [
+	['the whole project', false],
+	['the whole project', true],
+	['that conversation alone', false],
+] as const) {
+	it(`gives back the draft and files after archiving ${how}, under the id that was archived (opened: ${opened})`, async () => {
+		const { owner, project, counted } = await setup(REPLACED, { overview: true })
+		expect(await counted()).toEqual(['saved'])
+		if (opened) {
+			await owner.openConversation(project.id, 'saved')
+			await owner.readyConversation(project.id, 'saved')
+		}
+		owner.saveDraft('saved', 'the follow-up')
+		const files = owner.addAttachments('saved', notes)
+
+		if (how === 'the whole project')
+			expect(await owner.archiveProjectChats(project.id, { stopRunning: false })).toEqual({
+				archived: 1,
+				skipped: 0,
+			})
+		else expect(await owner.removeConversation('saved')).toMatchObject({ archived: true })
+
+		expect((await owner.archivedConversations(project.id)).map((row) => row.id)).toEqual([
+			'runtime-saved',
+		])
+		const restored = await owner.restoreConversation('runtime-saved')
+		expect(owner.draft(restored.id)).toBe('the follow-up')
+		expect(owner.attachments(restored.id)).toEqual(files)
+	})
+}
 
 it('keeps a follow-up and file when the first message never reached the log', async () => {
 	const { owner, project } = await setup({ FIXTURE_ARCHIVE: 'missing' }, { overview: true })

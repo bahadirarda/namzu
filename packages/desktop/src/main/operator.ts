@@ -6463,7 +6463,7 @@ export class Operator {
 		assertIdle()
 		this.archivingConversations.add(sessionId)
 		try {
-			let archived = false
+			let archivedId: string | undefined
 			for (const alias of aliases) {
 				// A proven never-prompted local owner can have no log at all. The
 				// archive endpoint validates absence/ownership and existing jobs without
@@ -6517,28 +6517,37 @@ export class Operator {
 						throw error
 					result = { sessionId: alias, archived: false, missing: true }
 				}
-				// An absent journal is an observation the host reports for a row with no
-				// durable conversation left; the row is dropped, nothing is archived.
+				// After a replacement the original tab can have no log even after opening.
+				// A missing tab alias still leaves the runtime receipt to check.
 				if (
 					!result ||
 					result.sessionId !== alias ||
 					(result.archived !== true &&
-						!(deadRow && result.archived === false && result.missing === true))
+						!(
+							(deadRow || options?.projectArchive) &&
+							result.archived === false &&
+							result.missing === true
+						))
 				)
 					throw new Error('Conversation removal was not confirmed. Retry removing it.')
-				archived ||= result.archived === true
+				// The tab's own id when it has a log, else the runtime id: the one the archived list
+				// gives back, so the draft and files are kept under it.
+				if (result.archived === true) archivedId ??= alias
 				assertIdle()
 			}
 			// Stop may have restored a first message, or another window edited the box
 			// while the request was out. Without an archive it could never be restored.
-			if (!archived && options?.projectArchive && this.boxHolds(sessionId)) {
+			const archived = archivedId !== undefined
+			if (!archived && options?.projectArchive && (!deadRow || this.boxHolds(sessionId))) {
 				this.pendingConversationRemovals.delete(sessionId)
 				throw new ExpectedHostAnswer('Conversation removal was not confirmed. Retry removing it.')
 			}
 			this.removedConversations.set(sessionId, archived)
 			// An archive can be undone straight away, without the archived list being opened first.
-			if (archived) {
-				this.archivedOwners.set(sessionId, view.projectId)
+			if (archivedId) {
+				// A listing already in flight can still return the runtime id after the tab goes.
+				if (archivedId !== sessionId) this.removedConversations.set(archivedId, true)
+				this.archivedOwners.set(archivedId, view.projectId)
 				const source =
 					session ?? this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)
 				const draft = source?.draft ?? ''
@@ -6550,8 +6559,8 @@ export class Operator {
 						(file) => file.ownerId === sessionId && file.draft,
 					)
 				)
-					this.archivedDrafts.set(sessionId, {
-						sessionId,
+					this.archivedDrafts.set(archivedId, {
+						sessionId: archivedId,
 						projectId: view.projectId,
 						draft,
 						draftSettings,
@@ -6569,8 +6578,11 @@ export class Operator {
 			if (!archived) this.options.conversationFolders?.forget?.(view.projectId, sessionId)
 			if (!archived) this.dropArchivedDraft(sessionId)
 			else
-				for (const [attachmentId, file] of this.attachmentFiles)
-					if (file.ownerId === sessionId && !file.draft) this.attachmentFiles.delete(attachmentId)
+				for (const [attachmentId, file] of this.attachmentFiles) {
+					if (file.ownerId !== sessionId) continue
+					if (!file.draft) this.attachmentFiles.delete(attachmentId)
+					else if (archivedId) file.ownerId = archivedId
+				}
 			project.conversationCatalogue?.delete(sessionId)
 			if (this.savedDesktop)
 				this.savedDesktop = {
