@@ -1,5 +1,6 @@
 // A failed reply ends with the same quiet action row as a settled reply, against the real Electron
-// app, the real CLI host and a scripted model.
+// app, the real CLI host and a scripted model. One that can be tried again is one card: what happened,
+// then retry, copy and details inside it.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-failed-reply-row.test.mjs
 // Pictures go to e2e-pictures/ux-20261010/failed-reply-row/.
 import { test } from "node:test";
@@ -278,15 +279,28 @@ flow(
 		// The stop row carries the reply's time; the turn draws no second, hover-only clock row above it.
 		await expect(w.page.locator(".turn-clock")).toHaveCount(0);
 		await expect(region.locator("time")).toHaveCount(1);
+		// The stop can be tried again, so it is one card: its ring 12 under the work row, its sentence 16
+		// inside the ring, and the sentence and the row of actions both held by it.
+		await expect(region).toHaveAttribute("data-card", "");
 		const workBottom = await work.evaluate((node) => node.getBoundingClientRect().bottom);
-		const textTop = await region
-			.locator(".turn-recovery-text")
-			.first()
-			.evaluate((node) => node.getBoundingClientRect().top);
+		const card = await region.evaluate((node) => {
+			const rect = node.getBoundingClientRect();
+			const text = node.querySelector(".turn-recovery-text").getBoundingClientRect();
+			const actions = node.querySelector(".message-actions").getBoundingClientRect();
+			return {
+				top: rect.top,
+				ring: getComputedStyle(node).borderTopWidth,
+				textTop: text.top,
+				holds: actions.top >= text.bottom && actions.bottom <= rect.bottom && actions.right <= rect.right,
+			};
+		});
 		assert.ok(
-			textTop - workBottom <= 28,
-			`the stop sits right under the work row (gap ${textTop - workBottom}px)`,
+			Math.abs(card.top - workBottom - 12) <= 0.6,
+			`the stop sits right under the work row (gap ${card.top - workBottom}px)`,
 		);
+		assert.equal(card.ring, "1px", "a hairline ring");
+		assert.ok(Math.abs(card.textTop - card.top - 17) <= 0.6, `the sentence is 16 inside the ring (${card.textTop - card.top}px from its edge)`);
+		assert.ok(card.holds, "the actions are inside the card, under the sentence");
 		await shots(w, "worked-then-failed");
 	},
 );
