@@ -224,16 +224,20 @@ function recordedAt(iso: string): void {
 it('keeps an edited team task as the plan over a solo plan written before the edit', async () => {
 	const lists = await twoLists()
 	try {
+		recordedAt('2026-11-01T10:00:00Z')
 		const planned = await lists.plan(lists.team, 'Planned with teammates on')
 		writtenAt(lists.teamDir, '2026-11-01T10:00:00Z')
-		await lists.plan(lists.alone, 'Planned alone')
+		recordedAt('2026-11-01T11:00:00Z')
+		const alone = await lists.plan(lists.alone, 'Planned alone')
 		writtenAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
 		await lists.team.update(planned.id, { subject: 'Reworded with teammates on' })
 		writtenAt(lists.teamDir, '2026-11-01T12:00:00Z')
-		expect(await lists.read()).toEqual({
-			tasks: [expect.objectContaining({ taskId: planned.id })],
+		expect(await lists.read()).toMatchObject({
+			tasks: [{ taskId: planned.id, subject: 'Reworded with teammates on' }],
 		})
 	} finally {
+		vi.useRealTimers()
 		await lists.close()
 	}
 })
