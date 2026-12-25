@@ -1,10 +1,12 @@
 // The transcript obeys the turn's layout numbers, measured in the real app. The text column is 736 wide
-// (58 in from a pane of 600 or more, 42 in from a narrower one) on the input box's axis; the transcript
-// starts 32 down; the person's message has 10 corners, 12 and 16 of padding, takes at most 80 percent of
-// the column and is 34 above whatever follows; a reply's paragraphs are 12 apart, a list is a small square
-// 13 in with its text 37 in and 4 between items, inline code is a chip 17 high; the folded row is 28 high
-// with its chevron 7 after the last letter, 12 above the answer; the open block is 8 under it, has a
-// hairline edge, rows 36 high and 20 above the answer; the working row is 28 high with a mark of four
+// (58 in from a pane of 640 or more, 42 in from one of 600 or less, in between a share of the two) on the
+// input box's axis; the transcript starts 32 down; the person's message has 12 corners, 12 and 16 of
+// padding, takes at most 85 percent of the column and is 34 above whatever follows; a reply's prose starts
+// 4 in from the column and stops 56 before its end, its paragraphs are 12 apart, a list is a small square
+// 13 in from the prose's edge with its text 37 in and 4 between items, inline code is a chip 17 high; the
+// folded row is 28 high in the reading size, starts on the prose's edge, has its chevron 7 after the last
+// letter and is 12 above the answer; two opened steps are one card of the column's width with 12 corners, a
+// hairline ring and a line between them, rows 36 high, 16 under the folded row and 26 above the answer; the working row is 28 high with a mark of four
 // dots; the plan is one box in the flow under the message; a reply that changed files draws no result line; the jump
 // button is a 36 px circle 20 above the dock. Every vertical position is relative to a neighbour (the
 // message's bottom, the row above), never to the window's top. Scripted model, no paid call.
@@ -100,10 +102,12 @@ const measure = (w) =>
 			block: rect(block),
 			blockStyle: block && { radius: st(block, "border-top-left-radius"), width: st(block, "border-top-width"), edge },
 			rows: qa(".activity-block .tool-trigger").map(rect),
+			cards: qa(".activity-block .tool-group-entries[data-card]").map((e) => ({ ...rect(e), radius: st(e, "border-top-left-radius"), ring: st(e, "box-shadow"), lines: [...e.children].map((c) => st(c, "border-top-width")) })),
 			rowText: qa(".activity-block .tool-main").map((e) => ({ x: rect(e).x, verb: st(e.querySelector(".tool-verb"), "color"), object: st(e, "color") })),
 			reply: rect(reply),
 			paragraphs: paragraphs.map(rect),
 			paragraphStyle: paragraphs[0] && { fs: st(paragraphs[0], "font-size"), lh: st(paragraphs[0], "line-height") },
+			paragraphStop: st(paragraphs[0], "padding-right"),
 			items: items.map(rect),
 			itemGap: items[1] ? st(items[1], "margin-top") : null,
 			marker: before && { w: before.width, h: before.height, left: before.left, top: before.top, bg: before.backgroundColor, content: before.content },
@@ -160,7 +164,7 @@ const RULES = [
 ];
 
 flow(
-	"the text column is 736 wide on the box's axis, 58 in from a wide pane and 42 from a narrow one, and the transcript starts 32 down",
+	"the text column is 736 wide on the box's axis, 58 in from a pane of 640 or more, 42 from one of 600 or less and a share of the two between, and the transcript starts 32 down",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -175,18 +179,29 @@ flow(
 		near(m.box.w, 768, "the box keeps its own width");
 		near(m.column.x - m.box.x, 16, "the text sits 16 inside the box's left edge");
 		near(m.box.right - m.column.right, 16, "and 16 inside its right edge");
-		// A pane of 600 or wider: 58 each side. 900 wide with the sidebar open is a 612 pane.
+		// A pane of 640 or wider: 58 each side. 960 wide with the sidebar open is a 672 pane.
+		await size(w, 960, 820);
+		await settled(w);
+		m = await measure(w);
+		let lane = m.transcript.w;
+		assert.ok(lane >= 640 && lane < 736 + 2 * 58, `a ${lane}px pane`);
+		near(m.column.w, lane - 2 * 58, "58 in from each side of a pane of 640 or more");
+		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "still on the box's axis");
+		// Between 600 and 640 the side grows from 42 to 58, so the column never narrows as the pane widens.
+		// 900 wide is a 612 pane.
 		await size(w, 900, 820);
 		await settled(w);
 		m = await measure(w);
-		const lane = m.transcript.w;
-		assert.ok(lane >= 600 && lane < 700, `a ${lane}px pane`);
-		near(m.column.w, lane - 2 * 58, "58 in from each side of a pane of 600 or more");
-		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "still on the box's axis");
+		lane = m.transcript.w;
+		assert.ok(lane > 600 && lane < 640, `a ${lane}px pane`);
+		const side = 42 + (lane - 600) * 0.4;
+		near(m.column.w, lane - 2 * side, `${side} in from each side of a ${lane}px pane`);
+		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "on the box's axis between the two");
 		// A pane narrower than 600: 42 each side.
 		await size(w, 860, 820);
 		await settled(w);
 		m = await measure(w);
+		assert.ok(m.transcript.w < 600, `a ${m.transcript.w}px pane`);
 		near(m.column.w, m.transcript.w - 2 * 42, "42 in from each side of a pane narrower than 600");
 		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "on the box's axis in a narrow pane");
 		assert.ok(m.column.w < 736, "the column narrows with the pane");
@@ -194,7 +209,7 @@ flow(
 );
 
 flow(
-	"the person's message: 10 corners, 12 and 16 of padding, 80 percent at most, its edge on the column's, and 34 above the next row with its hover row inside the 34",
+	"the person's message: 12 corners, 12 and 16 of padding, 85 percent at most, its edge on the column's, and 34 above the next row with its hover row inside the 34",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -203,9 +218,9 @@ flow(
 		await expect(w.page.getByText("Third item")).toBeVisible({ timeout: T });
 		await settled(w);
 		let m = await measure(w);
-		assert.deepEqual(m.bubbleStyle, { radius: "10px", pt: "12px", pb: "12px", pl: "16px", pr: "16px" });
+		assert.deepEqual(m.bubbleStyle, { radius: "12px", pt: "12px", pb: "12px", pl: "16px", pr: "16px" });
 		near(m.bubble.right, m.column.right, "the bubble's right edge is the column's");
-		near(m.bubble.w, 0.8 * m.column.w, "a long message takes 80 percent of the column");
+		near(m.bubble.w, 0.85 * m.column.w, "a long message takes 85 percent of the column");
 		// From the bubble's bottom edge to the top of the first row under it: 34, with no row reserved for the clock.
 		near(m.reply.y - m.bubble.bottom, 34, "the reply starts 34 under the bubble");
 		near(m.user.bottom - m.bubble.bottom, 34, "the message's own height ends 34 under the bubble: the hover row takes none");
@@ -228,7 +243,7 @@ flow(
 );
 
 flow(
-	"a reply: paragraphs 12 apart, a list of squares 13 in with its text 37 in and 4 between items, inline code a chip 17 high",
+	"a reply: prose 4 in from the column, paragraphs 12 apart, a list of squares 13 in from the prose with its text 37 in and 4 between items, inline code a chip 17 high",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -238,12 +253,16 @@ flow(
 		await settled(w);
 		const m = await measure(w);
 		assert.deepEqual(m.paragraphStyle, { fs: "15px", lh: "22px" });
+		// The prose has a measure of its own: 4 in from the column's edge, and 56 short of the end of a 736 column.
+		near(m.paragraphs[0].x - m.column.x, 4, "a paragraph starts 4 in from the column's edge");
+		near(m.column.right - m.paragraphs[0].right, 0, "its box reaches the column's end");
+		assert.equal(m.paragraphStop, "56px", "and its words stop 56 before it");
 		near(m.paragraphs[1].y - m.paragraphs[0].bottom, 12, "paragraphs are 12 apart");
 		near(m.items[0].y - m.paragraphs[1].bottom, 12, "a list is 12 under the paragraph above");
 		assert.equal(m.marker.w, "5px");
 		assert.equal(m.marker.h, "5px");
-		near(m.items[0].x + Number.parseFloat(m.marker.left) - m.column.x, 13, "the marker is 13 in from the column's edge");
-		near(m.items[0].x - m.column.x, 37, "the item's text starts 37 in");
+		near(m.items[0].x + Number.parseFloat(m.marker.left) - m.paragraphs[0].x, 13, "the marker is 13 in from the prose's edge");
+		near(m.items[0].x - m.paragraphs[0].x, 37, "the item's text starts 37 in");
 		assert.equal(m.marker.bg, m.muted, "the marker is the muted colour");
 		near(m.items[1].y - m.items[0].bottom, 4, "items are 4 apart");
 		near(m.items[2].y - m.items[1].bottom, 4, "all of them");
@@ -255,7 +274,7 @@ flow(
 );
 
 flow(
-	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the steps are 8 under it as indented lines with no box, rows 36 high and the answer 20 under them",
+	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the two steps are one card 16 under it, rows 36 high with a line between them and the answer 26 under it",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -265,9 +284,11 @@ flow(
 		await settled(w);
 		let m = await measure(w);
 		near(m.trigger.h, 28, "the folded row is 28 high");
-		// A finished turn's line is a short label in the interface size, not the reply's reading size.
-		assert.equal(m.triggerStyle.fs, "14px");
-		assert.equal(m.triggerStyle.lh, "20px");
+		// A finished turn's line reads at the reply's reading size and starts on the edge of its prose.
+		assert.equal(m.triggerStyle.fs, "15px");
+		assert.equal(m.triggerStyle.lh, "22px");
+		near(m.triggerText.x - m.column.x, 4, "the sentence starts where the reply's words do");
+		near(m.paragraphs[0].x - m.column.x, 4, "4 in from the column's edge");
 		assert.equal(m.triggerStyle.color, m.muted, "the sentence is muted");
 		assert.ok(m.chevron.x > m.triggerText.x, "the chevron comes after the text");
 		near(m.chevron.x - m.triggerTextRight, 7, "the chevron starts 7 after the last letter");
@@ -292,15 +313,23 @@ flow(
 		await settled(w);
 		m = await measure(w);
 		assert.ok(m.chevron.w > m.chevron.h, "the chevron points down once open (turned a quarter)");
-		near(m.block.y - m.trigger.bottom, 8, "the block is 8 under the row");
-		assert.deepEqual([m.blockStyle.radius, m.blockStyle.width], ["0px", "0px"], "no box around the opened steps");
+		assert.deepEqual([m.blockStyle.radius, m.blockStyle.width], ["0px", "0px"], "the block itself has no box");
+		// The two steps are one group, and the group is the card: the only ring, with a line between its steps.
+		assert.equal(m.cards.length, 1, "one card");
+		const card = m.cards[0];
+		near(card.y - m.trigger.bottom, 16, "the card is 16 under the row");
+		near(card.x, m.column.x, "it starts on the column's edge");
+		near(card.w, m.column.w, "and is as wide as the column");
+		assert.equal(card.radius, "12px", "its corners");
+		assert.match(card.ring, / 0px 0px 0px 1px inset$/, "a hairline ring inside its edge");
 		assert.equal(m.rows.length, 2);
 		for (const row of m.rows) near(row.h, 36, "a row is 36 high");
-		near(m.rows[1].y - m.rows[0].bottom, 0, "no rule between the rows");
-		near(m.rowText[0].x - m.block.x, 12, "the text starts 12 in");
+		assert.deepEqual(card.lines, ["0px", "1px"], "a line between the two steps and none above the first");
+		near(m.rows[1].y - m.rows[0].bottom, 1, "the line is all that is between the rows");
+		near(m.rowText[0].x - card.x, 12, "the text starts 12 in");
 		assert.equal(m.rowText[0].verb, m.muted, "the verb is muted");
 		assert.equal(m.rowText[0].object, m.text, "what it acted on is the text colour");
-		near(m.paragraphs[0].y - m.block.bottom, 20, "the answer is 20 under the block");
+		near(m.paragraphs[0].y - card.bottom, 26, "the answer is 26 under the card");
 	},
 );
 
@@ -528,6 +557,7 @@ flow(
 				numberColor: getComputedStyle(numbers.children[0], "::before").color,
 				muted: getComputedStyle(bullets.children[0], "::before").backgroundColor,
 				secondNumber: getComputedStyle(numbers.children[1], "::before").content,
+				prose: reply.querySelector(":scope > p").getBoundingClientRect().left - column.left,
 				nestedGap: nestedItems[0].getBoundingClientRect().top - lineBottom(parent),
 				nestedPitch: nestedItems[1].getBoundingClientRect().top - nestedItems[0].getBoundingClientRect().bottom,
 				nestedMarker: nestedItems[0].getBoundingClientRect().left + Number.parseFloat(getComputedStyle(nestedItems[0], "::before").left) - parent.getBoundingClientRect().left,
@@ -535,9 +565,10 @@ flow(
 				lastGap: last.getBoundingClientRect().top - numbers.getBoundingClientRect().bottom,
 			};
 		});
-		near(m.bulletX, 13, "a bullet sits 13 in");
-		near(m.numberX, 13, "a number starts on the same x as a bullet");
-		near(m.numberText, 37, "the numbered text starts 37 in, as the bullets' does");
+		near(m.prose, 4, "the prose starts 4 in from the column's edge");
+		near(m.bulletX - m.prose, 13, "a bullet sits 13 in from the prose");
+		near(m.numberX - m.prose, 13, "a number starts on the same x as a bullet");
+		near(m.numberText - m.prose, 37, "the numbered text starts 37 in, as the bullets' does");
 		assert.equal(m.numberContent, 'counter(list-item) "."', "the number is the list's own counter");
 		assert.equal(m.secondNumber, m.numberContent);
 		near(m.nestedGap, 4, "a nested list is one item gap under its parent's last line");

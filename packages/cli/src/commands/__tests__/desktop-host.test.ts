@@ -959,6 +959,29 @@ it('renames a conversation at once, and keeps the name for the end of a running 
 	}
 })
 
+it('keeps a name given before the first reply has written the conversation, instead of refusing it', async () => {
+	const owner = runtime()
+	// A new conversation is known to the connection before its journal has a first record.
+	const host = createDesktopHostExtensions(owner, cwd, () => cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const sessionId = generateSessionId()
+	try {
+		expect(await host['namzu/conversations/rename']({ sessionId, title: 'Named early' })).toEqual({
+			title: 'Named early',
+		})
+		const kept = () =>
+			JSON.parse(readFileSync(join(root, 'state', 'pending-session-names.json'), 'utf8'))
+		expect(kept()[sessionId]).toMatchObject({ title: 'Named early' })
+		// The name cleared again before anything was written: the cleared one is what is kept.
+		expect(await host['namzu/conversations/rename']({ sessionId, title: '' })).toEqual({
+			title: '',
+		})
+		expect(kept()[sessionId]).toMatchObject({ title: '' })
+	} finally {
+		await owner.close()
+	}
+})
+
 it('keeps the work of turns the person did not open: a hidden starter anchors each one and no message of theirs is invented', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

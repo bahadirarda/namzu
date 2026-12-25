@@ -810,6 +810,17 @@ flow(
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
+		// It is a conversation that had a reply: one closed before its first reply ended is kept, and reopens
+		// empty, as a turn cut off before anything was written would.
+		await expect
+			.poll(
+				() =>
+					JSON.parse(readFileSync(join(w.userData, "desktop-conversations.json"), "utf8")).conversations.some(
+						(row) => row.view.title === "hello there" && row.view.replied === true,
+					),
+				{ timeout: T },
+			)
+			.toBe(true);
 		await w.app.close();
 		const journals = journalsMentioning(w, "hello there");
 		assert.equal(journals.length, 1);

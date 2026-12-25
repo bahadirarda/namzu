@@ -560,6 +560,9 @@ async function openWhileMoving(w, label, act) {
 	}).toPass({ timeout: T });
 	await w.page.evaluate(startRecording);
 	await act();
+	// The new composer's control reads "Model, loading" and is off until its models are read; a press on it
+	// then does nothing. Wait for that alone: the press itself does not wait for the composer to hold still.
+	await expect(MODEL_TRIGGER(w.page)).toBeEnabled({ timeout: T });
 	await MODEL_TRIGGER(w.page).click({ force: true });
 	await expect(w.page.getByRole("dialog", { name: "Model picker" })).toBeVisible({ timeout: T });
 	await expect(w.page.locator(POPUP).last()).not.toContainText(/Loading|Checking/, { timeout: T });

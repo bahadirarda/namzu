@@ -1,39 +1,90 @@
 import { expect, it, vi } from 'vitest'
-import { closeGoneTab } from './gone-tab.js'
+import { type GoneTabSteps, closeGoneTab } from './gone-tab.js'
+
+const steps = (over: Partial<GoneTabSteps> = {}): GoneTabSteps => ({
+	tabId: 'gone',
+	taken: { current: null },
+	forget: () => {},
+	close: async () => undefined,
+	drop: () => undefined,
+	holds: async () => false,
+	closeFailed: () => {},
+	leave: () => {},
+	...over,
+})
+/** A close that answers when the test says so. */
+function held() {
+	let answer: () => void = () => {}
+	const close = () =>
+		new Promise<void>((resolve) => {
+			answer = resolve
+		})
+	return { close, answer: () => answer() }
+}
 
 it('drops the row only once the tab has closed, and does not wait for the drop', async () => {
 	const order: string[] = []
-	let closed: () => void = () => {}
-	const done = closeGoneTab({
-		holds: async () => false,
-		close: () =>
-			new Promise<void>((resolve) => {
-				closed = () => {
-					order.push('closed')
-					resolve()
-				}
-			}),
-		drop: () => {
-			order.push('drop')
-			return new Promise(() => {})
-		},
-		closeFailed: () => order.push('failed'),
-	})
+	const { close, answer } = held()
+	const done = closeGoneTab(
+		steps({
+			close,
+			drop: () => {
+				order.push('drop')
+				return new Promise(() => {})
+			},
+			leave: () => order.push('leave'),
+		}),
+	)
 	expect(order).toEqual([])
-	closed()
+	answer()
 	await done
-	expect(order).toEqual(['closed', 'drop'])
+	expect(order).toEqual(['drop', 'leave'])
+})
+
+it('keeps the tab taken up from before its row goes until the tab has closed', async () => {
+	const taken = { current: null as string | null }
+	const whenForgotten: (string | null)[] = []
+	const { close, answer } = held()
+	const done = closeGoneTab(
+		steps({ taken, close, forget: () => whenForgotten.push(taken.current) }),
+	)
+	expect(whenForgotten).toEqual(['gone'])
+	expect(taken.current).toBe('gone')
+	answer()
+	await done
+})
+
+it('leaves the screen to a tab that was taken up while this one was closing', async () => {
+	const taken = { current: null as string | null }
+	const leave = vi.fn()
+	const { close, answer } = held()
+	const done = closeGoneTab(steps({ taken, close, leave }))
+	taken.current = 'the next tab'
+	answer()
+	await done
+	expect(leave).not.toHaveBeenCalled()
+})
+
+it('goes to the home where no tab is left to take up', async () => {
+	const taken = { current: null as string | null }
+	const leave = vi.fn()
+	const { close, answer } = held()
+	const done = closeGoneTab(steps({ taken, close, leave }))
+	taken.current = null
+	answer()
+	await done
+	expect(leave).toHaveBeenCalledOnce()
 })
 
 it('says nothing about a refused drop', async () => {
 	const closeFailed = vi.fn()
-	await closeGoneTab({
-		holds: async () => false,
-		close: async () => undefined,
-		drop: () =>
-			Promise.reject(new Error('Stop this conversation’s active work before removing it.')),
-		closeFailed,
-	})
+	await closeGoneTab(
+		steps({
+			drop: () =>
+				Promise.reject(new Error('Stop this conversation’s active work before removing it.')),
+			closeFailed,
+		}),
+	)
 	expect(closeFailed).not.toHaveBeenCalled()
 })
 
@@ -41,8 +92,7 @@ it('reports a close that failed and still drops the row', async () => {
 	const failure = new Error('The window is closing.')
 	const closeFailed = vi.fn()
 	const drop = vi.fn(async () => undefined)
-	const holds = async () => false
-	await closeGoneTab({ close: () => Promise.reject(failure), drop, holds, closeFailed })
+	await closeGoneTab(steps({ close: () => Promise.reject(failure), drop, closeFailed }))
 	expect(closeFailed).toHaveBeenCalledWith(failure)
 	expect(drop).toHaveBeenCalledOnce()
 })
@@ -50,12 +100,14 @@ it('reports a close that failed and still drops the row', async () => {
 it.each([
 	['unsent words or files are kept with it', async () => true],
 	['whether anything is kept with it cannot be read', () => Promise.reject(new Error('closing'))],
-])('closes the tab and keeps the row when %s', async (_why, holds) => {
+])('closes the tab, keeps the row and still leaves when %s', async (_why, holds) => {
 	const close = vi.fn(async () => undefined)
 	const drop = vi.fn(async () => undefined)
 	const closeFailed = vi.fn()
-	await closeGoneTab({ close, drop, holds, closeFailed })
+	const leave = vi.fn()
+	await closeGoneTab(steps({ close, drop, holds, closeFailed, leave }))
 	expect(close).toHaveBeenCalledOnce()
 	expect(drop).not.toHaveBeenCalled()
 	expect(closeFailed).not.toHaveBeenCalled()
+	expect(leave).toHaveBeenCalledOnce()
 })

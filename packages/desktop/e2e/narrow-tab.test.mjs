@@ -79,9 +79,9 @@ test("a command the rules refused reads as declined, not failed", { timeout: 180
 		await send(world, "refused command check");
 		const page = world.page;
 		await expect(page.getByText("That command was refused.", { exact: true })).toBeVisible({ timeout: 60_000 });
-		await page.getByRole("button", { name: /^(Worked|Ran a command|Ran )/ }).click();
-		await page.waitForTimeout(1500);
-		const row = page.locator(".tool", { hasText: "Blocked" }).first();
+		// The reply did one thing, so that step's own row is its line: it reads with no line to open first.
+		await expect(page.locator(".activity-trigger")).toHaveCount(0);
+		const row = page.locator(".turn-activity-lone .tool", { hasText: "Blocked" });
 		await expect(row).toBeVisible();
 		if (shots) await page.screenshot({ path: join(shots, "refused-row.png") });
 		await expect(row).toHaveClass(/declined/);

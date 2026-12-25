@@ -220,8 +220,10 @@ test(
 							el.scrollHeight > el.clientHeight + 1 &&
 							el.clientHeight > 0 &&
 							style.display !== "inline" &&
-							// Words kept for a screen reader alone are no line of the transcript.
-							!el.closest(".sr-only")
+							// Words kept for a screen reader alone are no line of the transcript. A reply that did one
+							// thing draws that step's row as its line, and "Completed" there is for a screen reader alone.
+							!el.closest(".sr-only") &&
+							!(el.matches(".tool.completed .tool-status") && el.clientWidth <= 1 && el.clientHeight <= 1)
 						);
 					})
 					.map((el) => `${el.tagName}.${el.className}: ${el.textContent?.trim().slice(0, 60)}`),
