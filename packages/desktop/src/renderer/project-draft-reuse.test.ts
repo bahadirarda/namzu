@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import {
 	arriveWithBox,
 	boxMoveQueue,
+	boxToTakeAlong,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -141,6 +142,13 @@ it.each([true, false])(
 		expect(events).toEqual(['carry:project-box:first', isChat ? 'opened' : 'shown'])
 	},
 )
+
+it('leaves a box alone whose message is on its way when the chat opens', () => {
+	expect(boxToTakeAlong('project-box', new Set())).toBe('project-box')
+	expect(boxToTakeAlong('project-box', new Set(['other']))).toBe('project-box')
+	expect(boxToTakeAlong('project-box', new Set(['project-box']))).toBeUndefined()
+	expect(boxToTakeAlong(undefined, new Set())).toBeUndefined()
+})
 
 it('starts the second box move only when the first has finished', async () => {
 	const moves = boxMoveQueue()

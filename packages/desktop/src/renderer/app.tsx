@@ -459,6 +459,7 @@ import {
 	EMPTY_CONVERSATION_TITLE,
 	arriveWithBox,
 	boxMoveQueue,
+	boxToTakeAlong,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -6020,7 +6021,8 @@ export function App({
 					setProviders(status)
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
 					if (remembered) showConversation()
-					if (from && generation === navigation.current) carryPendingDraft(from, view.id)
+					const along = boxToTakeAlong(from, sendingRef.current)
+					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
 					if (context.current.focused && !context.current.frozen) input.current?.focus()

@@ -102,6 +102,17 @@ export function arriveWithBox({
 }
 
 /**
+ * The box whose words and files go along to a chat that opens by itself. None once a message from it
+ * is on its way: the files belong to that message.
+ */
+export function boxToTakeAlong(
+	from: string | undefined,
+	sending: ReadonlySet<string>,
+): string | undefined {
+	return from && !sending.has(from) ? from : undefined
+}
+
+/**
  * Box moves run one after the other, so that each reads what the one before left. A move asked of a
  * quiet queue starts at once: a held send asks what moved in the same commit.
  */
