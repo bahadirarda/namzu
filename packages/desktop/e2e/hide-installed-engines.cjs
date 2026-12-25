@@ -3,9 +3,9 @@
 // computer a real one would be found; this keeps those from being seen, so "Missing" is true anywhere.
 const fs = require("node:fs");
 const real = fs.accessSync;
-const INSTALLED = /^(?:\/usr\/local|\/opt\/homebrew)\/bin\/(?:codex|claude)$/;
+const INSTALLED = ["/usr/local/bin", "/opt/homebrew/bin"].flatMap((folder) => ["codex", "claude"].map((name) => `${folder}/${name}`));
 fs.accessSync = function (path, ...rest) {
-	if (INSTALLED.test(String(path))) throw Object.assign(new Error("ENOENT: hidden from the flow"), { code: "ENOENT" });
+	if (INSTALLED.includes(String(path))) throw Object.assign(new Error("ENOENT: hidden from the flow"), { code: "ENOENT" });
 	return real.call(this, path, ...rest);
 };
 require("node:module").syncBuiltinESMExports();

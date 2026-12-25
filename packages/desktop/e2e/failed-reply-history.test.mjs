@@ -18,7 +18,7 @@ test('a failed reply stays in place after a later answer, reopening and restarti
 		await openProjectHome(world)
 		await send(world, 'selamlar')
 		const liveError = world.page.locator('.turn-recovery')
-		await expect(liveError).toContainText(/OpenAI declined this request on safety grounds\. Change your message, or switch model\./, { timeout: 30000 })
+		await expect(liveError).toContainText('OpenAI declined this request on safety grounds. Change your message, or switch model.', { timeout: 30000 })
 		// Sending the same words again cannot work: the card offers another model, and no retry.
 		await expect(liveError.getByRole('button', { name: 'Switch model', exact: true })).toBeVisible()
 		await expect(liveError.getByRole('button', { name: /^(Try again|Retry)/ })).toHaveCount(0)
