@@ -63,28 +63,34 @@ async function loads(log: string) {
 		.filter((item) => item.method === 'session/load').length
 }
 
-it('joins a load that finished while the second caller was still reading the folder', async () => {
+it('lets a second caller join a load that is still reading the folder', async () => {
 	const waiting: (() => void)[] = []
+	let asked: () => void = () => {}
+	const firstAsk = new Promise<void>((resolve) => {
+		asked = resolve
+	})
 	let armed = false
 	const guard: FolderTrustGuard = {
-		check: () =>
-			armed
-				? new Promise<string[]>((resolve) => waiting.push(() => resolve([])))
-				: Promise.resolve([]),
+		check: () => {
+			if (!armed) return Promise.resolve([])
+			return new Promise<string[]>((resolve) => {
+				waiting.push(() => resolve([]))
+				asked()
+			})
+		},
 		record: async () => {},
 		forget: () => {},
 	}
 	const { owner, projectId, id, log } = await saved('once', guard)
 	armed = true
-	// Two callers both see an unloaded conversation and both wait on the folder read.
+	// Two callers both see an unloaded conversation before the folder has been read.
 	const first = owner.readyConversation(projectId, id)
 	const second = owner.readyConversation(projectId, id)
-	await vi.waitFor(() => expect(waiting.length).toBe(2))
+	await firstAsk
 	waiting[0]?.()
-	await first
-	// The folder read of the second caller ends after the first load completed.
-	waiting[1]?.()
-	await second
+	await Promise.all([first, second])
+	// The second caller waited for the first load instead of reading the folder for its own.
+	expect(waiting).toHaveLength(1)
 	expect(await loads(log)).toBe(1)
 })
 
