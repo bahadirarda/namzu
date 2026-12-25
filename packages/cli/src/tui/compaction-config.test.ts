@@ -37,3 +37,49 @@ describe("the terminal's compaction configuration", () => {
 		expect(rest).toEqual(base)
 	})
 })
+
+describe('a size picked for a model', () => {
+	const byModel = { 'anthropic/a': 400_000, 'anthropic/b': 'auto' } as const
+	const global = { autoCompactWindowTokens: 600_000 }
+
+	it('sets the size and the structured strategy for that model alone', () => {
+		const picked = compactionConfigFor(global, {
+			modelKey: 'anthropic/a',
+			byModel,
+		})
+		expect(picked.autoCompactWindowTokens).toBe(400_000)
+		expect(picked.strategy).toBe('structured')
+		const other = compactionConfigFor(global, {
+			modelKey: 'anthropic/c',
+			byModel,
+		})
+		expect(other.autoCompactWindowTokens).toBe(600_000)
+		expect(other.strategy).toBe('salience')
+		// A delegated agent is given no model, so no pick.
+		expect(compactionConfigFor(global).autoCompactWindowTokens).toBe(600_000)
+	})
+
+	it('keeps a strategy the person configured', () => {
+		const config = compactionConfigFor(
+			{ strategy: 'salience' },
+			{ modelKey: 'anthropic/a', byModel },
+		)
+		expect(config.strategy).toBe('salience')
+		expect(config.autoCompactWindowTokens).toBe(400_000)
+	})
+
+	it("returns to the model's window on a picked auto", () => {
+		const config = compactionConfigFor(global, {
+			modelKey: 'anthropic/b',
+			byModel,
+		})
+		expect('autoCompactWindowTokens' in config).toBe(false)
+		expect(config.strategy).toBe('salience')
+	})
+
+	it('changes nothing for a person who picked nothing', () => {
+		expect(compactionConfigFor(global, { modelKey: 'anthropic/a', byModel: {} })).toEqual(
+			compactionConfigFor(global),
+		)
+	})
+})

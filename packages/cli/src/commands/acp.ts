@@ -44,6 +44,7 @@ import {
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	stripModelWindowSuffix,
 	subscriptionAccountScope,
 	turnsReplacedByEdits,
 	typedTextOf,
@@ -132,6 +133,12 @@ import {
 	turnOptionsFromConfig,
 	waitOptionsFromHost,
 } from '../config/session-options.js'
+import { setUserConfigValue } from '../config/user-config.js'
+import {
+	AUTO_COMPACT_BY_MODEL_KEY,
+	type AutoCompactChoice,
+	autoCompactModelKey,
+} from '../integrations/compaction/auto-compact-choice.js'
 import {
 	IdleCompactor,
 	type IdleCompactorDeps,
@@ -200,6 +207,7 @@ import {
 	setTitle,
 	titlesOf,
 } from '../integrations/sessions/store.js'
+import { storedContext } from '../integrations/sessions/stored-context.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { localUserActor } from '../integrations/state/local-user.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
@@ -303,10 +311,13 @@ import {
 	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
 import {
+	type ContextAutoCompactSetting,
 	type ContextDetail,
+	type ContextLimits,
 	type ContextReport,
 	buildContextReport,
 	createContextTracker,
+	limitedWindow,
 } from './desktop-context.js'
 import {
 	createExtensionsRpc,
@@ -336,7 +347,12 @@ import {
 	missingToolServersNote,
 } from './desktop-tool-servers.js'
 import { TURN_NOTICE_NOTIFICATION, turnNoticeOf } from './desktop-turn-notices.js'
-import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
+import {
+	USAGE_NOTIFICATION,
+	type UsageFeed,
+	createUsageFeed,
+	readDesktopSavedCost,
+} from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
 	buildWorkflowReview,
@@ -551,6 +567,7 @@ async function lookupInIndex(
 
 type AcpLiveSession = Pick<
 	AgentSession,
+	| 'autoCompactReading'
 	| 'hasProvider'
 	| 'errorHint'
 	| 'mcpFailed'
@@ -1195,6 +1212,27 @@ export interface CliAcpRuntime {
 	 */
 	contextUsage?(sessionId: string, detail: ContextDetail): Promise<ContextReport | null>
 	/**
+	 * What limits an open conversation's window of `modelWindow` tokens, and the sizes a person
+	 * may pick for its model. `storedModelKey` names the model a figure read from the log belongs
+	 * to; no pick is offered for another. Undefined for a conversation no engine holds.
+	 */
+	autoCompactOf?(
+		sessionId: string,
+		modelWindow: number,
+		storedModelKey?: string,
+	): { readonly limits: ContextLimits; readonly setting?: ContextAutoCompactSetting } | undefined
+	/**
+	 * Keeps the summary size for the model this conversation runs, and tells the app the new
+	 * window of every open conversation of that model. Throws, and writes nothing, when the
+	 * conversation no longer runs `model` of `provider`.
+	 */
+	setAutoCompact?(
+		sessionId: string,
+		provider: string,
+		model: string,
+		value: AutoCompactChoice,
+	): Promise<void>
+	/**
 	 * Changes the mode of the conversation's running turn now, so the next call it makes is decided
 	 * under `mode`. Refuses a mode the settings close, in plain words. With no turn running it only
 	 * checks the mode: the next message carries it.
@@ -1510,6 +1548,11 @@ export interface CliAcpRuntimeOptions {
 	 * here, which the shared bridge leaves out. It must not throw or wait.
 	 */
 	readonly observeEvent?: (sessionId: string, event: SessionEvent, logPath?: string) => void
+	/**
+	 * A conversation's window changed between events, because a summary size was picked. What an
+	 * observer still holds of the old one is out of date.
+	 */
+	readonly observeWindow?: (sessionId: string, contextWindowTokens: number) => void
 	/**
 	 * Sees what the model saw after a `computer_use` call, made small, with its wire
 	 * session id. The desktop host shows it beside the call. It must not throw or wait.
@@ -2738,6 +2781,9 @@ export function createCliAcpRuntime(
 						cwd,
 						additionalDirectories: [...launchFolders],
 					}),
+					// A size is picked while the conversation is open; the next reply follows it.
+					// A file that does not load leaves the picks last read, never a failed turn.
+					readAutoCompactByModel: () => liveConfig().autoCompactByModel ?? {},
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
@@ -3597,13 +3643,119 @@ export function createCliAcpRuntime(
 		waitForOperator: inbox.wait,
 		answerWhileCallsRun: false,
 	})
+	const autoCompactOf = (sessionId: string, modelWindow: number, storedModelKey?: string) => {
+		const record = records.get(sessionId)
+		const read = record?.session.autoCompactReading
+		if (!record || !read) return undefined
+		const auto = autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal)
+		// Under Auto the size is that of the model the last reply went to.
+		const modelKey = auto ? undefined : autoCompactModelKey(record.provider, record.model)
+		const reading = read({ modelWindow, ...(modelKey ? { modelKey } : {}) })
+		const limits: ContextLimits = {
+			enabled: reading.enabled,
+			...(reading.percent !== undefined ? { percent: reading.percent } : {}),
+			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+			...(reading.maxOutputTokens !== undefined
+				? { maxOutputTokens: reading.maxOutputTokens }
+				: {}),
+		}
+		const offered =
+			reading.offered &&
+			!auto &&
+			!record.ownedPal &&
+			(storedModelKey === undefined || storedModelKey === modelKey)
+		return {
+			limits,
+			...(offered
+				? {
+						setting: {
+							choice: reading.choice,
+							autoTokens: modelWindow,
+							sizes: reading.sizes,
+							provider: record.provider,
+							model: record.model,
+						},
+					}
+				: {}),
+		}
+	}
+	/** The window the app is told of is the one the conversation is summarised against. */
+	const withLimitedWindow = (record: AcpRuntimeRecord, event: SessionEvent): SessionEvent => {
+		if (event.type !== 'token_usage_updated' && event.type !== 'compaction_started') return event
+		const window = event.contextWindowTokens
+		if (!window) return event
+		const size = record.session.autoCompactReading?.().sizeTokens
+		return size !== undefined && size < window ? { ...event, contextWindowTokens: size } : event
+	}
+	/** Says a conversation's usage again, outside a reply: its window or its size changed. */
+	const announceUsage = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		modelKey: string | undefined,
+	): Promise<void> => {
+		try {
+			let figures: {
+				readonly tokens?: number
+				readonly windowTokens?: number
+				readonly measuredBy?: 'provider' | 'estimate'
+				readonly sizeOutOfDate?: boolean
+			} | null = contextTracker.figures(sessionId) ?? null
+			// Reopened and not replied to yet: the log's last count is what the app shows.
+			if (!figures?.windowTokens && record.conversations) {
+				const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+				figures = storedContext(saved.records, saved.messages)
+			}
+			if (!figures?.windowTokens) return
+			const size = record.session.autoCompactReading?.(modelKey ? { modelKey } : {}).sizeTokens
+			const window = limitedWindow(figures.windowTokens, size)
+			runtimeOptions.observeWindow?.(sessionId, window)
+			const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
+			const cost = log ? await readDesktopSavedCost(log).catch(() => undefined) : undefined
+			runtimeOptions.announce?.(USAGE_NOTIFICATION, {
+				sessionId,
+				...(figures.tokens !== undefined ? { contextTokens: figures.tokens } : {}),
+				contextWindowTokens: window,
+				// A size out of date is no longer the provider's count, whatever first measured it.
+				...(figures.measuredBy
+					? { contextMeasuredBy: figures.sizeOutOfDate ? 'estimate' : figures.measuredBy }
+					: {}),
+				...cost,
+			})
+		} catch {
+			// What changed is saved; a ring that could not be redrawn follows at the next reply.
+		}
+	}
+	/** Says the usage again for every open conversation of a model whose size just changed. */
+	const announceWindows = async (key: string): Promise<void> => {
+		for (const [sessionId, record] of records) {
+			const read = record.session.autoCompactReading
+			if (!read || record.ownedPal) continue
+			const used = autoIsActive(sessionId, bootstrapCtx.config, false)
+				? read().modelKey
+				: autoCompactModelKey(record.provider, record.model)
+			if (used === key) await announceUsage(sessionId, record, key)
+		}
+	}
+	/**
+	 * A summary made by hand reports no usage: the size now is the last count less what the summary
+	 * shed, and the app is told so before the answer.
+	 */
+	const announceSummarised = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		tokensBefore: number,
+		tokensAfter: number,
+	): Promise<void> => {
+		contextTracker.shed(sessionId, tokensBefore - tokensAfter, tokensAfter)
+		await announceUsage(sessionId, record, undefined)
+	}
 	/** The views a turn's events feed, new or retried. */
 	const observeViews = (sessionId: string, record: AcpRuntimeRecord, event: SessionEvent): void => {
 		try {
 			contextTracker.observe(sessionId, event)
 			runtimeOptions.observeEvent?.(
 				sessionId,
-				event,
+				withLimitedWindow(record, event),
 				record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
 			)
 			titleFeed?.observe(sessionId, event)
@@ -5537,12 +5689,11 @@ export function createCliAcpRuntime(
 				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
 				const result = await record.session.compact(history as Message[], instructions)
 				if (!result) return { outcome: { outcome: 'nothing' } }
+				const tokensBefore = estimateHistoryTokens(history as Message[])
+				const tokensAfter = estimateHistoryTokens(result.messages)
+				await announceSummarised(sessionId, record, tokensBefore, tokensAfter)
 				return {
-					outcome: {
-						outcome: 'done',
-						tokensBefore: estimateHistoryTokens(history as Message[]),
-						tokensAfter: estimateHistoryTokens(result.messages),
-					},
+					outcome: { outcome: 'done', tokensBefore, tokensAfter },
 					history: result.messages,
 				}
 			} catch (error) {
@@ -5952,6 +6103,8 @@ export function createCliAcpRuntime(
 			}
 			const files = reads.files
 			const inventory = record.session.contextInventory?.()
+			const held = autoCompactOf(sessionId, figures.windowTokens)
+			const limits = held?.limits ?? { enabled: true }
 			const gathering = await gatherContext({
 				context: {
 					tokens: figures.tokens ?? 0,
@@ -5959,7 +6112,7 @@ export function createCliAcpRuntime(
 					measured: figures.measuredBy === 'provider',
 					...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
 				},
-				autoCompact: true,
+				autoCompact: limits.enabled,
 				...(inventory?.systemPrompt ? { systemPrompt: inventory.systemPrompt } : {}),
 				tools: inventory?.tools ?? [],
 				...(inventory?.deferredTools ? { deferredTools: inventory.deferredTools } : {}),
@@ -5984,9 +6137,30 @@ export function createCliAcpRuntime(
 				sessionId,
 				detail,
 				figures,
-				autoCompact: true,
+				limits,
+				...(held?.setting ? { setting: held.setting } : {}),
 				gathering,
 			})
+		},
+		autoCompactOf,
+		setAutoCompact: async (sessionId, provider, model, value) => {
+			const record = records.get(sessionId)
+			if (!record?.session.autoCompactReading)
+				throw new Error('This conversation is not open. Send it a message first.')
+			if (record.ownedPal || autoIsActive(sessionId, bootstrapCtx.config, record.ownedPal))
+				throw new Error('This conversation has no summary size to pick.')
+			const key = autoCompactModelKey(record.provider, record.model)
+			// Two providers can carry a model of one name; the offer named both.
+			if (
+				!key ||
+				provider !== record.provider ||
+				stripModelWindowSuffix(model) !== stripModelWindowSuffix(record.model)
+			)
+				throw new Error('This conversation no longer runs that model.')
+			setUserConfigValue([AUTO_COMPACT_BY_MODEL_KEY, key], value)
+			// The pick is kept. Redrawing the rings reads each conversation's saved cost, which the
+			// answer to the person does not wait for: a slow log would read as a failed save.
+			void announceWindows(key).catch(() => {})
 		},
 		savedThread: (sessionId, name) => {
 			const saved = savedThreadEntriesOf(sessionId)
@@ -6464,6 +6638,7 @@ export async function runAcpCommand(
 								void limitsFeed?.noteTurnEnd()
 							announceOutcome(id, event, announce)
 						},
+						observeWindow: (id, tokens) => usageFeed.window(id, tokens),
 					}
 				: {}),
 		}),

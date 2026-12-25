@@ -13,6 +13,7 @@ import type {
 	ShellHookHandler,
 	ShellHooksConfig,
 } from '@namzu/sdk'
+import type { AutoCompactByModel } from '../integrations/compaction/auto-compact-choice.js'
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
 import type { PolicyEntry } from '../integrations/plugins/fetch/policy.js'
 import type { FormatName } from '../output/index.js'
@@ -869,6 +870,12 @@ export interface PluginConfig {
 }
 
 export interface NamzuCliConfig {
+	/**
+	 * The size a person picked for a model in a conversation, by
+	 * `provider/model`: tokens, or `auto` for the model's own window. Your own
+	 * config file only.
+	 */
+	readonly autoCompactByModel?: AutoCompactByModel
 	/** Named endpoints from operator-owned or managed settings. */
 	readonly customEndpoints?: readonly import('./custom-endpoints.js').CustomEndpoint[]
 	/**

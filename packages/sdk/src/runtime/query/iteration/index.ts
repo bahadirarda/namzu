@@ -123,6 +123,7 @@ import {
 	AUTOMATIC_COMPACTION_FAILED,
 	OVERFLOW_RELIEF_LIMIT,
 	activeContextWindow,
+	activeProviderCompactTokens,
 	clearCompactionErrorNote,
 	compactionErrorNote,
 	measureContext,
@@ -1559,11 +1560,13 @@ export class IterationOrchestrator {
 						? (() => {
 								const measured = measureContext(this.ctx)
 								const window = activeContextWindow(this.ctx)
+								const providerCompactTokens = activeProviderCompactTokens(this.ctx, window)
 								return {
 									contextTokens: measured.tokens,
 									contextMeasuredBy: measured.source,
 									contextWindowTokens: window.tokens,
 									windowSource: window.source,
+									...(providerCompactTokens !== undefined ? { providerCompactTokens } : {}),
 								}
 							})()
 						: {}

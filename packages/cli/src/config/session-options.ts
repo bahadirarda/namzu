@@ -48,6 +48,7 @@ export type ConfigSessionOptions = Pick<
 	| 'hooksSwitch'
 	| 'skillShellDisabled'
 	| 'compaction'
+	| 'autoCompactByModel'
 	| 'memory'
 	| 'limits'
 	| 'workflow'
@@ -142,6 +143,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 	toolResultScreens: 'toolResultScreens',
 	tools: 'powershellTool',
 	compaction: 'compaction',
+	autoCompactByModel: 'autoCompactByModel',
 	memory: 'memory',
 	telemetry: 'excluded: set up once by the process, not per session',
 	tui: 'excluded: terminal display settings',
@@ -194,6 +196,7 @@ export function sessionOptionsFromConfig(
 		...(hooksSwitch ? { hooksSwitch } : {}),
 		...(config.disableSkillShellExecution === true ? { skillShellDisabled: true } : {}),
 		...(config.compaction ? { compaction: config.compaction } : {}),
+		...(config.autoCompactByModel ? { autoCompactByModel: config.autoCompactByModel } : {}),
 		...(config.memory ? { memory: config.memory } : {}),
 		...(Object.keys(limits).length > 0 ? { limits } : {}),
 		...(config.workflow ? { workflow: config.workflow } : {}),

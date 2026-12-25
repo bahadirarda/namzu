@@ -662,6 +662,7 @@ const OPERATIONS = new Set([
 	'backgroundWorkStatuses',
 	'readJob',
 	'contextUsage',
+	'setAutoCompact',
 	'stopJob',
 	'refreshTasks',
 	'initialize',

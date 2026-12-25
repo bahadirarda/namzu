@@ -1,4 +1,4 @@
-import { CONTEXT_REQUEST } from '../shared/context-protocol.js'
+import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
 import { SCHEDULE_ACTION_METHODS, SCHEDULE_METHODS } from '../shared/schedule-protocol.js'
 import { TERMINAL_METHODS } from '../shared/terminal-protocol.js'
 import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
@@ -156,6 +156,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/memory/delete',
 	],
 	contextPanel: [CONTEXT_REQUEST],
+	/** The size a model is summarised at, picked in the context panel. */
+	autoCompactSize: [SET_AUTO_COMPACT_REQUEST],
 	conversationSearch: ['namzu/conversations/search'],
 	savedFolders: ['namzu/folders/search', 'namzu/folders/markdown'],
 	folderDates: ['namzu/folders/dates'],

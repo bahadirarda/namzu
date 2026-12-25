@@ -58,6 +58,15 @@ const usage = (
 	}) as unknown as SessionEvent
 
 describe('the desktop usage feed', () => {
+	it('sends no old window after one changed outside a reply', () => {
+		const h = harness()
+		h.feed.observe('a', usage(1200))
+		h.feed.observe('a', usage(1300))
+		h.feed.window('a', 100_000)
+		h.advance(400)
+		expect(h.sent.at(-1)).toMatchObject({ contextTokens: 1300, contextWindowTokens: 100_000 })
+	})
+
 	it('sends the first usage at once with the context, window and a priced cost', () => {
 		const h = harness()
 		h.feed.observe('a', usage(1200))

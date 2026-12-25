@@ -421,6 +421,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsContextPanel(): boolean {
 		return this.contextPanel
 	}
+	private autoCompactSize = false
+	/** A host that predates picking a summary size does not list the method that keeps it. */
+	supportsAutoCompactSize(): boolean {
+		return this.autoCompactSize
+	}
 	private extensions = false
 	/** A host that predates extensions does not list their methods. */
 	supportsExtensions(): boolean {
@@ -817,6 +822,7 @@ export class RuntimeClient extends EventEmitter {
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')
+		this.autoCompactSize = offers('autoCompactSize')
 		this.extensions = offers('extensions')
 		this.conversationSearch = offers('conversationSearch')
 		this.savedFolders = offers('savedFolders')

@@ -1080,6 +1080,13 @@ export interface QueryParams {
 	compactionConfig?: CompactionConfig
 
 	/**
+	 * The compaction settings for the model a step runs on, asked before each pass, for a host
+	 * whose settings differ by model: a `prepareStep` stage may move a turn to another one.
+	 * Undefined keeps `compactionConfig`. Unused without `compactionConfig`.
+	 */
+	compactionConfigForModel?: (model: string) => CompactionConfig | undefined
+
+	/**
 	 * Where what the turn learned is written when it ends: its decisions,
 	 * discoveries and failures, as one entry tagged `learning`. Episodic
 	 * memory (the working state) dies with the turn; this is the bridge to
@@ -1184,6 +1191,16 @@ function withoutOwnedResumeTurn(
 			index !== ownerIndex &&
 			!(index > ownerIndex && message.role === 'tool' && ownedIds.has(message.toolCallId)),
 	)
+}
+
+/** A host's per-model compaction settings, completed the way the turn's own are. */
+function parsedPerModel(
+	forModel: (model: string) => CompactionConfig | undefined,
+): (model: string) => CompactionConfig | undefined {
+	return (model) => {
+		const config = forModel(model)
+		return config ? CompactionConfigSchema.parse(config) : undefined
+	}
 }
 
 /**
@@ -2214,6 +2231,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			// would leak exactly that way.
 			...(params.repeatCallAdvisory === false ? {} : { repeatCalls: new RepeatCallTracker() }),
 			compactionConfig,
+			...(compactionConfig && params.compactionConfigForModel
+				? { compactionConfigForModel: parsedPerModel(params.compactionConfigForModel) }
+				: {}),
 			...(params.maxOutputContinuations !== undefined
 				? { maxOutputContinuations: params.maxOutputContinuations }
 				: {}),

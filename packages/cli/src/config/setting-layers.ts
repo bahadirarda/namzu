@@ -232,3 +232,15 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 		return undefined
 	}
 }
+
+/**
+ * The summary size the environment or the administrator's file fixes, which no
+ * pick and no `/autocompact` changes; undefined when neither fixes one.
+ */
+export function fixedAutoCompactWindow(opts: LayerOptions): number | undefined {
+	const answer = layerReader(opts)('compaction.autoCompactWindowTokens')
+	if (answer?.layer !== 'managed' && answer?.layer !== 'env') return undefined
+	const value = answer.effective
+	if (typeof value !== 'number' && typeof value !== 'string') return undefined
+	return resolveAutoCompactWindowSetting(value, 'compaction.autoCompactWindowTokens').tokens
+}

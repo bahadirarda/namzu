@@ -96,6 +96,7 @@ import {
 import {
 	CONTEXT_REQUEST,
 	type ContextReport,
+	SET_AUTO_COMPACT_REQUEST,
 	readContextReport,
 } from '../shared/context-protocol.js'
 import {
@@ -16748,6 +16749,44 @@ export class Operator {
 		const result = await client.request(
 			CONTEXT_REQUEST,
 			{ sessionId: runtimeSessionId, detail: detail ?? 'summary' },
+			8_000,
+		)
+		if (this.session(sessionId) !== session || session.runtimeSessionId !== runtimeSessionId)
+			return null
+		return readContextReport(result)
+	}
+	/**
+	 * Keeps the size this conversation's model is summarised at and returns the new report. Null
+	 * when the conversation changed under the request. The engine refuses, in words the panel can
+	 * show, when it could not write the pick.
+	 */
+	async setAutoCompact(
+		sessionId: string,
+		provider: unknown,
+		model: unknown,
+		value: unknown,
+	): Promise<ContextReport | null> {
+		const session = this.session(sessionId)
+		if (
+			!session.client.supportsAutoCompactSize() ||
+			session.view.palId ||
+			(session.view.harness && session.view.harness !== 'namzu')
+		)
+			throw new Error('This conversation has no summary size to pick.')
+		if (
+			typeof provider !== 'string' ||
+			provider.length === 0 ||
+			typeof model !== 'string' ||
+			model.length === 0 ||
+			(value !== 'auto' && !(typeof value === 'number' && Number.isSafeInteger(value)))
+		)
+			throw new Error('Invalid summary size request.')
+		if (session.needsLoad) await this.reattach(session)
+		const client = session.client
+		const runtimeSessionId = session.runtimeSessionId
+		const result = await client.request(
+			SET_AUTO_COMPACT_REQUEST,
+			{ sessionId: runtimeSessionId, provider, model, value },
 			8_000,
 		)
 		if (this.session(sessionId) !== session || session.runtimeSessionId !== runtimeSessionId)

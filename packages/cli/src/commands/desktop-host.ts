@@ -104,6 +104,7 @@ import {
 } from '../integrations/sessions/store.js'
 import {
 	historyUsage,
+	lastStoredModelKey,
 	lastTurnStatus,
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
@@ -177,7 +178,13 @@ import {
 	type ProjectCommit,
 	createProjectCommit,
 } from './desktop-commit.js'
-import { readContextRequest } from './desktop-context.js'
+import {
+	type ContextDetail,
+	SET_AUTO_COMPACT_REQUEST,
+	limitedWindow,
+	readContextRequest,
+	readSetAutoCompactRequest,
+} from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
 import {
@@ -217,7 +224,7 @@ import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
 import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
-import { storedContextReport } from './desktop-stored-context.js'
+import { savedContextLimits, storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
 import { projectWorkflowRun } from './desktop-workflows.js'
@@ -2031,6 +2038,36 @@ export function createDesktopHostExtensions(
 		withState((state) => ownedSessionIn(params, state))
 	const ownedReadSession = (params: Record<string, unknown>) =>
 		withReadScope((state) => ownedSessionIn(params, state))
+	/**
+	 * What limits a conversation's window when the figure comes from its log: the open engine's
+	 * own answer where one holds it, else the saved settings.
+	 */
+	const storedLimits = (id: string, modelKey: string | undefined, modelWindow: number) =>
+		runtime.autoCompactOf?.(id, modelWindow, modelKey) ?? {
+			limits: savedContextLimits({ cwd, modelKey, modelWindow }),
+			setting: undefined,
+		}
+	const contextReport = async (id: string, detail: ContextDetail) => {
+		const live = runtime.contextUsage ? await runtime.contextUsage(id, detail) : null
+		if (live || pal()) return live
+		// No engine holds this conversation (it was reopened, not resumed): the log's last
+		// count answers, read without starting one.
+		return withReadScope(async (state) => {
+			try {
+				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
+				const modelKey = lastStoredModelKey(snapshot.records, snapshot.messages)
+				return await storedContextReport({
+					sessionId: id,
+					detail,
+					records: snapshot.records,
+					messages: snapshot.messages,
+					limitsAt: (modelWindow) => storedLimits(id, modelKey, modelWindow),
+				})
+			} catch {
+				return null
+			}
+		})
+	}
 	/** The newest allowance list received for each conversation, by what the request named. */
 	const latestAllows = new Map<unknown, symbol>()
 	const withAgents = <T>(
@@ -3217,7 +3254,23 @@ export function createDesktopHostExtensions(
 							}
 						: {}),
 					// Display reads from the log: no engine is started to answer them.
-					...(stored ? { usage: { ...historyUsage(stored), ...cost } } : {}),
+					...(stored
+						? {
+								usage: {
+									...historyUsage(stored),
+									// The ring is measured against the window the conversation is summarised at.
+									contextWindowTokens: limitedWindow(
+										stored.windowTokens,
+										storedLimits(
+											id,
+											lastStoredModelKey(snapshot.records, messages),
+											stored.windowTokens,
+										).limits.sizeTokens,
+									),
+									...cost,
+								},
+							}
+						: {}),
 					...(lastTurn ? { lastTurn } : {}),
 					...(started?.type === 'session_started' ? { environment: { cwd: started.cwd } } : {}),
 				}
@@ -4119,24 +4172,20 @@ export function createDesktopHostExtensions(
 		'namzu/session/context': async (params: Record<string, unknown>) => {
 			const request = readContextRequest(params)
 			const id = await ownedReadSession({ sessionId: request.sessionId })
-			const live = runtime.contextUsage ? await runtime.contextUsage(id, request.detail) : null
-			if (live || pal()) return live
-			// No engine holds this conversation (it was reopened, not resumed): the log's last
-			// count answers, read without starting one.
-			return withReadScope(async (state) => {
-				try {
-					const snapshot = await loadConversationSnapshot(state, asSessionId(id))
-					return await storedContextReport({
-						sessionId: id,
-						detail: request.detail,
-						records: snapshot.records,
-						messages: snapshot.messages,
-					})
-				} catch {
-					return null
-				}
-			})
+			return contextReport(id, request.detail)
 		},
+		/** Keeps the size the conversation's model is summarised at, and answers with the new report. */
+		...(runtime.setAutoCompact
+			? {
+					[SET_AUTO_COMPACT_REQUEST]: async (params: Record<string, unknown>) => {
+						const request = readSetAutoCompactRequest(params)
+						if (pal()) throw new Error('This conversation has no summary size to pick.')
+						const id = await ownedSession({ sessionId: request.sessionId })
+						await runtime.setAutoCompact?.(id, request.provider, request.model, request.value)
+						return contextReport(id, 'full')
+					},
+				}
+			: {}),
 		/**
 		 * The mode of the conversation's running turn, changed now: the next call it makes is
 		 * decided under the new mode. A mode the settings close is refused with its reason.

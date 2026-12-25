@@ -1,8 +1,8 @@
 .limits-popup {
-	width: 340px;
+	width: 360px;
 	max-width: calc(100vw - 32px);
-	max-height: min(70dvh, var(--available-height, 520px));
-	overflow-y: auto;
+	max-height: min(var(--available-height, 640px), 640px);
+	overflow: clip;
 	border: 1px solid var(--border);
 	border-radius: var(--menu-radius);
 	background: var(--popover);
@@ -15,6 +15,32 @@
 	padding: 14px 16px 16px;
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
+}
+/* The content scrolls, not the popup, so the popup's own edge and highlight stay where they are.
+   The two pixels are its border. */
+.limits-popup > [data-slot="popover-viewport"] {
+	max-height: calc(min(var(--available-height, 640px), 640px) - 2px);
+	overflow: hidden auto;
+}
+@media (min-height: 440px) {
+	.limits-context-panel .context-panel-top {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		display: flow-root;
+		margin: -14px -16px 0;
+		padding: 14px 16px 0;
+		background: var(--popover);
+	}
+}
+.limits-accounts {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.limits-accounts[data-divided] {
+	padding-top: 12px;
+	border-top: 1px solid var(--border);
 }
 .limits-section {
 	display: flex;

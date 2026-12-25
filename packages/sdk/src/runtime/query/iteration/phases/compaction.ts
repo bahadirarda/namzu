@@ -88,6 +88,42 @@ export function activeContextWindow(ctx: IterationContext) {
 }
 
 /**
+ * The compaction settings of the next request: the host's for the model that serves it, where the
+ * host gives them, else the turn's.
+ */
+export function activeCompactionConfig(ctx: IterationContext) {
+	const model = ctx.contextModel ?? ctx.turnConfig.model
+	return (model ? ctx.compactionConfigForModel?.(model) : undefined) ?? ctx.compactionConfig
+}
+
+/**
+ * What the active model's own compaction limit holds the summary trigger to,
+ * in tokens: the smaller of what its service stated and 90% of the window.
+ * Undefined when the service stated none, or the host set the window itself
+ * and no auto-compact size.
+ */
+export function activeProviderCompactTokens(
+	ctx: IterationContext,
+	window: {
+		tokens: number
+		source: 'config' | 'provider' | 'model-table' | 'default'
+	},
+): number | undefined {
+	if (
+		window.source === 'config' &&
+		activeCompactionConfig(ctx)?.autoCompactWindowTokens === undefined
+	)
+		return undefined
+	const model = ctx.contextModel ?? ctx.turnConfig.model
+	const limit =
+		model === ctx.turnConfig.model
+			? ctx.providerAutoCompactLimit
+			: ctx.activeProviderAutoCompactLimit
+	const fraction = providerTriggerFraction(limit, window.tokens)
+	return fraction === undefined ? undefined : Math.round(fraction * window.tokens)
+}
+
+/**
  * How much a forced pass must shed before the turn is worth retrying.
  *
  * Both floors, whichever is larger. The fraction is what makes the bar
@@ -202,6 +238,10 @@ async function emitContextUsageSnapshot(
 	contextWindowTokens: number,
 	windowSource: 'config' | 'provider' | 'model-table' | 'default',
 ): Promise<void> {
+	const providerCompactTokens = activeProviderCompactTokens(ctx, {
+		tokens: contextWindowTokens,
+		source: windowSource,
+	})
 	await ctx.emitEvent?.({
 		type: 'token_usage_updated',
 		turnId: ctx.recorder.turnId,
@@ -212,6 +252,7 @@ async function emitContextUsageSnapshot(
 		contextMeasuredBy: 'estimate',
 		contextWindowTokens,
 		windowSource,
+		...(providerCompactTokens !== undefined ? { providerCompactTokens } : {}),
 	})
 }
 
@@ -936,7 +977,7 @@ async function runCompactionCheckInner(
 	const startedAt = performance.now()
 	// What summaries prepared earlier cost, before any early return below.
 	bookPreparedSpend(ctx)
-	const configured = ctx.compactionConfig
+	const configured = activeCompactionConfig(ctx)
 	if (!configured) return
 	if (configured.strategy === 'disabled') return
 	// Automatic compaction off: only a pass the provider forced (an overflow) runs.
@@ -964,22 +1005,19 @@ async function runCompactionCheckInner(
 	const budget = window.tokens
 
 	// The provider's own compaction limit, when its service stated one, is the trigger:
-	// min(limit, 90% of the window). A host that set a threshold or an auto-compact window
-	// keeps what it set. Folding it into the config means the planners below read the same
-	// trigger this pass does.
+	// min(limit, 90% of the window). A host that set a threshold, or the window itself, keeps
+	// what it set. Folding it into the config means the planners below read the same trigger
+	// this pass does. With an auto-compact size the limit is a ceiling instead, applied below.
 	const model = ctx.contextModel ?? ctx.turnConfig.model
-	const providerLimit =
-		model === ctx.turnConfig.model
-			? ctx.providerAutoCompactLimit
-			: ctx.activeProviderAutoCompactLimit
+	const providerCompactTokens = activeProviderCompactTokens(ctx, window)
 	const providerFraction =
-		deepened.triggerThreshold === undefined &&
-		deepened.autoCompactWindowTokens === undefined &&
-		window.source !== 'config'
-			? providerTriggerFraction(providerLimit, budget)
-			: undefined
+		providerCompactTokens === undefined ? undefined : providerCompactTokens / budget
 	let config =
-		providerFraction !== undefined ? { ...deepened, triggerThreshold: providerFraction } : deepened
+		providerFraction !== undefined &&
+		deepened.triggerThreshold === undefined &&
+		deepened.autoCompactWindowTokens === undefined
+			? { ...deepened, triggerThreshold: providerFraction }
+			: deepened
 
 	const usage = estimatedTokens / budget
 
@@ -990,13 +1028,26 @@ async function runCompactionCheckInner(
 	const salience = config.strategy === 'salience'
 	const maxOutputTokens = ctx.providerCapabilities?.maxOutputTokens
 	const fixedTokens = estimateFixedTokens(ctx)
-	const trigger = resolveTriggerThreshold(
+	let trigger = resolveTriggerThreshold(
 		config.triggerThreshold,
 		budget,
 		maxOutputTokens,
 		config.autoCompactWindowTokens,
 		fixedTokens,
 	)
+	// A size never raises the trigger past the provider's own limit.
+	if (
+		config.autoCompactWindowTokens !== undefined &&
+		providerFraction !== undefined &&
+		providerFraction < trigger
+	) {
+		trigger = providerFraction
+		config = {
+			...config,
+			triggerThreshold: trigger,
+			autoCompactWindowTokens: undefined,
+		}
+	}
 	// The planners below derive the trigger themselves, without the fixed
 	// prompt. When it raised the trigger, hand them the same number.
 	if (

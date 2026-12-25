@@ -22,8 +22,9 @@ export function formatCost(dollars: number): string {
 export type ContextRingTone = 'normal' | 'high' | 'full'
 
 export interface ContextRingModel {
-	/** 0 to 1, how much of the window the conversation holds. */
+	/** 0 to 1, how much of the window the conversation holds: what the pie can draw. */
 	fraction: number
+	/** The same as a percentage, not held at 100: a conversation can be past a size picked later. */
 	percent: number
 	tone: ContextRingTone
 	/** The accessible name: a complete sentence, not a bare number. */
@@ -62,7 +63,7 @@ export function contextRingModel(usage: ThreadUsage | undefined): ContextRingMod
 	const window = usage?.contextWindowTokens
 	if (used === undefined || window === undefined || window <= 0) return undefined
 	const fraction = Math.min(1, Math.max(0, used / window))
-	const percent = Math.round(fraction * 100)
+	const percent = Math.round((Math.max(0, used) / window) * 100)
 	const tone: ContextRingTone =
 		fraction >= RING_FULL ? 'full' : fraction >= RING_HIGH ? 'high' : 'normal'
 	const about = usage?.measuredBy === 'estimate' || usage?.sizeOutOfDate ? 'about ' : ''

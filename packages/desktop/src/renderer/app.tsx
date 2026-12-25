@@ -70,6 +70,7 @@ import {
 	type ThreadState,
 	applyEvent,
 	emptyThread,
+	outlivesTurn,
 	restoreMessages,
 	withWholeText,
 } from '../shared/projection.js'
@@ -2800,12 +2801,32 @@ export function App({
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
+	// The conversations a summary was asked for by hand, until it has been answered.
+	const [summarisingByHand, setSummarisingByHand] = useState<readonly string[]>([])
 	const contextPanelSource: ContextPanelSource | undefined =
-		palConversation || !sessionId || !api.contextUsage
+		// Another engine does not report what its conversations hold, so it has no breakdown to open.
+		palConversation || externalHarness || !sessionId || !api.contextUsage
 			? undefined
 			: {
 					ask: (detail) => api.contextUsage?.(sessionId, detail) ?? Promise.resolve(null),
-					compacting: thread.compaction?.state === 'running',
+					compacting:
+						thread.compaction?.state === 'running' || summarisingByHand.includes(sessionId),
+					replying: thread.running || thread.permissions.some((request) => !outlivesTurn(request)),
+					...(listedCommands?.compact && conversation && api.compactConversation
+						? { summarise: () => void act(() => summarise(conversation.id, '')) }
+						: {}),
+					...(api.setAutoCompact
+						? {
+								setAutoCompact: async (provider, model, value) => {
+									try {
+										return (await api.setAutoCompact?.(sessionId, provider, model, value)) ?? null
+									} catch (failure) {
+										notify(plainErrorText(failure, 'change the summary size'), { tone: 'warning' })
+										return null
+									}
+								},
+							}
+						: {}),
 				}
 	const detailsWork: SessionWork = externalHarness
 		? { state: 'unavailable' }
@@ -3070,9 +3091,8 @@ export function App({
 				: {
 						...usageSettings,
 						onSeeAll: () => openSettingsRef.current('usage'),
-						onDetails: () => setSessionPanelOpen(true),
 					},
-		[palConversation, usageSettings, setSessionPanelOpen],
+		[palConversation, usageSettings],
 	)
 	const commitPaths = useMemo(() => {
 		if (!sessionPanelActive) return []
@@ -3444,6 +3464,12 @@ export function App({
 		activeProviders.available.find((provider) => provider.id === choice.provider)?.defaultModel ||
 		''
 	const modelSettingsKey = JSON.stringify([projectId, sessionId, choice.provider, modelId])
+	// The engine offers a size for the model it runs; the box may already hold another for the next
+	// message, or Auto, and then there is nothing to pick here.
+	const contextPanelOfComposer: ContextPanelSource | undefined = contextPanelSource && {
+		...contextPanelSource,
+		route: autoRouting.active ? null : { provider: choice.provider, model: modelId },
+	}
 	const modelSettingsBusy =
 		harnessBusy ||
 		loading ||
@@ -9119,6 +9145,7 @@ export function App({
 	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
 	const summarise = async (target: string, keep: string) => {
 		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		setSummarisingByHand((all) => [...all, target])
 		try {
 			const result = await api.compactConversation?.(target, keep || undefined)
 			if (result?.outcome === 'nothing') announce('There is nothing to summarise yet.')
@@ -9132,6 +9159,7 @@ export function App({
 				announce('Conversation summarised. Your next message goes on from the summary.')
 		} finally {
 			dismissNotice(working)
+			setSummarisingByHand((all) => all.filter((id) => id !== target))
 		}
 	}
 	const online = useOnline()
@@ -14749,7 +14777,7 @@ export function App({
 								sending={sending[draftOwner] ?? false}
 								usage={palConversation ? undefined : thread.usage}
 								limits={usageLimits}
-								contextPanel={contextPanelSource}
+								contextPanel={contextPanelOfComposer}
 								pullRequest={
 									pullRequest
 										? {
@@ -14945,7 +14973,7 @@ export function App({
 											? () => void act(() => copyToClipboard(project.path, 'Path copied.'))
 											: undefined
 									}
-									contextPanel={contextPanelSource}
+									contextPanel={contextPanelOfComposer}
 									usage={thread.usage}
 									outputs={outputs}
 									onOpenOutput={openOutput}

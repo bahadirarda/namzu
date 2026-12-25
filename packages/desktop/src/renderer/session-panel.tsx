@@ -194,7 +194,7 @@ function ContextBreakdown({
 	const read = useContextPanel(source, usage, true)
 	return (
 		<section className="session-section session-context-section" aria-label="Context">
-			<ContextInline read={read} usage={usage} compacting={source.compacting} />
+			<ContextInline read={read} usage={usage} source={source} />
 		</section>
 	)
 }
@@ -318,7 +318,7 @@ export function SessionPanel({
 					{environment.branchNote && <p className="session-note">{environment.branchNote}</p>}
 				</Section>
 				{contextPanel ? (
-					<ContextBreakdown source={contextPanel} usage={usage} />
+					<ContextBreakdown key={sessionId} source={contextPanel} usage={usage} />
 				) : (
 					<Section title="Context">
 						<div className="session-row" data-testid="session-context">

@@ -1,4 +1,9 @@
-import type { ContextCategory, ContextLists, ContextReport } from '../shared/context-protocol.js'
+import type {
+	AutoCompactChoice,
+	ContextCategory,
+	ContextLists,
+	ContextReport,
+} from '../shared/context-protocol.js'
 
 /**
  * What the context panel shows, worked out from the engine's answer. Pure: the panel only draws it.
@@ -76,10 +81,10 @@ export interface PanelRow {
 	share: string
 	/** `--context-cN`, or undefined for a row with no colour of its own. */
 	slot?: number
-	/** The tooltip: what the row is, then the exact count. */
+	/** The tooltip: what the row is, then the exact count; for a row that opens a list, "View …". */
 	title: string
-	/** The list under the row, when it has one. */
-	items?: PanelItem[]
+	/** The folded list below that pressing the row opens. */
+	opens?: PanelListId
 }
 
 export interface PanelItem {
@@ -106,15 +111,56 @@ export interface PanelServer {
 	tools: PanelItem[]
 }
 
+/** The folded lists at the bottom of the panel, in the order they are drawn. */
+export type PanelListId = 'mcp-tools' | 'memory' | 'agents' | 'skills' | 'deferred-mcp-tools'
+
+/** One folded list: connector tools are grouped by server, the others are plain items. */
+export type PanelList = { id: PanelListId; name: string; count: number } & (
+	| { servers: PanelServer[]; items?: never }
+	| { items: PanelItem[]; servers?: never }
+)
+
+export interface PanelChoice {
+	value: AutoCompactChoice
+	label: string
+	recommended?: true
+	/** What is used has reached it, so it cannot be picked. */
+	passed?: true
+}
+
+/** The "Summarise at" row. */
+export interface PanelSetting {
+	/** Sent back with a pick. */
+	provider: string
+	model: string
+	selected: AutoCompactChoice
+	label: string
+	choices: PanelChoice[]
+}
+
+/** The "Summarise now" row. */
+export interface PanelSummarise {
+	/** How far the automatic summary is; absent when it is off. */
+	hint?: string
+}
+
 export interface PanelModel {
 	/** "8% used" or "about 8% used". */
 	headline: string
+	/** The same in two parts: the head line draws the figure larger than its words. */
+	share: { about: boolean; percent: string }
 	/** "77.7k / 1M", with a "~" in front of the total when Namzu counted it itself. */
 	size: string
 	/** Namzu counted the total itself, so the figure carries a "~" and a hint. */
 	estimated: boolean
-	/** True from 80% used: only then is the sentence drawn; before that it is the bar's hover text. */
+	/** The sentence is drawn while a summary runs, and past the window; else it is the bar's hover text. */
 	showSentence: boolean
+	/** A summary is running now. */
+	compacting: boolean
+	/** Absent where no size may be picked, and while a summary runs. */
+	setting?: PanelSetting
+	/** Absent under half the window, and while a summary runs. */
+	summarise?: PanelSummarise
 	/** What the deferred and reserve groups are, for hover text on their first row. */
 	groupHints: { deferred: string; reserve: string }
 	/** The small tag: the AI service counted it, or Namzu did. Absent when the engine did not say. */
@@ -127,7 +173,8 @@ export interface PanelModel {
 	deferred: PanelRow[]
 	deferredNote?: string
 	reserve: PanelRow[]
-	servers?: { total: string; list: PanelServer[] }
+	/** Empty until the lists are read; a list with nothing in it is left out. */
+	lists: PanelList[]
 	footnote: string
 }
 
@@ -158,24 +205,20 @@ function listItems(id: string, lists: ContextLists | undefined): PanelItem[] | u
 	return undefined
 }
 
-function toServers(lists: ContextLists | undefined): PanelModel['servers'] {
-	if (!lists) return undefined
-	const byServer = new Map<string, { tools: PanelItem[]; tokens: number; sort: number[] }>()
-	const add = (server: string, name: string, tokens: number, note?: string) => {
-		const entry = byServer.get(server) ?? { tools: [], tokens: 0, sort: [] }
-		entry.tools.push({ name, size: formatSize(tokens), ...(note ? { note } : {}) })
-		entry.sort.push(tokens)
-		entry.tokens += tokens
+/** Tools grouped by the server they come from, the largest server first. */
+function toServers(
+	tools: readonly { name: string; server: string; tokens: number }[],
+	note?: string,
+): PanelServer[] {
+	const byServer = new Map<string, { tools: PanelItem[]; tokens: number }>()
+	for (const tool of [...tools].sort((a, b) => b.tokens - a.tokens)) {
+		const server = tool.server || 'Other'
+		const entry = byServer.get(server) ?? { tools: [], tokens: 0 }
+		entry.tools.push({ name: tool.name, size: formatSize(tool.tokens), ...(note ? { note } : {}) })
+		entry.tokens += tool.tokens
 		byServer.set(server, entry)
 	}
-	for (const tool of [...lists.mcpTools].sort((a, b) => b.tokens - a.tokens))
-		add(tool.server || 'Other', tool.name, tool.tokens)
-	for (const tool of [...lists.deferredTools]
-		.filter((row) => row.server !== undefined)
-		.sort((a, b) => b.tokens - a.tokens))
-		add(tool.server ?? 'Other', tool.name, tool.tokens, 'loads when needed')
-	if (byServer.size === 0) return undefined
-	const list = [...byServer.entries()]
+	return [...byServer.entries()]
 		.sort((a, b) => b[1].tokens - a[1].tokens)
 		.map(([name, entry]) => ({
 			name,
@@ -183,8 +226,99 @@ function toServers(lists: ContextLists | undefined): PanelModel['servers'] {
 			size: formatSize(entry.tokens),
 			tools: entry.tools,
 		}))
-	const count = list.reduce((n, server) => n + server.count, 0)
-	return { total: `${count} ${count === 1 ? 'tool' : 'tools'}`, list }
+}
+
+/** The folded lists, those the next reply carries first and those it loads when needed last. */
+function toLists(lists: ContextLists | undefined): PanelList[] {
+	if (!lists) return []
+	const out: PanelList[] = []
+	const tools = (id: PanelListId, servers: PanelServer[]) => {
+		const count = servers.reduce((n, server) => n + server.count, 0)
+		if (count > 0) out.push({ id, name: NAME[id] ?? id, count, servers })
+	}
+	tools('mcp-tools', toServers(lists.mcpTools))
+	for (const id of ['memory', 'agents', 'skills'] as const) {
+		const items = listItems(id, lists)
+		if (items) out.push({ id, name: NAME[id] ?? id, count: items.length, items })
+	}
+	tools(
+		'deferred-mcp-tools',
+		toServers(
+			// A built-in tool that loads when needed has no server, and no list.
+			lists.deferredTools.flatMap((row) =>
+				row.server === undefined
+					? []
+					: [{ name: row.name, server: row.server, tokens: row.tokens }],
+			),
+			'loads when needed',
+		),
+	)
+	return out
+}
+
+/** A size this close above what is used counts as passed. */
+const PASSED_MARGIN = 50_000
+/** `Auto` is marked as recommended on a window above this. */
+const RECOMMENDED_ABOVE = 200_000
+
+const bareModel = (model: string) => model.replace(/\[1m\]$/i, '')
+
+function toSetting(report: ContextReport, route: PanelInput['route']): PanelSetting | undefined {
+	const setting = report.autoCompact.setting
+	if (!setting || route === null) return undefined
+	if (
+		route &&
+		(route.provider !== setting.provider || bareModel(route.model) !== bareModel(setting.model))
+	)
+		return undefined
+	const { choice, autoTokens, sizes, provider, model } = setting
+	const reached = (size: number) => size - PASSED_MARGIN <= report.totalTokens
+	const auto = `Auto (${formatSize(autoTokens)})`
+	// The size in force is listed even when the engine's list does not have it.
+	const fixed = [...new Set(choice === 'auto' ? sizes : [...sizes, choice])].sort((a, b) => b - a)
+	return {
+		provider,
+		model,
+		selected: choice,
+		label: choice === 'auto' ? auto : formatSize(choice),
+		choices: [
+			{
+				value: 'auto',
+				label: auto,
+				...(report.windowTokens > RECOMMENDED_ABOVE ? { recommended: true as const } : {}),
+				...(choice !== 'auto' && reached(autoTokens) ? { passed: true as const } : {}),
+			},
+			...fixed.map((size) => ({
+				value: size,
+				label: formatSize(size),
+				...(size !== choice && reached(size) ? { passed: true as const } : {}),
+			})),
+		],
+	}
+}
+
+/** The row to summarise by hand is offered from this share of the window. */
+const SUMMARISE_FROM = 0.5
+/** Under this much left the hint names no figure. */
+const SOON_UNDER = 30_000
+
+/** Rounded down to two figures: 266,400 is 260,000. */
+function twoFigures(count: number): number {
+	const step = 10 ** (String(Math.floor(count)).length - 2)
+	return Math.floor(count / step) * step
+}
+
+function toSummarise(report: ContextReport): PanelSummarise | undefined {
+	if (report.totalTokens < report.windowTokens * SUMMARISE_FROM) return undefined
+	const threshold = report.autoCompact.thresholdTokens
+	if (!report.autoCompact.enabled || threshold === undefined) return {}
+	const left = threshold - report.totalTokens
+	return {
+		hint:
+			left < SOON_UNDER
+				? 'Summarises soon'
+				: `${formatSize(twoFigures(left))} until Namzu summarises`,
+	}
 }
 
 export interface PanelInput {
@@ -193,6 +327,8 @@ export interface PanelInput {
 	lists?: ContextLists | undefined
 	/** A shortening is running now. */
 	compacting?: boolean
+	/** The model the next message goes to; null under Auto, absent where nothing says. */
+	route?: { provider: string; model: string } | null | undefined
 }
 
 export function contextPanelModel(input: PanelInput): PanelModel {
@@ -208,6 +344,13 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 	// A count read back from the log is one total: it is not split into parts, so calling it
 	// "Messages" would say the instructions and tools are not in it.
 	const wholeCount = report.stored === 'record'
+	const folded = toLists(lists)
+	/** The rows above a list that open it, and what hovering them says. */
+	const view: Partial<Record<string, { opens: PanelListId; title: string }>> = {
+		skills: { opens: 'skills', title: 'View skills' },
+		memory: { opens: 'memory', title: 'View project notes' },
+		agents: { opens: 'agents', title: 'View custom agents' },
+	}
 	const nameOf = (category: ContextCategory) =>
 		wholeCount && category.id === 'messages' ? 'Used so far' : (NAME[category.id] ?? category.name)
 	const byTokens = (a: ContextCategory, b: ContextCategory) => b.tokens - a.tokens
@@ -218,21 +361,25 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 				? 'Everything in the conversation at the last count: messages, tool results and Namzu’s own instructions.'
 				: HINT[category.id]
 		const slot = deferred ? undefined : SLOT[category.id]
-		const items = deferred ? undefined : listItems(category.id, lists)
+		const link = deferred ? undefined : view[category.id]
+		const list = link && folded.find((entry) => entry.id === link.opens)
 		return {
 			id: category.id,
 			name,
 			size: formatSize(category.tokens),
 			share: deferred ? '-' : formatShare(category.tokens, window),
 			...(slot === undefined ? {} : { slot }),
-			title: [
-				hint,
-				describe(category.tokens, category.name),
-				deferred ? 'Not in the conversation yet. Namzu loads it if it needs it.' : undefined,
-			]
-				.filter(Boolean)
-				.join(' '),
-			...(items ? { items } : {}),
+			title:
+				link && list
+					? link.title
+					: [
+							hint,
+							describe(category.tokens, category.name),
+							deferred ? 'Not in the conversation yet. Namzu loads it if it needs it.' : undefined,
+						]
+							.filter(Boolean)
+							.join(' '),
+			...(link && list ? { opens: link.opens } : {}),
 		}
 	}
 	const used = report.categories.filter((c) => c.kind === 'used' && c.tokens > 0).sort(byTokens)
@@ -294,6 +441,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 		.join(', ')}`
 
 	let sentence: string
+	let pastWindow = false
 	const threshold = report.autoCompact.thresholdTokens
 	if (input.compacting) sentence = 'Namzu is shortening this conversation…'
 	else if (rawPercent >= 90 && report.autoCompact.enabled)
@@ -305,7 +453,10 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 				: `About ${formatSize(threshold - total)} left before Namzu shortens this conversation.`
 	else if (window > total)
 		sentence = `About ${formatSize(window - total)} left in this conversation.`
-	else sentence = 'This conversation is past what Namzu can read at once.'
+	else {
+		sentence = 'This conversation is past what Namzu can read at once.'
+		pastWindow = true
+	}
 
 	let footnote: string
 	// An out-of-date size is said first: it is the most important thing the footnote can say.
@@ -339,12 +490,17 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 						}
 					: undefined
 
-	const servers = toServers(lists)
+	const setting = input.compacting ? undefined : toSetting(report, input.route)
+	const summarise = input.compacting ? undefined : toSummarise(report)
 	return {
 		headline: `${about}${percent}% used`,
+		share: { about: about !== '', percent: `${percent}%` },
 		size: `${about ? '~' : ''}${formatSize(total)} / ${formatSize(window)}`,
 		estimated: about !== '',
-		showSentence: rawPercent >= 80 || Boolean(input.compacting),
+		showSentence: pastWindow || Boolean(input.compacting),
+		compacting: Boolean(input.compacting),
+		...(setting ? { setting } : {}),
+		...(summarise ? { summarise } : {}),
 		groupHints: {
 			deferred: 'Not in the conversation yet. Namzu loads them when it needs them.',
 			reserve: 'Room Namzu keeps free so it can answer and shorten the conversation.',
@@ -359,7 +515,7 @@ export function contextPanelModel(input: PanelInput): PanelModel {
 			? { deferredNote: 'These aren’t in the conversation yet. Namzu loads them if it needs them.' }
 			: {}),
 		reserve,
-		...(servers ? { servers } : {}),
+		lists: folded,
 		footnote,
 	}
 }

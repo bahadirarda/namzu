@@ -1089,6 +1089,14 @@ type CoreSessionEvent =
 			contextMeasuredBy?: 'provider' | 'estimate'
 			contextWindowTokens?: number
 			windowSource?: 'config' | 'provider' | 'model-table' | 'default'
+			/**
+			 * What the provider's own compaction limit holds the summary trigger to, in
+			 * tokens: the smaller of the limit its service stated and 90% of the window.
+			 * Present only when the service stated one and the host did not set the window
+			 * itself. It is the trigger of a turn that set neither a threshold nor an
+			 * auto-compact size, and a ceiling on the trigger of one that set a size.
+			 */
+			providerCompactTokens?: number
 	  }
 	| {
 			type: 'activity_created'

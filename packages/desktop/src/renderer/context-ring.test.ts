@@ -85,9 +85,10 @@ it('warns near the limit and never draws past the ring', () => {
 	const full = contextRingModel({ contextTokens: 190_000, contextWindowTokens: 200_000 })
 	expect(full?.tone).toBe('full')
 	expect(full?.lines).toContain('Older messages may be summarised to make room.')
-	expect(contextRingModel({ contextTokens: 300_000, contextWindowTokens: 200_000 })?.fraction).toBe(
-		1,
-	)
+	const past = contextRingModel({ contextTokens: 360_000, contextWindowTokens: 300_000 })
+	expect(past?.fraction).toBe(1)
+	// The words say what the panel says.
+	expect(past?.readout).toBe('120%')
 })
 
 it('draws a labelled, focusable ring with the share filled', () => {

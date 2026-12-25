@@ -1,8 +1,46 @@
 import type { Message, SessionRecord } from '@namzu/sdk'
 
+import { loadConfig } from '../config/load.js'
+import { fixedAutoCompactWindow } from '../config/setting-layers.js'
+import { autoCompactChoice } from '../integrations/compaction/auto-compact-choice.js'
 import { gatherContext } from '../integrations/sessions/context-gather.js'
 import { storedContext } from '../integrations/sessions/stored-context.js'
-import { type ContextDetail, type ContextReport, buildContextReport } from './desktop-context.js'
+import {
+	type ContextAutoCompactSetting,
+	type ContextDetail,
+	type ContextLimits,
+	type ContextReport,
+	buildContextReport,
+} from './desktop-context.js'
+
+/**
+ * What the settings say limits a window of `modelWindow` tokens, for a conversation no engine
+ * holds. A config that cannot be read leaves the engine's defaults.
+ */
+export function savedContextLimits(input: {
+	readonly cwd: string
+	readonly modelKey: string | undefined
+	readonly modelWindow: number
+}): ContextLimits {
+	try {
+		const config = loadConfig({ cwd: input.cwd })
+		const reading = autoCompactChoice({
+			saved: config.compaction,
+			byModel: config.autoCompactByModel,
+			modelKey: input.modelKey,
+			modelWindow: input.modelWindow,
+			fixedTokens: fixedAutoCompactWindow({ env: process.env, cwd: input.cwd }),
+		})
+		const percent = config.compaction?.autoCompactPercent
+		return {
+			enabled: reading.enabled,
+			...(percent !== undefined ? { percent } : {}),
+			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+		}
+	} catch {
+		return { enabled: true }
+	}
+}
 
 /**
  * The context panel's answer for a conversation no engine holds: the last count the log
@@ -16,9 +54,18 @@ export async function storedContextReport(input: {
 	readonly detail: ContextDetail
 	readonly records: readonly SessionRecord[]
 	readonly messages: readonly Message[]
+	/** What holds for the conversation at a window of this size; absent means the engine's defaults. */
+	readonly limitsAt?: (modelWindow: number) => {
+		readonly limits: ContextLimits
+		readonly setting?: ContextAutoCompactSetting
+	}
 }): Promise<ContextReport | null> {
 	const stored = storedContext(input.records, input.messages)
 	if (!stored) return null
+	const { limits, setting } = input.limitsAt?.(stored.windowTokens) ?? {
+		limits: { enabled: true },
+		setting: undefined,
+	}
 	const gathering = await gatherContext({
 		context: {
 			tokens: stored.tokens,
@@ -26,7 +73,7 @@ export async function storedContextReport(input: {
 			measured: stored.measuredBy === 'provider',
 			...(stored.windowSource ? { windowSource: stored.windowSource } : {}),
 		},
-		autoCompact: true,
+		autoCompact: limits.enabled,
 		tools: [],
 		messages: [],
 		instructionFiles: [],
@@ -44,9 +91,13 @@ export async function storedContextReport(input: {
 			measuredBy: stored.measuredBy,
 			...(stored.windowSource ? { windowSource: stored.windowSource } : {}),
 			...(stored.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
+			...(stored.providerCompactTokens !== undefined
+				? { providerCompactTokens: stored.providerCompactTokens }
+				: {}),
 			version: 0,
 		},
-		autoCompact: true,
+		limits,
+		...(setting ? { setting } : {}),
 		gathering,
 		stored: stored.fromRecord ? 'record' : 'estimate',
 	})

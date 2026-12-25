@@ -4,6 +4,23 @@
  * the request is `namzu/session/context`, and every field the engine did not say is absent.
  */
 export const CONTEXT_REQUEST = 'namzu/session/context'
+/** Keeps the size a model's conversations are summarised at; the answer is a fresh report. */
+export const SET_AUTO_COMPACT_REQUEST = 'namzu/session/set-auto-compact'
+
+/** Tokens, or `auto` for the model's own window. */
+export type AutoCompactChoice = 'auto' | number
+
+/** The pick the engine offers for the conversation's model. */
+export interface ContextAutoCompactSetting {
+	choice: AutoCompactChoice
+	/** What `auto` summarises against. */
+	autoTokens: number
+	/** The sizes beside `auto`, largest first. */
+	sizes: number[]
+	/** The provider and model the pick is for; sent back with it. */
+	provider: string
+	model: string
+}
 
 export type ContextDetail = 'summary' | 'full'
 export type ContextKind = 'used' | 'deferred' | 'buffer' | 'free'
@@ -31,7 +48,13 @@ export interface ContextReport {
 	windowSource?: 'config' | 'provider' | 'model-table' | 'default'
 	totalTokens: number
 	percentage: number
-	autoCompact: { enabled: boolean; bufferTokens: number; thresholdTokens?: number }
+	autoCompact: {
+		enabled: boolean
+		bufferTokens: number
+		thresholdTokens?: number
+		/** Absent where no size may be picked, and from an older engine. */
+		setting?: ContextAutoCompactSetting
+	}
 	categories: ContextCategory[]
 	lists?: ContextLists
 	sizeOutOfDate?: boolean
@@ -73,6 +96,20 @@ function rows<T>(value: unknown, read: (row: Record<string, unknown>) => T | und
 	return out
 }
 
+/** The whole pick, or nothing: a part that does not read would offer a choice that is not there. */
+function readSetting(value: unknown): ContextAutoCompactSetting | undefined {
+	const raw = record(value)
+	if (!raw) return undefined
+	const choice = raw.choice === 'auto' ? raw.choice : count(raw.choice)
+	const autoTokens = count(raw.autoTokens)
+	const provider = text(raw.provider)
+	const model = text(raw.model)
+	if (!choice || !autoTokens || !provider || !model || !Array.isArray(raw.sizes)) return undefined
+	const sizes = raw.sizes.slice(0, MAX_ROWS).map(count)
+	if (!sizes.every((size): size is number => size !== undefined && size > 0)) return undefined
+	return { choice, autoTokens, sizes, provider, model }
+}
+
 /** Admit only the known fields; a row that does not read is left out. Null when there is no window. */
 export function readContextReport(value: unknown): ContextReport | null {
 	const raw = record(value)
@@ -95,6 +132,7 @@ export function readContextReport(value: unknown): ContextReport | null {
 	const auto = record(raw.autoCompact)
 	const bufferTokens = count(auto?.bufferTokens)
 	const threshold = count(auto?.thresholdTokens)
+	const setting = readSetting(auto?.setting)
 	const listsRaw = record(raw.lists)
 	const lists: ContextLists | undefined = listsRaw
 		? {
@@ -153,6 +191,7 @@ export function readContextReport(value: unknown): ContextReport | null {
 			enabled: auto?.enabled === true,
 			bufferTokens: bufferTokens ?? 0,
 			...(threshold === undefined ? {} : { thresholdTokens: threshold }),
+			...(setting ? { setting } : {}),
 		},
 		categories,
 		...(lists ? { lists } : {}),

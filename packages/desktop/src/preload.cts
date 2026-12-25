@@ -563,6 +563,8 @@ const api: DesktopApi = {
 	sendAgent: (id, child, message) => invoke('sendAgent', id, child, message),
 	readJob: (id, job) => invoke('readJob', id, job),
 	contextUsage: (id, detail) => invoke('contextUsage', id, detail),
+	setAutoCompact: (id, provider, model, value) =>
+		invoke('setAutoCompact', id, provider, model, value),
 	stopJob: (id, job) => invoke('stopJob', id, job),
 	skipWorkflowAgent: (id, runId, index) => invoke('skipWorkflowAgent', id, runId, index),
 	updateState: () => invoke('updateState'),
