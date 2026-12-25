@@ -6517,6 +6517,12 @@ export class Operator {
 						throw error
 					result = { sessionId: alias, archived: false, missing: true }
 				}
+				// Waiting messages are kept under the tab's own id: an archive under the runtime id would
+				// come back without them.
+				if (options?.projectArchive && !archivedId && result?.missing && session?.queue.length) {
+					this.pendingConversationRemovals.delete(sessionId)
+					throw new ExpectedHostAnswer('Send or remove the waiting message first.')
+				}
 				// After a replacement the original tab can have no log even after opening.
 				// A missing tab alias still leaves the runtime receipt to check.
 				if (

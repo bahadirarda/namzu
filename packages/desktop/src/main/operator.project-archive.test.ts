@@ -169,6 +169,26 @@ for (const [how, opened] of [
 	})
 }
 
+it('leaves a conversation alone whose follow-up waits under an id that has no log', async () => {
+	const { owner, project, asked, settled } = await setup(REPLACED, { overview: true })
+	await owner.openConversation(project.id, 'saved')
+	await owner.readyConversation(project.id, 'saved')
+	owner.send('saved', 'the first message')
+	await asked.promise
+	const files = owner.addAttachments('saved', notes)
+	owner.send('saved', 'the follow-up', { attachmentIds: files.map((file) => file.id) })
+	await owner.cancel('saved')
+	await settled.promise
+
+	expect(await owner.archiveProjectChats(project.id, { stopRunning: false })).toEqual({
+		archived: 0,
+		skipped: 1,
+	})
+	expect((await owner.openConversation(project.id, 'saved')).thread?.queuedItems).toMatchObject([
+		{ prompt: 'the follow-up', attachments: files },
+	])
+})
+
 it('keeps a follow-up and file when the first message never reached the log', async () => {
 	const { owner, project } = await setup({ FIXTURE_ARCHIVE: 'missing' }, { overview: true })
 	owner.saveDraft('saved', 'the follow-up')
