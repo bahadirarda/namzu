@@ -230,7 +230,10 @@ export interface IterationContext {
 
 	readonly compactionConfig?: CompactionConfig
 	/** See `QueryParams.compactionConfigForModel`. */
-	readonly compactionConfigForModel?: (model: string) => CompactionConfig | undefined
+	readonly compactionConfigForModel?: (
+		model: string,
+		member?: ServingMember,
+	) => CompactionConfig | undefined
 	/** See `QueryParams.maxOutputContinuations`. */
 	readonly maxOutputContinuations?: number
 	/** See `QueryParams.refusalFallback`. */

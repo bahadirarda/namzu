@@ -1097,6 +1097,11 @@ type CoreSessionEvent =
 			 * auto-compact size, and a ceiling on the trigger of one that set a size.
 			 */
 			providerCompactTokens?: number
+			/**
+			 * `compactionConfig.settingsKey` of the settings in force when this was said, so a
+			 * reader of the log knows whose they were. Absent when the host named none.
+			 */
+			settingsKey?: string
 	  }
 	| {
 			type: 'activity_created'

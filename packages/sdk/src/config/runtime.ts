@@ -92,6 +92,12 @@ export const CompactionConfigSchema = z.object({
 	/** Optional automatic-summary window; capped to the actual model window. */
 	autoCompactWindowTokens: z.number().int().positive().safe().optional(),
 	/**
+	 * The host's own name for whose settings these are, for a host that keeps them per provider
+	 * and model. Nothing here reads it: each usage event says it back as `settingsKey`, so the
+	 * session log remembers it for a reader that has no live turn to ask.
+	 */
+	settingsKey: z.string().min(1).optional(),
+	/**
 	 * Fraction the pass must get the context BELOW to be worth keeping.
 	 *
 	 * This is hysteresis, and without it compaction can thrash: a pass that

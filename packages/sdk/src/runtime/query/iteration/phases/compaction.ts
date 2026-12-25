@@ -89,11 +89,14 @@ export function activeContextWindow(ctx: IterationContext) {
 
 /**
  * The compaction settings of the next request: the host's for the model that serves it, where the
- * host gives them, else the turn's.
+ * host gives them, else the turn's. A fallback chain that has moved on serves from another member,
+ * so that member's model is the one asked about.
  */
 export function activeCompactionConfig(ctx: IterationContext) {
-	const model = ctx.contextModel ?? ctx.turnConfig.model
-	return (model ? ctx.compactionConfigForModel?.(model) : undefined) ?? ctx.compactionConfig
+	const serving = ctx.servingMember?.()
+	const member = serving && serving.index > 0 ? serving : undefined
+	const model = member?.model ?? ctx.contextModel ?? ctx.turnConfig.model
+	return (model ? ctx.compactionConfigForModel?.(model, member) : undefined) ?? ctx.compactionConfig
 }
 
 /**
@@ -242,6 +245,7 @@ async function emitContextUsageSnapshot(
 		tokens: contextWindowTokens,
 		source: windowSource,
 	})
+	const settingsKey = activeCompactionConfig(ctx)?.settingsKey
 	await ctx.emitEvent?.({
 		type: 'token_usage_updated',
 		turnId: ctx.recorder.turnId,
@@ -253,6 +257,7 @@ async function emitContextUsageSnapshot(
 		contextWindowTokens,
 		windowSource,
 		...(providerCompactTokens !== undefined ? { providerCompactTokens } : {}),
+		...(settingsKey !== undefined ? { settingsKey } : {}),
 	})
 }
 

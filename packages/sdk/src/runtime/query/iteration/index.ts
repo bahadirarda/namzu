@@ -122,6 +122,7 @@ import { compactionBreaker, estimateRefillTokens } from './phases/compaction-bre
 import {
 	AUTOMATIC_COMPACTION_FAILED,
 	OVERFLOW_RELIEF_LIMIT,
+	activeCompactionConfig,
 	activeContextWindow,
 	activeProviderCompactTokens,
 	clearCompactionErrorNote,
@@ -1561,12 +1562,14 @@ export class IterationOrchestrator {
 								const measured = measureContext(this.ctx)
 								const window = activeContextWindow(this.ctx)
 								const providerCompactTokens = activeProviderCompactTokens(this.ctx, window)
+								const settingsKey = activeCompactionConfig(this.ctx)?.settingsKey
 								return {
 									contextTokens: measured.tokens,
 									contextMeasuredBy: measured.source,
 									contextWindowTokens: window.tokens,
 									windowSource: window.source,
 									...(providerCompactTokens !== undefined ? { providerCompactTokens } : {}),
+									...(settingsKey !== undefined ? { settingsKey } : {}),
 								}
 							})()
 						: {}

@@ -642,6 +642,15 @@ export class TurnRecorder {
 		this.#pendingCompaction = facts
 	}
 
+	/**
+	 * The count an earlier turn's request measured, standing for the first `messageCount`
+	 * messages until this turn has a count of its own.
+	 */
+	carryPromptTokens(tokens: number, messageCount: number): void {
+		this.#lastPromptTokens = tokens
+		this.#lastPromptMessageCount = messageCount
+	}
+
 	/** Forget the last prompt measurement (after compaction replaced the context it described). */
 	clearLastPromptTokens(): void {
 		this.#lastPromptTokens = undefined

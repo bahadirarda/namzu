@@ -8,6 +8,7 @@ import {
 import { AuthorizationGate } from '../../authorization/gate.js'
 import { SkillGrantSet } from '../../authorization/skill-grant.js'
 import type { ConsolidationScreen } from '../../compaction/consolidation.js'
+import { stripModelWindowSuffix } from '../../compaction/context-window.js'
 import { repairToolMessageHistory, toolHistoryRepairChanged } from '../../compaction/dangling.js'
 import { extractFromUserMessage } from '../../compaction/extractor.js'
 import { WorkingStateManager } from '../../compaction/manager.js'
@@ -21,7 +22,7 @@ import { type TurnRecorder, recordedTurnStart } from '../../manager/session/turn
 import { frameOperatorHookContext } from '../../plugin/hook-context.js'
 import { PromptContributionRegistry } from '../../prompt/contributions.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../provider/capabilities.js'
-import type { ProviderChainMember } from '../../provider/fallback.js'
+import type { ProviderChainMember, ServingMember } from '../../provider/fallback.js'
 import { withStreamIdleTimeout } from '../../provider/idle-timeout.js'
 import type { ProviderRetryConfig } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
@@ -1081,10 +1082,11 @@ export interface QueryParams {
 
 	/**
 	 * The compaction settings for the model a step runs on, asked before each pass, for a host
-	 * whose settings differ by model: a `prepareStep` stage may move a turn to another one.
-	 * Undefined keeps `compactionConfig`. Unused without `compactionConfig`.
+	 * whose settings differ by model: a `prepareStep` stage may move a turn to another one, and a
+	 * fallback chain may serve it from another member. `member` is that member, absent while the
+	 * first one serves. Undefined keeps `compactionConfig`. Unused without `compactionConfig`.
 	 */
-	compactionConfigForModel?: (model: string) => CompactionConfig | undefined
+	compactionConfigForModel?: (model: string, member?: ServingMember) => CompactionConfig | undefined
 
 	/**
 	 * Where what the turn learned is written when it ends: its decisions,
@@ -1195,10 +1197,10 @@ function withoutOwnedResumeTurn(
 
 /** A host's per-model compaction settings, completed the way the turn's own are. */
 function parsedPerModel(
-	forModel: (model: string) => CompactionConfig | undefined,
-): (model: string) => CompactionConfig | undefined {
-	return (model) => {
-		const config = forModel(model)
+	forModel: NonNullable<QueryParams['compactionConfigForModel']>,
+): NonNullable<QueryParams['compactionConfigForModel']> {
+	return (model, member) => {
+		const config = forModel(model, member)
 		return config ? CompactionConfigSchema.parse(config) : undefined
 	}
 }
@@ -1276,6 +1278,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		pendingHistoryRepairs,
 		initialMessages,
 		historyIds,
+		carriedPrompt,
 		replacing,
 		queuedResolved,
 		resumedSnapshot,
@@ -2871,6 +2874,23 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					}
 					// A reply that was cut off goes on: what had kept it going still counts.
 					if (continues) iterationOrchestrator.restoreContinuationCounts(new Set(queuedResolved))
+					// The last turn's count stands for what it covered, as long as the same model reads it.
+					if (
+						carriedPrompt &&
+						(carriedPrompt.model === undefined ||
+							stripModelWindowSuffix(carriedPrompt.model) ===
+								stripModelWindowSuffix(turnConfig.model)) &&
+						(carriedPrompt.providerId === undefined ||
+							carriedPrompt.providerId === params.provider.id)
+					) {
+						const messages = ctx.recorder.messages
+						for (let last = messages.length - 1; last >= 0; last--) {
+							if (historyIds.get(messages[last] as Message) !== carriedPrompt.throughMessageId)
+								continue
+							ctx.recorder.carryPromptTokens(carriedPrompt.tokens, last + 1)
+							break
+						}
+					}
 				}
 				// Fresh and continuation histories seed the same operator state.
 				// A worker report or project-policy message may have role `user`,

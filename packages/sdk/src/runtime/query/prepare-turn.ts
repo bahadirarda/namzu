@@ -59,6 +59,7 @@ import { errorAttributes } from '../../utils/log/exception.js'
 import type { Logger } from '../../utils/logger.js'
 import { AUTO_APPROVE_POLICY_NAME, createSessionApprovalPolicy } from './approval-policy.js'
 import { readCallsThatNeverStarted } from './calls-that-never-started.js'
+import { type CarriedPrompt, readCarriedPrompt } from './carried-prompt.js'
 import { type TurnContext, TurnContextFactory } from './context.js'
 import { EventTranslator } from './events.js'
 import type { QueryParams } from './index.js'
@@ -124,6 +125,8 @@ export interface PreparedTurn {
 	 * and is recorded when the turn begins.
 	 */
 	readonly historyIds: ReadonlyMap<Message, MessageId>
+	/** The last turn's count of this history, where a size is asked for and the log holds one. */
+	readonly carriedPrompt: CarriedPrompt | undefined
 	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
 	readonly replacing: TurnBeginDraft['replacing']
 	/** What was taken from the topic queue, its stored attachments resolved, in queue order. */
@@ -649,6 +652,19 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			? []
 			: await readFoldedHistory(storage.log)
 		let replacing: TurnBeginDraft['replacing']
+		// A size the host asked for holds for the first request too: the history may already be past
+		// it by the last turn's count while an estimate of its text reads far under. Not for a turn
+		// that replaces or goes on from part of the history, which the count does not describe.
+		const sizeAsked = (
+			params.compactionConfigForModel?.(turnConfig.model) ?? params.compactionConfig
+		)?.autoCompactWindowTokens
+		const carriedPrompt =
+			sizeAsked !== undefined &&
+			!params.resumeFromCheckpoint &&
+			!params.continuationMode &&
+			!params.replaceFrom
+				? await readCarriedPrompt(storage.log)
+				: undefined
 		if (params.replaceFrom && !params.resumeFromCheckpoint) {
 			// Another window or terminal may have written since the host chose the message. This turn
 			// holds the writer lease, so what is read now is what gets replaced.
@@ -1024,6 +1040,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			pendingHistoryRepairs,
 			initialMessages,
 			historyIds,
+			carriedPrompt,
 			replacing,
 			queuedResolved,
 			resumedSnapshot,

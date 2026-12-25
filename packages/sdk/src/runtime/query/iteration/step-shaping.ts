@@ -22,7 +22,7 @@ import type { Skill } from '../../../types/skills/index.js'
 import { toErrorMessage } from '../../../utils/error.js'
 import { createCallbackInference } from '../callback-inference.js'
 import { recordFileEvidence } from '../file-evidence-context.js'
-import { measureContext } from './phases/compaction.js'
+import { activeCompactionConfig, measureContext } from './phases/compaction.js'
 import type { IterationContext } from './phases/index.js'
 import { stepContextMessage } from './step-context.js'
 
@@ -335,7 +335,7 @@ export async function selectContextModel(
 		model &&
 		model !== ctx.turnConfig.model &&
 		(!ctx.compactionConfig?.contextWindowTokens ||
-			ctx.compactionConfig.autoCompactWindowTokens !== undefined)
+			activeCompactionConfig(ctx)?.autoCompactWindowTokens !== undefined)
 			? await ctx.resolveModelAutoCompactLimit?.(model)
 			: undefined
 }
