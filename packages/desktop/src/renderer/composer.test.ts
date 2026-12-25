@@ -15,6 +15,19 @@ vi.mock('./ui/popover.js', async (importOriginal) => {
 	}
 })
 
+// What the box says it can run, read where the menu's rows are made from it.
+const { offered } = vi.hoisted(() => ({ offered: [] as string[][] }))
+vi.mock('./slash-actions.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./slash-actions.js')>()
+	return {
+		...actual,
+		slashRows: (...args: Parameters<typeof actual.slashRows>) => {
+			offered.push(Object.keys(args[0]))
+			return actual.slashRows(...args)
+		},
+	}
+})
+
 function render(overrides: Partial<ComponentProps<typeof Composer>> = {}): string {
 	return renderToStaticMarkup(
 		createElement(Composer, {
@@ -855,4 +868,21 @@ it('draws a note about the conversation above the composer box, not inside it', 
 	expect(note).toBeGreaterThan(-1)
 	expect(shell).toBeGreaterThan(note)
 	expect(html.slice(shell)).not.toContain('Full access is off in Settings')
+})
+
+it('takes /context itself before anything is counted, so it is never sent as a message', () => {
+	const limits = {
+		view: undefined,
+		budgets: {},
+		onBudget() {},
+		onOpen() {},
+		now: () => 0,
+	}
+	offered.length = 0
+	render({ connected: true, contextPanel: { ask: async () => null }, limits })
+	expect(offered.at(-1)).toContain('context')
+	// With no breakdown to ask for, the words are left to the conversation.
+	offered.length = 0
+	render({ connected: true, limits })
+	expect(offered.at(-1)).not.toContain('context')
 })
