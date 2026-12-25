@@ -204,7 +204,9 @@ const CODES = /\b(?:E[A-Z]{3,}|ERR_[A-Z_]+|SIG[A-Z]+|RPC|IPC|ACP|JSON)\b/
  * A quoted file or project name is the person's own word, whatever it holds or reads like: it is
  * never what makes a message a developer's text or a known failure.
  */
-const withoutNames = (message: string): string => message.replace(/“[^”]*”/g, '“name”')
+const withoutNames = (message: string): string =>
+	// The first form takes a name that quotes something itself: “Design “A” ENOENT”.
+	message.replace(/“(?:[^“”]|“[^“”]*”)*”|“[^”]*”/g, '“name”')
 
 /** True when the message reads as a sentence the product wrote for a person. */
 export function isPlainMessage(whole: string): boolean {

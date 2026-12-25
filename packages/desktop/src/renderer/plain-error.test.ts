@@ -112,7 +112,16 @@ describe('cleanErrorMessage', () => {
 })
 
 describe('a refusal that quotes a project by name', () => {
-	const names = ['Network Error', 'ENOENT', 'fetch failed', 'permission denied', 'ZodError']
+	const names = [
+		'Network Error',
+		'ENOENT',
+		'fetch failed',
+		'permission denied',
+		'ZodError',
+		// A name may quote something itself, or open a quotation it never closes.
+		'Design “A” ENOENT',
+		'Draft “B ENOENT',
+	]
 
 	it('is read as the sentence it is, whatever the folder is called', () => {
 		for (const name of names)
