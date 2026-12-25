@@ -19,7 +19,8 @@ export type GoneTabSteps = {
  * The tab closes first and its row is dropped from the host afterwards. The other way round, closing
  * waits for the drop, so a refused drop keeps the tab open under the refusal, and a drop that takes
  * the tab with it leaves the close to be refused. Nobody asked for the drop, so a row that still holds
- * a person's words or files is kept, as is one that cannot say. Nothing waits on the drop.
+ * a person's words or files is kept, as is one that cannot say. That is asked before the close: a
+ * closed tab takes away the window's right to read them. Nothing waits on the drop.
  *
  * The restore keeps the tab as taken up while it closes: its row is already off the lists, and a tab
  * in front with no row that nothing has taken up reads as a conversation that could not be loaded.
@@ -37,11 +38,12 @@ export async function closeGoneTab({
 }: GoneTabSteps): Promise<void> {
 	taken.current = tabId
 	forget()
+	const held = await holds().catch(() => true)
 	try {
 		await close()
 	} catch (failure) {
 		closeFailed(failure)
 	}
-	if (!(await holds().catch(() => true))) void drop()?.catch(() => undefined)
+	if (!held) void drop()?.catch(() => undefined)
 	if (taken.current === tabId || taken.current === null) leave()
 }
