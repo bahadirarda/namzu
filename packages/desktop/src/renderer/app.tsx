@@ -5443,9 +5443,9 @@ export function App({
 	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
 	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
-	const landOpenConversationRef = useRef<
-		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
-	>(async () => {})
+	const landOpenConversationRef = useRef<(view: ConversationView, from?: string) => Promise<void>>(
+		async () => {},
+	)
 	const landingTarget = useCallback(
 		async (item: ProjectView): Promise<string> => {
 			const chat = !item.palId && !item.isChat && (overviewOnRef.current || !overviewKnown())
@@ -5467,7 +5467,11 @@ export function App({
 		const view = overviewLanded.current
 		if (!view || view.id !== target) return false
 		overviewLanded.current = undefined
-		void landOpenConversationRef.current(view, 'projects').catch(() => undefined)
+		// The opening takes the box with it, and hands it over only once this pane shows the chat:
+		// when another pane holds it, nothing is left waiting here for a later draft.
+		const from = pendingCarry.current?.from
+		pendingCarry.current = undefined
+		void landOpenConversationRef.current(view, from).catch(() => undefined)
 		return true
 	}, [])
 	// The project whose chat is owed: it is still connecting, or waits for the person's say.
@@ -5780,6 +5784,8 @@ export function App({
 			view: ConversationView,
 			collection: ConversationCollection = 'projects',
 			restoring = false,
+			/** A box that comes to this conversation once this pane shows it. */
+			from?: string,
 		) => {
 			if (removedConversations.current.has(view.id) || removedProjects.current.has(view.projectId))
 				return Promise.resolve()
@@ -6010,6 +6016,7 @@ export function App({
 					setProviders(status)
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
 					if (remembered) showConversation()
+					if (from && generation === navigation.current) carryPendingDraft(from, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
@@ -6042,10 +6049,11 @@ export function App({
 			windowId,
 			savedSettings.refresh,
 			attached.reload,
+			carryPendingDraft,
 			retireTabsHeld,
 		],
 	)
-	landOpenConversationRef.current = openConversation
+	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
 	// The first list of projects: a pane with no conversation takes its place from it.
 	const arrivedList = useRef((_items: readonly ProjectView[]) => {})
 	arrivedList.current = (items) => {
