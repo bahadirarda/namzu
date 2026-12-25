@@ -60,7 +60,8 @@ export type RestoreDecision = 'restore' | 'home'
  *   empty project home: those say "nothing here" about a tab that is coming back.
  * - `home`: the person asked to start on the home screen, there is no tab to restore, the
  *   restore has finished, or it cannot finish (the tab's folder failed to open, or the load
- *   reported an error) and the ordinary screens carry the explanation.
+ *   reported an error) and the ordinary screens carry the explanation. So does a box in use: what
+ *   is typed must not lose the box it is typed in.
  */
 export function restoreDecision(input: {
 	/** The saved setting; unknown until the snapshot or the settings read arrives. */
@@ -69,14 +70,38 @@ export function restoreDecision(input: {
 	restoring: boolean
 	/** The load of the active tab already failed. */
 	failed: boolean
+	/** The box on screen goes on with this tab, see `boxGoesOn`. */
+	boxInUse?: boolean
 	/** The active tab's folder, when known. */
 	tabProject?: { status: 'connecting' | 'ready' | 'error'; trusted: boolean }
 }): RestoreDecision {
-	if (input.startupHome || !input.activeTabId || !input.restoring || input.failed) return 'home'
+	if (input.startupHome || !input.activeTabId || !input.restoring || input.failed || input.boxInUse)
+		return 'home'
 	const folder = input.tabProject
 	// A folder that failed to open, or that is not trusted here, will not restore: its own
 	// screen (the error, or the trust dialog) says why.
 	if (folder && (folder.status === 'error' || (folder.status === 'ready' && !folder.trusted)))
 		return 'home'
 	return 'restore'
+}
+
+/**
+ * The box on screen stays, and takes words, while the tab in front is read: for the chat of a new
+ * project, whose home shows until the chat is read, and for a conversation that is only read again
+ * after its engine came back.
+ */
+export function boxGoesOn(input: {
+	activeTabId: string
+	sessionId: string
+	/** The chat a new project is about to show. */
+	arriving: string
+	/** The conversation this pane last read to its end. */
+	read: string
+	failed: boolean
+}): boolean {
+	if (!input.activeTabId || input.failed) return false
+	return (
+		input.activeTabId === input.arriving ||
+		(input.activeTabId === input.sessionId && input.sessionId === input.read)
+	)
 }

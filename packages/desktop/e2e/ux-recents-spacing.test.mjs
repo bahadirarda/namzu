@@ -38,8 +38,12 @@ async function size(w, width) {
 		for (const win of BrowserWindow.getAllWindows()) win.setSize(wide, 820);
 	}, width);
 	await expect.poll(() => w.page.evaluate((x) => Math.abs(window.innerWidth - x), width), { timeout: T }).toBeLessThanOrEqual(2);
-	await w.page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
+	await atRest(w);
 }
+
+/** Every movement that ends has ended: a row still on its way to its place has no place to measure. */
+const atRest = (w) =>
+	w.page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
 
 async function theme(w, mode) {
 	await w.page.evaluate((value) => {
@@ -130,6 +134,9 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 			await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
 			await send(w, `chat number ${made + i + 1}`);
 			await expect(group.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(i + 1, { timeout: T });
+			// Its reply has ended before the next is made, so that no later end moves the rows while they are measured.
+			await expect(w.page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
+			await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		}
 		// Fold the first project: Recents stays as it was, both projects' conversations, each with its project's name.
 		const folded = w.page.locator("[data-project-group]").first().locator(".sidebar-project-toggle");
@@ -146,6 +153,7 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 			if (width < 768) await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
 			for (const mode of ["light", "dark"]) {
 				await theme(w, mode);
+				await atRest(w);
 				const m = await w.page.evaluate(MEASURE);
 				all[`${mode}-${width}`] = m;
 				if (SHOTS) {

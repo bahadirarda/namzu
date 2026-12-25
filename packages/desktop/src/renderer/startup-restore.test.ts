@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { DesktopBoot } from '../shared/protocol.js'
 import {
 	adoptBoot,
+	boxGoesOn,
 	launchSeed,
 	rememberSidebar,
 	restoreDecision,
@@ -33,6 +34,9 @@ describe('restoreDecision', () => {
 		expect(restoreDecision({ ...base, activeTabId: '' })).toBe('home')
 		expect(restoreDecision({ ...base, restoring: false })).toBe('home')
 	})
+	it('leaves a box that is in use on screen while its tab is read', () => {
+		expect(restoreDecision({ ...base, boxInUse: true })).toBe('home')
+	})
 	it('lets the ordinary screens explain a restore that cannot finish', () => {
 		expect(restoreDecision({ ...base, failed: true })).toBe('home')
 		expect(restoreDecision({ ...base, tabProject: { status: 'error', trusted: true } })).toBe(
@@ -41,6 +45,25 @@ describe('restoreDecision', () => {
 		expect(restoreDecision({ ...base, tabProject: { status: 'ready', trusted: false } })).toBe(
 			'home',
 		)
+	})
+})
+
+describe('boxGoesOn', () => {
+	const chat = { activeTabId: 'chat', sessionId: '', arriving: '', read: '', failed: false }
+	it('goes on from the home of a new project to its chat', () => {
+		expect(boxGoesOn({ ...chat, arriving: 'chat' })).toBe(true)
+		expect(boxGoesOn({ ...chat, sessionId: 'chat', read: 'chat' })).toBe(true)
+	})
+	it('waits for a saved tab, and for another conversation that is opened', () => {
+		expect(boxGoesOn(chat)).toBe(false)
+		expect(boxGoesOn({ ...chat, sessionId: 'chat' })).toBe(false)
+		expect(boxGoesOn({ ...chat, sessionId: 'other', read: 'other' })).toBe(false)
+	})
+	it('stops for a read that failed', () => {
+		expect(boxGoesOn({ ...chat, sessionId: 'chat', read: 'chat', failed: true })).toBe(false)
+	})
+	it('is not in use where no tab is in front', () => {
+		expect(boxGoesOn({ ...chat, activeTabId: '' })).toBe(false)
 	})
 })
 

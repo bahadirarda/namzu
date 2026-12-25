@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.TYPING_SHOTS;
@@ -97,6 +97,112 @@ test("first run: words typed while the project's chat is being made go to the ch
 		await w.app.evaluate(() => globalThis.__releaseChat());
 		await expect(w.page.getByText("Welcome to project.", { exact: false })).toBeVisible({ timeout: T });
 		await expect(box(w)).toHaveValue("typed early", { timeout: T });
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+/** Holds the answers of one request until `release` is called. */
+async function holdAnswers(w, channel) {
+	await w.app.evaluate(({ ipcMain }, name) => {
+		const answer = ipcMain._invokeHandlers.get(name);
+		const held = new Promise((release) => (globalThis.__releaseHeld = release));
+		globalThis.__heldAsked = false;
+		ipcMain._invokeHandlers.set(name, async (...args) => {
+			globalThis.__heldAsked = true;
+			const value = await answer(...args);
+			await held;
+			return value;
+		});
+	}, channel);
+	return {
+		asked: () => expect.poll(() => w.app.evaluate(() => globalThis.__heldAsked === true), { timeout: T }).toBe(true),
+		release: () => w.app.evaluate(() => globalThis.__releaseHeld()),
+	};
+}
+
+test("first run: a person who goes on typing while the project's chat is read loses no letter", { timeout: 240000 }, async () => {
+	const w = await createWorld({ noPrefs: true, rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		await expect(addButton(w).first()).toBeVisible({ timeout: T });
+		const chat = await holdAnswers(w, "namzu:openConversation");
+		await addFolder(w);
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).click();
+		await w.page.keyboard.type("one ");
+		await chat.asked();
+		// The box on screen stays the same one, with the caret in it.
+		await w.page.keyboard.type("two ");
+		await expect(box(w)).toHaveValue("one two ");
+		await chat.release();
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+		await expect(box(w)).toHaveValue("one two ", { timeout: T });
+		await expect(box(w)).toBeFocused();
+		await w.page.keyboard.type("three");
+		await expect(box(w)).toHaveValue("one two three");
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("first run: another place chosen while the project's chat is read keeps the box and its words", { timeout: 240000 }, async () => {
+	const w = await createWorld({ noPrefs: true, rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		await expect(addButton(w).first()).toBeVisible({ timeout: T });
+		const chat = await holdAnswers(w, "namzu:openConversation");
+		await addFolder(w);
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).fill("for somewhere else");
+		await chat.asked();
+		await w.page.locator(".composer-project-text").first().click();
+		await w.page.getByRole("button", { name: /Don’t work in a project/ }).click();
+		await chat.release();
+		await expect(box(w)).toHaveValue("for somewhere else", { timeout: T });
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		await box(w).fill("still here");
+		await expect(box(w)).toHaveValue("still here");
+		// The project's name opens its chat all the same.
+		await projectRow(w).click();
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+		await expect(box(w)).toBeEnabled({ timeout: T });
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("words typed while a conversation is read again after its engine came back stay in the box", { timeout: 240000 }, async () => {
+	const w = await createWorld({ rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		await openProject(w);
+		await box(w).click();
+		await w.page.keyboard.type("one ");
+		const read = await holdAnswers(w, "namzu:openConversation");
+		await w.app.evaluate(async ({ BrowserWindow, ipcMain }) => {
+			const [page] = BrowserWindow.getAllWindows();
+			const event = { sender: page.webContents, senderFrame: page.webContents.mainFrame };
+			const [project] = await ipcMain._invokeHandlers.get("namzu:projects")(event);
+			page.webContents.send("namzu:event", { kind: "connection", project });
+		});
+		await read.asked();
+		await expect(box(w)).toBeFocused();
+		await w.page.keyboard.type("two ");
+		await expect(box(w)).toHaveValue("one two ");
+		await read.release();
+		await expect(w.page.locator('[data-history-state="authoritative"]')).toBeVisible({ timeout: T });
+		await w.page.keyboard.type("three");
+		await expect(box(w)).toHaveValue("one two three");
 		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

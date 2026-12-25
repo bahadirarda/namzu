@@ -72,9 +72,9 @@ test(
 			await expect(world.page.getByText("Search fixture done.", { exact: true })).toBeVisible({
 				timeout: 60000,
 			});
-			await openWork(world);
+			// A reply's one step stands as its own line once the reply has ended.
 			const row = world.page
-				.locator(".tool-kind-search")
+				.locator(".turn-activity-lone .tool-kind-search")
 				.filter({ hasText: "1 match in 1 file" });
 			await row.getByRole("button", { expanded: false }).click();
 			await row.getByRole("button", { name: "search-target.txt:2" }).click();
