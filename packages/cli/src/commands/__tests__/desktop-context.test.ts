@@ -52,6 +52,29 @@ describe('where summarising starts', () => {
 		expect(got.autoCompact).toMatchObject({ bufferTokens: 16_000, thresholdTokens: 384_000 })
 	})
 
+	it('leaves room around a fixed prompt that fills much of a small window', async () => {
+		const got = buildContextReport({
+			sessionId: 's',
+			detail: 'summary',
+			figures: { tokens: 32_000, windowTokens: 40_000, measuredBy: 'provider' },
+			limits: { enabled: true, maxOutputTokens: 3_000 },
+			gathering: await gatherContext({
+				context: { tokens: 32_000, windowTokens: 40_000, measured: true },
+				autoCompact: true,
+				tools: [{ name: 'read', tokens: 30_000 }],
+				messages: [],
+				instructionFiles: [],
+				mcpInstructions: [],
+				skills: [],
+				agents: [],
+				displayPath: (path) => path,
+				readText: async () => '',
+			}),
+		})
+		// The engine keeps half of what the prompt leaves for the conversation, not half the window.
+		expect(got.autoCompact.thresholdTokens).toBe(35_000)
+	})
+
 	it('counts what is free from the whole conversation when the reserve is smaller', async () => {
 		const got = await report(390_000, { enabled: true, percent: 100 })
 		expect(got.categories.find((row) => row.id === 'messages')?.tokens).toBe(390_000)

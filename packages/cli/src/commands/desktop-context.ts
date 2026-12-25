@@ -84,6 +84,7 @@ function summaryThreshold(
 	modelWindow: number,
 	limits: ContextLimits,
 	providerCompactTokens: number | undefined,
+	fixedTokens: number,
 ): number {
 	const rule = Math.round(
 		resolveTriggerThreshold(
@@ -91,6 +92,7 @@ function summaryThreshold(
 			modelWindow,
 			limits.maxOutputTokens,
 			limits.sizeTokens,
+			fixedTokens,
 		) * modelWindow,
 	)
 	if (providerCompactTokens === undefined) return rule
@@ -280,16 +282,17 @@ export function buildContextReport(input: {
 	const { figures } = input
 	const modelWindow = breakdown.windowTokens
 	const windowTokens = limitedWindow(modelWindow, input.limits.sizeTokens)
-	const threshold = input.limits.enabled
-		? summaryThreshold(modelWindow, input.limits, figures.providerCompactTokens)
-		: undefined
-	// Off, the breakdown keeps its small reserve for a summary asked for by hand.
-	const bufferTokens =
-		threshold === undefined ? breakdown.bufferTokens : Math.max(0, windowTokens - threshold)
+	// What is sent whatever the conversation holds, which the trigger leaves room around.
 	const others = breakdown.categories.reduce(
 		(sum, row) => sum + (row.kind === 'used' && row.id !== 'messages' ? row.tokens : 0),
 		0,
 	)
+	const threshold = input.limits.enabled
+		? summaryThreshold(modelWindow, input.limits, figures.providerCompactTokens, others)
+		: undefined
+	// Off, the breakdown keeps its small reserve for a summary asked for by hand.
+	const bufferTokens =
+		threshold === undefined ? breakdown.bufferTokens : Math.max(0, windowTokens - threshold)
 	// The breakdown held the messages under its own reserve. Where less is in force, they get that
 	// room back, or what is left would read as free while it is full.
 	const clipped = breakdown.categories.find((row) => row.id === 'messages')?.tokens ?? 0

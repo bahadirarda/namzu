@@ -67,7 +67,7 @@ export interface AutoCompactReading {
 	readonly enabled: boolean
 	/** Whether a person may pick a size for this model. */
 	readonly offered: boolean
-	/** The size in force, or `auto`. */
+	/** The size in force, or `auto`, also where the size in force is above the model's window. */
 	readonly choice: AutoCompactChoice
 	/** The size in force; absent for `auto`. */
 	readonly sizeTokens?: number
@@ -104,15 +104,18 @@ export function autoCompactChoice(input: AutoCompactInput): AutoCompactReading {
 		modelWindow !== undefined &&
 		modelWindow >= AUTO_COMPACT_OFFER_MIN_WINDOW
 	const sizes = offered ? AUTO_COMPACT_SIZES.filter((size) => size <= modelWindow) : []
+	// A size above the window changes nothing here, so what is in force is the model's own window.
+	// It stays kept for the model: the same name can have a wider window elsewhere.
+	const beyond = sizeTokens !== undefined && modelWindow !== undefined && sizeTokens > modelWindow
 	// A size written by hand is listed too, so what is in force can be seen and kept.
-	if (offered && sizeTokens !== undefined && !sizes.includes(sizeTokens)) {
+	if (offered && sizeTokens !== undefined && !beyond && !sizes.includes(sizeTokens)) {
 		sizes.push(sizeTokens)
 		sizes.sort((a, b) => b - a)
 	}
 	return {
 		enabled,
 		offered,
-		choice: sizeTokens ?? 'auto',
+		choice: beyond ? 'auto' : (sizeTokens ?? 'auto'),
 		...(sizeTokens !== undefined ? { sizeTokens } : {}),
 		picked,
 		sizes,
