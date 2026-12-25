@@ -6252,6 +6252,8 @@ export function App({
 						close: () =>
 							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
 						drop: () => api.removeConversation?.(target),
+						holds: async () =>
+							Boolean(await api.draft(target)) || (await api.attachments(target)).length > 0,
 						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
 					}).finally(() => {
 						setSessionId('')

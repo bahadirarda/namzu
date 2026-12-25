@@ -431,6 +431,10 @@ export function faultyFs(real: KernelFs, plan?: FaultPlan): FaultyFs {
 			step(`appendFile ${path}`)
 			await real.appendFile(path, data)
 		},
+		allowExecute: async (path) => {
+			step(`allowExecute ${path}`)
+			await real.allowExecute(path)
+		},
 		openWrite: async (path) => {
 			step(`openWrite ${path}`)
 			const sink = await real.openWrite(path)

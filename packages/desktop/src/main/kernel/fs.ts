@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { appendFile, lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { renameResilient } from '@namzu/sdk'
 
@@ -17,6 +17,8 @@ export interface KernelFs {
 	/** Creates or replaces the file and flushes it to disk. */
 	writeFile(path: string, data: Uint8Array | string): Promise<void>
 	appendFile(path: string, data: string): Promise<void>
+	/** Gives a program of an engine its execute bit, where an earlier app left it without. */
+	allowExecute(path: string): Promise<void>
 	/** Creates a new file; refuses to open one that exists or a link. */
 	openWrite(path: string): Promise<FileSink>
 	rename(from: string, to: string): Promise<void>
@@ -37,6 +39,9 @@ export interface KernelFs {
  */
 const PROGRAMS = new Set(['spawn-helper'])
 
+/** Whether this file of an engine is started as a program of its own. */
+export const isEngineProgram = (path: string): boolean => PROGRAMS.has(basename(path))
+
 export const nodeFs: KernelFs = {
 	readFile: (path) => readFile(path),
 	async writeFile(path, data) {
@@ -49,9 +54,10 @@ export const nodeFs: KernelFs = {
 		}
 	},
 	appendFile: (path, data) => appendFile(path, data),
+	allowExecute: (path) => chmod(path, 0o755),
 	async openWrite(path) {
 		// 'wx': never open what is already there, and never go through a link.
-		const handle = await open(path, 'wx', PROGRAMS.has(basename(path)) ? 0o755 : 0o644)
+		const handle = await open(path, 'wx', isEngineProgram(path) ? 0o755 : 0o644)
 		return {
 			async write(chunk) {
 				let offset = 0

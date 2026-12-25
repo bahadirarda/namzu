@@ -200,10 +200,17 @@ const DEVELOPER_WORDS =
 const TECHNICAL = /[A-Za-z]:[\\/]|\\\\|(?:^|\s)\/[\w.-]+\/|https?:\/\/|status code|\bwin32\b/i
 const CODES = /\b(?:E[A-Z]{3,}|ERR_[A-Z_]+|SIG[A-Z]+|RPC|IPC|ACP|JSON)\b/
 
+/**
+ * A quoted file or project name is the person's own word, whatever it holds or reads like: it is
+ * never what makes a message a developer's text or a known failure.
+ */
+const withoutNames = (message: string): string =>
+	// The first form takes a name that quotes something itself: “Design “A” ENOENT”.
+	message.replace(/“(?:[^“”]|“[^“”]*”)*”|“[^”]*”/g, '“name”')
+
 /** True when the message reads as a sentence the product wrote for a person. */
 export function isPlainMessage(whole: string): boolean {
-	// A quoted file or project name is the person's own word, whatever characters it holds.
-	const text = whole.replace(/“[^”]*”/g, '“name”')
+	const text = withoutNames(whole)
 	if (whole.length < 8 || whole.length > 260) return false
 	if (!/^[A-Z“"‘']/.test(text)) return false
 	if (!/[.!?”’)]$/.test(text)) return false
@@ -223,14 +230,15 @@ function fallback(context: string | undefined): string {
 export function plainError(error: unknown, context?: string, operation?: string): PlainError {
 	const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
 	const cleaned = cleanErrorMessage(raw)
-	const coded = engineCodeSentence(engineErrorCode(error) ?? engineCodeFromText(cleaned))
+	const said = withoutNames(cleaned)
+	const coded = engineCodeSentence(engineErrorCode(error) ?? engineCodeFromText(said))
 	if (coded) return { text: coded, ...(cleaned && cleaned !== coded ? { details: cleaned } : {}) }
-	if (VALIDATION_DETAIL.test(cleaned))
+	if (VALIDATION_DETAIL.test(said))
 		return { text: validationSentence(cleaned), details: cleaned.slice(0, 2000) }
 	// The engine's own sentence about a sign-in names the account; it is kept, never reworded.
 	const signIn = signInFailure(cleaned)
 	if (signIn) return { text: signIn.text, ...(cleaned !== signIn.text ? { details: cleaned } : {}) }
-	const known = KNOWN.find((item) => item.match.test(cleaned))
+	const known = KNOWN.find((item) => item.match.test(said))
 	if (known) return { text: known.text, ...(cleaned ? { details: cleaned } : {}) }
 	if (isPlainMessage(cleaned)) return { text: cleaned }
 	// A read that failed without a sentence of its own is named by what it was reading.

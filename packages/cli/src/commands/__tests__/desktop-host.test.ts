@@ -9,6 +9,7 @@ import {
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -174,6 +175,147 @@ it('authorizes and reads tasks through the same state if the application home ch
 	}
 })
 
+/**
+ * Says when a task list was written, its files and its folder. A filesystem keeps its own times,
+ * some only to a few milliseconds, so the order of two writes a test makes is stated here and not
+ * left to the clock.
+ */
+function writtenAt(directory: string, iso: string): void {
+	const at = new Date(iso)
+	for (const name of readdirSync(directory)) utimesSync(join(directory, name), at, at)
+	utimesSync(directory, at, at)
+}
+
+async function twoLists() {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const team = new FileTaskStore({
+		listId: teamNameFor(sessionId),
+		rootDir: join(state.root, 'tasks'),
+	})
+	const alone = new DiskTaskStore({
+		paths: state.paths,
+		session: { sessionId },
+		tenantId: state.tenantId,
+	})
+	return {
+		team,
+		alone,
+		teamDir: team.directory,
+		aloneDir: state.paths.tasks({ sessionId }),
+		plan: (store: DiskTaskStore | FileTaskStore, subject: string) =>
+			store.create({ sessionId, turnId: generateTurnId(), subject }),
+		read: () => host['namzu/tasks/list']({ sessionId }),
+		close: async () => {
+			closeSessions(state)
+			await owner.close()
+		},
+	}
+}
+
+/** The records' own clock; the files are stated apart, with `writtenAt`. */
+function recordedAt(iso: string): void {
+	vi.useFakeTimers({ toFake: ['Date'] })
+	vi.setSystemTime(new Date(iso))
+}
+
+it('keeps an edited team task as the plan over a solo plan written before the edit', async () => {
+	const lists = await twoLists()
+	try {
+		recordedAt('2026-11-01T10:00:00Z')
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		writtenAt(lists.teamDir, '2026-11-01T10:00:00Z')
+		recordedAt('2026-11-01T11:00:00Z')
+		const alone = await lists.plan(lists.alone, 'Planned alone')
+		writtenAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+		await lists.team.update(planned.id, { subject: 'Reworded with teammates on' })
+		writtenAt(lists.teamDir, '2026-11-01T12:00:00Z')
+		expect(await lists.read()).toMatchObject({
+			tasks: [{ taskId: planned.id, subject: 'Reworded with teammates on' }],
+		})
+	} finally {
+		vi.useRealTimers()
+		await lists.close()
+	}
+})
+
+it('does not take a lock file made and removed beside the team tasks for a change', async () => {
+	const lists = await twoLists()
+	try {
+		recordedAt('2026-11-01T10:00:00Z')
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		await lists.team.claimTask(planned.id, 'alice')
+		writtenAt(lists.teamDir, '2026-11-01T10:00:00Z')
+		recordedAt('2026-11-01T11:00:00Z')
+		const alone = await lists.plan(lists.alone, 'Planned alone')
+		writtenAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		expect(await lists.team.claimTask(planned.id, 'bob')).toMatchObject({ ok: false })
+		// The refused claim left only the folder's own time later than the solo plan.
+		const later = new Date('2026-11-01T12:00:00Z')
+		utimesSync(lists.teamDir, later, later)
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+	} finally {
+		vi.useRealTimers()
+		await lists.close()
+	}
+})
+
+it('never replaces a list that holds tasks with an empty one', async () => {
+	const lists = await twoLists()
+	try {
+		const alone = await lists.plan(lists.alone, 'Planned alone')
+		writtenAt(lists.aloneDir, '2026-11-01T10:00:00Z')
+		// A team list whose first creation failed holds a counter and no task.
+		mkdirSync(lists.teamDir, { recursive: true })
+		writeFileSync(join(lists.teamDir, '.highwatermark'), '1\n')
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+		// So does one whose last task was deleted.
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		await lists.team.delete(planned.id)
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+	} finally {
+		await lists.close()
+	}
+})
+
+it.each(['team', 'alone'] as const)(
+	'settles two lists written at the same moment by their records: %s was recorded later',
+	async (later) => {
+		const lists = await twoLists()
+		try {
+			recordedAt('2026-11-01T10:00:00Z')
+			const first = await lists.plan(later === 'team' ? lists.alone : lists.team, 'Recorded first')
+			recordedAt('2026-11-01T11:00:00Z')
+			const second = await lists.plan(later === 'team' ? lists.team : lists.alone, 'Then this')
+			writtenAt(lists.teamDir, '2026-11-01T12:00:00Z')
+			writtenAt(lists.aloneDir, '2026-11-01T12:00:00Z')
+			const read = await lists.read()
+			expect(read).toMatchObject({ tasks: [{ taskId: second.id }] })
+			expect(read).not.toMatchObject({ tasks: [{ taskId: first.id }] })
+		} finally {
+			vi.useRealTimers()
+			await lists.close()
+		}
+	},
+)
+
+it('does not treat a damaged team task as a deletion', async () => {
+	const lists = await twoLists()
+	try {
+		await lists.plan(lists.team, 'First')
+		const second = await lists.plan(lists.team, 'Second')
+		writeFileSync(join(lists.teamDir, `${second.id}.json`), '{PRIVATE_BROKEN_RECORD')
+		await expect(lists.read()).rejects.toThrow(
+			'Task list unavailable; its records could not be read completely.',
+		)
+	} finally {
+		await lists.close()
+	}
+})
+
 it('reads the plan from the team list a conversation with teammates on writes it to', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
@@ -191,6 +333,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			turnId: generateTurnId(),
 			subject: 'Planned with teammates on',
 		})
+		writtenAt(team.directory, '2026-11-01T10:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: planned.id, status: 'pending' })],
 		})
@@ -201,6 +344,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			session: { sessionId },
 			tenantId: state.tenantId,
 		}).create({ sessionId, turnId: generateTurnId(), subject: 'Planned alone, later' })
+		writtenAt(state.paths.tasks({ sessionId }), '2026-11-01T11:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: own.id })],
 		})
