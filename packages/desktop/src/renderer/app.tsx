@@ -911,6 +911,8 @@ export function App({
 	// The in-app folder consent. `broad` is main's one-time proof for a drive, home or system folder.
 	const [folderAccess, setFolderAccess] = useState<{
 		projectId: string
+		/** The box the folder was picked from, and the navigation that picked it. */
+		box?: { owner: string; generation: number }
 		broad?: NonNullable<ProjectView['broadFolder']>
 		risky?: NonNullable<ProjectView['riskySettings']>
 		/** A picked folder that is not in the app yet; only a confirmed trust adds it. */
@@ -5413,8 +5415,6 @@ export function App({
 			showError(failure, 'move your message'),
 		)
 	})
-	/** The box a folder was added or located from, whose words go with the new place. */
-	const movingBox = useRef<string | undefined>(undefined)
 	const composerFocusFor = useRef(-1)
 	useEffect(() => {
 		const field = input.current
@@ -5508,7 +5508,7 @@ export function App({
 	const draftOwnerRef = useRef(draftOwner)
 	draftOwnerRef.current = draftOwner
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number) => {
+		async (item: ProjectView, generation: number, source?: string) => {
 			updateProject(item)
 			// A project whose engine is still starting (a new one), or that waits for the person's
 			// say, gets its chat when it is ready.
@@ -5528,8 +5528,7 @@ export function App({
 				make: () => landingTarget(item),
 				arrive: (target) => {
 					// Added from the box of a new conversation: what is in it comes along.
-					const from = movingBox.current === draftOwnerRef.current ? movingBox.current : undefined
-					movingBox.current = undefined
+					const from = source === draftOwnerRef.current ? source : undefined
 					rememberPlace(item.id)
 					const pane = paneOwnerOfRef.current(item.id)
 					arriveWithBox({
@@ -5564,11 +5563,13 @@ export function App({
 	// What a pick (or an add-back) answered: a folder that still needs an answer waits in the
 	// dialog and is not in the app yet; any other lands on its home.
 	const adoptPicked = useCallback(
-		async (item: ProjectView | null, generation: number) => {
+		async (item: ProjectView | null, generation: number, source?: string) => {
+			const box = source ? { owner: source, generation } : undefined
 			if (item?.pending && item.trustCheck) {
 				// Not in the app yet, and not looked at yet: the dialog opens now and checks the folder itself.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					check: item.trustCheck,
 					pending: { name: item.name, path: item.path },
 				})
@@ -5576,42 +5577,31 @@ export function App({
 				// Not in the app yet: only a confirmed answer adds it, and cancelling adds nothing.
 				setFolderAccess({
 					projectId: item.id,
+					box,
 					risky: item.riskySettings,
 					broad: item.broadFolder,
 					pending: { name: item.name, path: item.path },
 				})
 			} else if (item) {
 				const { alreadyAdded, ...project } = item
-				await landOnProject(project, generation)
+				await landOnProject(project, generation, source)
 				// Said once, so a pick that adds nothing does not look like a silent failure.
 				if (alreadyAdded) notify(`“${item.name}” is already in your projects, so it was opened.`)
 			}
 		},
 		[landOnProject],
 	)
-	const openProject = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
-		// not while the chooser is still opening.
-		folderChoosing.current = generation
-		try {
-			await adoptPicked(await api.openProject(), generation)
-		} catch (failure) {
-			if (generation === navigation.current) throw failure
-		} finally {
-			if (folderChoosing.current === generation) folderChoosing.current = undefined
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [abandonTabRestore, adoptPicked, api])
-	const locateProject = useCallback(
-		async (value: ProjectView) => {
-			if (!api.locateProject) return
+	// `source` is the box a pick was made from. It goes with that pick alone, so a cancelled one
+	// leaves nothing behind for the next.
+	const openProject = useCallback(
+		async (source?: string) => {
 			abandonTabRestore()
 			const generation = ++navigation.current
+			// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
+			// not while the chooser is still opening.
 			folderChoosing.current = generation
 			try {
-				await adoptPicked(await api.locateProject(value.id), generation)
+				await adoptPicked(await api.openProject(), generation, source)
 			} catch (failure) {
 				if (generation === navigation.current) throw failure
 			} finally {
@@ -5621,7 +5611,28 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const openNewProject = useCallback(() => setNewProjectOpen(true), [])
+	const locateProject = useCallback(
+		async (value: ProjectView, source?: string) => {
+			if (!api.locateProject) return
+			abandonTabRestore()
+			const generation = ++navigation.current
+			folderChoosing.current = generation
+			try {
+				await adoptPicked(await api.locateProject(value.id), generation, source)
+			} catch (failure) {
+				if (generation === navigation.current) throw failure
+			} finally {
+				if (folderChoosing.current === generation) folderChoosing.current = undefined
+				if (generation === navigation.current) setLoading(false)
+			}
+		},
+		[abandonTabRestore, adoptPicked, api],
+	)
+	const createBox = useRef<{ owner: string; generation: number }>(undefined)
+	const openNewProject = useCallback(() => {
+		createBox.current = undefined
+		setNewProjectOpen(true)
+	}, [])
 	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
 	// Any other move (a project, a conversation, a page) leaves the screen behind.
 	useEffect(() => {
@@ -5632,6 +5643,9 @@ export function App({
 		async (input: NewProjectInput) => {
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
+			const box = createBox.current
+			const source = box?.generation === navigation.current ? box.owner : undefined
+			createBox.current = undefined
 			abandonTabRestore()
 			const generation = ++navigation.current
 			setLoading(true)
@@ -5647,12 +5661,12 @@ export function App({
 					const token =
 						item.broadFolder?.token ?? item.riskySettings?.token ?? item.trustCheck?.token
 					newProjectWaiting.current = token ? { token, input } : undefined
-					await adoptPicked(item, generation)
+					await adoptPicked(item, generation, source)
 					return
 				}
 				setNewProjectOpen(false)
 				const { createNote, alreadyAdded, ...project } = item
-				await landOnProject(project, generation)
+				await landOnProject(project, generation, source)
 				if (createNote) notify(createNote, { tone: 'warning' })
 				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
 			} finally {
@@ -9983,8 +9997,9 @@ export function App({
 				text={`${project.name} can’t be found.`}
 				action="Locate folder"
 				onAction={() => {
-					movingBox.current = draftOwner
-					void act(() => (api.locateProject ? locateProject(project) : openProject()))
+					void act(() =>
+						api.locateProject ? locateProject(project, draftOwner) : openProject(draftOwner),
+					)
 				}}
 			/>
 		) : stage === 'error' ? (
@@ -12749,12 +12764,22 @@ export function App({
 									? { id: folderAccess.projectId, ...folderAccess.pending }
 									: projects.find((item) => item.id === folderAccess.projectId)
 								if (!target) return null
+								const pickedBox = () =>
+									folderAccess.box?.generation === navigation.current
+										? folderAccess.box.owner
+										: undefined
+								const cancelAccess = (chooseAgain = false) => {
+									const source = pickedBox()
+									setFolderAccess(undefined)
+									if (chooseAgain) void act(() => openProject(source))
+								}
 								// Trusting a pending folder adds it: the row appears at once, the engine starts behind it.
 								const trustPending = async (proof: string | undefined) => {
 									if (!proof || !api.trustFolder)
 										throw new Error('Restart the desktop app, then choose the folder again.')
 									// Sending is held from the answer until the first conversation is in front, not
 									// only while it is made: the trusted folder is usable in between.
+									const source = pickedBox()
 									const generation = ++navigation.current
 									setLoading(true)
 									try {
@@ -12764,7 +12789,7 @@ export function App({
 										const asked = newProjectWaiting.current
 										if (alreadyAdded && asked?.token === proof)
 											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
-										await landOnProject(added, generation)
+										await landOnProject(added, generation, source)
 									} finally {
 										if (generation === navigation.current) setLoading(false)
 									}
@@ -12790,10 +12815,9 @@ export function App({
 											}
 											onTrust={() => trustPending(token)}
 											onCancel={(chooseAgain) => {
-												setFolderAccess(undefined)
 												void api.cancelFolderCheck?.(token)?.catch(() => undefined)
 												// A drive or system folder offers "Choose another folder".
-												if (chooseAgain) void act(openProject)
+												cancelAccess(chooseAgain)
 											}}
 											returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
 										/>
@@ -12813,13 +12837,9 @@ export function App({
 												? target.settingsChanged
 												: undefined
 										}
-										onClose={() => setFolderAccess(undefined)}
+										onClose={() => cancelAccess()}
 										returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
-										onCancel={() => {
-											const choose = Boolean(folderAccess.broad)
-											setFolderAccess(undefined)
-											if (choose) void act(openProject)
-										}}
+										onCancel={() => cancelAccess(Boolean(folderAccess.broad))}
 										onConfirm={async () => {
 											// Confirming a known folder is consent the renderer captured: the person
 											// already added it. A broad folder needs main's token; main answers an
@@ -14614,13 +14634,10 @@ export function App({
 											)
 										: chooseHomePlace(item.id)
 								}
-								onOpenProject={() => {
-									movingBox.current = draftOwner
-									void act(openProject)
-								}}
+								onOpenProject={() => void act(() => openProject(draftOwner))}
 								onCreateProject={() => {
-									movingBox.current = draftOwner
 									openNewProject()
+									createBox.current = { owner: draftOwner, generation: navigation.current }
 								}}
 								empty={emptyStage}
 								draft={draft}
