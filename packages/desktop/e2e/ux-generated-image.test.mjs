@@ -110,8 +110,8 @@ test("a generated image shows as a card with the picture and its actions", { tim
 		await send(w, "paint me a fox");
 		// The call sends the prompt out under the person's plan, so the first one is asked about.
 		await expect(w.page.getByRole("heading", { name: "Allow Namzu to generate image?" })).toBeVisible({ timeout: T });
-		await w.page.getByRole("button", { name: "Accept", exact: true }).click();
-		await expect(w.page.getByText("Here is your fox at sunrise.")).toBeVisible({ timeout: T });
+		await w.page.getByRole("button", { name: "Allow once", exact: true }).click();
+		await expect(w.page.getByText("Here is your fox at sunrise.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		assert.equal(requests.length, 1);
 		assert.equal(requests[0].url, "/backend-api/codex/images/generations");

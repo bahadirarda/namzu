@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 test("Desktop applies a pending model after the reply and offers speed only where supported", { timeout: 120000 }, async () => {
 	const fastModel = "gpt-5.5";
@@ -22,7 +22,7 @@ test("Desktop applies a pending model after the reply and offers speed only wher
 	let failed = true;
 	try {
 		await launch(world);
-		await openProject(world);
+		await openProjectHome(world);
 		const { page } = world;
 		const picker = page.getByRole("button", { name: /^Model:/ });
 		const menu = page.getByRole("dialog", { name: "Model picker" });
@@ -42,13 +42,17 @@ test("Desktop applies a pending model after the reply and offers speed only wher
 		await expect(stop).toBeVisible();
 		await picker.click();
 		await menu.getByRole("radio", { name: new RegExp(standardModel) }).click();
+		// While the reply runs, what is added to it keeps its model, and the note says so.
+		const held = page.getByRole("status").filter({ hasText: "Your new model starts after this reply. What you add to this reply keeps the current one." });
 		const pending = page.getByRole("status").filter({ hasText: "Applies to your next message" });
-		await expect(pending).toBeVisible();
+		await expect(held).toBeVisible();
 		await expect(picker).toHaveAccessibleName(new RegExp(standardModel));
 		await expect(page.getByText("First reply finished.")).toHaveCount(0);
 		world.model.release("reply");
-		await expect(page.getByText("First reply finished.")).toBeVisible();
+		await expect(page.getByText("First reply finished.", { exact: true })).toBeVisible();
 		await expect(stop).toHaveCount(0);
+		await expect(held).toHaveCount(0);
+		await expect(pending).toBeVisible();
 		assert.equal(world.model.requests.find((request) => request.service_tier === "priority")?.model, fastModel);
 
 		await picker.click();
@@ -67,7 +71,7 @@ test("Desktop applies a pending model after the reply and offers speed only wher
 		unlinkSync(withdrawn);
 
 		await page.getByRole("button", { name: "Send message" }).click();
-		await expect(page.getByText("Second reply finished.")).toBeVisible();
+		await expect(page.getByText("Second reply finished.", { exact: true })).toBeVisible();
 		await expect(pending).toHaveCount(0);
 		assert.equal(world.model.requests.at(-1)?.model, standardModel);
 		assert.equal(world.model.requests.at(-1)?.service_tier, undefined);

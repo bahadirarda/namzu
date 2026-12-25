@@ -123,9 +123,10 @@ async function trustAndOpen(w) {
 	const dialog = w.page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(dialog).toBeVisible({ timeout: T });
 	await dialog.getByRole("button", { name: "Trust this folder" }).click();
-	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({
-		timeout: T,
-	});
+	// The message box is on screen before there is any project, so the box says nothing about the connection:
+	// the project's own conversation is drawn once the project is connected.
+	await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 }
 
 const noSecrets = async (w) => {
@@ -288,7 +289,7 @@ flow(
 		await addExistingFolder(w);
 		await trustAndOpen(w);
 		await send(w, "hello one");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(marks(), 1, "the hook ran for the first message");
 		await openSettings(w, "Plugins");
 		const run = w.page.locator("#settings-content").getByRole("switch", { name: "Run hooks" });
@@ -305,7 +306,7 @@ flow(
 		// The hook fires before the model is asked, so once the second request is in it has had its chance.
 		await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(2);
 		// One conversation is on screen at a time: the new one holds its own single reply.
-		await expect(w.page.getByText("Scripted hello back.")).toHaveCount(1, { timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toHaveCount(1, { timeout: T });
 		assert.equal(marks(), 1, "no hook ran in a new conversation after the switch was off");
 		console.log(`fake model requests: ${w.model.requests.length}`);
 	},

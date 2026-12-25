@@ -196,7 +196,7 @@ const rowOf = (w, name) => page(w).locator(".plugins-item", { has: w.page.getByR
 flow("Plugins: one list of plugins, skills and connectors, its chips and menus, Settings, and the way in", async (w) => {
 	await openProject(w);
 	await send(w, "Please greet me politely");
-	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Hi there.", { exact: true })).toBeVisible({ timeout: T });
 
 	// The way in: a Plugins row under Scheduled in the open sidebar.
 	await expect(w.page.getByRole("button", { name: "Plugins", exact: true })).toBeVisible({ timeout: T });
@@ -303,13 +303,13 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 
 	// The Add menu has every way in.
 	await page(w).getByRole("button", { name: "Add", exact: true }).click();
-	for (const name of ["Add marketplace", "Upload plugin", "Create plugin with Namzu", "Upload skill", "Create a skill", "Create skill with Namzu", "Add custom connector"])
-		await expect(w.page.getByRole("menuitem", { name })).toBeVisible({ timeout: T });
+	for (const name of ["Add marketplace", "Upload plugin", "Create plugin with Namzu", "Upload skill", "Create a skill", "Create skill with Namzu", "Add connector"])
+		await expect(w.page.getByRole("menuitem", { name, exact: true })).toBeVisible({ timeout: T });
 	await shoot(w, "5-add-menu");
 	await w.page.keyboard.press("Escape");
 
 	// Settings, Plugins: only the plugin settings and a button to this page; the list is not here.
-	await w.page.keyboard.press("Control+,");
+	await w.page.keyboard.press("ControlOrMeta+,");
 	await expect(settings(w)).toBeVisible({ timeout: T });
 	await settings(w).getByRole("button", { name: "Plugins", exact: true }).click();
 	const intro = settings(w).locator("#setting-plugins-manage");

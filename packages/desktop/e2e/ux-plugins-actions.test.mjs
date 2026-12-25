@@ -1,5 +1,5 @@
 // The Plugins page's actions against the real Electron app and the real CLI host: Upload skill,
-// Create, Copy, Edit and Remove skill, and Add custom connector.
+// Create, Copy, Edit and Remove skill, and Add connector.
 // Pictures go to $NAMZU_UX_OUT (default e2e-pictures/ux-plugins-actions/), at 1440x960 and 900x900, in both themes.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-plugins-actions.test.mjs
 import assert from "node:assert/strict";
@@ -124,7 +124,7 @@ function fixtures() {
 	return { dir, picks: [md, folder] };
 }
 
-test("Customize actions: upload, create, copy, edit and remove a skill and add a custom connector", { timeout: 480000 }, async () => {
+test("Customize actions: upload, create, copy, edit and remove a skill and add a connector", { timeout: 480000 }, async () => {
 	const { picks } = fixtures();
 	const world = await createWorld({
 		env: { NAMZU_E2E_SKILL_PICK: JSON.stringify(picks) },
@@ -256,6 +256,10 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await expect(confirm).toContainText('"trip-helper" will be removed from this computer. A copy is kept in Namzu\'s backups, so you can put it back.');
 		await shoot(w, "7-remove-confirm");
 		await confirm.getByRole("button", { name: "Remove", exact: true }).click();
+		// The notice comes once the engine says it is removed; while the dialog is up the page behind it is
+		// hidden from roles, so a missing row alone says nothing yet.
+		await expect(w.page.getByText("Removed trip-helper. A copy is kept in Namzu's backups.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(confirm).toHaveCount(0);
 		await expect(page(w).getByRole("button", { name: "Open trip-helper" })).toHaveCount(0, { timeout: T });
 		assert.ok(!existsSync(join(w.home, "skills", "trip-helper")), "the skill folder is gone");
 		const backups = find(w.home, "trip-helper").filter((path) => !path.includes(`${join(w.home, "skills")}/`));
@@ -264,27 +268,28 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		// A built-in skill has no Remove.
 		await page(w).getByRole("button", { name: "Open weekly-status-report" }).waitFor({ timeout: T });
 
-		// Add custom connector: a name, an https address and a header reference.
+		// Add connector: one dialog, here a web address with a header read from the environment.
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
-		await expect(w.page.getByRole("menuitem", { name: "Add custom connector" })).toBeVisible({ timeout: T });
-		await w.page.getByRole("menuitem", { name: "Add custom connector" }).click();
-		const connector = w.page.getByRole("dialog", { name: "Add custom connector" });
+		await expect(w.page.getByRole("menuitem", { name: "Add connector", exact: true })).toBeVisible({ timeout: T });
+		await w.page.getByRole("menuitem", { name: "Add connector", exact: true }).click();
+		const connector = w.page.getByRole("dialog", { name: "Add a connector" });
 		await expect(connector).toBeVisible({ timeout: T });
 		await shoot(w, "8-connector-empty");
 		await connector.getByLabel("Name", { exact: true }).fill("tickets-remote");
-		await connector.getByLabel("MCP server URL").fill("https://mcp.example.com/mcp");
-		await connector.getByLabel("Header", { exact: true }).check();
+		await connector.getByText("A web address", { exact: true }).click();
+		await expect(connector.getByRole("radio", { name: "A web address" })).toBeChecked();
+		await connector.getByLabel("Address", { exact: true }).fill("https://mcp.example.com/mcp");
 		await connector.getByLabel("Header name").fill("Authorization");
 		await connector.getByLabel("Header value").fill("Bearer ${EXAMPLE_TOKEN}");
 		await shoot(w, "9-connector-filled");
-		await connector.getByRole("button", { name: "Save", exact: true }).click();
+		await connector.getByRole("button", { name: "Add connector", exact: true }).click();
 		// Connectors come after plugins and skills on the page; the search brings the new one up.
 		await page(w).getByRole("searchbox", { name: "Search plugins" }).fill("tickets-remote");
 		const row = page(w).locator(".plugins-item", { hasText: "tickets-remote" });
 		await expect(row).toBeVisible({ timeout: T });
 		// It is the person's own entry, so nothing waits for an approval: the row says where it is set.
 		await expect(row).toContainText("Your own settings");
-		await expect(w.page.getByText("Added tickets-remote. It loads in new conversations.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Added tickets-remote. Conversations use it from their next message.")).toBeVisible({ timeout: T });
 		const saved = find(w.home, "config.yaml").concat(find(w.osHome, "config.yaml"), find(w.home, "namzu.config.json"));
 		const holds = saved.some((path) => /EXAMPLE_TOKEN/.test(readFileSync(path, "utf8")));
 		assert.ok(holds, `the header reference is saved (looked in ${saved.join(", ")})`);

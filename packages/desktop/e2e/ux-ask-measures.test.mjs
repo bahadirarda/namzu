@@ -3,8 +3,8 @@
 // has a row of its own 10 under the band (43 high, 8 corners, mono 13/20, text 16 in); the preview is a framed
 // block 16 under it (1px edge, 8 corners, rows 20 high, 6 of air above the first row and under the last, line
 // numbers ending 28 in, the code starting 50 in, a 6px bar on each changed row, tints at 22 percent of the diff
-// colours); the footer is 24 under it with buttons 28 high and 16 apart, 16 from the card's right and bottom
-// edges, Reject a quiet fill in the text colour, the lasting yes a split control, Accept the lime button, and
+// colours); a note says what the lasting yes also covers, 12 under the block, and the footer is 24 under that note with buttons 28 high and 16 apart, 16 from the card's right and bottom
+// edges, Deny a quiet fill in the text colour, the lasting yes a split control, Allow once the lime button, and
 // the bound keys drawn as small chips. A command of one line has the path-style row and no block. Every
 // vertical position is relative to a neighbour. Scripted model, no paid call.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-ask-measures.test.mjs
@@ -92,7 +92,7 @@ const measure = (w) =>
 			removeBar: remove ? { w: css(remove, "width", "::before"), image: css(remove, "background-image", "::before") } : null,
 			addFill: add ? css(add, "background-color") : null, removeFill: remove ? css(remove, "background-color") : null,
 			expectAdd: probe("color-mix(in srgb, var(--diff-addition) 22%, var(--background))"), expectRemove: probe("color-mix(in srgb, var(--diff-deletion) 22%, var(--background))"),
-			footer: rect(footer), beforeFooter: rect(footer?.previousElementSibling),
+			footer: rect(footer), beforeFooter: rect(footer?.previousElementSibling), note: rect(q(".approval-lasting")),
 			reject: { ...rect(reject), radius: css(reject, "border-top-left-radius"), font: css(reject, "font-size"), weight: css(reject, "font-weight"), bg: css(reject, "background-color"), color: css(reject, "color"), key: rect(key(reject)), keyRing: css(key(reject), "border-top-width"), keyRadius: css(key(reject), "border-top-left-radius"), keyFont: css(key(reject), "font-size"), textRight: textRight(reject) },
 			accept: { ...rect(accept), radius: css(accept, "border-top-left-radius"), font: css(accept, "font-size"), weight: css(accept, "font-weight"), bg: css(accept, "background-color"), key: rect(key(accept)), textRight: textRight(accept) },
 			split: rect(split), label: rect(label), more: rect(more), divider: rect(divider), moreRadius: css(more, "border-top-right-radius"),
@@ -102,7 +102,7 @@ const measure = (w) =>
 		};
 	});
 
-test("the approval card is on the measured numbers: padding, band, path row, framed block, footer, buttons, chips", { timeout: 280000 }, async () => {
+test("the approval card is on the measured numbers: padding, question, path line, framed block, footer, buttons, chips", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden", rules: RULES, files: FILES, models: ["gpt-e2e-1"] });
 	let failed = true;
 	try {
@@ -112,30 +112,32 @@ test("the approval card is on the measured numbers: padding, band, path row, fra
 		await send(w, "Please edit the limit");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await expect(card.getByRole("button", { name: "Accept", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
+		await expect(card.getByRole("button", { name: "Allow once", exact: true })).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
 		await settled(w);
 		const m = await measure(w);
 		const ring = 1;
 		assert.equal(m.cardPad, "16px", "the card has 16 of padding");
-		// The band: across the top of the card, 48 high, 16 at the sides.
-		assert.equal(m.head.h, 48, "the band is 48 high");
-		assert.equal(m.head.y, m.card.y + ring, "it is the top of the card");
-		assert.equal(m.head.w, m.card.w - 2 * ring, "it runs across the card");
-		assert.equal(m.headFill, m.headFillExpected, "its fill is 6 percent of the text colour");
+		// The card is one surface: the question is a plain line, 16 in from the card's edges, with no fill.
+		const clear = "rgba(0, 0, 0, 0)";
+		assert.equal(m.head.h, 24, "the question's line is as high as the small button at its end");
+		assert.equal(m.head.y, m.card.y + ring + 16, "16 under the card's edge");
+		assert.equal(m.head.x - m.card.x, ring + 16, "16 in from the card's left edge");
+		assert.equal(m.head.w, m.card.w - 2 * ring - 32, "and 16 from the right one");
+		assert.equal(m.headFill, clear, "it has no ground of its own");
 		assert.equal(m.icon.w, 16, "the icon is 16");
-		assert.equal(m.icon.x - m.head.x, 16, "16 in from the band's left edge");
+		assert.equal(m.icon.x, m.head.x, "the icon starts the line");
 		assert.equal(m.title.x - m.icon.right, 8, "the question is 8 after the icon");
 		assert.equal(`${m.title.font}/${m.title.lh}/${m.title.weight}`, "14px/20px/500", "the question is 14/20 at weight 500");
-		// The path row: 10 under the band, 43 high, 8 corners, text 16 in, mono 13/20, the faint fill.
-		assert.equal(m.path.y - m.head.bottom, 10, "the path row is 10 under the band");
-		assert.equal(m.path.h, 43, "43 high");
-		assert.equal(m.pathRadius, "8px", "8 corners");
-		assert.equal(m.pathFill, m.headFillExpected, "the same faint fill");
-		assert.equal(m.pathText.x - m.path.x, 16, "its text is 16 in");
+		// The path: a plain mono line 10 under the question.
+		assert.equal(m.path.y - m.head.bottom, 10, "the path line is 10 under the question");
+		assert.equal(m.path.h, 20, "one line high");
+		assert.equal(m.pathFill, clear, "no fill behind it");
+		assert.equal(m.pathRadius, "0px", "and no frame");
+		assert.equal(m.pathText.x - m.path.x, 0, "its text starts the line");
 		assert.equal(`${m.pathFont}/${m.pathLh}`, "13px/20px", "13/20");
 		assert.match(m.pathMono, /mono|Mono|Menlo|Consolas|monospace/, "in the mono face");
-		assert.equal(m.path.x - m.card.x, ring + 16, "the row is 16 in from the card's left edge");
-		// The framed block: 16 under the path row, a 1px edge, 8 corners, 6 of air, rows 20 high.
+		assert.equal(m.path.x - m.card.x, ring + 16, "16 in from the card's left edge");
+		// The block: the only part with a ground of its own.
 		assert.equal(m.block.y - m.path.bottom, 16, "the block is 16 under the path row");
 		assert.equal(m.blockRing, "1px", "a 1px edge");
 		assert.equal(m.blockRadius, "8px", "8 corners");
@@ -151,22 +153,28 @@ test("the approval card is on the measured numbers: padding, band, path row, fra
 		assert.match(m.removeBar.image, /repeating-linear-gradient/, "a removed row's bar is hatched");
 		assert.equal(m.addFill, m.expectAdd, "an added row is tinted at 22 percent of the addition colour");
 		assert.equal(m.removeFill, m.expectRemove, "a removed row at 22 percent of the deletion colour");
-		// The footer: 24 under the block; buttons 28 high, 8 corners, 13 px weight 500, 16 apart, 16 from the edges.
-		assert.equal(m.footer.y - m.block.bottom, 24, "the footer is 24 under the block");
-		for (const [name, b] of [["Reject", m.reject], ["Accept", m.accept], ["the lasting yes", m.split]]) assert.equal(b.h, 28, `${name} is 28 high`);
+		// 12 under the block, one note says what the lasting yes also covers: it is wider than the edit on screen.
+		await expect(card.locator(".approval-lasting")).toHaveText("“Allow all file edits” also lets Namzu delete, move and copy files in this project by command, without asking.");
+		// The footer: 24 under that note; buttons 28 high, 8 corners, 13 px weight 500, 16 apart, 16 from the edges.
+		assert.deepEqual(
+			{ blockToNote: m.note.y - m.block.bottom, note: m.note.h, noteToFooter: m.footer.y - m.note.bottom },
+			{ blockToNote: 12, note: 32, noteToFooter: 24 },
+			"the note is 12 under the block and the footer 24 under the note",
+		);
+		for (const [name, b] of [["Deny", m.reject], ["Allow once", m.accept], ["the lasting yes", m.split]]) assert.equal(b.h, 28, `${name} is 28 high`);
 		assert.equal(m.reject.radius, "8px");
 		assert.equal(m.accept.radius, "8px");
 		assert.equal(`${m.reject.font}/${m.reject.weight}`, "13px/500");
 		assert.equal(`${m.accept.font}/${m.accept.weight}`, "13px/500");
-		assert.equal(m.split.x - m.reject.right, 16, "Reject and the lasting yes are 16 apart");
-		assert.equal(m.accept.x - m.split.right, 16, "the lasting yes and Accept are 16 apart");
-		assert.equal(m.card.right - ring - m.accept.right, 16, "Accept ends 16 from the card's right edge");
+		assert.equal(m.split.x - m.reject.right, 16, "Deny and the lasting yes are 16 apart");
+		assert.equal(m.accept.x - m.split.right, 16, "the lasting yes and Allow once are 16 apart");
+		assert.equal(m.card.right - ring - m.accept.right, 16, "Allow once ends 16 from the card's right edge");
 		assert.equal(m.card.bottom - ring - m.accept.bottom, 16, "and 16 from its bottom edge");
-		// Reject is quiet and in the text colour; the lasting yes is split; Accept is lime.
-		assert.equal(m.reject.bg, m.quiet, "Reject is a quiet fill (16 percent of the text colour)");
+		// Deny is quiet and in the text colour; the lasting yes is split; Allow once is lime.
+		assert.equal(m.reject.bg, m.quiet, "Deny is a quiet fill (16 percent of the text colour)");
 		assert.equal(m.reject.color, m.text, "in the normal text colour");
 		assert.notEqual(m.reject.color, m.error, "not the error colour");
-		assert.equal(m.accept.bg, m.lime, "Accept is the lime button");
+		assert.equal(m.accept.bg, m.lime, "Allow once is the lime button");
 		assert.equal(m.more.w, 28, "the chevron part is 28 wide");
 		assert.equal(m.more.h, 28, "and 28 high");
 		assert.equal(m.divider.w, 1, "the divider is 1 wide");
@@ -182,12 +190,12 @@ test("the approval card is on the measured numbers: padding, band, path row, fra
 		assert.equal(m.reject.keyRadius, "4px");
 		assert.equal(m.reject.keyFont, "12px");
 		// The chip is no part of the button's name.
-		await expect(card.getByRole("button", { name: "Reject", exact: true })).toBeVisible();
+		await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
 		// The chevron opens what the lasting yes covers.
 		await card.getByRole("button", { name: "More ways to allow" }).click();
-		await expect(w.page.getByRole("menuitem", { name: "Allow for this conversation" })).toBeVisible();
+		await expect(w.page.getByRole("menuitem", { name: "Allow all file edits", exact: true })).toBeVisible();
 		await w.page.keyboard.press("Escape");
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		await expect(card).toHaveCount(0, { timeout: T });
 		failed = false;
 	} finally {
@@ -195,7 +203,7 @@ test("the approval card is on the measured numbers: padding, band, path row, fra
 	}
 });
 
-test("a command of one line has the path-style row and the same band and footer, with no block", { timeout: 280000 }, async () => {
+test("a command of one line has the path-style row and the same question line and footer, with no block", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden", rules: RULES, files: FILES, models: ["gpt-e2e-1"] });
 	let failed = true;
 	try {
@@ -209,13 +217,15 @@ test("a command of one line has the path-style row and the same band and footer,
 		const m = await measure(w);
 		assert.equal(m.pathKind, "command");
 		assert.equal(m.block, null, "no block is drawn for a command that fits its row");
-		assert.equal(m.head.h, 48);
+		assert.equal(m.head.h, 24);
+		assert.equal(m.headFill, "rgba(0, 0, 0, 0)");
 		assert.equal(m.path.y - m.head.bottom, 10);
-		assert.equal(m.path.h, 43);
+		assert.equal(m.path.h, 20);
+		assert.equal(m.pathFill, "rgba(0, 0, 0, 0)");
 		assert.equal(m.footer.y - m.beforeFooter.bottom, 24, "the footer is 24 under whatever is above it (the row, then the Details line)");
 		await expect(card.locator(".approval-path-text")).toHaveText("pnpm test --silent");
 		for (const b of [m.reject, m.accept]) assert.equal(b.h, 28);
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -244,7 +254,7 @@ test("a long path is cut in the middle so both ends stay, and its whole text is 
 		await expect(card.locator(".approval-path-text .sr-only")).toHaveText(deep);
 		const fits = await card.locator(".approval-path-text").evaluate((el) => el.scrollWidth <= el.clientWidth);
 		assert.equal(fits, true, "the cut text fits its row");
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -259,6 +269,11 @@ test("a command too long for its row is on the card once, whole, and the row com
 		await openProject(w);
 		const win = (width) => w.app.evaluate(({ BrowserWindow }, x) => { for (const b of BrowserWindow.getAllWindows()) b.setSize(x, 820); }, width);
 		await win(900);
+		// The details shut, so the width of the window is the width the card has.
+		const details = w.page.getByTestId("session-panel-toggle");
+		await expect(details).toHaveAttribute("aria-pressed", "true", { timeout: T });
+		await details.click();
+		await expect(details).toHaveAttribute("aria-pressed", "false");
 		await send(w, "Please run the long one");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
@@ -274,7 +289,7 @@ test("a command too long for its row is on the card once, whole, and the row com
 		await win(1280);
 		await settled(w);
 		await expect.poll(seen, { timeout: T }).toEqual(["approval-path"]);
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

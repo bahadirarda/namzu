@@ -25,7 +25,7 @@ for (const key of ["Escape", "Enter"]) {
 			world.model.release("command");
 
 			const card = page.getByRole("region", { name: "Permission to act" });
-			const accept = card.getByRole("button", { name: "Accept", exact: true });
+			const accept = card.getByRole("button", { name: "Allow once", exact: true });
 			await expect(accept).toBeFocused({ timeout: 60000 });
 			await expect(accept).toBeEnabled();
 			await page.keyboard.press(key);

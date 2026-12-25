@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -68,7 +68,7 @@ test(
 		let failed = true;
 		try {
 			await launch(world);
-			await openProject(world);
+			await openProjectHome(world);
 			const project = basename(world.project);
 			const sentences = ["A conversation needs your answer", "Finished", "Stopped with an error"];
 			const settled = async (count) => {
@@ -102,7 +102,7 @@ test(
 			await shot(world, "click-through");
 
 			// 3. Nothing is shown while the window is focused: the finished turn leaves no record.
-			await card(world).getByRole("button", { name: "Accept", exact: true }).click();
+			await card(world).getByRole("button", { name: "Allow once", exact: true }).click();
 			await expect(world.page.getByText("Wrote the secret file.").first()).toBeVisible({ timeout: T });
 
 			// The turn has ended (no Stop button) before the window loses focus again.

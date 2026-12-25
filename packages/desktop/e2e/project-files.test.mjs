@@ -179,7 +179,8 @@ test("a project without a folder keeps its own files: upload, drop, search, rena
 
 		// Nothing yet: the drop zone says what files here are for, instructions are empty, storage reads zero.
 		await expect(files.locator("[data-files-empty]")).toContainText("used in every thread", { timeout: T });
-		await expect(files.locator("[data-files-empty]").getByRole("button", { name: "Upload files" })).toBeVisible();
+		// The empty card offers no button of its own: uploading is on the "+".
+		await expect(files.locator("[data-files-empty]").getByRole("button")).toHaveCount(0);
 		await expect(files.locator("[data-instructions-empty]")).toHaveText("Tell Namzu how to work in this project");
 		await expect(files.locator("[data-storage-text]")).toHaveText(/^0 B used · .+ free$/, { timeout: T });
 		assert.equal(await files.getByText("AGENTS.md").count(), 0, "no file name on the card");

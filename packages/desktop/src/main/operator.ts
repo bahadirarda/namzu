@@ -527,7 +527,14 @@ import {
 } from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
-import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
+import {
+	parseUntrust,
+	projectBackgroundReason,
+	projectBusyReason,
+	projectChangingReason,
+	projectConnectingReason,
+	withoutProject,
+} from './project-removal.js'
 import {
 	EngineNotAnsweringError,
 	EngineSlowError,
@@ -1401,6 +1408,18 @@ function contextSize(value: unknown): NonNullable<ScreenVoiceAnswer['context']> 
 	}
 }
 
+/**
+ * A read of a row from the last run whose journal is gone: its tab is about to close, so the refusal
+ * is an answer to give and not a fault to log.
+ */
+function goneRowRead(session: Conversation | undefined, error: unknown): unknown {
+	return session?.restorePending &&
+		error instanceof Error &&
+		error.message.includes('does not belong to this project')
+		? new ExpectedHostAnswer(error.message)
+		: error
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -1544,6 +1563,8 @@ export class Operator {
 	 */
 	private readonly scheduledSessions = new Set<string>()
 	private readonly projects = new Map<string, Project>()
+	/** Projects the person removed in this run: a window may still ask about one as it goes. */
+	private readonly removedProjects = new Set<string>()
 	private readonly removingProjects = new Set<string>()
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
 	/** Folders a rename just moved: their next connection trusts them, as the creation did. */
@@ -6344,6 +6365,10 @@ export class Operator {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
 		if (options?.stop === true) await this.stopAndSettle(sessionId)
+		// A row still being read back from the last run has no work to stop: that read ends, well or
+		// not, and then the row is judged. One whose journal is gone would otherwise be kept.
+		const restoring = this.conversations.get(sessionId)
+		if (restoring?.restorePending) await restoring.reattaching?.catch(() => undefined)
 		if (this.archivingConversations.has(sessionId))
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 		if (this.removedConversations.has(sessionId))
@@ -6892,7 +6917,11 @@ export class Operator {
 		if (this.removingProjects.has(projectId))
 			throw new ExpectedHostAnswer('This project is already being removed.')
 		const project = this.projects.get(projectId)
-		if (!project && this.missingProjects.has(projectId)) return this.forgetMissingProject(projectId)
+		if (!project && this.missingProjects.has(projectId)) {
+			const forgotten = await this.forgetMissingProject(projectId)
+			this.removedProjects.add(projectId)
+			return forgotten
+		}
 		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		const { view } = project
 		if (view.palId) throw new Error('A Pal’s workspace is removed by deleting the Pal.')
@@ -6900,9 +6929,7 @@ export class Operator {
 			throw new Error('Conversations without a project share a folder that cannot be removed.')
 		// A connection still starting would report itself back into the list after it was removed.
 		if (view.status === 'connecting')
-			throw new ExpectedHostAnswer(
-				`${view.name} is still connecting. Wait a moment, then remove the project.`,
-			)
+			throw new ExpectedHostAnswer(projectConnectingReason(view.name))
 		const ofProject = () =>
 			[...this.conversations.values()].filter((item) => item.view.projectId === projectId)
 		const assertIdle = () => {
@@ -6915,16 +6942,12 @@ export class Operator {
 					this.archivingConversations.has(item.view.id) ||
 					this.pendingConversationRemovals.has(item.view.id)
 				)
-					throw new ExpectedHostAnswer(
-						`${view.name} is still changing. Wait a moment, then remove the project.`,
-					)
+					throw new ExpectedHostAnswer(projectChangingReason(view.name))
 			const background = this.backgroundWork.snapshot()
 			for (const item of ofProject()) {
 				const status = background[item.view.id]
 				if (status?.state === 'known' && status.runningCount > 0)
-					throw new ExpectedHostAnswer(
-						`Background work is still running in ${view.name}. Stop it, then remove the project.`,
-					)
+					throw new ExpectedHostAnswer(projectBackgroundReason(view.name))
 			}
 		}
 		assertIdle()
@@ -6951,9 +6974,7 @@ export class Operator {
 						Array.isArray(jobs) &&
 						jobs.some((job) => job?.status === 'running' || job?.recoveryRequired)
 					)
-						throw new ExpectedHostAnswer(
-							`Background work is still running in ${view.name}. Stop it, then remove the project.`,
-						)
+						throw new ExpectedHostAnswer(projectBackgroundReason(view.name))
 				}
 				assertIdle()
 			}
@@ -6982,6 +7003,7 @@ export class Operator {
 			assertIdle()
 			// Leave the map first so the connection's own close is not reported as a failure.
 			this.projects.delete(projectId)
+			this.removedProjects.add(projectId)
 			this.noteThreadWork(projectId, 0)
 			this.forgetFolderRecord(view.path)
 			this.undoRetries.drop(projectId)
@@ -13496,10 +13518,14 @@ export class Operator {
 			!client.supportsPromptCommands()
 		)
 			return { commands: [], compact: false }
-		const result = (await client.request('namzu/commands/list', {
-			// A conversation nothing was sent in yet is not saved: its folder says what it has.
-			...(session?.hasPrompted ? { sessionId: session.runtimeSessionId } : {}),
-		})) as { commands?: unknown }
+		const result = (await client
+			.request('namzu/commands/list', {
+				// A conversation nothing was sent in yet is not saved: its folder says what it has.
+				...(session?.hasPrompted ? { sessionId: session.runtimeSessionId } : {}),
+			})
+			.catch((error) => {
+				throw goneRowRead(session, error)
+			})) as { commands?: unknown }
 		return {
 			commands: readCommands(result?.commands),
 			compact: client.conversationCompaction,
@@ -13839,8 +13865,12 @@ export class Operator {
 			projectOwner.projectId !== NO_PROJECT_DRAFT &&
 			!this.projects.has(projectOwner.projectId) &&
 			!this.unconnectedProject(projectOwner.projectId)
-		)
+		) {
+			// A read the window sent as the project went is refused without being logged as a fault.
+			if (this.removedProjects.has(projectOwner.projectId))
+				throw new ExpectedHostAnswer('Unknown project.')
 			throw new Error('Unknown project.')
+		}
 		let owner = this.projectDrafts.get(ownerId)
 		if (!owner) {
 			owner = { draft: '' }
@@ -16704,6 +16734,14 @@ export class Operator {
 	}
 	/** Explicit read-only Activity refresh; active runs retain their ordered event stream. */
 	async refreshTasks(sessionId: string): Promise<void> {
+		// A pane can still show a conversation the person is removing, one of many archived at once
+		// among them. There is no list left to read, and nothing to tell them about it.
+		if (
+			this.removedConversations.has(sessionId) ||
+			this.archivingConversations.has(sessionId) ||
+			this.pendingConversationRemovals.has(sessionId)
+		)
+			return
 		const session = this.session(sessionId)
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId)) return
 		await this.readTasksSnapshot(session, true)
@@ -16743,7 +16781,10 @@ export class Operator {
 			throw new Error('Invalid context request.')
 		// After a restart a conversation is shown before the engine holds it again; its old engine id is not
 		// known to this connection, so it is attached first, as every other read of a conversation does.
-		if (session.needsLoad) await this.reattach(session)
+		if (session.needsLoad)
+			await this.reattach(session).catch((error) => {
+				throw goneRowRead(session, error)
+			})
 		const client = session.client
 		const runtimeSessionId = session.runtimeSessionId
 		const result = await client.request(
@@ -16808,7 +16849,11 @@ export class Operator {
 	 * engine: what wakes one is something the person does.
 	 */
 	async listAgents(sessionId: string) {
-		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
+		// The window polls this: a poll that outlives the quit, or a conversation on an engine that
+		// has no agents, is an answer to give and not a fault to log each time.
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		if (!this.agentSupport(sessionId))
+			throw new ExpectedHostAnswer('Delegated work is unavailable.')
 		const session = this.session(sessionId)
 		if (session.client.isSleeping?.())
 			return this.agentReadings.get(session) ?? { live: [], asleep: true as const }
@@ -16859,6 +16904,8 @@ export class Operator {
 		return this.options.threadMarks ?? this.ownThreadMarks
 	}
 	threadMarks(projectId: unknown): ThreadMarks {
+		// The window reads this with its poll, so it can still ask while the app is quitting.
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (typeof projectId !== 'string' || !this.projects.has(projectId))
 			throw new Error('Unknown project.')
 		return this.marks().view(projectId)

@@ -46,7 +46,7 @@ test("reply links reuse person tabs and resolved HTML opens from Files or its li
 		await page.getByRole("link", { name: "Same page" }).click();
 		await expect(address).toHaveValue(first);
 		await expect(tabs).toHaveCount(2);
-		await page.getByRole("link", { name: "Other page" }).click({ modifiers: ["Control"] });
+		await page.getByRole("link", { name: "Other page" }).click({ modifiers: ["ControlOrMeta"] });
 		await expect.poll(() => world.app.evaluate(() => globalThis.__opened)).toEqual([other]);
 
 		const local = page.getByRole("button", { name: "Local HTML" });

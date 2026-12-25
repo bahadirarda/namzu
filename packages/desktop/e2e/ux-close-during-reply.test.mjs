@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { answerDialogs, createWorld, dialogsSeen, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import { answerDialogs, closeNamzu, createWorld, dialogsSeen, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -47,20 +47,20 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello first");
-		await expect(w.page.getByText("Hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello back.", { exact: true })).toBeVisible({ timeout: T });
 		await send(w, "slow please");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		await answerDialogs(w, 0);
-		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+		await closeNamzu(w);
 		await expect
 			.poll(async () => (await dialogsSeen(w)).map((box) => box.title), { timeout: T })
 			.toContain("A reply is still running");
 		assert.equal(await w.page.getByRole("button", { name: "Stop reply" }).count(), 1, "still open");
 		await shot(w, "close-asks-1280");
 		await answerDialogs(w, 1);
-		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+		await closeNamzu(w);
 		// The last window closing ends the app; wait for that exit itself before starting it again.
 		const child = w.app.process();
 		if (child.exitCode === null && child.signalCode === null) await new Promise((done) => child.once("exit", done));

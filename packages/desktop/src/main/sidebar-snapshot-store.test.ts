@@ -78,6 +78,7 @@ it('keeps only well-formed rows and bounded lists', () => {
 			{ id: 'c1', projectId: 'p', title: '', updatedAt: 'x', secret: 'message text' },
 			{ id: 'c1', projectId: 'p', title: 'dup', updatedAt: 'x' },
 			{ id: 'c2', title: 'no project', updatedAt: 'x' },
+			{ id: 'c3', projectId: 'p', title: 'p', updatedAt: 'x', overview: true },
 		],
 		expandedProjects: ['p', 'p', 7],
 		archivedCount: -1,
@@ -85,7 +86,11 @@ it('keeps only well-formed rows and bounded lists', () => {
 	expect(read).toEqual({
 		v: 1,
 		pals: [{ id: 'a', name: 'A', paused: false }],
-		conversations: [{ id: 'c1', projectId: 'p', title: '', updatedAt: 'x' }],
+		conversations: [
+			{ id: 'c1', projectId: 'p', title: '', updatedAt: 'x' },
+			// A project's own chat stays marked as one, so no start lists it as a row.
+			{ id: 'c3', projectId: 'p', title: 'p', updatedAt: 'x', overview: true },
+		],
 		expandedProjects: ['p'],
 	})
 })

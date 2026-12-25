@@ -31,7 +31,7 @@ for (const running of [false, true]) {
 			await page.getByRole("radio", { name: "OpenAI gpt-e2e-0" }).click();
 			await send(w, "Please stay in Desktop");
 			if (running) await expect(page.getByRole("button", { name: "Stop reply" })).toBeVisible();
-			else await expect(page.getByText(reply)).toBeVisible();
+			else await expect(page.getByText(reply, { exact: true })).toBeVisible();
 			const conversation = page.locator(".conversation-tab:not([data-terminal-tab-id])");
 			await expect(conversation).toHaveCount(1);
 			const id = await conversation.getAttribute("data-tab-id");
@@ -57,7 +57,7 @@ for (const running of [false, true]) {
 			} else {
 				await expect(composer).toHaveValue("Keep this draft here");
 			}
-			await expect(page.getByText(reply)).toBeVisible();
+			await expect(page.getByText(reply, { exact: true })).toBeVisible();
 			assert.deepEqual(w.faults, []);
 			failed = false;
 		} finally {
@@ -75,11 +75,12 @@ test("an untrusted project shows why CLI is unavailable", async () => {
 		await launch(w);
 		await openProject(w);
 		await send(w, "before trust changed");
-		await expect(w.page.getByText("Saved reply.")).toBeVisible();
+		await expect(w.page.getByText("Saved reply.", { exact: true })).toBeVisible();
+		// The project's chat keeps the folder's name as its title, so it is found by what it is.
 		await expect.poll(() => {
 			try {
-				return readFileSync(join(w.userData, "desktop-conversations.json"), "utf8")
-					.includes("before trust changed");
+				return JSON.parse(readFileSync(join(w.userData, "desktop-conversations.json"), "utf8"))
+					.conversations.some((item) => item.view.overview === true && item.hasPrompted === true);
 			} catch {
 				return false;
 			}

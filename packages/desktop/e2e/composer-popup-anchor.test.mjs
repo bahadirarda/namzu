@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send, showProvider } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, send, showProvider } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 60000;
@@ -26,7 +26,8 @@ function flow(name, body, options = {}) {
 		let failed = true;
 		try {
 			await launch(w);
-			await openProject(w);
+			// The first screen of a conversation, with the composer in the middle of it.
+			await openProjectHome(w);
 			await body(w);
 			assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 			failed = false;
@@ -134,7 +135,7 @@ for (const key of ["Enter", "Space"]) {
 		assertBesideTrigger(await stopRecording(w.page), `home ${key}`);
 		await closeAll(w);
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello there.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello there.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		await w.page.evaluate(startRecording);
 		await focusTrigger(w);

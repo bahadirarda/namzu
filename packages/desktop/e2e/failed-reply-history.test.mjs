@@ -1,5 +1,5 @@
 import { test } from 'node:test'
-import { createWorld, dispose, expect, launch, openProject, relaunch, send } from './harness.mjs'
+import { createWorld, dispose, expect, launch, openProjectHome, relaunch, send } from './harness.mjs'
 
 test('a failed reply stays in place after a later answer, reopening and restarting', { timeout: 180000 }, async () => {
 	const world = await createWorld({
@@ -15,22 +15,24 @@ test('a failed reply stays in place after a later answer, reopening and restarti
 	let failed = true
 	try {
 		await launch(world)
-		await openProject(world)
+		await openProjectHome(world)
 		await send(world, 'selamlar')
 		const liveError = world.page.locator('.turn-recovery')
-		await expect(liveError).toContainText(/something went wrong and this reply could not finish/i, { timeout: 30000 })
-		await expect(liveError.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled()
+		await expect(liveError).toContainText(/OpenAI declined this request on safety grounds\. Change your message, or switch model\./, { timeout: 30000 })
+		// Sending the same words again cannot work: the card offers another model, and no retry.
+		await expect(liveError.getByRole('button', { name: 'Switch model', exact: true })).toBeVisible()
+		await expect(liveError.getByRole('button', { name: /^(Try again|Retry)/ })).toHaveCount(0)
 		const errorText = await liveError.locator('.turn-recovery-text').first().innerText()
 
 		await send(world, 'test')
 		const checkTranscript = async () => {
-			await expect(world.page.getByText('Test başarılı, mesajınızı aldım.')).toBeVisible()
+			await expect(world.page.getByText('Test başarılı, mesajınızı aldım.', { exact: true })).toBeVisible()
 			const firstTurn = world.page.locator('[data-transcript-turn]').filter({
 				has: world.page.getByText('selamlar', { exact: true }),
 			})
 			const error = firstTurn.locator('.turn-recovery')
 			await expect(error.locator('.turn-recovery-text')).toHaveText(errorText)
-			await expect(error.getByRole('button', { name: 'Try again', exact: true })).toHaveAttribute('aria-disabled', 'true')
+			await expect(error.getByRole('button', { name: /^(Try again|Retry)/ })).toHaveCount(0)
 			await expect(error.locator('time')).toHaveCount(1)
 			await expect(world.page.locator('.turn-clock')).toHaveCount(0)
 			await expect(world.page.locator('[data-transcript-live]')).toHaveCount(0)

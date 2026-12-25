@@ -176,7 +176,12 @@ function seedHistory(w) {
 
 function flow(name, options, body) {
 	test(name, { timeout: 300000 }, async () => {
-		const world = await createWorld({ firstRun: "show", ...options });
+		const world = await createWorld({
+			firstRun: "show",
+			...options,
+			// With no key, a model server running on this computer must not count as a model.
+			...(options.noKey ? { env: { NAMZU_E2E_NO_LOCAL_MODELS: "1" } } : {}),
+		});
 		let failed = true;
 		const extra = [];
 		try {
@@ -245,8 +250,11 @@ flow("Connect signs in with a scripted sign-in and the row becomes Ready", { noK
 	});
 	await expect(start(w)).toBeDisabled({ timeout: T });
 	await page(w).locator('[data-provider="codex"]').getByRole("button", { name: /^Connect / }).click();
-	await expect(page(w).getByText("TEST-1", { exact: true })).toBeVisible({ timeout: T });
+	// The browser is opened once and Namzu waits for it to come back; the one-time code is one press away.
+	await expect(page(w).getByText("Approve the sign-in in your browser.")).toBeVisible({ timeout: T });
 	assert.equal((await w.app.evaluate(() => globalThis.signInLinks)).length, 1);
+	await page(w).getByRole("button", { name: "Use a code instead", exact: true }).click();
+	await expect(page(w).getByText("TEST-1", { exact: true })).toBeVisible({ timeout: T });
 	auth.approve("1");
 	const ready = page(w).locator("[data-ready]").filter({ hasText: /GPT/ });
 	await expect(ready).toBeVisible({ timeout: T });
@@ -354,7 +362,9 @@ flow("a search with nothing in the history says so and offers adding a folder", 
 
 flow("the extras switches write their own settings and computer use asks first", {}, async (w) => {
 	await launch(w);
-	const notifications = page(w).getByRole("switch", { name: "Notifications" });
+	// The switch is named for what it does on this system (the Dock, the taskbar, or the app's icon).
+	const attention = { darwin: "Dock badge and bounce", win32: "Taskbar badge and flash" }[process.platform] ?? "Icon badge";
+	const notifications = page(w).getByRole("switch", { name: attention });
 	const computer = page(w).getByRole("switch", { name: "Computer use" });
 	await expect(notifications).toHaveAttribute("aria-checked", "true", { timeout: T });
 	await expect(computer).toHaveAttribute("aria-checked", "false");
@@ -369,7 +379,7 @@ flow("the extras switches write their own settings and computer use asks first",
 	// Choices made on the page are kept when the window closes before the end.
 	await relaunch(w);
 	await expect(heading(w)).toHaveText(`Welcome to ${DEFAULT_PRODUCT_NAME}`, { timeout: T });
-	await expect(page(w).getByRole("switch", { name: "Notifications" })).toHaveAttribute("aria-checked", "false", { timeout: T });
+	await expect(page(w).getByRole("switch", { name: attention })).toHaveAttribute("aria-checked", "false", { timeout: T });
 });
 
 flow("a profile already in use never sees the page and is marked finished", {}, async (w) => {

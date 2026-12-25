@@ -36,7 +36,7 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 		const w = world;
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1280, 820)));
 		await send(w, "hello");
-		await expect(w.page.getByText("Hello.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Hello.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(indicator(w)).toBeVisible({ timeout: T });
 		// The real host answers first: a key the vendor reports nothing about has no section and no sentence,
 		// only the one context row (the popover never explains an absence).
@@ -97,9 +97,16 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 		const usage = w.page.locator("#setting-usage-limits");
 		await expect(usage).toBeVisible({ timeout: T });
 		const spend = usage.getByRole("region", { name: "OpenAI" });
-		await spend.getByRole("textbox", { name: "Spending budget in US dollars" }).fill("4");
+		// The budget's field is behind a button beside the account, and shuts again once it is saved.
+		const field = spend.getByRole("textbox", { name: "Spending budget in US dollars" });
+		await expect(field).toHaveCount(0);
+		await spend.getByRole("button", { name: "Set a budget" }).click();
+		await expect(field).toBeFocused();
+		await field.fill("4");
 		await spend.getByRole("button", { name: "Save" }).click();
 		await expect(spend.locator('[data-row="spend"]')).toContainText("of $4.00 budget", { timeout: T });
+		await expect(spend.getByRole("button", { name: "Edit budget" })).toHaveAttribute("aria-expanded", "false");
+		await expect(field).toHaveCount(0);
 		await shot(w, "limits-budget");
 		await w.page.keyboard.press("Escape");
 		await expect(usage).toHaveCount(0, { timeout: T });
@@ -137,7 +144,7 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 
 		// Nothing is blocked: the box still takes a message while a window is full.
 		await send(w, "hello again");
-		await expect(w.page.getByText("Hello.")).toHaveCount(2, { timeout: T });
+		await expect(w.page.getByText("Hello.", { exact: true })).toHaveCount(2, { timeout: T });
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

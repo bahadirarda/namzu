@@ -69,7 +69,7 @@ test(
 			await launch(world);
 			await openProject(world);
 			await send(world, "search fixture");
-			await expect(world.page.getByText("Search fixture done.")).toBeVisible({
+			await expect(world.page.getByText("Search fixture done.", { exact: true })).toBeVisible({
 				timeout: 60000,
 			});
 			await openWork(world);
@@ -146,7 +146,7 @@ test(
 				.getByRole("button", { name: "Enable full access" })
 				.click();
 			await send(world, "image fixture");
-			await expect(world.page.getByText("Image fixture done.")).toBeVisible({
+			await expect(world.page.getByText("Image fixture done.", { exact: true })).toBeVisible({
 				timeout: 60000,
 			});
 			await openWork(world);

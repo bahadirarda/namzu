@@ -31,8 +31,20 @@ const rules = [
 
 // What the chat shows, turn by turn, with the figures that depend on the clock left out: a replay after a
 // relaunch reads the recorded durations, so only those may differ.
+// A thread's card says where the thread stands, not what was said in this chat: its line of work is left
+// out of the comparison (the cards' names and states stay in it).
 const chatText = async (page) =>
-	(await page.locator("[data-transcript-turn]").evaluateAll((nodes) => nodes.map((node) => node.innerText)))
+	(
+		await page.locator("[data-transcript-turn]").evaluateAll((nodes) =>
+			nodes.map((node) => {
+				const lines = [...node.querySelectorAll("[data-thread-card] .thread-row-step")];
+				for (const line of lines) line.style.display = "none";
+				const text = node.innerText;
+				for (const line of lines) line.style.display = "";
+				return text;
+			}),
+		)
+	)
 		.join("\n")
 		.replace(/\b\d+(?:h|m|s)\b/g, "#")
 		.replace(/\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b/gi, "#")
@@ -67,25 +79,31 @@ test("a thread's report reaches the project chat while another thread is open in
 			)
 			.toBeGreaterThan(0);
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
+		// Starting a thread asks no approval of its own.
 		await expect(w.page.getByText("Started two threads: a poem and a list.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("region", { name: "Permission to act" })).toHaveCount(0);
 		await expect(panel.locator("[data-thread-id]")).toHaveCount(2, { timeout: T });
 		const card = (title) => panel.locator("[data-thread-id]").filter({ hasText: title });
 
-		// The list thread is opened in the main area; while it is shown, the poem thread reports to the lead.
+		// The list thread is opened beside the project chat; while it is shown, the poem thread reports to the lead.
 		await card("Vegetable list").getByRole("button", { name: "Open thread Vegetable list" }).click();
-		const main = w.page.locator("[data-project-thread-main]");
-		await expect(main.getByText("Vegetable brief", { exact: false }).first()).toBeVisible({ timeout: T });
-		await expect(card("Herb poem")).toHaveAttribute("data-thread-status", "working", { timeout: T });
+		const thread = w.page.locator(".pane-session .subagent-pane");
+		await thread.getByRole("button", { name: "Instructions from the project chat" }).click({ timeout: T });
+		await expect(thread.getByText("Vegetable brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		const inChat = (title) => w.page.locator("li[data-thread-card]").filter({ hasText: title });
+		await expect(inChat("Herb poem")).toHaveAttribute("data-thread-status", "working", { timeout: T });
 		w.model.release("poem");
-		await expect(card("Herb poem")).toHaveAttribute("data-thread-status", "done", { timeout: T });
-		await expect(card("Vegetable list")).toHaveAttribute("data-thread-status", "done", { timeout: T });
+		await expect(inChat("Herb poem")).toHaveAttribute("data-thread-status", "done", { timeout: T });
+		await expect(inChat("Vegetable list")).toHaveAttribute("data-thread-status", "done", { timeout: T });
+		// The lead answers the report while the other thread is still open beside it.
+		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(thread).toBeVisible();
 		// A finished thread does not claim that its saved details are missing.
 		await expect(w.page.getByText("Some saved work details are unavailable.")).toHaveCount(0);
 
 		// Back in the project chat the report was read: the lead answered it.
-		await main.getByRole("button", { name: "Back to the project chat" }).click();
-		await expect(main).toHaveCount(0);
+		await thread.getByRole("button", { name: "Back", exact: true }).click();
+		await expect(thread).toHaveCount(0);
 		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("Nothing is showing", { exact: false })).toHaveCount(0);
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });

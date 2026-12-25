@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs'
 import { appendFile, lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { renameResilient } from '@namzu/sdk'
 
 /**
@@ -30,6 +31,12 @@ export interface KernelFs {
 	openRead(path: string): AsyncIterable<Uint8Array>
 }
 
+/**
+ * An engine archive carries no file modes. This is the one file in an engine that is started as a
+ * program of its own, the terminal helper of macOS: without its execute bit no terminal opens.
+ */
+const PROGRAMS = new Set(['spawn-helper'])
+
 export const nodeFs: KernelFs = {
 	readFile: (path) => readFile(path),
 	async writeFile(path, data) {
@@ -44,7 +51,7 @@ export const nodeFs: KernelFs = {
 	appendFile: (path, data) => appendFile(path, data),
 	async openWrite(path) {
 		// 'wx': never open what is already there, and never go through a link.
-		const handle = await open(path, 'wx', 0o644)
+		const handle = await open(path, 'wx', PROGRAMS.has(basename(path)) ? 0o755 : 0o644)
 		return {
 			async write(chunk) {
 				let offset = 0

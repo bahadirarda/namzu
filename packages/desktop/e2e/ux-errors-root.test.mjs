@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync, truncateSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { screenPng } from "./computer-stub.mjs";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 60000;
@@ -95,7 +95,7 @@ flow("a folder that is gone is one plain sentence and opens no blank tab", {}, a
 		timeout: T,
 	});
 	// Every chosen folder asks first, even one that is gone by the time it is opened.
-	await addExistingFolder(w, join(w.root, "no-such-folder"));
+	await addFolderFromSearch(w, join(w.root, "no-such-folder"));
 	const banner = w.page.getByRole("alert").filter({ hasText: "That folder no longer exists." });
 	await expect(banner).toBeVisible({ timeout: T });
 	await expect(banner).toContainText("Choose another folder.");

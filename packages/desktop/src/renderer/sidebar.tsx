@@ -40,7 +40,7 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
-import { useOverviewOn } from './overview-setting.js'
+import { useOverviewRowOn } from './overview-setting.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
@@ -318,7 +318,8 @@ export function Sidebar({
 		)
 	}
 	const marksOn = useStatusMarks()
-	const settingOn = useOverviewOn()
+	// The remembered choice until the settings arrive, so the first frame lists what the next one will.
+	const settingOn = useOverviewRowOn()
 	// The chat of a project has no row of its own while the Overview is on: the project's row opens it.
 	// With the Overview off the chat stays in the list.
 	const hideProjectChat = settingOn
@@ -492,6 +493,12 @@ export function Sidebar({
 	}, [activeProjectId, sessionId, conversationCollection])
 	const shortcuts = useCommandShortcuts()
 	const searchKeys = searchShortcutLabel(shortcuts)
+	// Something of the person's is in it, or a reply is on its way: what a row alone does not say.
+	const written = (id: string) =>
+		Boolean(
+			threads[id]?.running ||
+				threads[id]?.messages.some((message) => message.role === 'user' && !message.unsent),
+		)
 	// A project is open while its own chat is in front, or its home with no conversation in it.
 	const projectIsOpen = (project: ProjectView, rows: readonly ConversationView[]) =>
 		(hideProjectChat && rows.some((item) => item.overview === true && item.id === sessionId)) ||
@@ -540,10 +547,11 @@ export function Sidebar({
 					pinned={pinnedFolders?.has(project.path) ?? false}
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
-						total: archivableChats(rows, project.id).length,
+						total: archivableChats(rows, project.id, written).length,
 						more: olderProjects.has(project.id),
-						running: archivableChats(rows, project.id).filter((row) => threads[row.id]?.running)
-							.length,
+						running: archivableChats(rows, project.id, written).filter(
+							(row) => threads[row.id]?.running,
+						).length,
 					}}
 					onRemoveProject={onRemoveProject}
 					onEditProject={onEditProject ?? onRenameProject}

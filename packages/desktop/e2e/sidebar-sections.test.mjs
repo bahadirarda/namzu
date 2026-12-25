@@ -80,9 +80,9 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		await noPalsGroup(w, 0);
 		await shoot(w, "0-pals");
 
-		// The + belongs to the Projects heading but is its own button: it opens the new-project screen, and the folder
-		// button beside it chooses an existing folder.
-		await expect(section(w, "Folders").getByRole("button", { name: "Use an existing folder", exact: true })).toBeVisible();
+		// The + belongs to the Projects heading but is its own button: it opens the new-project screen. Folders the
+		// person added and projects made in the app are one list, under Projects.
+		await expect(section(w, "Folders")).toHaveCount(0);
 		await section(w, "Projects").locator(".sidebar-add-project").click();
 		await expect(page.locator("#new-project-heading")).toBeVisible();
 		await page.keyboard.press("Escape");
@@ -143,7 +143,7 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		await send(w, "Ask the Pal to summarise the README");
 		const approval = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(approval).toBeVisible({ timeout: T });
-		await approval.getByRole("button", { name: /Accept/ }).click();
+		await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 		const dot = section(w, "Pals").locator("[data-attention]");
 		await expect(dot).toHaveCount(1, { timeout: T });
 		await expect(dot).toHaveAttribute("title", "1 Pal has a new message");

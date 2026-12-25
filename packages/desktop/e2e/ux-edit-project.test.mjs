@@ -1,11 +1,11 @@
-// Edit project: the name and several source folders, the first one the primary. The extra
-// folders reach the engine: a conversation started afterwards reads a file that lives only in the
-// second folder, and the saved list survives a restart.
+// Edit project changes the name; the folders a project may use are given in Project settings,
+// Environment, which the dialog links to. A given folder reaches the engine: a conversation started
+// afterwards reads a file that lives only there, and the list survives a restart.
 // Pictures (opt in): EDIT_PROJECT_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-edit-project.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -47,13 +47,31 @@ async function openEdit(w) {
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const dialog = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(dialog).toBeVisible({ timeout: T });
-	await expect(dialog.getByRole("list", { name: "Source folders" }).locator("li")).not.toHaveCount(0, {
-		timeout: T,
-	});
+	// The dialog changes the name. Folders are listed in one place, Project settings, Environment.
+	await expect(dialog.getByRole("textbox", { name: "Project name" })).toBeVisible();
+	await expect(dialog).toContainText("The folders this project can use are in Project settings, Environment.");
+	await expect(dialog.getByRole("list", { name: "Source folders" })).toHaveCount(0);
+	await expect(dialog.getByRole("button", { name: "Add folder" })).toHaveCount(0);
 	return dialog;
 }
+/** From Edit project to the Environment page it links to, with its list of folders. */
+async function openFolders(w) {
+	const edit = await openEdit(w);
+	await edit.getByRole("button", { name: "Open Environment" }).click();
+	await expect(edit).toHaveCount(0, { timeout: T });
+	const settings = w.page.locator("[data-project-settings]");
+	await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
+	const rows = settings.getByRole("list", { name: "Folders Namzu can use without asking" }).locator("li");
+	await expect(rows).not.toHaveCount(0, { timeout: T });
+	return { settings, rows };
+}
+async function closeSettings(w, settings) {
+	await w.page.keyboard.press("Escape");
+	await expect(settings).toHaveCount(0, { timeout: T });
+}
+const isDefault = (row) => row.locator(".project-folder-badge");
 
-test("Edit project adds a second folder, makes it primary, and the engine reaches it", { timeout: 300000 }, async () => {
+test("a folder given to the project in Environment and made the default is reached by the engine", { timeout: 300000 }, async () => {
 	const root = mkdtempSync(join(tmpdir(), "namzu-e2e-editproject-"));
 	const second = join(root, "second-folder");
 	mkdirSync(second, { recursive: true });
@@ -65,59 +83,58 @@ test("Edit project adds a second folder, makes it primary, and the engine reache
 			{ match: /read the notes/, steps: [{ tool: "read", args: { path: notes } }, { text: "Read them." }] },
 		],
 	});
+	// What the folder chooser of "Give access to a folder" answers with.
+	world.env = { NAMZU_E2E_PROJECT_FOLDER_PICK: second };
+	const given = realpathSync(second);
 	let failed = true;
 	try {
 		await launch(world);
 		await openProject(world);
-		const dialog1 = await openEdit(world);
-		await expect(dialog1.getByRole("list", { name: "Source folders" }).locator("li")).toHaveCount(1);
-		await expect(dialog1.getByText("Primary", { exact: true })).toBeVisible();
+		const id = await world.page.evaluate(async () => (await window.namzu.projects())[0].id);
+		const { settings, rows } = await openFolders(world);
+		await expect(rows).toHaveCount(1);
+		await expect(isDefault(rows.nth(0))).toHaveText("Default");
 		await shot(world, "204-edit-project-one-folder");
-		// Add folder opens the native dialog at once: the stub answers with the second folder.
-		await world.app.evaluate((_e, folder) => {
-			globalThis.__e2eDialog.open = [folder];
-		}, second);
-		await dialog1.getByRole("button", { name: "Add folder" }).click();
-		const rows = dialog1.getByRole("list", { name: "Source folders" }).locator("li");
+		const give = settings.getByRole("button", { name: "Give access to a folder" });
+		await give.click();
+		const consent = world.page.getByRole("dialog", { name: "Give this project access to a folder?" });
+		await expect(consent).toBeVisible({ timeout: T });
+		await consent.getByRole("button", { name: "Give access" }).click();
 		await expect(rows).toHaveCount(2, { timeout: T });
-		await expect(rows.nth(1).getByRole("button", { name: "Make primary" })).toBeVisible();
+		await expect(rows.nth(1).getByRole("button", { name: /^Set .*second-folder as default$/ })).toBeVisible();
 		await shot(world, "206-edit-project-two-folders");
 		// The same folder again is refused with a reason, not added twice.
-		await dialog1.getByRole("button", { name: "Add folder" }).click();
-		await expect(dialog1.getByRole("status")).toContainText("already in the project", { timeout: T });
+		await give.click();
+		await expect(settings.getByRole("alert")).toContainText("That folder is already on the list.", { timeout: T });
+		await expect(consent).toHaveCount(0);
 		await expect(rows).toHaveCount(2);
-		await rows.nth(1).getByRole("button", { name: "Make primary" }).click();
-		await expect(rows.nth(0)).toContainText("second-folder");
-		await expect(rows.nth(0)).toContainText("Primary");
+		await rows.nth(1).getByRole("button", { name: /^Set .*second-folder as default$/ }).click();
+		await expect(isDefault(rows.nth(1))).toHaveText("Default", { timeout: T });
+		await expect(isDefault(rows.nth(0))).toHaveCount(0);
 		await shot(world, "206-edit-project-make-primary");
-		await dialog1.getByRole("button", { name: "Save" }).click();
-		await expect(dialog1).toHaveCount(0, { timeout: T });
-		// Kept on disk, and a new reading of the dialog shows the same order.
+		await closeSettings(world, settings);
+		// Kept by the app, in its record and in the file of given folders.
+		const start = await world.page.evaluate(async (projectId) => (await window.namzu.projectAccess(projectId)).start, id);
+		assert.deepEqual(start, { kind: "folder", path: given });
 		const saved = JSON.parse(readFileSync(join(world.userData, "project-folders.json"), "utf8"));
 		assert.equal(Object.values(saved).length, 1);
-		const record = Object.values(saved)[0];
-		assert.equal(record.primary, second);
-		assert.deepEqual(record.extra, [second]);
-		const again = await openEdit(world);
-		await expect(again.getByRole("list", { name: "Source folders" }).locator("li").nth(0)).toContainText(
-			"second-folder",
-		);
-		await again.getByRole("button", { name: "Cancel" }).click();
-		await expect(again).toHaveCount(0, { timeout: T });
-		// A conversation started after the save reaches the folder: it reads a file that is only there.
+		assert.deepEqual(Object.values(saved)[0].extra, [given]);
+		// A conversation started afterwards reaches the folder: it reads a file that is only there.
 		await world.page.getByRole("button", { name: "New conversation" }).first().click();
 		await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await send(world, "please read the notes");
 		await expect(world.page.getByText("Read them.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const seen = JSON.stringify(world.model.requests.at(-1)?.messages ?? []);
 		assert.ok(seen.includes(TOKEN), "the file in the second folder was read");
-		// The list survives a restart.
+		// The list and the default survive a restart.
 		await relaunch(world);
-		const afterRestart = await openEdit(world);
-		await expect(
-			afterRestart.getByRole("list", { name: "Source folders" }).locator("li").nth(0),
-		).toContainText("second-folder", { timeout: T });
+		const after = await openFolders(world);
+		await expect(after.rows).toHaveCount(2, { timeout: T });
+		await expect(after.rows.filter({ hasText: "second-folder" }).locator(".project-folder-badge")).toHaveText(
+			"Default",
+		);
 		await shot(world, "206-edit-project-after-restart");
+		await closeSettings(world, after.settings);
 		assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {
@@ -131,9 +148,11 @@ test("the project folder cannot be removed from the list, and Remove local proje
 	try {
 		await launch(world);
 		await openProject(world);
+		const { settings, rows } = await openFolders(world);
+		await expect(rows).toHaveCount(1);
+		await expect(rows.nth(0).getByRole("button", { name: /^Remove / })).toHaveCount(0);
+		await closeSettings(world, settings);
 		const dialog = await openEdit(world);
-		const rows = dialog.getByRole("list", { name: "Source folders" }).locator("li");
-		await expect(rows.nth(0).getByRole("button", { name: /^Remove / })).toBeDisabled();
 		await dialog.getByRole("button", { name: "Remove local project" }).click();
 		await expect(world.page.getByRole("alertdialog")).toContainText("Files on your computer", {
 			timeout: T,

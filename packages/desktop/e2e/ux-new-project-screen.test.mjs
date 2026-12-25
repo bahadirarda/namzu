@@ -80,7 +80,7 @@ flow("the sidebar plus opens the screen, Create waits for a name, Escape goes ba
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "nothing was made on disk");
 });
 
-flow("a project without a folder has no folder and keeps its instructions in its own files", {}, async (w) => {
+flow("a project without a folder has no folder; its goal is kept by the app and shown on the welcome card", {}, async (w) => {
 	await openScreen(w);
 	await w.page.getByLabel("Project name").fill("Trip: Copenhagen/Malmö");
 	await w.page.getByLabel("Goal", { exact: true }).fill("Plan a week in Copenhagen.");
@@ -96,7 +96,15 @@ flow("a project without a folder has no folder and keeps its instructions in its
 	assert.deepEqual(record.projects[0].folders, []);
 	const files = record.projects[0].filesFolder;
 	assert.ok(files.startsWith(join(w.home, "projects")) && files.endsWith("files"), files);
-	assert.equal(readFileSync(join(files, "AGENTS.md"), "utf8"), "Plan a week in Copenhagen.\n");
+	// The goal is the app's to keep: it is on the welcome card, and no instructions file is written for it.
+	await expect(w.page.locator("[data-project-welcome-goal]")).toHaveText("Goal Plan a week in Copenhagen.", {
+		timeout: T,
+	});
+	assert.equal(existsSync(join(files, "AGENTS.md")), false, "nothing was written for the goal");
+	assert.ok(
+		readFileSync(join(w.userData, "project-settings.json"), "utf8").includes("Plan a week in Copenhagen."),
+		"the app keeps the goal",
+	);
 	assert.equal(existsSync(join(w.userData, "projects")), false, "no folder was made for it");
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false);
 });

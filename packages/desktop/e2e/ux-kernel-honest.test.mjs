@@ -1,5 +1,5 @@
-// The app says honestly which command line and engine it carries: a newer one in the registry is
-// said under the bundled version in About and on the command line's row in Settings > Updates,
+// The app says honestly which command line and engine it carries: About lists the bundled versions
+// only, and a newer command line in the registry is said on its row in Settings > Desktop app,
 // with nothing to press and no command to run. A stand-in registry and a stand-in update feed run
 // on loopback; the command line the app carries here is the checkout's own (the desktop package's
 // version, and the engine in its node_modules).
@@ -48,11 +48,16 @@ async function startFeed() {
 	};
 }
 
+/** The row is about the command line this app carries. One the person installed themselves takes its place
+ * there, so it is kept from the app. */
+const WITHOUT_AN_INSTALLED_COMMAND_LINE = join(here, "hide-installed-command-line.cjs");
+
 function flow(name, options, body) {
 	test(name, { timeout: 240000 }, async () => {
 		const registry = await startRegistry(options.versions);
 		const feed = options.updatesOff ? undefined : await startFeed();
 		const world = await createWorld({
+			mainPreload: WITHOUT_AN_INSTALLED_COMMAND_LINE,
 			env: {
 				NAMZU_ENGINE_REGISTRY: registry.url,
 				NAMZU_ENGINE_FIRST_CHECK_MS: "300",
@@ -88,10 +93,9 @@ async function openSettings(w, section) {
 const row = (w) => w.page.locator("#setting-engine-namzu-cli");
 const about = (w) => w.page.locator("#setting-about");
 const checked = (w) => expect.poll(() => w.registry.requests.length, { timeout: T }).toBeGreaterThanOrEqual(4);
-const NEWER = (version) => `A newer one exists (${version}). It arrives with an update of this app.`;
 
 flow(
-	"a newer command line and engine in the registry are said in About and on the command line row, with nothing to press",
+	"a newer command line in the registry is said on its row, with nothing to press, and About lists versions only",
 	{
 		versions: {
 			"@namzu/cli": NEWER_CLI,
@@ -107,14 +111,13 @@ flow(
 		assert.ok(w.registry.requests.includes("/@namzu/sdk/latest"), `asked for the engine: ${w.registry.requests}`);
 
 		await openSettings(w, "About");
-		await expect(about(w).getByText(NEWER(NEWER_CLI))).toBeVisible({ timeout: T });
-		await expect(about(w).getByText(NEWER(NEWER_ENGINE))).toBeVisible({ timeout: T });
+		// About lists the versions this app carries and nothing about newer ones: that is on the program's row.
+		await expect(about(w).getByText(BUNDLED_ENGINE, { exact: true })).toBeVisible({ timeout: T });
 		const cliFact = about(w).locator("div", { has: w.page.getByText("Namzu command line (bundled with this app)") }).last();
 		await expect(cliFact).toContainText(BUNDLED_CLI);
-		await expect(cliFact).toContainText(NEWER(NEWER_CLI));
 		const engineFact = about(w).locator("div", { has: w.page.getByText("Namzu engine", { exact: true }) }).last();
 		await expect(engineFact).toContainText(BUNDLED_ENGINE);
-		await expect(engineFact).toContainText(NEWER(NEWER_ENGINE));
+		for (const words of ["A newer", NEWER_CLI, NEWER_ENGINE]) await expect(about(w)).not.toContainText(words);
 
 		await openSettings(w, "Desktop app");
 		await expect(row(w)).toContainText("A newer version is available", { timeout: T });
@@ -148,7 +151,7 @@ flow(
 		await expect(row(w)).toContainText("Up to date", { timeout: T });
 		await openSettings(w, "About");
 		await expect(about(w).getByText(BUNDLED_CLI, { exact: true }).first()).toBeVisible();
-		await expect(about(w)).not.toContainText("A newer one exists");
+		await expect(about(w)).not.toContainText("A newer");
 	},
 );
 
@@ -161,7 +164,7 @@ flow(
 		await checked(w);
 		await openSettings(w, "About");
 		await expect(about(w).getByText(BUNDLED_ENGINE, { exact: true })).toBeVisible({ timeout: T });
-		await expect(about(w)).not.toContainText("A newer one exists");
+		await expect(about(w)).not.toContainText("A newer");
 	},
 );
 
@@ -181,7 +184,7 @@ flow(
 		await checked(w);
 		await openSettings(w, "About");
 		await expect(about(w).getByText(BUNDLED_ENGINE, { exact: true })).toBeVisible({ timeout: T });
-		await expect(about(w)).not.toContainText("A newer one exists");
+		await expect(about(w)).not.toContainText("A newer");
 		await openSettings(w, "Desktop app");
 		await expect(row(w)).toContainText("Up to date", { timeout: T });
 	},

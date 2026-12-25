@@ -40,7 +40,7 @@ const size = (w, width, height) =>
 const approvalCard = (w) => w.page.getByRole("region", { name: "Permission to act" });
 /** Enter on the card once its short click guard has ended (the button says so), never on how fast the machine is. */
 const answerYes = async (w) => {
-	await expect(approvalCard(w).getByRole("button", { name: "Accept", exact: true })).not.toHaveAttribute(
+	await expect(approvalCard(w).getByRole("button", { name: "Allow once", exact: true })).not.toHaveAttribute(
 		"aria-disabled",
 		"true",
 		{ timeout: T },
@@ -65,7 +65,9 @@ async function assertCardClear(w, label) {
 	assert.ok(m.card && m.composer && m.bar, `${label}: card, bar and composer are drawn`);
 	assert.equal(m.caption, null, `${label}: no caption above the card`);
 	assert.ok(m.bar.height >= 38 && m.bar.height <= 46, `${label}: the waiting bar is ${m.bar.height}px tall`);
-	assert.match(m.placeholder ?? "", /^Waiting for you\./, `${label}: the bar says it is waiting`);
+	// The empty box keeps one short invitation; what a message does to the open request is heard with it.
+	assert.equal(m.placeholder, "Type / for commands", `${label}: the box keeps its short invitation`);
+	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveAccessibleDescription("A message here closes the request.");
 	const gap = m.bar.top - m.card.bottom;
 	assert.ok(gap >= 6 && gap <= 10, `${label}: the card ends ${m.card.bottom} and the bar starts at ${m.bar.top}: ${gap}px apart, not about 8`);
 	// The transcript's own status line says the same thing once (it is the live status, not a second caption).
@@ -119,21 +121,21 @@ flow(
 );
 
 flow(
-	"the approval card has a filled Accept, takes the keyboard and Enter accepts",
+	"the approval card has a filled Allow once, takes the keyboard and Enter allows",
 	{ rules: [WRITE] },
 	async (w) => {
 		await openProject(w);
 		await send(w, "Please write the file");
 		await expect(approvalCard(w)).toBeVisible({ timeout: T });
-		const accept = approvalCard(w).getByRole("button", { name: "Accept", exact: true });
-		const reject = approvalCard(w).getByRole("button", { name: "Reject", exact: true });
+		const accept = approvalCard(w).getByRole("button", { name: "Allow once", exact: true });
+		const reject = approvalCard(w).getByRole("button", { name: "Deny", exact: true });
 		await expect(accept).toBeFocused();
 		const fill = (button) =>
 			button.evaluate((node) => getComputedStyle(node).backgroundColor);
 		const filled = await fill(accept);
-		assert.notEqual(filled, "rgba(0, 0, 0, 0)", "Accept is filled");
-		// Reject is a quiet fill in the normal text colour: neither the lime fill nor the error colour.
-		assert.notEqual(await fill(reject), filled, "Reject is not filled like Accept");
+		assert.notEqual(filled, "rgba(0, 0, 0, 0)", "Allow once is filled");
+		// Deny is a quiet fill in the normal text colour: neither the lime fill nor the error colour.
+		assert.notEqual(await fill(reject), filled, "Deny is not filled like Allow once");
 		assert.notEqual(
 			await reject.evaluate((node) => getComputedStyle(node).color),
 			await reject.evaluate(() => {
@@ -150,12 +152,12 @@ flow(
 		await expect(
 			approvalCard(w).getByRole("button", { name: "More about this request" }),
 		).toBeVisible();
-		await expect(accept).toHaveAttribute("title", "Accept · Enter");
-		await expect(reject).toHaveAttribute("title", "Reject · Esc");
+		await expect(accept).toHaveAttribute("title", "Allow once · Enter");
+		await expect(reject).toHaveAttribute("title", "Deny · Esc");
 		await assertCardClear(w, "1280x800");
 		await shot(w, "approval-1280");
 		await answerYes(w);
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 		assert.equal(existsSync(join(w.project, "out.txt")), true);
 	},
 );
@@ -173,8 +175,8 @@ flow(
 		await expect(approvalCard(w).getByText(w.project, { exact: false })).toHaveCount(0);
 		assert.equal(await approvalCard(w).locator(".approval-consequence").getAttribute("title"), w.project);
 		await expect(approvalCard(w).getByText("deletes or overwrites files", { exact: false })).toBeVisible();
-		await expect(approvalCard(w).getByRole("button", { name: "Reject" })).toHaveAttribute("title", "Reject · Enter or Esc");
-		await expect(approvalCard(w).getByRole("button", { name: "Reject" })).toBeFocused();
+		await expect(approvalCard(w).getByRole("button", { name: "Deny", exact: true })).toHaveAttribute("title", "Deny · Enter or Esc");
+		await expect(approvalCard(w).getByRole("button", { name: "Deny", exact: true })).toBeFocused();
 		const gap = await w.page.evaluate(() => {
 			const buttons = document.querySelector('[aria-label="Permission to act"] .approval-footer');
 			const box = document.querySelector('textarea[aria-label="Message Namzu"], [role="textbox"][aria-label="Message Namzu"]');
@@ -195,7 +197,7 @@ flow(
 		await send(w, "Please clean the build");
 		await expect(approvalCard(w)).toBeVisible({ timeout: T });
 		const stop = w.page.getByRole("button", { name: "Stop reply" });
-		// Stop is never filled at rest: the one filled control is Accept. (Under the pointer it takes an 8 percent fill.)
+		// Stop is never filled at rest: the one filled control is Allow once. (Under the pointer it takes an 8 percent fill.)
 		await expect(stop).toHaveClass(/composer-stop/);
 		await w.page.mouse.move(5, 5);
 		// The hover fill fades out over 120 ms; wait for the real end of it rather than for a time.
@@ -219,7 +221,7 @@ flow("the live line says what is happening before the first action", {
 }, async (w) => {
 	await openProject(w);
 	await send(w, "slow please");
-	await expect(w.page.getByText("Reading your message")).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".working .transcript-phase-text")).toHaveText("Working", { timeout: T });
 	// Once its entrance has finished the line is drawn whole: no inline clip, and nothing of the
 	// text below the box it is drawn in.
 	await expect
@@ -244,7 +246,7 @@ flow("the live line says what is happening before the first action", {
 		w.page.getByText("Hold this message and send it when the current reply is done"),
 	).toBeVisible({ timeout: T });
 	w.model.release("slow");
-	await expect(w.page.getByText("Slow reply done.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Slow reply done.", { exact: true })).toBeVisible({ timeout: T });
 });
 
 flow(
@@ -299,9 +301,9 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		const before = w.model.requests.length;
-		await w.page.getByText("Scripted hello back.").hover();
+		await w.page.getByText("Scripted hello back.", { exact: true }).hover();
 		const names = await w.page.getByRole("button").evaluateAll((nodes) =>
 			nodes.map((node) => node.getAttribute("aria-label") ?? ""),
 		);
@@ -359,7 +361,7 @@ flow(
 		await w.page.getByRole("button", { name: "Add", exact: true }).click();
 		await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
 		await send(w, "Ekimi gör");
-		await expect(w.page.getByText("Tamam.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Tamam.", { exact: true })).toBeVisible({ timeout: T });
 		await relaunch(w);
 		const bubble = w.page.locator('[data-message-role="user"]').first();
 		await expect(bubble.getByText("Ekimi gör")).toBeVisible({ timeout: T });
@@ -503,7 +505,7 @@ flow(
 		// each card that does come is answered and named, and the tour is over when its last line shows.
 		await expect(approvalCard(w).getByRole("heading", { name: "Create n.txt?" })).toHaveCount(0, { timeout: T });
 		const asked = [];
-		const finished = w.page.getByText("Tour finished.").first();
+		const finished = w.page.getByText("Tour finished.", { exact: true }).first();
 		const rowText = approvalCard(w).locator(".approval-path-text").first();
 		for (let step = 0; step < 6; step++) {
 			await expect(rowText.or(finished)).toBeVisible({ timeout: T });
@@ -523,7 +525,7 @@ flow(
 		assert.ok(asked.length >= 1 && asked.every((command) => [ANSI, RANDOM_BYTES, SEQ, FAILING].includes(command)), `asked: ${asked.join(" | ")}`);
 		assert.equal(asked.at(-1), FAILING, "the failing command is the last one asked");
 		// The engine's own check on written files makes the scripted model say its last line twice.
-		await expect(w.page.getByText("Tour finished.").first()).toBeVisible({
+		await expect(w.page.getByText("Tour finished.", { exact: true }).first()).toBeVisible({
 			timeout: T,
 		});
 
@@ -605,7 +607,8 @@ flow(
 		await expect(block).toContainText("lines not shown");
 		await expect(block).toContainText("600");
 		await expect.poll(() => block.evaluate((node) => node.clientHeight)).toBeLessThanOrEqual(400);
-		const failing = toolRow(w, FAILING);
+		// A failed command stays closed until it is opened.
+		const failing = await openStep(toolRow(w, FAILING));
 		// The command, then how it ended once in red, then what it printed in one colour.
 		await expect(failing.locator(".command-exit")).toHaveText("Exit code 3");
 		await expect(failing).toContainText("partial");

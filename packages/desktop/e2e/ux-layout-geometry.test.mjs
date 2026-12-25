@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { addExistingFolder, createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261010/layout-geometry");
@@ -44,14 +44,26 @@ function flow(name, options, body) {
 }
 
 const box = (w) => w.page.getByRole("textbox", { name: "Message Namzu" });
+/**
+ * The window at `width` by `height` of the page. A Mac holds a window to its screen, so a page taller than
+ * the screen is made by zooming out instead: the window is smaller by the same factor on both sides.
+ */
 async function resize(w, width, height) {
 	await w.app.evaluate(
-		({ BrowserWindow }, size) => {
-			for (const win of BrowserWindow.getAllWindows()) win.setSize(size.width, size.height);
+		({ BrowserWindow, screen }, size) => {
+			for (const win of BrowserWindow.getAllWindows()) {
+				const room = screen.getDisplayMatching(win.getBounds()).workAreaSize.height;
+				const zoom = process.platform === "darwin" && size.height > room ? 0.6 : 1;
+				win.setMinimumSize(1, 1);
+				win.webContents.setZoomFactor(zoom);
+				win.setSize(Math.round(size.width * zoom), Math.round(size.height * zoom));
+			}
 		},
 		{ width, height },
 	);
-	await expect.poll(() => w.page.evaluate(() => window.innerWidth), { timeout: T }).toBe(width);
+	await expect
+		.poll(() => w.page.evaluate(() => [window.innerWidth, window.innerHeight]), { timeout: T })
+		.toEqual([width, height]);
 }
 async function theme(w, mode) {
 	await w.page.evaluate((value) => {
@@ -89,10 +101,10 @@ flow(
 		await expect(box(w)).toBeVisible({ timeout: T });
 		await box(w).fill("hello there");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		// A folder that does not exist: the notice appears above this conversation.
 		// Inside the trusted project, so no trust dialog stands in front of the notice.
-		await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
+		await addFolderFromSearch(w, join(w.project, "no-such-folder"), { trust: false });
 		const banner = w.page.locator(".connection-error > *").first();
 		await expect(banner).toBeVisible({ timeout: T });
 		await expect(banner).toContainText("That folder no longer exists");
@@ -308,7 +320,7 @@ flow("a further split in stacked panes opens when the pane has room, and says so
 	// no retry for a size refusal, and gives its row back when dismissed.
 	const alert = w.page.locator(".workspace-window-error");
 	await settled(w);
-	const { notice, canvas, plus } = await w.page.evaluate(() => {
+	const { notice, canvas, plus, header } = await w.page.evaluate(() => {
 		const rect = (element) => {
 			const box = element.getBoundingClientRect();
 			return { x: box.x, y: box.y, width: box.width, height: box.height };
@@ -317,11 +329,13 @@ flow("a further split in stacked panes opens when the pane has room, and says so
 			notice: rect(document.querySelector(".workspace-window-error")),
 			canvas: rect(document.querySelector(".workspace-canvas")),
 			plus: [...document.querySelectorAll('button[aria-label="New conversation tab"]')].map(rect),
+			header: [...document.querySelectorAll(".window-titlebar-cluster button")].map(rect),
 		};
 	});
 	// Every tab strip is inside the canvas, so a notice that shares no pixel with it covers none.
 	assert.ok(!intersects(notice, canvas), "the notice shares no pixel with the panes and their tab strips");
 	assert.ok(plus.length > 0 && plus.every((item) => !intersects(item, notice)), "the + button is not under the notice");
+	assert.ok(header.length > 0 && header.every((item) => !intersects(item, notice)), "the header's controls are not over the notice");
 	await expect(alert.getByRole("button", { name: "Try again" })).toHaveCount(0);
 	await picture(w.page, { path: join(SHOTS, "window-notice-760-dark.png") });
 	const before = await w.page.locator(".workspace-canvas").boundingBox();
@@ -351,7 +365,7 @@ flow("a notice on the computer page takes its own row and covers nothing", {}, a
 	await expect(w.page.getByRole("tab", { name: "Isik" })).toBeVisible({ timeout: T });
 	// A folder that does not exist raises the notice; then the computer page opens under it.
 	// Inside the trusted project, so no trust dialog stands in front of the notice.
-	await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
+	await addFolderFromSearch(w, join(w.project, "no-such-folder"), { trust: false });
 	await expect(w.page.locator(".connection-error > *").first()).toContainText("That folder no longer exists", { timeout: T });
 	await w.page.getByRole("button", { name: /Open Isik’s computer/ }).click();
 	await expect(w.page.locator(".workspace[data-page=computer]")).toBeVisible({ timeout: T });
@@ -431,6 +445,9 @@ async function bodyOverStrips(w) {
 
 flow("a pane's body never draws over a tab strip, at one, two and three stacked panes, short or tall", {}, async (w) => {
 	await openProject(w);
+	// The big heading belongs to a conversation not yet written in; a project's own chat has its welcome instead.
+	await w.page.getByRole("button", { name: "New conversation" }).first().click();
+	await expect(w.page.locator("[data-composer-heading]")).toBeVisible({ timeout: T });
 	await enableTerminalDebug(w);
 	await sidebar(w, false);
 	const check = async (panes, height) => {

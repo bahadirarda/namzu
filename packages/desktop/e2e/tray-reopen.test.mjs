@@ -14,7 +14,7 @@ test("a second launch reopens the last conversation after closing to the tray", 
 		const { app, page } = await launch(world);
 		await openProject(world);
 		await send(world, "keep this conversation");
-		await expect(page.getByText("Ready to reopen.")).toBeVisible({ timeout: 60000 });
+		await expect(page.getByText("Ready to reopen.", { exact: true })).toBeVisible({ timeout: 60000 });
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
 		await Promise.all([
 			page.waitForEvent("close"),
@@ -34,7 +34,7 @@ test("a second launch reopens the last conversation after closing to the tray", 
 			app.emit("second-instance", {}, [], process.cwd(), {});
 		});
 		world.page = await reopened;
-		await expect(world.page.getByText("Ready to reopen.")).toBeVisible({ timeout: 60000 });
+		await expect(world.page.getByText("Ready to reopen.", { exact: true })).toBeVisible({ timeout: 60000 });
 		assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
 		failed = false;
 	} finally {
@@ -53,7 +53,7 @@ test("another launch opens one visible, focused Home window after closing to the
 	let failed = true;
 	try {
 		const { app, page } = await launch(world);
-		const home = "What would you like to work on?";
+		const home = /^(Good (morning|afternoon|evening)|Working late\?)$/;
 		await expect(page.getByRole("heading", { name: home })).toBeVisible();
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
 		await Promise.all([
@@ -98,7 +98,7 @@ test("another launch raises the last focused of two workspace windows", { timeou
 		const { app, page } = await launch(world);
 		const second = app.windows().find((window) => window !== page) ?? await app.waitForEvent("window");
 		for (const window of [page, second])
-			await expect(window.getByRole("heading", { name: "What would you like to work on?" })).toBeVisible();
+			await expect(window.getByRole("heading", { name: /^(Good (morning|afternoon|evening)|Working late\?)$/ })).toBeVisible();
 		const raised = await app.evaluate(async ({ app, BrowserWindow }) => {
 			const [first, last] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
 			const focus = async (window) => {

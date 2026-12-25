@@ -5,9 +5,10 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/install-programs.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot } from "./harness.mjs";
 
 const T = 60000;
@@ -23,6 +24,8 @@ const bin = path.dirname(process.argv[1]);
 const target = path.join(bin, "codex");
 fs.writeFileSync(target, '#!/bin/sh\\necho "codex-cli 0.200.0"\\n', { mode: 0o755 });
 `;
+
+const HIDE_INSTALLED = join(dirname(fileURLToPath(import.meta.url)), "hide-installed-engines.cjs");
 
 async function shot(w, name) {
 	mkdirSync(SHOTS, { recursive: true });
@@ -46,7 +49,11 @@ function flow(name, mode, body) {
 		const pathPrefix = mkdtempSync(join(tmpdir(), "namzu-e2e-bin-"));
 		writeFileSync(join(pathPrefix, "npm"), FAKE_NPM);
 		chmodSync(join(pathPrefix, "npm"), 0o755);
-		const w = await createWorld({ pathPrefix, env: { FAKE_NPM_MODE: modeFile } });
+		// "Missing" has to be true on a developer's own computer too: nothing on PATH but the stand-ins,
+		// Node (the stand-in npm is a script of it) and the system's own programs.
+		symlinkSync(process.execPath, join(pathPrefix, "node"));
+		const PATH = process.platform === "win32" ? undefined : `${pathPrefix}:/usr/bin:/bin:/usr/sbin:/sbin`;
+		const w = await createWorld({ pathPrefix, mainPreload: HIDE_INSTALLED, env: { FAKE_NPM_MODE: modeFile, ...(PATH ? { PATH, SHELL: "/bin/sh" } : {}) } });
 		let failed = true;
 		try {
 			await launch(w);

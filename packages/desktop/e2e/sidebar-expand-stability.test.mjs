@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(pictureDir(process.env.SHOTS, join(tmpdir(), "sidebar-expand-stability")));
@@ -44,22 +44,24 @@ async function dumpIdle(w, file) {
 const CHATS = [{ match: /chat/, steps: [{ text: "Reply." }] }];
 
 /**
- * Chooses the folder and trusts it, then waits for the project's first conversation: the engine
- * starts behind the new row, and when that conversation opens the project row stops being the
- * current page and the project opens again. A fold made before that is undone by it, so a flow that
- * folds waits for it, as a person who sees the new conversation's tab would.
+ * Chooses the folder and trusts it, then waits for the project's own chat: the engine starts behind
+ * the new row, and when that chat opens the project opens again. A fold made before that is undone
+ * by it, so a flow that folds waits for it, as a person who sees the welcome would.
  */
-async function addAndWaitForFirstConversation(w, dir) {
-	await addExistingFolder(w, dir);
+async function addAndWaitForProjectChat(w, dir) {
+	await addFolderFromSearch(w, dir);
 	const row = w.page.locator("[data-project-group]").filter({ hasText: basename(dir) }).locator(".project-row");
 	await expect(row).toHaveCount(1, { timeout: T });
-	await expect(row).not.toHaveAttribute("aria-current", "page", { timeout: T });
+	// The project's chat has no row of its own: the project's row is the current one while it is open.
+	await expect(row).toHaveAttribute("aria-current", "page", { timeout: T });
+	await expect(w.page.locator("[data-project-welcome]").filter({ hasText: `Welcome to ${basename(dir)}` })).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 }
 
 async function addProject(w, name) {
 	const dir = join(w.root, name);
 	mkdirSync(join(dir, ".git"), { recursive: true });
-	await addAndWaitForFirstConversation(w, dir);
+	await addAndWaitForProjectChat(w, dir);
 	const group = w.page.locator("[data-project-group]").filter({ hasText: name });
 	await expect(group).toHaveCount(1, { timeout: T });
 	// The row appears when main announces the project; the app opens it (aria-expanded) when the
@@ -148,6 +150,8 @@ test("expanding and collapsing a project in an overflowing sidebar moves no row 
 	try {
 		await launch(w);
 		await openProject(w);
+		// The project's own chat has no row of its own; a listed conversation is a new one.
+		await w.page.getByRole("button", { name: "New conversation tab" }).click();
 		await send(w, "chat 0");
 		await expect(w.page.getByText("Reply.", { exact: true }).first()).toBeVisible({ timeout: T });
 		// Terminals are listed only under their own project's open panel, never in Recents, so opening
@@ -220,7 +224,7 @@ test("a project that opened by itself folds on the very next click, however fast
 			const name = `quick${n}`;
 			const dir = join(w.root, name);
 			mkdirSync(join(dir, ".git"), { recursive: true });
-			await addAndWaitForFirstConversation(w, dir);
+			await addAndWaitForProjectChat(w, dir);
 			const toggle = w.page
 				.locator("[data-project-group]")
 				.filter({ hasText: name })

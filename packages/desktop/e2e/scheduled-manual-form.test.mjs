@@ -68,7 +68,8 @@ test("Set up manually: a one-time task is made on the default model and waits fo
 		const page = world.page;
 		await page.getByRole("button", { name: /^Scheduled(, needs you)?$/ }).first().click();
 		await expect(page.getByRole("heading", { name: "Scheduled tasks" })).toBeVisible({ timeout: T });
-		await page.getByRole("button", { name: "Set up manually" }).first().click();
+		await page.getByRole("button", { name: "New task", exact: true }).click();
+		await page.getByRole("menuitem", { name: "Set up manually" }).click();
 		const dialog = page.locator(".schedule-create");
 		await expect(dialog).toBeVisible({ timeout: T });
 		await dialog.getByLabel("Name", { exact: true }).fill("one time report");

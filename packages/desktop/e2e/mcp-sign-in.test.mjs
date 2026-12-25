@@ -70,7 +70,7 @@ async function startToolServer() {
 	};
 }
 
-test("authorizes a tool server from Settings and offers its tool on the next send", { timeout: 120_000 }, async () => {
+test("authorizes a tool server from its page and offers its tool on the next send", { timeout: 120_000 }, async () => {
 	const server = await startToolServer();
 	let world;
 	let failed = true;
@@ -88,16 +88,19 @@ test("authorizes a tool server from Settings and offers its tool on the next sen
 		await openProject(world);
 		await send(world, "Check agenda before sign-in");
 		const page = world.page;
-		await page.getByRole("button", { name: "Details", exact: true }).click();
-		await expect(page.getByText(/The connected tool .*calendar.* isn’t available/).first()).toBeVisible();
-		// The Plugins page lists the connectors; a connector's row opens the tool servers in Settings, Plugins
-		//.
+		// The reply runs without the server that wants a sign-in, and one line above the box names it.
+		await expect(page.getByText("Calendar is ready.", { exact: true })).toBeVisible();
+		await expect(page.getByText("“calendar” isn’t connected, so Namzu is working without its tools.")).toBeVisible();
+		// The Plugins page lists the connectors; a connector's page says where it stands and offers Sign in and Test.
 		await page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
 		await page.getByRole("button", { name: "Open calendar", exact: true }).click();
-		const row = page.getByRole("list", { name: "Tool server list" }).getByRole("listitem").filter({ hasText: "calendar" });
-		await expect(row.getByText("Needs authorization", { exact: true })).toBeVisible();
+		const row = page.locator(".customize-panel");
+		// The page asks the engine where the connector stands, which has to try the server first.
+		// Its Status row reads the state with the reason under it, in the same cell.
+		const status = row.locator("dt", { hasText: /^Status$/ }).locator("+ dd");
+		await expect(status).toHaveText("Needs sign-inThis server needs authorization.", { timeout: 60_000 });
+		await expect(status.getByText("This server needs authorization.", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Test", exact: true })).toBeVisible();
-		await expect(row.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 		await row.getByRole("button", { name: "Sign in", exact: true }).click();
 		await expect(row.getByRole("button", { name: "Cancel sign-in" })).toBeVisible();
 		const authorization = new URL(await world.app.evaluate(() => globalThis.toolSignInUrl));
@@ -105,19 +108,19 @@ test("authorizes a tool server from Settings and offers its tool on the next sen
 		callback.searchParams.set("code", "fixture-code");
 		callback.searchParams.set("state", authorization.searchParams.get("state"));
 		assert.equal((await fetch(callback)).status, 200);
-		await expect(row.getByText("Connected", { exact: true })).toBeVisible();
+		await expect(row.getByText("Connected", { exact: true })).toBeVisible({ timeout: 60_000 });
+		await expect(row.getByText("Signed in. Tools are available from the next turn.", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Sign out" })).toBeVisible();
-		const content = await row.textContent();
+		const content = await page.locator("body").textContent();
 		assert.ok(!content.includes(server.token));
 		assert.ok(!content.includes(authorization.search));
-		await page.getByRole("button", { name: "Close settings" }).click();
-		// Closing Settings returns to the Plugins page it was opened from; the conversation is one click away.
 		await page.locator("aside.sidebar").getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(world, "Check agenda after sign-in");
 		await expect(page.getByText("Calendar is ready.", { exact: true })).toBeVisible();
-		// The server's tool is offered to the model by name (loaded on demand); before sign-in the first message never reached the model at all.
-		assert.equal(world.model.requests.length, 1);
-		assert.ok(JSON.stringify(world.model.requests[0]).includes("mcp__calendar__agenda"));
+		// The server's tool is offered to the model by name (loaded on demand) only from the message after sign-in.
+		assert.equal(world.model.requests.length, 2);
+		assert.ok(!JSON.stringify(world.model.requests[0]).includes("mcp__calendar__agenda"));
+		assert.ok(JSON.stringify(world.model.requests[1]).includes("mcp__calendar__agenda"));
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {

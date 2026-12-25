@@ -84,14 +84,23 @@ async function announceConnection(w) {
 	}, project);
 }
 
-const transcriptText = (w) => w.page.evaluate(() => document.querySelector(".transcript")?.innerText ?? "");
+// What the transcript shows. Each message also has a hidden heading for a screen reader that repeats how
+// it begins ("Namzu replied: ..."); those are taken out, so a text is counted as often as it is drawn.
+const transcriptText = (w) =>
+	w.page.evaluate(() => {
+		const transcript = document.querySelector(".transcript");
+		if (!transcript) return "";
+		let text = transcript.innerText;
+		for (const heading of transcript.querySelectorAll("[data-turn-heading]")) text = text.replace(heading.innerText, "");
+		return text;
+	});
 
 flow("an event that never reaches the window is restored from main when the next one shows the gap", async (w) => {
 	await w.app.evaluate(() => {
 		globalThis.__e2eWire.dropNextUpdate = true;
 	});
 	await send(w, "Please answer first");
-	await expect(w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.")).toHaveCount(1, { timeout: T });
+	await expect(w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.", { exact: true })).toHaveCount(1, { timeout: T });
 	assert.deepEqual(await wire(w, (x) => x.dropped), ["update"], "exactly one update was withheld from the window");
 	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 });
@@ -102,13 +111,13 @@ flow("a reconnect reads the open conversation again, so what main holds is what 
 	// Main finished the reply while the window heard nothing.
 	await expect.poll(() => wire(w, (x) => x.dropped.includes("state:stopped")), { timeout: T }).toBe(true);
 	assert.equal(
-		await w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.").count(),
+		await w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.", { exact: true }).count(),
 		0,
 		"the window has not drawn the reply it never heard",
 	);
 	await setMode(w, "pass");
 	await announceConnection(w);
-	await expect(w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.")).toHaveCount(1, { timeout: T });
+	await expect(w.page.getByText("First reply text, long enough to arrive as several chunks of one answer.", { exact: true })).toHaveCount(1, { timeout: T });
 	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 });
 
@@ -196,12 +205,12 @@ flow(
 			.toBe(true);
 		await expect(
 			w.page.getByText(
-				"Second reply text, also long enough to arrive as several chunks.",
+				"Second reply text, also long enough to arrive as several chunks.", { exact: true },
 			),
 		).toHaveCount(1, { timeout: T });
 		await expect(
 			w.page.getByText(
-				"First reply text, long enough to arrive as several chunks of one answer.",
+				"First reply text, long enough to arrive as several chunks of one answer.", { exact: true },
 			),
 		).toHaveCount(1);
 		await expect(

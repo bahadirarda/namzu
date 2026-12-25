@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
@@ -168,6 +169,21 @@ it('removes a missing project without a connection, forgetting its saved convers
 	expect(owner.projectsForWindow()).toEqual([])
 	expect(owner.savedConversationViews(['saved'])).toEqual([])
 	expect(events).toContainEqual(expect.objectContaining({ kind: 'project-removed' }))
+})
+
+it('answers a draft read of a project that was just removed as expected, not as a fault', async () => {
+	const { owner, path } = await setup()
+	await rm(path, { recursive: true, force: true })
+	owner.expectProjects([path])
+	owner.settleExpectedProject(path)
+	await owner.removeProject('project')
+	expect(() => owner.draftSettings('project:project')).toThrow(ExpectedHostAnswer)
+	await expect(owner.readDraftSettings('project:project')).rejects.toBeInstanceOf(
+		ExpectedHostAnswer,
+	)
+	// A project nobody ever saved is still a fault.
+	expect(() => owner.draftSettings('project:nobody')).toThrow('Unknown project.')
+	expect(() => owner.draftSettings('project:nobody')).not.toThrow(ExpectedHostAnswer)
 })
 
 it('keeps the saved order whichever project connects, fails or goes missing first', async () => {

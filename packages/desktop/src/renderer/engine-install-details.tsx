@@ -27,8 +27,8 @@ export function EngineInstallDetails({
 				Install another way
 			</Dialog.Trigger>
 			<Dialog.Portal>
-				<Dialog.Backdrop className="dialog-scrim" />
-				<Dialog.Viewport className="dialog-viewport">
+				<Dialog.Backdrop className="dialog-scrim dialog-over-popover" />
+				<Dialog.Viewport className="dialog-viewport dialog-over-popover">
 					<Dialog.Popup className="dialog-popup max-w-md">
 						<Dialog.Title className="dialog-title">Install {setup.name} another way</Dialog.Title>
 						<Dialog.Description className="dialog-body">

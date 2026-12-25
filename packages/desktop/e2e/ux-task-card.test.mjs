@@ -19,7 +19,7 @@ const taskId = (messages, n) => {
 	const ids = [];
 	for (const m of messages) {
 		const text = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
-		const hit = /Task created: ([0-9a-f-]{36})/.exec(text);
+		const hit = /Task created: #\d+ \(id ([0-9a-f-]{36})\)/.exec(text);
 		if (m.role === "tool" && hit) ids.push(hit[1]);
 	}
 	return ids[n];
@@ -73,7 +73,7 @@ test("a plan in a project conversation shows each state, stays open while a step
 		assert.deepEqual(kinds, ["done", "running", "pending", "pending"]);
 		await shot(w, "task-card-live");
 		w.model.release("mid");
-		await expect(w.page.getByText("Two steps are left.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Two steps are left.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		// The turn is over with steps left: the card stays, and the working step shows as not done.
 		await expect(w.page.locator(".plan-box")).toHaveCount(1);
@@ -84,7 +84,7 @@ test("a plan in a project conversation shows each state, stays open while a step
 		await expect(w.page.getByRole("heading", { name: "Progress" })).toHaveCount(0);
 		// Finish: the card of the latest turn shows every step done.
 		await send(w, "finish the work");
-		await expect(w.page.getByText("All four steps are done.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("All four steps are done.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await expect(w.page.locator(".plan-box li[data-status=completed]")).toHaveCount(4);
 		await shot(w, "task-card-done");

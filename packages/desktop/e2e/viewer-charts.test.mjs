@@ -45,7 +45,7 @@ test("charts in a workbook are drawn over the grid", { timeout: 240000 }, async 
 			BrowserWindow.getAllWindows().forEach((win) => win.setSize(1900, 900));
 		});
 		await send(w, "hand me the workbooks");
-		await expect(w.page.getByText("The workbooks are in your folder.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The workbooks are in your folder.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		const viewer = () => w.page.frames().find((frame) => frame.url().startsWith("namzu-viewer://"));
 		const open = async (name) => {

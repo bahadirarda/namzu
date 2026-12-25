@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, send, openProjectHome } from "./harness.mjs";
 
 const T = 60000;
 const SIZES = [
@@ -112,9 +112,9 @@ const MENUS = {
 	chooser: {
 		popup: ".composer-project-popup",
 		rows: ".composer-project-actions button",
-		trigger: "[aria-label='Choose project folder']",
+		trigger: "[aria-label='Choose project']",
 		surface: ".composer-project-popup [data-slot=popover-viewport]",
-		open: (p) => p.getByRole("button", { name: "Choose project folder" }).click(),
+		open: (p) => p.getByRole("button", { name: "Choose project", exact: true }).click(),
 	},
 	context: {
 		popup: ".conversation-actions-popup",
@@ -170,10 +170,12 @@ for (const [width, height] of SIZES) {
 		let failed = true;
 		try {
 			await launch(w);
-			await openProject(w);
+			// A new conversation beside the project's own chat: it has the project chooser under the box and,
+			// once it has a message, a row in the sidebar.
+			await openProjectHome(w);
 			await size(w, width, height);
 			await send(w, "hello there");
-			await expect(w.page.getByText("Hello there.").first()).toBeVisible({ timeout: T });
+			await expect(w.page.getByText("Hello there.", { exact: true }).first()).toBeVisible({ timeout: T });
 			for (const mode of ["dark", "light"]) {
 				await theme(w, mode);
 				const label = (name) => `${name} ${mode} ${width}x${height}`;
@@ -291,7 +293,9 @@ for (const [width, height] of SIZES) {
 		let failed = true;
 		try {
 			await launch(w);
-			await openProject(w);
+			// A new conversation beside the project's own chat: it has the project chooser under the box and,
+			// once it has a message, a row in the sidebar.
+			await openProjectHome(w);
 			await size(w, width, height);
 			for (const mode of ["dark", "light"]) {
 				await theme(w, mode);

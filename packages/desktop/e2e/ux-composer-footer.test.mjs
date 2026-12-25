@@ -107,7 +107,7 @@ test("the footer shows background shells and the branch pull request", { timeout
 		await sendAndWait("tamam bes", "Tamam.");
 		await expect(chip).toHaveCount(0);
 		await shot(w, "footer-pr-none");
-		// Clicking opens the pull request in the browser.
+		// Clicking opens the pull request's panel; the browser is opened from there.
 		writeFileSync(answer, pr({ reviewDecision: "APPROVED" }));
 		await w.app.evaluate(({ shell }) => {
 			globalThis.__opened = [];
@@ -118,7 +118,13 @@ test("the footer shows background shells and the branch pull request", { timeout
 		await sendAndWait("tamam alti", "Tamam.");
 		await expect(chip).toHaveText("PR #607", { timeout: T });
 		await chip.click();
+		const panel = w.page.locator(".composer-pr-popup");
+		await expect(panel).toContainText("Pull request #607", { timeout: T });
+		assert.deepEqual(await w.app.evaluate(() => globalThis.__opened), [], "opening the panel opens no browser");
+		await panel.getByRole("button", { name: "Open in browser", exact: true }).click();
 		await expect.poll(() => w.app.evaluate(() => globalThis.__opened)).toEqual(["https://github.com/o/r/pull/607"]);
+		await w.page.keyboard.press("Escape");
+		await expect(panel).toHaveCount(0);
 
 		// Background shells: none, then one after a command is handed to a job; the chip opens the list.
 		await w.page.getByRole("button", { name: /^Permissions/ }).click();

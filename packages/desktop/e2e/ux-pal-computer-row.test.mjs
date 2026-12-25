@@ -71,9 +71,10 @@ async function createKiro(world) {
 	await expect(page.getByRole("tab", { name: "Kiro" })).toBeVisible({ timeout: 60000 });
 	// The Pal's tab shows before its opening has finished: the conversation is still being read and
 	// the empty "New conversation" that was open is closed last. A click or a message sent before
-	// then lands in a navigation the opening replaces, so the test goes on once Kiro is the one
-	// open conversation, shown and ready.
-	await expect(page.getByRole("tab")).toHaveCount(1, { timeout: 60000 });
+	// then lands in a navigation the opening replaces, so the test goes on once Kiro's is the
+	// conversation shown and ready. The project's own conversation stays open beside it, and nothing else does.
+	await expect(page.getByRole("tab")).toHaveCount(2, { timeout: 60000 });
+	await expect(page.getByRole("tab", { name: "project" })).toHaveCount(1);
 	await expect(page.getByRole("tab", { name: "Kiro" })).toHaveAttribute("aria-selected", "true");
 	await expect(page.getByRole("log", { name: "Kiro messages" })).toBeVisible({ timeout: 60000 });
 	await expect(page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled();
@@ -207,7 +208,7 @@ async function messageKiro(world) {
 	await send(world, "Ask Kiro to check the note");
 	const approval = page.getByRole("region", { name: "Permission to act" });
 	await expect(approval).toBeVisible({ timeout: 60000 });
-	await approval.getByRole("button", { name: /Accept/ }).click();
+	await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 	const receipt = page.getByRole("list", { name: "Messages sent to Pals" });
 	await receipt.getByRole("button", { name: "See it in Kiro’s messages" }).click();
 	await page.keyboard.press("Escape");

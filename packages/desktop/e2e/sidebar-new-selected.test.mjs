@@ -1,6 +1,6 @@
-// The sidebar marks the row whose screen is in the main area, and only one row at a time: New
-// conversation while the new conversation screen is open (also first thing after the project opens),
-// the conversation while it is open, Scheduled while its page is open. Search opens an overlay and
+// The sidebar marks the row whose screen is in the main area, and only one row at a time: the project's
+// row while its own chat is open (first thing after the project opens), New conversation while the new
+// conversation screen is open, the conversation while it is open, Scheduled while its page is open. Search opens an overlay and
 // is never marked. Walked at 1280 and, with the drawer, at 760.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/sidebar-new-selected.test.mjs
@@ -70,13 +70,18 @@ for (const width of [1280, 760]) {
 			await resize(w, width, 800);
 			await openProject(w);
 			const tag = String(width);
-			await expectMarked(w, /^New conversation$/, "new on first screen", tag);
+			// The project opens on its own chat, which its row stands for: that row is the marked one.
+			await expectMarked(w, /^Open project$/, "project chat on first screen", tag);
 			// Search opens an overlay: it is never the marked row.
 			await reachSidebar(w);
 			await w.page.locator("#namzu-sidebar").getByRole("button", { name: "Search" }).click();
 			await expect(w.page.getByRole("dialog")).toBeVisible({ timeout: T });
 			await w.page.keyboard.press("Escape");
-			await expectMarked(w, /^New conversation$/, "new after search", tag);
+			await expectMarked(w, /^Open project$/, "project chat after search", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();
+			await expectMarked(w, /^New conversation$/, "new conversation screen", tag);
 
 			// A drawer covers the composer until it is closed.
 			if (await w.page.locator("#namzu-sidebar.open").count()) {
@@ -85,7 +90,7 @@ for (const width of [1280, 760]) {
 			}
 			await send(w, "hello");
 			await expect(w.page.getByText("Hello there.", { exact: true }).first()).toBeVisible({ timeout: T });
-			await expectMarked(w, /^(?!New conversation$).+/, "a conversation is open", tag);
+			await expectMarked(w, /^(?!New conversation$|Open project$).+/, "a conversation is open", tag);
 
 			await reachSidebar(w);
 			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();
@@ -93,7 +98,7 @@ for (const width of [1280, 760]) {
 
 			await reachSidebar(w);
 			await w.page.locator(`#namzu-sidebar ${CONVERSATION_ITEM} .sidebar-conversation-button`).first().click();
-			await expectMarked(w, /^(?!New conversation$).+/, "back to the conversation", tag);
+			await expectMarked(w, /^(?!New conversation$|Open project$).+/, "back to the conversation", tag);
 
 			await reachSidebar(w);
 			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();

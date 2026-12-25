@@ -69,13 +69,19 @@ test('background agents and commands read as one reply', { timeout: 300_000 }, a
 		await openProject(world)
 		await send(world, 'Start the background work')
 		const page = world.page
-		// The first command asks once; the answer holds for the rest of the conversation.
-		await page.getByRole('button', { name: 'Allow for this conversation' }).click({ timeout: 60_000 })
+		// Each command is asked about on its own card: no yes covers the ones after it.
+		const card = page.getByRole('region', { name: 'Permission to act' })
+		for (const command of [C1, C2, C3]) {
+			await expect(card).toContainText(command, { timeout: 60_000 })
+			await card.getByRole('button', { name: 'Allow once', exact: true }).click()
+		}
 
-		// While the work runs: one group, its header the latest running step's title.
+		// While the work runs: one group. Its header says the reply is at work, with the one time on the
+		// line; an agent that works on beside the reply is named by its own row and not on this line.
 		const header = page.locator('.turn-activity .activity-trigger[data-live]')
-		await expect(header).toContainText(B, { timeout: 60_000 })
-		await expect(header.locator('.turn-activity-elapsed')).toHaveCount(0)
+		await expect(header).toContainText(/^(Working|Still waiting for a reply)· /, { timeout: 60_000 })
+		await expect(header).not.toContainText('Test agent:')
+		await expect(header.locator('.turn-activity-elapsed')).toHaveText(/^· (\d+m )?\d+s$/)
 		// Open while it works: the rows are the work.
 		await expect(header).toHaveAttribute('aria-expanded', 'true')
 		const rows = page.locator('.activity-block [data-group-row], .activity-block .tool-kind-delegate')
@@ -90,23 +96,38 @@ test('background agents and commands read as one reply', { timeout: 300_000 }, a
 		// At 900 wide the rows still fit: nothing in the group is wider than the group.
 		await world.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 720))
 		await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(900)
-		const overflow = await page.evaluate(() => {
-			const block = document.querySelector('.activity-block')
-			return [...block.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().right > block.getBoundingClientRect().right + 0.5).length
-		})
-		if (overflow) throw new Error(`${overflow} elements overflow the group at 900 wide`)
+		// The panes move to their narrow places after the resize, so the rows are measured once that is over.
+		await page.evaluate(() =>
+			Promise.all(
+				document
+					.getAnimations()
+					.filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+					.map((animation) => animation.finished.catch(() => undefined)),
+			),
+		)
+		await expect
+			.poll(
+				() =>
+					page.evaluate(() => {
+						const block = document.querySelector('.activity-block')
+						return [...block.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().right > block.getBoundingClientRect().right + 0.5).length
+					}),
+				{ message: 'elements that overflow the group at 900 wide' },
+			)
+			.toBe(0)
 		if (shots) await page.screenshot({ path: join(shots, 'live-900.png') })
 		await world.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 820))
 		world.model.release('start')
 
-		const reply = page.locator('.message.assistant')
+		// The project chat's written welcome is not a reply.
+		const reply = page.locator('.message.assistant:not(.project-welcome)')
 		await expect(reply.getByText('I started two test agents')).toBeVisible({ timeout: 60_000 })
 		await expect(reply).toHaveCount(1)
 
 		// Each wake-up: the work that ended, named by its title, in the same column.
 		const step = async (release, title) => {
 			release()
-			await expect(page.getByText(`Finished: ${title}.`)).toBeVisible({ timeout: 60_000 })
+			await expect(page.getByText(`Finished: ${title}.`, { exact: true })).toBeVisible({ timeout: 60_000 })
 		}
 		await step(() => world.model.release('c1'), A)
 		await step(() => world.model.release('c2'), B)

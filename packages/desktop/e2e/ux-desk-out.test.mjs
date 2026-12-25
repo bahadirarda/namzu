@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, picture, repoRoot } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 90000;
@@ -68,7 +68,7 @@ async function acceptUntil(w, done) {
 			w.page.getByText(done).first().waitFor({ timeout: T }).then(() => "done"),
 		]);
 		if (seen === "done") return;
-		const accept = card(w).getByRole("button", { name: "Accept", exact: true });
+		const accept = card(w).getByRole("button", { name: "Allow once", exact: true });
 		const disabled = await accept.getAttribute("aria-disabled", { timeout: 5000 }).catch(() => null);
 		if (disabled === "true")
 			await card(w).evaluate((el) =>
@@ -83,6 +83,16 @@ async function ask(w, text) {
 	const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 	await box.fill(text);
 	await w.page.getByRole("button", { name: "Send message" }).click();
+}
+/**
+ * The Session pane, shown. It may already be: the panel the project's own chat opens stays beside the
+ * next conversation, and pressing its button then would close it.
+ */
+async function showSession(w) {
+	const toggle = w.page.getByTestId("session-panel-toggle");
+	await expect(toggle).toBeVisible({ timeout: T });
+	if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+	await expect(toggle).toHaveAttribute("aria-pressed", "true");
 }
 async function conversationId(w) {
 	return w.page.evaluate(async () => {
@@ -116,7 +126,8 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		await w.app.evaluate(({ shell }) => {
 			globalThis.__opened = [];
 			shell.openPath = async (path) => {
@@ -128,10 +139,11 @@ flow(
 		await ask(w, "make a one-page web page for my coffee shop and show me how it looks");
 		await acceptUntil(w, /I wrote ada-kahve\/index\.html/);
 		await expect(w.page.getByText(/I wrote ada-kahve\/index\.html/).first()).toBeVisible({ timeout: T });
-		await expect(w.page.getByText(AUDIT_REPLY)).toBeVisible({ timeout: T });
-		// The scripted reply is on the screen once. The second text in the turn is the model's answer to the
+		await expect(w.page.getByText(AUDIT_REPLY, { exact: true })).toBeVisible({ timeout: T });
+		// The scripted reply is on the screen once (the message's hidden heading for a screen reader repeats
+		// how it begins, so the drawn paragraphs are counted). The second text in the turn is the model's answer to the
 		// kernel's once-only reminder, a request of its own, and it says something different.
-		assert.equal(await w.page.getByText(/I wrote ada-kahve\/index\.html/).count(), 1, "the reply is drawn once");
+		assert.equal(await w.page.getByRole("paragraph").filter({ hasText: /I wrote ada-kahve\/index\.html/ }).count(), 1, "the reply is drawn once");
 		assert.equal(w.model.auditRequests.length, 1, "the reminder made exactly one more request");
 		// A page is no card under the reply (cards are for documents and handed-over files): it opens by itself in
 		// the Browser pane, beside the conversation, and the Session pane lists it among the conversation's outputs.
@@ -141,17 +153,17 @@ flow(
 
 		await only(async () => {
 			assert.equal(await w.page.locator("[data-output-chip]").count(), 0, "a page is not drawn as a chip");
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(1, { timeout: T });
 			await expect(w.page.locator("[data-output-row]").first()).toContainText("index.html");
 
 			// The host's own note of what Desktop shows reached the model, once, in its environment facts.
 			const first = w.model.requests.find((request) => !JSON.stringify(request.messages).includes("Resolve a conversation-history"));
 			const system = JSON.stringify(first.messages);
-			assert.match(system, /Desktop shows the \.html page you write in its Browser pane, and the \.md and image files you write in its Files pane/);
+			assert.match(system, /When your reply ends, Desktop may open an \.html page or picture you wrote in its Browser pane, and a PDF in its Files pane: to show a page or document, write the file and name it\./);
 			assert.match(system, /Start a server only when the project has its own dev or start script/);
 			assert.doesNotMatch(system, /file: address/);
-			assert.equal((system.match(/Desktop shows the/g) ?? []).length, 1, "said once");
+			assert.equal((system.match(/Desktop may open/g) ?? []).length, 1, "said once");
 
 			// The conversation is named by the model: the sidebar row and the header say it.
 			await expect(w.page.getByText(TITLE, { exact: true }).first()).toBeVisible({ timeout: T });
@@ -188,7 +200,8 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		await ask(w, TURKISH_PROMPT);
 		await acceptUntil(w, /Sayfayı kahve\/index\.html olarak yazdım\./);
 		await expect(w.page.locator("[data-conversation-title]")).toHaveText(
@@ -209,7 +222,7 @@ flow(
 );
 
 flow(
-	"a document the turn writes is shown formatted",
+	"a document the turn writes does not open by itself, and opens formatted from the outputs",
 	{
 		title: "Menu document",
 		rules: [
@@ -223,13 +236,18 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		await ask(w, "write a short menu document for the coffee shop");
 		await acceptUntil(w, /I wrote docs\/menu\.md/);
-		if (after) await expect(w.page.locator('[data-output-preview="markdown"]')).toBeVisible({ timeout: T });
-		else await new Promise((resolve) => setTimeout(resolve, 1500));
+		// The reply has ended (its foot is drawn), which is when a file would open by itself.
+		await expect(w.page.getByRole("button", { name: "Copy message" }).first()).toBeAttached({ timeout: T });
 		await shot(w, "document");
 		await only(async () => {
+			await expect(w.page.locator("[data-output-preview]")).toHaveCount(0);
+			await expect(w.page.getByRole("region", { name: "Files", exact: true })).toHaveCount(0);
+			await showSession(w);
+			await w.page.locator('[data-output-row$="docs/menu.md"]').click();
 			const doc = w.page.locator('[data-output-preview="markdown"]');
 			await expect(doc.getByRole("heading", { name: "Menu" })).toBeVisible();
 			await expect(doc.locator("li")).toHaveCount(3);
@@ -264,13 +282,14 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		await ask(w, "write a small script that adds three numbers");
 		await acceptUntil(w, /I wrote tools\/count\.js/);
 		await only(async () => {
 			// A script does not open by itself; its row in the Session pane's outputs opens it in the Files pane.
 			await expect(w.page.locator('[data-output-preview]')).toHaveCount(0);
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await w.page.locator('[data-output-row$="tools/count.js"]').click();
 			const code = w.page.getByRole("region", { name: "Files", exact: true }).locator(".file-source");
 			await expect(code).toBeVisible({ timeout: T });
@@ -329,10 +348,11 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		await ask(w, "touch a file with the shell");
 		await acceptUntil(w, /The command ran\./);
-		await expect(w.page.getByText("The command ran.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("The command ran.", { exact: true })).toBeVisible({ timeout: T });
 		// The turn has ended and its foot is drawn before the picture is taken.
 		await expect(w.page.getByRole("button", { name: "Copy message" }).first()).toBeAttached({ timeout: T }).catch(() => {});
 		await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -355,9 +375,9 @@ flow(
 		await only(async () => {
 			// The top bar's button names the file count and totals ("Changes, 2 changed files, ..."), so it is found by its place.
 			await w.page.locator('[data-pane-button="changes"]').click();
-			await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });
+			await expect(w.page.locator('[data-pane="changes"]')).toBeVisible({ timeout: T });
 			// Both files are outputs: the Session pane lists them.
-			await w.page.getByRole("button", { name: "Session", exact: true }).click();
+			await showSession(w);
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(2);
 		});
 	},
@@ -395,7 +415,8 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		// A conversation of its own: the project's chat has its own title and prompt.
+		await openProjectHome(w);
 		const gate = join(w.root, "gate");
 		// The gate is outside the project folder; the command waits for it to appear, so the step
 		// lasts exactly as long as the test lets it, with no clock involved.
@@ -418,33 +439,38 @@ flow(
 						.textContent({ timeout: 5000 })
 						.catch(() => "")
 				)?.trim();
-			const before = await readTotal();
+			// No time is said while it waits for the person, however long that is.
+			assert.equal(await readTotal(), "");
 			await w.page.clock.fastForward(90_000);
 			await new Promise((resolve) => setTimeout(resolve, 600));
-			const later = await readTotal();
-			assert.equal(later, before, `the total holds still during the wait: ${before} then ${later}`);
+			assert.equal(await readTotal(), "", "still no time after a long wait");
 			assert.doesNotMatch(await status.innerText(), /1m 3\d|1m [4-9]\d|2m/, "a minute and a half of waiting is not counted");
 		});
 		await acceptUntil(w, /The held file is written\./);
 
-		// 2. A running step is named beside the turn total, and the last two steps stay in view.
+		// 2. A running step is named beside the turn total; the run of steps is one closed line that opens to its rows.
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
 		await ask(w, "do the five steps now");
 		await card(w).waitFor({ timeout: T });
-		await card(w).getByRole("button", { name: "Accept", exact: true }).click();
+		await card(w).getByRole("button", { name: "Allow once", exact: true }).click();
 		await only(async () => {
 			// Owner decision (2026-12-06): the line carries the turn's total only, no step clock.
 			await w.page.clock.fastForward(12_000);
 			const header = await w.page.locator(".activity-trigger[data-live]").first().innerText();
 			assert.match(header, /Running/, "the step is named in words");
 			assert.equal(await w.page.locator("[data-live-step-clock]").count(), 0, "no clock of its own");
-			const steps = w.page.locator(".live-steps");
-			await expect(steps).toBeVisible();
-			await expect(steps.getByRole("button", { name: "2 more steps" })).toBeVisible();
-			assert.equal(await steps.locator('[data-transcript-entry-key], .tool, .tool-row').count() > 0, true);
-			await shot(w, "live-steps");
-			await steps.getByRole("button", { name: "2 more steps" }).click();
+			// Nothing is listed under the line: it stays closed until the person opens it.
 			await expect(w.page.locator(".live-steps")).toHaveCount(0);
+			const line = w.page.locator(".activity-trigger[data-live]").first();
+			await expect(line).toHaveAttribute("aria-expanded", "false");
+			const block = w.page.locator(".turn-activity").filter({ has: w.page.locator(".activity-trigger[data-live]") });
+			await expect(block.locator(".tool").first()).toBeHidden();
+			await shot(w, "live-steps");
+			await line.click();
+			await expect(line).toHaveAttribute("aria-expanded", "true");
+			await expect(block.locator(".tool").first()).toBeVisible();
+			await line.click();
+			await expect(line).toHaveAttribute("aria-expanded", "false");
 		});
 		if (!after) await shot(w, "live-steps");
 		writeFileSync(gate, "go\n");

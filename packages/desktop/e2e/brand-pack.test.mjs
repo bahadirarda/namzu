@@ -89,6 +89,8 @@ async function openProjectAs(w, composerName, prefix = "") {
 	await expect(consent).toBeVisible({ timeout: T });
 	await shot(w, `${prefix}dialog-trust-folder`);
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
+	// The screen moves onto the project's own chat once it has connected; words typed before stay behind.
+	await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
 	await expect(w.page.getByRole("textbox", { name: composerName })).toBeEnabled({ timeout: T });
 }
 
@@ -125,7 +127,7 @@ test("a brand pack: the app, About, the Plugins list and the agent say DT Harnes
 		const composer = w.page.getByRole("textbox", { name: "Message DT Harness" });
 		await composer.fill("Who are you?");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText(/I am DT Harness, the assistant of DT Harness Ltd/)).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("paragraph").filter({ hasText: /I am DT Harness, the assistant of DT Harness Ltd/ })).toBeVisible({ timeout: T });
 		const told = JSON.stringify(w.model.requests);
 		assert.ok(told.includes("You are DT Harness, the assistant in DT Harness Desktop."), "the model is told it is DT Harness");
 		assert.ok(told.includes("Your name is DT Harness."), "and that its name is DT Harness");
@@ -175,7 +177,7 @@ test("a brand pack: the app, About, the Plugins list and the agent say DT Harnes
 		const composer2 = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await composer2.fill("Who are you?");
 		await w.page.getByRole("button", { name: "Send message" }).click();
-		await expect(w.page.getByText(/I am DT Harness, the assistant of DT Harness Ltd/).last()).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("paragraph").filter({ hasText: /I am DT Harness, the assistant of DT Harness Ltd/ }).last()).toBeVisible({ timeout: T });
 		const last = JSON.stringify(w.model.requests.at(-1));
 		assert.ok(last.includes("You are Namzu, the assistant in Namzu Desktop."), `with the pack removed the model is told it is Namzu: ${last.slice(0, 400)}`);
 		await openSettings(w, "About");

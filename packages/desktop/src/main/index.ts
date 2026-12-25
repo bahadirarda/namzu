@@ -189,7 +189,7 @@ import {
 } from './engine-updates-system.js'
 import { EngineUpdates } from './engine-updates.js'
 import { existingFolders } from './existing-folders.js'
-import { isQuitRefusal } from './expected-close.js'
+import { quitRefusalAnswer } from './expected-close.js'
 import { createOpenedExtensionFile, extensionFileFromArgv } from './extension-file-open.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
@@ -354,6 +354,7 @@ import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
 import { createSmokeUpdateRequest } from './smoke-update-request.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
+import { splitRoom } from './split-room.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
 import {
@@ -3290,10 +3291,9 @@ function register(): void {
 					},
 					++sequence,
 				).catch((error: unknown) => {
-					// A request still in flight when the app begins to quit is refused by the layer below;
-					// nobody is left to read the refusal, and Electron would print it as a handler error.
-					if (quitting && isQuitRefusal(error)) return undefined
-					throw error
+					// A request still in flight when the app begins to quit is refused by the layer below.
+					// Answered as an expected refusal: Electron would print a rejection as a handler error.
+					throw quitRefusalAnswer(quitting, error)
 				}),
 			),
 		)
@@ -3357,13 +3357,7 @@ function register(): void {
 			const target = windows.entries().find(([windowId]) => windowId === action.targetWindowId)?.[1]
 			if (!target || target.isDestroyed())
 				throw new ExpectedHostAnswer('The destination window is unavailable.')
-			const [width, height] = target.getContentSize()
-			size = { width, height: Math.max(1, height - 32) }
-			if (action.size && Number.isFinite(action.size.width) && Number.isFinite(action.size.height))
-				size = {
-					width: Math.max(1, Math.min(width, action.size.width)),
-					height: Math.max(1, Math.min(size.height, action.size.height)),
-				}
+			size = splitRoom(target.getContentSize(), target.webContents.getZoomFactor(), action.size)
 		}
 		const view = workspace.action(id, action, size)
 		// A terminal lives as long as its tab: closing the tab ends the process tree.

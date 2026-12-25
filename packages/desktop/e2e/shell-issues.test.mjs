@@ -5,6 +5,7 @@
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/shell-issues.test.mjs
 // Pictures: NAMZU_E2E_SHOTS=<folder> (turns pictures on).
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
@@ -48,8 +49,11 @@ flow("Appearance System is handed to the native theme, and a colour is not writt
 	await setAppearance(w, "system");
 	await expect.poll(() => themeSource(w), { timeout: T }).toBe("system");
 	// The page follows what the device reports, and stays following it after the colour was resolved.
-	const deviceDark = await w.app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors);
-	await expect(w.page.locator("html")).toHaveClass(deviceDark ? /dark/ : /^(?!.*dark)/);
+	// What it is told is set here: the driver otherwise reports light whatever the computer is set to.
+	for (const device of ["dark", "light", "dark"]) {
+		await w.page.emulateMedia({ colorScheme: device });
+		await expect(w.page.locator("html")).toHaveClass(device === "dark" ? /dark/ : /^(?!.*dark)/);
+	}
 	assert.equal(await themeSource(w), "system", "resolving the colour did not pin the source");
 	await shot(w, "appearance-system");
 });
@@ -70,9 +74,11 @@ flow(
 		await send(w, "Please write the file");
 		await expect(card(w)).toBeVisible({ timeout: T });
 		const group = w.page.locator("[data-project-group]").first();
-		const badge = group.locator(".sidebar-project-attention");
+		// The project's own chat has no row of its own, so the project's row carries the mark: a shield
+		// without a word, with the sentence as its tooltip.
+		const badge = group.locator('.sidebar-project-mark[data-kind="waiting"]');
 		await expect(badge).toBeVisible({ timeout: T });
-		await expect(badge).toContainText("Waiting");
+		await expect(badge).toHaveAttribute("title", "A conversation is waiting for you");
 		// Said in words for a screen reader, on the row itself.
 		await expect(group.getByRole("button", { name: /^Open / })).toHaveAccessibleDescription(
 			"A conversation is waiting for you",
@@ -89,7 +95,7 @@ flow(
 		});
 		await shot(w, "project-waiting-card");
 		// Answered, the badge goes.
-		await card(w).getByRole("button", { name: "Accept", exact: true }).click();
+		await card(w).getByRole("button", { name: "Allow once", exact: true }).click();
 		await expect(w.page.getByText("Wrote it.").first()).toBeVisible({ timeout: T });
 		await expect(badge).toHaveCount(0, { timeout: T });
 	},
@@ -101,14 +107,19 @@ flow(
 	"attached documents wear their format, in colour and in words, and a long name keeps its extension",
 	{
 		rules: [{ match: /^Here are my files/, steps: [{ text: "Got them." }] }],
-		files: { "Report.pdf": "%PDF-1.4\n", [LONG]: "docx", "Budget.xlsx": "xlsx", "Deck.pptx": "pptx" },
 	},
 	async (w) => {
+		// Files from outside the project: they are attached as copies, and a copy's chip says its format.
+		// (A file already in the project is named by its path instead, and its chip says so.)
+		const elsewhere = join(w.root, "elsewhere");
+		mkdirSync(elsewhere, { recursive: true });
+		const files = { "Report.pdf": "%PDF-1.4\n", [LONG]: "docx", "Budget.xlsx": "xlsx", "Deck.pptx": "pptx" };
+		for (const [name, body] of Object.entries(files)) writeFileSync(join(elsewhere, name), body);
 		await w.app.evaluate(
 			(_e, paths) => {
 				globalThis.__e2eDialog.open = paths;
 			},
-			["Report.pdf", LONG, "Budget.xlsx", "Deck.pptx"].map((name) => join(w.project, name)),
+			Object.keys(files).map((name) => join(elsewhere, name)),
 		);
 		await w.page.getByRole("button", { name: "Add", exact: true }).click();
 		await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();

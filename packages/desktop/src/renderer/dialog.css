@@ -7,6 +7,12 @@
 	z-index: var(--z-scrim);
 	background: var(--dialog-scrim);
 }
+/* A dialog opened from inside a popover lies over the popover it came from; its own controls could
+   otherwise be under it and out of the pointer's reach. */
+.dialog-scrim.dialog-over-popover,
+.dialog-viewport.dialog-over-popover {
+	z-index: var(--z-popover-dialog);
+}
 .dialog-viewport {
 	position: fixed;
 	inset: 0;

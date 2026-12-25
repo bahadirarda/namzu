@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_E2E_SHOTS, join(repoRoot, "e2e-pictures/sidebar-unread-20261107"));
@@ -42,6 +42,15 @@ const record = (page) =>
  */
 const turnOver = (page) => expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 const mainsView = (page) => page.evaluate(() => window.namzu.conversationUnread());
+/**
+ * A conversation beside the project's own chat, which has no row in the sidebar: every conversation
+ * these flows watch has one.
+ */
+const besideProjectChat = async (page) => {
+	await expect(page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
+	await page.getByRole("button", { name: "New conversation tab" }).click();
+	await expect(page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+};
 
 test("one mark per row, unread in every window, cleared once", { timeout: 360000 }, async () => {
 	const w = await createWorld({ rules: RULES, env: { SHELL: "/bin/sh" } });
@@ -50,6 +59,7 @@ test("one mark per row, unread in every window, cleared once", { timeout: 360000
 		await launch(w);
 		const one = w.page;
 		await openProject(w);
+		await besideProjectChat(one);
 
 		// Three conversations, all finished. Charlie then goes to a second window.
 		await send(w, "alpha chat");
@@ -158,6 +168,7 @@ test("Recents groups by day with pinned conversations apart, and shows no mark o
 		await launch(w);
 		const page = w.page;
 		await openProject(w);
+		await besideProjectChat(page);
 		await send(w, "alpha chat");
 		await expect(page.getByText("Reply alpha.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await page.getByRole("button", { name: "New conversation tab" }).click();
@@ -236,11 +247,12 @@ test("a conversation waiting for approval shows its own mark in the list", { tim
 		await launch(w);
 		const page = w.page;
 		await openProject(w);
+		await besideProjectChat(page);
 		await send(w, "alpha chat");
 		await expect(page.getByText("Reply alpha.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await page.getByRole("button", { name: "New conversation tab" }).click();
 		await send(w, "write the file please");
-		await expect(page.getByRole("button", { name: "Accept", exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(page.getByRole("button", { name: "Allow once", exact: true }).first()).toBeVisible({ timeout: T });
 		await row(page, "alpha chat").click();
 		await status(page, "write the file please", "permission");
 		await expect(row(page, "write the file please").locator('[aria-label="Approval needed"]')).toBeVisible();
@@ -280,19 +292,21 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 			await expect(page.getByText("Fixture reply.", { exact: true }).first()).toBeVisible({ timeout: T });
 			await turnOver(page);
 		};
+		await besideProjectChat(page);
 		await send(w, approval);
-		await expect(page.getByRole("button", { name: "Accept", exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(page.getByRole("button", { name: "Allow once", exact: true }).first()).toBeVisible({ timeout: T });
 		for (let project = 0; project < 3; project += 1) {
 			if (project > 0) {
 				const path = join(w.root, `project-${project}`);
 				mkdirSync(join(path, ".git"), { recursive: true });
-				await addExistingFolder(w, path);
+				await addFolderFromSearch(w, path);
 				await expect(page.locator("[data-project-group]")).toHaveCount(project + 1, { timeout: T });
+				await expect(page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
 			}
 			const start = project === 0 ? 1 : 0;
 			const end = project === 2 ? 4 : 5;
 			for (let index = start; index < end; index += 1) {
-				if (project === 0 || index > 0) await newTab();
+				await newTab();
 				if (project === 0 && index === 1) {
 					await send(w, unread);
 					await status(page, unread, "running");
@@ -325,8 +339,8 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		const recents = () => page.locator(".sidebar-recents");
 		const filter = (name) => recents().getByRole("button", { name: `Recents filter: ${name}` });
 		const list = () => recents().locator("[data-thread-item]");
-		const projects = page.locator('[data-sidebar-section="Folders"]');
-		await projects.getByRole("button", { name: /^Folders/ }).click();
+		const projects = page.locator('[data-sidebar-section="Projects"]');
+		await projects.getByRole("button", { name: /^Projects/ }).click();
 		await projects.getByRole("button", { name: "Show conversations that need you" }).click();
 		await expect(filter("Needs you")).toBeVisible({ timeout: T });
 		await expect(list().first().locator(".sidebar-conversation-button")).toHaveAttribute("aria-label", approval, { timeout: T });
@@ -334,7 +348,7 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		assert.deepEqual(await list().evaluateAll((rows) => rows.map((item) => item.dataset.status)), ["permission", "running", "unread"]);
 
 		await recents().getByRole("button", { name: approval, exact: true }).click();
-		await expect(page.getByRole("button", { name: "Accept", exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(page.getByRole("button", { name: "Allow once", exact: true }).first()).toBeVisible({ timeout: T });
 
 		await filter("Needs you").click();
 		await expect(list()).toHaveCount(1, { timeout: T });

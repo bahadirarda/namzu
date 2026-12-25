@@ -265,8 +265,10 @@ import {
 	withoutSavedClaim,
 } from './friendly-errors.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
+import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
+import { type HistoryPlace, historyPlace } from './history-place.js'
 import {
 	HOME_PLACE_KEY,
 	NO_CHAT_LINE,
@@ -511,7 +513,12 @@ import { useScheduledResults } from './scheduled-results.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
-import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
+import {
+	markOverviewPanelShown,
+	overviewPanelWasShown,
+	readSessionPanelOpen,
+	writeSessionPanelOpen,
+} from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
@@ -1192,45 +1199,51 @@ export function App({
 		'spaces' | 'customize' | 'scheduled' | 'projects' | null
 	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
-		entries: (
-			| { view: 'conversation'; projectId: string; sessionId: string }
-			| { view: 'scheduled' }
-		)[]
+		entries: HistoryPlace[]
 		index: number
 	}>({ entries: [], index: -1 })
 	const historyReplay = useRef<string | null>(null)
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
-	const historyProjectId = scheduledVisible ? '' : projectId
-	const historySessionId = scheduledVisible ? '' : sessionId
+	const shownPlace = historyPlace({
+		scheduled: scheduledVisible,
+		projectId,
+		sessionId,
+		chatProject: Boolean(projects.find((item) => item.id === projectId)?.isChat),
+		settled: projectsLoaded && !restoringTabs,
+	})
+	const placeKind = shownPlace?.view
+	const historyProjectId = shownPlace?.view === 'conversation' ? shownPlace.projectId : ''
+	const historySessionId = shownPlace?.view === 'conversation' ? shownPlace.sessionId : ''
 	useEffect(() => {
-		if (!scheduledVisible && !historyProjectId) return
-		const key = scheduledVisible ? 'scheduled' : `${historyProjectId}/${historySessionId}`
+		if (!placeKind) return
+		const key = placeKind === 'scheduled' ? 'scheduled' : `${historyProjectId}/${historySessionId}`
 		const replay = historyReplay.current === key
 		historyReplay.current = null
 		setNavigationHistory((previous) => {
 			const current = previous.entries[previous.index]
 			if (replay) return previous
 			if (
-				scheduledVisible
+				placeKind === 'scheduled'
 					? current?.view === 'scheduled'
 					: current?.view === 'conversation' &&
 						current.projectId === historyProjectId &&
 						current.sessionId === historySessionId
 			)
 				return previous
-			const entry = scheduledVisible
-				? { view: 'scheduled' as const }
-				: {
-						view: 'conversation' as const,
-						projectId: historyProjectId,
-						sessionId: historySessionId,
-					}
+			const entry: HistoryPlace =
+				placeKind === 'scheduled'
+					? { view: 'scheduled' }
+					: {
+							view: 'conversation',
+							projectId: historyProjectId,
+							sessionId: historySessionId,
+						}
 			const entries = [...previous.entries.slice(0, previous.index + 1), entry].slice(-100)
 			return { entries, index: entries.length - 1 }
 		})
-	}, [scheduledVisible, historyProjectId, historySessionId])
+	}, [placeKind, historyProjectId, historySessionId])
 	const [threads, setThreads] = useState<Record<string, ThreadState>>({})
 	// A request that was answered or taken back takes what was written on its card with it.
 	const openRequests = useRef(new Set<string>())
@@ -1718,12 +1731,11 @@ export function App({
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
 	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
 	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
-	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
-		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		if (!overviewHere || !sessionId || overviewPanelWasShown(viewState, sessionId)) return
 		const workspace = document.querySelector('.workspace')?.clientWidth
 		if (!overviewPanelFits(workspace || window.innerWidth)) return
-		panelShownFor.current.add(sessionId)
+		markOverviewPanelShown(viewState, sessionId)
 		setSessionPanelOpen(true)
 	}, [overviewHere, sessionId, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)
@@ -6236,16 +6248,18 @@ export function App({
 					activation.current = null
 					setError('')
 					setConversations((all) => all.filter((item) => item.id !== target))
-					void api.removeConversation?.(target).catch(() => undefined)
-					void onAction({ kind: 'close', groupId: context.current.group.id, tabId: target })
-						.catch((closeFailure) => showError(closeFailure, 'close the tab'))
-						.finally(() => {
-							setSessionId('')
-							takeHomePlace.current(view.projectId)
-							setConversationSelection(null)
-							setTabsRestored(true)
-							setRestoringTabs(false)
-						})
+					void closeGoneTab({
+						close: () =>
+							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
+						drop: () => api.removeConversation?.(target),
+						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
+					}).finally(() => {
+						setSessionId('')
+						takeHomePlace.current(view.projectId)
+						setConversationSelection(null)
+						setTabsRestored(true)
+						setRestoringTabs(false)
+					})
 					return
 				}
 				showError(failure, 'open the conversation')

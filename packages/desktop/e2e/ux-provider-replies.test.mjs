@@ -133,8 +133,8 @@ headlineFlow(
 		{ type: "invalid_request_error", code: "model_not_found" },
 		{ "x-request-id": "req_9f8e7d" },
 	),
-	"Your OpenAI account can’t use gpt-5. Choose another model.",
-	["Open model settings"],
+	"Your OpenAI account can’t use gpt-5. Switch model.",
+	["Switch model"],
 	new RegExp(
 		`${PROVIDER_NAME}: access was refused\\nStatus: 403 · Provider said: “Your project does not have access to model gpt-5” · Type: invalid_request_error · Code: model_not_found\\nProject: proj_abc123\\nRequest ID: req_9f8e7d`,
 	),
@@ -147,8 +147,8 @@ headlineFlow(
 		type: "insufficient_quota",
 		code: "insufficient_quota",
 	}, { "x-request-id": "req_quota01" }),
-	"Your OpenAI account is out of credit. Add credit in your OpenAI billing page, then send again.",
-	["Open model settings"],
+	"Your OpenAI account is out of credit. Add credit in your OpenAI billing page, then send again, or switch model.",
+	["Switch model", "Try again"],
 	new RegExp(
 		`${PROVIDER_NAME}: rate limited by the provider\\nStatus: 429 · Provider said: “You exceeded your current quota, please check your plan and billing details” · Type: insufficient_quota\\nRequest ID: req_quota01`,
 	),
@@ -161,7 +161,11 @@ headlineFlow(
 		type: "rate_limit_error",
 		code: "rate_limit_exceeded",
 	}, { "x-request-id": "req_9f8e7e" }),
-	"OpenAI asked Namzu to slow down. Give it a minute.",
+	// The service asked for more than a minute and a half (the scripted 429 asks for five minutes), so the
+	// line names the time to try again instead of saying to give it a minute (and the day, when that is tomorrow).
+	new RegExp(
+		`^${PROVIDER_NAME} asked Namzu to slow down\\. Try again (on [A-Z][a-z]{2}, [A-Z][a-z]{2} \\d{1,2} )?at \\d{1,2}:\\d{2}(\\s?[AP]M)?\\.$`,
+	),
 	["Retry"],
 	new RegExp(
 		`${PROVIDER_NAME}: rate limited by the provider\\nStatus: 429 · Provider said: “Rate limit reached for gpt-5 on requests per min. Limit: 3, Used: 3” · Type: rate_limit_error · Code: rate_limit_exceeded\\nRequest ID: req_9f8e7e`,
@@ -183,8 +187,8 @@ headlineFlow(
 	json(404, "The model `gpt-9` does not exist or you do not have access to it.", {
 		code: "model_not_found",
 	}),
-	"OpenAI doesn’t offer that model to your account. Choose another model.",
-	["Open model settings"],
+	"OpenAI doesn’t offer that model to your account. Switch model.",
+	["Switch model"],
 	new RegExp(`${PROVIDER_NAME}: the provider rejected the request as invalid`),
 	"404-model-missing",
 );
@@ -432,7 +436,7 @@ for (const [status, contentType, body, tail, shotName] of [
 			// once, and nothing of the closed turn stands in its place.
 			w.model.rules[0].steps = [{ text: "The provider is back." }];
 			await w.page.getByRole("button", { name: "Send message" }).click();
-			await expect(w.page.getByText("The provider is back.")).toBeVisible({ timeout: T });
+			await expect(w.page.getByText("The provider is back.", { exact: true })).toBeVisible({ timeout: T });
 			const seen = historySeenBy(w.model.requests.at(-1), "please go wrong");
 			assert.equal(seen.copies, 1, `the provider saw the message once; it received ${seen.roles.join(", ")}`);
 			assert.ok(!seen.roles.some((role) => role.startsWith("assistant")), `no assistant message from the abandoned turn: ${seen.roles.join(", ")}`);

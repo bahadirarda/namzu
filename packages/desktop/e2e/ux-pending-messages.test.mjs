@@ -68,8 +68,12 @@ async function steer(w, text) {
 	await box(w).press("Enter");
 }
 async function hold(w, text) {
+	// Tab queues only once the message before it has reached the app; until then it moves on to the next
+	// control, so it is pressed when nothing is still on its way.
+	await expect(w.page.locator('[data-pending-kind="sending"]')).toHaveCount(0, { timeout: T });
 	await box(w).fill(text);
 	await box(w).press("Tab");
+	await expect(box(w)).toHaveValue("", { timeout: T });
 }
 
 flow("a message typed while working waits as a bubble at the end of the conversation", async (w) => {
@@ -78,6 +82,8 @@ flow("a message typed while working waits as a bubble at the end of the conversa
 	await expect(rows(w)).toHaveCount(1);
 	await expect(rows(w).first()).toContainText("Sending to this reply");
 	// It is in the conversation, after the first message, above the working row; nothing is in the composer.
+	// A message rises a few pixels into its place as it arrives, so it is measured once it has arrived.
+	await rows(w).first().evaluate((el) => Promise.allSettled(el.getAnimations().map((animation) => animation.finished)));
 	const layout = await w.page.evaluate(() => {
 		const bubble = document.querySelector("[data-pending-message-id]").getBoundingClientRect();
 		const body = document.querySelector(".conversation-body").getBoundingClientRect();
@@ -142,6 +148,8 @@ flow("up in an empty composer edits the newest waiting message in place, keeping
 
 flow("a message stops waiting when the model receives it, and then is a normal message", async (w) => {
 	await steer(w, "ikinci-mesaj");
+	// The steered message has its row before the next is typed; Tab queues only once it is on its way no more.
+	await expect(rows(w)).toHaveCount(1);
 	await hold(w, "ucuncu-mesaj");
 	await expect(rows(w)).toHaveCount(2);
 	await shot(w, "pending-before-delivery");

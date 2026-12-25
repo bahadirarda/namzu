@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { freezeApp } from "./harness.mjs";
 import { createRequire } from "node:module";
 import { desktopRoot } from "./harness.mjs";
+import { quietLaunch } from "./mac-quiet.mjs";
 
 const require = createRequire(join(desktopRoot, "package.json"));
 const { _electron } = require("@playwright/test");
@@ -54,19 +55,21 @@ before(async () => {
 	const appDir = freezeApp(root);
 	const home = join(root, "home");
 	mkdirSync(home, { recursive: true });
-	app = await _electron.launch({
-		executablePath: require("electron"),
-		args: [join(here, "agent-pane-lab-main.cjs"), `--user-data-dir=${join(root, "user-data")}`, "--no-sandbox", ...(process.env.NAMZU_E2E_ELECTRON_ARGS?.split(" ").filter(Boolean) ?? [])],
-		env: {
-			PATH: process.env.PATH ?? "",
-			DISPLAY: process.env.DISPLAY ?? "",
-			XAUTHORITY: process.env.XAUTHORITY ?? "",
-			HOME: home,
-			USERPROFILE: home,
-			LAB_DIST: join(appDir, "dist"),
-			LAB_WORK_FOLDERS: JSON.stringify({ c1: work, c2: join(root, "other") }),
-		},
-	});
+	app = await _electron.launch(
+		quietLaunch({
+			executablePath: require("electron"),
+			args: [join(here, "agent-pane-lab-main.cjs"), `--user-data-dir=${join(root, "user-data")}`, "--no-sandbox", ...(process.env.NAMZU_E2E_ELECTRON_ARGS?.split(" ").filter(Boolean) ?? [])],
+			env: {
+				PATH: process.env.PATH ?? "",
+				DISPLAY: process.env.DISPLAY ?? "",
+				XAUTHORITY: process.env.XAUTHORITY ?? "",
+				HOME: home,
+				USERPROFILE: home,
+				LAB_DIST: join(appDir, "dist"),
+				LAB_WORK_FOLDERS: JSON.stringify({ c1: work, c2: join(root, "other") }),
+			},
+		}),
+	);
 	await app.evaluate(async () => {
 		while (!globalThis.__lab) await new Promise((resolve) => setImmediate(resolve));
 	});

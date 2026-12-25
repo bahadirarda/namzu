@@ -56,7 +56,8 @@ test("signs in from a fresh home, cancels and retries, then gets the first answe
 		world = await createWorld({
 			noKey: true,
 			noPrefs: true,
-			env: { NAMZU_E2E_SIGNIN_URL: auth.url },
+			// A model server running on this computer would count as a ready model before anyone signs in.
+			env: { NAMZU_E2E_SIGNIN_URL: auth.url, NAMZU_E2E_NO_LOCAL_MODELS: "1" },
 			seed: (w) => writeFileSync(join(w.home, "config.yaml"), "network:\n  enabled: false\n"),
 			rules: [{ match: /hello account/i, steps: [{ text: "First answer after sign-in." }] }],
 		});
@@ -73,18 +74,27 @@ test("signs in from a fresh home, cancels and retries, then gets the first answe
 			.getByRole("button", { name: "Models", exact: true }).click();
 		const row = page.locator(".models-row").filter({ hasText: /subscription/i });
 		await expect(row.getByText("Not connected", { exact: true })).toBeVisible();
+		// Signing in starts in the browser and finishes by itself; the code is the other way, one button away.
+		const links = () => world.app.evaluate(() => globalThis.signInLinks);
+		const waiting = row.getByText("Approve the sign-in in your browser. Namzu continues by itself when the browser comes back.");
 		await row.getByRole("button", { name: /^Sign in to / }).click();
+		await expect(waiting).toBeVisible();
+		await expect(row.getByRole("button", { name: "Copy sign-in link" })).toBeEnabled();
+		await expect.poll(async () => (await links()).length).toBe(1);
+		await row.getByRole("button", { name: "Use a code instead" }).click();
 		await expect(row.getByText("Enter this code in your browser.")).toBeVisible();
 		await expect(row.getByText("TEST-1", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Copy sign-in code" })).toBeEnabled();
 		await expect(row.getByText(/^Expires in \d+s$/)).toBeVisible();
-		assert.equal((await world.app.evaluate(() => globalThis.signInLinks)).length, 1);
-		await row.getByRole("button", { name: "Cancel", exact: true }).click();
+		await expect.poll(async () => (await links()).length).toBe(2);
+		await row.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
 		await expect(row.getByText("Sign-in was cancelled.")).toBeVisible();
 		await expect(row.getByText("TEST-1", { exact: true })).toHaveCount(0);
 		assert.equal(existsSync(join(world.home, "credentials.json")), false);
 
 		await row.getByRole("button", { name: /^Retry sign-in for / }).click();
+		await expect(waiting).toBeVisible();
+		await row.getByRole("button", { name: "Use a code instead" }).click();
 		await expect(row.getByText("TEST-2", { exact: true })).toBeVisible();
 		auth.approve("2");
 		await expect(row.getByText("Connected via sign-in", { exact: true })).toBeVisible();

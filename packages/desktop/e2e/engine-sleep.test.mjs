@@ -3,16 +3,25 @@
 // environment so the test needs no real waiting of its own; the test awaits the app's own record.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/engine-sleep.test.mjs
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60_000;
 
 /** The engine processes the app has started: its own children running the CLI host's `acp --desktop`. */
 function liveEngines(appPid) {
 	const found = [];
+	// A Mac has no /proc: the same parent and command line are read from ps.
+	if (process.platform === "darwin") {
+		for (const line of execFileSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n")) {
+			const [pid, parent, ...command] = line.trim().split(/\s+/);
+			if (Number(parent) === appPid && command.includes("acp") && command.includes("--desktop")) found.push(Number(pid));
+		}
+		return found;
+	}
 	for (const entry of readdirSync("/proc")) {
 		if (!/^\d+$/.test(entry)) continue;
 		try {
@@ -62,10 +71,10 @@ test("idle engines sleep, and a conversation of a project that slept still answe
 	try {
 		await launch(world);
 		await openProject(world);
-		for (const folder of others) await addExistingFolder(world, folder);
+		for (const folder of others) await addFolderFromSearch(world, folder);
 		await expect(world.page.locator(".project-row")).toHaveCount(3, { timeout: T });
 		await send(world, "First question");
-		await expect(world.page.getByText("First answer.")).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(world.page.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: T });
 		const appPid = world.app.process().pid;
 		// The idle time is short, so an engine may already have gone to sleep by now: an engine that was
@@ -83,8 +92,8 @@ test("idle engines sleep, and a conversation of a project that slept still answe
 		// The next message starts the engine again and the conversation answers where it was.
 		const woken = events(world).filter((name) => name === "namzu.desktop.engine_woke").length;
 		await send(world, "Second question");
-		await expect(world.page.getByText("Second answer.")).toBeVisible({ timeout: T });
-		await expect(world.page.getByText("First answer.")).toBeVisible();
+		await expect(world.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("First answer.", { exact: true })).toBeVisible();
 		assert.ok(
 			events(world).filter((name) => name === "namzu.desktop.engine_woke").length > woken,
 			"the engine was woken for the message",

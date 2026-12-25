@@ -35,8 +35,12 @@ if (target) {
 			next.pathname = url.pathname;
 			return real(input instanceof Request ? new Request(next, input) : next, init);
 		}
-		if (url.hostname === "127.0.0.1" || url.hostname === "localhost")
-			return real(input, init);
+		const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+		// A flow about a person with no model at all asks for no local model server either: one that runs
+		// on this computer would otherwise count as a ready model.
+		if (loopback && process.env.NAMZU_E2E_NO_LOCAL_MODELS && (url.port === "11434" || url.port === "1234"))
+			return Promise.reject(new Error(`e2e: no local model server: ${url.host}`));
+		if (loopback) return real(input, init);
 		return Promise.reject(
 			new Error(`e2e: outbound request blocked: ${url.host}`),
 		);

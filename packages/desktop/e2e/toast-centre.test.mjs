@@ -37,11 +37,16 @@ const settled = (w) =>
 /** Makes the notice two lines long (the text is the only thing changed) and waits for its box to follow. */
 async function twoLines(w) {
 	const title = w.page.locator(".toast-root:not([data-ending-style]) .toast-title").first();
-	await expect(title).toBeVisible({ timeout: T });
-	await title.evaluate((el, text) => {
-		if (el.textContent !== text) el.textContent = text;
-	}, LONG);
-	await settled(w);
+	// The notice is drawn again when the page around it is rebuilt (a panel that opens, a new width), with its own
+	// words: the long ones are put back until they are still there once everything has settled.
+	await expect(async () => {
+		await expect(title).toBeVisible({ timeout: T });
+		await title.evaluate((el, text) => {
+			if (el.textContent !== text) el.textContent = text;
+		}, LONG);
+		await settled(w);
+		assert.equal(await title.textContent(), LONG);
+	}).toPass({ timeout: T });
 }
 
 /** Geometry of the visible toast, the host it centres in, the box, and where each text line starts. */
@@ -117,7 +122,7 @@ test("a two-line notice is centred over the conversation pane and over a page wi
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await card.getByRole("button", { name: "Accept", exact: true }).click();
+		await card.getByRole("button", { name: "Allow once", exact: true }).click();
 		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 		await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });

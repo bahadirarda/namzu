@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/hygiene-20261010/toasts-projects-pals");
@@ -80,11 +80,20 @@ const addMenu = async (w, item) => {
 };
 
 const sidebar = (w) => w.page.locator("aside.sidebar");
+// A conversation is listed under its project and in Recents as well: these are the rows under the project.
+const projectRows = (w) => sidebar(w).locator("[data-project-group] li[data-thread-item]");
 
 const CHATS = ["one", "two", "three", "four", "five", "six", "seven"].map((word) => ({
 	match: new RegExp(`${word} chat`),
 	steps: [{ text: `Reply ${word}.` }],
 }));
+
+// A project opens on its own conversation, which has no row in the sidebar; the ones listed there are beside it.
+async function openConversation(w) {
+	await openProject(w);
+	await w.page.getByRole("button", { name: "New conversation tab" }).click();
+	await expect(w.page.locator("[data-project-welcome]")).toHaveCount(0, { timeout: T });
+}
 
 async function chat(w, word) {
 	await send(w, `${word} chat`);
@@ -96,7 +105,7 @@ async function chat(w, word) {
 const overlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 flow("archiving three conversations leaves one toast and one Undo that restores all three", { rules: CHATS }, async (w) => {
-	await openProject(w);
+	await openConversation(w);
 	await chat(w, "one");
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await chat(w, "two");
@@ -106,7 +115,7 @@ flow("archiving three conversations leaves one toast and one Undo that restores 
 	// before archiving the next: the count is the real event, not a toast that was already there.
 	const said = [/^Conversation archived/, /^2 conversations archived/, /^3 conversations archived/];
 	for (const [index, word] of ["one", "two", "three"].entries()) {
-		const row = sidebar(w).locator("li[data-thread-item]", { hasText: `${word} chat` });
+		const row = projectRows(w).filter({ hasText: `${word} chat` });
 		await row.hover();
 		await row.getByRole("button", { name: "Archive", exact: true }).click();
 		await expect(w.page.locator(".toast-root:not([data-ending-style])", { hasText: said[index] })).toBeVisible({
@@ -120,25 +129,25 @@ flow("archiving three conversations leaves one toast and one Undo that restores 
 	await shots(w, "archive-three");
 	await w.page.getByRole("button", { name: "Undo", exact: true }).click();
 	for (const word of ["one", "two", "three"])
-		await expect(
-			sidebar(w).locator("li[data-thread-item]", { hasText: `${word} chat` }),
-		).toBeVisible({ timeout: T });
+		await expect(projectRows(w).filter({ hasText: `${word} chat` })).toBeVisible({ timeout: T });
 });
 
-// A project made in the app opens its own chat with the Threads and Context panel beside it; the
-// folder note lives in the Context tab (there is no project home strip and no folder chip in the
-// header). The check keeps its strength: the note and the panel sit clear of the starters and the
-// composer, and nothing scrolls sideways. Where the workspace is too narrow to hold the panel beside
+// A project made in the app opens its own chat with the Threads and Context panel beside it. A project
+// with no folder says nothing about that there (its folders are in Project settings, Environment): no
+// "No folder yet" card, no project home strip and no folder chip. The Context tab's cards and the panel
+// sit clear of the starters and the composer, and nothing scrolls sideways. Where the workspace is too narrow to hold the panel beside
 // the chat (900 px with the sidebar open) the panel is a card over the chat, so a project made there
 // opens with the panel closed, and the card is checked only for staying inside the window and clear
 // of the composer once the person opens it.
-flow("A new project with no folder: the Context note sits clear of the starters and the composer beside the chat at 1280 px", {}, async (w) => {
+flow("A new project with no folder: its Context tab has no folder card and sits clear of the starters and the composer beside the chat at 1280 px", {}, async (w) => {
 	await addMenu(w, "New project");
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.getByRole("tab", { name: "Context" })).toBeVisible({ timeout: T });
 	await w.page.getByRole("tab", { name: "Context" }).click();
-	await expect(w.page.locator("[data-context-no-folder]")).toBeVisible({ timeout: T });
+	await expect(w.page.locator("aside.pane-session").getByText("Instructions", { exact: true })).toBeVisible({ timeout: T });
+	await expect(w.page.locator("[data-context-no-folder]")).toHaveCount(0);
+	await expect(w.page.getByText("No folder yet")).toHaveCount(0);
 	await expect(w.page.locator("[data-project-folder-strip]")).toHaveCount(0);
 	await expect(w.page.locator(".toast-title", { hasText: /^Created “Copenhagen Trip” in / })).toHaveCount(0);
 	const starters = w.page.getByRole("button", { name: "Plan a task" });
@@ -151,7 +160,7 @@ flow("A new project with no folder: the Context note sits clear of the starters 
 		const boxes = await w.page.evaluate(async () => {
 			const box = (el) => el?.getBoundingClientRect().toJSON();
 			const read = () => ({
-				note: box(document.querySelector("[data-context-no-folder]")),
+				note: box([...document.querySelectorAll("aside.pane-session *")].find((e) => e.childElementCount === 0 && e.textContent?.trim() === "Instructions")),
 				panel: box(document.querySelector('aside.pane-session')),
 				composer: box(document.querySelector('[aria-label="Message Namzu"]')),
 				starters: ["Plan a task", "Research a topic", "What can you do?"].map((name) =>
@@ -168,10 +177,10 @@ flow("A new project with no folder: the Context note sits clear of the starters 
 			}
 			return read();
 		});
-		assert.ok(boxes.note, `the folder note is drawn at ${width}px`);
+		assert.ok(boxes.note, `the Context tab is drawn at ${width}px`);
 		assert.ok(boxes.scroll <= 0, `nothing scrolls sideways at ${width}px`);
 		for (const starter of boxes.starters.filter(Boolean)) {
-			assert.equal(overlap(boxes.note, starter), false, `the note covers a starter at ${width}px`);
+			assert.equal(overlap(boxes.note, starter), false, `the Context tab covers a starter at ${width}px`);
 			assert.equal(overlap(boxes.panel, starter), false, `the panel covers a starter at ${width}px`);
 		}
 		if (boxes.composer)
@@ -209,7 +218,8 @@ flow("A new project made in a 900 px window opens with the panel closed, and the
 	// Opened by the person it is a card: inside the window, clear of the composer.
 	await w.page.getByRole("button", { name: "Session", exact: true }).click();
 	await w.page.getByRole("tab", { name: "Context" }).click();
-	await expect(w.page.locator("[data-context-no-folder]")).toBeVisible({ timeout: T });
+	await expect(w.page.locator("aside.pane-session").getByText("Instructions", { exact: true })).toBeVisible({ timeout: T });
+	await expect(w.page.locator("[data-context-no-folder]")).toHaveCount(0);
 	await settled(w);
 	const card = await w.page.evaluate(() => {
 		const box = (el) => el?.getBoundingClientRect().toJSON();
@@ -255,7 +265,7 @@ flow("picking a folder that is already a project opens it, says so and asks noth
 	await openProject(w);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1, { timeout: T });
 	// A folder that is already a project opens it and asks nothing.
-	await addExistingFolder(w, w.project, { trust: false });
+	await addFolderFromSearch(w, w.project, { trust: false });
 	await expect(w.page.getByText(/is already in your projects/)).toBeVisible({ timeout: T });
 	assert.equal(await w.page.getByRole("dialog", { name: /Trust|Work in/ }).count(), 0, "no second prompt");
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
@@ -263,11 +273,11 @@ flow("picking a folder that is already a project opens it, says so and asks noth
 });
 
 flow("a project whose folder is gone shares the grid and type size of the other rows", { rules: CHATS }, async (w) => {
-	await openProject(w);
+	await openConversation(w);
 	await chat(w, "one");
 	const extra = join(w.root, "second-project");
 	mkdirSync(extra, { recursive: true });
-	await addExistingFolder(w, extra);
+	await addFolderFromSearch(w, extra);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(2, { timeout: T });
 	// The row appears when the project connects; the list a restart reads (projects.json) is written once the pick
 	// returns, a moment later. Closing before that would restart with one project.
@@ -323,17 +333,17 @@ flow("many tabs: the overflow control says how many are hidden and no tab is cut
 	await shots(w, "tab-overflow");
 });
 
-flow("the row and the hover card read the same relative time", { rules: CHATS }, async (w) => {
-	await openProject(w);
+flow("a row keeps no column for the age; its hover card says it", { rules: CHATS }, async (w) => {
+	await openConversation(w);
 	await chat(w, "one");
-	const row = sidebar(w).locator("li[data-thread-item]", { hasText: "one chat" });
+	const row = projectRows(w).filter({ hasText: "one chat" });
 	const card = w.page.locator('[data-slot="thread-hover-card"]');
 	await expect(async () => {
 		await w.page.mouse.move(700, 400);
 		await row.hover({ timeout: 3000 });
 		await expect(card).toBeVisible({ timeout: 3000 });
 	}).toPass({ timeout: T });
-	await expect(row.locator(".conversation-age")).toHaveText("just now");
+	await expect(row.locator(".conversation-age")).toHaveCount(0);
 	await expect(card.locator(".thread-hover-card-age")).toHaveText("just now");
 	await shots(w, "relative-time", { widths: [1280] });
 });

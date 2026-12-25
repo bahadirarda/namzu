@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, relaunch, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, relaunch, send } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 90000;
@@ -14,7 +14,7 @@ const T = 90000;
 async function answer(w, doneText) {
 	const done = w.page.getByText(doneText).first();
 	for (let i = 0; i < 60 && !(await done.isVisible().catch(() => false)); i++) {
-		const accept = w.page.getByRole("button", { name: "Accept", exact: true });
+		const accept = w.page.getByRole("button", { name: "Allow once", exact: true });
 		if (await accept.isVisible().catch(() => false)) await accept.click({ timeout: 2000 }).catch(() => undefined);
 		else await w.page.waitForTimeout(500);
 	}
@@ -41,7 +41,7 @@ test("a chat's own files are still there on the next message and after a restart
 		mkdirSync(chats, { recursive: true, mode: 0o700 });
 		writeFileSync(join(chats, ".desktop-chat.json"), '{"version":1,"kind":"namzu-desktop-chat"}\n', { mode: 0o600 });
 		await launch(world);
-		await addExistingFolder(world, chats);
+		await addFolderFromSearch(world, chats);
 		await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: 60000 });
 		await send(world, "First turn");
 		await answer(world, "First done.");

@@ -22,7 +22,7 @@ test("the shortcuts sheet opens on Ctrl+/ and from the Help menu, lists every gr
 		await openProject(world);
 		await send(world, "sheet exercise");
 		const page = world.page;
-		await expect(page.getByText("Ready for sheet exercise.")).toBeVisible({ timeout: 60000 });
+		await expect(page.getByText("Ready for sheet exercise.", { exact: true })).toBeVisible({ timeout: 60000 });
 
 		await page.keyboard.press("ControlOrMeta+/");
 		const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });

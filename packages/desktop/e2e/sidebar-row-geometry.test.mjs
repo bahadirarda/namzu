@@ -126,6 +126,8 @@ test("a row's hover glyph, its status dot and its title share one centre", {
 	try {
 		await launch(w);
 		await openProject(w);
+		// The project's own chat has no row of its own; a listed conversation is a new one.
+		await w.page.getByRole("button", { name: "New conversation tab" }).click();
 		await send(w, "alpha chat");
 		await expect(w.page.getByText("Reply alpha.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: "New conversation tab" }).click();
@@ -276,6 +278,8 @@ test("on hover no action button covers the title, the project chip or the state 
 	try {
 		await launch(w);
 		await openProject(w);
+		// The project's own chat has no row of its own; a listed conversation is a new one.
+		await w.page.getByRole("button", { name: "New conversation tab" }).click();
 		await send(w, `alpha ${long}`);
 		await expect(w.page.getByText("Reply alpha.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: "New conversation tab" }).click();

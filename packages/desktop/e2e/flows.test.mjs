@@ -20,6 +20,7 @@ import {
 	instrumentFrames,
 	launch,
 	openProject,
+	openProjectHome,
 	relaunch,
 	send,
 } from "./harness.mjs";
@@ -81,9 +82,9 @@ flow(
 	"a new conversation gets the scripted reply",
 	{ rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }] },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		assert.equal(w.model.requests.length >= 1, true);
@@ -91,10 +92,10 @@ flow(
 );
 
 flow(
-	"a tool call needing approval: Accept runs it",
+	"a tool call needing approval: Allow once runs it",
 	{ rules: [WRITE] },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
@@ -103,8 +104,8 @@ flow(
 			false,
 			"nothing is written before approval",
 		);
-		await card.getByRole("button", { name: "Accept", exact: true }).click();
-		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({
+		await card.getByRole("button", { name: "Allow once", exact: true }).click();
+		await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({
 			timeout: T,
 		});
 		assert.equal(
@@ -115,14 +116,14 @@ flow(
 );
 
 flow(
-	"a tool call needing approval: Reject writes nothing and the model is told",
+	"a tool call needing approval: Deny writes nothing and the model is told",
 	{ rules: [WRITE] },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
-		await card.getByRole("button", { name: "Reject", exact: true }).click();
+		await card.getByRole("button", { name: "Deny", exact: true }).click();
 		await expect(card).toHaveCount(0, { timeout: T });
 		await expect
 			.poll(() => w.model.requests.length, { timeout: T })
@@ -135,7 +136,7 @@ flow(
 	"a tool call needing approval: Edit sends a note instead of running it",
 	{ rules: [WRITE] },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "Please write the file");
 		const card = w.page.getByRole("region", { name: "Permission to act" });
 		await expect(card).toBeVisible({ timeout: T });
@@ -162,12 +163,12 @@ async function openChanges(w) {
 }
 
 flow("undo a reply's file change", { rules: [WRITE] }, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
 	await expect(card).toBeVisible({ timeout: T });
-	await card.getByRole("button", { name: "Accept", exact: true }).click();
-	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+	await card.getByRole("button", { name: "Allow once", exact: true }).click();
+	await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 	// Undo is in the Changes pane, in the group of the reply that changed the file.
 	await openChanges(w);
 	await w.page.getByRole("button", { name: "Undo these changes", exact: true }).click();
@@ -185,11 +186,11 @@ flow("undo a reply's file change", { rules: [WRITE] }, async (w) => {
 });
 
 flow("redo a reply and refuse drift after preview", { rules: [WRITE] }, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
-	await card.getByRole("button", { name: "Accept", exact: true }).click();
-	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+	await card.getByRole("button", { name: "Allow once", exact: true }).click();
+	await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 	const file = join(w.project, "out.txt");
 	const treeHash = () => {
 		const hash = createHash("sha256");
@@ -231,11 +232,11 @@ flow("redo a reply and refuse drift after preview", { rules: [WRITE] }, async (w
 });
 
 flow("rewind code and conversation to a prompt", { rules: [WRITE] }, async (w) => {
-	await openProject(w);
+	await openProjectHome(w);
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
-	await card.getByRole("button", { name: "Accept", exact: true }).click();
-	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
+	await card.getByRole("button", { name: "Allow once", exact: true }).click();
+	await expect(w.page.getByText("Wrote out.txt.", { exact: true }).first()).toBeVisible({ timeout: T });
 	await w.page.locator('[data-message-role="user"]').first().hover();
 	await w.page.getByRole("button", { name: "Rewind to here", exact: true }).click();
 	await expect(w.page.getByRole("menuitem", { name: "Restore code", exact: true })).toBeVisible();
@@ -254,14 +255,15 @@ const CHATS = [
 
 /** Two finished conversations, alpha then beta, with beta open. */
 async function twoChats(w) {
-	await openProject(w);
+	await openProjectHome(w);
 	await send(w, "alpha chat");
-	await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await send(w, "beta chat");
-	await expect(w.page.getByText("Reply beta.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Reply beta.", { exact: true })).toBeVisible({ timeout: T });
 }
-const sidebar = (w) => w.page.locator("nav.conversations");
+// The rows under the project. Recents lists the same conversations a second time.
+const sidebar = (w) => w.page.locator("nav.sidebar-project-navigation");
 // A sidebar row's menu opens on right-click (the row's own buttons are Pin and Archive).
 const rowActions = (w, title) =>
 	sidebar(w).getByRole("button", { name: title, exact: true }).first();
@@ -337,7 +339,7 @@ flow(
 	async (w) => {
 		await twoChats(w);
 		await sidebarRow(w, "alpha chat").click();
-		await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 		await openRowMenu(w, "alpha chat");
 		await w.page.getByRole("menuitem", { name: /^Rename/ }).click();
 		await w.page
@@ -347,17 +349,23 @@ flow(
 		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
 		await openRowMenu(w, "Renamed alpha");
 		await w.page.getByRole("menuitem", { name: /^Pin\b/ }).click();
-		await openRowMenu(w, "Renamed alpha");
-		await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
-			timeout: T,
-		});
+		// A pinned conversation is listed under Pinned in Recents, and no longer under its project.
+		// The locators are made anew after a restart, which brings a new page.
+		const pinnedOnly = async () => {
+			const recents = w.page.locator(".sidebar-recents");
+			const pinned = recents.getByRole("button", { name: "Renamed alpha", exact: true });
+			await expect(recents.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
+			await expect(pinned).toHaveCount(1);
+			await expect(sidebarRow(w, "Renamed alpha")).toHaveCount(0);
+			await pinned.click({ button: "right" });
+			await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
+				timeout: T,
+			});
+		};
+		await pinnedOnly();
 		await w.page.keyboard.press("Escape");
 		await relaunch(w);
-		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
-		await openRowMenu(w, "Renamed alpha");
-		await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
-			timeout: T,
-		});
+		await pinnedOnly();
 	},
 );
 
@@ -379,7 +387,7 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await w.page.getByRole("button", { name: /^Model:/ }).click();
 		const fold = w.page.getByRole("button", { name: /^Older models \(\d+\)/ });
 		await expect(fold).toBeVisible({ timeout: T });
@@ -393,7 +401,7 @@ flow(
 			w.page.getByRole("button", { name: /^Model: .*gpt-4\.1/ }),
 		).toBeVisible({ timeout: T });
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		assert.equal(
@@ -425,9 +433,9 @@ flow(
 	"the plan card shows the tasks the model created",
 	{ rules: [PLAN] },
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "Please make a plan");
-		await expect(w.page.getByText("Plan is ready.")).toBeVisible({
+		await expect(w.page.getByText("Plan is ready.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		// The plan stands as a card at the top of the turn.
@@ -448,9 +456,9 @@ flow(
 		await expect(sidebarRow(w, "alpha chat")).toBeVisible({ timeout: T });
 		await expect(sidebarRow(w, "beta chat")).toBeVisible({ timeout: T });
 		await sidebarRow(w, "alpha chat").click();
-		await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 		await sidebarRow(w, "beta chat").click();
-		await expect(w.page.getByText("Reply beta.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply beta.", { exact: true })).toBeVisible({ timeout: T });
 	},
 );
 
@@ -511,11 +519,11 @@ async function openSettings(w, section) {
 const removeDialog = (w) => w.page.getByRole("alertdialog");
 
 flow(
-	"Ctrl+, opens Settings, and a search result leads to its section",
+	"Ctrl+, (Cmd+, on a Mac) opens Settings, and a search result leads to its section",
 	{},
 	async (w) => {
-		await openProject(w);
-		await w.page.keyboard.press("Control+,");
+		await openProjectHome(w);
+		await w.page.keyboard.press("ControlOrMeta+,");
 		await expect(
 			w.page.getByRole("heading", { level: 1, name: "General" }),
 		).toBeVisible({ timeout: T });
@@ -536,7 +544,7 @@ flow(
 	"a settings change is saved by main and is still there after a restart",
 	{},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await openSettings(w, "General");
 		await w.page.getByRole("radio", { name: /Start on the home screen/ }).check({ force: true });
 		await openSettings(w, "Projects");
@@ -643,11 +651,11 @@ flow(
 		).toBeVisible({ timeout: T });
 		await expect(sidebarRow(w, "alpha chat")).toHaveCount(0);
 		// Adding the same folder back asks for trust again and restores its conversations.
-		await openProject(w);
+		await openProjectHome(w);
 		await expect(sidebarRow(w, "alpha chat")).toBeVisible({ timeout: T });
 		await expect(sidebarRow(w, "beta chat")).toBeVisible({ timeout: T });
 		await sidebarRow(w, "alpha chat").click();
-		await expect(w.page.getByText("Reply alpha.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Reply alpha.", { exact: true })).toBeVisible({ timeout: T });
 	},
 );
 
@@ -659,7 +667,7 @@ flow(
 		],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "slow request");
 		await expect(w.page.getByRole("button", { name: "Stop" }).first()).toBeVisible({
 			timeout: T,
@@ -725,16 +733,16 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
 		await w.app.close();
 		instrumentFrames(w);
 		await launch(w);
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		const frames = await w.page.evaluate(() => window.__frames);
@@ -762,9 +770,9 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
@@ -777,15 +785,14 @@ flow(
 		await expect(
 			w.page.getByRole("textbox", { name: "Message Namzu" }),
 		).toBeVisible({ timeout: T });
-		await expect(w.page.locator(".conversation-tab")).toHaveCount(1);
-		await expect(w.page.getByText("Scripted hello back.")).toHaveCount(0);
+		// The strip keeps both tabs: the project's own chat and the conversation.
+		await expect(w.page.locator(".conversation-tab")).toHaveCount(2);
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toHaveCount(0);
 		// A tab can be picked once its conversation is known, which is when it carries its title.
-		await expect(w.page.locator(".conversation-tab").first()).toContainText(
-			"hello there",
-			{ timeout: T },
-		);
-		await w.page.locator(".conversation-tab").first().click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		const tab = w.page.locator(".conversation-tab", { hasText: "hello there" });
+		await expect(tab).toHaveCount(1, { timeout: T });
+		await tab.click();
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 	},
@@ -797,9 +804,9 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
@@ -808,13 +815,17 @@ flow(
 		assert.equal(journals.length, 1);
 		rmSync(journals[0]);
 		await launch(w);
-		await expect(w.page.locator(".conversation-tab")).toHaveCount(0, {
+		// Its tab goes; the tab of the project's own chat stays, and that chat is what shows.
+		await expect(w.page.locator(".conversation-tab", { hasText: "hello there" })).toHaveCount(0, {
 			timeout: T,
 		});
+		await expect(w.page.locator(".conversation-tab")).toHaveCount(1);
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
 		await expect(
 			w.page.getByRole("textbox", { name: "Message Namzu" }),
 		).toBeVisible({ timeout: T });
 		const text = await w.page.locator("body").innerText();
+		assert.ok(!/active work|another window/.test(text), "no refusal of the closing on screen");
 		assert.ok(!/Error invoking remote method/.test(text), "no IPC prefix on screen");
 		assert.ok(!/could not be loaded/.test(text), "no load banner on screen");
 	},	[
@@ -822,11 +833,6 @@ flow(
 			source: "main",
 			pattern: /Error occurred in handler for 'namzu:openConversation': Error: This conversation does not belong to this project\./,
 			reason: "The restored tab names a conversation whose journal was deleted; the host refuses to open it and the page closes the tab.",
-		},
-		{
-			source: "main",
-			pattern: /Error occurred in handler for 'namzu:workspaceAction': Error: This conversation moved to another window\./,
-			reason: "The same dropped tab: the page's close of it reaches the host after the conversation is gone, and the host says it is not here.",
 		},
 	],
 );
@@ -839,9 +845,9 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
@@ -856,7 +862,7 @@ flow(
 		await expect(dialog).toContainText("changed since you last trusted it");
 		await expect(dialog).toContainText("MCP servers added");
 		// Until it is answered the folder behaves as untrusted: no conversation, no composer.
-		await expect(w.page.getByText("Scripted hello back.")).toHaveCount(0);
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toHaveCount(0);
 		await expect(
 			w.page.getByRole("textbox", { name: "Message Namzu" }),
 		).toHaveCount(0);
@@ -869,12 +875,12 @@ flow(
 		);
 		await dialog.getByRole("button", { name: "Trust and open" }).click();
 		await expect(dialog).toHaveCount(0);
-		await w.page.locator(".conversation-tab").first().click();
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await w.page.locator(".conversation-tab", { hasText: "hello there" }).click();
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await relaunch(w);
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await expect(
@@ -889,9 +895,9 @@ flow(
 		rules: [{ match: /hello/, steps: [{ text: "Scripted hello back." }] }],
 	},
 	async (w) => {
-		await openProject(w);
+		await openProjectHome(w);
 		await send(w, "hello there");
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await savedConversation(w, "hello there");
@@ -902,7 +908,7 @@ flow(
 		);
 		writeFileSync(join(w.project, "namzu.config.json"), JSON.stringify(HOOKS));
 		await launch(w);
-		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({
+		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({
 			timeout: T,
 		});
 		await expect(

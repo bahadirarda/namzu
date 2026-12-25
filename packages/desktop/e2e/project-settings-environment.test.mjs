@@ -1,9 +1,11 @@
 // Project settings, Environment / Usage / Advanced, in the real app against the scripted model:
 // the usage page sums a finished turn, the computer switch and the folder list persist, an added folder
-// reaches the project's engine as --add-dir after a restart, and a paused project has no engine and refuses work.
+// reaches the running engine at once and is on its command line (--add-dir) after a restart, and a paused
+// project has no engine and refuses work.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-settings-environment.test.mjs
 // Pictures: e2e-pictures/project-settings-env/<name>.png (opt in with NAMZU_E2E_PICTURES=1).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -13,9 +15,16 @@ const T = 90_000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/project-settings-env");
 mkdirSync(SHOTS, { recursive: true });
 
-/** Every running process whose command line holds all of these words (read from /proc, by pid). */
+/** Every running process whose command line holds all of these words (by pid; a Mac has no /proc and is asked with ps). */
 function processesWith(...words) {
 	const found = [];
+	if (process.platform === "darwin") {
+		for (const row of execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }).split("\n")) {
+			const match = /^\s*(\d+)\s+(.*)$/.exec(row);
+			if (match && words.every((word) => match[2].includes(word))) found.push(match[1]);
+		}
+		return found;
+	}
 	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
 		try {
 			const line = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ");
@@ -95,7 +104,8 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 		// The project's own folder and the one given.
 		await expect(dialog.locator(".project-folders li")).toHaveCount(2, { timeout: T });
 		await expect(dialog.locator(".project-folder-text .project-folder-path").nth(1)).toHaveAttribute("title", extra);
-		await expect(dialog.locator("[data-project-restart-needed]")).toBeVisible();
+		// The running engine takes the new list at once and confirms it, so no restart is asked for.
+		await expect(dialog.locator("[data-project-restart-needed]")).toHaveCount(0);
 		await shot("environment");
 		// The home folder is refused in words and nothing is added.
 		const refused = await page.evaluate(async (projectId) => {
@@ -109,7 +119,7 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 		assert.match(refused, /no longer on the list/);
 		await page.keyboard.press("Escape");
 
-		// Advanced: restart brings the list to the engine; pause stops it and refuses work; resume brings it back.
+		// Advanced: a restarted engine is launched with the list; pause stops it and refuses work; resume brings it back.
 		await open("advanced");
 		await expect(dialog.locator("[data-project-advanced]")).toBeVisible({ timeout: T });
 		await answerDialogs(world, 1);

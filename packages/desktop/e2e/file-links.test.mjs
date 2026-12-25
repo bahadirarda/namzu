@@ -60,7 +60,7 @@ test("a link in a reply opens the viewer, and Save a copy offers the file's own 
 		await openProject(world);
 		await world.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(1400, 860)));
 		await send(world, "Link me the files");
-		await world.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T }).catch(() => undefined);
+		await world.page.getByRole("button", { name: "Allow once", exact: true }).click({ timeout: T }).catch(() => undefined);
 		await expect(world.page.getByText("Files:").first()).toBeVisible({ timeout: T });
 		await expect(world.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await world.page.waitForTimeout(1000);

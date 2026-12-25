@@ -17,7 +17,8 @@ test("a restart with a stored key whose first read fails never says the model is
 		models: [model, "gpt-e2e-other"],
 		noKey: true,
 		rules: [{ match: /^Hello after restart$/, steps: [{ text: "Answered after the restart." }] }],
-		env: { NAMZU_E2E_FS_PRELOAD: join(here, "first-read-fails.cjs") },
+		// A model server running on this computer would be picked as the model before the stored key is read.
+		env: { NAMZU_E2E_FS_PRELOAD: join(here, "first-read-fails.cjs"), NAMZU_E2E_NO_LOCAL_MODELS: "1" },
 		seed: (w) => {
 			const file = join(w.home, "api-keys.json");
 			writeFileSync(file, JSON.stringify({ version: 1, keys: { [PROVIDER]: "e2e-not-a-secret" } }));
