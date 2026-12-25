@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { type TabKeyEvent, movedTabIndex, selectedTabIndex, tabChord } from './tab-keys.js'
+import {
+	type TabKeyEvent,
+	movedTabIndex,
+	selectedTabIndex,
+	steppedTab,
+	tabChord,
+} from './tab-keys.js'
 
 const press = (code: string, over: Partial<TabKeyEvent> = {}): TabKeyEvent => ({
 	key: code,
@@ -92,4 +98,12 @@ describe('tab positions', () => {
 		expect(movedTabIndex(2, 1, 3)).toBeUndefined()
 		expect(movedTabIndex(1, 1, 3)).toBe(2)
 	})
+})
+
+it('steps from no tab in front to the first or the last, a sole tab included', () => {
+	expect(steppedTab(['a', 'b', 'c'], -1, 1)).toBe('a')
+	expect(steppedTab(['a', 'b', 'c'], -1, -1)).toBe('c')
+	expect(steppedTab(['a'], -1, 1)).toBe('a')
+	expect(steppedTab(['a', 'b', 'c'], 2, 1)).toBe('a')
+	expect(steppedTab([], -1, 1)).toBeUndefined()
 })

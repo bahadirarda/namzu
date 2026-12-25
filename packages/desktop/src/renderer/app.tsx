@@ -555,7 +555,7 @@ import { useBackgroundAgents } from './subagent-live.js'
 import { workingAgents } from './subagent-pane-model.js'
 import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
-import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-keys.js'
+import { type TabChord, movedTabIndex, selectedTabIndex, steppedTab, tabChord } from './tab-keys.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
@@ -1702,6 +1702,8 @@ export function App({
 	})
 	const activeTerminal =
 		!startAtHome && terminalGroup?.activeId ? terminalById.get(terminalGroup.activeId) : undefined
+	// A home shown over the tabs has no conversation in front, for the strip and for the keys.
+	const activeConversationTab = homeOverTabs ? '' : group.activeTabId || sessionId
 	const terminalBridge = terminalApi(window.namzu)
 	const terminalReady = Boolean(
 		terminalBridge &&
@@ -10689,7 +10691,7 @@ export function App({
 
 	// The pane's strip in order (terminals included) and the tab in front.
 	const stripIds = terminalGroup ? terminalGroup.order : group.tabs
-	const frontTabId = activeTerminal?.id ?? (group.activeTabId || sessionId)
+	const frontTabId = activeTerminal?.id ?? activeConversationTab
 	const showTab = (id: string) => {
 		const activate = () =>
 			void onAction({ kind: 'activate', groupId: group.id, tabId: id }).catch((failure) =>
@@ -10698,7 +10700,8 @@ export function App({
 		if (terminalById.has(id)) return activate()
 		const view = conversations.find((item) => item.id === id)
 		if (!view?.projectId) return
-		if (activeTerminal) activate()
+		// Behind a terminal a conversation is already open; the one a home holds is not yet.
+		if (activeTerminal && !homeOverTabs) activate()
 		else void act(() => openConversation(view))
 	}
 	// Returns whether the chord meant something here, so an inert chord stays the browser's.
@@ -10792,7 +10795,7 @@ export function App({
 			case 'previous': {
 				if (stripIds.length === 0) return false
 				const step = chord.kind === 'next' ? 1 : -1
-				const target = stripIds[(Math.max(at, 0) + step + stripIds.length) % stripIds.length]
+				const target = steppedTab(stripIds, at, step)
 				if (target && target !== frontTabId) showTab(target)
 				return true
 			}
@@ -11646,7 +11649,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('next-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'next' }),
 		},
 		{
@@ -11655,7 +11658,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('previous-tab'),
 			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: stripIds.length < (frontTabId ? 2 : 1),
 			onAction: () => void runTabChord({ kind: 'previous' }),
 		},
 		{
@@ -11664,7 +11667,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-left'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: -1 }),
 		},
 		{
@@ -11673,7 +11676,7 @@ export function App({
 			group: 'Tabs',
 			shortcut: paletteKeys('move-tab-right'),
 			keywords: ['reorder', 'tab'],
-			disabled: stripIds.length < 2,
+			disabled: !frontTabId || stripIds.length < 2,
 			onAction: () => void runTabChord({ kind: 'move', delta: 1 }),
 		},
 		{
@@ -11805,7 +11808,7 @@ export function App({
 	const groupTabs = (
 		<ConversationTabs
 			tabs={normalTabs}
-			active={homeOverTabs ? '' : group.activeTabId || sessionId}
+			active={activeConversationTab}
 			busy={loading || harnessBusy || frozen}
 			onRemove={api.removeConversation ? requestConversationRemoval : undefined}
 			actions={tabActions}
@@ -11819,7 +11822,7 @@ export function App({
 				// A tab whose conversation the catalogue has not delivered yet names no project to open it in.
 				!view.projectId
 					? undefined
-					: activeTerminal
+					: activeTerminal && !homeOverTabs
 						? // The conversation behind the terminal is already open; fronting its tab is a layout change.
 							void onAction({ kind: 'activate', groupId: group.id, tabId: view.id }).catch(
 								(failure) => showError(failure, 'switch tabs'),
