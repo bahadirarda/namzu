@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
@@ -14,6 +15,13 @@ import { createWorld, dispose, expect, launch, openProject, send } from "./harne
 const SHOTS = process.env.OFFER_SHOTS;
 const OLLAMA_PORT = 11434;
 const T = 60000;
+
+// What the machine check finds and says. On an Apple silicon Mac it reads the computer's own shared memory
+// and never asks nvidia-smi; elsewhere the stand-in card below is what it finds.
+const MACHINE =
+	process.platform === "darwin" && process.arch === "arm64"
+		? `Apple silicon, ${Math.round(totalmem() / 1024 ** 3)} GB shared memory`
+		: "NVIDIA GeForce RTX 3090, 24 GB";
 
 /** A server that answers like Ollama holding Kev 4B, and like a chat server with no probabilities. */
 async function startFakeOllama() {
@@ -109,7 +117,8 @@ test("offers a faster decision model at the first computer-use step", { timeout:
 		const card = page.getByRole("region", { name: "Faster decision model" });
 
 		await send(world, "Please list the windows");
-		// Each computer action is the person's to accept; accept until the model's last words show.
+		// Each computer action is the person's to allow; allow until the model's last words show. A yes that
+		// also lets the screen be looked at for the rest of the conversation says "Allow", never "Allow once".
 		const act = page.getByRole("region", { name: "Permission to act" });
 		const access = page.getByRole("region", { name: "Use of an app" });
 		await expect
@@ -117,7 +126,7 @@ test("offers a faster decision model at the first computer-use step", { timeout:
 				async () => {
 					if (await page.getByText("Listed the windows.").first().isVisible()) return true;
 					if (await access.count()) await access.getByRole("button", { name: "Allow", exact: true }).click();
-					else if (await act.count()) await act.getByRole("button", { name: "Accept", exact: true }).click();
+					else if (await act.count()) await act.getByRole("button", { name: "Allow", exact: true }).click();
 					return false;
 				},
 				{ timeout: T },
@@ -135,7 +144,7 @@ test("offers a faster decision model at the first computer-use step", { timeout:
 
 		// Yes: the machine check, then the model that is already on this computer, said with what was found.
 		await card.getByRole("button", { name: "Yes, check this computer" }).click();
-		await expect(card.getByTestId("decision-offer-machine")).toContainText("NVIDIA GeForce RTX 3090, 24 GB", {
+		await expect(card.getByTestId("decision-offer-machine")).toContainText(MACHINE, {
 			timeout: T,
 		});
 		await expect(card).toContainText("Kev 4B is already on this computer");
