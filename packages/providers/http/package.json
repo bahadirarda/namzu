@@ -1,6 +1,6 @@
 {
   "name": "@namzu/http",
-  "version": "6.3.2",
+  "version": "6.3.3",
   "description": "Model driver for the Namzu agent engine over HTTP endpoints that implement the Chat Completions or Messages dialect.",
   "keywords": [
     "agent",

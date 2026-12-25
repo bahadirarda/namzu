@@ -1,6 +1,6 @@
 {
   "name": "@namzu/google",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Native Gemini API and Gemini CLI OAuth model driver for the Namzu agent engine.",
   "keywords": [
     "agent",

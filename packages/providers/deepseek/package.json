@@ -1,6 +1,6 @@
 {
   "name": "@namzu/deepseek",
-  "version": "2.5.7",
+  "version": "2.5.8",
   "description": "DeepSeek model driver for the Namzu agent engine. Chat Completions with streaming, tool use, and thinking mode mapped onto the engine's reasoning blocks.",
   "keywords": [
     "agent",

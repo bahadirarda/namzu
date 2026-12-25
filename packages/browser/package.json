@@ -1,6 +1,6 @@
 {
   "name": "@namzu/browser",
-  "version": "3.5.1",
+  "version": "3.6.0",
   "description": "Playwright-based browser host for the Namzu agent engine: accessibility snapshots with element refs, a host-side site policy checked after every navigation, sign-in and CAPTCHA detection that hands the page to a person, and persistent profiles.",
   "keywords": [
     "agent",

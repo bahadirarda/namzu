@@ -1,6 +1,6 @@
 {
   "name": "@namzu/zen",
-  "version": "6.0.1",
+  "version": "6.1.0",
   "description": "Zen and Go model driver for the Namzu agent engine, with native protocol routing and conversation attribution.",
   "keywords": [
     "agent",
