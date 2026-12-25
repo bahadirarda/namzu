@@ -176,8 +176,12 @@ test("opens saved output, advances a page and reports expired output after reope
 		await openShellFixture(w);
 		await send(w, "saved fixture");
 		await expect(w.page.getByText("Saved fixture done.", { exact: true })).toBeVisible({ timeout: T });
-		await openShellWork(w);
+		// The reply did one thing, so that command's own row is its line, closed, and one click shows its output.
 		const open = w.page.getByRole("button", { name: "Open saved output" });
+		await expect(loneCommand(w)).toHaveAttribute("aria-expanded", "false", { timeout: T });
+		await expect(w.page.locator(".activity-trigger")).toHaveCount(0);
+		await expect(open).toHaveCount(0);
+		await loneCommand(w).click();
 		await open.click();
 		const pane = () => w.page.getByRole("region", { name: "Saved output" });
 		await expect(pane()).toContainText("saved line 1");
@@ -190,7 +194,9 @@ test("opens saved output, advances a page and reports expired output after reope
 		for (const file of artifacts) rmSync(join(w.home, file));
 		await relaunch(w);
 		await expect(w.page.getByText("Saved fixture done.", { exact: true })).toBeVisible({ timeout: T });
-		await openShellWork(w);
+		await expect(loneCommand(w)).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".activity-trigger")).toHaveCount(0);
+		if ((await loneCommand(w).getAttribute("aria-expanded")) === "false") await loneCommand(w).click();
 		await w.page.getByRole("button", { name: "Open saved output" }).click();
 		await expect(pane().getByRole("status")).toContainText(/expired|part of the output/);
 		failed = false;
@@ -209,6 +215,11 @@ async function openShellFixture(w) {
 	await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 }
 
+
+/** The row of a finished reply's one command, standing where the work line would. */
+function loneCommand(w) {
+	return w.page.locator(".turn-activity-lone .tool.tool-kind-command .tool-trigger");
+}
 
 async function openShellWork(w) {
 	const button = w.page.locator(".turn-activity > .activity-trigger").last();
