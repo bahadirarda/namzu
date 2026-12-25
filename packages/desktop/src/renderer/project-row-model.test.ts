@@ -9,6 +9,7 @@ import {
 	pinnedFirst,
 	projectAttention,
 	projectCardModel,
+	projectChats,
 	projectMenuEntries,
 	projectMenuKeyFor,
 } from './project-row-model.js'
@@ -57,6 +58,8 @@ describe('archivableChats', () => {
 	it('leaves out a conversation nothing was sent in, which has nothing to archive', () => {
 		const rows = [{ ...row('unsent', 'p1'), unsent: true as const }, row('a', 'p1')]
 		expect(archivableChats(rows, 'p1').map((item) => item.id)).toEqual(['a'])
+		// Its row is still one of the project's conversations.
+		expect(projectChats(rows, 'p1').map((item) => item.id)).toEqual(['unsent', 'a'])
 	})
 	it('takes the project’s own chat only once something is in it', () => {
 		const chat = { ...row('chat', 'p1'), overview: true as const, unsent: true as const }

@@ -52,6 +52,7 @@ import {
 	pinnedFirst,
 	projectAttention,
 	projectCardModel,
+	projectChats,
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { useNeedsYouThreads, useRunningThreads } from './project-thread-counts.js'
@@ -547,6 +548,7 @@ export function Sidebar({
 					pinned={pinnedFolders?.has(project.path) ?? false}
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
+						count: projectChats(rows, project.id, written).length,
 						total: archivableChats(rows, project.id, written).length,
 						more: olderProjects.has(project.id),
 						running: archivableChats(rows, project.id, written).filter(
@@ -1136,8 +1138,8 @@ function ProjectHeading({
 	pinned: boolean
 	/** What the project's conversations need from the person, raised from their own marks. */
 	attention?: ProjectAttention
-	/** How many chats are listed, whether older ones exist, and how many are working now. */
-	chats: { total: number; running: number; more?: boolean }
+	/** How many chats are listed, how many of them can be archived and are working, and whether older exist. */
+	chats: { count: number; total: number; running: number; more?: boolean }
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onEditProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onPinProject?: (project: ProjectView, pinned: boolean) => void
@@ -1164,7 +1166,7 @@ function ProjectHeading({
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
 	const card = projectCardModel({
 		project,
-		chatCount: chats.total,
+		chatCount: chats.count,
 		moreChats: chats.more,
 		pinned,
 		attention,
