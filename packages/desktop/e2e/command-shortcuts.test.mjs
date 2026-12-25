@@ -111,11 +111,12 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await expect(world.page.getByRole("button", { name: "Reset all shortcuts" })).toBeDisabled();
 		await closeSettings(world.page);
 		const restoredFiles = world.page.locator('.pane-tile[data-pane="files"]');
-		const previouslyOpen = await restoredFiles.isVisible();
+		// The Files pane was open when the app was closed, so it comes back open, once the conversation has
+		// been read again. Wait for that before the chord: the pane is drawn after the window itself.
+		await expect(restoredFiles).toBeVisible();
 		await world.page.getByRole("textbox", { name: "Message Namzu" }).focus();
 		await world.page.keyboard.press("ControlOrMeta+Shift+f");
-		if (previouslyOpen) await expect(restoredFiles).toBeHidden();
-		else await expect(restoredFiles).toBeVisible();
+		await expect(restoredFiles).toBeHidden();
 		await world.page.getByRole("button", { name: "Toggle sidebar" }).focus();
 		await world.page.keyboard.press("ControlOrMeta+Alt+r");
 		await expect(world.page.getByRole("dialog", { name: "Rename conversation" })).toBeVisible();
