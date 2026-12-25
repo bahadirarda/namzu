@@ -268,7 +268,7 @@ import { type GapRetry, createGapRetry } from './gap-retry.js'
 import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
-import { type HistoryPlace, historyPlace } from './history-place.js'
+import { type HistoryPlace, boxWaitsForTab, historyPlace, paneAtHome } from './history-place.js'
 import {
 	HOME_PLACE_KEY,
 	NO_CHAT_LINE,
@@ -1204,6 +1204,18 @@ export function App({
 		index: number
 	}>({ entries: [], index: -1 })
 	const historyReplay = useRef<string | null>(null)
+	// The tab that was in front when Back returned to a home; it stays in the strip, not open.
+	const [heldTab, setHeldTab] = useState<string>()
+	useEffect(() => {
+		if (sessionId) setHeldTab(undefined)
+	}, [sessionId])
+	/** The pane shows its home over its tabs, from the home-screen start or from Back. */
+	const homeOverTabs = paneAtHome({
+		launch: startAtHome,
+		held: heldTab,
+		activeTabId: group.activeTabId,
+		sessionId,
+	})
 	const historyBusy = useRef(false)
 	const [historyLoading, setHistoryLoading] = useState(false)
 	const scheduledVisible = railSection === 'scheduled'
@@ -1710,7 +1722,7 @@ export function App({
 	)
 	const restoreHold =
 		restoreDecision({
-			startupHome: startAtHome,
+			startupHome: homeOverTabs,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
 			failed: Boolean(error),
@@ -5147,7 +5159,7 @@ export function App({
 			conversation?.title === EMPTY_CONVERSATION_TITLE &&
 			!thread.messages.length &&
 			!thread.running
-		if (sessionId ? !untouchedChat : group.activeTabId && !startAtHome) return false
+		if (sessionId ? !untouchedChat : group.activeTabId && !homeOverTabs) return false
 		const draft = project && !project.isChat ? projectDrafts.current.get(project.id) : undefined
 		if (draft && draftHoldsRef.current(draft)) return false
 		rememberPlace(projectId)
@@ -6141,7 +6153,7 @@ export function App({
 			}
 			paneHold.current = ''
 		}
-		const target = startAtHome ? '' : group.activeTabId || ''
+		const target = homeOverTabs ? '' : group.activeTabId || ''
 		if (abandonedRestore.current) {
 			if (abandonedRestore.current === target) {
 				setTabsRestored(true)
@@ -6280,7 +6292,7 @@ export function App({
 			})
 	}, [
 		group.activeTabId,
-		startAtHome,
+		homeOverTabs,
 		savedViews,
 		group.tabs,
 		catalogueReady,
@@ -8171,6 +8183,9 @@ export function App({
 				navigation.current += 1
 				invalidateComputerInput()
 				setPalScreen(undefined)
+				// Without this the tab in front disagrees with the empty pane, and its box stays off.
+				if (!projects.find((item) => item.id === destination.projectId)?.palId)
+					setHeldTab(context.current.group.activeTabId || undefined)
 				setProjectId(destination.projectId)
 				setSessionId('')
 				setRailSection(null)
@@ -8338,8 +8353,8 @@ export function App({
 		restoringTabs ||
 		replacingTabs ||
 		frozen ||
-		// The home-screen start leaves the saved tab unselected; its box takes words all the same.
-		Boolean(group.activeTabId && group.activeTabId !== sessionId && !(startAtHome && !sessionId))
+		// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
+		boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })
 	const composerConnected = standIn
 		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
 		: project?.status === 'ready' &&
@@ -9531,7 +9546,7 @@ export function App({
 					})
 					setSideOpen(false)
 					// Sending ends the home-screen start: the conversation's tab is the chosen one.
-					if (startAtHome)
+					if (homeOverTabs)
 						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(
 							() => undefined,
 						)
@@ -11791,7 +11806,7 @@ export function App({
 	const groupTabs = (
 		<ConversationTabs
 			tabs={normalTabs}
-			active={startAtHome ? '' : group.activeTabId || sessionId}
+			active={homeOverTabs ? '' : group.activeTabId || sessionId}
 			busy={loading || harnessBusy || frozen}
 			onRemove={api.removeConversation ? requestConversationRemoval : undefined}
 			actions={tabActions}

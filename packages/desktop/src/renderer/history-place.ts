@@ -24,3 +24,30 @@ export function historyPlace(input: {
 	if (!input.projectId) return undefined
 	return { view: 'conversation', projectId: input.projectId, sessionId: input.sessionId }
 }
+
+/**
+ * Whether the pane shows its home while the tab in front of its strip stays unopened, as at a
+ * "Start on the home screen" launch (`launch`).
+ */
+export function paneAtHome(input: {
+	launch: boolean
+	/** The tab that was in front when Back returned to a home; nothing when it has not. */
+	held: string | undefined
+	activeTabId: string
+	sessionId: string
+}): boolean {
+	return input.launch || (!input.sessionId && !!input.held && input.held === input.activeTabId)
+}
+
+/** The box waits while the tab in front and the conversation shown are still not the same one. */
+export function boxWaitsForTab(input: {
+	activeTabId: string
+	sessionId: string
+	atHome: boolean
+}): boolean {
+	return Boolean(
+		input.activeTabId &&
+			input.activeTabId !== input.sessionId &&
+			!(input.atHome && !input.sessionId),
+	)
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { historyPlace } from './history-place.js'
+import { boxWaitsForTab, historyPlace, paneAtHome } from './history-place.js'
 
 const here = {
 	scheduled: false,
@@ -34,5 +34,32 @@ describe('historyPlace', () => {
 			historyPlace({ ...here, projectId: 'chat', sessionId: 'one', chatProject: true }),
 		).toEqual({ view: 'conversation', projectId: 'chat', sessionId: 'one' })
 		expect(historyPlace({ ...here, scheduled: true })).toEqual({ view: 'scheduled' })
+	})
+})
+
+describe('a home that Back returned to', () => {
+	const pane = (over: { launch?: boolean; held?: string; sessionId?: string; tab?: string }) => {
+		const input = {
+			launch: over.launch ?? false,
+			held: over.held,
+			activeTabId: over.tab ?? 'sent',
+			sessionId: over.sessionId ?? '',
+		}
+		const atHome = paneAtHome(input)
+		return { atHome, waits: boxWaitsForTab({ ...input, atHome }) }
+	}
+
+	it('takes words, with the sent conversation still a tab of the strip', () => {
+		expect(pane({ held: 'sent' })).toEqual({ atHome: true, waits: false })
+	})
+
+	it('gives way once a conversation is shown or another tab is in front', () => {
+		expect(pane({ held: 'sent', sessionId: 'sent' })).toEqual({ atHome: false, waits: false })
+		expect(pane({ held: 'sent', tab: 'moved-in' })).toEqual({ atHome: false, waits: true })
+	})
+
+	it('leaves the home-screen start and a pane that is opening its tab as they were', () => {
+		expect(pane({ launch: true })).toEqual({ atHome: true, waits: false })
+		expect(pane({})).toEqual({ atHome: false, waits: true })
 	})
 })
