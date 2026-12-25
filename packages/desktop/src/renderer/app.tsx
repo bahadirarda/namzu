@@ -6245,20 +6245,22 @@ export function App({
 				if (conversationIsGone(failure)) {
 					// Its journal is gone: there is nothing to open, so the tab closes and the
 					// project's home shows instead of an error over an empty composer.
-					activation.current = null
 					setError('')
-					setConversations((all) => all.filter((item) => item.id !== target))
 					void closeGoneTab({
+						tabId: target,
+						taken: activation,
+						forget: () => setConversations((all) => all.filter((item) => item.id !== target)),
 						close: () =>
 							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
 						drop: () => api.removeConversation?.(target),
 						closeFailed: (closeFailure) => showError(closeFailure, 'close the tab'),
-					}).finally(() => {
-						setSessionId('')
-						takeHomePlace.current(view.projectId)
-						setConversationSelection(null)
-						setTabsRestored(true)
-						setRestoringTabs(false)
+						leave: () => {
+							setSessionId('')
+							takeHomePlace.current(view.projectId)
+							setConversationSelection(null)
+							setTabsRestored(true)
+							setRestoringTabs(false)
+						},
 					})
 					return
 				}
