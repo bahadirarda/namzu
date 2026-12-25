@@ -176,10 +176,11 @@ it('authorizes and reads tasks through the same state if the application home ch
 })
 
 /**
- * Says when a task list was last changed. A filesystem keeps its own times, some only to a few
- * milliseconds, so the order of two writes a test makes is stated here and not left to the clock.
+ * Says when a task list was written, its files and its folder. A filesystem keeps its own times,
+ * some only to a few milliseconds, so the order of two writes a test makes is stated here and not
+ * left to the clock.
  */
-function changedAt(directory: string, iso: string): void {
+function writtenAt(directory: string, iso: string): void {
 	const at = new Date(iso)
 	for (const name of readdirSync(directory)) utimesSync(join(directory, name), at, at)
 	utimesSync(directory, at, at)
@@ -214,15 +215,21 @@ async function twoLists() {
 	}
 }
 
+/** The records' own clock; the files are stated apart, with `writtenAt`. */
+function recordedAt(iso: string): void {
+	vi.useFakeTimers({ toFake: ['Date'] })
+	vi.setSystemTime(new Date(iso))
+}
+
 it('keeps an edited team task as the plan over a solo plan written before the edit', async () => {
 	const lists = await twoLists()
 	try {
 		const planned = await lists.plan(lists.team, 'Planned with teammates on')
-		changedAt(lists.teamDir, '2026-11-01T10:00:00Z')
+		writtenAt(lists.teamDir, '2026-11-01T10:00:00Z')
 		await lists.plan(lists.alone, 'Planned alone')
-		changedAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		writtenAt(lists.aloneDir, '2026-11-01T11:00:00Z')
 		await lists.team.update(planned.id, { subject: 'Reworded with teammates on' })
-		changedAt(lists.teamDir, '2026-11-01T12:00:00Z')
+		writtenAt(lists.teamDir, '2026-11-01T12:00:00Z')
 		expect(await lists.read()).toEqual({
 			tasks: [expect.objectContaining({ taskId: planned.id })],
 		})
@@ -231,23 +238,40 @@ it('keeps an edited team task as the plan over a solo plan written before the ed
 	}
 })
 
-it('keeps the list the last task was deleted from as the plan', async () => {
+it('does not take a lock file made and removed beside the team tasks for a change', async () => {
+	const lists = await twoLists()
+	try {
+		recordedAt('2026-11-01T10:00:00Z')
+		const planned = await lists.plan(lists.team, 'Planned with teammates on')
+		await lists.team.claimTask(planned.id, 'alice')
+		writtenAt(lists.teamDir, '2026-11-01T10:00:00Z')
+		recordedAt('2026-11-01T11:00:00Z')
+		const alone = await lists.plan(lists.alone, 'Planned alone')
+		writtenAt(lists.aloneDir, '2026-11-01T11:00:00Z')
+		expect(await lists.team.claimTask(planned.id, 'bob')).toMatchObject({ ok: false })
+		// The refused claim left only the folder's own time later than the solo plan.
+		const later = new Date('2026-11-01T12:00:00Z')
+		utimesSync(lists.teamDir, later, later)
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+	} finally {
+		vi.useRealTimers()
+		await lists.close()
+	}
+})
+
+it('never replaces a list that holds tasks with an empty one', async () => {
 	const lists = await twoLists()
 	try {
 		const alone = await lists.plan(lists.alone, 'Planned alone')
-		changedAt(lists.aloneDir, '2026-11-01T10:00:00Z')
+		writtenAt(lists.aloneDir, '2026-11-01T10:00:00Z')
+		// A team list whose first creation failed holds a counter and no task.
+		mkdirSync(lists.teamDir, { recursive: true })
+		writeFileSync(join(lists.teamDir, '.highwatermark'), '1\n')
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
+		// So does one whose last task was deleted.
 		const planned = await lists.plan(lists.team, 'Planned with teammates on')
-		changedAt(lists.teamDir, '2026-11-01T11:00:00Z')
 		await lists.team.delete(planned.id)
-		changedAt(lists.teamDir, '2026-11-01T12:00:00Z')
-		// The team plan was emptied: the older solo plan does not come back.
-		expect(await lists.read()).toEqual({ tasks: [] })
-		await lists.alone.delete(alone.id)
-		changedAt(lists.aloneDir, '2026-11-01T13:00:00Z')
-		await lists.plan(lists.team, 'Planned again with teammates on')
-		changedAt(lists.teamDir, '2026-11-01T11:30:00Z')
-		// And the same the other way round: the solo list was emptied last.
-		expect(await lists.read()).toEqual({ tasks: [] })
+		expect(await lists.read()).toMatchObject({ tasks: [{ taskId: alone.id }] })
 	} finally {
 		await lists.close()
 	}
@@ -284,7 +308,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			turnId: generateTurnId(),
 			subject: 'Planned with teammates on',
 		})
-		changedAt(team.directory, '2026-11-01T10:00:00Z')
+		writtenAt(team.directory, '2026-11-01T10:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: planned.id, status: 'pending' })],
 		})
@@ -295,7 +319,7 @@ it('reads the plan from the team list a conversation with teammates on writes it
 			session: { sessionId },
 			tenantId: state.tenantId,
 		}).create({ sessionId, turnId: generateTurnId(), subject: 'Planned alone, later' })
-		changedAt(state.paths.tasks({ sessionId }), '2026-11-01T11:00:00Z')
+		writtenAt(state.paths.tasks({ sessionId }), '2026-11-01T11:00:00Z')
 		expect(await host['namzu/tasks/list']({ sessionId })).toEqual({
 			tasks: [expect.objectContaining({ taskId: own.id })],
 		})
