@@ -146,7 +146,7 @@ import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
-import { windowDrop } from './window-drop.js'
+import { refuseDrops, waitingDropsFor, windowDrop } from './window-drop.js'
 import './composer.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -517,30 +517,31 @@ export function Composer({
 				if (!importDisabledRef.current) return addFilesRef.current(files)
 				waitingDrops.current = {
 					sessionId,
-					files: [
-						...(waitingDrops.current.sessionId === sessionId ? waitingDrops.current.files : []),
-						...files,
-					],
+					files: [...waitingDropsFor(waitingDrops.current, sessionId), ...files],
 				}
 				// A conversation that never becomes ready says so instead of holding the files for ever.
 				clearTimeout(waitingTimer.current)
 				waitingTimer.current = setTimeout(() => {
 					if (!waitingDrops.current.files.length) return
 					waitingDrops.current = { sessionId, files: [] }
-					windowDrop.say(
-						'The files weren’t added: this conversation isn’t ready for them. Try again.',
-					)
+					refuseDrops()
 				}, 10_000)
 			},
 		})
 	}, [compact, dropBlocked, inputRef, sessionId])
-	useEffect(() => () => clearTimeout(waitingTimer.current), [])
+	useEffect(
+		() => () => {
+			clearTimeout(waitingTimer.current)
+			if (waitingDrops.current.files.length) refuseDrops()
+		},
+		[],
+	)
 	useEffect(() => {
 		if (importDisabled) return
 		clearTimeout(waitingTimer.current)
-		const waiting = waitingDrops.current
+		const files = waitingDropsFor(waitingDrops.current, sessionId)
 		waitingDrops.current = { sessionId, files: [] }
-		if (waiting.sessionId === sessionId && waiting.files.length) addFilesRef.current(waiting.files)
+		if (files.length) addFilesRef.current(files)
 	}, [importDisabled, sessionId])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected

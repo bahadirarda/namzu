@@ -7,3 +7,6 @@ box when the project's Overview opened. The same happened to a message written b
 folder from a new conversation. Those words now move into the Overview's box, together with attached
 files: while the folder cannot take files yet, both wait where you wrote them. A folder pick you
 cancel moves nothing later.
+
+Files dropped on a conversation that was not ready were discarded without a word when another one
+took its place. Namzu now says that they were not added.
