@@ -547,6 +547,7 @@ import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-crea
 import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
 import { StartScene, bootHomeScene } from './start-scene/start-scene.js'
 import {
+	boxGoesOn,
 	launchSeed,
 	rememberSidebar,
 	restoreDecision,
@@ -1157,6 +1158,9 @@ export function App({
 	const [loading, setLoading] = useState(false)
 	const [, setTabsRestored] = useState(false)
 	const [restoringTabs, setRestoringTabs] = useState(true)
+	/** The chat a new project is about to show, and the conversation last read to its end. */
+	const [arrivingChat, setArrivingChat] = useState('')
+	const [readConversation, setReadConversation] = useState('')
 	// The project whose last Try again ended in the same failed state.
 	const [stillFailingId, setStillFailingId] = useState('')
 	const [tabRestoreAttempt, setTabRestoreAttempt] = useState(0)
@@ -1729,12 +1733,20 @@ export function App({
 				savedViews.find((row) => row.id === group.activeTabId)
 			)?.projectId,
 	)
+	const boxInUse = boxGoesOn({
+		activeTabId: group.activeTabId,
+		sessionId,
+		arriving: arrivingChat,
+		read: readConversation,
+		failed: Boolean(error),
+	})
 	const restoreHold =
 		restoreDecision({
 			startupHome: restoresNoTab,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
 			failed: Boolean(error),
+			boxInUse,
 			tabProject: activeTabProject,
 		}) === 'restore'
 	const openErrorStage = stage === 'error'
@@ -5801,6 +5813,9 @@ export function App({
 			const flight = openFlights.current.get(view.id)
 			if (flight?.generation === navigation.current) return flight.promise
 			const generation = ++navigation.current
+			// The home whose box comes along stays on screen, in use, until this conversation is read.
+			const homeStays = !!from && from === draftOwnerRef.current && !activeSession.current
+			if (homeStays) setArrivingChat(view.id)
 			const pending = (async () => {
 				writePresentation.current()
 				if (!restoring) {
@@ -5944,7 +5959,7 @@ export function App({
 												pending: !retained,
 											},
 								)
-								showConversation()
+								if (!homeStays) showConversation()
 								const readMetadata = () => {
 									// Words put in the box after the stored draft was asked for, carried
 									// from another box, are newer than what was stored.
@@ -6004,7 +6019,7 @@ export function App({
 									saved: false,
 									refreshing: false,
 								})
-								showConversation()
+								if (!homeStays) showConversation()
 								const [[available]] = await Promise.all([
 									metadata ?? readMetadata(),
 									api.readyConversation?.(view.projectId, view.id),
@@ -6024,7 +6039,8 @@ export function App({
 					)
 					setProviders(status)
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
-					if (remembered) showConversation()
+					showConversation()
+					setReadConversation(view.id)
 					const along = boxToTakeAlong(from, sendingRef.current)
 					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
@@ -6032,6 +6048,7 @@ export function App({
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
 				} catch (failure) {
 					if (generation === navigation.current) {
+						if (homeStays) showConversation()
 						setHistoryDisplay((current) =>
 							current?.sessionId === view.id
 								? { ...current, saved: current.saved || overtakenHistory, refreshing: false }
@@ -6048,6 +6065,7 @@ export function App({
 			openFlights.current.set(view.id, current)
 			const settled = () => {
 				if (openFlights.current.get(view.id) === current) openFlights.current.delete(view.id)
+				if (homeStays) setArrivingChat((now) => (now === view.id ? '' : now))
 			}
 			void pending.then(settled, settled)
 			return pending
@@ -8411,11 +8429,12 @@ export function App({
 	}, [noticeInSidebar])
 	const composerDraftDisabled =
 		loading ||
-		restoringTabs ||
 		replacingTabs ||
 		frozen ||
-		// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
-		boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })
+		(!boxInUse &&
+			(restoringTabs ||
+				// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
+				boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })))
 	const composerConnected = standIn
 		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
 		: project?.status === 'ready' &&
@@ -9394,14 +9413,18 @@ export function App({
 					? 'Your last message is still being sent. Press Enter again in a moment.'
 					: !project?.trusted || project.status !== 'ready'
 						? 'This project isn’t connected yet. Your message is kept.'
-						: !providerReady || !attached.loaded || savedSettings.loading || harnessBusy
+						: restoringTabs ||
+								!providerReady ||
+								!attached.loaded ||
+								savedSettings.loading ||
+								harnessBusy
 							? 'Still getting ready. Press Enter again in a moment.'
 							: attached.isBusy(draftOwner)
 								? 'Files are still being added. Press Enter again in a moment.'
 								: (unreachable ??
 									(!choice.provider ? 'Choose a model first. Your message is kept.' : undefined))
 		let back = false
-		if (refusal && !loading && !restoringTabs) {
+		if (refusal && !loading && (!restoringTabs || boxInUse)) {
 			// The program may have been started since the list was read: one look before saying no.
 			if (blocked && refusal === unreachable) {
 				const owner = draftOwner
