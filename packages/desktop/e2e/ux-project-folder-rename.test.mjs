@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send, watchText } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.PROJECT_RENAME_SHOTS, resolve(repoRoot, "e2e-pictures/project-folder-rename"));
@@ -113,9 +113,11 @@ flow(
 		const folder = join(w.userData, "projects", "Trip plan");
 		await send(w, "first message");
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+		// The reason is a notice that leaves by itself after a few seconds: the page reports it as it shows.
+		const told = await watchText(w.page, /keeps its name because something is using it/);
 		const group = await renameTo(w, "Copenhagen Trip");
 		await expect(group).toContainText("Copenhagen Trip", { timeout: T });
-		await expect(w.page.getByText(/keeps its name because something is using it/)).toBeVisible({ timeout: T });
+		await told();
 		assert.equal(existsSync(folder), true, "the folder kept its name");
 		assert.equal(existsSync(join(w.userData, "projects", "Copenhagen Trip")), false);
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
